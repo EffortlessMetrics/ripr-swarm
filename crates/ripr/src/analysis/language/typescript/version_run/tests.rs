@@ -381,3 +381,126 @@ fn state_that_a_returned_closure_keeps_ends_the_reading() {
     let test = "import { f } from \"./m\";\nconst k = f(1);\nit(\"a\", () => { expect(k.get()).toBe(1); });\nit(\"b\", () => { expect(k.get()).toBe(2); });\n";
     assert!(unseen(source, "i > 2", "i > 1", test, &["k.get()"]).is_none());
 }
+
+/// The reading of one edit against one exact assertion on line 3 of `test`.
+fn witnessed(source: &str, old: &str, new: &str, observed: &str, test: &str) -> Option<Witness> {
+    let line = source.lines().position(|line| line.contains("@@"))?;
+    let start: usize = source.split_inclusive('\n').take(line).map(str::len).sum();
+    let text = source.lines().nth(line)?;
+    let span = |with: &str| -> Option<Range<u32>> {
+        let end = start + text.replace("@@", with).len();
+        Some(u32::try_from(start).ok()?..u32::try_from(end).ok()?)
+    };
+    let head = format!("expect({observed}).toBe(");
+    let at = test.find(&head)?;
+    let expected = test.get(at + head.len()..)?;
+    let expected = expected.get(..expected.find(");")?)?;
+    change_is_witnessed(
+        OwnerVersions {
+            file: PathBuf::from("m.ts"),
+            name: "f".to_string(),
+            old_source: source.replace("@@", old),
+            new_source: source.replace("@@", new),
+            old_line: span(old)?,
+            new_line: span(new)?,
+        },
+        vec![PinnedFile {
+            file: ObservingFile {
+                path: PathBuf::from("m.test.ts"),
+                source: test.to_string(),
+                receivers: Vec::new(),
+                observed: Vec::new(),
+            },
+            pins: vec![Pin {
+                observed: Observed {
+                    text: observed.to_string(),
+                    start: Some(u32::try_from(at + "expect(".len()).ok()?),
+                    by_content: false,
+                },
+                expected: expected.to_string(),
+                line: 3,
+            }],
+        }],
+    )
+}
+
+const LOCAL: &str = "export function f(s: string) {\n  const text = s.trim();\n  return @@ ? \"short\" : text;\n}\n";
+
+fn pinned(value: &str) -> String {
+    format!(
+        "import {{ f }} from \"./m\";\nit(\"c\", () => {{\n  expect(f(\" abc \")).toBe({value});\n}});\n"
+    )
+}
+
+#[test]
+fn an_assertion_that_states_either_result_is_a_witness() {
+    for value in ["\"short\"", "\"abc\""] {
+        let found = witnessed(
+            LOCAL,
+            "text.length <= 3",
+            "text.length < 3",
+            "f(\" abc \")",
+            &pinned(value),
+        );
+        assert_eq!(
+            found.map(|witness| (witness.line, witness.results)),
+            Some((3, Some(("\"short\"".to_string(), "\"abc\"".to_string())))),
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn a_third_value_equal_results_and_a_loop_are_no_witness() {
+    let call = "f(\" abc \")";
+    let read = |source: &str, new: &str, value: &str| {
+        witnessed(source, "text.length <= 3", new, call, &pinned(value)).is_some()
+    };
+    assert!(read(LOCAL, "text.length < 3", "\"abc\""));
+    // Neither result: the reader and the test disagree about the owner.
+    assert!(!read(LOCAL, "text.length < 3", "\"ABC\""));
+    // The input is away from the boundary the edit moves.
+    assert!(!read(LOCAL, "text.length <= 4", "\"short\""));
+    // A loop ran.
+    let looped = LOCAL.replace(
+        "s.trim();",
+        "s.trim(); let n = 0; for (const c of s) { n += 1; }",
+    );
+    assert!(!read(&looped, "text.length < 3", "\"abc\""));
+}
+
+#[test]
+fn an_assertion_its_test_can_skip_is_no_witness() {
+    let read = |head: &str, tail: &str| {
+        let test = format!(
+            "import {{ f }} from \"./m\";\n{head}\n  expect(f(\" abc \")).toBe(\"abc\");\n{tail}\n"
+        );
+        witnessed(
+            LOCAL,
+            "text.length <= 3",
+            "text.length < 3",
+            "f(\" abc \")",
+            &test,
+        )
+        .is_some()
+    };
+    assert!(read("it(\"c\", () => {", "});"));
+    assert!(read(
+        "describe(\"d\", () => { it(\"c\", async () => {",
+        "}); });"
+    ));
+    assert!(read("it(\"c\", { timeout: 9 }, () => {", "});"));
+    for (head, tail) in [
+        ("it.skip(\"c\", () => {", "});"),
+        ("it.fails(\"c\", () => {", "});"),
+        ("it(\"c\", { skip: true }, () => {", "});"),
+        ("it(\"c\", () => { if (process.env.X) {", "} });"),
+        ("it(\"c\", () => { if (process.env.X) return;", "});"),
+        ("it(\"c\", (ctx) => { ctx.skip();", "});"),
+        ("it(\"c\", () => { try {", "} catch {} });"),
+        ("it(\"c\", () => { later(() => {", "}); });"),
+        ("describe.skip(\"d\", () => { it(\"c\", () => {", "}); });"),
+    ] {
+        assert!(!read(head, tail), "{head}");
+    }
+}

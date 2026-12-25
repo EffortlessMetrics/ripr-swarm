@@ -12,6 +12,7 @@ use changed_constant::{
     TsChangedConstant, array_argument_pins_length, typescript_changed_constant,
 };
 
+mod computed_value_witness;
 mod nullish_param_guard;
 mod owner_mentions;
 mod projected_read;
@@ -13363,6 +13364,44 @@ fn classify_resolved_owner_once(
             owner.name, change.reason
         )];
     }
+    // #21049: the rules above tie an assertion to the change by its text. When
+    // the changed line reads a value the owner computes, they cannot; running
+    // both versions on the test's literal inputs can. It only adds credit, and
+    // a limit on what a test reaches or runs keeps its reading.
+    let computed_value_witness = if context.single_line_replacement
+        && static_limit.is_none()
+        && matches!(
+            verdict.class,
+            ExposureClass::WeaklyExposed
+                | ExposureClass::StaticUnknown
+                | ExposureClass::InfectionUnknown
+        )
+        && strongest_strength >= OracleStrength::Strong.rank()
+    {
+        computed_value_witness::ts_computed_value_witness(
+            line,
+            line_text,
+            old_line_text,
+            owner,
+            related_candidates,
+            alias_map,
+            workspace_root,
+        )
+    } else {
+        None
+    };
+    if let Some(witness) = &computed_value_witness {
+        verdict.class = ExposureClass::Exposed;
+        verdict.observe_state = StageState::Yes;
+        verdict.discriminate_state = StageState::Yes;
+        verdict.missing = vec![witness.clone()];
+        verdict.next_step = None;
+        infection = Some(TsInfectionVerdict {
+            state: StageState::Yes,
+            shape: "versions_differ",
+            summary: "The old and the changed code return different values for the inputs of a related exact assertion.".to_string(),
+        });
+    }
     let TsLadderVerdict {
         class,
         observe_state,
@@ -13754,7 +13793,9 @@ fn classify_resolved_owner_once(
     // #19531: set only by the two strong-but-untied readings below whose
     // misses track the `exposed` rate on the Stryker corpus.
     let mut untied_strong_oracle: Option<&'static str> = None;
-    let discriminate_summary = if let Some(witness) = &loop_count_credit {
+    let discriminate_summary = if computed_value_witness.is_some() {
+        "TypeScript preview adapter: a related exact assertion states the value of one version, and the other version returns another.".to_string()
+    } else if let Some(witness) = &loop_count_credit {
         format!(
             "For `{}`, the modeled rejecting path gives {} calls before the edit and {} after it for {} attempts.",
             witness.test_name, witness.before, witness.after, witness.input
