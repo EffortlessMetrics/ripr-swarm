@@ -280,21 +280,9 @@ pub(super) fn owner_attribute_is_inert(path: &str) -> bool {
     INERT_OWNER_ATTRS.contains(&path)
 }
 
-/// RIPR-SPEC-0219: whether a ruled-out owner may be reported as
-/// `(unreferenced in workspace)`. Stricter than
-/// [`owner_may_be_reached_unseen`], and fail closed: the owner's file was
-/// parsed (not the lexical fallback, which records no attributes), it carries
-/// no attribute outside [`INERT_OWNER_ATTRS`], its signature declares no
-/// foreign ABI, and its name occurs as a whole word nowhere in the workspace
-/// outside its own definition, so a qualified call (`Self::pad(..)`) or any
-/// other spelling the naming scan does not model keeps the marker off.
-pub(in crate::analysis) fn owner_unreferenced_in_workspace(
-    owner: &FunctionSummary,
-    index: &RustIndex,
-) -> bool {
-    if owner.name.is_empty() || owner.name == "main" {
-        return false;
-    }
+/// Whether every attribute on `owner` and on its `impl` is one of
+/// [`INERT_OWNER_ATTRS`] or a comment.
+pub(super) fn attributes_are_inert(owner: &FunctionSummary) -> bool {
     let inert = |attr: &String| {
         if attr.trim_start().starts_with("//") {
             return true;
@@ -311,7 +299,25 @@ pub(in crate::analysis) fn owner_unreferenced_in_workspace(
             .collect();
         INERT_OWNER_ATTRS.contains(&name.as_str())
     };
-    if !owner.attrs.iter().all(inert) || !owner.impl_attrs.iter().all(inert) {
+    owner.attrs.iter().all(inert) && owner.impl_attrs.iter().all(inert)
+}
+
+/// RIPR-SPEC-0219: whether a ruled-out owner may be reported as
+/// `(unreferenced in workspace)`. Stricter than
+/// [`owner_may_be_reached_unseen`], and fail closed: the owner's file was
+/// parsed (not the lexical fallback, which records no attributes), it carries
+/// no attribute outside [`INERT_OWNER_ATTRS`], its signature declares no
+/// foreign ABI, and its name occurs as a whole word nowhere in the workspace
+/// outside its own definition, so a qualified call (`Self::pad(..)`) or any
+/// other spelling the naming scan does not model keeps the marker off.
+pub(in crate::analysis) fn owner_unreferenced_in_workspace(
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> bool {
+    if owner.name.is_empty() || owner.name == "main" {
+        return false;
+    }
+    if !attributes_are_inert(owner) {
         return false;
     }
     let mut own_file_seen = false;
@@ -560,15 +566,22 @@ impl UnseenReachNames {
     pub(in crate::analysis) fn may_reach_unseen(&self, owner: &FunctionSummary) -> bool {
         self.runs_through_language_dispatch(owner)
             || self.external_docs
-            || named_outside_own_body(
-                owner,
-                if is_established_free_function(owner) {
-                    self.named_free.get(&owner.name).copied()
-                } else {
-                    self.named.get(&owner.name).copied()
-                }
-                .unwrap_or(0),
-            )
+            || named_outside_own_body(owner, self.namings_of(owner))
+    }
+
+    /// How often sources name `owner` in a spelling that can denote it.
+    pub(super) fn namings_of(&self, owner: &FunctionSummary) -> usize {
+        if is_established_free_function(owner) {
+            self.named_free.get(&owner.name).copied()
+        } else {
+            self.named.get(&owner.name).copied()
+        }
+        .unwrap_or(0)
+    }
+
+    /// Whether some file pulls in docs the index did not read.
+    pub(super) fn reads_external_docs(&self) -> bool {
+        self.external_docs
     }
 }
 
@@ -1140,7 +1153,7 @@ fn count_identifier_outside_fn_definition(source: &str, name: &str) -> usize {
 /// [`count_identifier_outside_fn_definition`] for the spellings that can
 /// reach `owner`: for an established free function only the namings of
 /// [`free_function_namings`] count, otherwise every naming does.
-fn count_namings_for_owner(source: &str, owner: &FunctionSummary) -> usize {
+pub(super) fn count_namings_for_owner(source: &str, owner: &FunctionSummary) -> usize {
     if !is_established_free_function(owner) {
         return count_identifier_outside_fn_definition(source, &owner.name);
     }

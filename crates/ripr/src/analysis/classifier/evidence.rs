@@ -3250,6 +3250,18 @@ impl ClassifiedProbeEvidence {
                 reach.confidence,
                 format!("{} {UNREFERENCED_IN_WORKSPACE}", reach.summary),
             )
+        } else if reach_ruled_out
+            && context.workspace_complete
+            && !entry_point
+            && let Some(chain) = context
+                .owner_fn
+                .and_then(|owner| context.uncalled_callers(owner))
+        {
+            StageEvidence::new(
+                reach.state,
+                reach.confidence,
+                format!("{}. {}", reach.summary, chain.sentence()),
+            )
         } else {
             reach
         };

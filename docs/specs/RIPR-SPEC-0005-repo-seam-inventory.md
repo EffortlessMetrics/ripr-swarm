@@ -390,6 +390,17 @@ what test is missing and why:
   every such doc in a file is exactly `include_str!("literal")` and ripr can read
   the file, its text counts like a source (`#[doc = include_str!("../README.md")]`,
   #21271): a README that never spells the name calls nothing.
+  When every naming of the owner sits in the body of another production
+  function, that function counts as what could run the owner only if
+  something could run it: a chain of such callers that ends in functions no
+  source names, or that only call each other, reads `no` (#21356). The chain
+  is given up, and reach stays `weak`, at a naming anywhere else, at a caller
+  named `main`, run by a foreign trait, with an attribute other than the inert
+  built-ins or with a foreign ABI, at an item declared in a caller's body, at
+  a naming in a macro other than the standard ones that run their arguments in
+  place, and past 32 functions. A `self.name(..)` call in a type that declares
+  its own inherent `name` does not name another type's method. In diff mode
+  the reach sentence names the functions through which a test can enter.
   For a free function, a primitive-type spelling with no call
   paren where a type stands (`-> f32`, `as f32`, `x: f32 =`, `Vec<f32>`,
   `f32::MAX`) does not name a function called `f32`; a call in any position
