@@ -772,6 +772,19 @@ definition, an assignment, `del`, a loop or `with` target, or any binding
 inside a conditional block), the re-export is not followed, because the
 reader does not order bindings. An unreadable or unparsable initializer
 re-exports nothing.
+In diff mode a plain module that imports the function or class by name at its
+top level is an import path of it too (#21329): `from .writer import Writer` in
+`app/http.py` lets `from app import http` + `http.Writer(...)`,
+`import app.http` and `from app.http import Writer` name
+`app/writer.py::Writer`. The rules above apply, and more. A star import, an
+import inside a function and a module that may write to its own namespace
+(`globals()`, `locals()`, `setattr`) are not followed. Nor is a name the
+owner's file binds more than once, nor a module whose package `__init__.py`
+binds the module's own name to something else, assigns to its attributes
+(`http.Writer = Fake`), writes to `sys.modules` or has a star import. Test
+files are never followed. For packages and modules alike, a `:=`, a `case`
+capture or a `global` declaration of the name counts as another binding, and
+an alias that two imports of the test bind to different things names neither.
 A re-exported package name is shadowed like an src-layout short name: when a plain
 module of the same project (beside `src/` or at the repo root) resolves under the
 package's name, `from core import price` cannot be told apart from it, so the
@@ -781,7 +794,7 @@ its class is (#15967): a method of a top-level class the file defines exactly
 once, and binds nowhere else except as `Name = wrap(Name)`, carries that
 class's re-exporting packages, so `from pkg import Manager`
 or `import pkg` / `pkg.Manager(...)` binds a receiver to the owner's class the
-way `from pkg.manager import Manager` does. Only a plain `import` names the
+way `from pkg.manager import Manager` does. Only a plain `import` names a
 package as a receiver: `from parent import pkg` binds whatever
 `parent/__init__.py` put under the name. A rival project's package of the
 same name makes the class exporter as ambiguous as a function's (#13786). A class imported under the same

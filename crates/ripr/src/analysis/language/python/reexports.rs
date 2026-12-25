@@ -13,8 +13,11 @@
 //! re-exported, from the `__init__.py` module imports already parsed into the
 //! workspace facts. It is bounded and fails closed:
 //!
-//! - only `__init__.py` files re-export, and only through `from M import ...`
-//!   where `M` is the owner's module (or an earlier re-exporting package);
+//! - only `from M import ...` re-exports, where `M` is the owner's module (or
+//!   an earlier re-exporting module);
+//! - an `__init__.py` may do so by name or by star; any other module only by a
+//!   top-level import of the name (`app/http.py` with `from .writer import
+//!   Writer`, so that `http.Writer` is the class, #21329);
 //! - an explicit re-export must keep the owner's name (`import x as y`
 //!   renames are not followed);
 //! - a star re-export never carries a `_private` name, and when the source
@@ -23,71 +26,124 @@
 //! - methods and module owners are never re-exported; a method of a
 //!   top-level class instead records the packages that re-export its class
 //!   (`class_reexport_modules`), which only identify the class in an import;
-//! - the chain stops after [`MAX_REEXPORT_HOPS`] packages.
+//! - the chain stops after [`MAX_REEXPORT_HOPS`] modules.
 //!
 //! The result only widens *which module path* identifies the owner. The
 //! relation still requires the test to call the owner's name through that
 //! path, so an unrelated name imported from the same package stays unrelated.
 
 use super::related_tests::{ProjectNameIndex, owner_module_paths};
+use super::sink_alignment::pattern_binds_name;
 use super::source_facts::parse_module_result;
 use super::{PythonImport, PythonOwner};
 use crate::domain::OwnerKind;
 use rayon::prelude::*;
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
 use std::borrow::Cow;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Maximum number of package `__init__.py` hops followed from the owner module.
 const MAX_REEXPORT_HOPS: usize = 3;
 
-/// One package `__init__.py` and the module imports it declares.
+/// One module that may re-export names, and the imports it declares.
 struct PackageExporter<'a> {
     file: &'a Path,
     module_paths: Vec<String>,
     imports: &'a [PythonImport],
-    /// The initializer's parsed statements; `None` when its source is
-    /// unreadable or unparsable, which fails every re-export closed.
-    body: Option<Vec<Stmt>>,
+    /// An `__init__.py`, which may also re-export by star.
+    is_init: bool,
+    source: Option<&'a str>,
+    /// See [`PackageExporter::body`].
+    parsed: OnceCell<Option<Vec<Stmt>>>,
     /// The nested project holding the initializer, when project-relative
     /// names are known (#13737).
     project_root: Option<&'a Path>,
 }
 
 impl PackageExporter<'_> {
-    /// Whether the initializer binds `name` other than through a top-level
-    /// import (an assignment, `del`, loop or `with` target, or any binding in
-    /// a conditional block). Python keeps the last binding and this reader
-    /// does not order them, so any such binding fails closed.
+    /// The module's parsed statements; `None` when its source is unreadable or
+    /// unparsable, which fails every re-export closed. Read only for a module
+    /// that imports a wanted name.
+    fn body(&self) -> Option<&[Stmt]> {
+        self.parsed
+            .get_or_init(|| match parse_module_result(self.file, self.source?) {
+                Ok(Mod::Module(module)) => Some(module.body),
+                _ => None,
+            })
+            .as_deref()
+    }
+
+    /// Whether a module other than an initializer imports `name` in a
+    /// statement of its top level and never replaces it at run time. An import
+    /// inside a function binds nothing another module can read.
+    fn imports_at_top_level(&self, name: &str) -> bool {
+        self.is_init
+            || (self.source.is_some_and(|source| {
+                !writes_namespace_dynamically(source) && !source.contains("locals")
+            }) && self.body().is_some_and(|body| {
+                body.iter().any(|statement| {
+                    matches!(statement, Stmt::ImportFrom(import)
+                    if import.names.iter().any(|alias| {
+                        alias.name.as_str() == name
+                            && alias.asname.as_ref().is_none_or(|bound| bound.as_str() == name)
+                    }))
+                })
+            }))
+    }
+
+    /// Whether the package initializer `self` may bind its submodule `module`
+    /// to anything but that submodule (`http = Client()`, `from .x import
+    /// http`) or write to its names (`http.Writer = Fake`), so that `from
+    /// package import module` may give something else. A star import may bring
+    /// any name and counts.
+    fn may_replace_submodule(&self, module: &str) -> bool {
+        self.rebinds(module)
+            || self.source.is_none_or(|source| {
+                writes_namespace_dynamically(source) || stores_attribute_of(source, module)
+            })
+            || self.imports.iter().any(|import| {
+                import.imported == "*"
+                    || (import.alias == module
+                        && !(import.imported == module
+                            && self.module_paths.contains(&import.source_module)))
+            })
+    }
+
+    /// Whether the exporter binds `name` other than through a top-level
+    /// import (an assignment, `:=`, `del`, loop, `with` or `case` target, a
+    /// `global` name of a function, or any binding in a conditional block).
+    /// Python keeps the last binding and this reader does not order them, so
+    /// any such binding fails closed.
     fn rebinds(&self, name: &str) -> bool {
-        self.body
-            .as_ref()
+        self.body()
             .is_none_or(|body| body.iter().any(|stmt| stmt_binds(stmt, name, false)))
+            || self.source.is_some_and(|source| {
+                declares_global(source, name)
+                    || (source.contains(":=")
+                        && self.body().is_some_and(|body| walrus_binds(body, name)))
+            })
     }
 }
 
-/// Collects the package exporters (`__init__.py` module owners) from the
-/// workspace owners.
-fn package_exporters<'o, 's>(
+/// Collects the exporters (module owners) from the workspace owners.
+fn package_exporters<'o, 's: 'o>(
     owners: &'o [PythonOwner],
     source_of: &impl Fn(&Path) -> Option<&'s str>,
     project: Option<&'o ProjectNameIndex>,
 ) -> Vec<PackageExporter<'o>> {
     owners
         .iter()
-        .filter(|owner| owner.is_module_owner() && is_package_init(&owner.file))
+        .filter(|owner| owner.is_module_owner())
         .map(|owner| PackageExporter {
             file: &owner.file,
             module_paths: owner_module_paths(&owner.file),
             imports: &owner.imports,
             project_root: project.and_then(|project| project.project_root_of(&owner.file)),
-            body: source_of(&owner.file).and_then(|source| {
-                match parse_module_result(&owner.file, source) {
-                    Ok(Mod::Module(module)) => Some(module.body),
-                    _ => None,
-                }
-            }),
+            is_init: is_package_init(&owner.file),
+            source: source_of(&owner.file),
+            parsed: OnceCell::new(),
         })
         .collect()
 }
@@ -108,7 +164,11 @@ pub(super) fn apply_package_reexports<'s>(
 ) {
     let init_owners: Vec<PythonOwner> = owners
         .iter()
-        .filter(|owner| owner.is_module_owner() && is_package_init(&owner.file))
+        .filter(|owner| {
+            owner.is_module_owner()
+                && (is_package_init(&owner.file)
+                    || (!owner.imports.is_empty() && !super::is_test_file(&owner.file)))
+        })
         .cloned()
         .collect();
     let definitions =
@@ -186,7 +246,19 @@ fn apply_with<'s>(
             }
         }
     }
-    let star = by_imported.get("*").cloned().unwrap_or_default();
+    // Only an initializer re-exports by star.
+    let star: Vec<usize> = by_imported
+        .get("*")
+        .into_iter()
+        .flatten()
+        .copied()
+        .filter(|index| exporters[*index].is_init)
+        .collect();
+    let initializers: HashMap<&Path, &PackageExporter<'_>> = exporters
+        .iter()
+        .filter(|exporter| exporter.is_init)
+        .filter_map(|exporter| Some((exporter.file.parent()?, exporter)))
+        .collect();
     for owner in owners.iter_mut() {
         owner.star_exported = !owner.name.starts_with('_')
             && !owner.is_module_owner()
@@ -204,11 +276,76 @@ fn apply_with<'s>(
         let candidates: Vec<&PackageExporter<'_>> = candidates
             .into_iter()
             .map(|index| &exporters[index])
+            // A plain module must import a name its source binds once: a
+            // second definition or a later assignment is what it then holds.
+            .filter(|exporter| {
+                exporter.is_init
+                    || (star_exports.binds_once(&owner.file, &owner.name)
+                        && !replaced_in_package(exporter, &initializers))
+            })
             .collect();
         owner.reexport_modules =
             package_reexport_modules(owner, &candidates, definitions, &mut star_exports, project);
+        owner.importing_modules = candidates
+            .iter()
+            .filter(|exporter| !exporter.is_init)
+            .flat_map(|exporter| &exporter.module_paths)
+            .filter(|module| owner.reexport_modules.contains(module))
+            .cloned()
+            .collect();
     }
     apply_class_reexports(owners, &star_exports.source_of);
+}
+
+/// Whether the initializer beside a plain module may bind the module's name to
+/// something else.
+fn replaced_in_package(
+    exporter: &PackageExporter<'_>,
+    initializers: &HashMap<&Path, &PackageExporter<'_>>,
+) -> bool {
+    let Some(module) = exporter.file.file_stem().and_then(|stem| stem.to_str()) else {
+        return true;
+    };
+    exporter
+        .file
+        .parent()
+        .and_then(|directory| initializers.get(directory))
+        .is_some_and(|initializer| initializer.may_replace_submodule(module))
+}
+
+/// Whether a `:=` anywhere in `body` binds `name`.
+fn walrus_binds(body: &[Stmt], name: &str) -> bool {
+    let mut found = false;
+    super::module_constants::visit_exprs_in_statements(body, &mut |expr| {
+        found |= matches!(expr, Expr::NamedExpr(named) if target_binds(&named.target, name));
+    });
+    found
+}
+
+/// Whether a line of `source` that names an attribute of `module` also holds
+/// an assignment (`http.Writer = Fake`). A keyword argument on such a line
+/// counts too.
+fn stores_attribute_of(source: &str, module: &str) -> bool {
+    let member = format!("{module}.");
+    source.lines().any(|line| {
+        line.contains(member.as_str())
+            && line
+                .replace("==", "")
+                .replace("!=", "")
+                .replace("<=", "")
+                .replace(">=", "")
+                .contains('=')
+    })
+}
+
+/// Whether some function of `source` declares `name` global, so that a call may
+/// replace the module's binding.
+fn declares_global(source: &str, name: &str) -> bool {
+    source.lines().any(|line| {
+        line.trim_start()
+            .strip_prefix("global ")
+            .is_some_and(|names| super::module_constants::mentions_identifier(names, name))
+    })
 }
 
 /// Sets `class_reexport_modules` on each method of a top-level class to that
@@ -237,7 +374,7 @@ fn apply_class_reexports<'s>(
                 .0 += 1;
         }
     }
-    let assignments: Vec<(usize, Vec<String>)> = owners
+    let assignments: Vec<(usize, Vec<String>, Vec<String>)> = owners
         .iter()
         .enumerate()
         .filter_map(|(index, owner)| {
@@ -257,11 +394,18 @@ fn apply_class_reexports<'s>(
                 && class.start_line <= owner.start_line
                 && owner.end_line <= class.end_line
                 && !rebound_outside_definition(class, source_of(&class.file)))
-            .then(|| (index, class.reexport_modules.clone()))
+            .then(|| {
+                (
+                    index,
+                    class.reexport_modules.clone(),
+                    class.importing_modules.clone(),
+                )
+            })
         })
         .collect();
-    for (index, modules) in assignments {
+    for (index, modules, importing) in assignments {
         owners[index].class_reexport_modules = modules;
+        owners[index].importing_modules = importing;
     }
 }
 
@@ -370,7 +514,7 @@ impl TopLevelDefinitions {
     }
 }
 
-/// The dotted package paths that re-export `owner` under its own name.
+/// The dotted module paths that re-export `owner` under its own name.
 fn package_reexport_modules<'s, F: Fn(&Path) -> Option<&'s str>>(
     owner: &PythonOwner,
     exporters: &[&PackageExporter<'_>],
@@ -403,9 +547,10 @@ fn package_reexport_modules<'s, F: Fn(&Path) -> Option<&'s str>>(
             let reexports = spelled.iter().any(|(paths, source_file)| {
                 exporter.imports.iter().any(|import| {
                     paths.contains(&import.source_module)
+                        && (exporter.is_init || import.imported != "*")
                         && imports_name(import, name, source_file, star_exports)
                 })
-            });
+            }) && exporter.imports_at_top_level(name);
             if reexports
                 && !binds_name_elsewhere(exporter, name, &spelled, definitions, star_exports)
             {
@@ -892,7 +1037,10 @@ pub(super) fn stmt_binds(stmt: &Stmt, name: &str, imports: bool) -> bool {
                 || block(&s.orelse)
                 || block(&s.finalbody)
         }
-        Stmt::Match(s) => s.cases.iter().any(|case| block(&case.body)),
+        Stmt::Match(s) => s
+            .cases
+            .iter()
+            .any(|case| pattern_binds_name(&case.pattern, name) || block(&case.body)),
         _ => false,
     }
 }
@@ -1018,5 +1166,7 @@ fn is_package_init(file: &Path) -> bool {
     file.file_name().and_then(|name| name.to_str()) == Some("__init__.py")
 }
 
+#[cfg(test)]
+mod importing_module_tests;
 #[cfg(test)]
 mod primed_tests;
