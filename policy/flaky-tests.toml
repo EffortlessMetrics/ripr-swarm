@@ -176,14 +176,14 @@ guard = "added_run_start_on_a_long_run_is_bounded"
 id = "ts-binding-names-wall-clock-bound"
 test = "analysis::language::typescript::loop_count_guard::tests::binding_names_skip_defaults_and_keys"
 lane = "Required nextest lane"
-class = "wall-clock-bound"
+class = "wall-clock-growth"
 status = "fixed"
 issue = 10483
-timing_dependent = true
+timing_dependent = false
 first_seen = "2026-10-25"
-evidence = ["run 40236320956 (job 121298726158, PR #10478; original failure)", "PR #10493 merged as 8ba2eed9e2cddfb270f377011bf9c68649efd160; required run 40241738076", "PR #10493 comment 6404897841: correct reducer accepted, input-scaled-budget mutant assertion rejected", "issue #10483 comment 6680899281: bounded acceptance reconciliation"]
-symptom = "A 2 s wall-clock bound on 20,000-deep reductions failed under a loaded runner (about 0.2 s per unit locally)."
-root_cause = "The original absolute 2 s ceiling was replaced by a calibrated 10k/20k depth comparison in #10493. The retained control accepted the correct reducer and rejected an input-scaled-budget mutant. This completes the original absolute-threshold claim; the replacement remains timing-dependent and establishes neither scheduler causality, universal scheduling immunity nor asymptotic proof."
+evidence = ["run 40236320956 (job 121298726158, PR #10478; original failure)", "PR #10493 merged as 8ba2eed9e2cddfb270f377011bf9c68649efd160; required run 40241738076", "PR #10493 comment 6404897841: correct reducer accepted, input-scaled-budget mutant assertion rejected", "issue #10483 comment 6680899281: bounded acceptance reconciliation", "issue #20279: the 10k/20k comparison from #10493 still failed on the (a, ( input"]
+symptom = "A 2 s wall-clock bound on 20,000-deep reductions failed under a loaded runner; its replacement, a 10k/20k elapsed-time ratio, still failed now and then on the (a, ( input (#20279)."
+root_cause = "The reduction is linear: (a, ( doubles with each doubling of depth from 2.5k to 160k, but it is the one unit of the old test whose parentheses balance, so it alone ran the full step budget and took hundreds of milliseconds, where elapsed time on a shared host varies by more than the 3x margin allowed. The test now counts the bytes each reduction pass rescans, over balanced shapes and three depths, and measures no time (#20279)."
 guard = "binding_names_skip_defaults_and_keys"
 
 [[flake]]

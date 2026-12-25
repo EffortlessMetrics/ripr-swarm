@@ -1139,6 +1139,9 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
             // `owner(0)`.
             let call_arguments =
                 let_bound_argument::with_let_bound_literals(test.body.as_str(), call_arguments);
+            // #20188: `const A: u32 = 2;` beside `owner(A, A)` is `owner(2, 2)`.
+            let call_arguments =
+                const_argument::with_test_file_constants(test, index, call_arguments);
             // An argument neither version flattens may be a bound spelling of
             // an absorbing zero (#17988). `None` leaves the call to the row
             // table reading below.
@@ -3636,6 +3639,7 @@ mod char_literal;
 pub(in crate::analysis) use changed_condition::{
     call_that_separates_the_edit, condition_agrees_at_every_call, condition_edit_separates_at,
 };
+mod const_argument;
 mod constructor_receiver;
 mod enum_cast_receiver;
 mod file_shadow;
