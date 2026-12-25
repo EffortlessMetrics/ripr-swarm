@@ -2605,7 +2605,7 @@ entries below are the complete record.
   calls it a terminal state. Those languages can start from a gap
   (`ripr agent repair --gap-id`), so the line now says ripr has no startable
   repair packet for the finding yet and points to the manual route (#17401).
-- A check whose only findings are on removed code no longer reads as "nothing to check": it says ripr suggests no new test and what to look at instead (tests that may need updating, removed behavior no test checks) (#17401).
+- When every `ripr check` finding is on removed code, the human output now says ripr suggests no new test and what to check instead (a test of the removed behavior that may need updating, removed behavior no test checks), instead of only saying removed code is never an edit target (#17401).
 - TypeScript findings held back by a named analysis limit now give that limit's user-facing next step instead of an analyzer-support route; for a limit in the changed code that step already says a test cannot clear it (#17401).
 - Python: a changed Sphinx `docs/conf.py`, a file under `typing_tests/`, or a repository-root `setup.py`/`noxfile.py` build script is no longer reported as production code with no test path. The check names these files as skipped, and `[languages.python] handwritten_files` admits one back (#17404).
 - VS Code: `ripr: Show Status` leads with the status summary, live run state
@@ -13802,11 +13802,13 @@ entries below are the complete record.
   refused; `--all` only widens `ripr check --help` (#17342).
 - JavaScript (`.js`, `.mjs`, `.cjs`, `.jsx`): `ripr check --format json` now states the same `canonical_gap_id` on a ready preview finding that its repair route already uses, so the `check` -> `ripr agent repair` -> `ripr continue` route completes with a receipt instead of `continue` stopping with "none carries a canonical gap id" (#17343).
 - Python checks no longer offer a repair card, an `agent repair` start or a
-  pilot repair for a changed comparison when an existing `assertFalse(owner(x))`,
-  `assertTrue(owner(x))` or `assert not owner(x)` already calls the owner with
-  the input the edit splits on. The finding stays weak, names that assertion,
-  and says to run that test against the change first (#17344). A unittest
-  class whose asserts may have been replaced keeps its card.
+  pilot repair for a changed comparison when an existing truthiness assertion
+  (for example `assert owner(x)`, `assert not owner(x)`,
+  `assert owner(x) is True`, `self.assertFalse(owner(x))` or
+  `self.assertIs(owner(x), False)`) already calls the owner with the input the
+  edit splits on. The finding stays weak, names that assertion, and says to
+  run that test against the change first. A unittest class whose asserts may
+  have been replaced keeps its card (#17344).
 - An exact Rust assertion on an owner whose whole body is `f(..).unwrap_or(..)` or `.unwrap_or_default()` now confirms a change inside the receiver when it pins a literal other than the fallback's value for its literal arguments (so the call took the `Some` path), and `ripr check` no longer reports a test gap and offers a stub for it. A pin equal to the fallback value, a computed fallback or a change in the fallback argument stays unconfirmed (#17345).
 - TypeScript verify commands for Jest projects now run
   `jest --coverage=false <file>`, so a project with `collectCoverage: true` and

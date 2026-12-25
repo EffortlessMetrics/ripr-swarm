@@ -1,0 +1,12 @@
+# RIPR-SPEC-0260: a false operand ahead of a call in an `and` guard (#17965).
+[[extend]]
+id = "RIPR-SPEC-0260"
+tests = [
+  "crates/ripr/src/analysis/language/python/and_short_circuit_tests.rs::a_false_operand_ahead_of_the_call_does_not_credit",
+  "crates/ripr/src/analysis/language/python/and_short_circuit_tests.rs::an_input_that_passes_the_leading_operands_keeps_credit",
+  "crates/ripr/src/analysis/language/python/and_short_circuit_tests.rs::an_operand_at_or_after_the_call_never_excludes",
+]
+fixtures = [
+  "fixtures/python_guard_and_before_call_false_weakly_exposed",
+  "fixtures/python_guard_and_before_call_true_control",
+]
