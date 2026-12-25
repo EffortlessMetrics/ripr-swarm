@@ -49,6 +49,10 @@ behavior, the missing case or assertion, and the related test. Use the available
 code actions to open that test or copy a brief, then make the test edit in your
 editor.
 
+If the status bar reads `ripr: no project found`, the open folder has no project
+file ripr recognizes. Open the project root, or click that item to start anyway
+(a JavaScript project with only `package.json` needs this).
+
 If no diagnostics appear, run `ripr: Show Status`. It shows the selected workspace,
 server, analysis state, and next action. `ripr: Show Output` provides the logs.
 No diagnostics can mean no finding, limited analysis, or a setup problem; read
