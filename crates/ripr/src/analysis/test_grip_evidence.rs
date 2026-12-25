@@ -1597,6 +1597,12 @@ fn evidence_for_seam_with_context<'a>(
     ) {
         missing_discriminators.push(fact);
     }
+    if reach.state == StageState::No
+        && missing_discriminators.is_empty()
+        && let Some(fact) = uncalled_owner_value_discriminator(seam, owner_fn, context.index)
+    {
+        missing_discriminators.push(fact);
+    }
 
     let mut evidence = TestGripEvidence {
         seam_id: seam.id().clone(),
@@ -1710,6 +1716,50 @@ const ERROR_VARIANT_START_REASON: &str = "no related test asserts the exact chan
 /// arm only for a started repair (`agent_seam_packets`).
 pub(crate) const MATCH_ARM_START_REASON: &str =
     "no related test asserts the exact result of the changed match arm";
+
+/// The value fact for a changed return value of a function nothing in the
+/// workspace names (#20755). No test can call such an owner, so the repair is
+/// a new test that pins the value, the same start a changed boundary of such
+/// an owner already gets. Fail-closed on
+/// [`crate::analysis::classify::owner_unreferenced_in_workspace`]: an owner
+/// something names (a caller, an alias, a doc) or that carries a non-inert
+/// attribute emits nothing, and the caller's reach `No` already excludes a
+/// std trait method the language dispatches. Return values only: a match arm or an
+/// error variant of such an owner is refused later for its own reasons, so a
+/// fact for them would claim a start that never comes.
+const UNCALLED_OWNER_START_REASON: &str =
+    "nothing in the workspace calls the changed function, so no test asserts this changed value";
+
+fn uncalled_owner_value_discriminator(
+    seam: &RepoSeam,
+    owner_fn: Option<&FunctionSummary>,
+    index: &RustIndex,
+) -> Option<MissingDiscriminatorFact> {
+    let owner_fn = owner_fn?;
+    let super::seams::RequiredDiscriminator::ReturnValue { description } =
+        seam.required_discriminator()
+    else {
+        return None;
+    };
+    if seam.kind() != SeamKind::ReturnValue
+        || description.trim().is_empty()
+        || is_struct_literal_expression(seam.expression())
+        || names_non_plain_drop_type(owner_fn, seam.expression(), index)
+        // A few-file index cannot rule out a caller elsewhere: its caller's
+        // workspace-wide reading must agree.
+        || index.uncalled_owner_vouch == Some(false)
+        || !crate::analysis::classify::owner_unreferenced_in_workspace(owner_fn, index)
+    {
+        return None;
+    }
+    Some(MissingDiscriminatorFact {
+        value: description.clone(),
+        reason: UNCALLED_OWNER_START_REASON.to_string(),
+        flow_sink: None,
+        shape: DiscriminatorShape::Other,
+        drafted_boundary: None,
+    })
+}
 
 /// The related tests of one seam, aligned by position: each test's grip, its
 /// summary, and whether it passes the changed arm's literal as the matched

@@ -4105,6 +4105,7 @@ fn repair_route_lookup(
             &gap_file,
             &evidence_files,
             seam_index,
+            finding.is_unreferenced_no_static_path(),
             &|seams| {
                 super::repair_card_handoff::seams_a_finding_join_reads(gap, &output.findings, seams)
             },

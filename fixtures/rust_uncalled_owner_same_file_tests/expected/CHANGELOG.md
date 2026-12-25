@@ -577,3 +577,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_uncalled_owner_same_file_tests (49)
+
+Reason:
+RIPR-SPEC-0011 (#20755): an uncalled function's changed return value now has a repair route, so the refusal names the fixture's nested root instead of a missing assertion
+
+Command:
+`cargo xtask goldens bless rust_uncalled_owner_same_file_tests --reason "..."`
+
+Updated:
+- `expected/human.txt`

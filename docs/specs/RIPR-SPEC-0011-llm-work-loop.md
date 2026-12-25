@@ -893,6 +893,20 @@ unreached. On a seam the inventory reads as gripped, a reached gap leads it, and
 its own reason says no test reaches the code and that check prints the repair
 start when it can offer one, never that check offers none.
 
+## Amendment (#20755): the unreferenced start covers a changed return value
+
+The decision above reached only a changed boundary: a boundary seam carries
+its value fact with no test call, while a return-value seam got one only from
+an existing direct test call, which an unreferenced function cannot have. A
+changed plain return value of an owner that
+`owner_unreferenced_in_workspace` admits now carries the fact too (reach
+`no`, no other fact, not a struct literal, no non-plain `Drop` type), so the
+same start applies. The scan is workspace-wide, so an index built from a few
+files never decides it: the route lookup inside `ripr check` passes the
+finding's own `is_unreferenced_no_static_path` reading, and without it the
+fact is withheld. A match arm or error variant of such an owner stays
+no-start for its own reasons. A `fn r#name` is named by `name` as well as `r#name`.
+
 ## Amendment (#12867): no start whose handoff card cannot be produced
 
 A start publishes an attempt and then renders the handoff card, which names the

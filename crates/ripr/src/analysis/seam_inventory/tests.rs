@@ -3544,6 +3544,7 @@ fn filtered_in_file_classification_matches_the_whole_file_for_kept_seams() -> Re
         &lib,
         &evidence,
         &mut None,
+        false,
         &|seams| {
             seams
                 .iter()

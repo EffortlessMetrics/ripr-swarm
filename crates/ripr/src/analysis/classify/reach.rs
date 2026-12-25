@@ -280,6 +280,8 @@ pub(in crate::analysis) fn owner_unreferenced_in_workspace(
     if !owner.attrs.iter().all(inert) || !owner.impl_attrs.iter().all(inert) {
         return false;
     }
+    // `fn r#name` is called as `name(..)` too (#20755).
+    let name = owner.name.strip_prefix("r#").unwrap_or(&owner.name);
     let mut own_file_seen = false;
     for file in index.files().values() {
         let own_file = file.path == owner.file;
@@ -289,7 +291,7 @@ pub(in crate::analysis) fn owner_unreferenced_in_workspace(
                 return false;
             }
         }
-        if !file.source.contains(owner.name.as_str()) {
+        if !file.source.contains(name) {
             continue;
         }
         let mut signature_open = true;
@@ -307,7 +309,7 @@ pub(in crate::analysis) fn owner_unreferenced_in_workspace(
                 }
                 continue;
             }
-            if contains_word(line, &owner.name) {
+            if contains_word(line, name) {
                 return false;
             }
         }

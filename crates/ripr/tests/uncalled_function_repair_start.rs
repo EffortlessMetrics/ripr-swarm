@@ -1,0 +1,196 @@
+//! #20755: a new function nothing in the workspace calls gets a repair start
+//! for its changed return value, as its changed boundary already did.
+//!
+//! Controls: a function something calls, and a neighbouring test that
+//! invokes a macro ripr cannot see through, keep the refusal.
+
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const CARGO_TOML: &str = "[package]\nname = \"dd\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+const TYPE: &str = "pub struct V {\n    pub pre: String,\n}\n\nimpl V {\n";
+const NEW: &str = "    pub fn new() -> Self {\n        V { pre: String::new() }\n    }\n}\n";
+const ADDED: &str =
+    "    pub fn is_prerelease(&self) -> bool {\n        !self.pre.is_empty()\n    }\n\n";
+const CALLER: &str = "    pub fn label(&self) -> &'static str {\n        if self.is_prerelease() { \"pre\" } else { \"rel\" }\n    }\n\n";
+const TESTS: &str = "\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn makes() {\n        assert_eq!(V::new().pre.len(), 0);\n    }\n}\n";
+const TESTS_MACRO: &str = "\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    macro_rules! mystery {\n        ($e:expr) => {\n            $e\n        };\n    }\n\n    #[test]\n    fn makes() {\n        assert_eq!(mystery!(V::new().pre.len()), 0);\n    }\n}\n";
+const NO_START: &str = "no repair start offered";
+
+struct Repo(PathBuf);
+
+impl Repo {
+    fn create(added: &str, tests: &str) -> Result<Self, String> {
+        Self::create_with(added, tests, &[])
+    }
+
+    fn create_with(added: &str, tests: &str, extra: &[(&str, &str)]) -> Result<Self, String> {
+        Self::create_from("", added, tests, extra)
+    }
+
+    fn create_from(
+        old: &str,
+        added: &str,
+        tests: &str,
+        extra: &[(&str, &str)],
+    ) -> Result<Self, String> {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "ripr-uncalled-start-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&root).map_err(|e| e.to_string())?;
+        let repo = Self(root);
+        std::fs::create_dir_all(repo.0.join("src")).map_err(|e| e.to_string())?;
+        repo.write(".gitignore", "/target/\n")?;
+        repo.write("Cargo.toml", CARGO_TOML)?;
+        repo.write("src/lib.rs", &format!("{TYPE}{old}{NEW}{tests}"))?;
+        for (name, text) in extra {
+            repo.write(name, text)?;
+        }
+        repo.git(&["-c", "init.templateDir=", "init", "-q"])?;
+        repo.git(&["config", "user.email", "t@example.com"])?;
+        repo.git(&["config", "user.name", "t"])?;
+        repo.git(&["config", "commit.gpgSign", "false"])?;
+        repo.git(&["add", "-A"])?;
+        repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "base"])?;
+        repo.write("src/lib.rs", &format!("{TYPE}{added}{NEW}{tests}"))?;
+        repo.git(&["commit", "-q", "--no-gpg-sign", "-am", "change"])?;
+        Ok(repo)
+    }
+
+    fn write(&self, name: &str, text: &str) -> Result<(), String> {
+        std::fs::write(self.0.join(name), text).map_err(|e| e.to_string())
+    }
+
+    fn git(&self, args: &[&str]) -> Result<(), String> {
+        let output = Command::new("git")
+            .current_dir(&self.0)
+            .args(args)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ))
+        }
+    }
+
+    fn ripr(&self, args: &[&str]) -> Result<String, String> {
+        let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .current_dir(&self.0)
+            .args(args)
+            .output()
+            .map_err(|e| e.to_string())?;
+        Ok(format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ))
+    }
+
+    fn check(&self) -> Result<String, String> {
+        self.ripr(&["check", "--base", "HEAD~1"])
+    }
+
+    /// The printed `ripr repair <id> ..` command, run as printed.
+    fn run_printed_repair(&self, check: &str) -> Result<String, String> {
+        let line = check
+            .lines()
+            .map(str::trim)
+            .find(|line| line.starts_with("ripr repair "))
+            .ok_or_else(|| format!("no repair command printed\n{check}"))?;
+        let args: Vec<&str> = line.split_whitespace().skip(1).collect();
+        self.ripr(&args)
+    }
+}
+
+impl Drop for Repo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn offers_repair_start(check: &str) -> bool {
+    check
+        .lines()
+        .any(|line| line.trim_start().starts_with("ripr repair "))
+}
+
+#[test]
+fn uncalled_function_return_value_gets_a_repair_start() -> Result<(), String> {
+    let repo = Repo::create(ADDED, TESTS)?;
+    let check = repo.check()?;
+    assert!(
+        check.contains("Static exposure: no path"),
+        "precondition: nothing calls the new function\n{check}"
+    );
+    assert!(offers_repair_start(&check), "{check}");
+    assert!(!check.contains(NO_START), "{check}");
+    // The command check prints is one `ripr repair` accepts.
+    let repair = repo.run_printed_repair(&check)?;
+    assert!(repair.contains("Repair prepared for seam"), "{repair}");
+    Ok(())
+}
+
+/// The route lookup in `check` reads a few files only. A caller in a file it
+/// does not read must still keep the refusal.
+#[test]
+fn caller_in_another_file_keeps_the_refusal() -> Result<(), String> {
+    const OTHER: &str = "pub fn label(v: &crate::V) -> &'static str {\n    if v.is_prerelease() { \"pre\" } else { \"rel\" }\n}\n";
+    let repo = Repo::create_with(
+        ADDED,
+        &format!("\npub mod other;\n{TESTS}"),
+        &[("src/other.rs", OTHER)],
+    )?;
+    let check = repo.check()?;
+    assert!(check.contains(NO_START), "{check}");
+    assert!(!offers_repair_start(&check), "{check}");
+    Ok(())
+}
+
+/// `fn r#name` is called as `name(..)`: the bare spelling is a caller. The
+/// function and its caller exist at the base, so the changed return value is
+/// the only finding and the route lookup is about it.
+#[test]
+fn raw_identifier_function_called_by_its_bare_name_keeps_the_refusal() -> Result<(), String> {
+    const OLD: &str =
+        "    pub fn r#is_prerelease(&self) -> bool {\n        self.pre.len() > 1\n    }\n\n";
+    const RAW: &str =
+        "    pub fn r#is_prerelease(&self) -> bool {\n        !self.pre.is_empty()\n    }\n\n";
+    const OTHER: &str = "pub fn label(v: &crate::V) -> &'static str {\n    if v.is_prerelease() { \"pre\" } else { \"rel\" }\n}\n";
+    let tests = format!("\npub mod other;\n{TESTS}");
+    let repo = Repo::create_from(OLD, RAW, &tests, &[("src/other.rs", OTHER)])?;
+    let check = repo.check()?;
+    assert!(
+        check.contains("src/lib.rs:7"),
+        "precondition: the finding is the changed return value\n{check}"
+    );
+    assert!(!offers_repair_start(&check), "{check}");
+    let repair = repo.ripr(&["repair"])?;
+    assert!(!repair.contains("Repair prepared for seam"), "{repair}");
+    Ok(())
+}
+
+#[test]
+fn called_function_keeps_the_refusal() -> Result<(), String> {
+    let repo = Repo::create(&format!("{ADDED}{CALLER}"), TESTS)?;
+    let check = repo.check()?;
+    assert!(check.contains(NO_START), "{check}");
+    assert!(!offers_repair_start(&check), "{check}");
+    Ok(())
+}
+
+#[test]
+fn neighbouring_opaque_macro_keeps_the_refusal() -> Result<(), String> {
+    let repo = Repo::create(ADDED, TESTS_MACRO)?;
+    let check = repo.check()?;
+    assert!(check.contains(NO_START), "{check}");
+    assert!(!offers_repair_start(&check), "{check}");
+    Ok(())
+}
