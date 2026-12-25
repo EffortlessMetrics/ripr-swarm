@@ -516,6 +516,7 @@ mod helper_assertions;
 mod literal_patch;
 mod module_callees;
 mod receiver_attribute_calls;
+mod result_unread_store;
 mod same_class_callees;
 mod static_limits;
 mod str_affix_guard;
