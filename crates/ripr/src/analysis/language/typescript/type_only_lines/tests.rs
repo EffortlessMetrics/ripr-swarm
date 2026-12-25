@@ -30,11 +30,11 @@ fn a_line_inside_a_wrapped_type_holds_no_behavior() {
         ),
         (
             "const limits = {\n  low: 1,\n} as {\n  low: number\n}\n",
-            vec!["low: number"],
+            vec!["low: number", "}"],
         ),
         (
             "function f() {\n  type Mode =\n    | 'a'\n    | 'b'\n    | 'c'\n  return 1\n}\n",
-            vec!["| 'a'", "| 'b'", "| 'c'"],
+            vec!["type Mode =", "| 'a'", "| 'b'", "| 'c'"],
         ),
     ] {
         assert_eq!(type_only(source), expected, "{source}");
