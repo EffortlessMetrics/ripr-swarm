@@ -46,6 +46,71 @@ pub(crate) struct ConfigOverride {
     pub nested_package_dirs: Vec<String>,
 }
 
+impl ConfigOverride {
+    /// The selector as `("crate" | "path", value)`, for `config show` (#20509).
+    pub(crate) fn selector_parts(&self) -> (&'static str, &str) {
+        match &self.selector {
+            OverrideSelector::Crate(name) => ("crate", name),
+            OverrideSelector::Path(pattern) => ("path", pattern),
+        }
+    }
+
+    /// The keys this row sets, as `(dotted key, value)` pairs in the order
+    /// the reference table lists them, for `config show` (#20509).
+    pub(crate) fn set_keys(&self) -> Vec<(String, &'static str)> {
+        let mut settings = Vec::new();
+        if let Some(severity) = &self.severity {
+            let findings = &severity.findings;
+            for (name, value) in [
+                ("exposed", findings.exposed),
+                ("weakly_exposed", findings.weakly_exposed),
+                ("reachable_unrevealed", findings.reachable_unrevealed),
+                ("no_static_path", findings.no_static_path),
+                ("infection_unknown", findings.infection_unknown),
+                ("propagation_unknown", findings.propagation_unknown),
+                ("static_unknown", findings.static_unknown),
+            ] {
+                if let Some(value) = value {
+                    settings.push((format!("severity.findings.{name}"), value.as_str()));
+                }
+            }
+            let seams = &severity.seams;
+            for (name, value) in [
+                ("strongly_gripped", seams.strongly_gripped),
+                ("weakly_gripped", seams.weakly_gripped),
+                ("ungripped", seams.ungripped),
+                ("reachable_unrevealed", seams.reachable_unrevealed),
+                ("activation_unknown", seams.activation_unknown),
+                ("propagation_unknown", seams.propagation_unknown),
+                ("observation_unknown", seams.observation_unknown),
+                ("discrimination_unknown", seams.discrimination_unknown),
+                ("opaque", seams.opaque),
+                ("intentional", seams.intentional),
+                ("suppressed", seams.suppressed),
+            ] {
+                if let Some(value) = value {
+                    settings.push((format!("severity.seams.{name}"), value.as_str()));
+                }
+            }
+        }
+        if let Some(oracles) = &self.oracles {
+            for (name, value) in [
+                ("snapshot_strength", &oracles.snapshot_strength),
+                (
+                    "mock_expectation_strength",
+                    &oracles.mock_expectation_strength,
+                ),
+                ("broad_error_strength", &oracles.broad_error_strength),
+            ] {
+                if let Some(value) = value {
+                    settings.push((format!("oracles.{name}"), value.as_str()));
+                }
+            }
+        }
+        settings
+    }
+}
+
 /// Workspace package identity used to resolve `crate = "..."` selectors.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct WorkspaceCrate {
