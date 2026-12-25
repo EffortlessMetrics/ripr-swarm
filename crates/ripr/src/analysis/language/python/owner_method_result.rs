@@ -162,7 +162,7 @@ pub(super) fn with_owner_body<T>(
 
 /// The body of the innermost function named like `owner` whose span holds
 /// `line`, searching classes and nested functions.
-fn owner_function_body<'a>(
+pub(super) fn owner_function_body<'a>(
     stmts: &'a [Stmt],
     owner: &PythonOwner,
     line: usize,

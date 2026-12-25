@@ -43,6 +43,7 @@
 //! either direction; the verdict stays with the existing oracle rules and the
 //! finding carries a named `boundary_activation: unresolved` limitation.
 
+pub(super) mod identity_swap;
 pub(super) mod predicate_edit;
 pub(super) mod splat_length;
 

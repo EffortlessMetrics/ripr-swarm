@@ -1833,6 +1833,20 @@ fn classify_change_for_owner_inner<'a>(
         .and_then(|old| super::connective_swap::swapped_connective(old, line_text))
         .is_some();
     let property_gap_note = property_member_gap.clone();
+    // #20843: `==` and `is` agree on every value the strong calls show.
+    let identity_gap = (static_limit.is_none() && no_behavior.sole_line_replacement)
+        .then_some(old_line_text.zip(owner_source))
+        .flatten()
+        .and_then(|(old, source)| {
+            super::boundary::identity_swap::same_object_gap(
+                (line, line_text, old),
+                owner,
+                source,
+                &related_candidates,
+                &focus,
+            )
+        });
+    let property_member_gap = property_member_gap.or(identity_gap);
     let boundary = membership_gap.or(property_member_gap).or_else(|| {
         (static_limit.is_none()
             && !connective_swap_only

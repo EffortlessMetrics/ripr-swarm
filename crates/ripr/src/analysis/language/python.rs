@@ -1040,6 +1040,12 @@ struct PythonTest {
     /// and so never run (#19498). Named by the repair card and next step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     taken_exit: Option<oracles::taken_exit::TakenExit>,
+    /// The pytest configuration may turn a warning into a failure
+    /// (`filterwarnings = error`, `-W`), so an edit that only adds a
+    /// `SyntaxWarning` fails every test (#20843). Filled by the workspace
+    /// pass (`collection_config.rs`); `false` until then.
+    #[serde(skip)]
+    warning_may_fail: bool,
 }
 
 impl PythonTest {
