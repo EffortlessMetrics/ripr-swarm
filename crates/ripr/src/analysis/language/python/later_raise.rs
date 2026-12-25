@@ -22,57 +22,92 @@
 //! Known limit: a property or operator overload that raises the pinned
 //! message from a plain attribute read or arithmetic is not seen.
 
-use super::source_facts::parse_module_result;
+use super::module_parse::parse_module_shared;
 use rustpython_parser::ast::{Mod, Ranged, Stmt};
 use std::path::Path;
 
 /// Whether nothing from the statement at `line` to the end of its function
 /// can raise. `false` is "no opinion".
 pub(super) fn no_raise_can_follow(source: &str, line: usize) -> bool {
-    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<later-raise>"), source) else {
+    // The shared parse is read in place: one changed line reads a handful of
+    // statements, so a copy of the whole tree per line is the cost (#20592).
+    let Ok(module) = parse_module_shared(Path::new("<later-raise>"), source) else {
         return false;
     };
-    let Some((start, end)) = scan_span(&module.body, source, line, None) else {
+    let Mod::Module(module) = &*module else {
+        return false;
+    };
+    let lines = LineIndex::new(source);
+    let Some((start, end)) = scan_span(&module.body, &lines, line, None) else {
         return false;
     };
     source
         .lines()
-        .enumerate()
-        .filter(|(index, _)| (start..=end).contains(&(index + 1)))
-        .all(|(_, text)| !line_can_raise(text))
+        .skip(start.saturating_sub(1))
+        .take((end + 1).saturating_sub(start))
+        .all(|text| !line_can_raise(text))
+}
+
+/// Where each line break of one source sits, read once per question so a
+/// statement's line is a search instead of a count from the top of the file.
+struct LineIndex<'a> {
+    source: &'a str,
+    breaks: Vec<usize>,
+}
+
+impl<'a> LineIndex<'a> {
+    fn new(source: &'a str) -> Self {
+        Self {
+            source,
+            breaks: source.match_indices('\n').map(|(at, _)| at).collect(),
+        }
+    }
+
+    /// The 1-based line of byte `offset`. An offset that is not a character
+    /// boundary of the source, or is past its end, reads as line 1.
+    fn line_of(&self, offset: usize) -> usize {
+        if !self.source.is_char_boundary(offset) {
+            return 1;
+        }
+        self.breaks.partition_point(|at| *at < offset) + 1
+    }
+
+    fn end_line(&self, stmt: &Stmt) -> usize {
+        self.line_of(stmt.end().to_usize().saturating_sub(1))
+    }
 }
 
 /// The first line of the simple statement or compound header holding `line`
 /// and the last line of the innermost function around it.
 fn scan_span(
     body: &[Stmt],
-    source: &str,
+    lines: &LineIndex<'_>,
     line: usize,
     function_end: Option<usize>,
 ) -> Option<(usize, usize)> {
     let stmt = body.iter().find(|stmt| {
-        (line_of(source, stmt.start().to_usize())..=end_line(source, stmt)).contains(&line)
+        (lines.line_of(stmt.start().to_usize())..=lines.end_line(stmt)).contains(&line)
     })?;
-    let first = line_of(source, stmt.start().to_usize());
+    let first = lines.line_of(stmt.start().to_usize());
     let inner = |body: &[Stmt]| -> bool {
         body.first().zip(body.last()).is_some_and(|(head, tail)| {
-            (line_of(source, head.start().to_usize())..=end_line(source, tail)).contains(&line)
+            (lines.line_of(head.start().to_usize())..=lines.end_line(tail)).contains(&line)
         })
     };
     match stmt {
         Stmt::FunctionDef(def) if inner(&def.body) => {
-            scan_span(&def.body, source, line, Some(end_line(source, stmt)))
+            scan_span(&def.body, lines, line, Some(lines.end_line(stmt)))
         }
         Stmt::AsyncFunctionDef(def) if inner(&def.body) => {
-            scan_span(&def.body, source, line, Some(end_line(source, stmt)))
+            scan_span(&def.body, lines, line, Some(lines.end_line(stmt)))
         }
         // A method: the class body is not a function, its methods are.
-        Stmt::ClassDef(def) if inner(&def.body) => scan_span(&def.body, source, line, None),
+        Stmt::ClassDef(def) if inner(&def.body) => scan_span(&def.body, lines, line, None),
         Stmt::If(branch) if inner(&branch.body) => {
-            scan_span(&branch.body, source, line, function_end)
+            scan_span(&branch.body, lines, line, function_end)
         }
         Stmt::If(branch) if inner(&branch.orelse) => {
-            scan_span(&branch.orelse, source, line, function_end)
+            scan_span(&branch.orelse, lines, line, function_end)
         }
         // A decorator, a default or a signature line of a definition, and
         // every body of a loop, `try`, `with` or `match`: no opinion.
@@ -170,18 +205,6 @@ const NON_CALL_KEYWORDS: &[&str] = &[
 fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
         .filter(|word| !word.is_empty())
-}
-
-fn end_line(source: &str, stmt: &Stmt) -> usize {
-    line_of(source, stmt.end().to_usize().saturating_sub(1))
-}
-
-/// The 1-based line of byte `offset` in `source`.
-fn line_of(source: &str, offset: usize) -> usize {
-    source
-        .get(..offset)
-        .map_or(0, |head| head.matches('\n').count())
-        + 1
 }
 
 #[cfg(test)]
