@@ -124,6 +124,8 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
         let (mut old, mut new) = (old, new);
         for file in &files {
             let test = test_scope::TestFile::read(file, &owner.name, allocator)?;
+            test.link(&mut old, &owner.load, allocator)?;
+            test.link(&mut new, &owner.load, allocator)?;
             let from = new.run.next_frame();
             for observed in &file.observed {
                 let before = test.values(observed, &mut old, allocator)?;
@@ -162,8 +164,15 @@ struct Version<'a> {
     owner: Value<'a>,
     name: &'a str,
     facts: facts::FileFacts,
-    /// What the modules the file imports do to their own names.
-    imported: Vec<facts::FileFacts>,
+    /// The owner's file: its path, its frame and its text.
+    path: PathBuf,
+    module: usize,
+    program: &'a Program<'a>,
+    /// What the modules the file and the tests import do to their own names,
+    /// each with its frame.
+    imported: Vec<(usize, facts::FileFacts)>,
+    /// The names the test file at hand imports.
+    test_imports: Vec<(&'a str, Binding<'a>)>,
     /// Literals on the changed line, for the probe inputs.
     literals: facts::LineLiterals,
 }
@@ -203,18 +212,19 @@ impl<'a> Version<'a> {
             name,
             literals: facts::LineLiterals::read(program, line, span),
             facts,
+            path: path.to_path_buf(),
+            module,
+            program,
             imported,
+            test_imports: Vec::new(),
         })
     }
 
     /// Whether every array or object constant the run read is private to its
     /// file and only read there.
     fn keeps_shared(&self) -> bool {
-        // The owner's file has the first frame, and each imported file the
-        // next one.
-        std::iter::once(&self.facts)
-            .chain(&self.imported)
-            .enumerate()
+        std::iter::once((self.module, &self.facts))
+            .chain(self.imported.iter().map(|(frame, facts)| (*frame, facts)))
             .all(|(frame, facts)| {
                 let mut shared = self.run.shared.iter().filter(|(file, _)| *file == frame);
                 shared.all(|(_, name)| facts.only_reads(name) && !facts.exported.contains(*name))

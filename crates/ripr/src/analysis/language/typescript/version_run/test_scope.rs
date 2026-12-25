@@ -14,11 +14,13 @@ pub(super) struct TestFile<'a> {
 /// The scopes around the assertion, outermost first.
 type Scopes<'a> = Vec<Scope<'a>>;
 
-/// One scope around the assertion: the names it holds, or a table that runs
-/// the code below it once for each row.
+/// One scope around the assertion: the names it holds, a table that runs the
+/// code below it once for each row, or a condition.
 enum Scope<'a> {
     Names(Vec<(&'a str, Binding<'a>)>),
     Rows(Rows<'a>),
+    /// The code below runs when the value is truthy, or when it is not.
+    When(&'a Expression<'a>, bool),
 }
 
 struct Rows<'a> {
@@ -140,6 +142,9 @@ impl<'a> TestFile<'a> {
             return None;
         };
         if let Some(Scope::Names(names)) = scopes.first_mut() {
+            if observed.start.is_some() {
+                names.extend(version.test_imports.iter().cloned());
+            }
             for owner in &self.owners {
                 names.push((owner, Binding::Value(version.owner.clone())));
             }
@@ -152,6 +157,17 @@ impl<'a> TestFile<'a> {
         let mut values = Vec::new();
         run_scopes(&scopes, None, &expression.expression, version, &mut values)?;
         Some(values)
+    }
+
+    /// Gives a version the project files this file imports. A name that
+    /// stands for the owner keeps that meaning.
+    pub(super) fn link(
+        &self,
+        version: &mut Version<'a>,
+        load: &Load,
+        allocator: &'a Allocator,
+    ) -> Option<()> {
+        modules::link_test(version, &self.path, self.program, load, allocator)
     }
 
     /// Whether the file leaves every module as it is.
@@ -186,8 +202,15 @@ impl<'a> TestFile<'a> {
         scopes: &mut Scopes<'a>,
     ) -> Option<()> {
         scopes.push(Scope::Names(self.names(statements)));
-        let statement = statements.iter().find(|item| holds(item.span(), at))?;
-        self.enter_statement(statement, at, scopes)
+        for statement in statements {
+            if holds(statement.span(), at) {
+                return self.enter_statement(statement, at, scopes);
+            }
+            if let Some(test) = leaves_when(statement) {
+                scopes.push(Scope::When(test, false));
+            }
+        }
+        None
     }
 
     fn enter_statement(
@@ -205,10 +228,12 @@ impl<'a> TestFile<'a> {
             }
             Statement::BlockStatement(block) => self.enter_statements(&block.body, at, scopes),
             Statement::IfStatement(branch) => {
-                let taken = [Some(&branch.consequent), branch.alternate.as_ref()]
-                    .into_iter()
-                    .flatten()
-                    .find(|taken| holds(taken.span(), at))?;
+                let (taken, wanted) = if holds(branch.consequent.span(), at) {
+                    (&branch.consequent, true)
+                } else {
+                    (branch.alternate.as_ref()?, false)
+                };
+                scopes.push(Scope::When(&branch.test, wanted));
                 self.enter_statement(taken, at, scopes)
             }
             Statement::ForOfStatement(each) if !each.r#await && holds(each.body.span(), at) => {
@@ -353,6 +378,13 @@ fn run_scopes<'a>(
             let frame = version.run.frame(frame, true, names.clone());
             return run_scopes(inner, Some(frame), observed, version, values);
         }
+        Scope::When(test, wanted) => {
+            // A condition that cannot be read leaves the assertion running.
+            return match version.run.value(test, frame?) {
+                Some(value) if value.truthy() != *wanted => Some(()),
+                _ => run_scopes(inner, frame, observed, version, values),
+            };
+        }
         Scope::Rows(rows) => rows,
     };
     let table = if rows.written {
@@ -388,6 +420,23 @@ fn run_scopes<'a>(
         run_scopes(inner, Some(frame), observed, version, values)?;
     }
     Some(())
+}
+
+/// The condition under which `if (..) return;` ends the code after it.
+fn leaves_when<'a>(statement: &'a Statement<'a>) -> Option<&'a Expression<'a>> {
+    let Statement::IfStatement(branch) = statement else {
+        return None;
+    };
+    let last = match &branch.consequent {
+        Statement::BlockStatement(block) => block.body.last()?,
+        only => only,
+    };
+    (branch.alternate.is_none()
+        && matches!(
+            last,
+            Statement::ReturnStatement(_) | Statement::ThrowStatement(_)
+        ))
+    .then_some(&branch.test)
 }
 
 /// The one pattern a loop head declares.

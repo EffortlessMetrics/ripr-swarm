@@ -243,6 +243,17 @@ fn a_pattern_finds_what_javascript_finds() {
 
 /// The reading of one edit: `@@` in `source` stands for `old`, then `new`.
 fn unseen(source: &str, old: &str, new: &str, test: &str, observed: &[&str]) -> Option<Unseen> {
+    versions(source, old, new, test, observed, |_, _| None)
+}
+
+fn versions(
+    source: &str,
+    old: &str,
+    new: &str,
+    test: &str,
+    observed: &[&str],
+    load: impl Fn(&Path, &str) -> Option<(PathBuf, String)> + Send + 'static,
+) -> Option<Unseen> {
     let line = source.lines().position(|line| line.contains("@@"))?;
     let start: usize = source.split_inclusive('\n').take(line).map(str::len).sum();
     let text = source.lines().nth(line)?;
@@ -268,7 +279,7 @@ fn unseen(source: &str, old: &str, new: &str, test: &str, observed: &[&str]) -> 
             new_source: source.replace("@@", new),
             old_line: span(old)?,
             new_line: span(new)?,
-            load: Box::new(|_, _| None),
+            load: Box::new(load),
         },
         vec![ObservingFile {
             path: PathBuf::from("m.test.ts"),
@@ -491,4 +502,56 @@ fn an_edit_that_changes_nothing_is_not_called_unseen() {
     let source = "export function f(n: number) {\n  return @@;\n}\n";
     let test = "import { f } from \"./m\";\nit(\"c\", () => { expect(f(3)).toBe(6); });\n";
     assert!(unseen(source, "n + n", "n * 2", test, &["f(3)"]).is_none());
+}
+
+/// Runs the reading with `src/h.ts` beside the owner's file.
+fn unseen_beside(helper: &str, test: &str, observed: &str) -> bool {
+    let helper = helper.to_string();
+    let source = "export function f(a: number, b: number) {\n  return a @@ b;\n}\n";
+    let test = format!("import {{ f }} from \"./m\";\n{test}");
+    versions(source, "+", "-", &test, &[observed], move |_, name| {
+        (name == "./h").then(|| (PathBuf::from("h.ts"), helper.clone()))
+    })
+    .is_some()
+}
+
+#[test]
+fn an_assertion_that_never_runs_sees_nothing() {
+    let read = |body: &str| {
+        let test = format!("it(\"t\", () => {{\n  const r = f(1, 2);\n{body}\n}});\n");
+        unseen_beside("", &test, "r")
+    };
+    assert!(read("  if (r === 99) expect(r).toBe(3);"));
+    assert!(read("  if (r) return;\n  expect(r).toBe(3);"));
+    assert!(read("  if (r) {\n    return;\n  }\n  expect(r).toBe(3);"));
+    assert!(read("  if (r) {} else { expect(r).toBe(3); }"));
+    // It runs on one version, on both, or nobody can say.
+    assert!(!read("  if (r === 3) expect(r).toBe(3);"));
+    assert!(!read("  if (r === -1) return;\n  expect(r).toBe(3);"));
+    assert!(!read("  if (!r) return;\n  expect(r).toBe(3);"));
+    assert!(!read("  if (process.env.CI) expect(r).toBe(3);"));
+}
+
+#[test]
+fn a_helper_of_the_test_runs_with_the_version_under_test() {
+    let read = |helper: &str, observed: &str| {
+        let test = format!(
+            "import {{ h }} from \"./h\";\nit(\"t\", () => {{ expect({observed}).toBe(3); }});\n"
+        );
+        unseen_beside(helper, &test, observed)
+    };
+    let second = "export const h = (_: number, b: number) => b;\n";
+    assert!(read(second, "h(f(1, 2), 3)"));
+    assert!(!read(second, "h(3, f(1, 2))"));
+    let kind = "export const h = (g: unknown) => (typeof g === \"function\" ? 3 : 0);\n";
+    assert!(!read(kind, "h(() => f(1, 2))"));
+    assert!(!read(
+        "export const h = (g: () => number) => g();\n",
+        "h(() => f(1, 2))"
+    ));
+    // A helper file that this reader cannot follow gives no answer.
+    assert!(!read(
+        "import { x } from \"p\";\nexport const h = x;\n",
+        "h(f(1, 2), 3)"
+    ));
 }

@@ -114,6 +114,14 @@ impl<'a> Run<'a> {
         Some(())
     }
 
+    /// The names the scope in `frame` holds.
+    pub(super) fn names_of(&self, frame: usize) -> Vec<(&'a str, Binding<'a>)> {
+        self.frames
+            .get(frame)
+            .map(|scope| scope.names.clone())
+            .unwrap_or_default()
+    }
+
     /// The value the module in `frame` exports as `name`.
     fn exported(&mut self, frame: usize, name: &str, depth: usize) -> Option<Value<'a>> {
         self.step()?;

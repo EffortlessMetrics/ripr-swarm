@@ -19,10 +19,42 @@ pub(super) fn link<'a>(
     program: &'a Program<'a>,
     load: &Load,
     allocator: &'a Allocator,
-) -> Option<Vec<facts::FileFacts>> {
+) -> Option<Vec<(usize, facts::FileFacts)>> {
     let mut placed: Vec<Placed<'a>> = vec![(path.to_path_buf(), frame, program)];
     let mut read = Vec::new();
-    let mut at = 0;
+    link_from(run, &mut placed, 0, &mut read, load, allocator)?;
+    Some(read)
+}
+
+/// Links what a test file imports beside the owner: a helper of the project
+/// that reads the owner reads the version under test.
+pub(super) fn link_test<'a>(
+    version: &mut Version<'a>,
+    path: &Path,
+    program: &'a Program<'a>,
+    load: &Load,
+    allocator: &'a Allocator,
+) -> Option<()> {
+    let run = &mut version.run;
+    let frame = run.frame(None, true, Vec::new());
+    let mut placed: Vec<Placed<'a>> = vec![
+        (version.path.clone(), version.module, version.program),
+        (path.to_path_buf(), frame, program),
+    ];
+    link_from(run, &mut placed, 1, &mut version.imported, load, allocator)?;
+    version.test_imports = run.names_of(frame);
+    Some(())
+}
+
+/// Follows the imports of the modules placed at `at` and later.
+fn link_from<'a>(
+    run: &mut Run<'a>,
+    placed: &mut Vec<Placed<'a>>,
+    mut at: usize,
+    read: &mut Vec<(usize, facts::FileFacts)>,
+    load: &Load,
+    allocator: &'a Allocator,
+) -> Option<()> {
     while let Some((importer, frame, program)) = placed.get(at).cloned() {
         at += 1;
         let mut names = Vec::new();
@@ -39,7 +71,7 @@ pub(super) fn link<'a>(
                 let program = parsed(&file, &text, allocator)?;
                 let facts = facts::FileFacts::read(program, &[]);
                 let frame = run.frame(None, true, steady_names(&program.body, &facts));
-                read.push(facts);
+                read.push((frame, facts));
                 placed.push((file, frame, program));
                 Some(frame)
             };
@@ -109,7 +141,7 @@ pub(super) fn link<'a>(
         }
         run.link_module(frame, names, exports)?;
     }
-    Some(read)
+    Some(())
 }
 
 fn text_of<'a>(name: &str, allocator: &'a Allocator) -> &'a str {
