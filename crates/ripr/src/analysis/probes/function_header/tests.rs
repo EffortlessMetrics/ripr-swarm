@@ -120,3 +120,44 @@ fn removed_lines_that_only_embed_fn_as_a_token_are_not_moved_headers() {
     assert!(!headers.removed_line_is_moved_header("let x = fnv_hash(value);", false));
     assert!(!headers.removed_line_is_moved_header("// fn scaled helper", false));
 }
+
+#[test]
+fn a_header_changed_only_in_visibility_or_lifetimes_is_signature_only() {
+    let base = "fn first(x: &str, y: &str) -> &str {\n    x\n}\n";
+    for changed in [
+        "pub(crate) fn first(x: &str, y: &str) -> &str {\n    x\n}\n",
+        "pub fn first<'a>(x: &'a str, y: &str) -> &'a str {\n    x\n}\n",
+        "fn first<'a, 'b: 'a>(x: &'a str, y: &'b str) -> &'a str {\n    x\n}\n",
+        "fn first(x: &str, y: &str,) -> &str {\n    x\n}\n",
+    ] {
+        let headers = FunctionHeaders::of(Some(changed), Some(base));
+        assert!(headers.is_signature_only_header_line(1), "{changed}");
+        assert!(!headers.is_unchanged_header_line(1), "{changed}");
+        assert!(!headers.is_signature_only_header_line(2), "{changed}");
+        assert!(
+            headers.removed_line_is_signature_only_header("fn first(x: &str, y: &str) -> &str {")
+        );
+    }
+}
+
+#[test]
+fn bounds_types_qualifiers_and_parameters_are_not_signature_only() {
+    let base = "pub fn show<T: std::fmt::Display>(x: T) -> String {\n    x.to_string()\n}\n";
+    for changed in [
+        base.replace("Display", "Debug"),
+        base.replace("<T: std::fmt::Display>", "<T: std::fmt::Display + Clone>"),
+        base.replace("pub fn", "pub async fn"),
+        base.replace("pub fn", "pub const fn"),
+        base.replace("(x: T)", "(x: T, _y: u8)"),
+        base.replace("-> String", "-> Box<str>"),
+        base.replace(") -> String {", ") -> String\nwhere\n    T: Clone,\n{"),
+    ] {
+        let headers = FunctionHeaders::of(Some(&changed), Some(base));
+        for line in 1..=4 {
+            assert!(!headers.is_signature_only_header_line(line), "{changed}");
+        }
+        assert!(!headers.removed_line_is_signature_only_header(
+            "pub fn show<T: std::fmt::Display>(x: T) -> String {"
+        ));
+    }
+}

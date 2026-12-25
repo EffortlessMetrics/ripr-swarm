@@ -500,6 +500,15 @@ pub(crate) fn probes_for_file_with_relations(
             )
         })
         .unwrap_or_default();
+    // #21212: trait method declarations, empty traits and marker impls in
+    // the new source, which declare but do no work of their own.
+    let declaration_only_lines = {
+        let facts =
+            find_file_facts(index, &changed.path).filter(|facts| !facts.used_lexical_fallback);
+        super::declaration_only::DeclarationOnlyLines::of(
+            facts.as_ref().map(|facts| facts.source.as_ref()),
+        )
+    };
     let function_headers_for = |line: usize| {
         let function = find_owner_function(index, &changed.path, line)?;
         let open_line = signature_open_line(index, &changed.path, function, line, &signature_cx)?;
@@ -572,6 +581,13 @@ pub(crate) fn probes_for_file_with_relations(
         // #17366: a header git re-aligned but whose tokens match base (its
         // `where` clause included) is not a changed declaration.
         if headers.is_some_and(|headers| headers.is_unchanged_header_line(added.new_side_line)) {
+            continue;
+        }
+        // #21212: a header that changed only in visibility or lifetimes, or a
+        // line of a declaration-only item, gives a test nothing to observe.
+        if headers.is_some_and(|headers| headers.is_signature_only_header_line(added.new_side_line))
+            || declaration_only_lines.contains(added.new_side_line)
+        {
             continue;
         }
         if opens_new_function_with_added_body(index, changed, added_index, &signature_cx, headers) {
@@ -1269,6 +1285,9 @@ pub(crate) fn probes_for_file_with_relations(
                 .iter()
                 .any(|added| added.text.trim() == text.trim()),
         ) {
+            continue;
+        }
+        if file_function_headers.removed_line_is_signature_only_header(text) {
             continue;
         }
         if removed_line_is_preserved_function_closer(

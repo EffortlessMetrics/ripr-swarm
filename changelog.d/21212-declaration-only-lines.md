@@ -1,0 +1,2 @@
+<!-- section: Changed -->
+- Rust lines that only declare, with nothing a test could run, no longer get a finding: a trait method without a body, an empty trait, a marker `impl` such as `unsafe impl Send for X {}`, and a function header that changed only in visibility or lifetimes. Default methods, constants, `Drop` and `Deref` impls, empty impls of traits with default methods, and changed bounds keep their findings (#21212).

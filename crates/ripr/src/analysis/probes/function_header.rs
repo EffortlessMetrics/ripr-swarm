@@ -35,6 +35,11 @@ pub(super) struct FunctionHeaders {
     unchanged_names: BTreeSet<String>,
     /// Names of functions that exist in the new file but not at base (#17366).
     absent_at_base_names: BTreeSet<String>,
+    /// Header lines whose tokens differ from base only in visibility or
+    /// lifetimes, which no running test can observe (#21212).
+    signature_only: BTreeSet<usize>,
+    /// Names of those functions (#21212).
+    signature_only_names: BTreeSet<String>,
 }
 
 impl FunctionHeaders {
@@ -57,6 +62,13 @@ impl FunctionHeaders {
                     out.unchanged.extend(header.lines.iter().copied());
                     out.unchanged_names.insert(name.clone());
                 }
+                Some([base])
+                    if !header.tokens.is_empty()
+                        && base.behavior_tokens == header.behavior_tokens =>
+                {
+                    out.signature_only.extend(header.lines.iter().copied());
+                    out.signature_only_names.insert(name.clone());
+                }
                 None => {
                     out.absent_at_base.extend(header.lines.iter().copied());
                     out.absent_at_base_names.insert(name.clone());
@@ -71,6 +83,21 @@ impl FunctionHeaders {
     /// same as its base counterpart.
     pub(super) fn is_unchanged_header_line(&self, line: usize) -> bool {
         self.unchanged.contains(&line)
+    }
+
+    /// Whether `line` lies wholly in a header that differs from its base
+    /// counterpart only in visibility or lifetimes (#21212). Bounds, `where`
+    /// clauses, types and qualifiers are not set aside: a changed bound can
+    /// pick another trait's method for the same call.
+    pub(super) fn is_signature_only_header_line(&self, line: usize) -> bool {
+        self.signature_only.contains(&line)
+    }
+
+    /// Whether a removed line is the lone base header line of a function
+    /// whose header changed only in visibility or lifetimes (#21212).
+    pub(super) fn removed_line_is_signature_only_header(&self, removed_text: &str) -> bool {
+        function_name_declared_on_header_line(removed_text)
+            .is_some_and(|name| self.signature_only_names.contains(&name))
     }
 
     /// Whether `line` lies wholly in the header of a function that did not
@@ -155,6 +182,8 @@ fn declared_fn_name(text: &str) -> Option<String> {
 
 struct Header {
     tokens: Vec<String>,
+    /// `tokens` without visibility and lifetimes (#21212).
+    behavior_tokens: Vec<String>,
     /// 1-based lines made only of header text and whitespace.
     lines: Vec<usize>,
 }
@@ -183,6 +212,7 @@ fn headers(source: &str) -> Option<BTreeMap<String, Vec<Header>>> {
                 .or_default()
                 .push(Header {
                     tokens: Vec::new(),
+                    behavior_tokens: Vec::new(),
                     lines: Vec::new(),
                 });
             continue;
@@ -214,7 +244,7 @@ fn header(function: &ast::Fn, source: &str, line_starts: &[usize]) -> Option<Hea
         .first_token()
         .filter(|token| token.kind() == SyntaxKind::L_CURLY)?;
     let end = open.text_range().end();
-    let tokens = function
+    let header_tokens = function
         .syntax()
         .descendants_with_tokens()
         .filter_map(NodeOrToken::into_token)
@@ -223,8 +253,12 @@ fn header(function: &ast::Fn, source: &str, line_starts: &[usize]) -> Option<Hea
                 && token.text_range().start() >= start
                 && token.text_range().end() <= end
         })
+        .collect::<Vec<_>>();
+    let tokens = header_tokens
+        .iter()
         .map(|token| token.text().to_string())
         .collect::<Vec<_>>();
+    let behavior_tokens = behavior_tokens(&header_tokens);
     let (start, end) = (usize::from(start), usize::from(end));
     let first = line_of(line_starts, start);
     let last = line_of(line_starts, end.checked_sub(1)?);
@@ -240,7 +274,62 @@ fn header(function: &ast::Fn, source: &str, line_starts: &[usize]) -> Option<Hea
             !text.is_empty() && before.trim().is_empty() && after.trim().is_empty()
         })
         .collect();
-    Some(Header { tokens, lines })
+    Some(Header {
+        tokens,
+        behavior_tokens,
+        lines,
+    })
+}
+
+/// Header tokens without visibility or lifetimes, with the punctuation they
+/// leave behind (`<>`, a leading or trailing `,`, a dangling `+`) dropped,
+/// so `fn f<'a>(x: &'a str)` reads like `fn f(x: &str)` (#21212). Lifetimes
+/// are erased before code runs and visibility only decides who may call;
+/// neither changes what a call does.
+fn behavior_tokens(tokens: &[ra_ap_syntax::SyntaxToken]) -> Vec<String> {
+    let mut out = tokens
+        .iter()
+        .filter(|token| {
+            token.kind() != SyntaxKind::LIFETIME_IDENT
+                && !token.parent_ancestors().any(|node| {
+                    matches!(
+                        node.kind(),
+                        SyntaxKind::VISIBILITY | SyntaxKind::LIFETIME_PARAM
+                    )
+                })
+        })
+        .map(|token| token.text().to_string())
+        .collect::<Vec<_>>();
+    loop {
+        let before = out.len();
+        let mut kept = Vec::with_capacity(out.len());
+        let mut at = 0;
+        while at < out.len() {
+            let token = out[at].as_str();
+            let next = out.get(at + 1).map(String::as_str);
+            let previous = kept.last().map(String::as_str);
+            if token == "<" && next == Some(">") {
+                at += 2;
+                continue;
+            }
+            let closes = matches!(next, Some(">" | ")" | "," | "{" | "=" | "where"));
+            let opens = matches!(previous, Some("<" | "(" | "," | ":") | None);
+            if (token == "," && (closes || opens)) || (token == "+" && (closes || opens)) {
+                at += 1;
+                continue;
+            }
+            if token == ":" && matches!(next, Some(">" | "," | "{" | "=")) {
+                at += 1;
+                continue;
+            }
+            kept.push(out[at].clone());
+            at += 1;
+        }
+        out = kept;
+        if out.len() == before {
+            return out;
+        }
+    }
 }
 
 /// 1-based line holding byte `offset`.
