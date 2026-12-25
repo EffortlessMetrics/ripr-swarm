@@ -5138,6 +5138,20 @@ assertions. This repair shares the existing callback without that larger migrati
     attribute, the column twice, a `let mut`, a second use of the local, a
     later binding of its name, any `use` inside the test function) keeps
     the reading it had.
+    An owner that calls itself is run again at each such call, each version
+    through its own text (#20229). Given `if n <= 1 { return 1; } n +
+    cut(n - 1)` changed from `n * cut(n - 1)`, `assert_eq!(cut(1), 1);`
+    and `for n in [0, 1] { assert_eq!(cut(n), 1); }` read
+    `weakly_exposed`, and `assert_eq!(cut(4), 24);` stays `exposed`. The
+    owner is a free function without generics whose parameters and
+    result have one integer type of 8 to 64 bits (not `usize` or
+    `isize`), that calls no helper function the fold reads (#18353) and
+    of which the diff replaces one line by one line. Its leading
+    statements are `if C { return E; }`, and its body holds no
+    attribute, no `!` or `-` directly before another, at most 160
+    tokens, 8 `if`s and 8 nested brackets. An owner call that needs more
+    than 12 nested or 64 calls in all has no value. Any other owner
+    keeps the reading it had.
 
 ## Test Mapping
 
@@ -5530,6 +5544,9 @@ assertions. This repair shares the existing callback without that larger migrati
   `fixtures/tail_comparison_boundary`, whose tests pin a free owner's
   unconditional tail.
 
+- Owners that call themselves (#20229):
+  `crates/ripr/tests/recursive_owner_same_value.rs` (inputs that agree,
+  inputs that separate the versions, and owners the fold does not run).
 - Let-bound lone-equality pins (#14085):
   `crates/ripr/tests/let_bound_lone_equality_pin.rs`
   (`a_let_bound_result_compared_by_a_lone_equality_pins_the_owner`,
