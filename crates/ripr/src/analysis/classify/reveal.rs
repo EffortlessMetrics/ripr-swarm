@@ -7181,6 +7181,7 @@ mod cap_contract;
 mod bound_wrapped_operand;
 mod helper_literal_argument;
 mod twin_resolve;
+mod use_tree;
 
 mod owner_selected_expected;
 
@@ -8681,34 +8682,22 @@ pub(super) fn flattened_pub_use_paths(source: &str) -> Vec<UsePath> {
 }
 
 pub(super) fn flatten_use_items(prefix: &str, items: &str, out: &mut Vec<UsePath>) {
-    for item in split_top_level_commas(items) {
-        let item = item.trim();
-        if item.is_empty() {
-            continue;
-        }
-        match item.find('{') {
-            None => {
-                let words = item.split_whitespace().collect::<Vec<_>>();
-                let (path, alias) = match words.iter().position(|word| *word == "as") {
-                    Some(at) => (
-                        words[..at].concat(),
-                        words.get(at + 1).map(|w| w.to_string()),
-                    ),
-                    None => (words.concat(), None),
-                };
-                out.push(UsePath {
-                    path: format!("{prefix}{path}"),
-                    alias,
-                });
-            }
-            Some(open) => {
-                if let Some(close) = matching_brace_close(item, open) {
-                    let head = item[..open].split_whitespace().collect::<String>();
-                    flatten_use_items(&format!("{prefix}{head}"), &item[open + 1..close], out);
-                }
-            }
-        }
-    }
+    // #20789: an explicit stack, so a deeply nested tree cannot overflow.
+    use_tree::walk_use_items(prefix, items, |prefix, item| {
+        let words = item.split_whitespace().collect::<Vec<_>>();
+        let (path, alias) = match words.iter().position(|word| *word == "as") {
+            Some(at) => (
+                words[..at].concat(),
+                words.get(at + 1).map(|w| w.to_string()),
+            ),
+            None => (words.concat(), None),
+        };
+        out.push(UsePath {
+            path: format!("{prefix}{path}"),
+            alias,
+        });
+        false
+    });
 }
 
 /// #3731 review (F11, F22): whether the related test's file imports the
@@ -9211,27 +9200,10 @@ fn file_imports_own_item_mode(
 /// brace-less item is its terminal segment (respecting `as` renames), and
 /// brace-list items recurse.
 fn use_items_bind(items: &str, callee: &str, mode: ImportMatch) -> bool {
-    for item in split_top_level_commas(items) {
-        let item = item.trim();
-        if item.is_empty() {
-            continue;
-        }
-        match item.find('{') {
-            None => {
-                if braceless_item_binds(item, callee, mode) {
-                    return true;
-                }
-            }
-            Some(open) => {
-                if let Some(close) = matching_brace_close(item, open)
-                    && use_items_bind(&item[open + 1..close], callee, mode)
-                {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    // #20789: an explicit stack, so a deeply nested tree cannot overflow.
+    use_tree::walk_use_items("", items, |_, item| {
+        braceless_item_binds(item, callee, mode)
+    })
 }
 
 /// The binding name of a brace-less import item: its terminal `::`
@@ -9264,24 +9236,6 @@ fn split_top_level_commas(items: &str) -> Vec<&str> {
     }
     out.push(&items[start..]);
     out
-}
-
-/// The byte offset of the `}` closing the `{` at `open`, or `None`.
-fn matching_brace_close(text: &str, open: usize) -> Option<usize> {
-    let mut depth = 0i32;
-    for (index, character) in text[open..].char_indices() {
-        match character {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(open + index);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 /// Whether the changed expression is a wrapper error seam: a `map_err`
