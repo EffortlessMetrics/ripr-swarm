@@ -327,12 +327,9 @@ pub(crate) fn lookup_python_gap_start(
     };
     match validate_agent_gap_record_repair_packet(&record, Path::new(root)) {
         Ok(()) => GapStartLookup::Ready(Box::new(record)),
-        Err(reason) => {
-            eprintln!("DEBUG-PY-GATE-REFUSAL: {reason}");
-            GapStartLookup::NotReady {
-                reason: python_not_ready_reason(finding, &record, reason),
-            }
-        }
+        Err(reason) => GapStartLookup::NotReady {
+            reason: python_not_ready_reason(finding, &record, reason),
+        },
     }
 }
 

@@ -2594,6 +2594,96 @@ fn repair_packet_rejects_garbage_verify_command() -> Result<(), String> {
     proof
 }
 
+/// Every Python and TypeScript record names its preview tier as a static
+/// limit. That is a disclosure, so it must not stop a bounded repair; any
+/// other limit still must.
+#[test]
+fn repair_packet_starts_with_a_preview_tier_and_refuses_a_real_limit() -> Result<(), String> {
+    let (root, cleanup) = repair_packet_root()?;
+    let proof = (|| -> Result<(), String> {
+        for kind in ["python_preview", "typescript_preview"] {
+            let mut record = repair_ready_pricing_record()?;
+            record.static_limit_kind = Some(kind.to_string());
+            record.static_limits = vec![serde_json::json!({"kind": format!("{kind}_limit")})];
+            validate_agent_gap_record_repair_packet(&record, &root)
+                .map_err(|error| format!("{kind} must still start: {error}"))?;
+        }
+        let mut limited = repair_ready_pricing_record()?;
+        limited.static_limit_kind = Some("unresolved_test_boundary".to_string());
+        let mut limited_entry = repair_ready_pricing_record()?;
+        limited_entry.static_limit_kind = Some("python_preview".to_string());
+        limited_entry.static_limits = vec![serde_json::json!({"kind": "unresolved_test_boundary"})];
+        for record in [limited, limited_entry] {
+            let error = match validate_agent_gap_record_repair_packet(&record, &root) {
+                Ok(()) => return Err("a blocking static limit must not start".to_string()),
+                Err(error) => error,
+            };
+            assert!(
+                error.contains("static limits block"),
+                "unexpected refusal: {error}"
+            );
+        }
+        Ok(())
+    })();
+    cleanup();
+    proof
+}
+
+/// `python -m unittest` and `manage.py test` name a module, not a path.
+#[test]
+fn a_python_module_selector_names_its_test_file() {
+    let surface = "tests/test_risk.py";
+    for command in [
+        "python -m unittest tests.test_risk.RiskTests.test_high",
+        "python manage.py test tests.test_risk",
+        "python -m pytest tests/test_risk.py::test_high",
+    ] {
+        assert!(text_names_surface(command, surface), "{command}");
+    }
+    for command in [
+        "python -m unittest tests.test_risky.RiskTests.test_high",
+        "python -m unittest other.tests.test_risk.RiskTests",
+        "python -m unittest",
+        "echo hi",
+    ] {
+        assert!(!text_names_surface(command, surface), "{command}");
+    }
+    assert!(!text_names_surface(
+        "cargo test tests.pricing",
+        "tests/pricing.rs"
+    ));
+}
+
+/// A nested project's verify command names the test relative to `verify_cwd`.
+#[test]
+fn repair_packet_binds_a_nested_verify_command_through_its_own_directory() -> Result<(), String> {
+    let (root, cleanup) = repair_packet_root()?;
+    let proof = (|| -> Result<(), String> {
+        let mut record = repair_ready_pricing_record()?;
+        record.verification_commands = vec!["(cd tests && cargo test pricing.rs)".to_string()];
+        assert!(
+            validate_agent_gap_record_repair_packet(&record, &root).is_err(),
+            "a relative name needs a recorded directory"
+        );
+        record.verify_cwd = Some("other".to_string());
+        assert!(
+            validate_agent_gap_record_repair_packet(&record, &root).is_err(),
+            "another project's directory must not bind the surface"
+        );
+        record.verify_cwd = Some("tests".to_string());
+        validate_agent_gap_record_repair_packet(&record, &root)
+            .map_err(|error| format!("the nested command names the surface: {error}"))?;
+        record.verification_commands = vec!["(cd tests && echo hi)".to_string()];
+        assert!(
+            validate_agent_gap_record_repair_packet(&record, &root).is_err(),
+            "a command that names no surface must not bind"
+        );
+        Ok(())
+    })();
+    cleanup();
+    proof
+}
+
 #[test]
 fn repair_packet_rejects_nonexistent_allowed_edit_surface() -> Result<(), String> {
     let (root, cleanup) = repair_packet_root()?;

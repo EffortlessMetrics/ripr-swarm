@@ -1988,10 +1988,19 @@ pub(crate) fn validate_agent_gap_record_repair_packet(
 /// forgery. A record carrying typed verify specs with no binding at all is
 /// refused even when its legacy displays look complete.
 fn validate_repair_verify_binding(record: &GapRecord, surface: &str) -> Result<(), String> {
-    let displays_binding = record
-        .verification_commands
-        .iter()
-        .any(|command| command.contains(surface));
+    // A nested project's command runs from `verify_cwd` and names the surface
+    // relative to it (`cd backend && pytest tests/test_x.py`).
+    let nested_surface = record
+        .verify_cwd
+        .as_deref()
+        .map(|cwd| cwd.trim_matches('/'))
+        .filter(|cwd| !cwd.is_empty() && *cwd != ".")
+        .and_then(|cwd| surface.strip_prefix(cwd)?.strip_prefix('/'))
+        .filter(|relative| !relative.is_empty());
+    let displays_binding = record.verification_commands.iter().any(|command| {
+        text_names_surface(command, surface)
+            || nested_surface.is_some_and(|relative| text_names_surface(command, relative))
+    });
     if let Some(specs) = record.command_specs.as_ref() {
         if specs.verify.is_empty() {
             return Err(
@@ -2035,10 +2044,38 @@ fn validate_repair_verify_binding(record: &GapRecord, surface: &str) -> Result<(
 
 /// A static limit that blocks locating a bounded edit. Preview evidence-tier
 /// disclosures are not blocking: they name how the finding was established,
-/// not a missing edit surface.
+/// not a missing edit surface. Every Python and TypeScript record carries one:
+/// the record's own kind (`python_preview`, `typescript_preview`) and one entry
+/// per advisory (`python_preview_limit`, `typescript_preview_limit`).
 fn is_blocking_static_limit(kind: &str) -> bool {
     let kind = kind.trim();
-    !kind.is_empty() && !matches!(kind, "python_preview_limit" | "typescript_preview_limit")
+    !kind.is_empty()
+        && kind != crate::output::gap_decision_ledger::PYTHON_PREVIEW_STATIC_LIMIT_KIND
+        && !matches!(
+            kind,
+            "python_preview_limit" | "typescript_preview" | "typescript_preview_limit"
+        )
+}
+
+/// Whether `text` names the test file `surface`, by path or, for a Python file,
+/// by the dotted module `python -m unittest` and `manage.py test` take
+/// (`tests.test_risk.RiskTests.test_high` for `tests/test_risk.py`).
+fn text_names_surface(text: &str, surface: &str) -> bool {
+    if text.contains(surface) {
+        return true;
+    }
+    let Some(module) = surface
+        .strip_suffix(".py")
+        .map(|path| path.replace('/', "."))
+    else {
+        return false;
+    };
+    let continues_name = |c: char| c.is_alphanumeric() || c == '_';
+    !module.is_empty()
+        && text.match_indices(&module).any(|(start, _)| {
+            !text[..start].ends_with(|c: char| continues_name(c) || c == '.')
+                && !text[start + module.len()..].starts_with(continues_name)
+        })
 }
 
 /// Whether a typed command names the allowed edit surface. A command run in a
@@ -2049,7 +2086,7 @@ fn is_blocking_static_limit(kind: &str) -> bool {
 fn spec_names_surface(spec: &crate::domain::CommandSpec, surface: &str) -> bool {
     let normalize = |value: &str| value.replace('\\', "/");
     let surface = normalize(surface);
-    let mentions = |value: &str| normalize(value).contains(&surface);
+    let mentions = |value: &str| text_names_surface(&normalize(value), &surface);
     if mentions(&spec.program) || spec.args.iter().any(|arg| mentions(arg)) {
         return true;
     }
@@ -2065,7 +2102,7 @@ fn spec_names_surface(spec: &crate::domain::CommandSpec, surface: &str) -> bool 
         && spec
             .args
             .iter()
-            .any(|arg| normalize(arg).contains(relative))
+            .any(|arg| text_names_surface(&normalize(arg), relative))
 }
 
 /// The receipt command must name the gap it receipts: the canonical gap id

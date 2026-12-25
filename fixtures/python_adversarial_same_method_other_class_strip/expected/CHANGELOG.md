@@ -778,3 +778,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_adversarial_same_method_other_class_strip (47)
+
+Reason:
+RIPR-SPEC-0028: rebased on main; the related test never runs the changed class, so the repair card is withheld (#19943) and the legend prints after the finding (#17185); the verdict stays weakly_exposed
+
+Command:
+`cargo xtask goldens bless python_adversarial_same_method_other_class_strip --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

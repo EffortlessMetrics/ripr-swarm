@@ -3770,11 +3770,21 @@ fn construct_result_is_observed(text: &str, open_paren_idx: usize) -> bool {
 /// construction whose result is never touched does not qualify either.
 /// This is the alignment-gate counterpart of the bound-receiver rule for
 /// owners whose natural observation shape names no `.method(` call.
+///
+/// A constructor owner (`__init__`, `__new__`, `__post_init__`) runs whenever
+/// the class is constructed, so building the owner class is the owner call
+/// itself, whether the test binds the instance (`c = Config(0)`) or expects
+/// the construction to raise.
 pub(super) fn owner_inline_construction_observed(
     test: &PythonTest,
     owner: &PythonOwner,
     class: &str,
 ) -> bool {
+    if CONSTRUCTOR_DUNDERS.contains(&owner.name.as_str())
+        && test_constructs_class(test, owner, class)
+    {
+        return true;
+    }
     owner_class_locals(test, owner, class).iter().any(|local| {
         let needle = format!("{local}(");
         test.body_text.match_indices(&needle).any(|(idx, _)| {
