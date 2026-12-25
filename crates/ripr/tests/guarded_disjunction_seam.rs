@@ -244,6 +244,20 @@ fn a_suite_without_the_boundary_value_keeps_its_missing_boundary() -> Result<(),
     )
 }
 
+/// A same-file assertion helper's calls join the calling test, but not as
+/// rows the seam observes, so they do not stand for the boundary value.
+#[test]
+fn a_boundary_call_only_in_a_helper_keeps_the_missing_boundary() -> Result<(), String> {
+    expect_grip(
+        &[(
+            "flag || price >= 100",
+            "price >= 100",
+            "assert_eq!(app::cut(5, false), 2);\n    assert_eq!(app::cut(200, false), 1);\n    check_boundary();\n}\n\nfn check_boundary() {\n    assert_eq!(app::cut(100, true), 1);",
+        )],
+        "weakly_gripped",
+    )
+}
+
 /// The #20206 fixture is the pair the issue reports: `check` reads the
 /// boundary unresolved there, so the seam reading the repair route consults
 /// must not call the comparison's boundary held.

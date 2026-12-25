@@ -3684,6 +3684,15 @@ fn activate_evidence(
     // boundary is unresolved here, as in `check`, never credited from rows
     // that miss a guard and never an actionable missing value.
     let boundary = owner_fn.and_then(|owner_fn| predicate_boundary_operand(seam, owner_fn));
+    // Whether the rows above already stand for the boundary value, so that
+    // no missing value is asked for.
+    let boundary_row_credited = boundary_equality_observed
+        || boundary.as_ref().is_some_and(|boundary| {
+            let value = comparable_value(boundary.local_value().unwrap_or(&boundary.token));
+            observed
+                .iter()
+                .any(|fact| comparable_value(&fact.value) == value)
+        });
     let boundary_guard_unheld = owner_fn.and_then(|owner_fn| {
         guarded_boundary_unheld(
             seam,
@@ -3692,6 +3701,7 @@ fn activate_evidence(
             boundary.as_ref(),
             boundary_constant.as_ref(),
             &activation_credited,
+            boundary_row_credited,
         )
     });
     let boundary_equality_observed = boundary_equality_observed && boundary_guard_unheld.is_none();
@@ -4600,6 +4610,7 @@ pub(in crate::analysis) fn boundary_input_unresolved_for_uncalled_owner(
         boundary.as_ref(),
         constant.as_ref(),
         &[],
+        false,
     )
     .is_some()
     {
@@ -5272,6 +5283,7 @@ fn guarded_boundary_unheld(
     boundary: Option<&PredicateBoundaryOperand>,
     constant: Option<&BoundaryConstantOperand>,
     tests: &[&CompactTest<'_>],
+    boundary_row_credited: bool,
 ) -> Option<String> {
     if seam.kind() != SeamKind::PredicateBoundary {
         return None;
@@ -5287,8 +5299,11 @@ fn guarded_boundary_unheld(
         // Read under the same whole-workspace conditions as `check`, and
         // like it only in place of a boundary row of the related tests: a
         // suite with no such row keeps its missing boundary value,
-        // whatever a comment, a string, production code or another crate's
-        // same-named function passes.
+        // whatever a comment, a string, a helper the rows do not read,
+        // production code or another crate's same-named function passes.
+        if !boundary_row_credited {
+            return None;
+        }
         let related_arguments = |at: usize| {
             tests
                 .iter()
