@@ -20,7 +20,7 @@ use std::path::Path;
 /// differ only in the constructor's arguments. Any other statement, a class
 /// expression that differs, a cause that differs or a line that does not
 /// parse is not such an edit.
-pub(super) fn same_class_raise_argument_edit(old: &str, new: &str) -> bool {
+pub(in super::super) fn same_class_raise_argument_edit(old: &str, new: &str) -> bool {
     let (old, new) = (old.trim(), new.trim());
     if old == new {
         return false;

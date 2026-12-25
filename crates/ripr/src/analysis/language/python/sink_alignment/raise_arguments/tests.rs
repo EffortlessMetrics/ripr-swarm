@@ -80,6 +80,46 @@ fn a_test_that_makes_the_owner_raise_keeps_its_credit() -> Result<(), String> {
     Ok(())
 }
 
+/// The limit code of the finding for an edit of the message `replace` raises.
+fn replace_message_edit(test_body: &str) -> Result<(ExposureClass, bool), String> {
+    let finding = classify_line(9, "        raise TypeError(\"a part\")", OWNER, test_body)?;
+    let mocked = finding
+        .static_limit_kind
+        .as_ref()
+        .is_some_and(|kind| *kind == StaticLimitKind::MockedModule);
+    Ok((finding.class, mocked))
+}
+
+#[test]
+fn a_test_that_replaces_the_owner_is_not_named_as_the_test_to_strengthen() -> Result<(), String> {
+    // The stand-in raises, whatever its class, so the edited raise never runs.
+    for (raised, message) in [
+        ("TypeError", "bad part"),
+        ("ValueError", "bad part"),
+        ("KeyError", "other"),
+    ] {
+        let body = format!(
+            "def test_p():\n    def boom():\n        raise {raised}(\"{message}\")\n\n    version = Version()\n    version.replace = boom\n    with pytest.raises({raised}, match=\"{message}\"):\n        version.replace()\n"
+        );
+        assert_eq!(
+            replace_message_edit(&body)?,
+            (ExposureClass::StaticUnknown, true),
+            "{body}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_test_that_leaves_the_owner_in_place_carries_no_stand_in_limit() -> Result<(), String> {
+    // `parse` is replaced, not the changed `replace`.
+    let (_, mocked) = replace_message_edit(
+        "def test_p():\n    version = Version()\n    version.parse = None\n    with pytest.raises(TypeError):\n        version.replace()\n",
+    )?;
+    assert!(!mocked);
+    Ok(())
+}
+
 #[test]
 fn an_edit_inside_the_arguments_of_a_same_class_raise_is_read() {
     for (old, new) in [

@@ -31,6 +31,7 @@ use std::rc::Rc;
 
 mod owner_name_reference;
 mod raise_arguments;
+pub(super) use raise_arguments::same_class_raise_argument_edit;
 mod route_json;
 use route_json::{json_equivalent_keys, reads_response_json};
 /// The visible read-out of the sink-alignment decision. `ripr`'s value over
@@ -1767,7 +1768,7 @@ pub(super) fn sink_alignment_and_rows(
                 // class changes neither whether the raise fires nor which
                 // class it raises, so no line token in an error assertion
                 // observes it (#20640).
-                if raise_arguments::same_class_raise_argument_edit(old, line_text) {
+                if same_class_raise_argument_edit(old, line_text) {
                     Vec::new()
                 } else if changed_line_is_control_flow {
                     // A conditional expression assigned to a function local

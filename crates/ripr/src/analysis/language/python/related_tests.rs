@@ -1917,7 +1917,7 @@ pub(super) fn module_helper_dunder_test_gate(
     )
 }
 
-fn strongest_rank(test: &PythonTest) -> u8 {
+pub(super) fn strongest_rank(test: &PythonTest) -> u8 {
     select_relevant_assertion(&test.assertions, None)
         .assertion()
         .map_or(0, |assertion| assertion.oracle_strength.rank())
