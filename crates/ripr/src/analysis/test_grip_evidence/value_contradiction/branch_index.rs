@@ -7,16 +7,20 @@
 //! Before, each (seam, oracle) pair parsed the owner and walked every `if` of
 //! it, so one owner with many changed branches paid its length squared.
 
-use super::{fold_condition, normalized_expression, parameter_is_rebound_or_mutated};
+use super::{
+    Value, fold_condition, fold_condition_with_bools, normalized_expression,
+    parameter_is_rebound_or_mutated,
+};
 use crate::analysis::syntax::parse_clean_source_file;
 use crate::analysis::syntax::run_memo::{self, Product};
-use ra_ap_syntax::{AstNode, ast, ast::HasName};
+use ra_ap_syntax::{AstNode, SyntaxKind, ast, ast::HasName};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 /// The owner's branch structure, or `None` when the owner cannot be read
 /// (no clean parse, no function or body, a parameter that is not a plain
-/// name, an `if` without a then block). Each of those made the per-pair
+/// name, an `if` without a then block, a body that calls the owner again).
+/// Each of those made the per-pair
 /// answer `None` whatever the call. A rebound or mutated parameter is
 /// recorded per `if` instead, because a `let` in a block that closes before
 /// that `if`'s path shadows nothing its fold reads (#14569).
@@ -56,6 +60,44 @@ struct Enclosing {
     condition: Option<String>,
 }
 
+/// Whether `block` calls a method on the local `name`, also as `(name)`.
+fn calls_a_method_on(block: &ast::BlockExpr, name: &str) -> bool {
+    block
+        .syntax()
+        .descendants()
+        .filter_map(ast::MethodCallExpr::cast)
+        .filter_map(|call| call.receiver())
+        .any(|receiver| {
+            let text = receiver.syntax().text().to_string();
+            text.trim_matches(|ch: char| ch.is_whitespace() || matches!(ch, '(' | ')')) == name
+        })
+}
+
+/// Whether `block`, the body of the function `name`, runs that function again
+/// (`cut(p + 100)`, `Self::cut(..)`, `self.cut(..)`, `.map(cut)`), also inside
+/// a macro. A local that shares the name is told apart by the call.
+fn calls_itself(block: &ast::BlockExpr, name: &str) -> bool {
+    let names_a_local = block
+        .syntax()
+        .descendants()
+        .filter_map(ast::IdentPat::cast)
+        .any(|binding| binding.name().is_some_and(|bound| bound.text() == name));
+    let tokens: Vec<_> = block
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .collect();
+    tokens.iter().enumerate().any(|(at, token)| {
+        token.kind() == SyntaxKind::IDENT
+            && token.text() == name
+            && (!names_a_local
+                || tokens
+                    .get(at + 1)
+                    .is_some_and(|next| matches!(next.text(), "(" | "::" | ":")))
+    })
+}
+
 impl BranchIndex {
     fn read(body: &str) -> Option<Self> {
         #[cfg(test)]
@@ -67,12 +109,22 @@ impl BranchIndex {
             .descendants()
             .find_map(ast::Fn::cast)?;
         let block = function.body()?;
+        // The test's argument is not the one a recursive call folds.
+        if calls_itself(&block, function.name()?.text()) {
+            return None;
+        }
         let mut names = Vec::new();
         for param in function.param_list()?.params() {
             let ast::Pat::IdentPat(ident) = param.pat()? else {
                 return None;
             };
-            names.push(ident.name()?.text().to_string());
+            let name = ident.name()?.text().to_string();
+            // `flag.flip()` may take a `mut` parameter by `&mut self` and leave
+            // it another value than the test passed.
+            if ident.mut_token().is_some() && calls_a_method_on(&block, &name) {
+                return None;
+            }
+            names.push(name);
         }
         // The scoped check only relaxes the unscoped one, so an owner that
         // rebinds nothing anywhere skips the per-`if` walk.
@@ -152,20 +204,38 @@ impl BranchIndex {
         })
     }
 
+    /// Whether exactly one `if` arm holds the seam's text on its line, so
+    /// [`Self::reached`] can answer for some call.
+    pub(super) fn holds(&self, seam_expression: &str, line: usize) -> bool {
+        self.arm_at(seam_expression, line).is_some()
+    }
+
     /// The per-call half: `values` bound to the parameters, `target` the
     /// seam's normalized text and `line` its body-relative line.
     pub(super) fn reached(
         &self,
-        values: Vec<i128>,
+        values: Vec<Value>,
         seam_expression: &str,
         line: usize,
     ) -> Option<bool> {
         if self.names.len() != values.len() {
             return None;
         }
-        let environment: BTreeMap<String, i128> = self.names.iter().cloned().zip(values).collect();
+        let mut ints = BTreeMap::new();
+        let mut bools = BTreeMap::new();
+        for (name, value) in self.names.iter().cloned().zip(values) {
+            match value {
+                Value::Int(value) => {
+                    ints.insert(name, value);
+                }
+                Value::Bool(value) => {
+                    bools.insert(name, value);
+                }
+            }
+        }
+        let fold = |condition: &str| fold_condition_with_bools(condition, &ints, Some(&bools));
         let (indexed, in_then) = self.arm_at(seam_expression, line)?;
-        let condition = fold_condition(indexed.condition.as_ref()?, &environment)?;
+        let condition = fold(indexed.condition.as_ref()?)?;
         let reached = if in_then { condition } else { !condition };
         if !reached {
             return Some(false);
@@ -174,7 +244,7 @@ impl BranchIndex {
             if !enclosing.in_then && !enclosing.in_else {
                 return None;
             }
-            let condition = fold_condition(enclosing.condition.as_ref()?, &environment)?;
+            let condition = fold(enclosing.condition.as_ref()?)?;
             let reached = if enclosing.in_then {
                 condition
             } else {
