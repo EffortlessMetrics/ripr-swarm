@@ -522,13 +522,15 @@ fn test_pairs_boundary_input_with_oracle(
                         activation,
                         scope,
                         &calls_resolve,
-                        ScanEnd {
-                            line: assertion.line,
-                            column: place.map(|(column, _)| column),
-                            rest_end: place.map(|(_, end)| end),
+                        BindingScan {
+                            body: masked,
+                            names,
+                            before: ScanEnd {
+                                line: assertion.line,
+                                column: place.map(|(column, _)| column),
+                                rest_end: place.map(|(_, end)| end),
+                            },
                         },
-                        masked,
-                        names,
                     )
                 },
             )
@@ -1789,6 +1791,13 @@ struct MaskedBody {
     mutable: std::collections::BTreeSet<String>,
 }
 
+/// Which bindings [`boundary_bound_locals`] follows, and to where.
+struct BindingScan<'a> {
+    body: &'a MaskedBody,
+    names: &'a std::collections::BTreeSet<&'a str>,
+    before: ScanEnd,
+}
+
 impl MaskedBody {
     fn of(test: &TestSummary) -> Self {
         let text = crate::analysis::extract::mask_comments_and_strings(&test.body);
@@ -1809,10 +1818,13 @@ fn boundary_bound_locals(
     activation: &ActivationEvidence,
     scope: super::argument_fold::FoldScope<'_>,
     calls_resolve: &dyn Fn(&str, usize) -> bool,
-    before: ScanEnd,
-    masked: &MaskedBody,
-    names: &std::collections::BTreeSet<&str>,
+    scan: BindingScan<'_>,
 ) -> Vec<String> {
+    let BindingScan {
+        body: masked,
+        names,
+        before,
+    } = scan;
     // Last binding of a name wins so `let got = gate(10); let got = gate(100)`
     // does not keep the shadowed boundary result. A post-let mutation
     // (`got = ...`, `got += ...`, `&mut got`) voids the binding fail-closed:
@@ -2494,13 +2506,15 @@ pub(in crate::analysis) fn helper_argument_is_boundary_call(
                             argument_list_activates_boundary(probe, owner, test, args, scope)
                         }))
             },
-            ScanEnd {
-                line,
-                column: Some(column),
-                rest_end: None,
+            BindingScan {
+                body: &MaskedBody::of(test),
+                names: &std::collections::BTreeSet::from([expression]),
+                before: ScanEnd {
+                    line,
+                    column: Some(column),
+                    rest_end: None,
+                },
             },
-            &MaskedBody::of(test),
-            &std::collections::BTreeSet::from([expression]),
         )
         .iter()
         .any(|name| name == expression);
