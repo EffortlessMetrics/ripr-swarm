@@ -232,10 +232,16 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
             timings,
             &mut progress,
         );
-        if result.is_ok()
-            && let Some(sink) = &progress_sink
-        {
-            sink.commit_success();
+        if let Some(sink) = &progress_sink {
+            match &result {
+                Ok(()) => sink.commit_success(),
+                // #20301: failed checks are a completed diagnosis the
+                // document already carries, not a crashed run.
+                Err(CommandError::Decision(_)) => {
+                    AnalysisProgressSink::user_fixable_failure(sink);
+                }
+                Err(_) => {}
+            }
         }
         return result;
     }
@@ -330,9 +336,15 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
     progress.complete();
     // The sink holds the completed terminal until success is committed; a
     // passing run that never commits drops into a `failed` projection
-    // (#17168 review). Failed checks keep the held terminal uncommitted.
-    if passed && let Some(sink) = &progress_sink {
-        sink.commit_success();
+    // (#17168 review). Failed checks are a completed diagnosis whose `!`
+    // lines are already on the screen, so the held terminal is discarded
+    // instead of projecting `ripr progress: failed` under them (#20301).
+    if let Some(sink) = &progress_sink {
+        if passed {
+            sink.commit_success();
+        } else {
+            AnalysisProgressSink::user_fixable_failure(sink);
+        }
     }
 
     if passed {
@@ -1805,6 +1817,15 @@ fn node_modules_runtime_probe(root: &Path) -> (output::doctor::DoctorStatus, Str
             ),
         );
     }
+    // `npm install` in a package that declares no dependency installs
+    // nothing, and a runner such as `node --test` needs no node_modules
+    // (#20301).
+    if package_json_declares_no_dependencies(root) {
+        return (
+            output::doctor::DoctorStatus::Pass,
+            "no dependencies declared in package.json, so there is nothing to install".to_string(),
+        );
+    }
     let install = node_install_command(root);
     (
         output::doctor::DoctorStatus::Fail,
@@ -1813,6 +1834,56 @@ fn node_modules_runtime_probe(root: &Path) -> (output::doctor::DoctorStatus, Str
              launch the project's test runner; install dependencies with `{install}`"
         ),
     )
+}
+
+/// Whether `npm install` has nothing to install for `root`: its own
+/// `package.json` is readable, is not a workspace root and lists no entry
+/// under any dependency key, and the same holds for every `package.json`
+/// above it up to the repository top (a workspace member's runner is usually
+/// declared by a parent). A `pnpm-workspace.yaml` on that path declares
+/// members outside `package.json`, so it answers `false`. Without a
+/// repository top every ancestor is read. An unreadable or malformed
+/// manifest answers `false`, so the missing-`node_modules` line stays.
+fn package_json_declares_no_dependencies(root: &Path) -> bool {
+    if !package_manifest_declares_no_dependencies(&root.join("package.json")) {
+        return false;
+    }
+    let Ok(absolute) = std::path::absolute(root) else {
+        return false;
+    };
+    let top = absolute.ancestors().find(|dir| dir.join(".git").exists());
+    absolute
+        .ancestors()
+        .take_while(|dir| top.is_none_or(|top| dir.starts_with(top)))
+        .all(|dir| {
+            let manifest = dir.join("package.json");
+            !dir.join("pnpm-workspace.yaml").exists()
+                && (dir == absolute
+                    || !manifest.is_file()
+                    || package_manifest_declares_no_dependencies(&manifest))
+        })
+}
+
+fn package_manifest_declares_no_dependencies(manifest: &Path) -> bool {
+    const DEPENDENCY_KEYS: [&str; 4] = [
+        "dependencies",
+        "devDependencies",
+        "optionalDependencies",
+        "peerDependencies",
+    ];
+    let Ok(text) = crate::bounded_input::read_repository_artifact(manifest) else {
+        return false;
+    };
+    let Ok(manifest) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    manifest.is_object()
+        && !crate::config::package_json_declares_workspace(&manifest)
+        && DEPENDENCY_KEYS.iter().all(|key| {
+            manifest
+                .get(key)
+                .is_none_or(|entries| entries.as_object().is_some_and(serde_json::Map::is_empty))
+        })
 }
 
 /// The nearest parent directory of `root`, up to and including the
@@ -1916,14 +1987,25 @@ fn append_missing_primary_runtime_probes(
 ) {
     for (language, tool, hint) in primary_runtime_probes() {
         let enabled_language = enabled.iter().any(|id| id.as_str() == language);
+        // JavaScript source is analyzed by the adapter named `typescript`,
+        // so a JavaScript-only project already carries this Node probe under
+        // its detected language; a second row for the adapter name repeats
+        // the same version (#20301).
+        let same_runtime_family = |found: &str| {
+            found == language || (is_node_language(found) && is_node_language(language))
+        };
         if enabled_language
-            && !probes
-                .iter()
-                .any(|(found, detected_tool, _)| *found == language && *detected_tool == tool)
+            && !probes.iter().any(|(found, detected_tool, _)| {
+                same_runtime_family(found) && *detected_tool == tool
+            })
         {
             probes.push((language, tool, hint));
         }
     }
+}
+
+fn is_node_language(language: &str) -> bool {
+    matches!(language, "typescript" | "javascript")
 }
 
 fn language_runtime_probe_display_line(probe: &output::doctor::DoctorRuntimeProbe) -> String {
