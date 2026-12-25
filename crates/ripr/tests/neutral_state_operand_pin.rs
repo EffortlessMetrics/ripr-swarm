@@ -21,7 +21,7 @@ const FIND: &str =
     "        let (idx, block) = self.blocks.iter().enumerate().find(|&(_, b)| *b != 0)?;\n";
 
 /// `Bits { blocks: vec![8, 0] }`: the first set block is at index 0.
-const ROWS: [Row; 6] = [
+const ROWS: [Row; 7] = [
     Row {
         name: "product",
         parameters: "",
@@ -62,6 +62,17 @@ const ROWS: [Row; 6] = [
         arguments: "",
         expected: "Some(8)",
         exposed: true,
+    },
+    // `idx` is 0, so the product subtracted or added is 0.
+    Row {
+        name: "zero_product",
+        parameters: "",
+        before_tail: FIND,
+        old: "Some(*block as usize - idx * 64)",
+        new: "Some(*block as usize + idx * 64)",
+        arguments: "",
+        expected: "Some(8)",
+        exposed: false,
     },
     // The operand that decides is the literal 1.
     Row {
