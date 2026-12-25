@@ -1,0 +1,21 @@
+{
+  "id": "python_body_guard_test_input_branch_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_body_guard_test_input_branch_control",
+  "vector": "a_branch_on_a_parametrize_argument_keeps_crediting_the_edit",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}
