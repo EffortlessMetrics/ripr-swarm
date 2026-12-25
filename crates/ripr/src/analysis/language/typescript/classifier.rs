@@ -12888,34 +12888,6 @@ fn classify_resolved_owner_once(
             change,
         )];
     }
-    match &render_reading {
-        Some(TsRenderReading::Unseen(missing))
-            if matches!(
-                verdict.class,
-                ExposureClass::Exposed | ExposureClass::WeaklyExposed
-            ) =>
-        {
-            verdict.class = ExposureClass::WeaklyExposed;
-            verdict.discriminate_state = StageState::Weak;
-            verdict.missing = vec![missing.clone()];
-            verdict.next_step = Some(ts_render_unseen_next_step(owner));
-            verdict.input_not_shown = true;
-        }
-        Some(TsRenderReading::Seen(test, assertion))
-            if static_limit.is_none()
-                && !literal_already_expected
-                && matches!(
-                    verdict.class,
-                    ExposureClass::WeaklyExposed | ExposureClass::StaticUnknown
-                ) =>
-        {
-            verdict.class = ExposureClass::Exposed;
-            verdict.observe_state = StageState::Yes;
-            verdict.discriminate_state = StageState::Yes;
-            verdict.missing = vec![ts_render_seen_summary(owner, test, assertion)];
-        }
-        _ => {}
-    }
     // RIPR-SPEC-0246 rule 7: a setup hook that calls the owner outside every
     // test body. It reads an actionable gap, never a credit.
     let hook_owner_unknown = !ladder_exposed
@@ -12940,6 +12912,35 @@ fn classify_resolved_owner_once(
             "A synchronous mocha setup hook calls `{}` outside every test body, and no related test asserts the changed effect through a call it makes; whether a test observes what the hook set is not established either way.",
             owner.name
         )];
+    }
+    match &render_reading {
+        Some(TsRenderReading::Unseen(missing))
+            if matches!(
+                verdict.class,
+                ExposureClass::Exposed | ExposureClass::WeaklyExposed
+            ) =>
+        {
+            verdict.class = ExposureClass::WeaklyExposed;
+            verdict.discriminate_state = StageState::Weak;
+            verdict.missing = vec![missing.clone()];
+            verdict.next_step = Some(ts_render_unseen_next_step(owner));
+            verdict.input_not_shown = true;
+        }
+        Some(TsRenderReading::Seen(test, assertion))
+            if static_limit.is_none()
+                && !literal_already_expected
+                && !hook_owner_unknown
+                && matches!(
+                    verdict.class,
+                    ExposureClass::WeaklyExposed | ExposureClass::StaticUnknown
+                ) =>
+        {
+            verdict.class = ExposureClass::Exposed;
+            verdict.observe_state = StageState::Yes;
+            verdict.discriminate_state = StageState::Yes;
+            verdict.missing = vec![ts_render_seen_summary(owner, test, assertion)];
+        }
+        _ => {}
     }
     // #9874: credit only an exact retry/count witness. All other counted
     // loop shapes continue through the rule 8 abstention below.
