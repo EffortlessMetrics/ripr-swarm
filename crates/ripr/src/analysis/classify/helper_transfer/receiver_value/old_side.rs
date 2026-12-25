@@ -298,22 +298,17 @@ impl Side {
                 _ => {}
             }
         }
-        let (mut standard_imports, mut foreign_imports) = (Names::new(), Names::new());
+        let modules = modules_of(&file);
+        let mut imports = BTreeMap::<Origin, Names>::new();
         for import in file.syntax().descendants().filter_map(ast::Use::cast) {
+            let origin = origin_of_import(&import, &modules);
             let names = imported(&import).into_iter().map(|(name, _)| name);
-            // `use {std::fmt, other::Write};` has no one root.
-            let one_root = import.use_tree().is_some_and(|tree| tree.path().is_some());
-            let mut roots = identifiers(import.syntax());
-            if one_root && roots.next().is_some_and(|root| is_standard_root(&root)) {
-                standard_imports.extend(names);
-            } else {
-                foreign_imports.extend(names);
-            }
+            imports.entry(origin).or_default().extend(names);
         }
         let mut reader = SideReader {
             anchors,
-            standard_imports,
-            foreign_imports,
+            modules,
+            imports,
             self_ty,
             owner: name_of(owner).unwrap_or_default(),
             index,
@@ -357,10 +352,10 @@ struct SideReader<'a> {
     local_traits: Names,
     /// The type's name and its aliases in the file.
     spellings: Names,
-    /// Names the file imports from the crates of [`STANDARD_TRAITS`].
-    standard_imports: Names,
-    /// Names it imports from anywhere else.
-    foreign_imports: Names,
+    /// The modules the file declares.
+    modules: Names,
+    /// The names the file imports, by where each `use` starts.
+    imports: BTreeMap<Origin, Names>,
     /// Inside a module that holds no anchor. What it re-exports and the methods
     /// it gives the type can reach a test; its other items cannot reach the
     /// owner without an import of the module, which counts as a whole then.
@@ -455,14 +450,9 @@ impl SideReader<'_> {
                 return;
             }
             _ if self.apart => return,
-            ast::Item::MacroCall(call) => {
-                let any_name = !call.path().is_some_and(|path| {
-                    matches!(
-                        tokens(path.syntax()).as_str(),
-                        "thread_local" | "std :: thread_local"
-                    )
-                });
-                self.push(node, Kind::InScope { any_name }, tokens(node), all_names());
+            ast::Item::MacroCall(_) => {
+                let kind = Kind::InScope { any_name: true };
+                self.push(node, kind, tokens(node), all_names());
                 return;
             }
             ast::Item::Struct(item) => name_of(item),
@@ -495,12 +485,15 @@ impl SideReader<'_> {
         if self.apart {
             return;
         }
-        let unnamed = name.is_none();
-        if node
-            .descendants()
-            .filter_map(ast::MacroCall::cast)
-            .any(|call| may_expand_to_items(&call, unnamed))
-        {
+        // Any macro may write an `impl`, whatever its name: `assert!` can be
+        // the file's own. One in a function's body is not read, as anywhere
+        // else in the file.
+        if node.descendants().any(|part| {
+            ast::MacroCall::can_cast(part.kind())
+                && !part
+                    .ancestors()
+                    .any(|around| ast::Fn::can_cast(around.kind()))
+        }) {
             let kind = Kind::InScope { any_name: true };
             self.push(node, kind, tokens(node), identifiers(node).collect());
         }
@@ -546,18 +539,30 @@ impl SideReader<'_> {
 
     /// Whether a trait declared in another file may have a method called like
     /// the owner. One the workspace does not declare may, and so may one with a
-    /// macro among its items.
+    /// macro among its items, or a name some file re-exports from another crate.
     fn may_declare_the_owner(&self, name: &str) -> bool {
         let mut declared = false;
         for facts in self.index.files().values() {
-            if !facts.source.contains(name) || !facts.source.contains("trait") {
+            let reads = |word| facts.source.contains(word);
+            if !reads(name) || !(reads("trait") || reads("pub")) {
                 continue;
             }
             let Some(parse) = parse_clean_source_file(&facts.source) else {
                 return true;
             };
-            for found in parse
-                .tree()
+            let file = parse.tree();
+            let modules = modules_of(&file);
+            if file
+                .syntax()
+                .descendants()
+                .filter_map(ast::Use::cast)
+                .filter(|import| import.visibility().is_some())
+                .filter(|import| origin_of_import(import, &modules) == Origin::Unknown)
+                .any(|import| imported(&import).iter().any(|(found, _)| found == name))
+            {
+                return true;
+            }
+            for found in file
                 .syntax()
                 .descendants()
                 .filter_map(ast::Trait::cast)
@@ -582,16 +587,31 @@ impl SideReader<'_> {
         !declared
     }
 
-    /// Whether the implemented trait is one of [`STANDARD_TRAITS`] and not a
-    /// namesake the file imports or spells from another crate.
-    fn is_standard_trait(&self, implemented: &ast::Type, name: &str) -> bool {
-        let mut segments = identifiers(implemented.syntax());
-        let Some(root) = segments.next() else {
-            return false;
+    /// Where the implemented trait comes from, as far as the file spells it. A
+    /// bare name may come from a glob import, so only the standard library's
+    /// own prelude names one with no import, and only where no glob can.
+    fn origin_of(&self, implemented: &ast::Type, name: &str) -> Origin {
+        let root = identifiers(implemented.syntax()).next().unwrap_or_default();
+        let from = |origin: Origin| {
+            self.imports
+                .get(&origin)
+                .is_some_and(|names| names.contains(&root))
         };
-        STANDARD_TRAITS.contains(&name)
-            && !self.foreign_imports.contains(&root)
-            && (root == name || is_standard_root(&root) || self.standard_imports.contains(&root))
+        if from(Origin::Unknown) || (from(Origin::Standard) && from(Origin::Workspace)) {
+            Origin::Unknown
+        } else if from(Origin::Standard) {
+            Origin::Standard
+        } else if from(Origin::Workspace) {
+            Origin::Workspace
+        } else if is_qualified(implemented) {
+            Origin::of(implemented.syntax(), &self.modules)
+        } else if self.local_traits.contains(name) {
+            Origin::Workspace
+        } else if STANDARD_TRAITS.contains(&name) && !glob_import_around(implemented.syntax()) {
+            Origin::Standard
+        } else {
+            Origin::Unknown
+        }
     }
 
     fn read_impl(&mut self, block: &ast::Impl) {
@@ -602,11 +622,15 @@ impl SideReader<'_> {
                 .is_none_or(|target| target.contains(self.self_ty));
             if concerns_type {
                 let name = trait_name(&implemented).unwrap_or_default();
-                if self.local_traits.contains(&name) {
+                let origin = self.origin_of(&implemented, &name);
+                let harmless = match origin {
+                    Origin::Standard => STANDARD_TRAITS.contains(&name.as_str()),
+                    Origin::Workspace => !self.may_declare_the_owner(&name),
+                    Origin::Unknown => false,
+                };
+                if origin == Origin::Workspace && self.local_traits.contains(&name) {
                     self.push(node, Kind::TraitImpl(name), head_of(node), Names::new());
-                } else if !self.is_standard_trait(&implemented, &name)
-                    && self.may_declare_the_owner(&name)
-                {
+                } else if !harmless {
                     let kind = Kind::InScope { any_name: true };
                     self.push(node, kind, head_of(node), Names::new());
                 }
@@ -691,39 +715,73 @@ const STANDARD_TRAITS: [&str; 67] = [
     "Write",
 ];
 
-/// Whether a path that starts with `root` names one of the crates
-/// [`STANDARD_TRAITS`] come from.
-fn is_standard_root(root: &str) -> bool {
-    matches!(root, "std" | "core" | "alloc" | "serde")
+/// Where a path leads, by its first segment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Origin {
+    /// The crates [`STANDARD_TRAITS`] come from.
+    Standard,
+    Workspace,
+    /// Another crate, or a spelling that does not say.
+    Unknown,
 }
 
-/// Whether a macro called in a constant's value may add an `impl`. In a named
-/// constant only a call that stands as a statement does: `vec![..]` and
-/// `concat!(..)` are values. A call in a function's body is not read, as
-/// anywhere else in the file; an `impl` it writes is a known limit.
-fn may_expand_to_items(call: &ast::MacroCall, unnamed: bool) -> bool {
-    let asserts = call
-        .path()
-        .and_then(|path| identifiers(path.syntax()).last())
-        .is_some_and(|name| {
-            matches!(
-                name.as_str(),
-                "assert" | "assert_eq" | "assert_ne" | "debug_assert" | "panic"
-            )
+impl Origin {
+    /// `modules` are the ones the file declares.
+    fn of(path: &SyntaxNode, modules: &Names) -> Self {
+        let Some(root) = code_tokens(path).into_iter().next() else {
+            return Self::Unknown;
+        };
+        let name = plain(root.text());
+        match name.as_str() {
+            "crate" | "self" | "super" => Self::Workspace,
+            _ if modules.contains(&name) => Self::Workspace,
+            "std" | "core" | "alloc" | "serde" => Self::Standard,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+/// The modules the file declares.
+fn modules_of(file: &ast::SourceFile) -> Names {
+    file.syntax()
+        .descendants()
+        .filter_map(ast::Module::cast)
+        .filter_map(|module| name_of(&module))
+        .collect()
+}
+
+/// Where a `use` leads. `use {std::fmt, other::Write};` has no one start.
+fn origin_of_import(import: &ast::Use, modules: &Names) -> Origin {
+    import
+        .use_tree()
+        .and_then(|tree| tree.path())
+        .map_or(Origin::Unknown, |path| Origin::of(path.syntax(), modules))
+}
+
+/// Whether the type is spelled with a path of more than one segment.
+fn is_qualified(implemented: &ast::Type) -> bool {
+    matches!(implemented, ast::Type::PathType(named)
+        if named.path().is_some_and(|path| path.qualifier().is_some()))
+}
+
+/// Whether a glob import other than the standard library's reaches `node`: one
+/// in its module, or in a block around it.
+fn glob_import_around(node: &SyntaxNode) -> bool {
+    for around in node.ancestors() {
+        let glob = around.children().filter_map(ast::Use::cast).any(|import| {
+            code_tokens(import.syntax())
+                .iter()
+                .any(|token| token.kind() == SyntaxKind::STAR)
+                && !imports_standard_library(&import)
         });
-    let value = call
-        .syntax()
-        .parent()
-        .filter(|parent| ast::MacroExpr::can_cast(parent.kind()))
-        .and_then(|value| value.parent())
-        .is_some_and(|around| {
-            !ast::ExprStmt::can_cast(around.kind()) && !ast::StmtList::can_cast(around.kind())
-        });
-    let in_function = call
-        .syntax()
-        .ancestors()
-        .any(|node| ast::Fn::can_cast(node.kind()));
-    !asserts && !in_function && (unnamed || !value)
+        if glob {
+            return true;
+        }
+        if ast::Module::can_cast(around.kind()) {
+            return false;
+        }
+    }
+    false
 }
 
 /// The last segment of the path of an implemented trait.

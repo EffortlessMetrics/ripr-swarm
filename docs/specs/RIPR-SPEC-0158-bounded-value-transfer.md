@@ -529,10 +529,13 @@ constants. The two syntax trees must agree on:
 - every method called like the owner or such a constructor, in an `impl` for the
   type or in a trait;
 - every import that mentions a name in play, every glob import from outside the
-  standard library, every item macro call except `thread_local!`, and every
-  `impl` for the type of a trait that may have a method called like the owner: a
-  trait that is not a common standard one, and that either no workspace file
-  declares or a file that has such a method does. In a module that holds
+  standard library, every item macro call, every macro call in a constant or
+  static outside a function's body, and every `impl` for the type of a trait that
+  may have a method called like the owner. Two kinds of trait may not: a common
+  standard one, spelled with its path, imported by name, or bare where no other
+  glob import reaches; and one spelled as the workspace's own (`crate`, `self`,
+  `super` or a module of the file), when no workspace trait of that name has
+  such a method and no file re-exports the name from another crate. In a module that holds
   neither the owner, the type nor a constructor, only the re-exports and the
   `impl`s count;
 - every constant, static and `pub use` whose name the test spells, with the items

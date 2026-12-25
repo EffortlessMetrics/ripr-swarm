@@ -1150,11 +1150,16 @@ fn an_old_method_import_or_macro_that_gave_another_answer_is_not_overlooked() ->
         (
             format!("\n{literal}"),
             "const _: () = assert!(size_of::<Quota>() == 8);",
-            true,
+            false,
         ),
         (
             format!("\n{literal}"),
             "static NAMES: [u8; 1] = [first!()];",
+            false,
+        ),
+        (
+            format!("\nconst _: () = assert!(size_of::<Quota>() == 8);\n{literal}"),
+            "const SPARE: [u8; 1] = [1];",
             true,
         ),
         (
@@ -1186,6 +1191,17 @@ fn an_old_method_import_or_macro_that_gave_another_answer_is_not_overlooked() ->
         (
             format!("\nuse std::fmt;\n{literal}"),
             "impl fmt::Write for Quota {}",
+            true,
+        ),
+        // The glob may be where the name comes from.
+        (
+            format!("\nuse external::*;\n{literal}"),
+            "impl Write for Quota {}",
+            false,
+        ),
+        (
+            format!("\nuse std::fmt::*;\n{literal}pub mod tests {{\n    use super::*;\n}}\n"),
+            "impl Write for Quota {}",
             true,
         ),
         // `Iterator` has methods that take the value itself.
@@ -1363,22 +1379,42 @@ fn a_constructor_in_another_file_the_diff_changes_is_not_read() -> Result<(), St
 }
 
 #[test]
-fn a_trait_whose_name_only_starts_alike_says_nothing_about_a_removed_impl() -> Result<(), String> {
+fn a_removed_impl_counts_unless_its_trait_is_known() -> Result<(), String> {
     // The old test called `external::Cmp::over`, which takes the value itself.
     let source = "mod spare;\n\npub struct Quota {\n    pub limit: u64,\n}\nimpl Quota {\n    pub fn over(&self) -> bool {\n        self.limit >= 10\n    }\n}\n";
     let test = "use receiver_boundary::*;\n\n#[test]\nfn t() {\n    assert!(Quota { limit: 10 }.over());\n}\n";
     let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2 +2 @@\n-impl external::Cmp for Quota {}\n+\n@@ -8 +8 @@\n-        self.limit > 10\n+        self.limit >= 10\n";
-    for (spare, exposed) in [
-        ("pub trait CmpHelper {}\n", false),
-        ("pub trait Cmp {}\n", true),
+    for (spare, removed, exposed) in [
+        ("pub trait CmpHelper {}\n", "external::Cmp", false),
+        // The same name does not make it the same trait.
+        ("pub trait Cmp {}\n", "external::Cmp", false),
+        ("pub trait Cmp {}\n", "Cmp", false),
+        ("pub trait Cmp {}\n", "spare::Cmp", true),
+        ("pub trait Cmp {}\n", "crate::spare::Cmp", true),
+        (
+            "pub trait Cmp { fn over(self) -> bool; }\n",
+            "spare::Cmp",
+            false,
+        ),
+        // `spare` hands on the other crate's trait.
+        (
+            "pub use external::Cmp;\npub mod inner { pub trait Cmp {} }\n",
+            "spare::Cmp",
+            false,
+        ),
     ] {
         let files = [
             ("src/lib.rs", source),
             ("src/spare.rs", spare),
             ("tests/t.rs", test),
         ];
-        let finding = predicate_finding_in(&files, diff)?;
-        assert_eq!(finding["classification"] == "exposed", exposed, "{finding}");
+        let diff = diff.replace("external::Cmp", removed);
+        let finding = predicate_finding_in(&files, &diff)?;
+        assert_eq!(
+            finding["classification"] == "exposed",
+            exposed,
+            "{removed}: {finding}"
+        );
     }
     Ok(())
 }
