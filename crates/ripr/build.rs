@@ -242,12 +242,12 @@ fn checkout_identity(dir: &Path, is_release: bool) -> Option<(String, bool)> {
     );
     if follows_head(is_release, dirty.unwrap_or(true)) {
         // A detached commit rewrites HEAD; a branch commit rewrites that
-        // branch's loose ref (created in its directory when the branch was
-        // packed-only); pack-refs rewrites packed-refs; a reftable repository
-        // rewrites its table directory. Other branches are not watched, so
-        // creating or deleting them does not rebuild ripr.
+        // branch's loose ref; pack-refs rewrites packed-refs; a reftable
+        // repository rewrites its table directory; every update of HEAD,
+        // through a branch or not, appends to its reflog. Other branches are
+        // not watched, so creating or deleting them does not rebuild ripr.
         watched.extend(
-            ["HEAD", "packed-refs", "reftable"]
+            ["HEAD", "logs/HEAD", "packed-refs", "reftable"]
                 .into_iter()
                 .filter_map(|name| git(dir, &["rev-parse", "--git-path", name]))
                 .map(|path| dir.join(path)),
@@ -255,12 +255,16 @@ fn checkout_identity(dir: &Path, is_release: bool) -> Option<(String, bool)> {
         if let Some(branch) = git(dir, &["symbolic-ref", "-q", "HEAD"])
             && let Some(path) = git(dir, &["rev-parse", "--git-path", &branch])
         {
+            // A packed-only branch has no loose ref, and one named
+            // `topic/x` may have no `topic` directory either. The next
+            // commit creates them inside the nearest directory that does
+            // exist, so watch that one: the reflog can be turned off.
             let path = dir.join(path);
-            watched.extend(if path.exists() {
-                Some(path)
-            } else {
-                path.parent().map(Path::to_path_buf)
-            });
+            watched.extend(
+                path.ancestors()
+                    .find(|path| path.exists())
+                    .map(Path::to_path_buf),
+            );
         }
     }
     for path in watched.iter().filter(|path| path.exists()) {

@@ -106,10 +106,11 @@ crate (crates.io, `cargo install ripr`, an unpacked `.crate`) takes the commit
 from the `.cargo_vcs_info.json` that `cargo package` records; a build from a Git
 checkout takes it from that checkout. A release-profile build always names the
 checkout's current commit. A clean dev or test build names the commit it was built at, and
-is rebuilt only when one of those inputs changes on disk (#19433). After
-commits that change none of them it still names the earlier commit, whose
-inputs are the same; `touch crates/ripr/build.rs` re-stamps it at the current
-commit.
+is re-stamped only when Cargo rebuilds it, for example because one of those
+inputs changed on disk (#19433). After commits that change none of them it
+still names the earlier commit, whose inputs are the same. After an amend or a
+rebase that commit may no longer be on any branch. `touch crates/ripr/build.rs`
+re-stamps the build at the current commit.
 A build with neither prints the bare
 `ripr <package version>`, so a candidate with no commit is visibly
 unidentified rather than guessed. `ripr doctor` reports the same line together
