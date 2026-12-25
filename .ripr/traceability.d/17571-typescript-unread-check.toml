@@ -1,0 +1,9 @@
+# #17571: integration test runs the worktree-built ripr binary against isolated temporary TypeScript projects.
+[[extend]]
+id = "RIPR-SPEC-0085"
+tests = [
+  "crates/ripr/tests/typescript_unread_check.rs::an_unread_check_is_named_and_leaves_the_finding_unknown",
+  "crates/ripr/tests/typescript_unread_check.rs::a_callback_the_component_calls_is_an_unread_check",
+  "crates/ripr/tests/typescript_unread_check.rs::a_check_that_ripr_reads_keeps_its_verdict",
+  "crates/ripr/tests/typescript_unread_check.rs::a_missed_boundary_stays_a_gap",
+]
