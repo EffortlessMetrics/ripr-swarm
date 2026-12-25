@@ -70,6 +70,16 @@ const MESSAGE: &str = r#"pub fn own(x: i64) -> Result<i64, String> {
 }
 "#;
 
+const WRAPPED: &str = r"pub fn own(a: u32, b: u32) -> Option<u32> {
+    Some(a [[-|+]] b)
+}
+";
+
+const CHECKED: &str = r"pub fn own(a: u32, b: u32) -> Option<u32> {
+    a.[[checked_sub|checked_add]](b)
+}
+";
+
 const CASE: &str = r"pub fn own(s: &str) -> String {
     s.trim().[[to_lowercase|to_uppercase]]()
 }
@@ -178,6 +188,34 @@ impl Id {
 ";
 
 const ROWS: &[Row] = &[
+    Row {
+        name: "unwrapped",
+        source: WRAPPED,
+        beside: "",
+        test: "assert_eq!(own(7, 3).unwrap(), 10);",
+        credited: true,
+    },
+    Row {
+        name: "unwrapped_same",
+        source: WRAPPED,
+        beside: "",
+        test: "assert_eq!(own(7, 0).unwrap(), 7);",
+        credited: false,
+    },
+    Row {
+        name: "checked",
+        source: CHECKED,
+        beside: "",
+        test: "assert_eq!(own(7, 3), Some(10));",
+        credited: true,
+    },
+    Row {
+        name: "checked_same",
+        source: CHECKED,
+        beside: "",
+        test: "assert_eq!(own(7, 0), Some(7));",
+        credited: false,
+    },
     Row {
         name: "filter",
         source: FILTERED,

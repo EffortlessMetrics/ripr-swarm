@@ -337,3 +337,48 @@ fn a_rewrite_is_told_from_a_change_the_input_misses() {
         );
     }
 }
+
+#[test]
+fn arithmetic_with_a_stated_overflow_keeps_to_the_type() {
+    for (owner, statements) in [
+        (
+            "fn f(a: u8, b: u8) -> Option<u8> { a.checked_add(b) }",
+            "assert_eq!(f(250, 5), Some(255)); assert_eq!(f(250, 6), None);",
+        ),
+        (
+            "fn f(a: usize, b: usize) -> usize { a.saturating_sub(b) }",
+            "assert_eq!(f(3, 5), 0); assert_eq!(f(5, 3), 2);",
+        ),
+        (
+            "fn f(a: i8, b: i8) -> i8 { a.wrapping_add(b).wrapping_mul(2) }",
+            "assert_eq!(f(127, 1), 0); assert_eq!(f(60, 5), -126);",
+        ),
+        (
+            "fn f(a: u32, b: u32) -> Option<u32> { a.checked_div(b) }",
+            "assert_eq!(f(7, 2), Some(3)); assert_eq!(f(7, 0), None);",
+        ),
+        (
+            "fn f(a: u32, b: u32) -> u32 { a.abs_diff(b) }",
+            "assert_eq!(f(3, 5), 2);",
+        ),
+    ] {
+        assert_eq!(passes(owner, statements), Some(true), "{owner}");
+    }
+    // The target decides where `usize` and `isize` end.
+    for (owner, statements) in [
+        (
+            "fn f(a: usize) -> usize { a.saturating_add(65_000) }",
+            "assert_eq!(f(65_000), 65_535);",
+        ),
+        (
+            "fn f(a: usize) -> usize { a.wrapping_sub(1) }",
+            "assert_eq!(f(0), 65_535);",
+        ),
+        (
+            "fn f(a: isize) -> Option<isize> { a.checked_sub(1) }",
+            "assert_eq!(f(-32_768), None);",
+        ),
+    ] {
+        assert_eq!(passes(owner, statements), None, "{owner}");
+    }
+}

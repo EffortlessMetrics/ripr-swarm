@@ -6693,8 +6693,8 @@ same file, without generics. Values are integers, `bool`, `char`, `&str`,
 Bodies may use `let`, `if`, `if let`, `match`, `for`, `while`, `return`,
 assignment to a local or to a part of one, closures that write nothing outside
 themselves, `vec!`, `matches!`, `format!` with `{}`, `{name}` and a width such
-as `{:03}`, and the common methods of these types (`sort_by` and `max_by_key`
-among them). When nothing else in the file
+as `{:03}`, and the common methods of these types (`sort_by`, `max_by_key`,
+`checked_add`, `saturating_sub` and `wrapping_mul` among them). When nothing else in the file
 changed, the owner may also call functions and read constants at the file's
 root. The test may bind locals, build a struct, call its functions, and hold
 several `assert!`, `assert_eq!` and `assert_ne!`; an assertion that fails on

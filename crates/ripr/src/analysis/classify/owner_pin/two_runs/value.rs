@@ -393,8 +393,15 @@ pub(super) fn plain_method(
             ("pow", [Value::Int(power, _)]) => {
                 integer(number.checked_pow(u32::try_from(*power).ok()?)?, Some(ty?))
             }
+            ("abs_diff", [Value::Int(other, second)]) if ty.is_some_and(|(low, _)| low == 0) => {
+                integer((number - other).abs(), shared(ty, *second)?)
+            }
             ("is_positive", []) => Some(Value::Bool(number > 0)),
             ("is_negative", []) => Some(Value::Bool(number < 0)),
+            (_, [Value::Int(other, second)]) => {
+                let (mode, op) = name.split_once('_')?;
+                stated_overflow(mode, op, number, *other, shared(ty, *second)??)
+            }
             _ => None,
         },
         Value::Bool(value) => match (name, arguments) {
@@ -715,6 +722,36 @@ pub(super) fn integer(number: i128, ty: Option<Range>) -> Option<Value> {
     (low..=high)
         .contains(&number)
         .then_some(Value::Int(number, ty))
+}
+
+/// `checked_`, `saturating_` and `wrapping_` arithmetic in the type `ty`.
+fn stated_overflow(mode: &str, op: &str, left: i128, right: i128, ty: Range) -> Option<Value> {
+    let exact = match op {
+        "add" => left.checked_add(right)?,
+        "sub" => left.checked_sub(right)?,
+        "mul" => left.checked_mul(right)?,
+        "div" | "rem" if right == 0 && mode == "checked" => return Some(Value::option(None)),
+        "div" if mode == "checked" => left.checked_div(right)?,
+        "rem" if mode == "checked" && right != -1 => left.checked_rem(right)?,
+        _ => return None,
+    };
+    let (low, high) = ty;
+    let inside = (low..=high).contains(&exact);
+    // How far `usize` and `isize` reach depends on the target. Only below zero
+    // is outside every `usize`.
+    if !inside && (ty == USIZE && exact > high || Some(ty) == range("isize")) {
+        return None;
+    }
+    match mode {
+        "checked" => Some(Value::option(inside.then_some(Value::Int(exact, Some(ty))))),
+        "saturating" => integer(exact.clamp(low, high), Some(ty)),
+        // `0usize.wrapping_sub(1)` is the target's own maximum.
+        "wrapping" if inside => integer(exact, Some(ty)),
+        "wrapping" if ty != USIZE => {
+            integer((exact - low).rem_euclid(high - low + 1) + low, Some(ty))
+        }
+        _ => None,
+    }
 }
 
 pub(super) fn arithmetic(op: ArithOp, left: &Value, right: &Value) -> Option<Value> {
