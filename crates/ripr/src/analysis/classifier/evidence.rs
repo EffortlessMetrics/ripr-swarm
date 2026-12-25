@@ -1351,6 +1351,7 @@ impl ClassifiedProbeEvidence {
                     context.index,
                     old,
                     context.owner_file_changed_lines.as_deref(),
+                    context.owner_old_body.as_deref(),
                 )?
                 .with_float_tail_sole_change(
                     context

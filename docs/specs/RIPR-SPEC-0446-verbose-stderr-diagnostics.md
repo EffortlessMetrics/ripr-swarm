@@ -110,11 +110,11 @@ CI job that cannot edit argv had no way to turn it on.
 
 ## Test Mapping
 
-- `crates/ripr/src/app/verbose_trace.rs::tests`
-- `crates/ripr/src/app/selector.rs::tests::a_plain_unc_location_selects_a_finding_stored_under_a_verbatim_unc_path`
-- `crates/ripr/src/app/selector.rs::tests::the_unc_fold_leaves_the_existing_path_rules_unchanged`
-- `crates/ripr/src/app/progress.rs::tests::phase_timing_lines_name_the_previous_stage_duration_and_the_terminal_total`
-- `crates/ripr/src/cli/progress.rs::tests::verbose_env_value_enables_on_any_value_but_the_off_spellings`
+- `crates/ripr/src/app/verbose_trace/tests.rs`
+- `crates/ripr/src/app/selector/tests.rs::a_plain_unc_location_selects_a_finding_stored_under_a_verbatim_unc_path`
+- `crates/ripr/src/app/selector/tests.rs::the_unc_fold_leaves_the_existing_path_rules_unchanged`
+- `crates/ripr/src/app/progress/tests.rs::phase_timing_lines_name_the_previous_stage_duration_and_the_terminal_total`
+- `crates/ripr/src/cli/progress/tests.rs::verbose_env_value_enables_on_any_value_but_the_off_spellings`
 - `crates/ripr/tests/cli_progress.rs` (`ripr_verbose_env_*`)
 - `crates/ripr/tests/troubleshooting_guide.rs`
 

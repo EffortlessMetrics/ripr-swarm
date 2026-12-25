@@ -205,6 +205,14 @@ impl Reader<'_> {
             let (name, comparison) = rest.split_once(')')?;
             return Some(self.length_comparison(name.trim(), comparison.trim()));
         }
+        if let Some(affix) = super::str_affix_guard::affix_atom(text) {
+            // `scalar` reads a binding the owner leaves alone; a value that
+            // is not a plain string leaves the atom unread.
+            return Some(
+                self.scalar(affix.name)
+                    .and_then(|value| affix.holds(&value)),
+            );
+        }
         for (needle, negated, is_identity) in [
             (" is not ", true, true),
             (" is ", false, true),
