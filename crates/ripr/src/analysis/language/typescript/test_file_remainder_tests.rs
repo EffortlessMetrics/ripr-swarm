@@ -53,6 +53,8 @@ fn analyzed(count: usize) -> Result<(usize, Vec<ExposureClass>), String> {
         include_unchanged_tests: false,
         resolve_tsconfig_paths: false,
         perl_facts_path: None,
+        scip_index_path: None,
+        scip_manifest_path: None,
         perl_producer_failure: None,
         git_timeout: None,
         git_candidate: None,
