@@ -4255,6 +4255,17 @@ made `text.length < 3`; `expect(f(" ab ")).toBe("short")` is not. The finding
 names the assertion and both results. Owners: `typescript/version_run/witness.rs`
 and `typescript/classifier/computed_value_witness.rs`.
 
+A test that never calls the owner can settle it through a caller (#21401).
+When no assertion on the owner does, the same conditions are read for an
+exported function of the owner's file that runs the owner and that the test
+calls: `expect(total(4)).toBe(9)` for a change in `clamp`, where
+`total = (n) => clamp(n) + 1`. Both versions of the whole file run on the
+test's call of `total`, so a caller that hides the change (`clamp(n) > 0`, a
+second bound, a branch that skips the call) gives one result twice and earns
+nothing. The caller is exported under its own name; a default export, an
+export under another name, a class, an object member and a caller in another
+file keep the class they had. The finding names the caller as well.
+
 **Rule 25. A read of an unchanged child of a changed field is not witnessed
 (#14858).** When a changed field's new value is an object literal of simple
 `key: value` members whose values are plain literals (a number, a string,

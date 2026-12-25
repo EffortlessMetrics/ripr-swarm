@@ -44,6 +44,8 @@ pub(super) use witness::{Pin, PinnedFile, Witness, change_is_witnessed};
 pub(super) struct OwnerVersions {
     pub(super) file: PathBuf,
     pub(super) name: String,
+    /// The function of the same file the tests call instead of the owner.
+    pub(super) entry: Option<String>,
     pub(super) old_source: String,
     pub(super) new_source: String,
     /// The byte range of the changed line in each source.
@@ -109,6 +111,7 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
             path,
             &owner.old_source,
             &owner.name,
+            None,
             &owner.old_line,
             allocator,
         )?;
@@ -116,6 +119,7 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
             path,
             &owner.new_source,
             &owner.name,
+            None,
             &owner.new_line,
             allocator,
         )?;
@@ -148,6 +152,7 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
 /// One version of the owner's file, ready to run.
 struct Version<'a> {
     run: Run<'a>,
+    /// The function the tests call: the owner, or the entry above it.
     owner: Value<'a>,
     name: &'a str,
     facts: facts::FileFacts,
@@ -160,6 +165,7 @@ impl<'a> Version<'a> {
         path: &Path,
         source: &str,
         name: &str,
+        entry: Option<&str>,
         line: &Range<u32>,
         allocator: &'a Allocator,
     ) -> Option<Self> {
@@ -179,13 +185,20 @@ impl<'a> Version<'a> {
         if declared != 1 || span.start > line.end || span.end < line.start {
             return None;
         }
+        let called: &'a str = entry.map_or(name, |entry| allocator.alloc_str(entry));
+        if entry.is_some()
+            && (names.iter().filter(|(known, _)| *known == called).count() != 1
+                || !facts::exports_under_its_name(program, called))
+        {
+            return None;
+        }
         let mut run = Run::new();
         let module = run.frame(None, true, names);
-        let owner = run.follow_owner(name, module)?;
+        let owner = run.follow_owner(called, module)?;
         Some(Self {
             run,
             owner,
-            name,
+            name: called,
             literals: facts::LineLiterals::read(program, line),
             facts,
         })

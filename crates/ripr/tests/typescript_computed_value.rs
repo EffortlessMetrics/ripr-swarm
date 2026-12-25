@@ -1234,6 +1234,337 @@ test("case", () => {
     },
 ];
 
+/// The tests call an exported function of the same file that runs `clamp`.
+const THROUGH_A_CALLER: &[Row] = &[
+    Row {
+        name: "straight",
+        source: r#"const clamp = (n: number): number => {
+  const wide = n * 2;
+  return @@ ? 10 : wide;
+};
+export function total(n: number): number {
+  return clamp(n);
+}
+"#,
+        old: r#"wide > 10"#,
+        new: r#"wide >= 8"#,
+        test: r#"import { describe, expect, it, test, vi } from "vitest";
+import { total } from "./m";
+test("case", () => {
+  expect(total(4)).toBe(8);
+});
+"#,
+    },
+    Row {
+        name: "adds one",
+        source: r#"const clamp = (n: number): number => {
+  const wide = n * 2;
+  return @@ ? 10 : wide;
+};
+export const total = (n: number): number => clamp(n) + 1;
+"#,
+        old: r#"wide > 10"#,
+        new: r#"wide >= 8"#,
+        test: r#"import { describe, expect, it, test, vi } from "vitest";
+import { total } from "./m";
+test("case", () => {
+  expect(total(4)).toBe(9);
+});
+"#,
+    },
+    Row {
+        name: "states the new value",
+        source: r#"const clamp = (n: number): number => {
+  const wide = n * 2;
+  return @@ ? 10 : wide;
+};
+export const total = (n: number): number => clamp(n) + 1;
+"#,
+        old: r#"wide > 10"#,
+        new: r#"wide >= 8"#,
+        test: r#"import { describe, expect, it, test, vi } from "vitest";
+import { total } from "./m";
+test("case", () => {
+  expect(total(4)).toBe(11);
+});
+"#,
+    },
+    Row {
+        name: "in an object",
+        source: r#"const clamp = (n: number): number => {
+  const wide = n * 2;
+  return @@ ? 10 : wide;
+};
+export const total = (n: number) => ({ width: clamp(n), n });
+"#,
+        old: r#"wide > 10"#,
+        new: r#"wide >= 8"#,
+        test: r#"import { describe, expect, it, test, vi } from "vitest";
+import { total } from "./m";
+test("case", () => {
+  expect(total(4)).toEqual({ width: 8, n: 4 });
+});
+"#,
+    },
+    Row {
+        name: "exported by a list",
+        source: r#"const clamp = (n: number): number => {
+  const wide = n * 2;
+  return @@ ? 10 : wide;
+};
+function total(n: number): number {
+  return clamp(n);
+}
+export { total };
+"#,
+        old: r#"wide > 10"#,
+        new: r#"wide >= 8"#,
+        test: r#"import { describe, expect, it, test, vi } from "vitest";
+import { total } from "./m";
+test("case", () => {
+  expect(total(4)).toBe(8);
+});
+"#,
+    },
+    Row {
+        name: "two steps",
+        source: r#"const clamp = (n: number): number => {
+  const wide = n * 2;
+  return @@ ? 10 : wide;
+};
+const inner = (n: number): number => clamp(n + 1);
+export const total = (n: number): number => inner(n);
+"#,
+        old: r#"wide > 10"#,
+        new: r#"wide >= 8"#,
+        test: r#"import { describe, expect, it, test, vi } from "vitest";
+import { total } from "./m";
+test("case", () => {
+  expect(total(3)).toBe(8);
+});
+"#,
+    },
+    Row {
+        name: "as a callback",
+        source: r#"const clamp = (n: number): number => {
+  const wide = n * 2;
+  return @@ ? 10 : wide;
+};
+export const total = (ns: number[]): number[] => ns.map(clamp);
+"#,
+        old: r#"wide > 10"#,
+        new: r#"wide >= 8"#,
+        test: r#"import { describe, expect, it, test, vi } from "vitest";
+import { total } from "./m";
+test("case", () => {
+  expect(total([1, 4])).toEqual([2, 8]);
+});
+"#,
+    },
+    Row {
+        name: "renamed import",
+        source: r#"const clamp = (n: number): number => {
+  const wide = n * 2;
+  return @@ ? 10 : wide;
+};
+export const total = (n: number): number => clamp(n) + 1;
+"#,
+        old: r#"wide > 10"#,
+        new: r#"wide >= 8"#,
+        test: r#"import { describe, expect, it, test, vi } from "vitest";
+import { total as sum } from "./m";
+test("case", () => {
+  expect(sum(4)).toBe(9);
+});
+"#,
+    },
+];
+
+/// The same, where the test passes on both versions.
+const HIDDEN_BY_A_CALLER: &[Row] = &[
+    Row {
+        name: "caller hides it",
+        source: r#"const clamp = (n: number): number => {
+  const wide = n * 2;
+  return @@ ? 10 : wide;
+};
+export const total = (n: number): boolean => clamp(n) > 0;
+"#,
+        old: r#"wide > 10"#,
+        new: r#"wide >= 8"#,
+        test: r#"import { describe, expect, it, test, vi } from "vitest";
+import { total } from "./m";
+test("case", () => {
+  expect(total(4)).toBe(true);
+});
+"#,
+    },
+    Row {
+        name: "caller rounds it",
+        source: r#"const clamp = (n: number): number => {
+  const wide = n * 2;
+  return @@ ? 10 : wide;
+};
+export const total = (n: number): number => Math.min(clamp(n), 3);
+"#,
+        old: r#"wide > 10"#,
+        new: r#"wide >= 8"#,
+        test: r#"import { describe, expect, it, test, vi } from "vitest";
+import { total } from "./m";
+test("case", () => {
+  expect(total(4)).toBe(3);
+});
+"#,
+    },
+    Row {
+        name: "away from the change",
+        source: r#"const clamp = (n: number): number => {
+  const wide = n * 2;
+  return @@ ? 10 : wide;
+};
+export const total = (n: number): number => clamp(n) + 1;
+"#,
+        old: r#"wide > 10"#,
+        new: r#"wide >= 8"#,
+        test: r#"import { describe, expect, it, test, vi } from "vitest";
+import { total } from "./m";
+test("case", () => {
+  expect(total(1)).toBe(3);
+});
+"#,
+    },
+    Row {
+        name: "caller branches off",
+        source: r#"const clamp = (n: number): number => {
+  const wide = n * 2;
+  return @@ ? 10 : wide;
+};
+export const total = (n: number): number => (n === 4 ? 8 : clamp(n));
+"#,
+        old: r#"wide > 10"#,
+        new: r#"wide >= 8"#,
+        test: r#"import { describe, expect, it, test, vi } from "vitest";
+import { total } from "./m";
+test("case", () => {
+  expect(total(4)).toBe(8);
+});
+"#,
+    },
+    Row {
+        name: "another export under the name",
+        source: r#"const clamp = (n: number): number => {
+  const wide = n * 2;
+  return @@ ? 10 : wide;
+};
+const total = (n: number): number => clamp(n) + 0;
+const other = (n: number): number => (clamp(n) > 0 ? 8 : 0);
+export { other as total };
+export { total as rest };
+"#,
+        old: r#"wide > 10"#,
+        new: r#"wide >= 8"#,
+        test: r#"import { describe, expect, it, test, vi } from "vitest";
+import { total } from "./m";
+test("case", () => {
+  expect(total(4)).toBe(8);
+});
+"#,
+    },
+    Row {
+        name: "loose matcher",
+        source: r#"const clamp = (n: number): number => {
+  const wide = n * 2;
+  return @@ ? 10 : wide;
+};
+export const total = (n: number): number => clamp(n) + 1;
+"#,
+        old: r#"wide > 10"#,
+        new: r#"wide >= 8"#,
+        test: r#"import { describe, expect, it, test, vi } from "vitest";
+import { total } from "./m";
+test("case", () => {
+  expect(total(4)).toBeGreaterThan(5);
+});
+"#,
+    },
+    Row {
+        name: "spied caller",
+        source: r#"const clamp = (n: number): number => {
+  const wide = n * 2;
+  return @@ ? 10 : wide;
+};
+export const total = (n: number): number => clamp(n) + 1;
+"#,
+        old: r#"wide > 10"#,
+        new: r#"wide >= 8"#,
+        test: r#"import { describe, expect, it, test, vi } from "vitest";
+import * as m from "./m";
+test("case", () => {
+  const total = vi.fn(() => 9);
+  expect((total as any)(4)).toBe(9);
+  expect(typeof m.total).toBe("function");
+});
+"#,
+    },
+    Row {
+        name: "mocked module",
+        source: r#"const clamp = (n: number): number => {
+  const wide = n * 2;
+  return @@ ? 10 : wide;
+};
+export const total = (n: number): number => clamp(n) + 1;
+"#,
+        old: r#"wide > 10"#,
+        new: r#"wide >= 8"#,
+        test: r#"import { describe, expect, it, test, vi } from "vitest";
+import { total } from "./m";
+vi.mock("./m", () => ({ total: () => 9 }));
+test("case", () => {
+  expect(total(4)).toBe(9);
+});
+"#,
+    },
+    Row {
+        name: "random",
+        source: r#"const clamp = (n: number): number => {
+  const wide = n * 2;
+  return @@ ? 10 : wide;
+};
+export const total = (n: number): number => (clamp(n) > 0 && Math.random() < 2 ? 9 : 0);
+"#,
+        old: r#"wide > 10"#,
+        new: r#"wide >= 8"#,
+        test: r#"import { describe, expect, it, test, vi } from "vitest";
+import { total } from "./m";
+test("case", () => {
+  expect(total(4)).toBe(9);
+});
+"#,
+    },
+    Row {
+        name: "state in the file",
+        source: r#"const clamp = (n: number): number => {
+  const wide = n * 2;
+  return @@ ? 10 : wide;
+};
+let last = 0;
+export const total = (n: number): number => {
+  const seen = last || 9;
+  last = clamp(n);
+  return seen;
+};
+"#,
+        old: r#"wide > 10"#,
+        new: r#"wide >= 8"#,
+        test: r#"import { describe, expect, it, test, vi } from "vitest";
+import { total } from "./m";
+test("case", () => {
+  expect(total(4)).toBe(9);
+});
+"#,
+    },
+];
+
 #[test]
 fn an_assertion_that_states_one_versions_value_is_credited() {
     assert_eq!(misread(CREDITED, true), Vec::<String>::new());
@@ -1251,6 +1582,28 @@ fn the_finding_names_the_assertion_and_both_results() -> Result<(), String> {
     // escapes JSON puts before a quote.
     let finding = finding(row)?.to_string().replace('\\', "");
     let wanted = "The exact assertion at src/m.test.ts:4 tells the two versions of `f` apart: `\"short\"` with the old line and `\"abc\"` with the new one.";
+    if finding.contains(wanted) {
+        Ok(())
+    } else {
+        Err(finding)
+    }
+}
+
+#[test]
+fn a_test_of_the_caller_that_only_one_version_passes_is_credited() {
+    assert_eq!(misread(THROUGH_A_CALLER, true), Vec::<String>::new());
+}
+
+#[test]
+fn a_test_of_the_caller_that_both_versions_pass_is_left_alone() {
+    assert_eq!(misread(HIDDEN_BY_A_CALLER, false), Vec::<String>::new());
+}
+
+#[test]
+fn the_finding_names_the_caller() -> Result<(), String> {
+    let row = THROUGH_A_CALLER.first().ok_or("no row")?;
+    let finding = finding(row)?.to_string().replace('\\', "");
+    let wanted = "tells the two versions of `clamp` apart through `total`: `8` with the old line and `10` with the new one.";
     if finding.contains(wanted) {
         Ok(())
     } else {

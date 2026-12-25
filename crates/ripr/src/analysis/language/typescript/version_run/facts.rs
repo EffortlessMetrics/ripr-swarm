@@ -407,3 +407,33 @@ impl<'a> Visit<'a> for LineLiterals {
         self.word(&run);
     }
 }
+
+/// Whether an import of `name` binds the file's own `name`.
+pub(super) fn exports_under_its_name(program: &Program<'_>, name: &str) -> bool {
+    let mut own = false;
+    for statement in &program.body {
+        let Statement::ExportNamedDeclaration(export) = statement else {
+            continue;
+        };
+        own |= match &export.declaration {
+            Some(Declaration::FunctionDeclaration(function)) => {
+                function.id.as_ref().is_some_and(|id| id.name == name)
+            }
+            Some(Declaration::VariableDeclaration(variables)) => variables
+                .declarations
+                .iter()
+                .filter_map(|declarator| declarator.id.get_binding_identifier())
+                .any(|id| id.name == name),
+            _ => false,
+        };
+        for specifier in &export.specifiers {
+            if specifier.exported.name() == name {
+                if export.source.is_some() || specifier.local.name() != name {
+                    return false;
+                }
+                own = true;
+            }
+        }
+    }
+    own
+}

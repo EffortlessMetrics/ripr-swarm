@@ -226,6 +226,7 @@ pub(super) fn owner_versions(
     Some(OwnerVersions {
         file: owner.file.clone(),
         name: owner.name.clone(),
+        entry: None,
         old_line: span(old.len())?,
         new_line: span(current.len())?,
         old_source,

@@ -13454,8 +13454,11 @@ fn classify_resolved_owner_once(
             },
             owner,
             related_candidates,
-            alias_map,
-            workspace_root,
+            computed_value_witness::Names {
+                reexport_index,
+                alias_map,
+                workspace_root,
+            },
         )
     } else {
         None

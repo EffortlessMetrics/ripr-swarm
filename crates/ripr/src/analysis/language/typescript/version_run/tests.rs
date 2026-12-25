@@ -241,6 +241,7 @@ fn unseen(source: &str, old: &str, new: &str, test: &str, observed: &[&str]) -> 
         OwnerVersions {
             file: PathBuf::from("m.ts"),
             name: "f".to_string(),
+            entry: None,
             old_source: source.replace("@@", old),
             new_source: source.replace("@@", new),
             old_line: span(old)?,
@@ -402,6 +403,7 @@ fn witnessed(source: &str, old: &str, new: &str, observed: &str, test: &str) -> 
         OwnerVersions {
             file: PathBuf::from("m.ts"),
             name: "f".to_string(),
+            entry: None,
             old_source: source.replace("@@", old),
             new_source: source.replace("@@", new),
             old_line: span(old)?,

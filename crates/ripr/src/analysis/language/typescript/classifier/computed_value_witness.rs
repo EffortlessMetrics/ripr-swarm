@@ -12,9 +12,11 @@ use super::projected_read::source_only_reads_global;
 use super::unseen_change::{CONTENT_MATCHERS, analyzed_source, owner_versions};
 use super::*;
 use crate::analysis::language::typescript::deleted_lines::DeletedStatement;
+use crate::analysis::language::typescript::related_tests::candidate_reached_entries;
 use crate::analysis::language::typescript::version_run::{
     Observed, ObservingFile, OwnerVersions, Pin, PinnedFile, Witness, change_is_witnessed,
 };
+use std::collections::BTreeMap;
 
 /// The change to look for.
 pub(super) struct Edit<'a> {
@@ -26,26 +28,64 @@ pub(super) struct Edit<'a> {
     pub(super) loops: bool,
 }
 
-/// The sentence for a change that a related assertion tells apart.
+/// How the tests' names lead to the owner.
+#[derive(Clone, Copy)]
+pub(super) struct Names<'a> {
+    pub(super) reexport_index: &'a ReExportIndex,
+    pub(super) alias_map: Option<&'a TsAliasMap>,
+    pub(super) workspace_root: Option<&'a Path>,
+}
+
+/// The sentence for a change that a related assertion tells apart: one that
+/// calls the owner, or else one that calls an exported function of the same
+/// file that runs it.
 pub(super) fn ts_computed_value_witness(
     edit: &Edit<'_>,
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
-    alias_map: Option<&TsAliasMap>,
-    workspace_root: Option<&Path>,
+    names: Names<'_>,
 ) -> Option<String> {
-    let root = workspace_root?;
+    let root = names.workspace_root?;
     if !matches!(
         owner.owner_kind,
         OwnerKind::Function | OwnerKind::ArrowFunction
     ) {
         return None;
     }
+    let own = candidates.iter().filter(|candidate| {
+        calls_the_owner_itself(candidate, owner, names.alias_map, names.workspace_root)
+    });
+    if let Some(sentence) = witness_among(edit, owner, None, own, names, root) {
+        return Some(sentence);
+    }
+    let mut entries: BTreeMap<&str, Vec<&TypeScriptRelatedCandidate<'_>>> = BTreeMap::new();
+    for candidate in candidates {
+        for entry in called_entries(candidate, owner, names) {
+            entries.entry(entry).or_default().push(candidate);
+        }
+    }
+    entries.into_iter().find_map(|(entry, candidates)| {
+        witness_among(
+            edit,
+            owner,
+            Some(entry),
+            candidates.into_iter(),
+            names,
+            root,
+        )
+    })
+}
+
+fn witness_among<'c, 't: 'c>(
+    edit: &Edit<'_>,
+    owner: &TypeScriptOwner,
+    entry: Option<&str>,
+    candidates: impl Iterator<Item = &'c TypeScriptRelatedCandidate<'t>>,
+    names: Names<'_>,
+    root: &Path,
+) -> Option<String> {
     let mut files: Vec<PinnedFile> = Vec::new();
     for candidate in candidates {
-        if !calls_the_owner_itself(candidate, owner, alias_map, workspace_root) {
-            continue;
-        }
         let test = candidate.test;
         let pins: Vec<Pin> = test.assertions.iter().filter_map(pin).collect();
         if pins.is_empty() {
@@ -57,12 +97,15 @@ pub(super) fn ts_computed_value_witness(
                 file: ObservingFile {
                     path: test.file.clone(),
                     source: analyzed_source(root, &test.file)?,
-                    receivers: unshadowed_owner_namespace_receivers(
-                        test,
-                        owner,
-                        alias_map,
-                        workspace_root,
-                    ),
+                    receivers: match entry {
+                        None => unshadowed_owner_namespace_receivers(
+                            test,
+                            owner,
+                            names.alias_map,
+                            names.workspace_root,
+                        ),
+                        Some(_) => Vec::new(),
+                    },
                     observed: Vec::new(),
                 },
                 pins,
@@ -76,10 +119,14 @@ pub(super) fn ts_computed_value_witness(
         .iter()
         .map(|file| (file.file.path.clone(), file.file.source.clone()))
         .collect();
+    let through = |versions: OwnerVersions| OwnerVersions {
+        entry: entry.map(str::to_string),
+        ..versions
+    };
     let versions = match edit.deleted {
         Some(statement) => {
             // The statement itself has to matter, and so does the edit.
-            let whole = versions_around_deletion(statement, owner, root, false)?;
+            let whole = through(versions_around_deletion(statement, owner, root, false)?);
             change_is_witnessed(whole, files.clone(), edit.loops)?;
             versions_around_deletion(statement, owner, root, true)?
         }
@@ -93,7 +140,7 @@ pub(super) fn ts_computed_value_witness(
         line: asserted,
         results,
         globals,
-    } = change_is_witnessed(versions, files, edit.loops)?;
+    } = change_is_witnessed(through(versions), files, edit.loops)?;
     if globals.iter().any(|global| {
         sources
             .iter()
@@ -108,9 +155,10 @@ pub(super) fn ts_computed_value_witness(
         None => String::new(),
     };
     Some(format!(
-        "The exact assertion at {}:{asserted} tells the two versions of `{}` apart{results}.",
+        "The exact assertion at {}:{asserted} tells the two versions of `{}` apart{through}{results}.",
         normalized_path(&path),
-        owner.name
+        owner.name,
+        through = entry.map_or_else(String::new, |entry| format!(" through `{entry}`")),
     ))
 }
 
@@ -138,6 +186,7 @@ fn versions_around_deletion(
     Some(OwnerVersions {
         file: owner.file.clone(),
         name: owner.name.clone(),
+        entry: None,
         old_line: u32::try_from(start).ok()?..u32::try_from(end).ok()?,
         new_line: 0..u32::MAX,
         old_source: old_source.to_string(),
@@ -211,6 +260,52 @@ fn calls_the_owner_itself(
                     workspace_root,
                 ))
     })
+}
+
+/// The exported functions of the owner's file, under their own names, that
+/// `candidate` calls and that run the owner.
+fn called_entries<'o>(
+    candidate: &TypeScriptRelatedCandidate<'_>,
+    owner: &'o TypeScriptOwner,
+    names: Names<'_>,
+) -> Vec<&'o str> {
+    if candidate.relation != TypeScriptRelationKind::ModuleEntryCall {
+        return Vec::new();
+    }
+    let test = candidate.test;
+    candidate_reached_entries(
+        candidate,
+        owner,
+        names.reexport_index,
+        names.alias_map,
+        names.workspace_root,
+    )
+    .into_iter()
+    .filter(|entry| {
+        entry.cross_module.is_none()
+            && entry.class_member.is_none()
+            && entry.decorated.is_none()
+            && entry.exported_class.is_none()
+            && entry.object_property.is_none()
+            && !entry.exported_as_default
+            && !entry.commonjs_whole
+            && !entry.instance_factory
+    })
+    .map(|entry| entry.name.as_str())
+    .filter(|entry| {
+        // Every import of that name is the one of the owner's file.
+        test.imports_in_file.iter().all(|import| {
+            import.imported.as_deref() != Some(*entry)
+                || import_source_matches_owner(
+                    import,
+                    &test.file,
+                    owner,
+                    names.alias_map,
+                    names.workspace_root,
+                )
+        })
+    })
+    .collect()
 }
 
 /// An exact assertion on a value, with a literal expected side.

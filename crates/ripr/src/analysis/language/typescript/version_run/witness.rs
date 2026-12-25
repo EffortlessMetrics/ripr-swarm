@@ -75,8 +75,9 @@ pub(in crate::analysis::language::typescript) fn change_is_witnessed(
         if facts::may_replace_builtins(&owner.new_source, &module.body) {
             return None;
         }
+        let entry = owner.entry.as_deref();
         let read = |source: &str, line: &Range<u32>| {
-            Version::read(path, source, &owner.name, line, allocator)
+            Version::read(path, source, &owner.name, entry, line, allocator)
         };
         let mut old = read(&owner.old_source, &owner.old_line)?;
         let mut new = read(&owner.new_source, &owner.new_line)?;
@@ -85,7 +86,9 @@ pub(in crate::analysis::language::typescript) fn change_is_witnessed(
             if file.source.len() > MAX_SOURCE {
                 continue;
             }
-            let Some(test) = test_scope::TestFile::read(file, &owner.name, allocator) else {
+            let Some(test) =
+                test_scope::TestFile::read(file, entry.unwrap_or(&owner.name), allocator)
+            else {
                 continue;
             };
             if facts::may_replace_builtins(&file.source, test.statements()) {
