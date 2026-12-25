@@ -238,12 +238,16 @@ fn an_assertion_this_rule_cannot_read_keeps_the_reading() -> Result<(), String> 
             // So does one that replaces a member of it.
             "Math.round = (n) => n;\n  expect(Math.round(f(10))).toBe(2);",
             "vi.spyOn(Math, \"round\").mockImplementation((n) => n);\n  expect(Math.round(f(10))).toBe(2);",
-            // A non-literal argument.
-            "const n = 10;\n  expect(Math.round(f(n))).toBe(2);",
             // A `toFixed` tie is not read.
             r#"expect((f(10) + 0.4).toFixed(0)).toBe("2");"#,
         ],
         "exposed",
+    )?;
+    // A non-literal argument is left to running both versions: 2 and 2.
+    assert_class(
+        &TAX,
+        &["const n = 10;\n  expect(Math.round(f(n))).toBe(2);"],
+        "weakly_exposed",
     )
 }
 
