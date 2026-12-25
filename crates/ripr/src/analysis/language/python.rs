@@ -2992,12 +2992,9 @@ impl PythonAdapter {
                                     },
                                 )
                             }),
-                    compound_loop_edit: owner_for_changed_line(
-                        &changed.path,
-                        added.line,
-                        &all_owners,
-                    )
-                    .is_some_and(|owner| compound_loop_owners.contains(&owner.symbol_id())),
+                    loop_edit: owner_for_changed_line(&changed.path, added.line, &all_owners)
+                        .and_then(|owner| compound_loop_owners.get(&owner.symbol_id()).copied())
+                        .unwrap_or_default(),
                     removed_decorator: false,
                 };
                 if let Some(mut finding) = classify_change_with_value_origins(

@@ -1,0 +1,6 @@
+# Registers credit beside added and moved loops (#21212) under RIPR-SPEC-0028.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/range_activation_tests.rs::an_added_or_moved_loop_leaves_oracle_credit_on_its_siblings",
+]
