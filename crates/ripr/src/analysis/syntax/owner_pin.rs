@@ -1282,7 +1282,7 @@ fn macro_binding_ambiguities(
 ) -> Vec<(String, MacroBindingSite)> {
     macro_binding_ambiguity_sets(
         source,
-        packages,
+        &|root| names_workspace_package(packages, root),
         trusted,
         allowed_empty,
         module_resolved,
@@ -1334,7 +1334,7 @@ pub(crate) fn trusted_macro_binding_sites_in_context(
     let scan = |names: &[&str], known: &[&str], known_bound: &BoundNames| {
         macro_binding_sites_in_tree(
             source,
-            packages,
+            &|root| names_workspace_package(packages, root),
             &ScanNames {
                 trusted: names,
                 known,
@@ -1368,9 +1368,31 @@ pub(crate) fn trusted_macro_binding_site_sets(
     module_resolved: &dyn Fn(usize, &str) -> bool,
     drop_in_verified: &dyn Fn(&str) -> bool,
 ) -> (NamedMacroSites, NamedMacroSites) {
+    trusted_macro_binding_site_sets_asking(
+        source,
+        &|root| names_workspace_package(packages, root),
+        trusted,
+        singleton_names,
+        module_resolved,
+        drop_in_verified,
+    )
+}
+
+/// [`trusted_macro_binding_site_sets`] with the workspace's packages behind a
+/// question, so a stored scan can record which roots it asked about instead
+/// of depending on the whole package list (#13738). `names_package` answers
+/// as [`names_workspace_package`] does, the only way the scan reads them.
+pub(crate) fn trusted_macro_binding_site_sets_asking(
+    source: &str,
+    names_package: &dyn Fn(&str) -> bool,
+    trusted: &[&str],
+    singleton_names: &[&str],
+    module_resolved: &dyn Fn(usize, &str) -> bool,
+    drop_in_verified: &dyn Fn(&str) -> bool,
+) -> (NamedMacroSites, NamedMacroSites) {
     macro_binding_ambiguity_sets(
         source,
-        packages,
+        names_package,
         trusted,
         &BTreeSet::new(),
         module_resolved,
@@ -1381,7 +1403,7 @@ pub(crate) fn trusted_macro_binding_site_sets(
 
 fn macro_binding_ambiguity_sets(
     source: &str,
-    packages: &BTreeSet<String>,
+    names_package: &dyn Fn(&str) -> bool,
     trusted: &[&str],
     allowed_empty: &BTreeSet<String>,
     module_resolved: &dyn Fn(usize, &str) -> bool,
@@ -1417,7 +1439,7 @@ fn macro_binding_ambiguity_sets(
     let scan = |names: &[&str], known: &[&str], known_bound: &BoundNames| {
         macro_binding_sites_in_tree(
             source,
-            packages,
+            names_package,
             &ScanNames {
                 trusted: names,
                 known,
@@ -1550,7 +1572,7 @@ pub(crate) fn take_logging_root_checks() -> usize {
 /// before its first `_`: a matching package name must carry exactly those
 /// bytes, since only a root's `_` can stand for a package's `-`. Normalizing every package name
 /// per ask cost one allocation per package per `use` item per scan.
-fn names_workspace_package(packages: &BTreeSet<String>, root: &str) -> bool {
+pub(crate) fn names_workspace_package(packages: &BTreeSet<String>, root: &str) -> bool {
     // A normalized package name holds no `-`, so a root spelling one never
     // matches.
     if root.contains('-') {
@@ -1574,7 +1596,7 @@ fn names_workspace_package(packages: &BTreeSet<String>, root: &str) -> bool {
 
 fn macro_binding_sites_in_tree(
     source: &str,
-    packages: &BTreeSet<String>,
+    names_package: &dyn Fn(&str) -> bool,
     names: &ScanNames<'_>,
     allowed_empty: &BTreeSet<String>,
     module_resolved: &dyn Fn(usize, &str) -> bool,
@@ -1624,7 +1646,6 @@ fn macro_binding_sites_in_tree(
             )
         })
     };
-    let names_package = |root: &str| names_workspace_package(packages, root);
     // A workspace package, a module of this file, or an alias (`use x as ..`,
     // `extern crate x as ..`) that takes a drop-in crate's name can export a
     // different `assert_eq!` under that path. A leading `::` names an extern
