@@ -76,7 +76,7 @@ pub(super) fn mentions_word(text: &str, word: &str) -> bool {
 
 /// How many times `text` spells `word` as a whole identifier outside strings
 /// and comments.
-fn word_count(text: &str, word: &str) -> usize {
+pub(super) fn word_count(text: &str, word: &str) -> usize {
     word_spellings(text, word, false)
 }
 

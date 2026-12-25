@@ -355,6 +355,7 @@ mod membership_constant;
 mod message_pin;
 mod module_entry;
 mod module_value;
+mod raised_response;
 mod range_activation;
 mod test_local_literal;
 mod type_checking_block;
@@ -2561,6 +2562,10 @@ impl PythonAdapter {
                 .iter()
                 .filter(|changed| matches!(route(&changed.path), Some(LanguageId::Python)))
                 .count();
+        let production_changes = python_changed_files
+            .iter()
+            .filter(|changed| !is_test_file(&changed.path))
+            .count();
         for changed in python_changed_files {
             if absent_changed_paths.contains(&normalized_path(&changed.path)) {
                 any_non_evidence_file = true;
@@ -2795,7 +2800,25 @@ impl PythonAdapter {
                         .is_some_and(|(def_line, header_end)| {
                             (def_line..=header_end).contains(&added.line)
                         });
+                let raised_literal = (production_changes == 1
+                    && unshadowed_modules.contains(&changed.path))
+                .then(|| {
+                    raised_response::raised_literal_edit(
+                        &module_value::ModuleEdit {
+                            file: &changed.path,
+                            line: added.line,
+                            line_text: &added.text,
+                            old_line_text,
+                            new_source: workspace_read.sources.get(&changed.path)?,
+                        },
+                        owner_for_changed_line(&changed.path, added.line, &all_owners)?,
+                        &all_owners,
+                        &workspace_read.sources,
+                    )
+                })
+                .flatten();
                 let no_behavior = PythonNoBehaviorContext {
+                    raised_literal: raised_literal.as_ref(),
                     new_line_in_docstring: line_is_in_ranges(added.line, new_docstring_ranges),
                     new_line_in_multiline_string: string_line_ranges
                         .as_deref()

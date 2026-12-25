@@ -1,0 +1,22 @@
+# RIPR-SPEC-0238: a raised HTTPException literal that a request test pins (#20407).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/raised_response/tests.rs::a_pinned_status_of_the_only_raise_is_credited",
+  "crates/ripr/src/analysis/language/python/raised_response/tests.rs::a_wrapped_raise_reads_like_its_one_line_form",
+  "crates/ripr/src/analysis/language/python/raised_response/tests.rs::a_pinned_detail_is_credited_through_the_body",
+  "crates/ripr/src/analysis/language/python/raised_response/tests.rs::another_handler_of_the_router_may_use_the_same_status",
+  "crates/ripr/src/analysis/language/python/raised_response/tests.rs::a_status_something_else_can_answer_is_not_credited",
+  "crates/ripr/src/analysis/language/python/raised_response/tests.rs::a_test_that_may_read_another_response_is_not_credited",
+]
+fixtures = [
+  "fixtures/python_route_raised_status_control",
+  "fixtures/python_route_raised_status_from_helper",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_route_raised_status_control",
+  "fixtures/python_route_raised_status_from_helper",
+]

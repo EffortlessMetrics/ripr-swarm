@@ -47,6 +47,7 @@ use super::probe_shape::{
     canonical_python_gap_for, classify_probe_shape_with_old, python_flow_sink_for,
     python_infection_evidence, python_propagation_evidence,
 };
+use super::raised_response::raised_literal_credits;
 use super::related_tests::{
     PythonRelatedCandidate, PythonRelationKind, RelatedCandidateMemo,
     cross_module_callers_exceed_cap, helper_caller_chain_cut, helper_owner_call_candidates,
@@ -210,6 +211,10 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// a class statement over builtin exceptions, never an alias of a builtin
     /// (`exception_variant::imported_raise_class_distinct`, #15356 residual).
     pub(super) imported_raise_class_distinct: bool,
+    /// The changed line edits one literal of a `raise HTTPException(...)` in a
+    /// route handler, and the workspace scan found a value only that raise can
+    /// answer (`raised_response::raised_literal_edit`, #20407).
+    pub(super) raised_literal: Option<&'a super::raised_response::RaisedLiteralEdit>,
     /// This owner's loop header changed in a multi-line diff. Without an
     /// isolated old-body witness, sibling edits cannot borrow oracle credit.
     pub(super) compound_loop_edit: bool,
@@ -906,7 +911,19 @@ fn classify_change_for_owner_inner<'a>(
                 );
                 if default.is_empty() {
                     let imported = imported_call_credits(&edit, owner, owners, all_tests);
-                    if imported.is_empty() {
+                    if let Some(raised) = no_behavior.raised_literal {
+                        // A status or detail a request test pins (#20407).
+                        imported_call = true;
+                        raised_literal_credits(raised, owner, &related_candidates)
+                            .into_iter()
+                            .map(|read| {
+                                if read.pins_new {
+                                    module_constant.current_pins.push(read.credit.assertion);
+                                }
+                                read.credit
+                            })
+                            .collect()
+                    } else if imported.is_empty() {
                         // A one-`return` owner read through a chain of
                         // one-`return` callers a test pins (#9226).
                         call_chain_credits(&edit, owner, owners, all_tests)
@@ -961,6 +978,8 @@ fn classify_change_for_owner_inner<'a>(
             .iter_mut()
             .find(|candidate| std::ptr::eq(candidate.test, credit.test))
         {
+            // A request keeps its relation: that is how the test gets there.
+            Some(candidate) if candidate.relation == PythonRelationKind::ApiClientRouteCall => {}
             Some(candidate) => candidate.relation = PythonRelationKind::ModuleValueCall,
             None => related_candidates.push(PythonRelatedCandidate {
                 test: credit.test,
