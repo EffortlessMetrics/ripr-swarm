@@ -1001,11 +1001,22 @@ Relations, first match wins (rank, oracle-eligible):
   or `raise` (a raised error answers with its own body). A
   changed `detail` key never earns this credit, because `detail` is the key
   of FastAPI's `HTTPException` and validation (422) error bodies. A
-  whole-body comparison (which can match an error body the
-  changed `return` never produced), another key, a rebound or inline
-  response, an expression around the read, another route or verb, an
-  unidentified or rival application, or an inequality grants no credit
-  (`strong_oracle_observes_route_response`, #13869).
+  whole-body comparison (`response.json() == {...}`) earns the credit only
+  when the expected side is a dict literal of plain `"key": literal`
+  entries with distinct keys and no `**` unpack that holds every changed
+  key at the value the old `return` gave it (`{"total": 190, "count": 3}`
+  before `200 - 10` became `200 - 5`); an error body the changed `return`
+  never produced does not carry the handler's own changed field and value.
+  Such a read skips only the textual changed-element gate (#1290), which
+  would read `client.get("/x")` as a sibling-key `.get`; every other gate
+  still applies. The response may also be the owner's route called inline,
+  `client.get("/price").json()`: one string-literal path argument, no
+  keywords, a known test client receiver of the owner's own application
+  and a verb and path the route accepts (#14149). Another key, a whole body
+  without a changed key or with another value, a rebound response, an
+  inline call with other arguments, an expression around the read, another
+  route or verb, an unidentified or rival application, or an inequality
+  grants no credit (`strong_oracle_observes_route_response`, #13869).
   A handler annotated `-> dict` keeps the credit only while no read
   source may rebind `dict`, which the annotation would then name as a
   response model; this withdraws only those handlers' credit, never an
