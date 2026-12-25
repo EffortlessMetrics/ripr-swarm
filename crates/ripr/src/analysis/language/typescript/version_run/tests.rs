@@ -548,3 +548,34 @@ fn each_round_of_a_loop_has_its_own_variable() {
     // 0 and 1 are their own squares.
     assert!(reads("g() * g()", "f(2)"));
 }
+
+/// JavaScript visits the items the body of `for (const x of list)` adds to
+/// `list`, which the reader does not follow.
+#[test]
+fn a_list_that_grows_while_it_is_walked_is_not_read() {
+    let reads = |start: &str, body: &str, call: &str| {
+        let source = format!(
+            "export function f(n: number): number {{\n  const todo = {start};\n  const seen: number[] = [];\n  let sum = 0;\n  for (const x of todo) {{\n    sum += @@;\n    {body}\n  }}\n  return sum;\n}}\n"
+        );
+        let test = format!(
+            "import {{ f }} from \"./m\";\nit(\"c\", () => {{\n  expect({call}).toBe(0);\n}});\n"
+        );
+        unseen(&source, "x * 2", "x", &test, &[call]).is_some()
+    };
+    for body in [
+        "if (x < 3) todo.push(x + 1);",
+        "if (x < 3) todo.unshift(x + 1);",
+        "if (x < 3) todo.push(...[x + 1]);",
+        "if (x < 3) { const add = () => todo.push(x + 1); add(); }",
+    ] {
+        assert!(!reads("[n]", body, "f(0)"), "{body}");
+    }
+    // Nothing was added, or another list grew: both versions add up to 0.
+    for body in ["if (x > 3) todo.push(x + 1);", "seen.push(x);", ""] {
+        assert!(reads("[n]", body, "f(0)"), "{body}");
+    }
+    // The list may grow again once the loop is over.
+    let source = "export function f(n: number): number {\n  const todo = [n];\n  let sum = 0;\n  for (const x of todo) sum += @@;\n  todo.push(n);\n  return sum + todo.length;\n}\n";
+    let test = "import { f } from \"./m\";\nit(\"c\", () => {\n  expect(f(0)).toBe(2);\n});\n";
+    assert!(unseen(source, "x * 2", "x", test, &["f(0)"]).is_some());
+}

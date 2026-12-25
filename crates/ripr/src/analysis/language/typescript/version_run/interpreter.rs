@@ -329,15 +329,20 @@ impl<'a> Run<'a> {
                 return self.block(&block.body, inner);
             }
             Statement::ForOfStatement(each) if !each.r#await => {
-                let items: Vec<Value<'a>> = match self.value(&each.right, frame)? {
+                // JavaScript also visits what the body adds to the list. The
+                // loop keeps hold of it, so such a write ends the reading:
+                // `grow` changes only a list nothing else holds.
+                let items: Rc<Vec<Value<'a>>> = match self.value(&each.right, frame)? {
                     Value::Arr(items) => {
                         budget::spend(items.len())?;
-                        items.to_vec()
+                        items
                     }
-                    Value::Str(letters) => letters
-                        .chars()
-                        .map(|letter| text(letter.to_string()))
-                        .collect::<Option<_>>()?,
+                    Value::Str(letters) => Rc::new(
+                        letters
+                            .chars()
+                            .map(|letter| text(letter.to_string()))
+                            .collect::<Option<_>>()?,
+                    ),
                     _ => return None,
                 };
                 let ForStatementLeft::VariableDeclaration(left) = &each.left else {
@@ -346,9 +351,9 @@ impl<'a> Run<'a> {
                 let [declarator] = left.declarations.as_slice() else {
                     return None;
                 };
-                for item in items {
+                for item in items.iter() {
                     let inner = self.frame(Some(frame), false, Vec::new());
-                    self.bind(&declarator.id, item, inner)?;
+                    self.bind(&declarator.id, item.clone(), inner)?;
                     match self.statement(&each.body, inner)? {
                         Flow::Break => break,
                         Flow::Return(value) => return Some(Flow::Return(value)),
