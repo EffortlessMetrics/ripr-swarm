@@ -197,7 +197,8 @@ fn receiver_constructors(
     if !owner.body.as_str().contains("self.") {
         return None;
     }
-    ReceiverConstructors::of_owner(owner, index)
+    let file = index.files().get(&owner.file)?;
+    ReceiverConstructors::beside_owner(&file.source, owner)
 }
 
 /// The weak infection that replaces a credited one when every related test

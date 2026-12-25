@@ -62,8 +62,6 @@ pub(in crate::analysis) use value_contradiction::{
 };
 
 pub(in crate::analysis) use value_contradiction::FoldHelpers;
-pub(in crate::analysis) use value_contradiction::change_is_invisible_at_receiver_or_changed_return;
-pub(in crate::analysis) use value_contradiction::every_call_leaves_the_right_operand_neutral;
 use whole_value_field_pin::WholeValueFieldPin;
 
 pub(in crate::analysis) use value_contradiction::{

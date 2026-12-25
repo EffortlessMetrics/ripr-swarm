@@ -757,9 +757,10 @@ impl ClassifiedProbeEvidence {
                     && owner.body.as_str().contains("self.")
             })
             .and_then(|owner| {
-                crate::analysis::test_grip_evidence::ReceiverConstructors::of_owner(
+                let file = context.index.files().get(&owner.file)?;
+                crate::analysis::test_grip_evidence::ReceiverConstructors::beside_owner(
+                    &file.source,
                     owner,
-                    context.index,
                 )
             });
         let reached_tests: Vec<&TestSummary> = test_summaries

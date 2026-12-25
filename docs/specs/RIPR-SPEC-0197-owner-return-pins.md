@@ -5752,37 +5752,6 @@ fold that fails, overflows the declared width or meets a float, an unsupported
 method or a `let` is not evaluable and changes nothing. It asks nothing of
 the oracle's strength and is not a runtime claim.
 
-#### A changed return beside other exits (#20528)
-
-The fold of condition 1 evaluates a whole body and stops at a guard such as
-`if n > 100 { return None; }`. When that reading does not answer and the two
-versions differ in exactly one returned expression, the reading compares that
-expression alone. The rest of the body does the same thing in both versions,
-so at an input where the expression has one value in both, the owner returns
-the same value in both, whichever exit the call takes. `bump(0) == Some(0)`
-therefore does not separate `Some(n * 2)` from `Some(n * 3)` below that guard.
-
-A call at which the expressions differ still separates nothing when an `if`
-condition the fold reads keeps the call away from the expression: beside the
-guard above, `bump(200) == None` holds on both versions. A condition the fold
-does not read is left out, and the expressions must then agree at that call.
-
-A returned expression is the tail or the operand of a `return`, followed into
-`if`/`else` branches, `match` arms and plain blocks. The other conditions of
-this section still hold, and each of these also keeps today's reading:
-
-- the owner names itself, or its body declares an item;
-- a parameter or its type is `mut`, or a pattern or macro call in the body
-  spells a name the expression reads;
-- an assertion of a related test compares two owner calls, passes one owner
-  call to another, or uses a relational operator.
-
-`owner(..).unwrap()` and `owner(..).expect("..")` are read as the call they
-unwrap. A guard that admits only inputs at which the versions agree makes the
-change an equivalent rewrite. This reading does not detect that.
-
-Proof: `crates/ripr/tests/invisible_change_other_exit.rs`.
-
 #### A two-factor product pinned only at a zero factor (#19699)
 
 Condition 4 leaves an equivalent rewrite alone, so `unit * qty` rewritten as
@@ -5820,37 +5789,6 @@ operators with an absorbing operand and `min`/`max` at a bound are not read.
 
 Proof: `crates/ripr/tests/zero_factor_product_19699.rs` and the unit rows in
 `value_contradiction/zero_factor/tests.rs`.
-
-#### A right operand at which both operators agree (#20711)
-
-`x * 1` equals `x / 1` and `x + 0` equals `x - 0`. The same-value reading
-sees this for plain integers; it does not evaluate a float cast, a
-`T::from(..)` or a method on the operand. The changed operation gets weak
-infection evidence when all of these hold:
-
-1. The guards of the zero-factor reading above apply (its condition 1), and
-   the owner is a free function or a method of an inherent impl.
-2. The changed text and its `before` text are the same two operands around
-   `*` and `/`, or around `+` and `-`.
-3. The left operand reads as a primitive number from its own text: a cast to
-   a numeric type, a `T::from(..)` of one, a number literal, or a parameter
-   of a numeric type. A user type may give the two operators any meaning.
-4. Under casts, parentheses and `T::from(..)`, the right operand is a
-   parameter of a numeric type, or a no-argument method on a parameter. The
-   owner's body holds no macro call and nothing else binds the parameter.
-5. At least one related test names the owner, and every mention of the owner
-   in every such test is a call that passes `1` for `*` and `/` or `0` for
-   `+` and `-` (`1`, `1u64`, `1.0`). For a method, the call passes an enum
-   variant (`Unit::Byte`) and the type's one method of that name is a
-   `match self` whose arm for the variant is that literal, with no wildcard
-   or guard before it.
-
-One owner call with another operand, or with an operand that is not read
-(a `let`, a macro variable, an expression), keeps the reading. The reading
-only withholds credit.
-
-Proof: `crates/ripr/tests/unobserved_change.rs` and the unit rows
-in `value_contradiction/unmoved_operand/tests.rs`.
 
 #### Integer widths in range-shaped tails (#17067)
 
@@ -6086,41 +6024,12 @@ since its inferred type is not read. Each field is folded at its declared
 integer type; a field of another type is left out, and an owner that reads it
 stays unread.
 
-A helper call, an early `return` other than the one #20423 reads below, any
-other statement, a `cfg`-gated
+A helper call, an early `return`, any other statement, a `cfg`-gated
 constructor, a generic constructor, a qualified call (`crate::Type::name(..)`),
 a generic call (`Type::name::<u8>(..)`), a non-literal argument or a free fn
 returning the type keeps today's reading. Like the literal-receiver readings,
 this one only downgrades: a constructed receiver at which the versions differ
 is left unread and grants nothing.
-
-#### A receiver a `let` names, a default and a `from` (#20423)
-
-`self.0 / 2` changed to `self.0 / 4` read `exposed` under
-`let z = ByteSize(0); assert_eq!(z.part(), 0)`, because the two readings above
-look for the receiver in the assertion itself. The asserted call is now read
-as if the receiver were spelled there when the name is bound once, by a plain
-immutable `let` with no attribute, and every later use of it is a field or
-method access inside the block that holds the `let`. A `mut` binding, a second
-`let`, a pattern, a closure parameter or a loop variable of that name leaves
-the call unread.
-
-Three more constructors are read as well:
-
-- `Type::default()`, when the struct derives `Default` and the file has no
-  `fn default`: every primitive integer field holds zero;
-- `Type::from(literal)`, when the file has one `From` impl for the type, in
-  the struct's own scope and without generics or attributes, whose `from`
-  meets the constructor rules above;
-- a constructor with `if condition { return Self(..); }` ahead of its tail.
-  The condition is folded at the call's arguments. One the fold does not read
-  leaves the whole constructor unread.
-
-A `default` or `from` for the type in another file leaves these two calls
-unread: an inherent one wins over the trait's, and a second `From` impl takes
-another argument type.
-
-These too only downgrade.
 
 ### A partly changed struct literal confirms only through its changed fields (#10916)
 

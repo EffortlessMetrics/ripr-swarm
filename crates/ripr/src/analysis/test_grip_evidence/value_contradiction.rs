@@ -1093,16 +1093,11 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
                     })
                     .map(|value| (None, vec![value.to_string()])),
                 Some(self_type) => receiver_call(actual, self_type, &owner.name, constructors)
-                    .or_else(|| {
-                        // #20423: `let z = ByteSize(0); assert_eq!(z.part(), 0)`.
-                        let spelled =
-                            bound_receiver::with_bound_receiver(test.body.as_str(), actual)?;
-                        receiver_call(&spelled, self_type, &owner.name, constructors)
-                    })
                     .map(|(receiver, arguments)| (Some(receiver), arguments)),
-                None => {
-                    invisible_call_arguments(actual, &owner.name).map(|arguments| (None, arguments))
-                }
+                None => owner_call_arguments(actual, &owner.name)
+                    .or_else(|| wrapped_owner_call_arguments(actual, &owner.name))
+                    .or_else(|| qualified_owner_call_arguments(actual, &owner.name))
+                    .map(|arguments| (None, arguments)),
             };
             let Some((receiver, call_arguments)) = read else {
                 // #17872: the call sits inside other arithmetic
@@ -3189,24 +3184,6 @@ fn invisible_call_arguments(operand: &str, owner_name: &str) -> Option<Vec<Strin
     owner_call_arguments(operand, owner_name)
         .or_else(|| wrapped_owner_call_arguments(operand, owner_name))
         .or_else(|| qualified_owner_call_arguments(operand, owner_name))
-        .or_else(|| unwrapped_owner_call_arguments(operand, owner_name))
-}
-
-/// #20377: the owner call's arguments when `operand` is `owner(..).unwrap()`
-/// or `owner(..).expect("..")`. The unwrapped value is the call's `Some` /
-/// `Ok` payload, so two versions that return the same value at the call also
-/// unwrap to the same value. Invisibility only, as
-/// [`qualified_owner_call_arguments`]: reading the call through the unwrap can
-/// only withhold credit.
-fn unwrapped_owner_call_arguments(operand: &str, owner_name: &str) -> Option<Vec<String>> {
-    let operand = operand.trim();
-    let call = operand.strip_suffix(".unwrap()").or_else(|| {
-        let (call, message) = operand.strip_suffix(')')?.rsplit_once(".expect(")?;
-        let message = message.trim();
-        (message.len() >= 2 && message.starts_with('"') && message.ends_with('"')).then_some(call)
-    })?;
-    owner_call_arguments(call, owner_name)
-        .or_else(|| qualified_owner_call_arguments(call, owner_name))
 }
 
 /// #19069: the value one version of the owner returns at the call `operand`
@@ -3612,7 +3589,6 @@ impl FoldPlan {
     }
 }
 
-mod bound_receiver;
 mod branch_index;
 mod branch_line;
 mod byte_literal;
@@ -3638,10 +3614,6 @@ mod row_argument;
 mod transformed_call;
 mod tuple_guard;
 mod tuple_pair;
-mod unmoved_operand;
-pub(in crate::analysis) use unmoved_operand::every_call_leaves_the_right_operand_neutral;
-mod visible_return;
-pub(in crate::analysis) use visible_return::change_is_invisible_at_receiver_or_changed_return;
 mod zero_factor;
 pub(in crate::analysis) use branch_line::skipped_branch_change;
 pub(in crate::analysis) use operand_change::{
