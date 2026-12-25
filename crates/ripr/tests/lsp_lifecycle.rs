@@ -4997,3 +4997,145 @@ fn finding_severity_is_stable_across_open_and_refresh() -> Result<(), String> {
     }
     shutdown_exit_and_wait(&mut session)
 }
+
+/// A two-line change under 120 related tests publishes both findings: one
+/// finding's diagnostic data carries a bounded list of related tests and their
+/// evidence lines, so it cannot use up the document byte budget.
+#[cfg(all(
+    feature = "lang-python",
+    any(feature = "lang-typescript", feature = "lang-rust")
+))]
+#[test]
+fn heavily_tested_findings_stay_bounded_and_both_reach_the_editor() -> Result<(), String> {
+    use common::fixture_git::fixture_git_ok;
+    const SOURCE: &str = "def _truncate(text, max_length):
+    if max_length <= 0:
+        return text
+    if len(text) <= max_length:
+        return text
+    return text[:max_length]
+
+
+def slugify(text, max_length=0):
+    return _truncate(text, max_length)
+";
+    let dir = tempfile::tempdir().map_err(|err| err.to_string())?;
+    let root = dir.path();
+    let write = |path: &str, text: &str| {
+        std::fs::write(root.join(path), text).map_err(|err| err.to_string())
+    };
+    for subdir in ["pkg", "tests"] {
+        std::fs::create_dir(root.join(subdir)).map_err(|err| err.to_string())?;
+    }
+    write("ripr.toml", "[languages]\nenabled = [\"python\"]\n")?;
+    write("pkg/__init__.py", "")?;
+    write("pkg/text.py", SOURCE)?;
+    let mut tests = "import unittest\nfrom pkg.text import slugify\n\n\nclass SlugifyTest(unittest.TestCase):\n".to_string();
+    for index in 0..120 {
+        tests.push_str(&format!(
+            "    def test_keeps_a_long_enough_word_number_{index}(self):\n        self.assertEqual(slugify(\"word-{index}\", max_length=40), \"word-{index}\")\n\n"
+        ));
+    }
+    write("tests/test_text.py", &tests)?;
+    fixture_git_ok(root, &["-c", "init.defaultBranch=main", "init", "-q"])?;
+    fixture_git_ok(root, &["add", "."])?;
+    fixture_git_ok(
+        root,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.org",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "baseline",
+        ],
+    )?;
+    write(
+        "pkg/text.py",
+        &SOURCE
+            .replace("max_length <= 0", "max_length < 0")
+            .replace("len(text) <= max_length", "len(text) < max_length"),
+    )?;
+
+    let mut session = LspSession::spawn()?;
+    session.answer_server_requests = true;
+    let initialize = session.request(
+        "initialize",
+        serde_json::json!({
+            "processId": null,
+            "rootUri": editor_file_uri(root)?,
+            "initializationOptions": { "baseRef": "HEAD", "checkMode": "instant", "diagnosticProfile": "full" },
+            "capabilities": {"textDocument": {"diagnostic": {}}}
+        }),
+    )?;
+    expect_result(&initialize, "initialize")?;
+    session.notify("initialized", Some(serde_json::json!({})))?;
+    let refreshed = session.request_with_timeout(
+        "workspace/executeCommand",
+        serde_json::json!({"command": "ripr.refresh", "arguments": []}),
+        ANALYSIS_TIMEOUT,
+    )?;
+    expect_result(&refreshed, "ripr.refresh")?;
+    let report = session.request(
+        "textDocument/diagnostic",
+        serde_json::json!({"textDocument": {"uri": editor_file_uri(&root.join("pkg/text.py"))?}}),
+    )?;
+    let items = expect_result(&report, "textDocument/diagnostic")?["items"]
+        .as_array()
+        .ok_or("pull report has no items")?;
+    assert!(
+        items
+            .iter()
+            .all(|item| item["code"] != "ripr-diagnostic-budget-omitted"),
+        "no finding may be dropped by the byte budget: {:?}",
+        items
+            .iter()
+            .map(|item| &item["message"])
+            .collect::<Vec<_>>()
+    );
+    for line in [1_u64, 3] {
+        let item = items
+            .iter()
+            .find(|item| {
+                item["range"]["start"]["line"] == line && !item["data"]["finding_id"].is_null()
+            })
+            .ok_or_else(|| format!("no finding diagnostic on line {}", line + 1))?;
+        let data = &item["data"];
+        assert_eq!(data["related_tests_total"], 120, "line {}", line + 1);
+        let rows = data["related_tests"].as_array().ok_or("no related tests")?;
+        assert_eq!(rows.len(), 8);
+        let member = &data["raw_findings"][0];
+        assert_eq!(member["related_tests_total"], 120);
+        assert_eq!(member["related_tests"].as_array().map(Vec::len), Some(8));
+        assert!(
+            data["evidence_omitted"]
+                .as_u64()
+                .is_some_and(|count| count >= 112)
+        );
+        // No evidence line of an omitted test survives.
+        let evidence = data["evidence"].as_array().ok_or("no evidence")?;
+        let named = evidence
+            .iter()
+            .filter_map(serde_json::Value::as_str)
+            .filter(|entry| entry.contains("(test_keeps_a_long_enough_word_number_"))
+            .collect::<Vec<_>>();
+        assert!(
+            named.iter().all(|entry| rows.iter().any(|row| {
+                row["name"]
+                    .as_str()
+                    .is_some_and(|name| entry.contains(&format!("({name})")))
+            })),
+            "evidence names an omitted test: {named:?}"
+        );
+        let bytes = item.to_string().len();
+        assert!(
+            bytes < 24 * 1024,
+            "line {} diagnostic is {bytes} bytes",
+            line + 1
+        );
+    }
+    shutdown_exit_and_wait(&mut session)
+}

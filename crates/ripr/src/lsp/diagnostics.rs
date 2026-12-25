@@ -356,6 +356,19 @@ fn finding_primary_sort_key(finding: &Finding) -> String {
     )
 }
 
+/// Most related-test rows one diagnostic payload carries per finding, and in
+/// its group-wide list; the same per-finding cap as the check JSON. One finding
+/// with a hundred related tests otherwise outgrows the document byte budget and
+/// pushes every other finding out of the editor. `related_tests_total` keeps the
+/// full count. Payload bounding only: hover, lenses, commands and
+/// `ripr.collectContext` read the analysis snapshot, not this data.
+pub(super) const MAX_DIAGNOSTIC_RELATED_TESTS: usize = 8;
+
+/// Most evidence lines one diagnostic payload list carries. A backstop for
+/// per-test lines that name-based dropping keeps, such as many tests sharing a
+/// name; `evidence_omitted` discloses the dropped count.
+pub(super) const MAX_DIAGNOSTIC_EVIDENCE_LINES: usize = 80;
+
 pub(super) fn add_canonical_group_data(
     root: &Path,
     diagnostic: &mut Diagnostic,
@@ -369,10 +382,19 @@ pub(super) fn add_canonical_group_data(
     else {
         return;
     };
-    let mut raw = raw_findings
+    let mut members = raw_findings.iter().collect::<Vec<_>>();
+    members.sort_by(|left, right| left.id.cmp(&right.id));
+    let mut raw = members
         .iter()
         .map(|finding| {
-            serde_json::json!({
+            let retained = finding
+                .related_tests_headline_first()
+                .take(MAX_DIAGNOSTIC_RELATED_TESTS)
+                .collect::<Vec<_>>();
+            let (mut evidence, mut evidence_omitted) =
+                finding.evidence_for_related_tests(&retained, true);
+            evidence_omitted += truncate_counted(&mut evidence, MAX_DIAGNOSTIC_EVIDENCE_LINES);
+            let mut row = serde_json::json!({
                 "finding_id": finding.id,
                 "file": display_repo_path(root, &finding.probe.location.file),
                 "line": finding.probe.location.line,
@@ -385,26 +407,24 @@ pub(super) fn add_canonical_group_data(
                     .iter()
                     .map(|fact| serde_json::json!({ "value": fact.value, "reason": fact.reason }))
                     .collect::<Vec<_>>(),
-                "related_tests": finding
-                    .related_tests
+                "related_tests": retained
                     .iter()
-                    .map(|test| serde_json::json!({
-                        "name": test.name,
-                        "file": display_repo_path(root, &test.file),
-                        "line": test.line,
-                        "oracle_kind": test.oracle_kind.as_str(),
-                        "oracle_strength": test.oracle_strength.as_str(),
-                        "miss": test.miss.map(|miss| miss.as_str()),
-                        "why": crate::output::related_test_miss::related_test_miss_reason(
-                            test,
-                            &finding.probe.family,
-                        ),
-                    }))
+                    .map(|test| diagnostic_related_test(root, finding, test))
                     .collect::<Vec<_>>(),
-                "evidence": finding.evidence,
+                "related_tests_total": finding.related_tests_total(),
+                "evidence": evidence,
                 "missing": finding.missing,
                 "recommended_next_step": finding.recommended_next_step,
-            })
+            });
+            if evidence_omitted > 0
+                && let Some(object) = row.as_object_mut()
+            {
+                object.insert(
+                    "evidence_omitted".to_string(),
+                    serde_json::json!(evidence_omitted),
+                );
+            }
+            row
         })
         .collect::<Vec<_>>();
     raw.sort_by_key(|finding| {
@@ -414,15 +434,25 @@ pub(super) fn add_canonical_group_data(
             .unwrap_or("")
             .to_string()
     });
-    let related_tests = sorted_unique_json_values(raw.iter().flat_map(|finding| {
-        finding
-            .get("related_tests")
-            .and_then(serde_json::Value::as_array)
-            .into_iter()
-            .flatten()
-            .cloned()
-    }));
-    let evidence = sorted_unique_json_values(raw.iter().flat_map(|finding| {
+    // Group-wide list: the primary finding's rows first, then the other
+    // members', each headline first; one entry per distinct row.
+    let mut distinct_tests = BTreeSet::new();
+    let mut related_tests = Vec::new();
+    for finding in std::iter::once(primary).chain(members.iter().copied()) {
+        for test in finding.related_tests_headline_first() {
+            let row = diagnostic_related_test(root, finding, test);
+            if distinct_tests.insert(row.to_string())
+                && related_tests.len() < MAX_DIAGNOSTIC_RELATED_TESTS
+            {
+                related_tests.push(row);
+            }
+        }
+    }
+    let related_tests_total = members
+        .iter()
+        .map(|finding| finding.related_tests_total())
+        .fold(distinct_tests.len(), usize::max);
+    let mut evidence = sorted_unique_json_values(raw.iter().flat_map(|finding| {
         finding
             .get("evidence")
             .and_then(serde_json::Value::as_array)
@@ -430,6 +460,13 @@ pub(super) fn add_canonical_group_data(
             .flatten()
             .cloned()
     }));
+    let evidence_omitted = truncate_counted(&mut evidence, MAX_DIAGNOSTIC_EVIDENCE_LINES)
+        + raw
+            .iter()
+            .filter_map(|finding| finding.get("evidence_omitted"))
+            .filter_map(serde_json::Value::as_u64)
+            .map(|count| count as usize)
+            .sum::<usize>();
     let missing = sorted_unique_json_values(raw.iter().flat_map(|finding| {
         finding
             .get("missing")
@@ -473,12 +510,48 @@ pub(super) fn add_canonical_group_data(
         "related_tests".to_string(),
         serde_json::Value::Array(related_tests),
     );
+    data.insert(
+        "related_tests_total".to_string(),
+        serde_json::json!(related_tests_total),
+    );
     data.insert("evidence".to_string(), serde_json::Value::Array(evidence));
+    if evidence_omitted > 0 {
+        data.insert(
+            "evidence_omitted".to_string(),
+            serde_json::json!(evidence_omitted),
+        );
+    }
     data.insert("missing".to_string(), serde_json::Value::Array(missing));
     data.insert(
         "recommended_next_steps".to_string(),
         serde_json::Value::Array(recommended_next_steps),
     );
+}
+
+fn diagnostic_related_test(
+    root: &Path,
+    finding: &Finding,
+    test: &crate::domain::RelatedTest,
+) -> serde_json::Value {
+    serde_json::json!({
+        "name": test.name,
+        "file": display_repo_path(root, &test.file),
+        "line": test.line,
+        "oracle_kind": test.oracle_kind.as_str(),
+        "oracle_strength": test.oracle_strength.as_str(),
+        "miss": test.miss.map(|miss| miss.as_str()),
+        "why": crate::output::related_test_miss::related_test_miss_reason(
+            test,
+            &finding.probe.family,
+        ),
+    })
+}
+
+/// Keep the first `limit` entries and return how many were cut.
+fn truncate_counted<T>(values: &mut Vec<T>, limit: usize) -> usize {
+    let cut = values.len().saturating_sub(limit);
+    values.truncate(limit);
+    cut
 }
 
 fn sorted_unique_json_values(
@@ -1096,8 +1169,8 @@ pub(super) fn delivery_omission_diagnostic(
         )),
         source: Some("ripr".to_string()),
         message: format!(
-            "Displayed diagnostics are a bounded subset: {} of {} current diagnostics were omitted. Narrow the diff or profile, or retrieve current details through {}. This document result is incomplete.",
-            omission.omitted_count, omission.total_count, omission.retrieval_route
+            "Displayed diagnostics are a bounded subset: {} of {} current diagnostics were omitted. Narrow the change to see the rest here, or run `ripr check --format human-full` in a terminal to list every finding. This document result is incomplete.",
+            omission.omitted_count, omission.total_count
         ),
         data: Some(serde_json::json!({
             "kind": "delivery_limitation",

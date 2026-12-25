@@ -258,10 +258,6 @@ export function workspaceStatusDeliveryBudgetLines(
   if (record['overflowed'] !== true) {
     return [];
   }
-  const route =
-    typeof record['continuation_or_inspect_route'] === 'string'
-      ? record['continuation_or_inspect_route']
-      : 'ripr/listActionableItems';
   const deliveryOmitted = deliveryOmittedCount(record);
   const reasons = overflowReasonNames(record);
   const byteOverflow = reasons.includes('serialized_byte_limit');
@@ -273,14 +269,14 @@ export function workspaceStatusDeliveryBudgetLines(
     const eligibleText = typeof eligible === 'number' ? String(eligible) : '?';
     return [
       `ripr diagnostic delivery budget: ${selectedText} selected, ${deliveryOmitted} omitted (${eligibleText} eligible items); displayed diagnostics are a bounded subset and the result is incomplete.`,
-      `Next safe action: narrow the diff or profile, or retrieve current details through ${route}.`,
+      'Next safe action: narrow the change to see the rest here, or run `ripr check --format human-full` in a terminal to list every finding.',
     ];
   }
 
   if (byteOverflow) {
     return [
       'ripr diagnostic delivery budget: serialized diagnostic payload exceeds the byte cap; delivery is incomplete.',
-      `Next safe action: narrow inline detail or retrieve current details through ${route}.`,
+      'Next safe action: run `ripr check --format human-full` in a terminal to see the full detail.',
     ];
   }
 

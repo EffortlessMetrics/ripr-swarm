@@ -181,6 +181,17 @@ it with the saved-state diagnostics. Request URI aliases use the stored document
 key for both selection and omission lookup. Packaged editor acceptance remains
 separate from these server transport and identity contracts.
 
+One finding's payload is bounded before the selector sees it, so it cannot
+use up the document byte budget. A finding diagnostic's `data` lists at most 8
+related tests per member finding and at most 8 in its group-wide list, headline
+test first and then producer order; `related_tests_total` keeps the full count.
+The per-test evidence lines of the omitted rows are left out, each evidence
+list holds at most 80 lines, and `evidence_omitted` counts the dropped lines.
+Hover, code lenses, editor commands and `ripr.collectContext` read the analysis
+snapshot, not this list. The omission marker's message names steps an editor
+user can take; `data.retrieval_route` keeps `ripr/listActionableItems` for
+generic clients.
+
 ## Required Evidence
 
 The PR-A proof must show that the evaluator accounts for every canonical input,

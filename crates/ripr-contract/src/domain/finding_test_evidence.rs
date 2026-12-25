@@ -41,6 +41,64 @@ impl Finding {
     }
 }
 
+impl Finding {
+    /// Related tests in the order a bounded projection keeps them: the
+    /// headline test first, then the producer's order.
+    pub fn related_tests_headline_first(
+        &self,
+    ) -> impl Iterator<Item = &crate::domain::RelatedTest> {
+        let headline = self.headline_related_test();
+        headline.into_iter().chain(
+            self.related_tests
+                .iter()
+                .filter(move |row| !headline.is_some_and(|chosen| std::ptr::eq(chosen, *row))),
+        )
+    }
+
+    /// The evidence lines without the per-test lines of related tests that
+    /// `retained` leaves out, and how many lines were dropped.
+    ///
+    /// A preview producer writes several lines per candidate test, each ending
+    /// in ` (<test name>)`; with `drop_located_lines` the lines ending in
+    /// ` (<test name>) at <file>:<line>` count too. A line is dropped only when
+    /// that name belongs to an omitted row and no retained row shares it; every
+    /// other line, and the order, is kept as produced. Display bounding only:
+    /// no class, readiness or credit reads this projection.
+    pub fn evidence_for_related_tests(
+        &self,
+        retained: &[&crate::domain::RelatedTest],
+        drop_located_lines: bool,
+    ) -> (Vec<String>, usize) {
+        let dropped: std::collections::BTreeSet<&str> = self
+            .related_tests
+            .iter()
+            .filter(|row| !retained.iter().any(|kept| std::ptr::eq(*kept, *row)))
+            .map(|row| row.name.as_str())
+            .filter(|name| !retained.iter().any(|kept| kept.name == *name))
+            .collect();
+        if dropped.is_empty() {
+            return (self.evidence.clone(), 0);
+        }
+        let per_omitted_test = |line: &str| {
+            let line = match line.rsplit_once(" at ") {
+                Some((head, _)) if drop_located_lines && head.ends_with(')') => head,
+                _ => line,
+            };
+            line.strip_suffix(')')
+                .and_then(|body| body.rsplit_once(" ("))
+                .is_some_and(|(_, name)| dropped.contains(name))
+        };
+        let kept: Vec<String> = self
+            .evidence
+            .iter()
+            .filter(|line| !per_omitted_test(line))
+            .cloned()
+            .collect();
+        let omitted = self.evidence.len() - kept.len();
+        (kept, omitted)
+    }
+}
+
 #[cfg(test)]
 mod tests;
 

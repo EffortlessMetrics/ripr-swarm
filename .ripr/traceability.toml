@@ -12667,6 +12667,7 @@ id = "RIPR-SPEC-0126"
 name = "LSP diagnostic delivery budget"
 spec = "docs/specs/RIPR-SPEC-0126-lsp-diagnostic-delivery-budget.md"
 tests = [
+  "crates/ripr/tests/lsp_lifecycle.rs::heavily_tested_findings_stay_bounded_and_both_reach_the_editor",
   "crates/ripr/src/lsp/diagnostic_budget/tests.rs::selection_is_deterministic_and_uses_evidence_owned_order",
   "crates/ripr/src/lsp/diagnostic_budget/tests.rs::document_and_byte_limits_record_each_omission",
   "crates/ripr/src/lsp/diagnostic_budget/tests.rs::oversized_inline_detail_stays_selected_with_explicit_omission",

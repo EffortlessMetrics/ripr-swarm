@@ -160,14 +160,8 @@ impl ContextPacket {
                 discriminate: finding.ripr.reveal.discriminate.state.as_str().to_string(),
             },
             related_tests_total: finding.related_tests_total(),
-            related_tests: headline
-                .into_iter()
-                .chain(
-                    finding
-                        .related_tests
-                        .iter()
-                        .filter(|row| !headline.is_some_and(|chosen| std::ptr::eq(chosen, *row))),
-                )
+            related_tests: finding
+                .related_tests_headline_first()
                 .take(max_related_tests)
                 .cloned()
                 .collect(),
