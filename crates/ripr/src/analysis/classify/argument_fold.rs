@@ -15,6 +15,7 @@ use super::value_transfer::{
     EvalOutcome, ExactInputs, TypedValue, evaluate_initializer, fold_literal_integer,
 };
 use crate::analysis::extract::mask_comments_and_strings;
+use crate::analysis::facts::FunctionSummary;
 use crate::analysis::rust_index::{RustIndex, TestSummary};
 use crate::analysis::syntax::parse_clean_source_file;
 use crate::analysis::value_resolution::{NamedConstant, named_constant};
@@ -34,6 +35,7 @@ pub(super) struct FoldScope<'a> {
     /// Exact input owned by a current registered property receipt. Ordinary
     /// `String::new()` calls never establish this value on their own.
     property_singleton: Option<(&'a str, &'a str)>,
+    index: Option<&'a RustIndex>,
 }
 
 impl<'a> FoldScope<'a> {
@@ -50,6 +52,7 @@ impl<'a> FoldScope<'a> {
             }),
             test_line: test.start_line,
             property_singleton: index.proptest_singleton_value(test),
+            index: Some(index),
         }
     }
 
@@ -59,7 +62,15 @@ impl<'a> FoldScope<'a> {
             file_source: Some(file_source),
             test_line,
             property_singleton: None,
+            index: None,
         }
+    }
+
+    /// The integer that the constant `name` of the file `owner` lives in holds
+    /// (#21321).
+    pub(super) fn owner_constant(self, owner: &FunctionSummary, name: &str) -> Option<String> {
+        let source = &self.index?.files().get(&owner.file)?.data().source;
+        named_constant(source, name).value().map(str::to_string)
     }
 
     /// The closed empty-string profile passes its typed singleton by shared

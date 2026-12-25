@@ -101,6 +101,7 @@ pub(in crate::analysis) fn sole_line_owner_baseline(
             &baseline,
             tests,
             Some(index),
+            &|name| unchanged_constant(name, owner, changed, index),
         )?)
     } else {
         return None;
@@ -115,6 +116,33 @@ pub(in crate::analysis) fn sole_line_owner_baseline(
         unread_items(index, tests),
     )
     .then_some(agreement)
+}
+
+/// #21321: the integer that the constant `name` of the owner's file holds on
+/// both versions. Its declaration stands on one line that the diff did not add.
+fn unchanged_constant(
+    name: &str,
+    owner: &FunctionSummary,
+    changed: &ChangedFile,
+    index: &RustIndex,
+) -> Option<String> {
+    let source = &index.files().get(&owner.file)?.source;
+    let declared = |line: &str| {
+        let words = ["const", "static"];
+        line.trim_end().ends_with(';')
+            && line
+                .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+                .collect::<Vec<_>>()
+                .windows(2)
+                .any(|pair| words.contains(&pair[0]) && pair[1] == name)
+    };
+    let mut lines = source.lines().zip(1..).filter(|(line, _)| declared(line));
+    let (_, line) = lines.next().filter(|_| lines.next().is_none())?;
+    if changed.added_lines.iter().any(|added| added.line == line) {
+        return None;
+    }
+    let value = crate::analysis::value_resolution::named_constant(source, name);
+    Some(value.value()?.to_string())
 }
 
 /// #16197: an agreement only withholds credit, so it looks past the unread

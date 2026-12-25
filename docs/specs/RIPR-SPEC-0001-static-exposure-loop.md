@@ -635,6 +635,11 @@ For a predicate probe, `exposed` also requires one test that both feeds a
 boundary input to the owner and holds a discriminating oracle on that call's
 result; otherwise the finding is at most `weakly_exposed` and names
 `same_test_pairing_missing` (#4828).
+When the edit touches one comparison of a condition joined by `&&` or `||`, a
+call pairs if the whole condition, evaluated at its arguments, answers
+differently on the two versions (#21351). For `a > 0 && n > 50`, was `n >= 50`,
+`f(1, 50)` pairs and `f(0, 50)` does not. A constant of the owner's file, such
+as `LIMIT`, is read as its integer value (#21321).
 For a field-construction probe whose every exact pin sits beside a pin of a
 sibling field, bound to one operand of the changed initializer, at the same
 value, the finding is at most `weakly_exposed` and names

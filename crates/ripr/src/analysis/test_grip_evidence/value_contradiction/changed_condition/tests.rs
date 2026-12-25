@@ -31,6 +31,7 @@ fn agreement(
         &owner(old),
         &tests,
         None,
+        &|name| (name == "LIMIT").then(|| "5".to_string()),
     ))
 }
 
@@ -70,6 +71,13 @@ fn a_condition_that_gives_one_answer_at_every_call_is_read() -> Result<(), Strin
             ("c == ',' && n > 5", "c == ',' && n >= 5"),
             "assert_eq!(owner('(', 5), \"small\");",
             "owner('(', 5)",
+        ),
+        // A constant is read as its value.
+        (
+            PAIR,
+            ("a > 0 && n > LIMIT", "a > 0 && n >= LIMIT"),
+            "owner(0, 5); owner(1, 6);",
+            "owner(0, 5)",
         ),
         // Arithmetic in one width.
         (
@@ -113,7 +121,9 @@ fn a_call_that_separates_the_versions_or_is_not_read_refuses() -> Result<(), Str
 fn a_condition_that_reads_more_than_unchanged_parameters_refuses() -> Result<(), String> {
     // Every one of these agrees at the call, as far as the parameters go.
     for (parameters, edit) in [
-        (PAIR, ("a > 0 && n > LIMIT", "a > 0 && n >= LIMIT")),
+        // A constant with no known value, and a parameter with the name of one.
+        (PAIR, ("a > 0 && n > OTHER", "a > 0 && n >= OTHER")),
+        ("LIMIT: i32, n: i32", ("n > LIMIT + 3", "n >= LIMIT + 3")),
         (PAIR, ("a > 0 && n > limit()", "a > 0 && n >= limit()")),
         ("a: i32, mut n: i32", EDIT),
         ("a: i32, n: f64", EDIT),
@@ -164,7 +174,7 @@ fn reads_the_call_with(body: &str) -> Result<bool, String> {
         .ok_or("the owner is indexed")?;
     let tests = facts.tests.iter().collect::<Vec<_>>();
     let baseline = current.replace("n > 5", "n >= 5");
-    Ok(condition_agrees_at_every_call(function, &baseline, &tests, None).is_some())
+    Ok(condition_agrees_at_every_call(function, &baseline, &tests, None, &|_| None).is_some())
 }
 
 #[test]

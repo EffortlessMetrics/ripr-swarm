@@ -261,6 +261,102 @@ fn one_boundary_input_at_which_the_versions_differ_keeps_the_credit() -> Result<
     Ok(())
 }
 
+/// An edited comparison pairs with the assertion at its own boundary, wherever
+/// it stands in the condition.
+#[test]
+fn a_boundary_test_of_the_second_comparison_is_credited() -> Result<(), String> {
+    for (new, old, body, expected) in [
+        (
+            "a > 0 && n > 50",
+            "a > 0 && n >= 50",
+            "assert_eq!(f(1, 50), 2);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "a > 0 || n > 50",
+            "a > 0 || n >= 50",
+            "assert_eq!(f(0, 50), 2);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "a > 0 && n > 50",
+            "a > 0 && n >= 50",
+            "let got = f(1, 50);\n    assert_eq!(got, 2);",
+            ExposureClass::Exposed,
+        ),
+        // `a > 0` decides, so both versions give the same answer.
+        (
+            "a > 0 && n > 50",
+            "a > 0 && n >= 50",
+            "assert_eq!(f(0, 50), 2);",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "a > 0 || n > 50",
+            "a > 0 || n >= 50",
+            "assert_eq!(f(1, 50), 1);",
+            ExposureClass::WeaklyExposed,
+        ),
+        // The boundary call has no assertion of its own.
+        (
+            "a > 0 && n > 50",
+            "a > 0 && n >= 50",
+            "f(1, 50);\n    assert_eq!(f(1, 90), 1);",
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let lib = format!(
+            "pub fn f(a: i32, n: i32) -> i32 {{\n    if {new} {{\n        1\n    }} else {{\n        2\n    }}\n}}\n"
+        );
+        let test = format!("use invisible::f;\n\n#[test]\nfn pinned() {{\n    {body}\n}}\n");
+        let findings = findings(&lib, &format!("    if {old} {{"), &test)?;
+        let class = findings
+            .iter()
+            .find(|finding| finding.probe.family == ripr::domain::ProbeFamily::Predicate)
+            .map(|finding| finding.class.clone())
+            .ok_or_else(|| format!("premise: a predicate finding: {findings:?}"))?;
+        assert_eq!(class, expected, "{new}: {body}");
+    }
+    Ok(())
+}
+
+/// #21321: a limit that a constant names is the boundary, not the literal of
+/// the condition that the edit left alone.
+#[test]
+fn a_named_limit_beside_another_condition_is_the_boundary() -> Result<(), String> {
+    let class = |constant: &str, body: &str| -> Result<ExposureClass, String> {
+        let lib = format!(
+            "{constant}\npub fn f(a: i32, n: i32) -> i32 {{\n    if a > 0 && n > LIMIT {{\n        1\n    }} else {{\n        2\n    }}\n}}\n"
+        );
+        let test = format!("use invisible::f;\n\n#[test]\nfn pinned() {{\n    {body}\n}}\n");
+        let findings = findings_at(&lib, 3, "    if a > 0 && n >= LIMIT {", &test)?;
+        findings
+            .iter()
+            .find(|finding| finding.probe.family == ripr::domain::ProbeFamily::Predicate)
+            .map(|finding| finding.class.clone())
+            .ok_or_else(|| format!("premise: a predicate finding: {findings:?}"))
+    };
+    let limit = "pub const LIMIT: i32 = 1_050;";
+    for (body, expected) in [
+        ("assert_eq!(f(1, 1_050), 2);", ExposureClass::Exposed),
+        ("assert_eq!(f(1, 1050), 2);", ExposureClass::Exposed),
+        // `0` is the limit of the other condition.
+        ("assert_eq!(f(0, 1), 2);", ExposureClass::WeaklyExposed),
+        // `a > 0` decides at the boundary.
+        (
+            "assert_eq!(f(0, 1050), 2);\n    assert_eq!(f(1, 2000), 1);",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "for (a, n, want) in [(0, 1050, 2), (1, 9, 2)] {\n        assert_eq!(f(a, n), want);\n    }",
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        assert_eq!(class(limit, body)?, expected, "{body}");
+    }
+    Ok(())
+}
+
 /// The class of the predicate finding on `f`, which returns `ty` through
 /// `yes` and `no`.
 fn typed_boundary((ty, yes, no): (&str, &str, &str), body: &str) -> Result<ExposureClass, String> {

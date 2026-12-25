@@ -61,7 +61,9 @@ pub(in crate::analysis) use value_contradiction::{
     tuple_branch_reached,
 };
 
-pub(in crate::analysis) use value_contradiction::{FoldHelpers, condition_agrees_at_every_call};
+pub(in crate::analysis) use value_contradiction::{
+    FoldHelpers, condition_agrees_at_every_call, condition_edit_separates_at,
+};
 use whole_value_field_pin::WholeValueFieldPin;
 
 pub(in crate::analysis) use value_contradiction::{

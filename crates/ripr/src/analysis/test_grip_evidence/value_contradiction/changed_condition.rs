@@ -9,11 +9,14 @@
 //! arguments of every call, the owner runs the same way on both versions in
 //! every test, whatever it returns and however the test looks at it.
 //!
-//! Withholding only. Refused: a condition that reads anything but unchanged
+//! A named integer constant in the condition is read as its value (#21321).
+//!
+//! Withholding only. Refused: a condition that reads anything else but unchanged
 //! parameters, a name that the owner binds again, a test that names the owner
 //! other than in a call, and an argument that is not a literal, a local that
 //! holds one, or a column of a constant table.
 
+use super::module_const_inline::{replace_words, screaming_identifiers};
 use super::owner_fold::{Folded, OwnerFold};
 use super::{
     INTEGER_SUFFIXES, Value, bool_payload_operand_range, case_row_bindings, char_literal,
@@ -32,17 +35,19 @@ use ra_ap_syntax::{
 /// One call at which the changed condition of `owner` gives the same answer as
 /// in `baseline`, its text on the base side, when it does at every call that
 /// `tests` make. `None` when a call separates them or anything is not read.
+/// `constant` gives the value a named constant has on both versions.
 pub(in crate::analysis) fn condition_agrees_at_every_call(
     owner: &FunctionSummary,
     baseline: &str,
     tests: &[&TestSummary],
     index: Option<&RustIndex>,
+    constant: &dyn Fn(&str) -> Option<String>,
 ) -> Option<String> {
     // A recursive owner reads the condition again, at arguments of its own.
     if code_name_tokens(owner.body.as_str(), &owner.name) != 1 {
         return None;
     }
-    let change = ChangedCondition::read(owner.body.as_str(), baseline)?;
+    let change = ChangedCondition::read(owner.body.as_str(), baseline, constant)?;
     let mut example = None;
     for test in tests {
         let named = code_name_tokens(test.body.as_str(), &owner.name);
@@ -63,6 +68,28 @@ pub(in crate::analysis) fn condition_agrees_at_every_call(
     example
 }
 
+/// Whether the edit of one condition of `owner`, from `before` to `after`,
+/// gives another answer for the `arguments` that `test` passes. A test on that
+/// call's result then sees the edit, whichever part of the condition moved:
+/// `f(1, 5)` separates `a > 0 && n > 5` from `a > 0 && n >= 5`, and `f(0, 5)`
+/// does not. `false` when anything is not read.
+pub(in crate::analysis) fn condition_edit_separates_at(
+    owner: &FunctionSummary,
+    (before, after): (&str, &str),
+    test: &TestSummary,
+    arguments: &[String],
+    constant: &dyn Fn(&str) -> Option<String>,
+) -> bool {
+    let current = owner.body.as_str();
+    if after.is_empty() || current.matches(after).count() != 1 {
+        return false;
+    }
+    let baseline = current.replacen(after, before, 1);
+    ChangedCondition::read(current, &baseline, constant)
+        .and_then(|change| change.agrees_at(test, arguments))
+        .is_some_and(|agrees| !agrees)
+}
+
 struct ChangedCondition {
     current: OwnerFold,
     baseline: OwnerFold,
@@ -73,7 +100,11 @@ struct ChangedCondition {
 }
 
 impl ChangedCondition {
-    fn read(current: &str, baseline: &str) -> Option<Self> {
+    fn read(
+        current: &str,
+        baseline: &str,
+        constant: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<Self> {
         let parse = parse_clean_source_file_memoized(current)?;
         let function = parse
             .tree()
@@ -84,6 +115,19 @@ impl ChangedCondition {
             return None;
         }
         let (new, old) = sole_changed_condition(current, baseline)?;
+        let bindings = function
+            .syntax()
+            .descendants()
+            .filter_map(ast::Name::cast)
+            .map(|name| name.text().to_string())
+            .collect::<Vec<_>>();
+        let constant = |name: &str| {
+            let bound_here = bindings.iter().any(|bound| bound == name);
+            (!bound_here).then(|| constant(name)).flatten()
+        };
+        let new = with_constants_read(new, &constant)?;
+        let old = with_constants_read(old, &constant)?;
+        let (new, old) = (new.as_str(), old.as_str());
         let names = condition_names(new)?;
         let old_names = condition_names(old)?;
         let mut declared = Vec::new();
@@ -108,12 +152,6 @@ impl ChangedCondition {
             read.push(position);
         }
         // Every name is one of those parameters, and is bound only there.
-        let bindings = function
-            .syntax()
-            .descendants()
-            .filter_map(ast::Name::cast)
-            .map(|name| name.text().to_string())
-            .collect::<Vec<_>>();
         if !names.iter().chain(&old_names).all(|name| {
             declared.iter().any(|(declared, _)| declared == name)
                 && bindings.iter().filter(|bound| *bound == name).count() == 1
@@ -210,6 +248,18 @@ fn conditions(function: &str) -> Option<Vec<TextRange>> {
     )
 }
 
+/// `condition` with the value of each constant it names in place of the name.
+fn with_constants_read(
+    condition: &str,
+    constant: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    let mut read = condition.to_string();
+    for name in screaming_identifiers(&mask_comments_and_strings(condition)) {
+        read = replace_words(&read, &name, &constant(&name)?)?;
+    }
+    Some(read)
+}
+
 /// The names that `condition` reads, when it is made only of comparisons,
 /// connectives, integer arithmetic, literals and names.
 fn condition_names(condition: &str) -> Option<Vec<String>> {
@@ -263,9 +313,11 @@ fn owner_calls(body: &str, name: &str) -> Option<Vec<(String, Vec<String>)>> {
         if bytes.get(end) != Some(&b'(') {
             return None;
         }
-        let inside = super::super::delimited_contents_at(body, end)?;
-        let read = read_quoted_literals(&inside, true);
-        let arguments = split_arguments(read.as_deref().unwrap_or(&inside));
+        // Measured in the masked text: `'('` opens nothing.
+        let length = super::super::delimited_contents_at(&masked, end)?.len();
+        let inside = body.get(end + 1..end + 1 + length)?;
+        let read = read_quoted_literals(inside, true);
+        let arguments = split_arguments(read.as_deref().unwrap_or(inside));
         calls.push((format!("{name}({})", inside.trim()), arguments));
     }
     (!calls.is_empty()).then_some(calls)

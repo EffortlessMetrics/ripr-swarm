@@ -1117,6 +1117,11 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                 |new, old| {
                     super::activation::moved_limit_inputs(new, old, probe, owner?, related_tests)
                 },
+                |condition| {
+                    owner.map_or_else(Vec::new, |owner| {
+                        super::activation::constant_boundary_literals(condition, owner, index)
+                    })
+                },
             );
             // #11519: a predicate that spells no literal can still compare
             // against a local whose live initializer does
@@ -2723,11 +2728,14 @@ fn conditional_literal_results(initializer: &str) -> Vec<String> {
 ///
 /// Where the limit of a condition moved (`n > 5` to `n > 7`), `moved_limit`
 /// gives the inputs that tell the versions apart, and they stand for its
-/// boundary: `6` separates them, although neither version spells it.
+/// boundary: `6` separates them, although neither version spells it. Where a
+/// changed condition compares with a named constant, `constants` gives its
+/// value (#21321).
 fn changed_boundary_literals(
     expression: &str,
     before: Option<&str>,
     moved_limit: impl Fn(&str, &str) -> Option<Vec<String>>,
+    constants: impl Fn(&str) -> Vec<String>,
 ) -> Vec<String> {
     let new = boolean_conditions(expression);
     let old = before.map(boolean_conditions).unwrap_or_default();
@@ -2742,9 +2750,17 @@ fn changed_boundary_literals(
                 literals.extend(inputs);
                 continue;
             }
-            literals.extend(boundary_literals(new));
+            let limits = |condition: &str| {
+                let spelled = boundary_literals(condition);
+                if spelled.is_empty() {
+                    constants(condition)
+                } else {
+                    spelled
+                }
+            };
+            literals.extend(limits(new));
             if [new, old].into_iter().all(is_equality_condition) {
-                literals.extend(boundary_literals(old));
+                literals.extend(limits(old));
             }
         }
     }
