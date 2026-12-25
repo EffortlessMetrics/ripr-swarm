@@ -412,133 +412,128 @@ impl ClassifiedProbeEvidence {
         // The text's own words in an assertion say nothing about which exit the
         // call took (`assert_eq!(f(3), "0sec")` beside a changed `f(0)`).
         let owned_text_pin_required = owned_text_witness.is_some();
-        let propagation_witness = owned_text_witness
-            .or_else(|| {
-                current_path_witness_with_operators(
+        let propagation_witness = current_path_witness_with_operators(
+            context.probe,
+            &flow_sinks,
+            &|path| {
+                context.owner_fn.is_some_and(|owner| {
+                    crate::analysis::classify::owner_builds_declared_error_variant(
+                        path,
+                        owner,
+                        context.index,
+                    )
+                })
+            },
+            &|core| {
+                context.owner_fn.is_some_and(|owner| {
+                    crate::analysis::classify::offset_core_is_primitive_integer(
+                        core,
+                        owner,
+                        context.index,
+                    )
+                })
+            },
+        )
+        .filter(|_| !owned_text_pin_required)
+        .or(owned_text_witness)
+        .or_else(|| {
+            fallible_checks
+                .iter()
+                .find_map(|receipt| fallible_literal_witness(context.probe, &flow_sinks, receipt))
+        })
+        .or_else(|| {
+            context.owner_fn.and_then(|owner| {
+                crate::analysis::classify::constant_tail_witness(context.probe, owner, &flow_sinks)
+            })
+        })
+        .or_else(|| {
+            context
+                .owner_fn
+                .zip(context.constant_tail_change.as_ref())
+                .and_then(|(owner, change)| {
+                    crate::analysis::classify::constant_tail_change_witness(
+                        context.probe,
+                        owner,
+                        &flow_sinks,
+                        change,
+                    )
+                })
+        })
+        .or_else(|| {
+            context.owner_fn.and_then(|owner| {
+                crate::analysis::classify::early_return_literal_witness(
                     context.probe,
+                    owner,
+                    context.index,
                     &flow_sinks,
-                    &|path| {
-                        context.owner_fn.is_some_and(|owner| {
-                            crate::analysis::classify::owner_builds_declared_error_variant(
-                                path,
-                                owner,
-                                context.index,
-                            )
-                        })
-                    },
-                    &|core| {
-                        context.owner_fn.is_some_and(|owner| {
-                            crate::analysis::classify::offset_core_is_primitive_integer(
-                                core,
-                                owner,
-                                context.index,
-                            )
-                        })
-                    },
                 )
             })
-            .or_else(|| {
-                fallible_checks.iter().find_map(|receipt| {
-                    fallible_literal_witness(context.probe, &flow_sinks, receipt)
-                })
+        })
+        .or_else(|| {
+            context.owner_fn.and_then(|owner| {
+                crate::analysis::classify::concat_tail_witness(
+                    context.probe,
+                    owner,
+                    context.index,
+                    &flow_sinks,
+                )
             })
-            .or_else(|| {
-                context.owner_fn.and_then(|owner| {
-                    crate::analysis::classify::constant_tail_witness(
-                        context.probe,
-                        owner,
-                        &flow_sinks,
-                    )
-                })
+        })
+        .or_else(|| {
+            context.owner_fn.and_then(|owner| {
+                crate::analysis::classify::result_map_witness(
+                    context.probe,
+                    owner,
+                    context.index,
+                    &flow_sinks,
+                )
             })
-            .or_else(|| {
-                context
-                    .owner_fn
-                    .zip(context.constant_tail_change.as_ref())
-                    .and_then(|(owner, change)| {
-                        crate::analysis::classify::constant_tail_change_witness(
-                            context.probe,
-                            owner,
-                            &flow_sinks,
-                            change,
-                        )
-                    })
-            })
-            .or_else(|| {
-                context.owner_fn.and_then(|owner| {
-                    crate::analysis::classify::early_return_literal_witness(
-                        context.probe,
-                        owner,
-                        context.index,
-                        &flow_sinks,
-                    )
-                })
-            })
-            .or_else(|| {
-                context.owner_fn.and_then(|owner| {
-                    crate::analysis::classify::concat_tail_witness(
-                        context.probe,
-                        owner,
-                        context.index,
-                        &flow_sinks,
-                    )
-                })
-            })
-            .or_else(|| {
-                context.owner_fn.and_then(|owner| {
-                    crate::analysis::classify::result_map_witness(
-                        context.probe,
-                        owner,
-                        context.index,
-                        &flow_sinks,
-                    )
-                })
-            })
-            .or_else(|| {
-                context.owner_fn.and_then(|owner| {
-                    crate::analysis::classify::format_tail_witness(
-                        context.probe,
-                        owner,
-                        context
-                            .index
-                            .files()
-                            .get(&owner.file)
-                            .map(|facts| facts.data().source.as_ref()),
-                        &flow_sinks,
-                    )
-                })
-            })
-            .or_else(|| {
-                returned_ledger.as_ref().and_then(|_| {
-                    crate::analysis::classify::returned_ledger_witness(context.probe, &flow_sinks)
-                })
-            })
-            .map(|mut witness| {
-                if let (Some(owner), Some(ledger)) = (context.owner_fn, returned_ledger.as_ref()) {
-                    crate::analysis::classify::retain_returned_ledger(
-                        &mut witness,
-                        &owner.id,
-                        &ledger.parameter,
-                        &ledger.caller,
-                        &ledger.local,
-                    );
-                    if let Some(helper) = context
+        })
+        .or_else(|| {
+            context.owner_fn.and_then(|owner| {
+                crate::analysis::classify::format_tail_witness(
+                    context.probe,
+                    owner,
+                    context
                         .index
-                        .functions()
-                        .iter()
-                        .find(|function| function.id == ledger.caller)
-                    {
-                        witness.selected_helper_calls =
-                            crate::analysis::classify::selected_inherent_calls(
-                                helper,
-                                context.index,
-                                context.workspace_complete,
-                            );
-                        witness.semantic_digest = witness.compute_semantic_digest();
-                    }
+                        .files()
+                        .get(&owner.file)
+                        .map(|facts| facts.data().source.as_ref()),
+                    &flow_sinks,
+                )
+            })
+        })
+        .or_else(|| {
+            returned_ledger.as_ref().and_then(|_| {
+                crate::analysis::classify::returned_ledger_witness(context.probe, &flow_sinks)
+            })
+        })
+        .map(|mut witness| {
+            if let (Some(owner), Some(ledger)) = (context.owner_fn, returned_ledger.as_ref()) {
+                crate::analysis::classify::retain_returned_ledger(
+                    &mut witness,
+                    &owner.id,
+                    &ledger.parameter,
+                    &ledger.caller,
+                    &ledger.local,
+                );
+                if let Some(helper) = context
+                    .index
+                    .functions()
+                    .iter()
+                    .find(|function| function.id == ledger.caller)
+                {
+                    witness.selected_helper_calls =
+                        crate::analysis::classify::selected_inherent_calls(
+                            helper,
+                            context.index,
+                            context.workspace_complete,
+                        );
+                    witness.semantic_digest = witness.compute_semantic_digest();
                 }
-                PropagationWitnessDiagnostic::from_witness(witness)
-            });
+            }
+            PropagationWitnessDiagnostic::from_witness(witness)
+        });
         let field_projection = propagation_witness.as_ref().and_then(|diagnostic| {
             let PropagationWitnessDiagnostic::Valid(witness) = diagnostic else {
                 return None;
@@ -1619,7 +1614,7 @@ impl ClassifiedProbeEvidence {
         // from the workspace's indexed functions. Both package scopes must
         // resolve; an unscopable side (single-crate relative paths, absolute
         // paths) keeps today's behavior.
-        let cross_package_defeats = |test: &TestSummary, callee: &str| {
+        let cross_package_name_defeats = |test: &TestSummary, callee: &str| {
             memoized_file_defeat(&package_defeats_by_file, &test.file, callee, || {
                 let Some(test_package) = package_prefix(&test.file) else {
                     return false;
@@ -1635,6 +1630,66 @@ impl ClassifiedProbeEvidence {
                         && package_prefix(&function.file).as_deref() == Some(test_package.as_str())
                 })
             })
+        };
+        // #8116 (review 5817339252): the structural lookup above is shared per
+        // (file, callee), but the SCIP lift reads this test's own calls, so it
+        // is evaluated per test and never enters the file memo.
+        let cross_package_defeats = |test: &TestSummary, callee: &str| {
+            if !cross_package_name_defeats(test, callee) {
+                return false;
+            }
+            // #8116 (review 5783736897): the defeat lifts only when every
+            // same-named call in the test resolves to the owner, matching
+            // `scip_reference_admits_owner_call`. One call that binds a
+            // local function keeps the defeat, whatever order it appears.
+            if let (Some(bindings), Some(root), Some(owner)) = (
+                context.scip_bindings,
+                context.workspace_root,
+                context.owner_fn,
+            ) && test.calls.iter().any(|call| call.name == callee)
+                && test
+                    .calls
+                    .iter()
+                    .filter(|call| call.name == callee)
+                    .all(|call| {
+                        let Some(owner_range) = context
+                            .index
+                            .files()
+                            .get(&owner.file)
+                            .and_then(|facts| owner.body.range_in(&facts.data().source))
+                        else {
+                            return false;
+                        };
+                        let Some(source_line) =
+                            context.index.files().get(&test.file).and_then(|facts| {
+                                call.line
+                                    .checked_sub(1)
+                                    .and_then(|line| facts.data().source.lines().nth(line))
+                            })
+                        else {
+                            return false;
+                        };
+                        let same_line_count = test
+                            .calls
+                            .iter()
+                            .filter(|other| other.name == callee && other.line == call.line)
+                            .count();
+                        bindings.call_resolves_to_owner(
+                            root,
+                            &test.file,
+                            call.line,
+                            source_line,
+                            callee,
+                            &owner.file,
+                            &owner.name,
+                            owner_range,
+                            same_line_count,
+                        )
+                    })
+            {
+                return false;
+            }
+            true
         };
         // #15274: a value arm of a one-line tail `if` sits on its condition's
         // line, where the branch-selection readers (tuple guard, agreeing

@@ -261,6 +261,7 @@ pub(in crate::analysis) use owner_value_sink::{
 pub(in crate::analysis) use pinned_shape::{
     withhold_pinned_shape_gap, withhold_result_collect_err_pin,
 };
+pub(in crate::analysis) use propagation_witness::owned_text_return_witness;
 pub(in crate::analysis) use propagation_witness::{
     PropagationWitnessV1, VectorPushComparison, assertion_compares_hand_built_field,
     assertion_observes_collection_argument, assertion_observes_direct_collection_for_probe,
@@ -275,7 +276,7 @@ pub(in crate::analysis) use propagation_witness::{
     changes_computed_whole_body_tail, changes_constant_owner_tail,
     changes_sibling_direct_return_tail_probe, constant_tail_change_witness, constant_tail_witness,
     early_return_literal_witness, fallible_literal_witness, format_tail_witness,
-    owned_text_return_witness, result_map_witness,
+    result_map_witness,
 };
 #[cfg(test)]
 pub(in crate::analysis) use reach::take_external_docs_parse_count;
