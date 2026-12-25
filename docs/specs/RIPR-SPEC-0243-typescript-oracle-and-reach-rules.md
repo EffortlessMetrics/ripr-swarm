@@ -4108,8 +4108,9 @@ line. The finding reads `weakly_exposed` when all of these hold:
 - its file names the owner only in calls inside tests, no string of the file
   spells the owner's name (`vi.spyOn(menu, "add")`), and the file loads no
   module by a call (`require(..)`, `jest.requireActual(..)`, `import(..)`);
-- no other code outside the test files names the owner, since that code may
-  call it with other arguments.
+- no other code names the owner, since that code may call it with other
+  arguments. A test file that exports something, or holds no test, counts as
+  such code (`test/helpers/put.ts`); another suite of tests does not.
 
 The rule only withdraws credit. A test that makes one call past the exit keeps
 it. Owner: `typescript/classifier/never_reached.rs`. The production-path

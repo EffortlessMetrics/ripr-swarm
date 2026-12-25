@@ -50,7 +50,16 @@ pub(super) fn ts_line_never_reached(
 ) -> Option<String> {
     let source = owner.source_text.as_deref()?;
     let conditions = conditions_before(at, owner, source)?;
-    if named_elsewhere(owner, sources) {
+    let judged: Vec<&TypeScriptRelatedCandidate<'_>> = candidates
+        .iter()
+        .filter(|candidate| {
+            candidate.relation.uses_oracle()
+                && candidate.test.assertions.iter().any(|assertion| {
+                    assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+                })
+        })
+        .collect();
+    if named_elsewhere(owner, &judged, sources) {
         return None;
     }
     let (params, defaults, options) = if owner.params.is_empty() {
@@ -61,17 +70,8 @@ pub(super) fn ts_line_never_reached(
         (owner.params.clone(), defaults, Vec::new())
     };
     let mut example = None;
-    for candidate in candidates {
+    for candidate in judged {
         let test = candidate.test;
-        let exact = |rank: u8| rank >= OracleStrength::Strong.rank();
-        if !candidate.relation.uses_oracle()
-            || !test
-                .assertions
-                .iter()
-                .any(|assertion| exact(assertion.oracle_strength.rank()))
-        {
-            continue;
-        }
         let names: Vec<String> = ts_owner_call_names(candidate, owner, alias_map, Some(root))
             .into_iter()
             .chain([owner.name.as_str()])
@@ -126,12 +126,26 @@ fn conditions_before(
     (!exits.is_empty()).then_some(exits)
 }
 
-/// Whether code outside the test files names the owner a second time: that
+/// Whether code that no judged test shows names the owner a second time: that
 /// code may call it with other arguments.
-fn named_elsewhere(owner: &TypeScriptOwner, sources: &HashMap<PathBuf, String>) -> bool {
+fn named_elsewhere(
+    owner: &TypeScriptOwner,
+    judged: &[&TypeScriptRelatedCandidate<'_>],
+    sources: &HashMap<PathBuf, String>,
+) -> bool {
     let mut declared = false;
     for (path, text) in sources {
-        if is_test_file(path) || !text.contains(owner.name.as_str()) {
+        if !text.contains(owner.name.as_str())
+            || judged.iter().any(|candidate| candidate.test.file == *path)
+        {
+            continue;
+        }
+        if is_test_file(path) {
+            // `test/helpers/put.ts` runs the owner for the test that imports
+            // it. A name in a string (`m["add"](i)`) counts there too.
+            if may_run_for_another_test(text) && mentions(text, &owner.name) > 0 {
+                return true;
+            }
             continue;
         }
         let mentions = mentions(&ts_mask_literals_and_comments(text), &owner.name);
@@ -142,6 +156,17 @@ fn named_elsewhere(owner: &TypeScriptOwner, sources: &HashMap<PathBuf, String>) 
         }
     }
     !declared
+}
+
+/// Whether the tests of another file may run code of a file in a test
+/// directory: it exports something, or it holds no test of its own (a setup
+/// file).
+fn may_run_for_another_test(text: &str) -> bool {
+    let code = ts_mask_literals_and_comments(text);
+    ["export", "exports"]
+        .iter()
+        .any(|word| mentions(&code, word) > 0)
+        || !["it", "test"].iter().any(|word| mentions(&code, word) > 0)
 }
 
 /// The written arguments of every call the test at `line` makes to one of

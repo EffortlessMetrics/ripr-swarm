@@ -12860,13 +12860,6 @@ fn classify_resolved_owner_once(
         workspace_root,
     };
     ts_apply_post_ladder_rules(&mut verdict, &mut static_limit, &post_ladder_context);
-    // #18936: every related assertion already expects the returned literal. A
-    // rule above that names the exact input to add (a collapsed conditional, a
-    // dropped operand, an unentered arm) keeps its own text, still without a
-    // discriminator every assertion already checks.
-    let literal_already_expected = returned_literal_expected.is_some();
-    let returned_literal_expected = returned_literal_expected
-        .filter(|_| !ladder_exposed || matches!(verdict.class, ExposureClass::Exposed));
     // #21282: after every rule that names a shape of its own.
     let never_reached = (returned_literal_expected.is_none()
         && matches!(verdict.class, ExposureClass::Exposed))
@@ -12892,6 +12885,13 @@ fn classify_resolved_owner_once(
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![missing];
     }
+    // #18936: every related assertion already expects the returned literal. A
+    // rule above that names the exact input to add (a collapsed conditional, a
+    // dropped operand, an unentered arm) keeps its own text, still without a
+    // discriminator every assertion already checks.
+    let literal_already_expected = returned_literal_expected.is_some();
+    let returned_literal_expected = returned_literal_expected
+        .filter(|_| !ladder_exposed || matches!(verdict.class, ExposureClass::Exposed));
     if ladder_exposed && let Some(change) = &returned_literal_expected {
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.observe_state = StageState::Weak;

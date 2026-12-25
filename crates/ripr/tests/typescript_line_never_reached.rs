@@ -37,7 +37,7 @@ struct Edit {
 }
 
 /// The class of the one finding on the edited line when `src/m.test.ts` is
-/// `test`.
+/// `test`. A `//- path` line in `test` starts another file.
 fn class_of(edit: &Edit, test: &str) -> Result<String, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
@@ -56,7 +56,12 @@ fn class_of(edit: &Edit, test: &str) -> Result<String, String> {
     let text = edit.source.lines().nth(line).ok_or("no edited line")?;
     write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
     write_file(root, "src/m.ts", &edit.source.replace("@@", edit.new))?;
-    write_file(root, "src/m.test.ts", test)?;
+    let mut files = test.split("//- ");
+    write_file(root, "src/m.test.ts", files.next().unwrap_or_default())?;
+    for file in files {
+        let (path, text) = file.split_once('\n').ok_or("a file without text")?;
+        write_file(root, path, text)?;
+    }
     write_file(
         root,
         "change.diff",
@@ -169,22 +174,40 @@ export function find(menu: Menu, item: { group?: string }) {
     new: "    this.label(item);",
 };
 
+/// A test that hands the item to `put` of the helper file at `path`.
+fn menu_with_helper(path: &str, helper: &str) -> String {
+    let module = path.trim_end_matches(".ts");
+    format!(
+        "import {{ put }} from \"../{module}\";\n{}//- {path}\n{helper}",
+        menu("  menu.add(false);\n  put(menu, item);\n  expect(item.group).toBe(\"main\");\n")
+    )
+}
+
 fn menu(rest: &str) -> String {
     format!(
         "import {{ expect, it }} from \"vitest\";\nimport {{ Menu, find }} from \"./m\";\nit(\"t\", () => {{\n  const menu = new Menu();\n  const item: {{ group?: string }} = {{}};\n{rest}}});\n"
     )
 }
 
+/// The call returns before the line, and `find` never runs the owner.
+const FIRST: &str =
+    "  menu.add(false);\n  const found = find(menu, \"help\");\n  expect(found).toBe(null);\n";
+
 #[test]
 fn a_line_no_exact_test_reaches_earns_no_exact_credit() -> Result<(), String> {
     assert_class(
-        &[(
-            "the only call returns first",
-            &LABELLED,
-            menu(
-                "  menu.add(false);\n  const found = find(menu, \"help\");\n  expect(found).toBe(null);\n",
+        &[
+            ("the only call returns first", &LABELLED, menu(FIRST)),
+            (
+                // Another suite keeps its own calls to itself.
+                "another test file names a method alike",
+                &LABELLED,
+                format!(
+                    "{}//- src/set.test.ts\nimport {{ expect, it }} from \"vitest\";\nit(\"s\", () => {{\n  const seen = new Set();\n  seen.add({{}});\n  expect(seen.size).toBe(1);\n}});\n",
+                    menu(FIRST)
+                ),
             ),
-        )],
+        ],
         "weakly_exposed",
     )
 }
@@ -210,6 +233,22 @@ fn a_line_an_exact_test_may_reach_keeps_its_credit() -> Result<(), String> {
                 &LABELLED,
                 menu(
                     "  menu.add(false);\n  require(\"./setup\").open(menu);\n  const found = find(menu, \"help\");\n  expect(found).toBe(null);\n",
+                ),
+            ),
+            (
+                "a helper in a test directory runs the line",
+                &LABELLED,
+                menu_with_helper(
+                    "test/helpers/put.ts",
+                    "export const put = (m: any, i: any) => m.add(i);\n",
+                ),
+            ),
+            (
+                "a helper named like a test file runs the line",
+                &LABELLED,
+                menu_with_helper(
+                    "test/put.test-helper.ts",
+                    "export const put = (m: any, i: any) => m[\"add\"](i);\n",
                 ),
             ),
             (
