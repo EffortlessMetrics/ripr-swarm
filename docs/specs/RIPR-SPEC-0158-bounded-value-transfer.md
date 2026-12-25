@@ -376,8 +376,9 @@ exercised boundary from a missing one.
   import, a type parameter or a local item of the name, a type hidden by a
   test module, and a glob from another crate with no other source for the
   name all refuse. So does a prelude name (`String`, `Vec`, `Option`, `Result`,
-  `Box`) with no import: outside the inline module that declares such a type, it
-  is the standard one.
+  `Box`) with no import by name, since a module that does not take the file's
+  type gets the standard one. It is read only when the file declares the type
+  at its root and every inline module that writes the name has `use super::*;`.
 - What does not cut a chain: an import `use crate::m::other;` in the test's
   library file that does not bind the entry's name (#21285); an entry call
   written in the body of a macro-generated test, when that body declares no
