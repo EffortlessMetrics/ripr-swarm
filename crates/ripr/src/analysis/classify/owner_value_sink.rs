@@ -1567,7 +1567,7 @@ impl Reader<'_> {
     /// bound once, selects one element by its literal position, like
     /// `(over(10), 7).1` does. An element the owner call did not fill masks
     /// the call; the selected element itself is read as usual. Any other
-    /// shape (`[x; 3]`, a computed index, a `mut` or rebound array, a
+    /// shape (`[x; 3]`, a computed index, a `mut` array, a
     /// position past the end) is `None` and keeps the general index reading.
     fn literal_array_element(&self, index: &ast::IndexExpr, depth: usize) -> Option<Sink> {
         let position = match index.index()? {
@@ -1597,10 +1597,7 @@ impl Reader<'_> {
                     .and_then(|segment| segment.name_ref())?
                     .text()
                     .to_string();
-                if self.immutably_bound(&name) != Some(true) {
-                    return None;
-                }
-                match self.single_let_initializer(&name)? {
+                match self.fixed_initializer(&name, depth)? {
                     ast::Expr::ArrayExpr(array) => (array, depth + 1),
                     _ => return None,
                 }
@@ -1625,6 +1622,77 @@ impl Reader<'_> {
             Sink::Absent => Some(Sink::Absent),
             _ => Some(Sink::Masked),
         }
+    }
+
+    /// #20189: the element that `P { v: over(10), w: 7 }.v` selects, or that
+    /// `p.v` and `p.0` select when `p` is an immutable local holding a record
+    /// or tuple literal. An element the owner call did not fill masks the
+    /// call. Any other base is `None` and keeps the general field reading.
+    fn literal_part(
+        &self,
+        field: &ast::FieldExpr,
+        base: Option<&ast::Expr>,
+        depth: usize,
+    ) -> Option<Sink> {
+        if self.credit || self.strict || self.test_index.is_some() {
+            return None;
+        }
+        let (literal, depth) = match base? {
+            ast::Expr::PathExpr(path) if depth + 1 < LET_DEPTH => {
+                let name = path
+                    .path()
+                    .filter(|path| path.qualifier().is_none())
+                    .and_then(|path| path.segment())
+                    .filter(|segment| segment.generic_arg_list().is_none())
+                    .and_then(|segment| segment.name_ref())?
+                    .text()
+                    .to_string();
+                (self.fixed_initializer(&name, depth)?, depth + 1)
+            }
+            record @ ast::Expr::RecordExpr(_) => (record.clone(), depth),
+            _ => return None,
+        };
+        let wanted = field.name_ref()?.text().to_string();
+        let selected = match &literal {
+            ast::Expr::TupleExpr(tuple) => tuple.fields().nth(wanted.parse().ok()?)?,
+            ast::Expr::RecordExpr(record) => record
+                .record_expr_field_list()?
+                .fields()
+                .find(|part| {
+                    part.field_name()
+                        .is_some_and(|name| name.text() == wanted.as_str())
+                })?
+                .expr()?,
+            _ => return None,
+        };
+        Some(match self.sink(&selected, depth) {
+            sink if sink.reaches() => sink,
+            _ => self.unfollowed(literal.syntax()),
+        })
+    }
+
+    /// The initializer `name` still holds where the assertion reads it: the
+    /// body's one immutable plain `let`, or the one in scope when several
+    /// bind the name.
+    fn fixed_initializer(&self, name: &str, depth: usize) -> Option<ast::Expr> {
+        if self.immutably_bound(name) == Some(true)
+            && let Some(initializer) = self.single_let_initializer(name)
+        {
+            return Some(initializer);
+        }
+        if depth != 0 {
+            return None;
+        }
+        self.let_read_by_assertion(name)?.initializer()
+    }
+
+    /// [`Self::let_read_at`] for the plain diff reading, which is the only
+    /// one that takes a binding the body does not name once.
+    fn let_read_by_assertion(&self, name: &str) -> Option<ast::LetStmt> {
+        if self.credit || self.strict || self.test_index.is_some() {
+            return None;
+        }
+        self.let_read_at(self.assertion?, name)
     }
 
     /// Whether the test body's one plain `let` of `name` binds it without
@@ -1670,6 +1738,9 @@ impl Reader<'_> {
                 Some(sink) if sink.reaches() => sink,
                 _ => self.unfollowed(expr.syntax()),
             };
+        }
+        if let Some(selected) = self.literal_part(field, base.as_ref(), depth) {
+            return selected;
         }
         let base = self.inner(base, depth);
         // #14562: of the whole record, only the changed field carries it.
@@ -1989,6 +2060,58 @@ impl Reader<'_> {
         }
     }
 
+    /// The plain, immutable `let name = ..;` that `name` means at `assertion`:
+    /// the last one before it in the innermost block around it that binds the
+    /// name. A `let` in a sibling block, a closure or a macro's own block is
+    /// out of scope there. `None` when a pattern, a parameter or a loop around
+    /// the assertion may bind the name instead.
+    fn let_read_at(&self, assertion: &OracleFact, name: &str) -> Option<ast::LetStmt> {
+        let parse = parse_clean_source_file_memoized(&self.test.body)?;
+        let call = super::builder_override::assertion_macro_at_line(
+            &parse.tree(),
+            &crate::analysis::syntax::ra::LineIndex::new(&self.test.body),
+            self.test,
+            assertion,
+        )?;
+        let at = call.syntax().text_range().start();
+        let binds = |node: &ra_ap_syntax::SyntaxNode| {
+            node.descendants()
+                .filter_map(ast::IdentPat::cast)
+                .filter_map(|pattern| pattern.name())
+                .any(|bound| bound.text().trim_start_matches("r#") == name)
+        };
+        for around in call.syntax().ancestors() {
+            if let Some(block) = ast::StmtList::cast(around.clone()) {
+                let latest = block
+                    .statements()
+                    .filter_map(|statement| match statement {
+                        ast::Stmt::LetStmt(bound) => Some(bound),
+                        _ => None,
+                    })
+                    .filter(|bound| bound.syntax().text_range().end() <= at)
+                    .filter(|bound| bound.pat().is_some_and(|pattern| binds(pattern.syntax())))
+                    .last();
+                if let Some(bound) = latest {
+                    let plain = matches!(
+                        bound.pat(),
+                        Some(ast::Pat::IdentPat(pattern))
+                            if pattern.pat().is_none()
+                                && pattern.mut_token().is_none()
+                                && pattern.ref_token().is_none()
+                    );
+                    return (plain && bound.let_else().is_none()).then_some(bound);
+                }
+            } else if !(ast::BlockExpr::can_cast(around.kind())
+                || ast::ExprStmt::can_cast(around.kind())
+                || ast::MacroExpr::can_cast(around.kind())
+                || ast::MacroCall::can_cast(around.kind()))
+            {
+                return None;
+            }
+        }
+        None
+    }
+
     /// A bare name the test body binds exactly once with a plain `let`.
     fn binding(&self, path: &ast::PathExpr, depth: usize) -> Sink {
         let Some(name) = path
@@ -2007,6 +2130,14 @@ impl Reader<'_> {
             .iter()
             .filter(|binding| binding.name == name)
             .count();
+        // #20189: several `let`s bind the name, and scoping names the one the
+        // assertion reads.
+        if depth == 0
+            && lets > 1
+            && let Some(statement) = self.let_read_by_assertion(&name)
+        {
+            return self.inner(statement.initializer(), depth + 1);
+        }
         // #14726: under `strict`, a local bound by a `let` this module
         // cannot follow may hold the owner's record, so it masks.
         let default_unfollowed = if self.strict && lets > 0 {

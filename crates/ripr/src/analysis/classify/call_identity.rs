@@ -50,6 +50,7 @@
 
 use super::super::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use crate::analysis::extract::mask_comments_and_strings;
+use crate::analysis::extract::stringify_ranges;
 use crate::analysis::facts::{FunctionContainer, FunctionImplContext};
 use crate::analysis::syntax::{
     NameScope, NameScopes, RustModuleTreeEdge, UseBinding, rust_module_tree_scan, unraw_identifier,
@@ -4717,46 +4718,6 @@ fn call_site_offsets(
     calls
 }
 
-/// Byte ranges of `body` inside a `stringify!` token tree, whose tokens are
-/// never evaluated (#15278). `body` is read with comments and strings masked,
-/// so a delimiter inside either does not end the range; an unclosed tree runs
-/// to the end of `body`.
-fn stringify_ranges(body: &str) -> Vec<std::ops::Range<usize>> {
-    let masked = mask_comments_and_strings(body);
-    let bytes = masked.as_bytes();
-    let mut ranges = Vec::new();
-    for (start, _) in masked.match_indices("stringify") {
-        if ident_char_before(&masked, start) {
-            continue;
-        }
-        let rest = &masked[start + "stringify".len()..];
-        let Some(after_bang) = rest.trim_start().strip_prefix('!') else {
-            continue;
-        };
-        let open_at = masked.len() - after_bang.trim_start().len();
-        if !matches!(bytes.get(open_at), Some(b'(' | b'[' | b'{')) {
-            continue;
-        }
-        let mut depth = 0usize;
-        let mut end = masked.len();
-        for (offset, byte) in bytes.iter().enumerate().skip(open_at) {
-            match byte {
-                b'(' | b'[' | b'{' => depth += 1,
-                b')' | b']' | b'}' => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        end = offset + 1;
-                        break;
-                    }
-                }
-                _ => {}
-            }
-        }
-        ranges.push(open_at..end);
-    }
-    ranges
-}
-
 /// Whether a call of this name may have the function's container kind (#12234).
 /// This only separates bare calls from receiver calls. A qualified or unread
 /// path may be a free call or UFCS, and an unknown container stays uncertain.
@@ -6110,7 +6071,7 @@ pub(in crate::analysis) fn test_call_settles_on_owner(
         return false;
     };
     let body: &str = &test.body;
-    let quoted = stringify_ranges(body);
+    let quoted = stringify_ranges(&mask_comments_and_strings(body));
     call_site_offsets(body, &owner.name, false)
         .into_iter()
         .filter(|(_, _, at)| !quoted.iter().any(|range| range.contains(at)))
@@ -6323,7 +6284,7 @@ pub(super) fn test_calls_only_name_other_crates(
         return false;
     }
     let body: &str = &test.body;
-    let quoted = stringify_ranges(body);
+    let quoted = stringify_ranges(&mask_comments_and_strings(body));
     let read: Vec<(Option<Vec<String>>, usize)> = call_site_offsets(body, &owner.name, false)
         .into_iter()
         .filter(|(_, _, at)| !quoted.iter().any(|range| range.contains(at)))

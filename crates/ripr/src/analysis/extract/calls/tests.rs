@@ -221,6 +221,38 @@ fn ambiguous_or_non_function_aliases_are_not_resolved() {
 }
 
 #[test]
+fn text_inside_stringify_is_no_call() {
+    // #20189: `stringify!` renders its tokens and runs none of them.
+    let names = |body: &str| -> Vec<String> {
+        extract_call_facts(body, 1)
+            .into_iter()
+            .map(|call| call.name)
+            .collect()
+    };
+    for body in [
+        "fn t() { let _ = stringify!(owner(5, 3)); }",
+        "fn t() { let _ = vec![{ stringify ! { a(owner()) } }]; }",
+        "fn t() { let _ = stringify!(\n    owner(5, 3)\n); }",
+    ] {
+        assert!(
+            !names(body)
+                .iter()
+                .any(|name| name == "owner" || name == "a"),
+            "{body}: {:?}",
+            names(body)
+        );
+    }
+    // Controls: a call beside the quoted text, and in another macro, runs.
+    for body in [
+        "fn t() { let _ = stringify!(x()); owner(5); }",
+        "fn t() { my_stringify!(owner(5)); }",
+        "fn t() { let _ = vec![stringify!(\")\"), owner(5)]; }",
+    ] {
+        assert!(names(body).iter().any(|name| name == "owner"), "{body}");
+    }
+}
+
+#[test]
 fn lifetimes_and_labels_do_not_mask_call_and_literal_facts() {
     // #3633 review (devin LYzZ + coderabbit LtlJ): nearby lifetime and
     // label apostrophes used to pair with char-literal openings and

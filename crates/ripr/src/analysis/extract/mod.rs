@@ -17,6 +17,7 @@ pub(crate) use calls::{
     has_saturated_line, line_at_call_budget, local_fn_pointer_call,
     offsets_inside_macro_invocation_delimiters, runs_its_arguments, turbofish_len,
 };
+pub(crate) use calls::stringify_ranges;
 pub(crate) use groups::{delimiters_balance, group_end};
 pub(crate) use literals::{extract_literal_facts, extract_literals};
 // `string_literal_spans` offsets index the unmasked text: a literal's
