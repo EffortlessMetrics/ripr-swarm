@@ -153,7 +153,7 @@
        },
       "ripr": {
         "reach": {"state":"yes","confidence":"low","summary":"1 related test(s) found for owner `f`"},
-        "infect": {"state":"no","confidence":"low","summary":"No related test call comes to the changed line: observed `f` calls: `f(4)`."},
+        "infect": {"state":"no","confidence":"low","summary":"No related assertion comes to the changed line: observed `f` calls: `f(4)`."},
         "propagate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model propagation."},
         "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted oracle kind: `exact_value` (rank 5)"},
         "discriminate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter: infection is `no` for this `branch_not_entered` edit, so whether an assertion discriminates the change is not asked (#10704)."}
@@ -165,12 +165,12 @@
         {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
         {"stage":"discriminate","state":"unknown","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related test(s) found for owner `f`", "infection no: No related test call comes to the changed line: observed `f` calls: `f(4)`.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator unknown: TypeScript preview adapter: infection is `no` for this `branch_not_entered` edit, so whether an assertion discriminates the change is not asked (#10704).", "local flow reaches returned value: return 0; (line 2)", "related test src/m.test.ts:4 t uses strong exact value oracle: expect(...).toBe(...)"],
+      "evidence_path": ["reach yes: 1 related test(s) found for owner `f`", "infection no: No related assertion comes to the changed line: observed `f` calls: `f(4)`.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator unknown: TypeScript preview adapter: infection is `no` for this `branch_not_entered` edit, so whether an assertion discriminates the change is not asked (#10704).", "local flow reaches returned value: return 0; (line 2)", "related test src/m.test.ts:4 t uses strong exact value oracle: expect(...).toBe(...)"],
       "flow_sinks": [
         {"kind":"return_value","text":"return 0;","line":2}
       ],
       "evidence": ["owner: f", "typescript_infection: no (branch_not_entered)", "typescript_oracle_observed: f(4)", "typescript_oracle_expected: 4", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: src/m.test.ts:5", "gap_state: unknown", "actionability_category: missing_target_shape", "why_not_actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape", "repair_route: add probe-specific discriminator extraction for this expression before repair packet projection", "missing_actionability_fields: repair_kind, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/m.ts;line=2;kind=typescript_preview_probe;source_id=probe:src_m.ts:typescript_preview:febeb234;owner=f", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved"],
-      "missing": ["The changed line in `f` never runs in the related tests: observed `f` calls: `f(4)`. No assertion can observe it. Add a test input that comes to the line.", "TypeScript preview actionability `unknown` / `missing_target_shape`: TypeScript preview found related test evidence but cannot name a safe target check or observer shape. Repair route: add probe-specific discriminator extraction for this expression before repair packet projection"],
+      "missing": ["No assertion in the related tests runs the changed line in `f`: observed `f` calls: `f(4)`. Add a test input that comes to the line.", "TypeScript preview actionability `unknown` / `missing_target_shape`: TypeScript preview found related test evidence but cannot name a safe target check or observer shape. Repair route: add probe-specific discriminator extraction for this expression before repair packet projection"],
       "assertion_texts": {
       },
       "activation": {
