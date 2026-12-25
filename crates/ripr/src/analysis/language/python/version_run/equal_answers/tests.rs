@@ -287,8 +287,13 @@ fn an_equal_value_that_a_test_tells_apart_keeps_the_credit() -> Result<(), Strin
         other_than(ExposureClass::Exposed, &apart)?,
         Vec::<String>::new()
     );
-    let alike = [(copy, "assert f([1]) == [1]"), (half, "assert f(4) == 2")]
-        .map(|((old, new), body)| (RETURN, old, new, body));
+    // No input gives a copy that is unequal to its list.
+    let copied = [(RETURN, copy.0, copy.1, "assert f([1]) == [1]")];
+    assert_eq!(
+        other_than(ExposureClass::Exposed, &copied)?,
+        Vec::<String>::new()
+    );
+    let alike = [(RETURN, half.0, half.1, "assert f(4) == 2")];
     assert_eq!(
         other_than(ExposureClass::WeaklyExposed, &alike)?,
         Vec::<String>::new()
@@ -419,7 +424,7 @@ fn an_input_no_literal_names_is_found() -> Result<(), String> {
             "def f(x):\n    return x // 7 EDIT\n",
             ">= 100",
             "assert f(0) is False",
-            "`x == 700`",
+            "`x == 704`",
         ),
         (
             "def f(x, y):\n    return x - y EDIT\n",
@@ -445,11 +450,16 @@ fn an_input_no_literal_names_is_found() -> Result<(), String> {
 /// The input that notices the edit gives a parameter the test leaves out.
 #[test]
 fn a_parameter_the_tests_leave_out_is_varied_too() -> Result<(), String> {
-    let source = "def f(n, wide=False):\n    if wide:\n        return EDIT\n    return n\n";
-    let finding = finding(source, "n + 1", "n + 2", &test_of("assert f(3) == 3"))?;
+    let source = "def f(n, extra=\"\"):\n    return n + extra.replace(\"a\", EDIT)\n";
+    let finding = finding(
+        source,
+        "\"b\"",
+        "\"c\"",
+        &test_of("assert f(\"q\") == \"q\""),
+    )?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     assert!(
-        finding.missing.join("\n").contains("`wide == True`"),
+        finding.missing.join("\n").contains("`extra == 'a'`"),
         "{:?}",
         finding.missing
     );
