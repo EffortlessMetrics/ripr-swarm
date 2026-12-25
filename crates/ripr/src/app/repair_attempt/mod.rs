@@ -3116,7 +3116,7 @@ pub(crate) fn write_repair_attempt_manifest(
         .map_err(|error| format!("serialize repair attempt manifest failed: {error}"))?;
     rendered.push(b'\n');
     // #20775: the commitment goes down before the manifest. The inventory
-    // skips a directory with no manifest, so a process killed between the
+    // skips a directory with no manifest, so a process stopped between the
     // two writes leaves a reservation every reader ignores; written the
     // other way round it left a manifest without its commitment, a row
     // that made every later `ripr continue` refuse.
