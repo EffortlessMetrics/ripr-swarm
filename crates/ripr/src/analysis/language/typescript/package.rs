@@ -1500,7 +1500,12 @@ pub(crate) fn verify_command_for_discovery(
             let launch = local_binary_launcher(discovery.runner_hint);
             format!("{launch} jest --coverage=false {file_str}")
         }
-        Some(TsFramework::NodeTest) => format!("node --test {file_str}"),
+        Some(TsFramework::NodeTest) => {
+            if node_test_cannot_load(test_file) {
+                return None;
+            }
+            format!("node --test {file_str}")
+        }
         Some(TsFramework::Ava) => {
             let launch = local_binary_launcher(discovery.runner_hint);
             format!("{launch} ava {file_str}")
@@ -1548,10 +1553,49 @@ pub(crate) fn verify_command_for_test_file(
         && discovery.test_script_rejects_file_arg
         && registered_with_node()
     {
+        if node_test_cannot_load(test_file) {
+            return None;
+        }
         let file_str = package_relative_file_arg(discovery, test_file)?;
         return Some(format!("node --test {file_str}"));
     }
     verify_command_for_discovery(discovery, test_file)
+}
+
+/// Limitation code for a `node:test` file that ripr cannot confirm a bare
+/// `node --test` loads, by its extension (#17346). The code keeps its
+/// published name; the reason text states the narrower fact.
+pub(crate) const NODE_TEST_EXTENSION_UNLOADABLE: &str = "node_test_extension_unloadable";
+
+/// Whether ripr withholds `node --test <file>` for `test_file` by its
+/// extension (#17346). Node strips types from `.ts`, `.mts` and `.cts` (22.18+
+/// and 23.6+ by default), but it has no loader for JSX or `.tsx`: in an ES
+/// module package `.tsx` and `.jsx` fail with `ERR_UNKNOWN_FILE_EXTENSION`,
+/// and JSX or TypeScript syntax fails anywhere. A CommonJS `.jsx` with plain
+/// JavaScript does run (Node 22 and 24, measured on #18576), but ripr reads
+/// neither the package mode nor the syntax here, so it fails closed: a
+/// missing verify command is a gap, a wrong one is a false repair signal.
+/// Such a file usually runs through a loader (`--import tsx`) that the bare
+/// command does not name.
+pub(crate) fn node_test_cannot_load(test_file: &Path) -> bool {
+    test_file
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("tsx") || extension.eq_ignore_ascii_case("jsx")
+        })
+}
+
+/// Whether the verify command for `test_file` is withheld only because
+/// ripr withholds `node --test` by its extension, with `node:test` the
+/// resolved framework. The registration fallback of
+/// [`verify_command_for_test_file`] reads only `.js`, `.mjs` and `.cjs`
+/// files, so this extension never blocks it.
+pub(crate) fn node_test_extension_blocks_verify(
+    discovery: &PackageDiscovery,
+    test_file: &Path,
+) -> bool {
+    node_test_cannot_load(test_file) && discovery.framework_hint == Some(TsFramework::NodeTest)
 }
 
 /// The test file's shell-quoted path relative to the package root, so the

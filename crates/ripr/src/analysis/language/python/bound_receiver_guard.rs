@@ -1208,6 +1208,13 @@ pub(super) fn test_replaces_method(test: &PythonTest, method: &str) -> bool {
     replaced
 }
 
+// Test-with-function comparisons made while attaching helpers, so a test can
+// pin that they do not grow with the square of the test count (#17318).
+#[cfg(test)]
+thread_local! {
+    static HELPER_COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The most helpers followed from one test (#19495). Past it the test is
 /// still read, with the helpers found so far.
 const MAX_REPLACING_HELPERS: usize = 16;
@@ -1249,6 +1256,7 @@ pub(super) fn attach_replacing_helpers(source: &str, module: &[Stmt], tests: &mu
     if functions.is_empty() {
         return;
     }
+    let index = HelperIndex::new(&functions);
     for test in tests.iter_mut() {
         let own_class = test
             .qualified_name
@@ -1260,13 +1268,16 @@ pub(super) fn attach_replacing_helpers(source: &str, module: &[Stmt], tests: &mu
             if taken.len() >= MAX_REPLACING_HELPERS {
                 break;
             }
-            for (at, (class, name, body)) in functions.iter().enumerate() {
+            for at in index.candidates(&text) {
                 if taken.len() >= MAX_REPLACING_HELPERS {
                     break;
                 }
                 if taken.contains(&at) {
                     continue;
                 }
+                let Some((class, name, body)) = functions.get(at) else {
+                    continue;
+                };
                 let qualified = if class.is_empty() {
                     name.clone()
                 } else {
@@ -1275,6 +1286,8 @@ pub(super) fn attach_replacing_helpers(source: &str, module: &[Stmt], tests: &mu
                 if qualified == test.qualified_name {
                     continue;
                 }
+                #[cfg(test)]
+                HELPER_COMPARISONS.with(|count| count.set(count.get() + 1));
                 let called = if class.is_empty() {
                     super::related_tests::contains_call_name(&text, name)
                 } else {
@@ -1290,6 +1303,48 @@ pub(super) fn attach_replacing_helpers(source: &str, module: &[Stmt], tests: &mu
             .into_iter()
             .filter_map(|at| functions.get(at).map(|(_, _, body)| body.clone()))
             .collect();
+    }
+}
+
+/// The module's functions and methods by name, so a test body is read once for
+/// the names it calls instead of once per function in the module. Asking every
+/// function of every test made a test module's cost grow with the square of its
+/// test count (#17318).
+struct HelperIndex<'a> {
+    by_name: std::collections::HashMap<&'a str, Vec<usize>>,
+}
+
+impl<'a> HelperIndex<'a> {
+    fn new(functions: &'a [(String, String, String)]) -> Self {
+        let mut by_name: std::collections::HashMap<&str, Vec<usize>> =
+            std::collections::HashMap::new();
+        for (at, (_, name, _)) in functions.iter().enumerate() {
+            by_name.entry(name.as_str()).or_default().push(at);
+        }
+        Self { by_name }
+    }
+
+    /// Positions, in module order, of the functions `text` may call: those
+    /// whose whole name stands directly before a `(`. Both call readings below
+    /// require exactly that, so no function they accept is left out; they
+    /// still decide which candidate is called.
+    fn candidates(&self, text: &str) -> Vec<usize> {
+        let mut found = Vec::new();
+        for (open, _) in text.match_indices('(') {
+            let head = &text[..open];
+            let start = head
+                .char_indices()
+                .rev()
+                .take_while(|&(_, ch)| is_python_identifier_char(ch))
+                .last()
+                .map_or(open, |(at, _)| at);
+            if let Some(named) = self.by_name.get(&head[start..]) {
+                found.extend(named);
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        found
     }
 }
 

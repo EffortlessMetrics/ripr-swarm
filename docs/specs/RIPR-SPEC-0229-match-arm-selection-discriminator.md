@@ -597,8 +597,12 @@ implies but does not spell out:
   of another name is read only when no own-name declaration names the
   file, and its `#[path]` is not resolved against the declaring file's
   parent. Raw-string `#[path]` literals (`r".."`, `r#".."#`) read their
-  inner text. The same layout declared under more than one crate root (`lib.rs` and `main.rs`) establishes
-  a single parent only when every root's parent scope chain binds the
+  inner text. A declaring file directly under `src/bin/` is a binary crate
+  root, so its inline modules resolve from `src/bin/` itself rather than from
+  a directory named after the file, exactly as `lib.rs` and `main.rs` roots
+  do; the stem-directory layout is still tried for the same file's module
+  role. The same layout declared under more than one crate root (`lib.rs`,
+  `main.rs` or a `src/bin/` root) establishes a single parent only when every root's parent scope chain binds the
   same names; differing scopes anywhere in the chain are ambiguous, and a
   bare input is not read as the variant through them (#20074). `super::super::*`
   climbs that many modules (a climb may stay in the same file), and a parent
@@ -827,13 +831,12 @@ the diff changes `None => 1` to `None => 0`.
   a macro defined outside the file that spells an item declaration of the
   owner's name (`emit!(fn suit_color(..) { .. });`) is ambiguous the same
   way; a call or bare mention there, and a std macro that expands to a
-  literal (`stringify!`), are not (#8467). Unit tests: `macro_item_names.rs`
-  `tests` and the `helper_transfer.rs` unit test
+  literal (`stringify!`), are not (#8467). Unit tests: `crates/ripr/src/analysis/classify/macro_item_names/tests.rs` and the `crates/ripr/src/analysis/classify/helper_transfer/tests.rs` unit test
   `test_call_is_shadowed_by_a_macro_defined_same_named_fn`, plus the shared-gate
   test `macro_defined_same_name_is_a_foreign_rebind_for_every_gate_caller` in
-  `reveal.rs` (covering the owner-pin callers).
+  `crates/ripr/src/analysis/classify/reveal/tests.rs` (covering the owner-pin callers).
 - `crates/ripr/tests/match_arm_table_selection.rs` and the
-  `arm_selection.rs` unit tests
+  `crates/ripr/src/analysis/classify/arm_selection/tests.rs` unit tests
   `integer_scrutinee_arithmetic_evaluates_the_input`,
   `a_value_equal_literal_respelling_reads_as_unchanged` and
   `a_constant_row_table_lends_its_cells_to_the_owner_call` (decisions 6
@@ -846,12 +849,12 @@ the diff changes `None => 1` to `None => 0`.
   value drops the return value; a changed, suffixed, float or string value
   keeps it. Verdict corpus cases `mined-allowlist-listed-row-ftp` and
   `mined-allowlisted-row-gopher`.
-- `crates/ripr/src/analysis/classify/arm_selection.rs` unit tests for
+- `crates/ripr/src/analysis/classify/arm_selection/tests.rs` unit tests for
   ranges and moved-input credit (examples 7 to 9):
   `integer_range_arms_select_by_value`,
   `an_input_that_moved_to_an_unequal_result_credits_a_changed_pattern`,
   `moved_input_credit_needs_provably_unequal_results`; and
-  `crates/ripr/src/analysis/probes/diff.rs`
+  `crates/ripr/src/analysis/probes/diff/tests.rs`
   `an_uncut_old_arm_head_carries_its_old_body`.
 - Verdict corpus cases `spec0229-unselected-range-arm` (example 7),
   `spec0229-range-widened-inside-input` and
@@ -904,6 +907,12 @@ observation or a strong oracle. Assertions inside a skipped branch or an uncalle
 closure are also refused. Direct standard assertions and supported eagerly called
 local check helpers retain their credit. Admission filters assertion facts while
 preserving the original test summary and assertion cardinality.
+
+For a changed arm, an equality assertion contributes discriminator evidence
+only when its bare macro name has no confirmed rebinding at that invocation
+(#18471). A module-local replacement can discard the expected value and run a
+different arm. Diff and repository analysis share the binding-site lookup.
+An unaffected equality in the same test can still discriminate the changed arm.
 
 The public API controls in `crates/ripr/tests/match_arm_assert_admission.rs` bind a
 changed unknown-option parser arm to out-of-line tests. The adversarial fixture

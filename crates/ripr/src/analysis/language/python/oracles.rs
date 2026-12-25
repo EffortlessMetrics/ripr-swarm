@@ -7,6 +7,7 @@ use super::{
 use crate::domain::{OracleKind, OracleStrength};
 use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
 use rustpython_parser::text_size::TextRange;
+pub(super) mod compound_exit;
 mod handler_types;
 pub(super) mod stock_receivers;
 pub(super) mod taken_exit;
@@ -178,8 +179,12 @@ pub(super) fn iterates_nothing(iter: &Expr) -> bool {
 }
 
 /// Whether control cannot continue past `stmt` in its statement list:
-/// `return`, `raise`, or a bare call that skips, fails or exits the process.
+/// `return`, `raise`, a bare call that skips, fails or exits the process, or
+/// a compound statement that always leaves the test (#20209).
 fn statement_exits_test(stmt: &Stmt) -> bool {
+    if compound_exit::compound_statement_leaves(stmt) {
+        return true;
+    }
     match stmt {
         Stmt::Return(_) | Stmt::Raise(_) => true,
         Stmt::Expr(expr) => matches!(
@@ -553,6 +558,7 @@ fn collect_with_item_assertions(
 ) {
     for item in items {
         if let Some(mut assertion) = assertion_from_expr(&item.context_expr, source, None) {
+            assertion.exception_with_items = Some(items.len());
             // An exception assertion compares no operand: what it observes is
             // the call its `with` body makes (RIPR-SPEC-0238 rule 4), so the
             // gates read the item together with that body.
@@ -887,6 +893,7 @@ fn assertion_from_assert(
             assert_gate_expr(assert_stmt.test.as_ref(), source)
         ),
         exception_body_end: None,
+        exception_with_items: None,
         source_range: Some(assert_stmt.range),
         observed_operands: assert_gate_values(assert_stmt.test.as_ref(), source)
             .into_iter()
@@ -1220,6 +1227,7 @@ fn assertion_from_expr(
         return Some(PythonAssertion {
             gate_text: format!("{text}\n{callable_call}"),
             exception_body_end: None,
+            exception_with_items: None,
             callable_call: Some(callable_call),
             helper_origin: super::PythonHelperOrigin::Inline,
             text,
@@ -1249,6 +1257,7 @@ fn assertion_from_expr(
         text,
         gate_text,
         exception_body_end: None,
+        exception_with_items: None,
         callable_call: None,
         helper_origin: super::PythonHelperOrigin::Inline,
         source_range: Some(call.range),
