@@ -25,13 +25,14 @@ use crate::analysis::seam_cache::path_dependencies::PathDependencySection;
 use crate::analysis::sync_memo::SyncMemo;
 use crate::analysis::syntax::unraw_identifier;
 use crate::analysis::workspace::{PathDependencyAdjacency, PathDependencyGraphStatus};
-use crate::domain::{Probe, RelationConfidence, RelationReason};
+use crate::domain::{Probe, RelationConfidence, RelationReason, SymbolId};
 use ra_ap_syntax::{
     AstNode, SyntaxNode,
     ast::{self, HasArgList, HasGenericArgs, HasLoopBody, HasModuleItem, HasName},
 };
-use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
 
 mod callback_closure;
 mod dependent_test_hosts;
@@ -106,7 +107,7 @@ pub(in crate::analysis) struct DependencyEdgeContext<'a> {
     /// Packages hosting indexed tests, populated on the first unresolved finding.
     pub(in crate::analysis) test_host_manifests: std::sync::OnceLock<BTreeSet<String>>,
     /// Indexed functions grouped by name, built on the first
-    /// [`declared_dependent_package_calls_owner`] call. That admit asks
+    /// [`DependentPackageAdmission`] question. That admit asks
     /// which functions share one name, once per (finding, test file, entry),
     /// and scanning every indexed function for each question dominated
     /// ripr's own self-check.
@@ -4715,15 +4716,6 @@ pub(super) fn nearest_manifest_identity(
         .map(|prefix| format!("{prefix}Cargo.toml"))
 }
 
-/// #10127: whether a test in `test_file` sits in a package that directly
-/// declares the owner's package as a dependency, and that package defines no
-/// other function of the owner's name. Both package identities come from the
-/// discovered manifests (not from `src/`/`tests/` path shapes, which a
-/// declared `[lib] path` root does not follow), and the path-dependency
-/// graph must be complete. An unattributable file, an unrelated package, a
-/// transitive dependent and a dependent that defines its own function of the
-/// owner's name (so a bare call there need not reach the owner) all answer
-/// `false`, which keeps the finding's actionable gap.
 impl<'a> DependencyEdgeContext<'a> {
     /// The indexed functions named `name`, in index order.
     fn functions_named(&self, name: &str) -> &[&'a FunctionSummary] {
@@ -4746,54 +4738,130 @@ impl<'a> DependencyEdgeContext<'a> {
     }
 }
 
-pub(in crate::analysis) fn declared_dependent_package_calls_owner(
-    context: &DependencyEdgeContext<'_>,
-    owner: &FunctionSummary,
-    test_file: &Path,
-    entry_symbol: &str,
-) -> bool {
-    if context.adjacency.status() != PathDependencyGraphStatus::Complete {
-        return false;
+/// #10127: for one owner, whether a test in `test_file` sits in a package that directly
+/// declares the owner's package as a dependency, and that package defines no
+/// other function of the owner's name. Both package identities come from the
+/// discovered manifests (not from `src/`/`tests/` path shapes, which a
+/// declared `[lib] path` root does not follow), and the path-dependency
+/// graph must be complete. An unattributable file, an unrelated package, a
+/// transitive dependent and a dependent that defines its own function of the
+/// owner's name (so a bare call there need not reach the owner) all answer
+/// `false`, which keeps the finding's actionable gap.
+///
+/// The answer splits into a question about the test file's package and one about
+/// the entry symbol, so each is asked once per owner instead of once per
+/// (test file, entry) pair at every level of a reach walk.
+pub(in crate::analysis) struct DependentPackageAdmission<'c, 'a> {
+    context: &'c DependencyEdgeContext<'a>,
+    owner: &'c FunctionSummary,
+    /// `None` when no answer can be `true`: the path-dependency graph is
+    /// incomplete or the owner's file belongs to no discovered package.
+    owner_manifest: Option<String>,
+    packages: RefCell<HashMap<PathBuf, bool>>,
+    entries: RefCell<HashMap<String, bool>>,
+}
+
+impl<'c, 'a> DependentPackageAdmission<'c, 'a> {
+    pub(in crate::analysis) fn new(
+        context: &'c DependencyEdgeContext<'a>,
+        owner: &'c FunctionSummary,
+    ) -> Self {
+        let owner_manifest = (context.adjacency.status() == PathDependencyGraphStatus::Complete)
+            .then(|| nearest_manifest_identity(context.manifest_dir_prefixes, &owner.file))
+            .flatten();
+        Self {
+            context,
+            owner,
+            owner_manifest,
+            packages: RefCell::new(HashMap::new()),
+            entries: RefCell::new(HashMap::new()),
+        }
     }
-    let (Some(owner_manifest), Some(test_manifest)) = (
-        nearest_manifest_identity(context.manifest_dir_prefixes, &owner.file),
-        nearest_manifest_identity(context.manifest_dir_prefixes, test_file),
-    ) else {
-        return false;
-    };
-    // A partially indexed test package may hold the competing definition
-    // this check looks for.
-    if owner_manifest == test_manifest
-        || context.unindexed_manifests.contains(&test_manifest)
-        || !has_callable_forward_dependency(context.adjacency, &test_manifest, &owner_manifest)
-    {
-        return false;
+
+    pub(in crate::analysis) fn owner_id(&self) -> &SymbolId {
+        &self.owner.id
     }
-    let package_of = |function: &FunctionSummary| {
-        nearest_manifest_identity(context.manifest_dir_prefixes, &function.file)
-    };
-    let named = |name: &str| context.functions_named(name).iter().copied();
-    // A function of the owner's name in the test's package, or in another
-    // package it can call, is a bare-call target as plausible as the owner.
-    let shadowed = named(&owner.name).any(|function| {
-        function.id != owner.id
-            && package_of(function).is_some_and(|manifest| {
-                manifest == test_manifest
-                    || (manifest != owner_manifest
-                        && has_callable_forward_dependency(
-                            context.adjacency,
-                            &test_manifest,
-                            &manifest,
-                        ))
-            })
-    });
-    // A function of the entry symbol's name in the owner's own package makes
-    // the entry identity ambiguous (the name-only witness graph cannot say
-    // which definition the test calls), and the owner-package one would be a
-    // same-package chain entered from outside, so the gap stays.
-    let wrapper_in_owner_package =
-        named(entry_symbol).any(|function| package_of(function).as_ref() == Some(&owner_manifest));
-    !shadowed && !wrapper_in_owner_package
+
+    pub(in crate::analysis) fn admits(&self, test_file: &Path, entry_symbol: &str) -> bool {
+        self.admits_package_of(test_file) && self.admits_entry(entry_symbol)
+    }
+
+    /// The test-file half of [`Self::admits`]. When it is `false` for every
+    /// file holding a test, no witness can be admitted and no walk is needed.
+    pub(in crate::analysis) fn admits_package_of(&self, test_file: &Path) -> bool {
+        if let Some(answer) = self.packages.borrow().get(test_file) {
+            return *answer;
+        }
+        let answer = self.compute_package_answer(test_file);
+        self.packages
+            .borrow_mut()
+            .insert(test_file.to_path_buf(), answer);
+        answer
+    }
+
+    fn compute_package_answer(&self, test_file: &Path) -> bool {
+        let context = self.context;
+        let Some(owner_manifest) = &self.owner_manifest else {
+            return false;
+        };
+        let Some(test_manifest) =
+            nearest_manifest_identity(context.manifest_dir_prefixes, test_file)
+        else {
+            return false;
+        };
+        // A partially indexed test package may hold the competing definition
+        // this check looks for.
+        if *owner_manifest == test_manifest
+            || context.unindexed_manifests.contains(&test_manifest)
+            || !has_callable_forward_dependency(context.adjacency, &test_manifest, owner_manifest)
+        {
+            return false;
+        }
+        // A function of the owner's name in the test's package, or in another
+        // package it can call, is a bare-call target as plausible as the
+        // owner.
+        let shadowed = context
+            .functions_named(&self.owner.name)
+            .iter()
+            .any(|function| {
+                function.id != self.owner.id
+                    && self.package_of(function).is_some_and(|manifest| {
+                        manifest == test_manifest
+                            || (manifest != *owner_manifest
+                                && has_callable_forward_dependency(
+                                    context.adjacency,
+                                    &test_manifest,
+                                    &manifest,
+                                ))
+                    })
+            });
+        !shadowed
+    }
+
+    /// The entry half of [`Self::admits`]. A function of the entry symbol's
+    /// name in the owner's own package makes the entry identity ambiguous
+    /// (the name-only witness graph cannot say which definition the test
+    /// calls), and the owner-package one would be a same-package chain
+    /// entered from outside, so the gap stays.
+    fn admits_entry(&self, entry_symbol: &str) -> bool {
+        if let Some(answer) = self.entries.borrow().get(entry_symbol) {
+            return *answer;
+        }
+        let wrapper_in_owner_package = self
+            .context
+            .functions_named(entry_symbol)
+            .iter()
+            .any(|function| self.package_of(function) == self.owner_manifest);
+        let answer = !wrapper_in_owner_package;
+        self.entries
+            .borrow_mut()
+            .insert(entry_symbol.to_string(), answer);
+        answer
+    }
+
+    fn package_of(&self, function: &FunctionSummary) -> Option<String> {
+        nearest_manifest_identity(self.context.manifest_dir_prefixes, &function.file)
+    }
 }
 
 /// Whether `body` introduces a local binding of `owner_name` through a
