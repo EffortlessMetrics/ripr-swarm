@@ -1,0 +1,4 @@
+[package]
+name = "rust_predicate_async_wrapper_observed_spawn_unwrap_fixture"
+version = "0.0.0"
+edition = "2024"
