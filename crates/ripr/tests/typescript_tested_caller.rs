@@ -381,3 +381,51 @@ it("f", () => {
         "",
     )
 }
+
+/// A returned comparison replaced by the literal that the assertion expects.
+const PINNED: Edit = Edit {
+    source: r#"export function f(n: number): boolean {
+  return @@;
+}
+"#,
+    old: "n > 0",
+    new: "true",
+};
+
+/// The reading of a returned literal that every assertion expects (#18936)
+/// comes first, and a tested caller makes it unknown.
+#[test]
+fn an_expected_literal_steps_back_for_a_tested_caller() -> Result<(), String> {
+    let test = r#"import { expect, it } from "vitest";
+import { f } from "./m";
+it("f", () => {
+  expect(f(5)).toBe(true);
+});
+"#;
+    let caller = r#"import { f } from "./m";
+export function g(n: number): string {
+  return f(n) ? "up" : "down";
+}
+"#;
+    let caller_test = r#"import { expect, it } from "vitest";
+import { g } from "./g";
+it("g", () => {
+  expect(g(-1)).toBe("down");
+});
+"#;
+    assert_reads(
+        &[(
+            "a caller tested at an input that differs",
+            &PINNED,
+            test,
+            &[("src/g.ts", caller), ("src/g.test.ts", caller_test)],
+        )],
+        "static_unknown",
+        "through its callers (`g`)",
+    )?;
+    assert_reads(
+        &[("no tested caller", &PINNED, test, &[("src/g.ts", caller)])],
+        "weakly_exposed",
+        "",
+    )
+}
