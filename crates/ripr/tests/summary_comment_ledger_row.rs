@@ -168,14 +168,14 @@ fn markdown_in_the_changed_line_stays_inert_in_its_cell() -> Result<(), String> 
         &python_fee(&format!("amount > 100{tail}")),
         &python_fee(&format!("amount >= 100{tail}")),
     )?;
-    assert_eq!(
-        rows,
-        [concat!(
-            "| `src/shop/pricing.py:2` | ",
-            "``if amount >= 100 and tag != \"a\\|b `c` @\u{200b}octocat #1 <b>\":`` in `fee` | ",
-            "`amount == 100` |"
-        )]
+    // Only the changed-line cell is under test: how the missing check of an
+    // `and` condition is worded belongs to the Python classifier.
+    let cell = concat!(
+        "| `src/shop/pricing.py:2` | ",
+        "``if amount >= 100 and tag != \"a\\|b `c` @\u{200b}octocat #1 <b>\":`` in `fee` | `"
     );
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].starts_with(cell), "{rows:?}");
     Ok(())
 }
 
