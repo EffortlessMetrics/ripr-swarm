@@ -541,7 +541,9 @@ fn generated_config_enables_typescript_source_under_a_child_directory() -> Resul
 
 /// The child-directory rule needs real, analyzable TypeScript source one
 /// level down. A manifest alone, declarations, excluded, hidden or docs
-/// trees, deeper nesting, and a Rust crate's `test/` fixtures leave the pin alone.
+/// trees, deeper nesting beside a crate, and a Rust crate's `test/` fixtures
+/// leave the pin alone. (A Rust-free root with deeper source is enabled by the
+/// source census, #20301.)
 #[cfg(feature = "lang-typescript")]
 #[test]
 fn generated_config_keeps_typescript_off_without_child_directory_source() -> Result<(), String> {
@@ -551,7 +553,7 @@ fn generated_config_keeps_typescript_off_without_child_directory_source() -> Res
         ("ts-node-modules", &["package.json", "node_modules/x.ts"]),
         ("ts-hidden", &["package.json", ".storybook/x.ts"]),
         ("ts-docs-site", &["package.json", "docs/site.ts"]),
-        ("ts-two-deep", &["package.json", "web/app/x.ts"]),
+        ("ts-two-deep", &["Cargo.toml", "web/app/x.ts"]),
         ("ts-rust-fixture", &["Cargo.toml", "test/fixture.ts"]),
     ];
     for (label, files) in cases {
@@ -628,34 +630,35 @@ fn generated_config_enables_both_detected_languages() -> Result<(), String> {
     Ok(())
 }
 
-/// #21031: `ripr doctor` detects Python packages below a root no other
-/// language claims, so `init` enables Python there. A Cargo or TypeScript root
-/// keeps its own list.
+/// #21031: `ripr doctor` detects nested Rust crates and nested Python packages
+/// below a root that neither claims, so `init` enables both. A Cargo or
+/// TypeScript root keeps its own list.
 #[cfg(all(feature = "lang-python", feature = "lang-typescript"))]
 #[test]
-fn generated_config_enables_python_for_nested_packages_of_an_unclaimed_root() -> Result<(), String>
-{
-    for (root_manifest, expected) in [
-        (None, "[\"python\"]"),
-        (Some("Cargo.toml"), "[\"rust\"]"),
-        (Some("tsconfig.json"), "[\"typescript\"]"),
+fn generated_config_enables_python_beside_nested_rust_crates() -> Result<(), String> {
+    for (files, expected) in [
+        (&["rust/Cargo.toml"][..], "[\"rust\", \"python\"]"),
+        (&["crates/core/Cargo.toml"], "[\"rust\", \"python\"]"),
+        (&["Cargo.toml"], "[\"rust\"]"),
+        (
+            &["crates/core/Cargo.toml", "tsconfig.json"],
+            "[\"rust\", \"typescript\"]",
+        ),
     ] {
         let root = temp_root("nested-python-packages")?;
-        for package in ["packages/billing", "packages/shipping"] {
-            write_nested(
-                &root.join(package).join("pyproject.toml"),
-                "[project]\nname = \"d\"\n",
-            )?;
-        }
-        if let Some(manifest) = root_manifest {
-            write_nested(&root.join(manifest), "{}\n")?;
+        write_nested(
+            &root.join("packages/billing/pyproject.toml"),
+            "[project]\nname = \"d\"\n",
+        )?;
+        for file in files {
+            write_nested(&root.join(file), "{}\n")?;
         }
         // Premise: no-config detection does not read this layout.
         assert!(!crate::config::detect_python_project(&root));
         let body = generated_init_config_for_root(&root);
         assert!(
             body.contains(&format!("\nenabled = {expected}\n")),
-            "{root_manifest:?}: {body}"
+            "{files:?}: {body}"
         );
         std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))?;
     }

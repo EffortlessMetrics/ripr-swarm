@@ -1,0 +1,2 @@
+crates/ripr/tests/init_preview_only_languages.rs|Command::new|1|init-census-tests|#20301: one helper runs `git init/add/commit` and the built CLI `ripr init`/`ripr check` inside an isolated temporary project to prove a Rust-free repository gets its preview language enabled. No shell, network, descendants, or user-repository mutation.
+crates/ripr/tests/init_preview_only_languages.rs|use std::process::Command|1|init-census-tests|#20301: the import for that single spawn site, kept beside the row above.

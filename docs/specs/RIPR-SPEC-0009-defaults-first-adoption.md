@@ -100,10 +100,23 @@ The default contract is:
   generated names, deeper nesting, and `test`/`tests` beside a `Cargo.toml`
   (compared with the host path case rule). It lives only in the reviewable file
   `init` writes, so `doctor` does not ask the user to enable a language that
-  `init` could have enabled. For the same reason `init` enables Python for
-  packages below a root that has no Rust, TypeScript or JavaScript project of
-  its own, such as `packages/billing/pyproject.toml` (#21031). No-config
-  detection is unchanged.
+  `init` could have enabled. No-config detection is unchanged.
+- The same list has a fallback for a repository with no Rust (#20301): `init`
+  adds the available preview languages whose source is present below the root,
+  such as `mypkg/price.py` with no `pyproject.toml`, to the detected ones, in
+  the order `python`, then `typescript`. A root that is a recognized Python
+  project gains nothing from it. Hidden, `docs`/`doc`, dependency (including
+  `fixtures`), virtualenv, cache and build-output directories do not count, nor
+  do generated files, `.d.ts` declarations, Python files under `typing_tests`,
+  or (JavaScript/TypeScript only) tool config files and files under the root
+  `scripts/`. Perl is never added, and the walk stops after 50,000
+  directory entries. A repository with Rust is unaffected, and `["rust"]`
+  stays when nothing is detected or found. No-config detection is unchanged.
+- When the only Rust is in nested crates and the root has no Rust, TypeScript or
+  JavaScript project of its own, `init` also lists Python for nested packages,
+  such as `packages/billing/pyproject.toml` beside `crates/core/Cargo.toml`
+  (#21031). `doctor` detects both languages there. No-config detection is
+  unchanged.
 - `ripr init --agents` writes language-appropriate agent instructions. The
   Rust block stays byte-identical to `docs/AGENT_QUICKSTART.md`; a preview
   language (Python, TypeScript/JavaScript) gets its own test runner and
