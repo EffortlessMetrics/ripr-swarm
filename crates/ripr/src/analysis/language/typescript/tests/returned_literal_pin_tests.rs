@@ -602,32 +602,32 @@ fn another_source_that_names_the_owner_keeps_exposed_when_a_test_may_run_it() ->
     let test = vitest("    expect(isScript('blob:')).toBe(true);\n");
     // A source no test reaches cannot notice the edit; the literal rule stands
     // aside for all of them, and running both versions decides.
-    let untested = ExposureClass::WeaklyExposed;
+    let no_test = ExposureClass::WeaklyExposed;
     let may_run = ExposureClass::Exposed;
     for (label, path, text, expected) in [
         (
             "pin-wrapper-function",
             "src/safe.ts",
             "import { isScript } from './script';\nexport function isSafe(p: string) {\n  return !isScript(p);\n}\n",
-            &untested,
+            &no_test,
         ),
         (
             "pin-wrapper-object",
             "src/safe.ts",
             "import { isScript } from './script';\nexport const api = { check: isScript };\n",
-            &untested,
+            &no_test,
         ),
         (
             "pin-module-constant",
             "src/safe.ts",
             "import { isScript } from './script';\nexport const HTTPS_SAFE = !isScript('https:');\n",
-            &untested,
+            &no_test,
         ),
         (
             "pin-renamed-export",
             "src/safe.ts",
             "export { isScript as other } from './script';\n",
-            &untested,
+            &no_test,
         ),
         (
             "pin-dynamic-import",
@@ -675,7 +675,7 @@ fn another_source_that_names_the_owner_keeps_exposed_when_a_test_may_run_it() ->
             "pin-component",
             "src/App.vue",
             "<script setup>\nimport { isScript } from './script';\n</script>\n",
-            &untested,
+            &no_test,
         ),
     ] {
         let finding = finding_beside(
