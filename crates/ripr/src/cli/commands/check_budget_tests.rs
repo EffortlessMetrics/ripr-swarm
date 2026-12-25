@@ -29,6 +29,7 @@ fn route_lookup_is_stopped_when_the_remaining_budget_runs_out() {
 /// abort recorded, and a disabled budget runs it with no deadline token.
 #[test]
 fn route_lookup_inside_the_budget_is_not_cancelled() {
+    let started = std::time::Instant::now();
     let inside = run_routes_within(Some(Duration::from_secs(30)), || {
         (
             7_u32,
@@ -37,6 +38,8 @@ fn route_lookup_inside_the_budget_is_not_cancelled() {
         )
     });
     assert_eq!(inside, (7, true, None));
+    // The watchdog is joined, but woken first: the budget is not waited out.
+    assert!(started.elapsed() < Duration::from_secs(15));
     let disabled = run_routes_within(None, || {
         crate::analysis::cancellation::current_token().is_none()
     });
@@ -113,6 +116,83 @@ fn budget_timeout_does_not_cancel_caller_token() {
 fn work_inside_the_budget_returns_its_result() {
     let result = run_with_budget(Some(Duration::from_secs(30)), None, || {}, || Ok(7_u32));
     assert_eq!(result, Ok(7));
+}
+
+/// #17818: dropping the worker's handle as the worker exits can crash glibc,
+/// so the handle outlives the call on the finished and the timed-out path.
+#[test]
+fn the_worker_handle_is_kept_when_the_budget_call_returns() {
+    let kept = |id: std::thread::ThreadId| {
+        ANALYSIS_WORKERS
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|worker| worker.thread().id() == id)
+    };
+    let finished = run_with_budget(
+        Some(Duration::from_secs(30)),
+        None,
+        || {},
+        || Ok(std::thread::current().id()),
+    );
+    assert!(finished.is_ok_and(kept));
+
+    let (id_tx, id_rx) = mpsc::channel();
+    let timed_out: Result<(), _> = run_with_budget(
+        Some(Duration::from_millis(30)),
+        None,
+        || {},
+        move || {
+            let _ = id_tx.send(std::thread::current().id());
+            while crate::analysis::cancellation::checkpoint_typed().is_ok() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(())
+        },
+    );
+    assert!(timed_out.is_err());
+    assert!(id_rx.recv_timeout(Duration::from_secs(5)).is_ok_and(kept));
+}
+
+/// A finished result is returned without waiting for the worker thread to
+/// exit: its thread-local destructors can take as long as they like.
+#[test]
+fn a_finished_result_does_not_wait_for_the_worker_thread_to_exit() {
+    struct SlowExit {
+        release: mpsc::Receiver<()>,
+        released_by_caller: mpsc::Sender<bool>,
+    }
+    impl Drop for SlowExit {
+        fn drop(&mut self) {
+            // Finite, so a caller that waits for this thread fails the
+            // assertion below instead of hanging.
+            let released = self.release.recv_timeout(Duration::from_secs(10)).is_ok();
+            let _ = self.released_by_caller.send(released);
+        }
+    }
+    thread_local! {
+        static SLOW_EXIT: std::cell::RefCell<Option<SlowExit>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let (release_tx, release) = mpsc::channel();
+    let (released_by_caller, observed) = mpsc::channel();
+    let result = run_with_budget(
+        Some(Duration::from_secs(30)),
+        None,
+        || {},
+        move || {
+            SLOW_EXIT.with(|slot| {
+                *slot.borrow_mut() = Some(SlowExit {
+                    release,
+                    released_by_caller,
+                });
+            });
+            Ok(7_u32)
+        },
+    );
+    assert_eq!(result, Ok(7));
+    let _ = release_tx.send(());
+    assert_eq!(observed.recv_timeout(Duration::from_secs(20)), Ok(true));
 }
 
 #[test]
