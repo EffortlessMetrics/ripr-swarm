@@ -70,6 +70,32 @@ fn replacement_names_record_the_documented_entry_forms() {
 }
 
 #[test]
+fn a_replace_over_an_array_literal_is_not_a_stubbing_call() {
+    // #20570: radash calls its own `_.replace(list, item, match)`.
+    let names = |source: &str| replaced_function_member_names(source);
+    let nothing: [&str; 0] = [];
+    assert_eq!(names("_.replace(['a'], undefined, () => true);"), nothing);
+    assert_eq!(names("replace([], item, match);"), nothing);
+    assert_eq!(names("_.replace([']', [1]], item, match);"), nothing);
+    assert_eq!(names("_.replace(['a'] as string[], item, match);"), nothing);
+    assert_eq!(names("_.replace(['a'] satisfies T, item, match);"), nothing);
+    // Any other target is recorded, also through a test helper's sandbox and
+    // with a member name the text does not spell.
+    assert_eq!(names("sandbox.replace(m, key, fake);"), ["m.*"]);
+    assert_eq!(names("sandbox.replace(m.api, key, fake);"), ["m.*"]);
+    assert_eq!(names("sandbox.replace(m, 'g' as any, fake);"), ["m.*"]);
+    assert_eq!(names("replace(m, key, fake);"), ["m.*"]);
+    assert_eq!(names("_.replace(load(), key, fake);"), ["*"]);
+    // An element, a method result or a right operand may be the module.
+    assert_eq!(names("_.replace([m][0], key, fake);"), ["*"]);
+    assert_eq!(names("_.replace([m].at(0), key, fake);"), ["*"]);
+    assert_eq!(names("_.replace([] && m, key, fake);"), ["*"]);
+    assert_eq!(names("_.replace([] as T && m, key, fake);"), ["*"]);
+    // Only `replace` is read this way.
+    assert_eq!(names("_.stub([m], key);"), ["*"]);
+}
+
+#[test]
 fn object_assign_and_module_table_writes_are_replacements() {
     // #17990.
     let names = |source: &str| replaced_function_member_names(source);
