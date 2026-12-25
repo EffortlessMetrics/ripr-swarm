@@ -1303,6 +1303,8 @@ fn credited_related_tests<'a>(
                     owner,
                 );
                 reach.assertion_pins_other_function(owner, test, oracle, &text)
+                    && (direct_kind != Some(SeamKind::FieldConstruction)
+                        || !reach.asserted_value_may_derive_from_owner(test, oracle))
             })
         })
     };

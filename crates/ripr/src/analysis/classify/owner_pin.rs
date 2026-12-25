@@ -8274,13 +8274,12 @@ impl OwnerReturnPin {
                 });
             let unwrapped_direct = unwrap_wrapper.and_then(|_| {
                 let shape = |at: usize| {
-                    let read = unwrap_read(operands[at])?;
-                    self.awaited_call_shape(poll_context, read, &self.name)
-                        .map(|call| (call, read.to_string()))
+                    unwrap_read(operands[at])
+                        .and_then(|call| self.awaited_call_shape(poll_context, call, &self.name))
                 };
                 match (shape(0), shape(1)) {
-                    (Some((call, read)), None) => Some(((call, operands[1], None), read)),
-                    (None, Some((call, read))) => Some(((call, operands[0], None), read)),
+                    (Some(call), None) => Some((call, operands[1], None)),
+                    (None, Some(call)) => Some((call, operands[0], None)),
                     _ => None,
                 }
             });
@@ -8299,11 +8298,15 @@ impl OwnerReturnPin {
                 (None, Some(call), _) => (call, operands[0], Some(operands[1])),
                 (None, None, Some(pin)) => pin,
                 (None, None, _) if unwrapped_direct.is_some() => {
-                    let Some((pair, read)) = unwrapped_direct else {
+                    let Some(pair) = unwrapped_direct else {
                         return false;
                     };
                     unwrapped = true;
-                    unwrapped_call_read = Some(read);
+                    unwrapped_call_read = operands
+                        .iter()
+                        .find(|operand| **operand != pair.1)
+                        .and_then(|operand| unwrap_read(operand))
+                        .map(|read| read.to_string());
                     pair
                 }
                 // #19142: `helper(owner(..))` through one same-file integer

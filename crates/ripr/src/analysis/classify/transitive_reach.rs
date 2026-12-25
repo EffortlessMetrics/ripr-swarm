@@ -1747,6 +1747,24 @@ impl OwnerReach<'_, '_> {
         other_indexed
     }
 
+    /// #7894: whether the value `assertion` reads may come from a call that
+    /// can run the owner, passed on through the test's locals
+    /// (`let c = build(3); let d = wrap(c);`). Such an assertion may still
+    /// observe the owner's result although it reads another function's.
+    pub(in crate::analysis) fn asserted_value_may_derive_from_owner(
+        &self,
+        test: &TestFact,
+        assertion: &OracleFact,
+    ) -> bool {
+        let closure = self
+            .unbounded_reaching
+            .get_or_init(|| self.graph.names_reaching_unbounded(&self.owner_name));
+        super::derived_value::asserted_value_may_derive(&test.body, &assertion.text, &|name| {
+            self.graph
+                .function_may_run_owner(name, &self.owner_name, closure)
+        })
+    }
+
     /// #17875: whether every call of the owner's name in `assertion_text` is
     /// a method call on a value of another workspace type that declares its
     /// own method of that name, none of which can run the owner

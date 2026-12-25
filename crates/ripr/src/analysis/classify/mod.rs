@@ -25,6 +25,7 @@ mod const_readers;
 mod context;
 mod custom_eq;
 mod decision;
+mod derived_value;
 mod diff_touched;
 mod discarded_owner_value;
 pub(in crate::analysis) mod drafted_boundary;

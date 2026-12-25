@@ -628,3 +628,45 @@ fn repo_field_seam_withholds_a_field_read_on_another_functions_result() -> Resul
     }
     Ok(())
 }
+
+#[test]
+fn repo_field_seam_keeps_a_result_passed_on_through_locals() -> Result<(), String> {
+    // #7894: the asserted record is another function's result, but it was made
+    // from the owner's own record, so the test fails when the field changes.
+    let helpers = "pub fn renamed(mut c: Config) -> Config {\n    c.name = \"y\".into();\n    c\n}\npub fn alternative(n: u32) -> Config {\n    Config {\n        retries: 1 + n,\n        name: \"x\".into(),\n    }\n}\n";
+    for (label, body, observes) in [
+        (
+            "passed_on",
+            "let c = build(3);\nlet d = renamed(c);\nassert_eq!(d.retries, 4);",
+            true,
+        ),
+        (
+            "collected",
+            "let v = vec![build(3)];\nlet c = v.into_iter().next().unwrap();\nlet d = renamed(c);\nassert_eq!(d.retries, 4);",
+            true,
+        ),
+        (
+            "other_passed_on",
+            "let _ = build(3);\nlet c = alternative(3);\nlet d = renamed(c);\nassert_eq!(d.retries, 4);",
+            false,
+        ),
+        (
+            "other_beside",
+            "let c = build(3);\nlet d = alternative(3);\nassert_eq!(c.name, \"x\");\nassert_eq!(d.retries, 4);",
+            false,
+        ),
+    ] {
+        let label = format!("repo_derived_{label}");
+        let subject = source(body)? + helpers;
+        runtime(&subject, false, &label)?;
+        let mutant = subject.replacen("retries: 1 + n,", "retries: n + 2,", 1);
+        assert_ne!(mutant, subject);
+        runtime(&mutant, observes, &label)?;
+        assert_eq!(
+            repo_field_grip(&subject, &label)? == "strongly_gripped",
+            observes,
+            "{label}"
+        );
+    }
+    Ok(())
+}

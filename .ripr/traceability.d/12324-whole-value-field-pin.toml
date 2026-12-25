@@ -9,7 +9,11 @@ tests = [
   "crates/ripr/tests/whole_value_expected_binding.rs::repo_field_seam_withholds_a_pinned_value_the_owner_does_not_compute",
   "crates/ripr/tests/whole_value_expected_binding.rs::repo_field_seam_withholds_a_wrong_value_compared_with_the_call_directly",
   "crates/ripr/tests/whole_value_expected_binding.rs::repo_field_seam_withholds_a_field_read_on_another_functions_result",
+  "crates/ripr/tests/whole_value_expected_binding.rs::repo_field_seam_keeps_a_result_passed_on_through_locals",
+  "crates/ripr/src/analysis/classify/derived_value/tests.rs::a_value_passed_on_through_locals_may_derive_from_the_call",
+  "crates/ripr/src/analysis/classify/derived_value/tests.rs::a_value_no_local_carries_does_not_derive_from_the_call",
 ]
 code = [
+  "crates/ripr/src/analysis/classify/derived_value.rs",
   "crates/ripr/src/analysis/test_grip_evidence/whole_value_field_pin.rs",
 ]

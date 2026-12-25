@@ -172,7 +172,10 @@ field give it no strong grip (#7894):
   path to the owner (`let _ = build(3); assert_eq!(alternative(3).retries, 4);`).
   This applies only where the owner returns the record that holds the field: a
   record the owner stores can be read back through another function, so it
-  keeps its reading.
+  keeps its reading. A result passed on through locals keeps it too
+  (`let c = build(3); let d = wrap(c); assert_eq!(d.retries, 4);`): the
+  assertion loses credit only when no value it reads may derive from a call
+  that can run the owner.
 
 Limit: a wrong literal compared with the field itself
 (`assert_eq!(build(3).retries, 99)`) still reads strong. That test fails on
