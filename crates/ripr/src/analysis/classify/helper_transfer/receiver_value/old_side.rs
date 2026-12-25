@@ -298,8 +298,22 @@ impl Side {
                 _ => {}
             }
         }
+        let (mut standard_imports, mut foreign_imports) = (Names::new(), Names::new());
+        for import in file.syntax().descendants().filter_map(ast::Use::cast) {
+            let names = imported(&import).into_iter().map(|(name, _)| name);
+            if identifiers(import.syntax())
+                .next()
+                .is_some_and(|root| is_standard_root(&root))
+            {
+                standard_imports.extend(names);
+            } else {
+                foreign_imports.extend(names);
+            }
+        }
         let mut reader = SideReader {
             anchors,
+            standard_imports,
+            foreign_imports,
             self_ty,
             owner: name_of(owner).unwrap_or_default(),
             index,
@@ -343,6 +357,10 @@ struct SideReader<'a> {
     local_traits: Names,
     /// The type's name and its aliases in the file.
     spellings: Names,
+    /// Names the file imports from the crates of [`STANDARD_TRAITS`], and from
+    /// anywhere else.
+    standard_imports: Names,
+    foreign_imports: Names,
     /// Inside a module that holds no anchor. What it re-exports and the methods
     /// it gives the type can reach a test; its other items cannot reach the
     /// owner without an import of the module, which counts as a whole then.
@@ -428,11 +446,12 @@ impl SideReader<'_> {
                 self.push(node, Kind::InScope { any_name }, tokens(node), all_names());
                 return;
             }
-            ast::Item::Const(item) if item.name().is_none() => {
-                // `const _: () = { impl .. };`
-                for block in node.descendants().filter_map(ast::Impl::cast) {
-                    self.read_impl(&block);
-                }
+            ast::Item::Const(item) => {
+                self.read_constant(node, name_of(item));
+                return;
+            }
+            ast::Item::Static(item) => {
+                self.read_constant(node, name_of(item));
                 return;
             }
             _ if self.apart => return,
@@ -450,14 +469,6 @@ impl SideReader<'_> {
             ast::Item::Enum(item) => name_of(item),
             ast::Item::Union(item) => name_of(item),
             ast::Item::TypeAlias(item) => name_of(item),
-            ast::Item::Const(item) => {
-                self.read_constant(node, name_of(item));
-                return;
-            }
-            ast::Item::Static(item) => {
-                self.read_constant(node, name_of(item));
-                return;
-            }
             ast::Item::MacroRules(item) => name_of(item),
             ast::Item::MacroDef(item) => name_of(item),
             ast::Item::AsmExpr(_) | ast::Item::ExternBlock(_) | ast::Item::ExternCrate(_) => {
@@ -475,8 +486,24 @@ impl SideReader<'_> {
         }
     }
 
-    /// A constant brings no name in: the readers take only a plain value.
+    /// A constant brings no name in: the readers take only a plain value. Its
+    /// block may still implement a trait: `const _: () = { impl .. };`.
     fn read_constant(&mut self, node: &SyntaxNode, name: Option<String>) {
+        for block in node.descendants().filter_map(ast::Impl::cast) {
+            self.read_impl(&block);
+        }
+        if self.apart {
+            return;
+        }
+        let unnamed = name.is_none();
+        if node
+            .descendants()
+            .filter_map(ast::MacroCall::cast)
+            .any(|call| may_expand_to_items(&call, unnamed))
+        {
+            let kind = Kind::InScope { any_name: true };
+            self.push(node, kind, tokens(node), identifiers(node).collect());
+        }
         if let Some(name) = name {
             self.push(node, Kind::Named(name), tokens(node), Names::new());
         }
@@ -518,20 +545,53 @@ impl SideReader<'_> {
     }
 
     /// Whether a trait declared in another file may have a method called like
-    /// the owner. One the workspace does not declare may.
+    /// the owner. One the workspace does not declare may, and so may one with a
+    /// macro among its items.
     fn may_declare_the_owner(&self, name: &str) -> bool {
-        let declaration = format!("trait {name}");
-        let method = format!("fn {}", self.owner);
         let mut declared = false;
         for facts in self.index.files().values() {
-            if facts.source.contains(&declaration) {
-                if facts.source.contains(&method) {
+            if !facts.source.contains(name) || !facts.source.contains("trait") {
+                continue;
+            }
+            let Some(parse) = parse_clean_source_file(&facts.source) else {
+                return true;
+            };
+            for found in parse
+                .tree()
+                .syntax()
+                .descendants()
+                .filter_map(ast::Trait::cast)
+                .filter(|found| name_of(found).is_some_and(|found| found == name))
+            {
+                declared = true;
+                let mut items = found
+                    .assoc_item_list()
+                    .into_iter()
+                    .flat_map(|list| list.assoc_items());
+                if items.any(|item| match item {
+                    ast::AssocItem::Fn(method) => {
+                        name_of(&method).is_none_or(|method| method == self.owner)
+                    }
+                    ast::AssocItem::MacroCall(_) => true,
+                    _ => false,
+                }) {
                     return true;
                 }
-                declared = true;
             }
         }
         !declared
+    }
+
+    /// Whether the implemented trait is one of [`STANDARD_TRAITS`] and not a
+    /// namesake the file imports or spells from another crate.
+    fn is_standard_trait(&self, implemented: &ast::Type, name: &str) -> bool {
+        let mut segments = identifiers(implemented.syntax());
+        let Some(root) = segments.next() else {
+            return false;
+        };
+        STANDARD_TRAITS.contains(&name)
+            && !self.foreign_imports.contains(&root)
+            && (root == name || is_standard_root(&root) || self.standard_imports.contains(&root))
     }
 
     fn read_impl(&mut self, block: &ast::Impl) {
@@ -544,7 +604,7 @@ impl SideReader<'_> {
                 let name = trait_name(&implemented).unwrap_or_default();
                 if self.local_traits.contains(&name) {
                     self.push(node, Kind::TraitImpl(name), head_of(node), Names::new());
-                } else if !STANDARD_TRAITS.contains(&name.as_str())
+                } else if !self.is_standard_trait(&implemented, &name)
                     && self.may_declare_the_owner(&name)
                 {
                     let kind = Kind::InScope { any_name: true };
@@ -630,6 +690,36 @@ const STANDARD_TRAITS: [&str; 68] = [
     "UpperHex",
     "Write",
 ];
+
+/// Whether a path that starts with `root` names one of the crates
+/// [`STANDARD_TRAITS`] come from.
+fn is_standard_root(root: &str) -> bool {
+    matches!(root, "std" | "core" | "alloc" | "serde")
+}
+
+/// Whether a macro called in a constant's value may add an `impl`. In a named
+/// constant only a call that stands as a statement does: `vec![..]` and
+/// `concat!(..)` are values.
+fn may_expand_to_items(call: &ast::MacroCall, unnamed: bool) -> bool {
+    let asserts = call
+        .path()
+        .and_then(|path| identifiers(path.syntax()).last())
+        .is_some_and(|name| {
+            matches!(
+                name.as_str(),
+                "assert" | "assert_eq" | "assert_ne" | "debug_assert" | "panic"
+            )
+        });
+    let value = call
+        .syntax()
+        .parent()
+        .filter(|parent| ast::MacroExpr::can_cast(parent.kind()))
+        .and_then(|value| value.parent())
+        .is_some_and(|around| {
+            !ast::ExprStmt::can_cast(around.kind()) && !ast::StmtList::can_cast(around.kind())
+        });
+    !asserts && (unnamed || !value)
+}
 
 /// The last segment of the path of an implemented trait.
 fn trait_name(implemented: &ast::Type) -> Option<String> {

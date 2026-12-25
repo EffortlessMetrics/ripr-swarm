@@ -974,12 +974,18 @@ fn inner_block_imports(source: &str, ident: &str) -> bool {
                     })
         })
         .flat_map(|item| item.syntax().descendants().filter_map(ast::UseTree::cast))
+        .filter(|tree| tree.use_tree_list().is_none())
         .any(|tree| {
+            let last_segment = |tree: ast::UseTree| tree.path()?.segment();
             let name = match tree.rename() {
                 Some(rename) => rename.name().map(|name| name.text().to_string()),
+                // `limits::{self}` brings in `limits`, `limits::{Other}` does not.
                 None => tree
-                    .path()
-                    .and_then(|path| path.segment())
+                    .syntax()
+                    .ancestors()
+                    .filter_map(ast::UseTree::cast)
+                    .filter_map(last_segment)
+                    .find(|segment| segment.self_token().is_none())
                     .and_then(|segment| segment.name_ref())
                     .map(|name| name.text().to_string()),
             };

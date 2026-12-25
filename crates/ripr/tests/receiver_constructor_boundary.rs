@@ -760,6 +760,15 @@ fn a_receiver_whose_construction_is_not_plain_is_not_read() -> Result<(), String
             "",
             "assert!(!Quota { limit: 0, ..Quota::default() }.over(0));",
         ),
+        // The compiled test reads another `n`.
+        (
+            "",
+            "#[cfg(any())]\n    let n = 2;\n    assert!(!Quota { used: 1, limit: 2 }.over(n));",
+        ),
+        (
+            "",
+            "#[cfg(any())]\n    let n = 2;\n    assert!(!Quota { used: 1, limit: n }.over(2));",
+        ),
     ] {
         assert_ne!(quota_class(extra, body)?, "exposed", "{extra} {body}");
     }
@@ -794,9 +803,14 @@ fn an_import_in_an_inner_block_hides_the_bound_value() -> Result<(), String> {
             "use std::fmt::Debug;\n        assert!(!quota.over(n));",
             true,
         ),
+        (
+            // Only `spare` comes in; `limits` stays the integer.
+            "use receiver_boundary::limits::{n as spare};\n        assert!(!quota.over(limits));",
+            true,
+        ),
     ] {
         let body = format!(
-            "let quota = Quota {{ used: 1, limit: 2 }};\n    let n = 2;\n    let _ = quota.over(0);\n    {{\n        {inner}\n    }}"
+            "let quota = Quota {{ used: 1, limit: 2 }};\n    let n = 2;\n    let limits = 2;\n    let _ = quota.over(0);\n    {{\n        {inner}\n    }}"
         );
         let class = field_class(&source, "n > self.limit", "n >= self.limit", &body)?;
         assert_eq!(class == "exposed", exposed, "{inner}: {class}");
@@ -1080,6 +1094,48 @@ fn an_old_method_import_or_macro_that_gave_another_answer_is_not_overlooked() ->
             "impl Quota { }",
             true,
         ),
+        // An `impl` the old file held in a constant's block.
+        (
+            format!("\n{literal}"),
+            "const _: () = { implement!(Quota); };",
+            false,
+        ),
+        (
+            format!("\n{literal}"),
+            "const REGISTER: () = { impl external::Cmp for Quota {} };",
+            false,
+        ),
+        (
+            format!("\n{literal}"),
+            "const _: () = assert!(size_of::<Quota>() == 8);",
+            true,
+        ),
+        (
+            format!("\n{literal}"),
+            "static NAMES: [u8; 1] = [first!()];",
+            true,
+        ),
+        (
+            format!("\n{literal}pub trait Local {{ fn other(&self) {{}} }}\n"),
+            "impl Local for Quota {}",
+            true,
+        ),
+        // Only the standard library's trait is known to have no such method.
+        (
+            format!("\n{literal}"),
+            "impl external::Write for Quota {}",
+            false,
+        ),
+        (
+            format!("\nuse external::Write;\n{literal}"),
+            "impl Write for Quota {}",
+            false,
+        ),
+        (
+            format!("\nuse std::fmt;\n{literal}"),
+            "impl fmt::Write for Quota {}",
+            true,
+        ),
         // Edits that change no value.
         (
             format!("pub(crate) const fn unrelated() {{}}\n{literal}"),
@@ -1243,6 +1299,27 @@ fn a_constructor_in_another_file_the_diff_changes_is_not_read() -> Result<(), St
     }
     for (hunk, exposed) in [("", true), (spare, true), (build, false)] {
         let finding = predicate_finding_in(&files, &format!("{hunk}{operator}"))?;
+        assert_eq!(finding["classification"] == "exposed", exposed, "{finding}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_trait_whose_name_only_starts_alike_says_nothing_about_a_removed_impl() -> Result<(), String> {
+    // The old test called `external::Cmp::over`, which takes the value itself.
+    let source = "mod spare;\n\npub struct Quota {\n    pub limit: u64,\n}\nimpl Quota {\n    pub fn over(&self) -> bool {\n        self.limit >= 10\n    }\n}\n";
+    let test = "use receiver_boundary::*;\n\n#[test]\nfn t() {\n    assert!(Quota { limit: 10 }.over());\n}\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2 +2 @@\n-impl external::Cmp for Quota {}\n+\n@@ -8 +8 @@\n-        self.limit > 10\n+        self.limit >= 10\n";
+    for (spare, exposed) in [
+        ("pub trait CmpHelper {}\n", false),
+        ("pub trait Cmp {}\n", true),
+    ] {
+        let files = [
+            ("src/lib.rs", source),
+            ("src/spare.rs", spare),
+            ("tests/t.rs", test),
+        ];
+        let finding = predicate_finding_in(&files, diff)?;
         assert_eq!(finding["classification"] == "exposed", exposed, "{finding}");
     }
     Ok(())

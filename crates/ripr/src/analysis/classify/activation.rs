@@ -901,11 +901,11 @@ fn receiver_constructor_boundary_facts(
     };
     let mut facts = Vec::new();
     for test in related_tests {
-        let binding = |name: &str| {
-            crate::analysis::value_resolution::test_let_bound_literal(&test.body, name)
-                .and_then(|value| super::helper_transfer::integer_literal(&value))
+        let let_bound = |name: &str| {
+            crate::analysis::value_resolution::test_let_initializer(&test.body, name)
                 .filter(|_| let_governs_every_use(&test.body, name))
         };
+        let binding = |name: &str| super::helper_transfer::integer_literal(&let_bound(name)?);
         for call in test.body_calls() {
             if call.name != owner.name {
                 continue;
@@ -918,10 +918,6 @@ fn receiver_constructor_boundary_facts(
             if owner_calls_on_line != 1 {
                 continue;
             }
-            let let_bound = |name: &str| {
-                crate::analysis::value_resolution::test_let_initializer(&test.body, name)
-                    .filter(|_| let_governs_every_use(&test.body, name))
-            };
             let Some((receiver, arguments)) = super::helper_transfer::entry_receiver_and_arguments(
                 index, test, owner, &call.text, &let_bound,
             ) else {
