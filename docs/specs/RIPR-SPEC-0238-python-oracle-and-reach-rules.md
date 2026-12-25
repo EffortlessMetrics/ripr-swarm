@@ -3357,7 +3357,9 @@ mutant calibrates the rule; ripr reports only the static shape.
 ### Verdict ladder
 
 No finding is produced for docstring, comment or blank changes, header-only
-lines of a multi-line `def`, annotation-only changes, a new `def` header
+lines of a multi-line `def`, annotation-only changes (of a one-line `def`
+header, or of one line directly in a multi-line header's parameter list or
+its closing `) -> T:` line, #20545), a new `def` header
 whose body is also added, and module-scope annotation-only variables. Then
 the first matching row wins (reach / observe / discriminate):
 
