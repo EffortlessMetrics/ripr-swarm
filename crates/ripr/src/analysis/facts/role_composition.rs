@@ -194,7 +194,10 @@ pub(super) fn compose_index_source_roles(index: &mut RustIndex, workspace_root: 
 /// that revived file has tests, and falls back to a fresh build (#12947): the
 /// revived tests would be rebuilt from function facts rather than the parser's
 /// test facts. A revived file without tests extends.
-fn withhold_tests_outside_module_tree(index: &mut RustIndex, outside: &BTreeSet<PathBuf>) {
+pub(in crate::analysis) fn withhold_tests_outside_module_tree(
+    index: &mut RustIndex,
+    outside: &BTreeSet<PathBuf>,
+) {
     if outside.is_empty() {
         return;
     }

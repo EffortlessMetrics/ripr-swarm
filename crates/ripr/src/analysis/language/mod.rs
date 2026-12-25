@@ -71,6 +71,7 @@ pub(crate) use router::{
 };
 #[cfg(test)]
 pub(crate) use rust::with_forced_diff_limit_env;
+pub(in crate::analysis) use rust::withhold_unreached_tests;
 pub(crate) use rust::{
     GeneratedRustSources, RustAdapter, changed_let_binding, diff_changed_rust_line_limit,
     diff_limit_env, is_generated_rust_file_with_patterns, mask_rust_char_literals,

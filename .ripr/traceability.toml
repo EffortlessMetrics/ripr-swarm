@@ -13633,6 +13633,8 @@ tests = [
   "crates/ripr/src/analysis/workspace/cargo_input_identity/tests.rs::cargo_input_identity_covers_ancestor_home_legacy_and_absence",
   "crates/ripr/src/analysis/workspace/cargo_input_identity/tests.rs::cargo_input_identity_refuses_unreadable_and_oversized_configuration",
   "crates/ripr/tests/rust_discovery_comments.rs::comment_and_string_module_mentions_do_not_register_tests",
+  "crates/ripr/tests/repo_unbuilt_test_credit.rs::an_undeclared_test_file_gets_no_repo_credit",
+  "crates/ripr/tests/repo_unbuilt_test_credit.rs::a_declared_test_file_keeps_its_repo_credit",
   "crates/ripr/tests/rust_discovery_comments.rs::real_cfg_and_renamed_modules_keep_collected_tests",
   "crates/ripr/tests/rust_discovery_comments.rs::an_incomplete_module_walk_cannot_drop_test_credit",
   "crates/ripr/tests/rust_discovery_comments.rs::a_leading_bom_does_not_change_the_module_walk",

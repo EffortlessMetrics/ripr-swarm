@@ -4602,19 +4602,21 @@ impl OwnedWorkspaceState {
         // The fold is in input order, and `files_content_hash` folds sorted
         // paths, so the two compare only for sorted input.
         debug_assert!(self.files.windows(2).all(|pair| pair[0] <= pair[1]));
-        let cached = rust_index::build_index_from_paths_with_cache_and_test_harnesses_and_consumed(
-            &self.workspace_root,
-            &self.files,
-            harness_registrations(config),
-            None,
-            Arc::clone(&self.inputs.providers),
-        )?;
+        let mut cached =
+            rust_index::build_index_from_paths_with_cache_and_test_harnesses_and_consumed(
+                &self.workspace_root,
+                &self.files,
+                harness_registrations(config),
+                None,
+                Arc::clone(&self.inputs.providers),
+            )?;
         if cached.files_content_hash != self.files_content_hash {
             return Err(format!(
                 "workspace Rust sources under {} changed during analysis; retry the run",
                 self.workspace_root.display()
             ));
         }
+        self.withhold_unreached_tests(config, &mut cached.index);
         Ok(cached)
     }
 
@@ -4627,15 +4629,33 @@ impl OwnedWorkspaceState {
     ) -> Result<super::facts::CachedRustIndex, String> {
         debug_assert!(self.files_content_hash.is_empty());
         debug_assert!(self.files.windows(2).all(|pair| pair[0] <= pair[1]));
-        let cached = rust_index::build_index_from_paths_with_cache_and_test_harnesses_and_consumed(
-            &self.workspace_root,
-            &self.files,
-            harness_registrations(config),
-            Some(&mut self.consumed),
-            Arc::clone(&self.inputs.providers),
-        )?;
+        let mut cached =
+            rust_index::build_index_from_paths_with_cache_and_test_harnesses_and_consumed(
+                &self.workspace_root,
+                &self.files,
+                harness_registrations(config),
+                Some(&mut self.consumed),
+                Arc::clone(&self.inputs.providers),
+            )?;
         self.files_content_hash = cached.files_content_hash.clone();
+        self.withhold_unreached_tests(config, &mut cached.index);
         Ok(cached)
+    }
+
+    /// #6979: a test in a file no Cargo target compiles never runs, so no
+    /// seam evidence may credit it (the diff path's drop).
+    fn withhold_unreached_tests(&self, config: &RiprConfig, index: &mut RustIndex) {
+        let context = layout_role_context(
+            &self.workspace_root,
+            config,
+            self.files.iter().map(PathBuf::as_path),
+        );
+        super::language::withhold_unreached_tests(
+            &self.workspace_root,
+            &context,
+            harness_registrations(config),
+            index,
+        );
     }
 
     /// Re-read the corpus and require the bytes this state hashed (#9899).

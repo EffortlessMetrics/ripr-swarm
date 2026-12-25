@@ -229,6 +229,11 @@ functions stay available for owner relations, activation input,
 sink/oracle evidence, and selectors. `TestFact` semantics are untouched
 — source role never registers a helper as an executable test selector.
 
+Repo scans apply the same walk (#6979), in the seam inventory and in repo
+findings. No file counts as changed there, and the walk runs on the built
+index: an unreached file loses its tests only, so its functions still seed
+repo seams as before.
+
 A literal `#[path] mod` declared in a block (a function body, a `const` or
 `static` initializer, a closure) compiles its file, but libtest cannot name
 a test inside a block, so no test of that file, or of a file only it
@@ -652,6 +657,9 @@ fields between a `FunctionFact` and its paired executable `TestFact` via generat
   or added by the diff) and a `tests/` file that `autotests = false`
   leaves undeclared relate to nothing, while the declared file and the
   name-only `[[test]]` target keep their relation.
+- Repo scans (#6979): an undeclared file under `src/tests/` supplies no
+  related test to the repo seam inventory or to repo findings, while the
+  same file declared by `src/tests/mod.rs` keeps its relation.
 - Shadowed integration tests (#19189): `tests/gate.rs` and
   `tests/gate/main.rs` beside an explicit `[[test]] name = "gate" path =
   "checks/gate.rs"` (also under an explicit `autotests = true`) are not
