@@ -12862,6 +12862,8 @@ fn classify_resolved_owner_once(
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![missing];
+        verdict.next_step = Some(ts_render_unseen_next_step(owner));
+        verdict.input_not_shown = true;
     }
     // #18936: every related assertion already expects the returned literal. A
     // rule above that names the exact input to add (a collapsed conditional, a
@@ -15511,6 +15513,13 @@ fn ts_const_literal_binding(callback: &str, masked: &str, name: &str) -> Option<
     (array || primitive).then(|| initializer.to_string())
 }
 
+fn ts_render_unseen_next_step(owner: &TypeScriptOwner) -> String {
+    format!(
+        "Render `{}` in a test with props for which the old and the new code show something different, and assert what differs.",
+        owner.name
+    )
+}
+
 /// RIPR-SPEC-0471 rule 1 (#17571): every related test renders the component
 /// and passes on both versions of the changed line, so none notices the
 /// change. One test that cannot be worked out keeps the verdict.
@@ -15540,7 +15549,7 @@ fn ts_render_unseen(context: &TsPostLadderContext<'_>) -> Option<String> {
             .map(|test| format!("`{}`", test.name))
             .collect();
         format!(
-            "No related test notices the change to `{}`: with the props that {} use{}, the old and the new code give every assertion the same answer. Add a test whose props make the two versions differ, and assert what differs.",
+            "No related test notices the change to `{}`: with the props that {} use{}, the old and the new code give every assertion the same answer.",
             context.owner.name,
             match tests.len().saturating_sub(names.len()) {
                 0 => names.join(", "),
