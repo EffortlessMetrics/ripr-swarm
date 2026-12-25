@@ -3401,9 +3401,9 @@ The evidence-first fields are additive in schema `0.2`:
   `typescript_repair_packet.verify_cwd` and the gap-ledger `verify_cwd` name
   that directory while the command stays package-relative, and the human
   `verify:` lines and Safe next action print `(cd -- <dir> && <command>)`.
-  A root-level package omits the field and its output is unchanged. On
-  Windows the route stays root-relative and no TypeScript `cwd` or
-  `verify_cwd` is emitted, as for Python.
+  A root-level package omits the field and its output is unchanged. Windows
+  carries the same fields and prints the same form, which runs in Git Bash;
+  from another shell, change to that directory first (#20838).
   In raw `ripr check` output, `receipt.command` may still be `null` because the
   renderer does not know where the caller will save before/after check
   snapshots. Raw check cards include `receipt.guidance`, and pilot projections
