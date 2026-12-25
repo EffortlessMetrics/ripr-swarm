@@ -3197,6 +3197,12 @@ mutant calibrates the rule; ripr reports only the static shape.
     blocks nothing, so a module that writes only its own instance
     attributes and never imports the class keeps the card. The finding
     stays `weakly_exposed`; only the repair placement is withheld.
+37. **A changed `except` clause names the types the edit changed.** When both
+    lines are `except` clauses of plain or dotted names and name different
+    types, the missing line of a `weakly_exposed` finding names the types only
+    one side has and asks for a test whose input raises one (#20890). Which
+    exception an input raises is not modeled, so it also says the finding may
+    stay after that test. The class does not change.
 
 ### Verdict ladder
 
@@ -4132,6 +4138,8 @@ strong assertions is retained.
 - `crates/ripr/src/analysis/language/python/membership_activation.rs`:
   rule 34, read by `classify.rs` ahead of the boundary rule and pinned by
   `membership_activation_tests.rs`.
+- `crates/ripr/src/analysis/language/python/except_clause.rs`: rule 37,
+  pinned by `except_clause/tests.rs`.
 - `crates/ripr/src/analysis/language/python/param_fixtures.rs` (literal
   `params=` rows and the unpack rewrite) with `fixtures.rs` (isolation) and
   `static_limits.rs` (direct parametrize argnames): L8, example 42.
