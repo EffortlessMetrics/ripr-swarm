@@ -641,6 +641,8 @@ counted loop that only compares with `a` (`for (let i = 0; i < a; i++)`), and
 the side after `of` or `in`, only read it, so a call far from the boundary no
 longer keeps `exposed` because such a loop stands above the comparison. An
 assignment inside the header (`i++, a = i`) still counts as one.
+`for (const x of a)` declares `x` and only reads `a`, so a loop over an empty
+argument is known not to run.
 
 **Rule 12. A closure the owner only hands to another call needs a test in
 which that call runs it.** (Added 2026-12-09, #18457.) When the innermost
