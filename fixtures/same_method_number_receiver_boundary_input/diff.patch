@@ -1,0 +1,13 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 4ad4cfa..ceba908 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -6,7 +6,7 @@ impl Buffer {
+     }
+ 
+     pub fn wrapping_add(&self, x: u32) -> u32 {
+-        if x > 5 {
++        if x >= 5 {
+             10
+         } else {
+             20

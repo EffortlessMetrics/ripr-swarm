@@ -229,3 +229,47 @@ fn a_number_receiver_that_may_carry_the_owner_keeps_its_reading() -> Result<(), 
     );
     Ok(())
 }
+
+/// #21039: an exact assertion on the owner far from the boundary, beside an
+/// assertion on another type's same-named method whose argument is the
+/// boundary value. The second call never runs the owner, so its argument is
+/// no boundary input: both tests pass before and after the change.
+#[test]
+fn another_types_same_named_call_cannot_lend_its_argument_as_the_boundary_input()
+-> Result<(), String> {
+    for body in [
+        "    let real = Buffer::new();\n    assert_eq!(real.wrapping_add(9), 10);\n    assert_eq!(5u32.wrapping_add(5), 10);\n",
+        "    let real = Buffer::new();\n    assert_eq!(real.wrapping_add(9), 10);\n    let b = 5u32;\n    assert_eq!(b.wrapping_add(5), 10);\n",
+    ] {
+        assert_eq!(
+            number_class_with("", body)?,
+            ExposureClass::WeaklyExposed,
+            "`u32::wrapping_add(5)` is not a boundary input of the owner:\n{body}"
+        );
+    }
+    for body in [
+        "    let m = Meta::new(1);\n    assert_eq!(m.discount(150), 141);\n    let f = Flag::new(0);\n    assert_eq!(f.discount(100), 100);\n",
+        "    let m = Meta::new(1);\n    assert_eq!(m.discount(150), 141);\n    assert_eq!(Flag::new(0).discount(100), 100);\n",
+    ] {
+        assert_eq!(
+            class_with(body)?,
+            ExposureClass::WeaklyExposed,
+            "`Flag::discount(100)` is not a boundary input of the owner:\n{body}"
+        );
+    }
+    // The owner's own call at the boundary still pairs.
+    assert_eq!(
+        number_class_with(
+            "",
+            "    let real = Buffer::new();\n    assert_eq!(real.wrapping_add(9), 10);\n    assert_eq!(real.wrapping_add(5), 10);\n    assert_eq!(5u32.wrapping_add(5), 10);\n",
+        )?,
+        ExposureClass::Exposed,
+    );
+    assert_eq!(
+        class_with(
+            "    let m = Meta::new(1);\n    assert_eq!(m.discount(150), 141);\n    assert_eq!(m.discount(100), 91);\n    assert_eq!(Flag::new(0).discount(100), 100);\n",
+        )?,
+        ExposureClass::Exposed,
+    );
+    Ok(())
+}

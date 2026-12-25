@@ -4137,6 +4137,24 @@ a `mut` local, a hex, octal or binary literal, a parenthesised or cast
 literal), a method name off the closed list, and an assertion that also calls
 the name on another receiver.
 
+### Another type's same-named call lends no boundary input (#21039)
+
+An assertion that the two readings above refuse as an observer (another
+workspace type's own method, #17875, or a number receiver's, #20159) is also
+refused by the same-test boundary pairing of a predicate change. Its call's
+argument never reaches the owner, so it is not a boundary input the test's
+exact owner assertions could pair with. In
+
+```rust
+assert_eq!(real.wrapping_add(9), 10); // the owner, far from the boundary
+assert_eq!(5u32.wrapping_add(5), 10); // u32's method, at the boundary value
+```
+
+the change `x > 5` to `x >= 5` reads `weakly_exposed`, as without the second
+assertion, where it read `exposed`. Both tests pass on both versions. An
+owner call at the boundary (`real.wrapping_add(5)`) still pairs, whatever
+other assertions stand beside it.
+
 ### Owner-body standard macros the owner's crate rebinds (#6900)
 
 The owner-side return-path gate trusts a fixed set of non-returning standard
