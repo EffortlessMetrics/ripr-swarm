@@ -177,8 +177,10 @@ involves indirection that ripr cannot verify at runtime.
 A runner config can name test files the filename conventions do not (#17394).
 Jest tests `testMatch` globs against the absolute test path, so the reader
 admits a Jest entry only where it can match one: it starts with `<rootDir>/`,
-or an expansion of it, after a leading `./` and any `*/` segments, starts with
-`**/`. Any other relative expansion such as `src/**/tests.ts` selects no file
+or an expansion of it, after a leading `./` and at most two `*/` segments,
+starts with `**/`. Each leading `*/` asks for one more directory above the
+file; two hold for any checkout below the filesystem root, and a longer run
+depends on where the checkout lives, so it is left unread. Any other relative expansion such as `src/**/tests.ts` selects no file
 and supplies no test relationship. Vitest `include` stays relative to the
 config directory.
 

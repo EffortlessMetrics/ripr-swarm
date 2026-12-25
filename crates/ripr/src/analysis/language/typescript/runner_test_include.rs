@@ -644,12 +644,14 @@ pub(crate) fn expand_pattern(raw: &str) -> Option<Vec<String>> {
 /// The globs one Jest `testMatch` entry stands for (#18845). Jest tests the
 /// absolute filename, so a `<rootDir>/` entry keeps every expansion, and any
 /// other entry keeps only the expansions that are `**` or whose leading
-/// globstar (after any `*/` segments) reaches past the directories above the
-/// config. A leading
+/// globstar (after at most two `*/` segments) reaches past the directories
+/// above the config. A leading
 /// `./` is dropped first, as Jest's matcher does. An expansion that still
 /// holds `//` or `/./` matches no absolute path. `None` when
 /// [`expand_pattern`] refuses the entry.
 fn jest_patterns(raw: &str) -> Option<Vec<String>> {
+    /// Leading `*/` segments that any absolute checkout path satisfies.
+    const MAX_LEADING_STAR_SEGMENTS: usize = 2;
     let validated = expand_pattern(raw)?;
     if raw.starts_with("<rootDir>/") {
         return Some(validated);
@@ -661,11 +663,19 @@ fn jest_patterns(raw: &str) -> Option<Vec<String>> {
             .iter()
             .filter(|pattern| !pattern.contains("//") && !pattern.contains("/./"))
             .filter_map(|pattern| {
+                // Each leading `*/` asks for one more directory above the
+                // file. Two hold for any checkout below `/` (the empty part
+                // before the leading slash, then the directory holding the
+                // checkout); a longer run depends on where the checkout
+                // lives, which is unknown here, so it stays unread.
                 let mut tail = pattern.as_str();
+                let mut leading = 0;
                 while let Some(rest) = tail.strip_prefix("*/") {
                     tail = rest;
+                    leading += 1;
                 }
-                (tail == "**" || tail.starts_with("**/")).then(|| tail.to_string())
+                (leading <= MAX_LEADING_STAR_SEGMENTS && (tail == "**" || tail.starts_with("**/")))
+                    .then(|| tail.to_string())
             })
             .collect(),
     )

@@ -405,6 +405,10 @@ fn jest_patterns_must_match_absolute_test_paths() {
         "'{./**,x}/tests.ts'",
         "'**/./src/**/tests.ts'",
         "'**//src/**/tests.ts'",
+        // Review of #19300: seven leading `*/` need seven directories above
+        // the file, which Jest 30.5.2 did not find in a checkout three deep.
+        "'*/*/*/*/*/*/*/**/src/**/tests.ts'",
+        "'*/*/*/**/src/**/tests.ts'",
     ] {
         assert!(jest(patterns).is_empty(), "{patterns}");
     }
@@ -415,6 +419,7 @@ fn jest_patterns_must_match_absolute_test_paths() {
         // Each of these runs the file under Jest 30.5.2 `--listTests`.
         "'./**/src/**/tests.ts'",
         "'*/**/src/**/tests.ts'",
+        "'*/*/**/src/**/tests.ts'",
         "'{**/src,src}/**/tests.ts'",
         "'?(**/)src/**/tests.ts'",
         "'./{**,x}/src/**/tests.ts'",
