@@ -32,15 +32,15 @@ Start here:
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution. Preview score, not on the same scale as Rust confidence.
   Gap ID (for scripts): gap:python:app/ages.py:parse_age:predicate_boundary:predicate:age<-1
   Changed behavior: if age < -1:
-  Check (observed, advisory): Following `test_a_negative_age_is_refused` step by step with the old
-    line and with the new line, `pytest.raises(ValueError, match="never negative")` passes with one
-    and fails with the other
-  Related test (1 of 2 matched rows): tests/test_ages.py:6 test_a_negative_age_is_refused
+  Check (observed, advisory): Following `test_a_negative_age_is_refused` step by step,
+    `pytest.raises(ValueError, match="never negative")` passes with the old line and fails with the
+    new one
+  Observing test not singled out: the exposed verdict rests on related-test evidence, but the retained rows do not say which test observes the change (2 matched before the display limit).
   Next step — Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior
   Evidence: reach yes · infection yes · propagation weak · observation yes · assertion yes
     - reach yes: 2 related Python test(s) found for owner `parse_age`
     - infection yes: Changed Python predicate can alter branch selection: `if age < -1:`
-    - 6 more detail line(s) in --format human-full
+    - 7 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)

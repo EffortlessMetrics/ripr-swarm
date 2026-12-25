@@ -45,8 +45,8 @@
         "reach": {"state":"yes","confidence":"low","summary":"2 related Python test(s) found for owner `parse_age`"},
         "infect": {"state":"yes","confidence":"low","summary":"Changed Python predicate can alter branch selection: `if age < -1:`"},
         "propagate": {"state":"weak","confidence":"low","summary":"Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink."},
-        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
-        "discriminate": {"state":"yes","confidence":"low","summary":"Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated."}
+        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_error_variant` (rank 5)"},
+        "discriminate": {"state":"yes","confidence":"low","summary":"Following `test_a_negative_age_is_refused` step by step, `pytest.raises(ValueError, match=\"never negative\")` passes with the old line and fails with the new one."}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"low"},
@@ -55,34 +55,48 @@
         {"stage":"observe","state":"yes","confidence":"low"},
         {"stage":"discriminate","state":"yes","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 2 related Python test(s) found for owner `parse_age`", "infection yes: Changed Python predicate can alter branch selection: `if age < -1:`", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator yes: Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated.", "local flow reaches unknown sink: if age < -1: (line 3)", "related test tests/test_ages.py:11 test_an_age_is_kept uses strong exact value oracle: assert parse_age(30) == 30", "related test tests/test_ages.py:6 test_a_negative_age_is_refused uses strong exact error variant oracle: pytest.raises(ValueError, match=\"never negative\")"],
+      "evidence_path": ["reach yes: 2 related Python test(s) found for owner `parse_age`", "infection yes: Changed Python predicate can alter branch selection: `if age < -1:`", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_error_variant` (rank 5)", "discriminator yes: Following `test_a_negative_age_is_refused` step by step, `pytest.raises(ValueError, match=\"never negative\")` passes with the old line and fails with the new one.", "local flow reaches unknown sink: if age < -1: (line 3)", "related test tests/test_ages.py:6 test_a_negative_age_is_refused uses strong exact error variant oracle: pytest.raises(ValueError, match=\"never negative\")", "related test tests/test_ages.py:11 test_an_age_is_kept uses strong exact value oracle: assert parse_age(30) == 30", "source function argument value text = -1 at line 8", "source function argument value text = 30 at line 12"],
       "flow_sinks": [
         {"kind":"unknown","text":"if age < -1:","line":3}
       ],
-      "evidence": ["owner: parse_age", "owner_kind: function", "related_test_observer: tests/test_ages.py:6", "test_framework: pytest (test_an_age_is_kept)", "test_verify_command: python -m pytest tests/test_ages.py::test_an_age_is_kept (test_an_age_is_kept)", "related_test_relation: syntactic_call (test_an_age_is_kept)", "test_oracle: exact_value strong (test_an_age_is_kept)", "test_framework: pytest (test_a_negative_age_is_refused)", "test_verify_command: python -m pytest tests/test_ages.py::test_a_negative_age_is_refused (test_a_negative_age_is_refused)", "related_test_relation: module_value_call (test_a_negative_age_is_refused)", "module_value_read: `parse_age` `if age < 0:` -> `if age < -1:` fails `pytest.raises(ValueError, match=\"never negative\")` (test_a_negative_age_is_refused)", "test_oracle: exact_error_variant strong (test_a_negative_age_is_refused)", "test_oracle_shape: exception_assertion (test_a_negative_age_is_refused)"],
-      "missing": ["Following `test_a_negative_age_is_refused` step by step with the old line and with the new line, `pytest.raises(ValueError, match=\"never negative\")` passes with one and fails with the other."],
+      "evidence": ["owner: parse_age", "owner_kind: function", "related_test_observer_missing: no credited assertion paired with the changed boundary", "test_framework: pytest (test_a_negative_age_is_refused)", "test_verify_command: python -m pytest tests/test_ages.py::test_a_negative_age_is_refused (test_a_negative_age_is_refused)", "related_test_relation: syntactic_call (test_a_negative_age_is_refused)", "test_oracle: exact_error_variant strong (test_a_negative_age_is_refused)", "test_oracle_shape: exception_assertion (test_a_negative_age_is_refused)", "test_framework: pytest (test_an_age_is_kept)", "test_verify_command: python -m pytest tests/test_ages.py::test_an_age_is_kept (test_an_age_is_kept)", "related_test_relation: syntactic_call (test_an_age_is_kept)", "test_oracle: exact_value strong (test_an_age_is_kept)"],
+      "missing": ["Following `test_a_negative_age_is_refused` step by step, `pytest.raises(ValueError, match=\"never negative\")` passes with the old line and fails with the new one."],
       "assertion_texts": {
+        "8": "parse_age(-1)",
+        "12": "assert parse_age(30) == 30"
       },
       "activation": {
         "observed_values": [
+          {
+            "line": 8,
+            "value": "text = -1",
+            "context": "function_argument"
+          },
+          {
+            "line": 12,
+            "value": "text = 30",
+            "context": "function_argument"
+          }
         ],
         "missing_discriminators": [
         ]
       },
       "observed_values": [
+        {
+          "line": 8,
+          "value": "text = -1",
+          "context": "function_argument"
+        },
+        {
+          "line": 12,
+          "value": "text = 30",
+          "context": "function_argument"
+        }
       ],
       "missing_discriminators": [
       ],
       "related_tests_total": 2,
       "related_tests": [
-        {
-          "name": "test_an_age_is_kept",
-          "file": "tests/test_ages.py",
-          "line": 11,
-          "oracle_strength": "strong",
-          "oracle_kind": "exact_value",
-          "oracle": "assert parse_age(30) == 30"
-        },
         {
           "name": "test_a_negative_age_is_refused",
           "file": "tests/test_ages.py",
@@ -90,11 +104,19 @@
           "oracle_strength": "strong",
           "oracle_kind": "exact_error_variant",
           "oracle": "pytest.raises(ValueError, match=\"never negative\")"
+        },
+        {
+          "name": "test_an_age_is_kept",
+          "file": "tests/test_ages.py",
+          "line": 11,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert parse_age(30) == 30"
         }
       ],
       "stop_reasons": [],
-      "oracle_kind": "exact_error_variant",
-      "oracle_strength": "strong",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior.",
       "suggested_next_action": "Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior.",
       "language": "python",
@@ -103,7 +125,7 @@
       "changed_sink": "age",
       "observed_sink": "pytest.raises(ValueError, match=\"never negative\")",
       "oracle_alignment": "direct",
-      "alignment_reason": "strong_oracle_observes_module_value",
+      "alignment_reason": "strong_oracle_observes_owner_name",
       "source_currentness": "candidate_current"
     }
   ],

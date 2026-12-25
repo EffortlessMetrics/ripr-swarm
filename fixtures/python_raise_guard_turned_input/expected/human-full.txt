@@ -42,14 +42,16 @@ Evidence
   - reach yes: 2 related Python test(s) found for owner `parse_age`
   - infection yes: Changed Python predicate can alter branch selection: `if age < -1:`
   - propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink
-  - observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
-  - discriminator yes: Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated
+  - observation yes: Strongest extracted Python oracle kind: `exact_error_variant` (rank 5)
+  - discriminator yes: Following `test_a_negative_age_is_refused` step by step, `pytest.raises(ValueError, match="never negative")` passes with the old line and fails with the new one
   - local flow reaches unknown sink: if age < -1: (line 3) — ripr could not classify where the changed value ends up; propagation confidence is limited
-  - related test tests/test_ages.py:11 test_an_age_is_kept uses strong exact value oracle: assert parse_age(30) == 30
   - related test tests/test_ages.py:6 test_a_negative_age_is_refused uses strong exact error variant oracle: pytest.raises(ValueError, match="never negative")
+  - related test tests/test_ages.py:11 test_an_age_is_kept uses strong exact value oracle: assert parse_age(30) == 30
+  - source function argument value text = -1 at line 8
+  - source function argument value text = 30 at line 12
 
 Weakness
-  - Following `test_a_negative_age_is_refused` step by step with the old line and with the new line, `pytest.raises(ValueError, match="never negative")` passes with one and fails with the other
+  - Following `test_a_negative_age_is_refused` step by step, `pytest.raises(ValueError, match="never negative")` passes with the old line and fails with the new one
 
 Next step
   Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior
