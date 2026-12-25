@@ -3330,6 +3330,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     finding is `weakly_exposed` and asks for that input. When none does, as for `a * b` made
     `b * a` or `sum(n)` made `sum(n, 0)`, the edit may change no result at all:
     there is nothing a test could notice, and the finding keeps its class (#17309).
+    A changed line that no tested call comes to is `weakly_exposed` all the
+    same, also when ripr cannot read the line (#21521).
     So `max(n, 0)` made `max(n, 1)` is not credited by
     `assert f(5) == 5` alone, and is by `assert f(-1) == 0` beside it, in the
     same test or another. The same holds for a comparison of a computed value

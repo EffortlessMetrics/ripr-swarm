@@ -599,3 +599,31 @@ fn an_assertion_helper_another_test_file_imports_keeps_the_credit() -> Result<()
     assert_eq!(class, ExposureClass::Exposed);
     Ok(())
 }
+
+/// No tested call comes to the changed line. What stands there need not be
+/// read, on one line or over several (#21521).
+#[test]
+fn a_line_no_call_runs_is_not_credited() -> Result<(), String> {
+    let branch = |call: &str| {
+        format!(
+            "import x\n\n\ndef f(n):\n    kind = n > 5\n    if kind:\n        c = {call}\n        return c.go()\n    return n + 2\n"
+        )
+    };
+    let one = branch("x.Calc(a=n, logs=[n] * EDIT)");
+    let several = branch("x.Calc(\n            a=n,\n            logs=[n] * EDIT,\n        )");
+    for source in [&one, &several] {
+        let class = finding(source, "2", "3", &test_of("assert f(2) == 4"))?.class;
+        assert_eq!(class, ExposureClass::WeaklyExposed, "{source}");
+    }
+    let idle = finding(&several, "2", "3", &test_of("assert f(2) == 4"))?;
+    let text = idle.missing.join("\n");
+    assert!(
+        text.contains("no related call runs the changed line"),
+        "{text}"
+    );
+    // A call that comes to it is not read, so nothing is known.
+    let both = test_of("assert f(2) == 4\nassert f(9) == 3");
+    let class = finding(&several, "2", "3", &both)?.class;
+    assert_eq!(class, ExposureClass::Exposed);
+    Ok(())
+}
