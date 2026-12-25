@@ -152,3 +152,28 @@ fn a_section_that_is_not_text_stays_binary() {
         patch(&[BINARY_LIB, TEXT_RENAME])
     );
 }
+
+/// Two sections under one header cannot be told apart, so one text answer
+/// replaces only the first, and a path is asked for once.
+#[test]
+fn one_text_section_answers_one_binary_section() {
+    let first = patch(&[BINARY_LIB, BINARY_LIB]);
+    let sections = binary_source_sections(&first);
+    assert_eq!(text_pathspecs(&sections, true), [":(literal)src/lib.rs"]);
+    assert_eq!(
+        take_text_sections(first, &sections, TEXT_LIB),
+        patch(&[TEXT_LIB, BINARY_LIB])
+    );
+}
+
+#[test]
+fn pathspecs_are_named_up_to_the_limit() {
+    let section = |n: usize| BinarySourceSection {
+        bytes: 0..0,
+        paths: vec![format!("src/f{n}.rs")],
+    };
+    for (count, named) in [(128, 128), (129, 0)] {
+        let sections: Vec<_> = (0..count).map(section).collect();
+        assert_eq!(text_pathspecs(&sections, true).len(), named, "{count}");
+    }
+}
