@@ -499,6 +499,8 @@ pub(in crate::analysis::language) use source_utils::is_test_file as is_python_te
 use source_utils::{is_test_file, normalized_path};
 mod callee_patch;
 mod collection_config;
+mod collection_item_filter;
+mod collection_item_keywords;
 mod decorator_guidance;
 mod fixture_substitution;
 mod fixtures;
@@ -509,6 +511,7 @@ mod module_callees;
 mod receiver_attribute_calls;
 mod same_class_callees;
 mod static_limits;
+mod str_affix_guard;
 mod string_transform;
 mod template_registration;
 mod term_activation;
@@ -542,8 +545,28 @@ use workspace::{line_is_in_ranges, owner_for_changed_line, visit_workspace_with_
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PythonAdapter;
 
+/// Normalize extracted assertions against the same owners and source bytes in both
+/// Python producers. A helper can compare a result to itself, so check derived
+/// expectations after recognizing library equality and boolean calls.
+fn credit_extracted_oracles<'a, 'b, 'o>(
+    root: &Path,
+    tests: &mut [PythonTest],
+    owners: impl IntoIterator<Item = &'o PythonOwner, IntoIter: Clone>,
+    read_source: impl Fn(&Path) -> Option<&'a str> + Sync,
+    stored_bindings: impl Fn(&Path) -> Option<&'b derived_expectation::FileBindings> + Sync,
+) {
+    let owners = owners.into_iter();
+    bool_oracle::credit_bare_bool_asserts(tests, owners.clone(), &read_source);
+    known_equality_helpers::credit_known_equality_helpers(
+        tests,
+        &read_source,
+        known_equality_helpers::workspace_libraries(root),
+    );
+    derived_expectation::demote_derived_expectations(tests, owners, read_source, stored_bindings);
+}
+
 /// Publish one production Python finding after the shared witness retain hook
-/// (#4790 / #6426 parity with Rust `push_retained_finding`).
+/// (#4790 / #6426 parity with the Rust adapter).
 pub(in crate::analysis::language::python) fn publish_production_finding(
     findings: &mut Vec<Finding>,
     finding: Finding,
@@ -1134,6 +1157,12 @@ struct PythonAssertion {
     /// non-exception assertion or a cached fact written before this field.
     #[serde(default)]
     exception_body_end: Option<usize>,
+    /// Literal members of a rule 14 membership check on `str(N.value)` /
+    /// `str(N.exception)` joined after the `with` item (#17436). Credit
+    /// engages only when the changed raise's old message is one member and
+    /// its new message is not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exception_message_membership: Option<Vec<String>>,
     /// How many items the `with` header that holds this exception assertion
     /// lists (`with pytest.raises(E), open(path):` lists two). Another item
     /// runs before the body and can raise the expected error itself
@@ -2133,22 +2162,17 @@ impl PythonAdapter {
             inventory_complete.then_some(&project_names),
             &workspace_files,
         );
-        bool_oracle::credit_bare_bool_asserts(&mut all_tests, &all_owners, |file| {
-            workspace_read.sources.get(file).map(String::as_str)
-        });
-        bool_oracle::mark_replaced_method_owners(
-            &mut all_owners,
-            |file| changed_paths.contains(&normalized_path(file)),
-            |file| workspace_read.sources.get(file).map(String::as_str),
-        );
-        known_equality_helpers::credit_known_equality_helpers(&mut all_tests, |file| {
-            workspace_read.sources.get(file).map(String::as_str)
-        });
-        derived_expectation::demote_derived_expectations(
+        credit_extracted_oracles(
+            &options.root,
             &mut all_tests,
             &all_owners,
             |file| workspace_read.sources.get(file).map(String::as_str),
             |file| derived_bindings_by_file.get(file),
+        );
+        bool_oracle::mark_replaced_method_owners(
+            &mut all_owners,
+            |file| changed_paths.contains(&normalized_path(file)),
+            |file| workspace_read.sources.get(file).map(String::as_str),
         );
         // Rival src-layout modules are found by path, so an over-cap run still
         // sees every discovered module, read or not.
@@ -3086,6 +3110,8 @@ mod unreachable_assertion_tests;
 mod wildcard_expected_tests;
 
 #[cfg(test)]
+mod and_short_circuit_tests;
+#[cfg(test)]
 mod arm_activation_tests;
 #[cfg(test)]
 mod enclosing_exit_tests;
@@ -3095,6 +3121,8 @@ mod handler_entry_tests;
 mod integer_expression_tests;
 #[cfg(test)]
 mod loop_entry_tests;
+#[cfg(test)]
+mod str_affix_guard_tests;
 
 #[cfg(test)]
 mod local_helper_reach_tests;
