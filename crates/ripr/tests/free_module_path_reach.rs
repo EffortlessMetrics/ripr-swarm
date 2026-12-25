@@ -103,7 +103,7 @@ fn reading(lib: &str, imports: &str, call: &str, more: &[(&str, &str)]) -> Resul
     Repo::create(&files)?.exposed()
 }
 
-fn expect(case: &str, wanted: bool, got: bool) -> Result<(), String> {
+fn confirm(case: &str, wanted: bool, got: bool) -> Result<(), String> {
     if wanted == got {
         Ok(())
     } else {
@@ -147,7 +147,7 @@ fn a_reexport_or_a_module_path_reaches_the_function() -> Result<(), String> {
         ),
     ];
     for (case, lib, imports, call) in cases {
-        expect(case, true, reading(lib, imports, call, &[])?)?;
+        confirm(case, true, reading(lib, imports, call, &[])?)?;
     }
     Ok(())
 }
@@ -156,7 +156,7 @@ fn a_reexport_or_a_module_path_reaches_the_function() -> Result<(), String> {
 fn a_unit_test_reaches_the_function_through_the_crate_path() -> Result<(), String> {
     let lib = "pub mod rates;\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn scales() { assert_eq!(crate::rates::scale(2), 10); }\n}\n";
     let repo = Repo::create(&[("src/lib.rs", lib)])?;
-    expect("crate path", true, repo.exposed()?)
+    confirm("crate path", true, repo.exposed()?)
 }
 
 #[test]
@@ -165,12 +165,12 @@ fn a_path_through_another_module_of_the_name_stays_undecided() -> Result<(), Str
     let lib = format!(
         "pub mod rates;\npub mod other {{\n    pub mod rates {{\n        {TWIN}    }}\n}}\npub mod api {{\n    pub use super::other::rates;\n}}\n"
     );
-    expect(
+    confirm(
         "module re-exported from elsewhere",
         false,
         reading(&lib, "", "fx::api::rates::scale(2)", &[])?,
     )?;
-    expect(
+    confirm(
         "imported module re-exported from elsewhere",
         false,
         reading(&lib, "use fx::api::rates;", "rates::scale(2)", &[])?,
@@ -180,7 +180,7 @@ fn a_path_through_another_module_of_the_name_stays_undecided() -> Result<(), Str
 #[test]
 fn a_name_something_else_may_supply_stays_undecided() -> Result<(), String> {
     // An included item takes the name from the glob.
-    expect(
+    confirm(
         "include beside a glob re-export",
         false,
         reading(
@@ -191,7 +191,7 @@ fn a_name_something_else_may_supply_stays_undecided() -> Result<(), String> {
         )?,
     )?;
     // Two globs: the second may supply the name when the first cannot.
-    expect(
+    confirm(
         "two glob re-exports",
         false,
         reading(
@@ -202,7 +202,7 @@ fn a_name_something_else_may_supply_stays_undecided() -> Result<(), String> {
         )?,
     )?;
     // `::rates` is a dependency of that name in the 2018 edition and later.
-    expect(
+    confirm(
         "re-export of an absolute path",
         false,
         reading(
@@ -219,7 +219,7 @@ fn a_test_file_that_may_rebind_the_name_stays_undecided() -> Result<(), String> 
     // `use fx::h::fx::{self};` gives the crate's name to a module.
     let nested =
         format!("pub mod rates;\npub mod h {{ pub mod fx {{ pub mod rates {{ {TWIN} }} }} }}\n");
-    expect(
+    confirm(
         "braced self import of the crate's name",
         false,
         reading(
@@ -231,7 +231,7 @@ fn a_test_file_that_may_rebind_the_name_stays_undecided() -> Result<(), String> 
     )?;
     // The build drops the import and the glob supplies the name.
     let beside = format!("mod rates;\npub use rates::scale;\npub mod twin {{ {TWIN} }}\n");
-    expect(
+    confirm(
         "conditional import beside a glob",
         false,
         reading(
@@ -243,7 +243,7 @@ fn a_test_file_that_may_rebind_the_name_stays_undecided() -> Result<(), String> 
     )?;
     let lib = "pub mod rates;\npub use rates::*;\n";
     let helper = format!("mod h {{\n    {TWIN}}}\n");
-    expect(
+    confirm(
         "include in the test file",
         false,
         reading(
@@ -253,7 +253,7 @@ fn a_test_file_that_may_rebind_the_name_stays_undecided() -> Result<(), String> 
             &[("tests/tw.in", "use h::scale;\n")],
         )?,
     )?;
-    expect(
+    confirm(
         "import written by a macro",
         false,
         reading(
@@ -266,7 +266,7 @@ fn a_test_file_that_may_rebind_the_name_stays_undecided() -> Result<(), String> 
     let common =
         format!("pub mod fx {{\n    {TWIN}    pub mod rates {{\n        {TWIN}    }}\n}}\n");
     let more = [("tests/common/mod.rs", common.as_str())];
-    expect(
+    confirm(
         "crate name imported from a test module",
         false,
         reading(
@@ -276,7 +276,7 @@ fn a_test_file_that_may_rebind_the_name_stays_undecided() -> Result<(), String> 
             &more,
         )?,
     )?;
-    expect(
+    confirm(
         "module path under an imported crate name",
         false,
         reading(
@@ -305,7 +305,7 @@ fn a_crate_name_bound_in_another_file_of_the_test_crate_stays_undecided() -> Res
             "use fx::scale;\n#[test]\nfn scales() { assert_eq!(scale(2), 10); }\n",
         ),
     ])?;
-    expect(
+    confirm(
         "extern crate alias in the target root",
         false,
         repo.exposed()?,
@@ -319,7 +319,7 @@ fn a_crate_name_bound_in_another_file_of_the_test_crate_stays_undecided() -> Res
             "use fx::scale;\n#[test]\nfn scales() { assert_eq!(scale(2), 10); }\n",
         ),
     ])?;
-    expect(
+    confirm(
         "test in a module file of the target",
         true,
         plain.exposed()?,
@@ -329,7 +329,7 @@ fn a_crate_name_bound_in_another_file_of_the_test_crate_stays_undecided() -> Res
 #[test]
 fn a_module_another_file_or_build_may_replace_stays_undecided() -> Result<(), String> {
     let twin = [("src/tw.rs", TWIN)];
-    expect(
+    confirm(
         "path attribute with a comment inside",
         false,
         reading(
@@ -342,13 +342,13 @@ fn a_module_another_file_or_build_may_replace_stays_undecided() -> Result<(), St
     let shim = format!(
         "#[r#cfg(any())]\npub mod rates;\nmod shim {{\n    pub mod rates {{\n        {TWIN}    }}\n}}\npub use shim::*;\n"
     );
-    expect(
+    confirm(
         "raw cfg on the module",
         false,
         reading(&shim, "", "fx::rates::scale(2)", &[])?,
     )?;
     // The build drops the re-export and the glob supplies the name.
-    expect(
+    confirm(
         "conditional re-export beside a glob",
         false,
         reading(
@@ -363,12 +363,12 @@ fn a_module_another_file_or_build_may_replace_stays_undecided() -> Result<(), St
     let dropped = format!(
         "mod rates;\n#[cfg(any())]\npub mod api {{ pub use super::rates::scale; }}\nmod holder {{ pub mod api {{ {TWIN} }} }}\npub use holder::*;\n"
     );
-    expect(
+    confirm(
         "conditional module that holds the re-export",
         false,
         reading(&dropped, "", "fx::api::scale(2)", &[])?,
     )?;
-    expect(
+    confirm(
         "module that holds the re-export",
         true,
         reading(
@@ -379,7 +379,7 @@ fn a_module_another_file_or_build_may_replace_stays_undecided() -> Result<(), St
         )?,
     )?;
     // A raw string names the same file as a plain one.
-    expect(
+    confirm(
         "raw string path attribute",
         true,
         reading(
@@ -401,7 +401,7 @@ fn a_test_main_already_credits_keeps_its_credit() -> Result<(), String> {
         ("tests/t.rs", test),
     ])?;
     // Followed reading (a re-export) with a macro call: undecided.
-    expect("re-export beside a macro call", false, repo.exposed()?)?;
+    confirm("re-export beside a macro call", false, repo.exposed()?)?;
     let root = Repo(
         std::env::temp_dir().join(format!("ripr-free-module-path-root-{}", std::process::id())),
     );
@@ -416,5 +416,5 @@ fn a_test_main_already_credits_keeps_its_credit() -> Result<(), String> {
     root.git(&["add", "-A"])?;
     root.git(&["commit", "-qm", "base"])?;
     root.write("src/lib.rs", RATES_NEW)?;
-    expect("root function beside a macro call", true, root.exposed()?)
+    confirm("root function beside a macro call", true, root.exposed()?)
 }
