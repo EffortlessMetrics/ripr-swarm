@@ -9710,6 +9710,7 @@ impl OwnerReturnPin {
 
     fn binding(&self, doctest: bool) -> FreeOwnerBinding<'_> {
         FreeOwnerBinding {
+            follow: false,
             doctest,
             name: &self.name,
             owner_file: &self.owner_file,
@@ -9987,6 +9988,9 @@ fn declared_plain_pub(before: &str) -> bool {
 /// Identity-only view shared by return pins and targeted owner selection.
 /// It carries no return-value probe, expected-value oracle or pin credit.
 struct FreeOwnerBinding<'a> {
+    /// #21350: also follow a root child module, a glob re-export and a
+    /// module-by-module path. Set only for the second, guarded reading.
+    follow: bool,
     doctest: bool,
     name: &'a String,
     owner_file: &'a PathBuf,
@@ -10052,7 +10056,10 @@ impl FreeOwnerBinding<'_> {
             return *known;
         }
         let verdict = self.path_reaches_owner_uncached(prefix, test, test_source, index, syntax)
-            || self.path_walks_to_owner(prefix, test, test_source, index, syntax);
+            || (self.followed_reading_admits(test, index, syntax)
+                && self
+                    .following()
+                    .path_walks_to_owner(prefix, test, test_source, index, syntax));
         syntax.path_memo.borrow_mut().verdicts.insert(key, verdict);
         verdict
     }
@@ -10166,7 +10173,6 @@ impl FreeOwnerBinding<'_> {
             return false;
         };
         if file_renames_to(test_source, root)
-            || Self::file_macro_may_bind(&test.file, root, index, syntax)
             || !index
                 .member_crates
                 .test_import_names(&test.file, &owner_root, self.doctest)
@@ -10204,7 +10210,15 @@ impl FreeOwnerBinding<'_> {
             return *known;
         }
         let verdict =
-            self.bare_call_reaches_owner_uncached(test, test_source, index, syntax, false);
+            self.bare_call_reaches_owner_uncached(test, test_source, index, syntax, false)
+                || (self.followed_reading_admits(test, index, syntax)
+                    && self.following().bare_call_reaches_owner_uncached(
+                        test,
+                        test_source,
+                        index,
+                        syntax,
+                        false,
+                    ));
         syntax.bare_call_memo.borrow_mut().insert(key, verdict);
         verdict
     }
@@ -10303,10 +10317,9 @@ impl FreeOwnerBinding<'_> {
                 source: test_source,
                 stack: &scope.stack,
             };
-            return !Self::scope_macro_may_bind(scope, self.name, index)
-                && globs.iter().all(|glob| {
-                    self.glob_delivers_owner(glob, context, &owner_inline, index, syntax)
-                });
+            return globs
+                .iter()
+                .all(|glob| self.glob_delivers_owner(glob, context, &owner_inline, index, syntax));
         }
         // Neither: the owner is lexically visible only beside the test.
         // Anywhere else the bare name is unresolved, the prelude, or a
@@ -10549,8 +10562,7 @@ impl FreeOwnerBinding<'_> {
                 self.resolve_module_path(index, syntax, scope, &root, &[], segments, reexport_hops)
             }
             _ => {
-                if Self::source_binds_module_name(scope.source, first)
-                    || Self::file_macro_may_bind(scope.file, first, index, syntax)
+                if (self.follow && Self::source_binds_module_name(scope.source, first))
                     || !self.krate_root_names_owner_crate(first, scope.file, scope.source, index)
                 {
                     return None;
@@ -10678,7 +10690,7 @@ impl FreeOwnerBinding<'_> {
             let key = (file.clone(), segment.to_string());
             if let Some(next) = syntax.mod_children(index).get(&key) {
                 let next = next.clone()?;
-                if !Self::child_declared_in(&file, &stack, &next, index, syntax) {
+                if self.follow && !Self::child_declared_in(&file, &stack, &next, index, syntax) {
                     return None;
                 }
                 file = next;
@@ -10869,6 +10881,7 @@ pub(in crate::analysis) fn integration_test_relative_import_delivers_entry(
         return false;
     };
     let binding = FreeOwnerBinding {
+        follow: false,
         doctest: false,
         name: &entry.name,
         owner_file: &entry.file,
@@ -16526,6 +16539,7 @@ fn free_call_reaches_definition(
         return false;
     };
     let binding = FreeOwnerBinding {
+        follow: false,
         doctest: index.doctest_source(test).is_some(),
         name: &owner.name,
         owner_file: &owner.file,
@@ -16651,6 +16665,7 @@ pub(in crate::analysis) fn same_file_free_helper_call_reaches_owner(
         return false;
     };
     let binding = FreeOwnerBinding {
+        follow: false,
         doctest: false,
         name: &helper.name,
         owner_file: &helper.file,

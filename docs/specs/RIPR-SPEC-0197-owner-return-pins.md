@@ -895,7 +895,40 @@ wrong credits.
      the owner (`twin!(name)` may emit a `fn name`
      under a cfg that drops the owner; the assertion macros listed as
      non-returning are exempt) refuse the path. A path to any other module,
-     including one that re-exports the owner, does not pin.
+     including one that re-exports the owner, does not pin under this rule.
+   - Followed names (#21350). When the rules above give no answer, a second
+     reading follows what the files write:
+     - a re-export in a crate root that starts at a child module without
+       `self::` (`mod rates; pub use rates::scale;`). A path that starts
+       with `::` is not read this way, since from the 2018 edition on it
+       names a dependency;
+     - a glob re-export (`pub use rates::*;`) that names the owner's own
+       module, when it is the only glob import of its module, no import
+       there binds the name, and the module holds no macro call, `include!`
+       or macro definition. A written item takes a name from a glob, and a
+       second glob may supply the name when the first cannot hand over a
+       private owner;
+     - a path call that walks module by module to a module that hands over
+       the owner, for an owner outside the crate root file:
+       `krate::rates::scale(2)`, `crate::rates::scale(2)`, `krate::scale(2)`
+       through a root re-export, and `rates::scale(2)` after one plain
+       `use krate::rates;` in the test's own module. For the last form the
+       test body may spell the module's name only as the start of a path
+       and may hold no glob import, the import carries no alias and no
+       `cfg`, and the test's crate may not bind the crate's name.
+     Every out-of-line `mod name;` on the way must be declared in the module
+     the path has reached, not in a function body and not at another depth
+     of the same file. The reading is not taken at all for a doc example, or
+     when any module of the test's file holds a macro call or an `include!`
+     among its items (it may write an import or a module that takes the
+     name), when the test's file imports or declares the crate's name, or
+     when the test's file, the owner's file or a file above the owner starts
+     with `#!` other than `#![`. A test the rules above already credit keeps
+     its credit whatever this reading says. A `mod` whose `path` attribute
+     is spelled with a comment or a space inside (`#[path /* c */ = ".."]`,
+     `# [path = ".."]`) and a `#[r#cfg(..)]` are read as a `cfg` on the
+     module in every reading.
+     Pinned by `crates/ripr/tests/free_module_path_reach.rs`.
    - A method call `recv.name(..)` names only a function with a `self`
      receiver in an `impl` or `trait` block. `recv` must be a plain local
      binding, and every `let` that binds it must be a simple

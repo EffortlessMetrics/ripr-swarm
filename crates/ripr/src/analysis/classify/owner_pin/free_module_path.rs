@@ -11,8 +11,8 @@
 use super::{
     FreeOwnerBinding, ModuleScope, OwnerPinSyntax, ScopeContext, composed_root,
     declared_module_names, file_use_statements, flattened_use_paths, partition_name_uses,
-    split_binding_use, split_glob_prefix, starts_with_word, test_crate_binds_root,
-    use_statement_binds_name, whole_word_offsets,
+    split_binding_use, split_glob_prefix, test_crate_binds_root, use_statement_binds_name,
+    whole_word_offsets,
 };
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::rust_index::{RustIndex, TestSummary};
@@ -39,6 +39,51 @@ pub(super) fn path_attribute_is_unusual(module: &ast::Module) -> bool {
 }
 
 impl FreeOwnerBinding<'_> {
+    /// This binding with the #21350 routes switched on.
+    pub(super) fn following(&self) -> Self {
+        Self {
+            follow: true,
+            doctest: self.doctest,
+            name: self.name,
+            owner_file: self.owner_file,
+            owner_start_line: self.owner_start_line,
+        }
+    }
+
+    /// Whether the #21350 routes may be read for `test` at all. They rest
+    /// on the written imports, so nothing may write another one unseen: no
+    /// macro call or `include!` among the items of the test's file, and no
+    /// first line the compiler may read as an attribute that removes the
+    /// test's file, the owner's file or a module above it.
+    pub(super) fn followed_reading_admits(
+        &self,
+        test: &TestSummary,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        let plain_start = |file: &Path| {
+            index.files().get(file).is_some_and(|facts| {
+                let source: &str = &facts.data().source;
+                let start = source.trim_start_matches('\u{feff}');
+                !start.starts_with("#!") || start.starts_with("#![")
+            })
+        };
+        let parents_plain = index
+            .execution_context(self.owner_file)
+            .is_some_and(|context| context.edges.iter().all(|edge| plain_start(&edge.parent)));
+        !self.follow
+            && index.doctest_source(test).is_none()
+            && plain_start(&test.file)
+            && plain_start(self.owner_file)
+            && parents_plain
+            && syntax.file_scopes(index, &test.file).is_some_and(|scopes| {
+                scopes
+                    .scopes
+                    .iter()
+                    .all(|scope| scope.macro_calls.is_empty())
+            })
+    }
+
     /// The child module `first` of a crate root file. A path that starts
     /// with a child module's name means that module in the root in every
     /// edition; below the root the 2015 edition reads the same spelling from
@@ -52,42 +97,11 @@ impl FreeOwnerBinding<'_> {
         if !scope.stack.is_empty() || composed_root(scope.file, index) != scope.file {
             return None;
         }
-        Self::local_module_child(scope.file, scope.stack, first, index, syntax)
-    }
-
-    /// Whether an item-position macro call in `scope` may write an import or
-    /// an item named `name` that its arguments do not spell: an `include!`,
-    /// or a macro that a workspace file defines beside a spelling of the
-    /// name. A written import or item takes the name from a glob.
-    pub(super) fn scope_macro_may_bind(scope: &ModuleScope, name: &str, index: &RustIndex) -> bool {
-        scope.macro_calls.iter().any(|called| {
-            let called = called.trim_start_matches("r#");
-            called.is_empty()
-                || called == "include"
-                || index.files().iter().any(|(_, facts)| {
-                    let source: &str = &facts.source;
-                    source.contains("macro_rules")
-                        && source.contains(called)
-                        && source.contains(name)
-                        && {
-                            let masked = mask_comments_and_strings(source);
-                            !whole_word_offsets(&masked, name).is_empty()
-                                && whole_word_offsets(&masked, "macro_rules").into_iter().any(
-                                    |at| {
-                                        masked[at + "macro_rules".len()..]
-                                            .trim_start()
-                                            .strip_prefix('!')
-                                            .is_some_and(|rest| {
-                                                starts_with_word(
-                                                    rest.trim_start().trim_start_matches("r#"),
-                                                    called,
-                                                )
-                                            })
-                                    },
-                                )
-                        }
-                })
-        })
+        let (file, stack) =
+            Self::local_module_child(scope.file, scope.stack, first, index, syntax)?;
+        (file == scope.file
+            || Self::child_declared_in(scope.file, scope.stack, &file, index, syntax))
+        .then_some((file, stack))
     }
 
     /// Whether `source` gives the name `module` to a module of its own or
@@ -114,22 +128,6 @@ impl FreeOwnerBinding<'_> {
             })
     }
 
-    /// [`Self::scope_macro_may_bind`] for every module of `file`. An
-    /// unread file may bind.
-    pub(super) fn file_macro_may_bind(
-        file: &Path,
-        name: &str,
-        index: &RustIndex,
-        syntax: &OwnerPinSyntax,
-    ) -> bool {
-        syntax.file_scopes(index, file).is_none_or(|scopes| {
-            scopes
-                .scopes
-                .iter()
-                .any(|scope| Self::scope_macro_may_bind(scope, name, index))
-        })
-    }
-
     /// [`Self::resolve_use_prefix`] for a path as written. A path that does
     /// not start with `::` may start at a child module of the crate root.
     #[allow(
@@ -146,7 +144,8 @@ impl FreeOwnerBinding<'_> {
         syntax: &OwnerPinSyntax,
         reexport_hops: u8,
     ) -> Option<(PathBuf, Vec<String>)> {
-        if !written.trim_start().starts_with("::")
+        if self.follow
+            && !written.trim_start().starts_with("::")
             && let Some((file, stack)) = Self::root_child_module(first, scope, index, syntax)
         {
             return self.resolve_module_path(
@@ -182,6 +181,10 @@ impl FreeOwnerBinding<'_> {
         let (Some(edge), None) = (direct.next(), direct.next()) else {
             return false;
         };
+        // A `mod` inside a function body is that block's module.
+        if edge.block_level {
+            return false;
+        }
         let Some(facts) = index.files().get(file) else {
             return false;
         };
@@ -205,6 +208,9 @@ impl FreeOwnerBinding<'_> {
         index: &RustIndex,
         syntax: &OwnerPinSyntax,
     ) -> bool {
+        if !self.follow {
+            return false;
+        }
         let (bindings, globs) = partition_name_uses(&target.uses, self.name);
         let [glob] = globs.as_slice() else {
             return false;

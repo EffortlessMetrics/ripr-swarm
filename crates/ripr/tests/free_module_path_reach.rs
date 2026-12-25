@@ -285,3 +285,31 @@ fn a_module_another_file_or_build_may_replace_stays_undecided() -> Result<(), St
         reading(&shim, "", "fx::rates::scale(2)", &[])?,
     )
 }
+
+#[test]
+fn a_test_main_already_credits_keeps_its_credit() -> Result<(), String> {
+    // The function is in the crate root file, which the older rules read. A
+    // macro call beside the test switches off only the followed readings.
+    let test = "use fx::scale;\nmacro_rules! noop { () => {} }\nnoop!();\n#[test]\nfn scales() { assert_eq!(scale(2), 10); }\n";
+    let repo = Repo::create(&[
+        ("src/lib.rs", "mod rates;\npub use rates::scale;\n"),
+        ("tests/t.rs", test),
+    ])?;
+    // Followed reading (a re-export) with a macro call: undecided.
+    expect("re-export beside a macro call", false, repo.exposed()?)?;
+    let root = Repo(
+        std::env::temp_dir().join(format!("ripr-free-module-path-root-{}", std::process::id())),
+    );
+    root.write(".gitignore", "/target/\n")?;
+    root.write("Cargo.toml", CARGO_TOML)?;
+    root.write("src/lib.rs", RATES_OLD)?;
+    root.write("tests/t.rs", test)?;
+    root.git(&["-c", "init.templateDir=", "init", "-q"])?;
+    root.git(&["config", "user.email", "t@example.com"])?;
+    root.git(&["config", "user.name", "t"])?;
+    root.git(&["config", "commit.gpgSign", "false"])?;
+    root.git(&["add", "-A"])?;
+    root.git(&["commit", "-qm", "base"])?;
+    root.write("src/lib.rs", RATES_NEW)?;
+    expect("root function beside a macro call", true, root.exposed()?)
+}
