@@ -40,6 +40,8 @@ fn analyze(source: &str, test: &str, patch: &str) -> Result<Vec<Finding>, String
         test_harnesses: Vec::new(),
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     };
     let changed = parse_unified_diff(&format!(
         "--- a/src/subject.py\n+++ b/src/subject.py\n{patch}"
