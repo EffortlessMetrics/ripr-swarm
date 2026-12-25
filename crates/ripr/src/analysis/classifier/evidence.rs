@@ -212,14 +212,74 @@ impl ClassifiedProbeEvidence {
             line: flow.sink_line,
             owner: None,
         }];
-        // Add a verified assertion only when all earlier rows fit and the
-        // renderer has a free slot; the classifier checks those preconditions.
-        // Keep every existing assertion and its own evidence intact.
-        let matches_test = |row: &RelatedTest| {
-            row.name == flow.test && row.file == flow.file && row.line == flow.line
-        };
+        self.cite_verified_row(&flow.test, &flow.file, flow.line, &flow.assertion)
+    }
+
+    /// #21357: the class of a changed match arm's value that a test notices.
+    #[cfg(feature = "lang-rust")]
+    pub(in crate::analysis) fn apply_arm_value_flow(
+        &mut self,
+        flow: &crate::analysis::classify::ArmValueFlow,
+    ) -> ExposureClass {
+        let stage =
+            |summary: String| StageEvidence::new(StageState::Yes, Confidence::Medium, summary);
+        self.reach = stage(format!("`{}` calls `{}`", flow.test, flow.owner));
+        self.infect = stage(format!(
+            "The test's input selects the arm that returns `{}`",
+            flow.value
+        ));
+        self.propagate = stage(format!("The arm's value is what `{}` returns", flow.owner));
+        self.observe = stage(format!(
+            "`{}` compares that return to an exact value",
+            flow.assertion
+        ));
+        self.discriminate = stage(format!(
+            "`{}` holds with `{}` and fails with the line put back",
+            flow.assertion, flow.value
+        ));
+        self.flow_sinks = vec![FlowSinkFact {
+            kind: FlowSinkKind::ReturnValue,
+            text: flow.value.clone(),
+            line: flow.value_line,
+            owner: None,
+        }];
+        self.cite_verified_row(&flow.test, &flow.file, flow.line, &flow.assertion)
+    }
+
+    /// Whether [`Self::cite_verified_row`] can show `assertion` without
+    /// replacing a row: its row exists, or every matched row is present and
+    /// one more fits.
+    #[cfg(feature = "lang-rust")]
+    pub(in crate::analysis) fn can_cite_row(
+        &self,
+        test: &str,
+        file: &std::path::Path,
+        line: usize,
+        assertion: &str,
+    ) -> bool {
+        let matching = |row: &RelatedTest| row.name == test && row.file == file && row.line == line;
+        self.related_tests
+            .iter()
+            .any(|row| matching(row) && row.oracle.as_deref() == Some(assertion))
+            || (self.related_tests_matched_total == self.related_tests.len()
+                && self.related_tests.len() < crate::analysis::classify::RELATED_TESTS_RENDER_CAP
+                && self.related_tests.iter().any(matching))
+    }
+
+    #[cfg(feature = "lang-rust")]
+    fn cite_verified_row(
+        &mut self,
+        test: &str,
+        file: &std::path::Path,
+        line: usize,
+        assertion: &str,
+    ) -> ExposureClass {
+        // Add the verified assertion when the renderer has a free slot, and
+        // otherwise show it in place of this test's last row.
+        let matches_test =
+            |row: &RelatedTest| row.name == test && row.file == file && row.line == line;
         let mark = |row: &mut RelatedTest| {
-            row.oracle = Some(flow.assertion.clone());
+            row.oracle = Some(assertion.to_string());
             row.oracle_kind = OracleKind::ExactValue;
             row.oracle_strength = OracleStrength::Strong;
             row.miss = None;
@@ -229,7 +289,7 @@ impl ClassifiedProbeEvidence {
         if let Some(row) = self
             .related_tests
             .iter_mut()
-            .find(|row| matches_test(row) && row.oracle.as_deref() == Some(flow.assertion.as_str()))
+            .find(|row| matches_test(row) && row.oracle.as_deref() == Some(assertion))
         {
             mark(row);
         } else if let Some(mut row) = self
@@ -239,8 +299,16 @@ impl ClassifiedProbeEvidence {
             .cloned()
         {
             mark(&mut row);
-            self.related_tests.push(row);
-            self.related_tests_matched_total += 1;
+            let shown = self.related_tests.len();
+            let full = shown >= crate::analysis::classify::RELATED_TESTS_RENDER_CAP
+                || self.related_tests_matched_total > shown;
+            match self.related_tests.iter().rposition(matches_test) {
+                Some(last) if full => self.related_tests[last] = row,
+                _ => {
+                    self.related_tests.push(row);
+                    self.related_tests_matched_total += 1;
+                }
+            }
         }
         if let Some(row) = self.direct_rows.iter_mut().find(|row| matches_test(row)) {
             mark(row);

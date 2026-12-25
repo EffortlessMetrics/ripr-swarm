@@ -920,14 +920,29 @@ fn classify_with_owner(
                 )
             })
             .filter(|flow| {
-                let matching = |row: &RelatedTest| {
-                    row.name == flow.test && row.file == flow.file && row.line == flow.line
-                };
+                evidence.can_cite_row(&flow.test, &flow.file, flow.line, &flow.assertion)
+            });
+        context.arm_value_flow = changed_file
+            .and_then(|changed| {
+                let tests: Vec<&TestSummary> = context
+                    .related_tests
+                    .iter()
+                    .map(|(test, _)| *test)
+                    .collect();
+                super::classify::evaluate_arm_value_flow(
+                    probe,
+                    owner_fn?,
+                    changed,
+                    &tests,
+                    index,
+                    candidate_index.owner_pin_syntax(),
+                    workspace_complete,
+                )
+            })
+            .filter(|flow| {
                 evidence.related_tests.iter().any(|row| {
-                    matching(row) && row.oracle.as_deref() == Some(flow.assertion.as_str())
-                }) || (evidence.related_tests_matched_total == evidence.related_tests.len()
-                    && evidence.related_tests.len() < super::classify::RELATED_TESTS_RENDER_CAP
-                    && evidence.related_tests.iter().any(matching))
+                    row.name == flow.test && row.file == flow.file && row.line == flow.line
+                })
             });
     }
     #[cfg(not(feature = "lang-rust"))]
@@ -942,6 +957,11 @@ fn classify_with_owner(
         (None, Some(flow)) => evidence.apply_binding_return_flow(flow),
         (None, None) => evidence.classify(context.probe),
     };
+    #[cfg(feature = "lang-rust")]
+    let class = context
+        .arm_value_flow
+        .as_ref()
+        .map_or(class, |flow| evidence.apply_arm_value_flow(flow));
     #[cfg(feature = "lang-rust")]
     let class = context
         .tier_flow
