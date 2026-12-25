@@ -12087,9 +12087,11 @@ Field contract:
   `navigation_only_cross_language_target`, `nearby_test_changed`,
   `summary_cap`, `missing_verification_command`. Free-text values are
   forbidden per RIPR-SPEC-0068; adding a new token requires amending the spec.
-- `suppressed[]` - bounded records for recommendations hidden by caps,
-  nearby test changes on non-headline-eligible seams, or an explicit
-  suppression policy. Nearby test changes do not hide unresolved
+- `suppressed[]` - records for recommendations hidden by caps, nearby test
+  changes on non-headline-eligible seams, or an explicit suppression policy,
+  and for changed behavior listed for manual review as `static_limitation`.
+  The array has no item cap: the `static_limitation` rows grow with the seams
+  and findings of the diff. Nearby test changes do not hide unresolved
   headline-eligible recommendations or strengthen their evidence;
   `summary.unchanged_tests` still records that tests changed. A record with
   `reason: "suppressed_by_policy"` was matched by `--suppression-policy` (or a
@@ -12101,8 +12103,9 @@ Field contract:
   Verify when the recorded nested package cannot be resolved safely under
   the selected root. The row retains its gap identity and directs the user
   to restore the package directory under that root and regenerate the ledger.
-  A gap-class seam on a changed line or in a changed owner that selection
-  withholds as a static limitation is itemized here with `seam_id`, `file`,
+  A seam on a changed line or in a changed owner that selection withholds as a
+  static limitation (a gap class with limited evidence, or an `*_unknown` or
+  `opaque` class; #20315) is itemized here with `seam_id`, `file`,
   `line`, its grip `class` (`ungripped`, `weakly_gripped`, ...; the vocabulary
   gate policy reads), `reason = "static_limitation"` and a `message` naming the
   limitation category in exposure words (for example `no_static_path`) (#13892).
@@ -12111,6 +12114,16 @@ Field contract:
   in `warnings[]` and `omitted_by_policy`. The record is not a repair card and
   does not mean the gap is resolved; `ripr gate evaluate --pr-guidance`
   evaluates it as `suppressed` under that reason and never blocks on it.
+  With `--check-output`, a Rust finding that is not `exposed`, not suppressed
+  and not severity `off`, and that no other row speaks for, is listed with
+  `reason = "static_limitation"`, `id` (the check finding id; there is no
+  `seam_id`), `file`, `line`, `class` (the finding classification),
+  `on_changed_line: true`, `message` and, when the finding names them, `owner`
+  and `canonical_gap_id`. A row speaks for a finding when it sits on the
+  finding's line, or its seam expression runs across that line and contains the
+  finding's expression. Each changed-line `static_limitation` row also yields
+  one notice annotation per file and line; RIPR does not cap those notices,
+  although GitHub limits how many annotations it shows (#20315).
 - `warnings[]` - selection warnings from the agent brief selection path.
 - `limits_note` - static-evidence boundary text for downstream summaries.
 

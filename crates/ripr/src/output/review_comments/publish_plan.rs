@@ -2,7 +2,7 @@ use crate::agent::loop_commands::display_path;
 use crate::analysis::ClassifiedSeam;
 use crate::app::agent_brief::{
     AgentBriefResolvedWorkingSet, AgentBriefSelectedSeam, AgentBriefWithheldChangedGap,
-    WITHHELD_CHANGED_GAP_REASON,
+    WITHHELD_CHANGED_GAP_REASON, seam_span_contains,
 };
 use crate::output::agent_seam_packets;
 use crate::output::agent_seam_packets::missing_discriminator_records_for as missing_records_for;
@@ -100,6 +100,7 @@ pub(crate) struct CheckOutputOpenFinding {
     line: u64,
     class: String,
     owner: Option<String>,
+    expression: String,
 }
 
 /// Open Rust findings of a `ripr check --json` document (already validated as
@@ -131,9 +132,38 @@ pub(crate) fn check_output_open_findings(document: &Value) -> Vec<CheckOutputOpe
                 owner: finding["canonical_gap"]["owner"]
                     .as_str()
                     .map(str::to_string),
+                expression: behavior_text(finding["probe"]["expression"].as_str().unwrap_or("")),
             })
         })
         .collect()
+}
+
+/// Source text reduced to the expression it is about: one space between
+/// tokens, without the statement words and punctuation around a changed line.
+fn behavior_text(source: &str) -> String {
+    let joined = source.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut text = joined
+        .trim_end_matches(['{', ';', ',', ' '])
+        .trim_start_matches(['}', ' ']);
+    for word in ["else ", "if ", "while ", "return "] {
+        text = text.strip_prefix(word).unwrap_or(text);
+    }
+    text.to_string()
+}
+
+/// Whether a seam that starts earlier than the finding's line runs across it
+/// and is about the finding's expression.
+fn spans_finding(
+    finding: &CheckOutputOpenFinding,
+    file: &str,
+    start: usize,
+    expression: &str,
+) -> bool {
+    !finding.expression.is_empty()
+        && normalize_path_text(Path::new(file)) == finding.file
+        && usize::try_from(finding.line)
+            .is_ok_and(|line| seam_span_contains(start, expression, line))
+        && behavior_text(expression).contains(&finding.expression)
 }
 
 /// `suppressed` rows for the check findings whose changed line no row of this
@@ -144,6 +174,7 @@ pub(super) fn unprojected_check_findings_json(
     comments: &[Value],
     summary_only: &[Value],
     suppressed: &[Value],
+    withheld: &[AgentBriefWithheldChangedGap],
 ) -> Vec<Value> {
     let at = |row: &Value| {
         let (file, line) = if row["seam"].is_object() {
@@ -169,9 +200,37 @@ pub(super) fn unprojected_check_findings_json(
         )
         .filter_map(at)
         .collect::<BTreeSet<_>>();
+    // A multi-line expression is reported by the line it starts on, while
+    // `check` names the changed line inside it. An unrelated row placed on
+    // that line does not speak for the finding.
+    let spanned = |finding: &CheckOutputOpenFinding| {
+        comments
+            .iter()
+            .chain(summary_only)
+            .filter(|row| !outside_changed_lines(row))
+            .any(|row| {
+                let seam = &row["seam"];
+                match (
+                    seam["file"].as_str(),
+                    seam["line"].as_u64().and_then(|line| line.try_into().ok()),
+                    seam["expression"].as_str(),
+                ) {
+                    (Some(file), Some(line), Some(expression)) => {
+                        spans_finding(finding, file, line, expression)
+                    }
+                    _ => false,
+                }
+            })
+            || withheld.iter().any(|gap| {
+                gap.on_changed_line
+                    && spans_finding(finding, &display_path(&gap.file), gap.line, &gap.expression)
+            })
+    };
     findings
         .iter()
-        .filter(|finding| !covered.contains(&(finding.file.clone(), finding.line)))
+        .filter(|finding| {
+            !covered.contains(&(finding.file.clone(), finding.line)) && !spanned(finding)
+        })
         .map(|finding| {
             let mut row = json!({
                 "id": finding.id,

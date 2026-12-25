@@ -511,7 +511,9 @@ The JSON report uses schema version `0.1`:
 - `comments[].placement.mode` - `"exact_seam_line"`,
   `"owner_function_changed_line"`, or `"same_file_changed_line"` (a changed
   line inside the seam owner's span, attributed to a nested function; never
-  merely a changed line elsewhere in the same file).
+  merely a changed line elsewhere in the same file). A displaced card whose
+  changed line is a later line of its multi-line seam expression counts as a
+  changed-line card in the job summary and PR comment (#20315).
 - `comments[].source_location` - canonical source coordinate rendered next to
   the seam ID in Markdown. If source resolution is unavailable, the row must
   render `unknown:unknown` with `source_location_unresolved` and
@@ -527,8 +529,10 @@ The JSON report uses schema version `0.1`:
 - `summary_only[]` - same item shape without a `placement` object when the seam
   cannot be safely attached to a changed line. Summary-only rows still carry
   `source_location` for navigable Markdown and JSON parity.
-- `suppressed[]` - bounded records for recommendations hidden by caps or nearby
-  test changes, and for changed findings withheld as `static_limitation`.
+- `suppressed[]` - records for recommendations hidden by caps or nearby test
+  changes, and for changed findings withheld as `static_limitation`. Neither
+  the array nor the notice annotations for its changed-line rows have an item
+  cap; both grow with the diff.
 - `warnings[]` - selection warnings from the agent brief selection path.
 - `limits_note` - static-evidence boundary text for downstream summaries.
 

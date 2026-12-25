@@ -566,6 +566,11 @@ fn suppressed_report(
     if has_card_to_act_on(parsed.pr_guidance.as_ref()) {
         return None;
     }
+    // A `static_limitation` row is a change RIPR could not judge, not a
+    // suppression (#20315).
+    if only_static_limitations(parsed.pr_guidance.as_ref()) {
+        return None;
+    }
     use super::review_comments::{PACKAGE_ROOT_RECOVERY, UNAVAILABLE_TYPESCRIPT_PACKAGE_ROOT};
     if let Some(item) = parsed
         .pr_guidance
@@ -1018,6 +1023,26 @@ fn no_actionable_report(
     } else {
         vec!["no explicit first-action artifact input was supplied".to_string()]
     };
+    // Changed lines listed as static limitations are not a clean state.
+    let limited = parsed.pr_guidance.as_ref().map_or(0, |guidance| {
+        super::review_comments::digest::changed_limitations(guidance).count()
+    });
+    let (title, why, detail) = if limited == 0 {
+        (
+            "No actionable RIPR seam found".to_string(),
+            "Fresh inputs do not contain a PR-local actionable seam.".to_string(),
+            "The report should return an explicit clean state instead of silence.".to_string(),
+        )
+    } else {
+        (
+            "No test to suggest; inspect the changed lines".to_string(),
+            format!(
+                "Changed-line findings requiring manual review: {limited}. RIPR could not \
+                 judge them, so this is not a clean result."
+            ),
+            "Inspect them in the PR guidance report and the `ripr check` output.".to_string(),
+        )
+    };
     base_report(
         input,
         inputs,
@@ -1026,12 +1051,9 @@ fn no_actionable_report(
         "developer",
         "no_action",
         None,
-        "No actionable RIPR seam found",
-        "Fresh inputs do not contain a PR-local actionable seam.",
-        vec![
-            "Fresh inputs do not contain a PR-local actionable seam.",
-            "The report should return an explicit clean state instead of silence.",
-        ],
+        &title,
+        &why,
+        vec![&why, &detail],
         None,
         ActionCommands::default(),
         evidence(input, "unknown"),
@@ -1921,7 +1943,22 @@ fn first_suppressed_item(pr_guidance: Option<&Value>) -> Option<&Value> {
     pr_guidance
         .and_then(|value| value.get("suppressed"))
         .and_then(Value::as_array)
-        .and_then(|items| items.first())
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|item| !is_static_limitation_row(item))
+                .or_else(|| items.first())
+        })
+}
+
+fn is_static_limitation_row(item: &Value) -> bool {
+    item["reason"] == crate::app::agent_brief::WITHHELD_CHANGED_GAP_REASON
+}
+
+fn only_static_limitations(pr_guidance: Option<&Value>) -> bool {
+    pr_guidance
+        .and_then(|value| value["suppressed"].as_array())
+        .is_some_and(|items| !items.is_empty() && items.iter().all(is_static_limitation_row))
 }
 
 fn first_item_with_bucket<'a>(report: &'a Value, buckets: &[&str]) -> Option<&'a Value> {

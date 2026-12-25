@@ -270,6 +270,7 @@ pub(crate) fn render_review_comments_json_with_scope(
         &comments,
         &summary_only,
         &suppressed,
+        &selection.withheld_changed_gaps,
     );
     suppressed.extend(unprojected);
 

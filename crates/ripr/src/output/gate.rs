@@ -393,7 +393,11 @@ pub(crate) fn build_gate_decision_report(
         warnings.extend(static_limited_scope_warning(scope));
         // #20315: changed-line `ripr check` findings the seam route did not
         // project are suppressed candidates; name them so the run says why.
-        warnings.extend(unprojected_check_findings_warning(&pr_guidance));
+        // With a gap ledger the decisions come from its records, so those
+        // rows are not listed as suppressed decisions.
+        if input.gap_ledger.is_none() {
+            warnings.extend(unprojected_check_findings_warning(&pr_guidance));
+        }
         // #12940: a review stopped by its budget listed only changed-line and
         // changed-owner seams; warning-only like the static limitation, since
         // the changed lines themselves were judged. With a gap ledger the

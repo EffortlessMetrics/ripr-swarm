@@ -1442,6 +1442,35 @@ mod tests {
     if summary.contains(CLEAN_HEADLINE) || patched_comment(&fixture.0)?.contains(CLEAN_COMMENT) {
         return Err(format!("no surface may read clean:\n{summary}"));
     }
+    // A limitation row is not a suppression, and not a clean first action.
+    let output = run_ripr(
+        &fixture.0,
+        &[
+            "first-action",
+            "--root",
+            ".",
+            "--pr-guidance",
+            COMMENTS_JSON,
+        ],
+    )?;
+    if !output.status.success() {
+        return Err(diagnose("first-action", &output));
+    }
+    let action = read_json(
+        &fixture
+            .0
+            .join("target/ripr/reports/first-useful-action.json"),
+    )?;
+    let text = action.to_string();
+    if action["status"] != "no_actionable_seam"
+        || !text.contains("requiring manual review")
+        || text.contains("suppressed or configured off")
+        || text.contains("explicit clean state")
+    {
+        return Err(format!(
+            "first action must ask for manual review: {action:#}"
+        ));
+    }
     Ok(())
 }
 
@@ -1501,6 +1530,61 @@ fn exposed_and_docs_only_changes_still_read_clean() -> Result<(), String> {
         if !summary.contains(CLEAN_HEADLINE) {
             return Err(format!("clean change must read clean:\n{summary}"));
         }
+    }
+    Ok(())
+}
+
+/// #20315: `check` names the changed line inside a multi-line condition; the
+/// seam starts on the line above and its card suggests the test.
+#[test]
+fn a_change_inside_a_multi_line_condition_is_one_card_not_a_missing_entry() -> Result<(), String> {
+    let source = r#"pub fn over(total: u32, limit: u32) -> u32 {
+    let mut fee = 0;
+    fee += 1;
+    let _ = fee;
+    if total
+        > limit
+    {
+        return 1;
+    }
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn above() {
+        assert_eq!(over(9, 3), 1);
+        assert_eq!(over(1, 3), 0);
+    }
+}
+"#;
+    let fixture = build_repo_from_source("multi-line", source, "> limit\n    {", ">= limit {")?;
+    let (check, comments) = review_comments_with_check(&fixture.0)?;
+    let finding = &check["findings"][0];
+    if finding["probe"]["line"] != 6 || finding["classification"] == "exposed" {
+        return Err(format!(
+            "fixture needs an open finding on line 6: {check:#}"
+        ));
+    }
+    let card = &comments["comments"][0];
+    if card["seam"]["line"] != 5 || card["placement"]["line"] != 6 {
+        return Err(format!(
+            "fixture needs a card displaced to line 6: {card:#}"
+        ));
+    }
+    if comments["suppressed"] != serde_json::json!([]) {
+        return Err(format!("the card speaks for the finding: {comments:#}"));
+    }
+    let summary = job_summary(&fixture.0)?;
+    if !summary.contains("**1 changed-behavior spot where") || summary.contains(CLEAN_HEADLINE) {
+        return Err(format!("the card is a changed-line spot:\n{summary}"));
+    }
+    let (_, gate) = evaluate_gate(&fixture.0)?;
+    if gate["warnings"].to_string().contains("no review guidance") {
+        return Err(format!("no finding lacks guidance: {gate:#}"));
     }
     Ok(())
 }
