@@ -449,7 +449,35 @@ fn extract_tests_expanding_suite_factories(
             .into_iter()
             .collect::<Vec<_>>()
             .into();
-        let shared_imports: Shared<TypeScriptImport> = imports.clone().into();
+        // A `let` that only ever loads one module's export is that import,
+        // not a binding that hides it (#21253).
+        let loaded = if source.contains("import(") {
+            super::hook_import::hook_assigned_imports(&ret.program.body)
+        } else {
+            Vec::new()
+        };
+        if !loaded.is_empty() {
+            let is_loaded = |binding: &TypeScriptScopeBinding| {
+                loaded.iter().any(|import| import.local == binding.name)
+            };
+            for test in &mut tests {
+                if test.scope_bindings.iter().any(is_loaded) {
+                    let kept: Vec<TypeScriptScopeBinding> = test
+                        .scope_bindings
+                        .iter()
+                        .filter(|binding| !is_loaded(binding))
+                        .cloned()
+                        .collect();
+                    test.scope_bindings = kept.into();
+                }
+            }
+        }
+        let shared_imports: Shared<TypeScriptImport> = imports
+            .iter()
+            .cloned()
+            .chain(loaded)
+            .collect::<Vec<_>>()
+            .into();
         let type_only_import_locals = type_only_import_names(&ret.program.body);
         for test in &mut tests {
             test.type_only_import_locals = type_only_import_locals.clone();
@@ -2361,11 +2389,20 @@ fn collect_hook_assignment(
         }
         _ => {}
     }
-    let mut strings = StringLiteralSpans::default();
-    oxc_ast_visit::Visit::visit_statement(&mut strings, stmt);
-    for name in assigned_names_outside_strings(source, stmt.span(), &strings) {
-        out.push((name, ScopeValue::Other));
-    }
+    // From the tree, not the text: `try { const { cart: other } = load(); }`
+    // declares names and writes none (#21253).
+    let written = if runs_text_as_code(source, stmt.span()) {
+        let mut strings = StringLiteralSpans::default();
+        oxc_ast_visit::Visit::visit_statement(&mut strings, stmt);
+        assigned_names_outside_strings(source, stmt.span(), &strings)
+    } else {
+        let mut names: Vec<String> = super::owners::identifier_writes(std::slice::from_ref(stmt))
+            .into_iter()
+            .collect();
+        names.sort();
+        names
+    };
+    out.extend(written.into_iter().map(|name| (name, ScopeValue::Other)));
 }
 
 /// The writes a call statement with callback arguments makes to names outside
@@ -2444,6 +2481,18 @@ impl<'a> oxc_ast_visit::Visit<'a> for StringLiteralSpans {
     }
 }
 
+/// A string handed to `eval` or `Function` is code, so a write inside it must
+/// stay visible (fail closed).
+fn runs_text_as_code(source: &str, span: oxc_span::Span) -> bool {
+    source
+        .get(span.start as usize..span.end as usize)
+        .is_some_and(|text| {
+            ["eval", "Function"]
+                .iter()
+                .any(|name| identifier_occurrences(text, name).next().is_some())
+        })
+}
+
 /// [`assigned_identifier_names`] over the source slice `span`, with the
 /// contents of `strings` blanked (#10820): a quoted `"test=1"` argument made
 /// the hook-write scan read the runner `test` as reassigned and withheld
@@ -2457,11 +2506,7 @@ fn assigned_names_outside_strings(
     let Some(text) = source.get(start..end) else {
         return Vec::new();
     };
-    // A string handed to `eval` or `Function` is code, so a write inside it
-    // must stay visible (fail closed).
-    if identifier_occurrences(text, "eval").next().is_some()
-        || identifier_occurrences(text, "Function").next().is_some()
-    {
+    if runs_text_as_code(source, span) {
         return assigned_identifier_names(text);
     }
     let relative: Vec<std::ops::Range<usize>> = strings
