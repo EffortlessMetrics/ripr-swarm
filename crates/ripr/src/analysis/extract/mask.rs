@@ -51,7 +51,7 @@ pub(in crate::analysis) fn char_literal_close(bytes: &[u8], quote_index: usize) 
         // An empty or line-breaking pair is not a character literal.
         return None;
     }
-    if (content.is_ascii_alphanumeric() || !content.is_ascii()) || content == b'_' {
+    if content.is_ascii_alphanumeric() || content == b'_' {
         let closing = *bytes.get(quote_index + 2)?;
         if closing == b'\'' {
             return Some(quote_index + 2);

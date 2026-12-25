@@ -2963,7 +2963,7 @@ pub(in crate::analysis) fn argument_is_whole_byte_string_literal(text: &str) -> 
     }
     if bytes.len() > 1 {
         let next = bytes[1];
-        if ((next.is_ascii_alphanumeric() || !next.is_ascii()) || next == b'_') && next != b'r' {
+        if (next.is_ascii_alphanumeric() || next == b'_') && next != b'r' {
             return false;
         }
     }
@@ -3096,8 +3096,7 @@ fn argument_is_whole_numeric_literal(argument: &str) -> bool {
             return false;
         }
         while idx < bytes.len() {
-            if !(bytes[idx].is_ascii_alphanumeric() || !bytes[idx].is_ascii()) && bytes[idx] != b'_'
-            {
+            if !bytes[idx].is_ascii_alphanumeric() && bytes[idx] != b'_' {
                 return false;
             }
             idx += 1;

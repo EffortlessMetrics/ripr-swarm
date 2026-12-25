@@ -2722,7 +2722,7 @@ pub(crate) fn test_reaches_through_chain(
 /// matches, which only refuses (missed credit), never credits.
 fn has_raw_string_opener(body: &str) -> bool {
     let bytes = body.as_bytes();
-    let is_ident = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
+    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
     bytes.iter().enumerate().any(|(index, &byte)| {
         if byte != b'r' {
             return false;

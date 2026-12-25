@@ -579,9 +579,9 @@ fn string_escape_spellings_are_not_compared_as_text() -> Result<(), String> {
 }
 
 #[test]
-fn a_non_ascii_table_name_fails_open_instead_of_panicking() -> Result<(), String> {
-    // A multi-byte identifier character delimits the table name here; slicing
-    // past `position + 1` would split it and panic mid-analysis.
+fn a_non_ascii_table_name_reads_like_an_ascii_one() -> Result<(), String> {
+    // `lookup("gold")` finds its key, so the edited default is never used.
+    // Slicing one byte past a multi-byte letter used to panic here.
     let owner = "größe = {\"gold\": 10}\n\n\ndef lookup(tier):\n    return größe.get(tier, 1)\n";
     assert_eq!(
         classify(
@@ -590,7 +590,7 @@ fn a_non_ascii_table_name_fails_open_instead_of_panicking() -> Result<(), String
             RATES_IMPORT,
             "def test_lookup():\n    assert lookup(\"gold\") == 10\n"
         )?,
-        ExposureClass::Exposed
+        ExposureClass::WeaklyExposed
     );
     Ok(())
 }

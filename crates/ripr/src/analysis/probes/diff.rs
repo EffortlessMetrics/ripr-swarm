@@ -4001,13 +4001,10 @@ fn has_unpaired_quote_literal(text: &str) -> bool {
             *byte == b'r'
                 && matches!(bytes.get(offset + 1), Some(b'"' | b'#'))
                 && (offset == 0
-                    || !((bytes[offset - 1].is_ascii_alphanumeric()
-                        || !bytes[offset - 1].is_ascii())
-                        || bytes[offset - 1] == b'_')
+                    || !(bytes[offset - 1].is_ascii_alphanumeric() || bytes[offset - 1] == b'_')
                     || (matches!(bytes[offset - 1], b'b' | b'c')
                         && (offset == 1
-                            || !((bytes[offset - 2].is_ascii_alphanumeric()
-                                || !bytes[offset - 2].is_ascii())
+                            || !(bytes[offset - 2].is_ascii_alphanumeric()
                                 || bytes[offset - 2] == b'_'))))
         })
 }

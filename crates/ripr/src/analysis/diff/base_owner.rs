@@ -1503,7 +1503,7 @@ fn blank_literals_and_comments(source: &str) -> String {
         index
             .checked_sub(1)
             .and_then(at)
-            .is_some_and(|byte| byte.is_ascii_alphanumeric() || !byte.is_ascii() || byte == b'_')
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
     };
     let mut index = 0;
     while let Some(byte) = at(index) {

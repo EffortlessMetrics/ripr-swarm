@@ -2506,11 +2506,7 @@ fn split_decimal_exponent(digits: &str) -> (&str, Option<&str>) {
 fn is_decimal_mantissa(mantissa: &str) -> bool {
     let mut parts = mantissa.split('.');
     let int = parts.next().unwrap_or_default();
-    if int.is_empty()
-        || !int
-            .bytes()
-            .all(|b| (b.is_ascii_alphanumeric() || !b.is_ascii()) || b == b'_')
-    {
+    if int.is_empty() || !int.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
         return false;
     }
     match parts.next() {
@@ -2518,9 +2514,7 @@ fn is_decimal_mantissa(mantissa: &str) -> bool {
         Some(frac) => {
             !frac.is_empty()
                 && frac.bytes().next().is_some_and(|b| b.is_ascii_digit())
-                && frac
-                    .bytes()
-                    .all(|b| (b.is_ascii_alphanumeric() || !b.is_ascii()) || b == b'_')
+                && frac.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
                 && parts.next().is_none()
         }
     }

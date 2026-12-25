@@ -4256,10 +4256,9 @@ fn has_suffixed_decimal_literal(text: &str) -> bool {
     let mut index = 0usize;
     while index < bytes.len() {
         let byte = bytes[index];
-        if (byte.is_ascii_alphabetic() || !byte.is_ascii()) || byte == b'_' {
+        if byte.is_ascii_alphabetic() || byte == b'_' {
             while index < bytes.len()
-                && ((bytes[index].is_ascii_alphanumeric() || !bytes[index].is_ascii())
-                    || bytes[index] == b'_')
+                && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_')
             {
                 index += 1;
             }
@@ -4269,8 +4268,7 @@ fn has_suffixed_decimal_literal(text: &str) -> bool {
             if byte == b'0' && matches!(bytes.get(index + 1), Some(b'x' | b'b' | b'o')) {
                 index += 2;
                 while index < bytes.len()
-                    && ((bytes[index].is_ascii_alphanumeric() || !bytes[index].is_ascii())
-                        || bytes[index] == b'_')
+                    && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_')
                 {
                     index += 1;
                 }

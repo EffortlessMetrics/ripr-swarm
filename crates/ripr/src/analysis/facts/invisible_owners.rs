@@ -508,7 +508,7 @@ fn hidden_leaf_is_inert(workspace_root: &Path, package: &Path, target: &Path) ->
 fn has_include_macro(source: &str) -> bool {
     let masked = mask_comments_and_strings(source);
     let bytes = masked.as_bytes();
-    let ident = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
+    let ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
     masked.match_indices("include").any(|(at, _)| {
         (at == 0 || !ident(bytes[at - 1]))
             && bytes.get(at + 7).is_none_or(|byte| !ident(*byte))

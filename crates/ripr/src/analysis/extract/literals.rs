@@ -160,7 +160,7 @@ fn consume_digits_and_underscores(line: &str, mut cursor: usize, radix: u32) -> 
 
 fn consume_literal_suffix(line: &str, mut cursor: usize) -> usize {
     while let Some(ch) = line.get(cursor..).and_then(|suffix| suffix.chars().next()) {
-        if ch == '_' || crate::analysis::is_name_letter(ch) {
+        if ch == '_' || ch.is_ascii_alphanumeric() {
             cursor += ch.len_utf8();
         } else {
             break;

@@ -1148,7 +1148,7 @@ fn string_literals(body: &str) -> Vec<(usize, &str)> {
 /// The `#` count and opening-quote offset of a raw string starting at the
 /// `r` at `at`, if one does: `r` must not end an identifier (`br` may).
 fn raw_string_open(bytes: &[u8], at: usize) -> Option<(usize, usize)> {
-    let is_ident = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
+    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
     if at > 0 && is_ident(bytes[at - 1]) {
         let byte_prefix = bytes[at - 1] == b'b' && (at < 2 || !is_ident(bytes[at - 2]));
         if !byte_prefix {

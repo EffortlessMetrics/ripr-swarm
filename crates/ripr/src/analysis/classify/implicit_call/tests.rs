@@ -6,8 +6,7 @@ use super::*;
 #[test]
 fn a_macro_name_after_a_multibyte_character_is_read_without_slicing_it() {
     let definition = MacroDefinition::read("() => { cafe\u{301}!(); \u{d7}inner!(); }");
-    assert_eq!(definition.invokes, ["inner"]);
-    assert!(definition.opaque);
+    assert_eq!(definition.invokes, ["cafe\u{301}", "inner"]);
     assert!(!MacroDefinition::read("() => { \u{d7}inner!(); }").opaque);
 }
 

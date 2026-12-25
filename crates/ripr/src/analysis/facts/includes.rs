@@ -329,12 +329,10 @@ fn might_contain_include_macro(source: &str) -> bool {
     while let Some(relative) = source[offset..].find("include") {
         let start = offset + relative;
         let end = start + "include".len();
-        let has_identifier_prefix = start > 0
-            && ((bytes[start - 1].is_ascii_alphanumeric() || !bytes[start - 1].is_ascii())
-                || bytes[start - 1] == b'_');
-        let has_identifier_suffix = end < bytes.len()
-            && ((bytes[end].is_ascii_alphanumeric() || !bytes[end].is_ascii())
-                || bytes[end] == b'_');
+        let has_identifier_prefix =
+            start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_');
+        let has_identifier_suffix =
+            end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
         if !has_identifier_prefix && !has_identifier_suffix {
             let mut cursor = end;
             loop {

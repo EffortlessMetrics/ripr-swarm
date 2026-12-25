@@ -13780,9 +13780,7 @@ fn owner_row_argument_values(
 /// Whether the `r` at `at` begins a literal prefix (`r`, `br`, `cr`) rather
 /// than ending an identifier.
 fn raw_prefix_starts_a_token(bytes: &[u8], at: usize) -> bool {
-    let word = |index: usize| {
-        (bytes[index].is_ascii_alphanumeric() || !bytes[index].is_ascii()) || bytes[index] == b'_'
-    };
+    let word = |index: usize| bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_';
     match at.checked_sub(1) {
         None => true,
         Some(prev) if !word(prev) => true,

@@ -1418,9 +1418,9 @@ fn bracket_level_items(text: &str) -> Vec<&str> {
 fn numeric_literal(text: &str) -> bool {
     let plain = |part: &str| {
         part.starts_with(|ch: char| ch.is_ascii_digit())
-            && part.bytes().all(|byte| {
-                (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_' || byte == b'.'
-            })
+            && part
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'.')
     };
     match text.find(['+', '-']) {
         None => plain(text),

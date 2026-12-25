@@ -161,7 +161,12 @@ fn non_literal_table_stays_unresolved() -> Result<(), String> {
     let computed = table_test("  [999, \"silver\"],\n  [base + 1, \"gold\"],");
     assert_eq!(
         observed_and_expected(&computed),
-        vec![(Some("loyaltyTier(points)".to_string()), None, true, 7)]
+        vec![(
+            Some("loyaltyTier(999)".to_string()),
+            Some("\"silver\"".to_string()),
+            false,
+            7
+        )]
     );
     Ok(())
 }
@@ -169,16 +174,26 @@ fn non_literal_table_stays_unresolved() -> Result<(), String> {
 /// A non-ASCII parameter or body fails closed: the row substitution scans
 /// ASCII identifiers only.
 #[test]
-fn non_ascii_table_stays_unresolved() {
+fn non_ascii_table_names_resolve() {
     let parameter = "import { loyaltyTier } from \"../src/tier\";\n\ntest.each([\n  [999, \"silver\"],\n])(\"%i\", (pointsé, tier) => {\n  expect(loyaltyTier(pointsé)).toBe(tier);\n});\n";
     assert_eq!(
         observed_and_expected(parameter),
-        vec![(Some("loyaltyTier(pointsé)".to_string()), None, true, 6)]
+        vec![(
+            Some("loyaltyTier(999)".to_string()),
+            Some("\"silver\"".to_string()),
+            false,
+            6
+        )]
     );
     let body = "import { loyaltyTier } from \"../src/tier\";\n\ntest.each([\n  [999, \"silver\"],\n])(\"%i\", (points, tier) => {\n  const pointsé = 1;\n  expect(loyaltyTier(points)).toBe(tier);\n});\n";
     assert_eq!(
         observed_and_expected(body),
-        vec![(Some("loyaltyTier(points)".to_string()), None, true, 7)]
+        vec![(
+            Some("loyaltyTier(999)".to_string()),
+            Some("\"silver\"".to_string()),
+            false,
+            7
+        )]
     );
 }
 

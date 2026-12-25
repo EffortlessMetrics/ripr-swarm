@@ -37,5 +37,27 @@ pub(crate) fn is_name_letter(ch: impl Borrow<char>) -> bool {
             | '\u{FE20}'..='\u{FE2F}')
 }
 
+/// Whether byte `at` of a text's `bytes` belongs to a letter of a name or `_`.
+///
+/// Most byte readers may take every byte outside ASCII for a letter, which
+/// also keeps them on whole characters. Where the character can be a blank
+/// that Rust accepts (U+0085, U+2028), a single byte cannot tell.
+pub(crate) fn is_name_byte_at(bytes: &[u8], at: usize) -> bool {
+    let Some(byte) = bytes.get(at) else {
+        return false;
+    };
+    if byte.is_ascii() {
+        return byte.is_ascii_alphanumeric() || *byte == b'_';
+    }
+    let start = (at.saturating_sub(3)..=at)
+        .rev()
+        .find(|start| !(0x80..0xc0).contains(&bytes[*start]))
+        .unwrap_or(at);
+    (at + 1..=(start + 4).min(bytes.len()))
+        .find_map(|end| std::str::from_utf8(&bytes[start..end]).ok())
+        .and_then(|text| text.chars().next())
+        .is_some_and(is_name_letter)
+}
+
 #[cfg(test)]
 mod tests;

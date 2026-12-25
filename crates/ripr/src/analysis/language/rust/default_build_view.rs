@@ -495,10 +495,9 @@ fn value_has_key(value: &toml::Value, key: &str) -> bool {
 fn toolchain_file_only_pins_a_channel(text: &str, legacy: bool) -> bool {
     let plain_release_name = |name: &str| {
         !name.is_empty()
-            && name.bytes().all(|byte| {
-                (byte.is_ascii_alphanumeric() || !byte.is_ascii())
-                    || matches!(byte, b'.' | b'-' | b'_')
-            })
+            && name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
     };
     if legacy && plain_release_name(text.trim()) {
         return true;

@@ -1498,7 +1498,7 @@ fn only_fstring_text(source: &str) -> bool {
             let Some((name, tail)) = field.split_once('}') else {
                 return false;
             };
-            if !is_identifier(name) {
+            if !name.is_ascii() || !is_identifier(name) {
                 return false;
             }
             rest = tail;

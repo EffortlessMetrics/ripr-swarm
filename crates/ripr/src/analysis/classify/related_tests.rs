@@ -781,7 +781,7 @@ fn extend_bucket(selected: &mut BTreeSet<usize>, bucket: Option<&[usize]>) {
     }
 }
 
-/// Extract the ASCII identifier tokens that the existing raw-body fallback
+/// Extract the identifier tokens that the existing raw-body fallback
 /// would accept as call-shaped names. This is the same boundary rule as
 /// body_contains_owner_call for ordinary Rust identifiers: the whole token
 /// must be followed only by whitespace and an opening parenthesis. Comments
@@ -789,16 +789,12 @@ fn extend_bucket(selected: &mut BTreeSet<usize>, bucket: Option<&[usize]>) {
 /// body text.
 fn lexical_body_call_names(body: &str) -> BTreeSet<String> {
     let bytes = body.as_bytes();
+    let is_ident = |at: usize| crate::analysis::is_name_byte_at(bytes, at);
     let mut names = BTreeSet::new();
     let mut cursor = 0usize;
 
     while cursor < bytes.len() {
-        let byte = bytes[cursor];
-        let is_ident = (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
-        let starts_ident = is_ident
-            && (cursor == 0
-                || (!(bytes[cursor - 1].is_ascii_alphanumeric() || !bytes[cursor - 1].is_ascii())
-                    && bytes[cursor - 1] != b'_'));
+        let starts_ident = is_ident(cursor) && (cursor == 0 || !is_ident(cursor - 1));
         if !starts_ident {
             cursor += 1;
             continue;
@@ -806,10 +802,7 @@ fn lexical_body_call_names(body: &str) -> BTreeSet<String> {
 
         let start = cursor;
         cursor += 1;
-        while cursor < bytes.len()
-            && ((bytes[cursor].is_ascii_alphanumeric() || !bytes[cursor].is_ascii())
-                || bytes[cursor] == b'_')
-        {
+        while is_ident(cursor) {
             cursor += 1;
         }
         let end = cursor;
@@ -7554,7 +7547,7 @@ fn path_start(bytes: &[u8], end: usize) -> usize {
         // Colons only in `::` pairs: a lone `:` is a field or type
         // separator (`field:Site::new()`), not part of the path.
         loop {
-            if start > 0 && is_ident_byte(bytes[start - 1]) {
+            if start > 0 && crate::analysis::is_name_byte_at(bytes, start - 1) {
                 start -= 1;
             } else if start >= 2 && bytes[start - 1] == b':' && bytes[start - 2] == b':' {
                 start -= 2;
