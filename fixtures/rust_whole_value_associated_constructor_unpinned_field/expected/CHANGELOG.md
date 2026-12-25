@@ -45,3 +45,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_whole_value_associated_constructor_unpinned_field (5)
+
+Reason:
+RIPR-SPEC-0225 #7894: the repo reading no longer credits a field the pinned record contradicts, so the repair line names the missing field assertion; verdicts unchanged
+
+Command:
+`cargo xtask goldens bless rust_whole_value_associated_constructor_unpinned_field --reason "..."`
+
+Updated:
+- `expected/human.txt`
