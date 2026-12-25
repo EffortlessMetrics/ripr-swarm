@@ -532,3 +532,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — binding_value_fail_closed (2)
+
+Reason:
+RIPR-SPEC-0158: the unresolved-boundary step no longer promises that literal inputs settle it (#20570)
+
+Command:
+`cargo xtask goldens bless binding_value_fail_closed --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
