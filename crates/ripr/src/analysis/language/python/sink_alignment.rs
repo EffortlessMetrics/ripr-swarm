@@ -28,6 +28,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 mod owner_name_reference;
 mod route_json;
@@ -1128,7 +1129,7 @@ pub(super) struct AlignmentSite<'a> {
 /// index covers every test, not one owner, so a run shares one across all of
 /// its owners and only the alias tokens are per owner.
 pub(super) struct AlignmentPrep<'a> {
-    lookup: Rc<TestLookup<'a>>,
+    lookup: Arc<TestLookup<'a>>,
     alias_tokens: Vec<String>,
 }
 
@@ -1147,17 +1148,17 @@ impl<'a> AlignmentPrep<'a> {
 
     /// The test index an [`AlignmentPrep`] reads, for a caller that shares one
     /// across owners through [`AlignmentPrep::with_lookup`].
-    pub(super) fn lookup(all_tests: &'a [PythonTest]) -> Rc<TestLookup<'a>> {
+    pub(super) fn lookup(all_tests: &'a [PythonTest]) -> Arc<TestLookup<'a>> {
         #[cfg(test)]
         ALIGNMENT_LOOKUPS.with(|lookups| lookups.set(lookups.get() + 1));
-        Rc::new(TestLookup::new(all_tests))
+        Arc::new(TestLookup::new(all_tests))
     }
 
     /// `lookup` must index exactly `all_tests`.
     pub(super) fn with_lookup(
         owner: &PythonOwner,
         all_tests: &'a [PythonTest],
-        lookup: Rc<TestLookup<'a>>,
+        lookup: Arc<TestLookup<'a>>,
     ) -> Self {
         #[cfg(test)]
         ALIGNMENT_PREPS.with(|preps| preps.set(preps.get() + 1));

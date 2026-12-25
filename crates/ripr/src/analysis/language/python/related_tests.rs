@@ -16,6 +16,7 @@ use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 #[cfg(test)]
 mod bound_receiver_tests;
@@ -231,15 +232,16 @@ pub(super) struct RelatedCandidateMemo<'a> {
     by_owner: HashMap<OwnerKey, Vec<PythonRelatedCandidate<'a>>>,
     membership: HashMap<PathBuf, Rc<super::membership_activation::MembershipSites>>,
     helpers: HashMap<OwnerKey, Vec<HelperOwnerCallCandidate<'a>>>,
-    dunder_index: Option<Rc<DunderOwnerIndex>>,
+    dunder_index: Option<Arc<DunderOwnerIndex>>,
     cross_module_over_cap: HashMap<OwnerKey, bool>,
     caller_chain_cut: HashMap<OwnerKey, bool>,
+    runs_again: HashMap<OwnerKey, bool>,
     alignment_preps: HashMap<OwnerKey, AlignmentPrep<'a>>,
-    alignment_lookup: Option<Rc<TestLookup<'a>>>,
+    alignment_lookup: Option<Arc<TestLookup<'a>>>,
     table_readers: super::table_readers::TableReaderMemo,
     /// [`test_mention_text`] of every test, built on the first owner scan
     /// and shared by the rest (#12515).
-    mention_texts: Option<Vec<String>>,
+    mention_texts: Option<Arc<Vec<String>>>,
 }
 
 type OwnerKey = (PathBuf, usize, usize, String);
@@ -253,7 +255,47 @@ fn owner_key(owner: &PythonOwner) -> OwnerKey {
     )
 }
 
+/// The parts of a [`RelatedCandidateMemo`] that index every test of the run
+/// rather than one owner. Built once and shared by the memo of each changed
+/// file when the files are classified on several workers.
+pub(super) struct SharedTestIndexes<'a> {
+    alignment_lookup: Arc<TestLookup<'a>>,
+    mention_texts: Arc<Vec<String>>,
+}
+
+impl<'a> SharedTestIndexes<'a> {
+    pub(super) fn new(all_tests: &'a [PythonTest]) -> Self {
+        Self {
+            alignment_lookup: AlignmentPrep::lookup(all_tests),
+            mention_texts: Arc::new(mention_texts_of(all_tests)),
+        }
+    }
+
+    /// An empty memo that reads these indexes instead of building its own.
+    pub(super) fn memo(&self) -> RelatedCandidateMemo<'a> {
+        RelatedCandidateMemo {
+            alignment_lookup: Some(Arc::clone(&self.alignment_lookup)),
+            mention_texts: Some(Arc::clone(&self.mention_texts)),
+            ..RelatedCandidateMemo::default()
+        }
+    }
+}
+
 impl<'a> RelatedCandidateMemo<'a> {
+    /// [`runs_again_in_its_file`](super::owner_reentry::runs_again_in_its_file)
+    /// for the owner in the current text of its file, once per run: it blanks
+    /// and rereads the whole file, which repeated per changed line.
+    pub(super) fn runs_again(
+        &mut self,
+        owner: &PythonOwner,
+        owners: &[PythonOwner],
+        source: &str,
+    ) -> bool {
+        *self.runs_again.entry(owner_key(owner)).or_insert_with(|| {
+            super::owner_reentry::runs_again_in_its_file(owner, owners, Some(source))
+        })
+    }
+
     /// The run's table-reader memo (#16975).
     pub(super) fn table_readers(&mut self) -> &mut super::table_readers::TableReaderMemo {
         &mut self.table_readers
@@ -272,7 +314,8 @@ impl<'a> RelatedCandidateMemo<'a> {
         by_owner
             .entry(owner_key(owner))
             .or_insert_with(|| {
-                let texts = mention_texts.get_or_insert_with(|| mention_texts_of(all_tests));
+                let texts =
+                    mention_texts.get_or_insert_with(|| Arc::new(mention_texts_of(all_tests)));
                 related_test_candidates_with(owner, all_tests, Some(texts))
             })
             .clone()
@@ -287,9 +330,9 @@ impl<'a> RelatedCandidateMemo<'a> {
         owners: &[PythonOwner],
         all_tests: &'a [PythonTest],
     ) -> Vec<HelperOwnerCallCandidate<'a>> {
-        let by_class = Rc::clone(
+        let by_class = Arc::clone(
             self.dunder_index
-                .get_or_insert_with(|| Rc::new(dunder_owner_index(owners))),
+                .get_or_insert_with(|| Arc::new(dunder_owner_index(owners))),
         );
         self.helpers
             .entry(owner_key(owner))
@@ -336,7 +379,7 @@ impl<'a> RelatedCandidateMemo<'a> {
                 let lookup = self
                     .alignment_lookup
                     .get_or_insert_with(|| AlignmentPrep::lookup(all_tests));
-                AlignmentPrep::with_lookup(owner, all_tests, Rc::clone(lookup))
+                AlignmentPrep::with_lookup(owner, all_tests, Arc::clone(lookup))
             })
     }
 
@@ -366,7 +409,7 @@ thread_local! {
 }
 
 /// Below this many tests the relation scan stays on the calling thread.
-const PARALLEL_RELATION_MIN_TESTS: usize = 512;
+pub(super) const PARALLEL_RELATION_MIN_TESTS: usize = 512;
 
 pub(super) fn related_test_candidates<'a>(
     owner: &PythonOwner,
@@ -5439,9 +5482,10 @@ pub(super) fn first_parenthesized_string_argument(text: &str) -> Option<String> 
 
 pub(super) fn contains_call_name(body_text: &str, call_name: &str) -> bool {
     let needle = format!("{call_name}(");
+    let mut sites = BareCallSites::new(body_text);
     body_text
         .match_indices(&needle)
-        .any(|(idx, _)| is_bare_call_site(body_text, idx))
+        .any(|(idx, _)| sites.is_call(idx))
 }
 
 /// Whether a `name(` at byte `idx` is a bare call: an identifier boundary (no
@@ -5449,13 +5493,43 @@ pub(super) fn contains_call_name(body_text: &str, call_name: &str) -> bool {
 /// `def` / `class` header. The one definition both `contains_call_name`
 /// (test-to-owner calls) and `module_callees::bare_callees` (owner-to-helper
 /// edges) use, so the two cannot drift (#4568).
-pub(super) fn is_bare_call_site(text: &str, idx: usize) -> bool {
-    // The full scan sees the field and its closing brace. A separate
-    // line-prefix check would hide an opening-line field, or mistake a
-    // quote used as format fill for a nested string (#9230).
-    python_callee_start_has_boundary(text, idx)
-        && !TripleScan::default().hides(text, idx)
-        && !is_definition_name(text, idx)
+///
+/// The reader keeps its place in the text between questions: offsets asked in
+/// increasing order (the order `match_indices` yields them) read the text once
+/// however many calls it holds, instead of from its start for each one. An
+/// offset before the previous one starts over.
+pub(super) struct BareCallSites<'a> {
+    text: &'a str,
+    /// The previous offset the string reader was asked about.
+    last: usize,
+    triple: TripleScan,
+}
+
+impl<'a> BareCallSites<'a> {
+    pub(super) fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            last: 0,
+            triple: TripleScan::default(),
+        }
+    }
+
+    pub(super) fn is_call(&mut self, idx: usize) -> bool {
+        // The full scan sees the field and its closing brace. A separate
+        // line-prefix check would hide an opening-line field, or mistake a
+        // quote used as format fill for a nested string (#9230).
+        python_callee_start_has_boundary(self.text, idx)
+            && !self.hides(idx)
+            && !is_definition_name(self.text, idx)
+    }
+
+    fn hides(&mut self, idx: usize) -> bool {
+        if idx < self.last {
+            self.triple = TripleScan::default();
+        }
+        self.last = idx;
+        self.triple.hides(self.text, idx)
+    }
 }
 
 /// `def name(` / `async def name(` / `class name(` defines `name`; it does not
@@ -6629,7 +6703,10 @@ impl TripleScan {
                     }
                     self.cursor += field.len;
                 } else {
-                    self.cursor += rest.chars().next().map_or(1, char::len_utf8);
+                    let quote = delimiter.as_bytes()[0];
+                    self.cursor = next_lexed_offset(text, cursor, idx, |byte| {
+                        byte == b'\\' || byte == quote || (formatted && byte == b'{')
+                    });
                 }
                 continue;
             }
@@ -6670,11 +6747,29 @@ impl TripleScan {
                 self.span_formatted = formatted;
                 self.span_end = cursor + len;
             } else {
-                self.cursor += rest.chars().next().map_or(1, char::len_utf8);
+                self.cursor = next_lexed_offset(text, cursor, idx, |byte| {
+                    matches!(byte, b'#' | b'"' | b'\'')
+                });
             }
         }
         self.triple.is_some()
     }
+}
+
+/// Where [`TripleScan`] stands after stepping over the character at `cursor`
+/// and every later one that opens nothing: the next byte `opens` accepts, or
+/// the first char boundary at or after `idx`, whichever comes first. The
+/// accepted bytes are ASCII, so an accepted byte is a char boundary.
+fn next_lexed_offset(text: &str, cursor: usize, idx: usize, opens: impl Fn(u8) -> bool) -> usize {
+    let bytes = text.as_bytes();
+    let mut next = cursor + 1;
+    while bytes
+        .get(next)
+        .is_some_and(|&byte| (next < idx && !opens(byte)) || !text.is_char_boundary(next))
+    {
+        next += 1;
+    }
+    next
 }
 
 /// Whether the string literal whose quote opens at `quote` carries an `f`

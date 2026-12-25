@@ -42,7 +42,7 @@
 
 use super::module_constants::{visit_exprs_in_statements, visit_statements, walk_expr};
 use super::owners_tests::test_imports;
-use super::related_tests::{contains_call_name, is_bare_call_site, text_binds_name};
+use super::related_tests::{BareCallSites, contains_call_name, text_binds_name};
 use super::source_utils::text_for_range;
 use super::{PythonImport, PythonTest};
 use rustpython_parser::ast::{
@@ -343,8 +343,9 @@ fn test_may_rebind_self(body: &str) -> bool {
 /// `self` as the whole receiver (not `other.self.name(` or `myself.name(`).
 fn calls_self_method(body: &str, name: &str) -> bool {
     let needle = format!("self.{name}(");
+    let mut sites = BareCallSites::new(body);
     body.match_indices(&needle)
-        .any(|(idx, _)| is_bare_call_site(body, idx))
+        .any(|(idx, _)| sites.is_call(idx))
 }
 
 /// Source ranges inside `statements` whose code does not run when the

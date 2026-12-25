@@ -12,7 +12,7 @@
 use super::super::source_utils::is_test_file;
 use super::project_names::PYTHON_PROJECT_MARKERS;
 use super::{PythonOwner, owner_module_paths};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 /// A top-level module name of an owner that another workspace module of the
@@ -182,11 +182,29 @@ impl TestLocalShadowIndex {
         }
     }
 
+    /// The test directories whose `sys.path` holds a module of `locals` that is
+    /// not the owner's own.
+    fn affected_test_dirs(&self, locals: &[(PathBuf, PathBuf)], owner_file: &Path) -> Vec<PathBuf> {
+        let local_dirs = locals
+            .iter()
+            .filter(|(_, file)| !is_owners_own_module(file, owner_file))
+            .map(|(dir, _)| dir)
+            .collect::<BTreeSet<_>>();
+        self.path_dirs_by_test_dir
+            .iter()
+            .filter(|(_, path_dirs)| path_dirs.iter().any(|dir| local_dirs.contains(dir)))
+            .map(|(test_dir, _)| test_dir.clone())
+            .collect()
+    }
+
     /// Sets `test_local_shadows` on every owner of the slice.
     pub(in crate::analysis::language::python) fn apply(&self, owners: &mut [PythonOwner]) {
         if self.locals_by_name.is_empty() || self.path_dirs_by_test_dir.is_empty() {
             return;
         }
+        // The answer for a name depends only on the owner's file, and the
+        // owners of a file name mostly the same modules.
+        let mut memo: HashMap<(PathBuf, String), Vec<PathBuf>> = HashMap::new();
         for owner in owners.iter_mut() {
             let mut names = BTreeSet::new();
             let modules = owner_module_paths(&owner.file)
@@ -214,24 +232,13 @@ impl TestLocalShadowIndex {
             owner.test_local_shadows = names
                 .into_iter()
                 .filter_map(|module| {
-                    let local_dirs = self
-                        .locals_by_name
-                        .get(&module)?
-                        .iter()
-                        .filter(|(_, file)| !is_owners_own_module(file, &owner.file))
-                        .map(|(dir, _)| dir)
-                        .collect::<BTreeSet<_>>();
-                    let affected = self
-                        .path_dirs_by_test_dir
-                        .iter()
-                        .filter(|(_, path_dirs)| {
-                            path_dirs.iter().any(|dir| local_dirs.contains(dir))
-                        })
-                        .map(|(test_dir, _)| test_dir.clone())
-                        .collect::<Vec<_>>();
+                    let locals = self.locals_by_name.get(&module)?;
+                    let affected = memo
+                        .entry((owner.file.clone(), module.clone()))
+                        .or_insert_with(|| self.affected_test_dirs(locals, &owner.file));
                     (!affected.is_empty()).then_some(TestLocalShadow {
                         module,
-                        test_dirs: affected,
+                        test_dirs: affected.clone(),
                     })
                 })
                 .collect();

@@ -10,7 +10,7 @@
 //! The text is the owner's whole span, so a call inside a nested `def` or
 //! lambda counts as an edge of the enclosing owner (an over-approximation;
 //! the relation it feeds stays weak). Call-site shape is shared with
-//! `contains_call_name` through `is_bare_call_site`. The route-helper
+//! `contains_call_name` through `BareCallSites`. The route-helper
 //! relation (#14150) claims the handler itself calls the helper, so it reads
 //! [`own_scope_callees`] instead: the same call-site reading over the
 //! handler's own scope, with the scopes it runs only by calling or iterating
@@ -25,7 +25,7 @@ use rustpython_parser::text_size::{TextRange, TextSize};
 use std::path::Path;
 
 use super::module_constants::{walk_arguments, walk_expr};
-use super::related_tests::{is_bare_call_site, is_python_identifier_char, text_binds_name};
+use super::related_tests::{BareCallSites, is_python_identifier_char, text_binds_name};
 use super::{PythonImport, PythonParameter};
 
 /// Most distinct callee names kept per owner, so a generated body cannot make
@@ -52,6 +52,7 @@ pub(super) fn bare_callees(owner_text: &str, parameters: &[PythonParameter]) -> 
 /// outside comments, strings and docstrings.
 pub(super) fn attribute_callees(owner_text: &str, parameters: &[PythonParameter]) -> Vec<String> {
     let mut callees: Vec<String> = Vec::new();
+    let mut sites = BareCallSites::new(owner_text);
     for (open, _) in owner_text.match_indices('(') {
         let prefix = &owner_text[..open];
         let Some(name_start) = identifier_start(prefix) else {
@@ -70,7 +71,7 @@ pub(super) fn attribute_callees(owner_text: &str, parameters: &[PythonParameter]
             || parameters
                 .iter()
                 .any(|parameter| parameter.name == receiver)
-            || !is_bare_call_site(owner_text, receiver_start)
+            || !sites.is_call(receiver_start)
             || text_binds_name(owner_text, receiver)
         {
             continue;
@@ -120,6 +121,7 @@ fn bare_callees_in(
     bound: &mut impl FnMut(&str) -> bool,
 ) -> Vec<String> {
     let mut callees: Vec<String> = Vec::new();
+    let mut sites = BareCallSites::new(call_text);
     for (open, _) in call_text.match_indices('(') {
         let prefix = &call_text[..open];
         let Some(start) = prefix
@@ -135,7 +137,7 @@ fn bare_callees_in(
         if name.chars().next().is_none_or(|ch| ch.is_ascii_digit())
             || NON_CALL_KEYWORDS.contains(&name)
             || parameters.iter().any(|parameter| parameter.name == name)
-            || !is_bare_call_site(call_text, start)
+            || !sites.is_call(start)
             || bound(name)
         {
             continue;

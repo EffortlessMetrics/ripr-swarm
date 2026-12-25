@@ -672,7 +672,12 @@ fn classify_change_for_owner_inner<'a>(
     // An owner that calls itself, or that a function of its file calls back,
     // runs the changed line with arguments no test spells. The rules that read test calls as every
     // input see that on the owner's facts (#19548).
-    let run_again = super::owner_reentry::marked_if_run_again(owner, owners, owner_source);
+    let run_again = super::owner_reentry::marked_if_run_again(
+        owner,
+        owners,
+        owner_source,
+        related.as_deref_mut(),
+    );
     let owner = run_again.as_ref().unwrap_or(owner);
     // Bare-variable annotation-only suppression at MODULE SCOPE only (#1289):
     // Python does not enforce type annotations at runtime at module scope, so a

@@ -52,7 +52,7 @@
 //! innermost name.
 
 use super::PythonOwner;
-use super::related_tests::PythonHiddenCode;
+use super::related_tests::{PythonHiddenCode, RelatedCandidateMemo};
 use crate::domain::OwnerKind;
 
 /// How many functions the walk visits before it stops and answers "no".
@@ -303,13 +303,23 @@ pub(super) fn runs_again_in_its_file(
 }
 
 /// A copy of `owner` marked as running again inside a call, when
-/// [`runs_again_in_its_file`] says so and it is not marked yet.
+/// [`runs_again_in_its_file`] says so and it is not marked yet. `source` is
+/// the current text of the owner's file, so `memo` answers for every changed
+/// line of the owner.
 pub(super) fn marked_if_run_again(
     owner: &PythonOwner,
     owners: &[PythonOwner],
     source: Option<&str>,
+    memo: Option<&mut RelatedCandidateMemo<'_>>,
 ) -> Option<PythonOwner> {
-    if owner.term_facts.runs_beyond_test_calls() || !runs_again_in_its_file(owner, owners, source) {
+    if owner.term_facts.runs_beyond_test_calls() {
+        return None;
+    }
+    let runs_again = match (source, memo) {
+        (Some(source), Some(memo)) => memo.runs_again(owner, owners, source),
+        (source, _) => runs_again_in_its_file(owner, owners, source),
+    };
+    if !runs_again {
         return None;
     }
     let mut marked = owner.clone();

@@ -1,0 +1,10 @@
+# Warm Python check: files classified on the workers, scans bound to the diff (#20592).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/changed_file_pool/tests.rs::a_large_run_classifies_on_the_workers_in_diff_order",
+  "crates/ripr/src/analysis/language/python/related_tests/verify_command_tests.rs::runtime_rewrite_reads_no_closure_for_a_file_out_of_scope",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/changed_file_pool.rs",
+]
