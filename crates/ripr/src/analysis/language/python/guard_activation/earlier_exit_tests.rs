@@ -156,7 +156,7 @@ fn an_exit_no_input_is_shown_to_pass_is_not_exposed() -> Result<(), String> {
             "[]",
         ),
         (
-            "        match xs:\n            case [a, b] if a > b:\n                return [1, 2]\n",
+            "        match xs:\n            case [low, high] if low > high:\n                return [1, 2]\n",
             "[1, 2]",
         ),
         (
