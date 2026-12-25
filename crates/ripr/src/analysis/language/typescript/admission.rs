@@ -1314,6 +1314,17 @@ enum ImportClass {
 /// the `test` registration function itself (#16431).
 const DEFAULT_TEST_RUNNERS: &[&str] = &["tape", "ava", "node:test", "test"];
 
+/// Whether admission models `source` (a package name) as a test runner whose
+/// registrations it reads: its runner modules, the default-export runners and
+/// the `tap` family (#16962; the one list the unrecognised-runner downgrade
+/// consults).
+pub(super) fn models_runner_source(source: &str) -> bool {
+    RUNNER_MODULES.contains(&source)
+        || DEFAULT_TEST_RUNNERS.contains(&source)
+        || source == "tap"
+        || source.starts_with("@tapjs/")
+}
+
 const RUNNER_MODULES: &[&str] = &[
     "vitest",
     "@playwright/test",
@@ -1670,13 +1681,25 @@ enum RegistrationKind {
     Describe,
 }
 
-/// A registration callee's root, its factory call (`.each(table)`) and whether
-/// it is a Playwright suite.
+/// A registration callee's root, its factory call (`.each(table)`) and the
+/// member it reaches through.
 type RegistrationShape<'a, 'b> = (
     &'b Expression<'a>,
     Option<(&'b str, &'b [Argument<'a>])>,
-    bool,
+    RootMember,
 );
+
+/// The member of the root a registration callee reaches through.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RootMember {
+    /// The root itself, optionally with modifiers (`test(..)`, `it.only(..)`).
+    None,
+    /// Playwright's `test.describe(...)`, a suite.
+    PlaywrightDescribe,
+    /// `runner.test(...)` / `runner.it(...)` with no modifier: a test only
+    /// when `runner` is `node:test`'s default export (#20187).
+    NodeTestMember,
+}
 
 /// The root, factory call and Playwright-suite flag of a registration callee,
 /// or `None` when the callee is not a registration chain.
@@ -1685,7 +1708,7 @@ fn registration_shape<'a, 'b>(
 ) -> Option<RegistrationShape<'a, 'b>> {
     // Playwright's `test.describe(...)`: a suite spelled as a member of the
     // `test` root rather than as a `describe` root of its own.
-    let mut playwright_describe = false;
+    let mut member = RootMember::None;
     let (root, factory) = match call.callee.get_inner_expression() {
         // `test.each(table)(...)`, `test.skipIf(cond)(...)`.
         Expression::CallExpression(factory) => {
@@ -1705,21 +1728,26 @@ fn registration_shape<'a, 'b>(
             let (root, segments) = static_chain(other)?;
             let modifiers = match segments.split_first() {
                 Some((&"describe", rest)) => {
-                    playwright_describe = true;
+                    member = RootMember::PlaywrightDescribe;
                     rest
+                }
+                // `node:test`'s `t.test(...)` / `t.it(...)`, bare only.
+                Some((&("test" | "it"), [])) => {
+                    member = RootMember::NodeTestMember;
+                    &[][..]
                 }
                 _ => &segments[..],
             };
             if !modifiers.iter().all(|segment| {
                 REGISTRATION_MODIFIERS.contains(segment)
-                    || (playwright_describe && *segment == "parallel")
+                    || (member == RootMember::PlaywrightDescribe && *segment == "parallel")
             }) {
                 return None;
             }
             (root, None)
         }
     };
-    Some((root, factory, playwright_describe))
+    Some((root, factory, member))
 }
 
 /// A recognized `test`/`describe` registration call.
@@ -1834,12 +1862,20 @@ impl<'c> Scan<'c> {
                 table: false,
             });
         }
-        let (root, factory, playwright_describe) = registration_shape(call)?;
+        let (root, factory, member) = registration_shape(call)?;
         let Expression::Identifier(root) = root else {
             return None;
         };
         let kind = match self.resolve(root.name.as_str()) {
-            Name::Global => registration_kind(root.name.as_str())?,
+            Name::Global if member != RootMember::NodeTestMember => {
+                registration_kind(root.name.as_str())?
+            }
+            // `t.test(...)` registers a test only on `node:test`'s default
+            // export, `require('node:test')` or `import t from 'node:test'`.
+            Name::Import(import) if member == RootMember::NodeTestMember => (import.source
+                == "node:test"
+                && matches!(import.imported.as_deref(), Some("default") | None))
+            .then_some(RegistrationKind::Test)?,
             Name::Import(import) if self.context.import_class(import) == ImportClass::Runner => {
                 // tap.test has no Jest-style .only/.each registration API.
                 if import.source == "tap"
@@ -1858,7 +1894,7 @@ impl<'c> Scan<'c> {
             }
             _ => return None,
         };
-        let kind = if playwright_describe {
+        let kind = if member == RootMember::PlaywrightDescribe {
             (kind == RegistrationKind::Test).then_some(RegistrationKind::Describe)?
         } else {
             kind
