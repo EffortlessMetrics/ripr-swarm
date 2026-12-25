@@ -72,6 +72,8 @@ fn finding(files: &[(&str, &str)]) -> Result<(ExposureClass, String, usize), Str
 
 const REDUCERS: &str = "def dot(left, right):\n    return left + \"NEW\" + right\n";
 
+const CALLED: &str = "class Base:\n    def __call__(self, left, right):\n        return self._join(left, right)\n\n    def _join(self, left, right):\n        return left + \"NEW\" + right\n";
+
 #[test]
 fn a_function_that_tested_code_leads_to_names_the_test() -> Result<(), String> {
     let cases: &[(&str, &[(&str, &str)], &str, &str)] = &[
@@ -132,6 +134,22 @@ fn a_function_that_tested_code_leads_to_names_the_test() -> Result<(), String> {
             "tests/test_app.py",
             "app_fixture",
         ),
+        (
+            "a method that `__call__` runs for a subclass",
+            &[
+                ("reducers.py", CALLED),
+                (
+                    "core.py",
+                    "from reducers import Base\n\n\nclass Dots(Base):\n    sep = \".\"\n\n\ndef flatten(name):\n    reduce = {\"dot\": Dots}[name]\n    return reduce()(\"a\", \"b\")\n",
+                ),
+                (
+                    "test_core.py",
+                    "import core\n\n\ndef test_flatten():\n    assert core.flatten(\"dot\") == \"a.b\"\n",
+                ),
+            ],
+            "test_core.py",
+            "flatten",
+        ),
     ];
     for (name, files, test, caller) in cases {
         let (class, missing, related) = finding(files)?;
@@ -181,6 +199,17 @@ fn a_function_no_tested_code_names_keeps_no_test_path() -> Result<(), String> {
                 (
                     "core.py",
                     "from reducers import dot\n\n\ndef flatten(dot):\n    return dot\n",
+                ),
+                test,
+            ],
+        ),
+        (
+            "the subclass in use has a method of its own",
+            &[
+                ("reducers.py", CALLED),
+                (
+                    "core.py",
+                    "from reducers import Base\n\n\nclass Dots(Base):\n    def _join(self, left, right):\n        return \"a.b\"\n\n\ndef flatten(name):\n    return Dots()(\"a\", \"b\")\n",
                 ),
                 test,
             ],

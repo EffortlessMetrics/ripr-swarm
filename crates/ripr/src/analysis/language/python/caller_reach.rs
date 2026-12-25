@@ -185,11 +185,10 @@ impl<'a> CallerReachIndex<'a> {
         }
         let mut path = owner.qualified_name.split('.');
         let name = path.next()?.to_string();
-        // Python runs a dunder method for whoever uses the class.
         let member = path
             .next()
             .filter(|_| !owner.class_path.is_empty())
-            .filter(|member| !member.starts_with("__"))
+            .filter(|member| !is_dunder(member))
             .map(str::to_string);
         let start = Place {
             file: owner.file.clone(),
@@ -203,17 +202,11 @@ impl<'a> CallerReachIndex<'a> {
         let words = path_words(&owner.file);
         while let Some(place) = queue.pop_front() {
             let mut tests = Vec::new();
-            // Methods on the way that call each other on `self`: a subclass that
-            // replaces one of them runs its own.
+            // Methods on the way: a subclass that replaces one runs its own.
             let mut own = BTreeSet::new();
             let mut at = Some(&place);
             while let Some(step) = at {
-                match &step.member {
-                    Some(member) if step.file == place.file && step.name == place.name => {
-                        own.insert(member.clone());
-                    }
-                    _ => break,
-                }
+                own.extend(step.member.clone());
                 at = seen.get(step).and_then(Option::as_ref);
             }
             for next in self.users(&place, &own)? {
@@ -391,7 +384,7 @@ impl<'a> CallerReachIndex<'a> {
                         .is_none_or(|member| uses.attributes.contains(member))
                     || local == bound && uses.bare.contains(bound))
         };
-        self.each_using(module, file, &reads, users);
+        self.each_using(module, file, &reads, &|_| false, users);
     }
 
     /// Definitions of `file` that use one of its names.
@@ -399,11 +392,10 @@ impl<'a> CallerReachIndex<'a> {
         for defined in &module.definitions {
             // `def b(self): self.a()` of the class, and of one that extends it.
             let own = defined.name == name.local;
-            let inherits = defined.extends.iter().any(|base| base == name.local)
-                && !defined
-                    .members
-                    .iter()
-                    .any(|(key, _)| name.own.contains(key));
+            let inherits = defined.extends.iter().any(|base| base == name.local);
+            if inherits && name.replaced_by(defined) {
+                continue;
+            }
             if let Some(member) = name.member.filter(|_| own || inherits) {
                 users.extend(
                     defined
@@ -423,7 +415,10 @@ impl<'a> CallerReachIndex<'a> {
                     .member
                     .is_none_or(|member| uses.attributes.contains(member))
         };
-        self.each_using(module, file, &reads, users);
+        let replaced = |defined: &Defined| {
+            defined.extends.iter().any(|base| base == name.local) && name.replaced_by(defined)
+        };
+        self.each_using(module, file, &reads, &replaced, users);
     }
 
     fn each_using(
@@ -431,10 +426,11 @@ impl<'a> CallerReachIndex<'a> {
         module: &ModuleNames,
         file: &Path,
         reads: &dyn Fn(&Uses) -> bool,
+        skipped: &dyn Fn(&Defined) -> bool,
         users: &mut Vec<User>,
     ) {
         let mut used = reads(&module.loose);
-        for defined in &module.definitions {
+        for defined in module.definitions.iter().filter(|it| !skipped(it)) {
             if reads(&defined.uses) {
                 used = true;
                 users.push(place_in(file, &defined.name, None));
@@ -442,8 +438,7 @@ impl<'a> CallerReachIndex<'a> {
             for (key, uses) in &defined.members {
                 if reads(uses) {
                     used = true;
-                    let member = Some(key.as_str()).filter(|key| !key.starts_with("__"));
-                    users.push(place_in(file, &defined.name, member));
+                    users.push(place_in(file, &defined.name, Some(key)));
                 }
             }
         }
@@ -481,8 +476,14 @@ impl<'a> CallerReachIndex<'a> {
 struct Name<'n> {
     local: &'n str,
     member: Option<&'n str>,
-    /// `member` and the methods of the same class it was reached from.
+    /// `member` and the methods it was reached from.
     own: &'n BTreeSet<String>,
+}
+
+impl Name<'_> {
+    fn replaced_by(&self, class: &Defined) -> bool {
+        class.members.iter().any(|(key, _)| self.own.contains(key))
+    }
 }
 
 enum User {
@@ -490,11 +491,16 @@ enum User {
     Place(Place),
 }
 
+/// Python runs a dunder method for whoever uses the class.
+fn is_dunder(name: &str) -> bool {
+    name.starts_with("__") && name.ends_with("__")
+}
+
 fn place_in(file: &Path, name: &str, member: Option<&str>) -> User {
     User::Place(Place {
         file: file.to_path_buf(),
         name: name.to_string(),
-        member: member.map(str::to_string),
+        member: member.filter(|name| !is_dunder(name)).map(str::to_string),
         owner: false,
     })
 }
@@ -714,7 +720,7 @@ fn defined_function(
     let mut uses = Uses::of(std::slice::from_ref(statement));
     let fixture = decorators
         .iter()
-        .find_map(|decorator| fixture_name(decorator))
+        .find_map(fixture_name)
         .map(|named| named.unwrap_or_else(|| name.to_string()));
     if fixture.is_some() {
         uses.fixtures.extend(parameter_names(arguments));
