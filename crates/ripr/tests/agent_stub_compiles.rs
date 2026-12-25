@@ -2541,7 +2541,7 @@ fn limited_journey_hidden_predicate_ambiguity_keeps_identity_and_refuses_stale_b
     std::fs::write(&diff, format!("{previous}diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -2 +2 @@\n-    n + 1\n+    n + 2\n")).map_err(|error| error.to_string())?;
     let stale = check_human(root, &diff)?;
     assert!(
-        stale.contains("kind: predicate"),
+        stale.contains("- ./src/lib.rs:2 ("),
         "the stale control must retain its hidden subject: {stale}"
     );
     assert!(
