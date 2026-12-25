@@ -1,0 +1,53 @@
+{
+  "subject_id": "authored-ts-real-list-difference",
+  "origin": "authored",
+  "version_label": "authored@40ccb2a9",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "package.json",
+      "sha256": "bb20a99d0e8f15159b4523c30321716bc890a563ba3fc1633b544c26ff2fae53"
+    },
+    {
+      "path": "ripr.toml",
+      "sha256": "27f3758ca9cce54d063a7f0daddc95f0940433563d4869a9e5a7c622ae961381"
+    },
+    {
+      "path": "src/inOneListBy.spec.ts",
+      "sha256": "ed17f4b29056edd8c39d816d410d2ef9ac53fb592cdb32bee027c880358c1898"
+    },
+    {
+      "path": "src/inOneListBy.ts",
+      "sha256": "a1a3de9e52fde00656b62b89970d0d192a02954097548cc537bd62b0544bf1a2"
+    },
+    {
+      "path": "src/inOneListWith.spec.ts",
+      "sha256": "d453a51ff1e1db38f64dfab7bc006f7498901d06368449ca5dbbf252f627d2da"
+    },
+    {
+      "path": "src/inOneListWith.ts",
+      "sha256": "d39affdcbff098bc0bde47ecc858693c9a54a22842c6ba17bfc80a40de57f06e"
+    },
+    {
+      "path": "src/last.ts",
+      "sha256": "1d5009211d10ab0cc667808d66d6d089f63f06d997d3223a0c90c0eeacf3d7ce"
+    },
+    {
+      "path": "src/positiveZero.ts",
+      "sha256": "5ec7032bef4e93733b0d42649366be3c7907e5485fa4ea4a1da5c3b1e8e179ff"
+    },
+    {
+      "path": "src/uniqueWith.ts",
+      "sha256": "e3d9d3fb568a356b4e8baeb5093593a60e258abfa4f1737a32063e91edc91397"
+    },
+    {
+      "path": "src/withoutWith.ts",
+      "sha256": "8594baf83d2a3a5cbb6485f0b922b2651fe433cb9aceda3a50bf4eb4cd54f077"
+    },
+    {
+      "path": "tsconfig.json",
+      "sha256": "a1c267bb50892832967c59918948b2de917921855bc1b806c42509a368b31572"
+    }
+  ]
+}

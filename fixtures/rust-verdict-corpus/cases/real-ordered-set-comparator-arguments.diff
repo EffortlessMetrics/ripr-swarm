@@ -1,0 +1,56 @@
+diff --git a/src/set.rs b/src/set.rs
+index 22f99c7..93ac036 100644
+--- a/src/set.rs
++++ b/src/set.rs
+@@ -47,6 +47,51 @@ impl<T: Eq> OrderedSet<T> {
+         self.map.index_of(value)
+     }
+ 
++    /// Moves the `index`-th smallest value to `index`, smaller ones before it.
++    ///
++    /// # Panics
++    ///
++    /// Panics when `index >= self.len()`.
++    pub fn select_nth(&mut self, index: usize) -> (Part<'_, T>, &T, Part<'_, T>)
++    where
++        T: Ord,
++    {
++        self.select_nth_by(index, |v1, v2| v1.cmp(v2))
++    }
++
++    /// Like `select_nth`, ordered by `compare`.
++    pub fn select_nth_by<F>(&mut self, index: usize, mut compare: F) -> (Part<'_, T>, &T, Part<'_, T>)
++    where
++        F: FnMut(&T, &T) -> Ordering,
++    {
++        let (low, at, high) = self
++            .map
++            .select_nth_by(index, |v1, _, v2, _| compare(v1, v2));
++
++        (
++            Part::from_entries(&low.entries),
++            at.0,
++            Part::from_entries(&high.entries),
++        )
++    }
++
++    /// Like `select_nth`, ordered by the key that `sort_key` returns.
++    pub fn select_nth_by_key<K, F>(&mut self, index: usize, mut sort_key: F) -> (Part<'_, T>, &T, Part<'_, T>)
++    where
++        K: Ord,
++        F: FnMut(&T) -> K,
++    {
++        let (low, middle, high) = self
++            .map
++            .select_nth_by_key(index, move |v, _| sort_key(v));
++
++        (
++            Part::from_entries(&low.entries),
++            middle.0,
++            Part::from_entries(&high.entries),
++        )
++    }
++
+     /// The values in insertion order.
+     pub fn iter(&self) -> impl Iterator<Item = &T> {
+         self.map.keys()

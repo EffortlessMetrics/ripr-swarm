@@ -1,0 +1,40 @@
+diff --git a/src/saved.ts b/src/saved.ts
+index 14f26fb..e3cb25e 100644
+--- a/src/saved.ts
++++ b/src/saved.ts
+@@ -40,18 +40,27 @@ const savedImpl: SavedImpl = (initial, options) => {
+         }
+         afterLoad?.(value, undefined)
+       })
+-      .catch((e: Error) => {
+-        // Stop if a newer load has started
+-        if (currentVersion !== loadVersion) {
+-          return
+-        }
+-        afterLoad?.(undefined, e)
+-      })
++      .then(
++        () => undefined,
++        (e: unknown) => {
++          // Stop if a newer load has started
++          if (currentVersion !== loadVersion) {
++            return
++          }
++          afterLoad?.(undefined, e)
++        },
++      )
+   }
+ 
+   return {
+     get: () => value,
+-    reload: async () => load(),
++    reload: () => {
++      try {
++        return Promise.resolve(load())
++      } catch (error) {
++        return Promise.reject(error)
++      }
++    },
+   }
+ }
+ 

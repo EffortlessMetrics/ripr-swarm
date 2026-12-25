@@ -1,0 +1,44 @@
+{
+  "case_id": "real-section-reference-only-in-commands",
+  "subject_id": "authored-py-real-section-reference",
+  "diff": "cases/real-section-reference-only-in-commands.diff",
+  "anchor": {
+    "file": "settings_refs/replace.py",
+    "line": 26
+  },
+  "edit_kind": "behavior_preserving_rewrite",
+  "behavior_family": "boundary_predicate",
+  "test_shape": "pytest_fixture_indirect_owner",
+  "hard_case": "Reduced from tox pull request 4791 (`_load_from_sources`), one of the changes on 30 real pull requests (#21212) that no test in the project catches. The diff keeps the shape of the pull request.",
+  "truth": {
+    "state": "not_discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "python -m pytest -q -p no:cacheprovider",
+    "toolchain": "Python 3.13.18, pytest 9.1.1, x86_64-linux",
+    "mutants": [
+      {
+        "replacement": "`and self.command` is removed",
+        "mutated_line": "",
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "not equivalent: with command=False, \"{[b]command}\" gives \"a  b\" instead of \"a b\"; a scratch test of that call fails on the mutant"
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "gap",
+    "acceptable_verdicts": [
+      "gap",
+      "limited"
+    ]
+  },
+  "reasoning": "The tests reach this branch through Settings.get with command=True only, so dropping the condition passes.",
+  "labeling_observation": {
+    "ripr_commit": "7746df14",
+    "full_checkout_verdict": "limited",
+    "full_checkout_classifications": [
+      "no_static_path"
+    ],
+    "excerpt_parity": "matched"
+  }
+}

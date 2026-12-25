@@ -1,0 +1,45 @@
+{
+  "subject_id": "authored-py-real-section-reference",
+  "origin": "authored",
+  "version_label": "authored@40ccb2a9",
+  "license": "MIT OR Apache-2.0",
+  "shared_corpus": null,
+  "retained_files": [
+    {
+      "path": "pyproject.toml",
+      "sha256": "58d21e909892515f66cab5c53ca0a0bb85f014a2181b0c3eb88224048ccac058"
+    },
+    {
+      "path": "settings_refs/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "settings_refs/reference.py",
+      "sha256": "7484dc344c0a1c89ad37d51f49aa3396dda71a36e8eae5c5e04390af14e3e01f"
+    },
+    {
+      "path": "settings_refs/replace.py",
+      "sha256": "a97dd6b76a57a08a4ffcfc72b74f8440a54366f7e3479feec048addd19971b75"
+    },
+    {
+      "path": "settings_refs/section.py",
+      "sha256": "0f181a1b6891baa83ee5e5f59fb5400a1e8e7e510bfada64c49cc8f5721e68cc"
+    },
+    {
+      "path": "settings_refs/settings.py",
+      "sha256": "bca74a46c3f7a5f12fcc2e99b84ca7805f4b6b69d42efad67ca8b56fad6231dc"
+    },
+    {
+      "path": "settings_refs/text.py",
+      "sha256": "24784638fe15c9a419e5ece0fc60439accd9c0b72ca3bc2753c9412b6f72bc9f"
+    },
+    {
+      "path": "tests/__init__.py",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "path": "tests/test_settings.py",
+      "sha256": "c2f07f789364b8503fbc9bc81f2294b4e4d1f5db1f91bfd610dc3a1bea275828"
+    }
+  ]
+}
