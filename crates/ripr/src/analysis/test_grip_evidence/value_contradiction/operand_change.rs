@@ -92,7 +92,7 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
             .collect(),
         owner: None,
         test_body: test.body.as_str(),
-        assertion_at: single_occurrence(test.body.as_str(), oracle_text.trim()),
+        assertion: oracle_text.trim(),
         initializers: RefCell::default(),
         helper_ignores_argument: files.helper_ignores_argument,
     };
@@ -339,8 +339,8 @@ struct Reading<'a> {
     wrappers: Vec<Option<Wrapper>>,
     owner: Option<OwnerVersions>,
     test_body: &'a str,
-    /// Where the assertion starts, when its text occurs once in the body.
-    assertion_at: Option<usize>,
+    /// The assertion's text, read where it occurs once in the body.
+    assertion: &'a str,
     /// Each local's initializer, read once.
     initializers: RefCell<BTreeMap<String, Option<String>>>,
     helper_ignores_argument: &'a dyn Fn(&str) -> bool,
@@ -376,7 +376,7 @@ impl Reading<'_> {
             return known.clone();
         }
         let read = || {
-            let at = self.assertion_at?;
+            let at = single_occurrence(self.test_body, self.assertion)?;
             (!self.test_body.contains("#[cfg")
                 && test_has_one_immutable_let_before(self.test_body, name, at))
             .then(|| let_initializer_at(self.test_body, name, Some(at)))?

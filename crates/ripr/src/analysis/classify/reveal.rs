@@ -6877,9 +6877,22 @@ fn has_word(text: &str, word: &str) -> bool {
 /// binding after the assertion also refuses the sibling exclusion. Closure
 /// parameters and `for`/`match` binders are not read here.
 pub(in crate::analysis) fn test_body_shadows_owner(test: &TestSummary, owner: &str) -> bool {
+    use crate::analysis::body_memo::BodyMemo;
     use crate::analysis::extract::ShadowAuthority;
-    let masked = crate::analysis::extract::mask_comments_and_strings(&test.body);
-    ShadowAuthority::LexicalMaskedBody.body_shadows_callee_at_line(&masked, owner, usize::MAX)
+    thread_local! {
+        static LEXICAL_SHADOWS: BodyMemo<bool> = const { BodyMemo::new() };
+    }
+    let lexical = LEXICAL_SHADOWS.with(|memo| {
+        memo.get_or_read(&test.body, owner, || {
+            let masked = crate::analysis::extract::mask_comments_and_strings(&test.body);
+            ShadowAuthority::LexicalMaskedBody.body_shadows_callee_at_line(
+                &masked,
+                owner,
+                usize::MAX,
+            )
+        })
+    });
+    lexical
         || ShadowAuthority::ParserBodyFacts {
             nested_fn_names: &test.nested_fn_names,
             let_bindings: &test.let_bindings,

@@ -27,6 +27,7 @@
 //! literal integer arguments. Only a completed, consistent boolean fold may
 //! pass that new pin's consistency gate; unknown is never promotion evidence.
 
+use crate::analysis::body_memo::BodyMemo;
 use crate::analysis::classify::oracle_owner_call_is_shadowed;
 use crate::analysis::extract::{equality_assertion_arguments, outer_assertion_condition};
 use crate::analysis::facts::TestFact as TestSummary;
@@ -2492,15 +2493,26 @@ struct ResolvedOperand {
 /// (`let got = got.unwrap();`) is not resolved. Without a single anchor, only
 /// a sole plain binding resolves, as before.
 fn let_initializer(body: &str, name: &str, assertion: &str) -> Option<String> {
+    // Most operands are calls or literals: finding the assertion reads the
+    // whole body, so only a name asks for it.
+    if !is_local_name(name) {
+        return None;
+    }
     let_initializer_at(body, name, single_occurrence(body, assertion.trim()))
 }
 
-fn let_initializer_at(body: &str, name: &str, anchor: Option<usize>) -> Option<String> {
-    if name.is_empty()
-        || !name
+/// Whether `text` can be the name of a local: a literal such as `10` is
+/// spelled with the same characters, and nothing binds it.
+fn is_local_name(text: &str) -> bool {
+    !text.is_empty()
+        && !text.starts_with(|ch: char| ch.is_ascii_digit())
+        && text
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-    {
+}
+
+fn let_initializer_at(body: &str, name: &str, anchor: Option<usize>) -> Option<String> {
+    if !is_local_name(name) {
         return None;
     }
     // A later `name = ..`, `name += ..` or `&mut name` changes the compared
@@ -3037,45 +3049,66 @@ fn owner_name_rebinds_in_test(
 }
 
 fn body_declares_same_name_fn(test: &TestSummary, owner_name: &str) -> bool {
-    use ra_ap_syntax::{ast, ast::HasName};
-    let Some(parse) = crate::analysis::syntax::parse_clean_source_file_memoized(test.body.as_str())
-    else {
-        return false;
-    };
-    parse.tree().syntax().descendants().any(|node| {
-        ast::Fn::cast(node)
-            .and_then(|function| function.name())
-            .is_some_and(|declared| declared.text() == owner_name)
-    })
+    same_name_items(&test.body, owner_name).declares_fn
 }
 
 /// Whether the test body holds a `use` item naming `owner_name`
 /// (`use crate::rival::f;` in a nested block) or a glob import: the bare
 /// call may then name the imported function, not the owner.
 fn body_imports_same_name(test: &TestSummary, owner_name: &str) -> bool {
-    let Some(parse) = crate::analysis::syntax::parse_clean_source_file_memoized(test.body.as_str())
-    else {
-        // An unparsed body cannot show that no import rebinds the name.
-        return true;
+    same_name_items(&test.body, owner_name).rebinds
+}
+
+/// What a test body's own items and patterns do with one owner name.
+#[derive(Clone, Copy)]
+struct SameNameItems {
+    /// A nested `fn` declares the name.
+    declares_fn: bool,
+    /// An import, constant, static or pattern may bind the name.
+    rebinds: bool,
+}
+
+thread_local! {
+    static SAME_NAME_ITEMS: BodyMemo<SameNameItems> = const { BodyMemo::new() };
+}
+
+fn same_name_items(body: &str, owner_name: &str) -> SameNameItems {
+    SAME_NAME_ITEMS
+        .with(|memo| memo.get_or_read(body, owner_name, || walk_same_name_items(body, owner_name)))
+}
+
+fn walk_same_name_items(body: &str, owner_name: &str) -> SameNameItems {
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file_memoized(body) else {
+        return SameNameItems {
+            declares_fn: false,
+            // An unparsed body cannot show that no import rebinds the name.
+            rebinds: true,
+        };
     };
     let names_owner = |name: Option<ast::Name>| name.is_some_and(|name| name.text() == owner_name);
-    parse.tree().syntax().descendants().any(|node| {
-        if let Some(item) = ast::Use::cast(node.clone()) {
+    let mut items = SameNameItems {
+        declares_fn: false,
+        rebinds: false,
+    };
+    for node in parse.tree().syntax().descendants() {
+        if let Some(item) = ast::Fn::cast(node.clone()) {
+            items.declares_fn |= names_owner(item.name());
+        } else if let Some(item) = ast::Use::cast(node.clone()) {
             let text = item.syntax().text().to_string();
             // A glob (`use crate::rival::*;`) may bring in the name too.
-            return text.contains('*') || count_name_tokens(&text, owner_name) > 0;
-        }
+            items.rebinds |= text.contains('*') || count_name_tokens(&text, owner_name) > 0;
         // Any other local binding of the name (`const f: fn(u32) -> u32 =
         // ..`, a `static`, a closure parameter or a pattern) makes a later
         // `f(..)` call something the fold does not evaluate.
-        if let Some(item) = ast::Const::cast(node.clone()) {
-            return names_owner(item.name());
+        } else if let Some(item) = ast::Const::cast(node.clone()) {
+            items.rebinds |= names_owner(item.name());
+        } else if let Some(item) = ast::Static::cast(node.clone()) {
+            items.rebinds |= names_owner(item.name());
+        } else if let Some(pat) = ast::IdentPat::cast(node) {
+            items.rebinds |= names_owner(pat.name());
         }
-        if let Some(item) = ast::Static::cast(node.clone()) {
-            return names_owner(item.name());
-        }
-        ast::IdentPat::cast(node).is_some_and(|pat| names_owner(pat.name()))
-    })
+    }
+    items
 }
 
 /// Which equality macro family the assertion uses and its first operands.

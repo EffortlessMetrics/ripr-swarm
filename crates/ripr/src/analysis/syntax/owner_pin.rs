@@ -12030,6 +12030,11 @@ fn table_column_with(
     if !(fn_text.contains("for") || fn_text.contains('|')) || !fn_text.contains(name) {
         return None;
     }
+    // Asked for every argument name of a test: settle an unbound or rebound
+    // name from the shared reading before walking the test again.
+    if super::fn_name_binding_count(fn_text, name) != Some(1) {
+        return None;
+    }
     let parse = parse_clean_source_file(fn_text)?;
     let function = parse
         .tree()

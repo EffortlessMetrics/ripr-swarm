@@ -2544,6 +2544,9 @@ fn custom_macro_lines(source: &str) -> std::collections::BTreeSet<usize> {
         found
     };
     let mut names: Vec<String> = Vec::new();
+    // Asked once per name: the answer reads the whole file, and a long test
+    // invokes `assert_eq!` on every line.
+    let mut rebinds: std::collections::BTreeMap<&str, bool> = std::collections::BTreeMap::new();
     let bytes = masked.as_bytes();
     let mut at = 0usize;
     while at < bytes.len() {
@@ -2570,7 +2573,9 @@ fn custom_macro_lines(source: &str) -> std::collections::BTreeSet<usize> {
                 && !SPACING_NEUTRAL_MACROS.contains(&name)
                 || defined.iter().any(|local| local == name)
                 || (SPACING_NEUTRAL_MACROS.contains(&name)
-                    && may_rebind_standard_macro(&masked, name)))
+                    && *rebinds
+                        .entry(name)
+                        .or_insert_with(|| may_rebind_standard_macro(&masked, name))))
             && !names.iter().any(|seen| seen == name)
         {
             names.push(name.to_string());

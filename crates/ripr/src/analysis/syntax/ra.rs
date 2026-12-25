@@ -24,8 +24,9 @@ use probe_shapes::extract_parser_probe_shapes;
 #[cfg(test)]
 mod probe_shape_walk_tests;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use super::module_tree::{block_inline_modules, enclosing_inline_modules};
@@ -48,6 +49,7 @@ use super::{
     NameScope, RaRustSyntaxAdapter, RustSyntaxAdapter, SyntaxNodeFact, TextRange, UseBinding,
     name_scope::path_segments, name_scope_for_items, parse_clean_source_file, rust_nesting_refusal,
 };
+use crate::analysis::body_memo::BodyMemo;
 use crate::analysis::facts::probe_shape_position;
 use crate::analysis::rust_index::{
     FunctionFact, LazyDecls, OracleFact, ProbeShapeFact, ProbeShapeKind, SharedFactSlice,
@@ -773,24 +775,49 @@ pub(crate) fn fn_name_binding_count(fn_text: &str, name: &str) -> Option<usize> 
 /// As above, except a pattern after `at` cannot bind the name at that site.
 /// Item bindings remain visible throughout their block.
 pub(crate) fn fn_name_binding_count_before(fn_text: &str, name: &str, at: usize) -> Option<usize> {
+    thread_local! {
+        static BINDINGS: BodyMemo<Option<Rc<FnNameBindings>>> = const { BodyMemo::new() };
+    }
+    let bindings = BINDINGS
+        .with(|memo| memo.get_or_read(fn_text, "", || fn_name_bindings(fn_text).map(Rc::new)))?;
+    Some(bindings.get(name).map_or(0, |sites| {
+        sites
+            .iter()
+            .filter(|pattern| pattern.is_none_or(|start| start < at))
+            .count()
+    }))
+}
+
+/// Every name bound inside a function: per name, one entry per binding, with
+/// the start of the pattern when an identifier pattern binds it.
+type FnNameBindings = HashMap<String, Vec<Option<usize>>>;
+
+/// The bindings of the first `fn` item in `fn_text`, read in one walk. A long
+/// test is asked about each of its locals, and a walk per name made its cost
+/// grow with the square of its length.
+fn fn_name_bindings(fn_text: &str) -> Option<FnNameBindings> {
     let parse = parse_clean_source_file(fn_text)?;
     let function = parse
         .tree()
         .syntax()
         .descendants()
         .find_map(ast::Fn::cast)?;
-    Some(
-        function
-            .syntax()
-            .descendants()
-            .filter(|node| node != function.syntax())
-            .filter(|node| {
-                !ast::IdentPat::can_cast(node.kind()) || usize::from(node.text_range().start()) < at
-            })
-            .filter_map(|node| ast::AnyHasName::cast(node).and_then(|named| named.name()))
-            .filter(|bound| bound.text() == name)
-            .count(),
-    )
+    let mut bindings = FnNameBindings::new();
+    for node in function
+        .syntax()
+        .descendants()
+        .filter(|node| node != function.syntax())
+    {
+        let pattern =
+            ast::IdentPat::can_cast(node.kind()).then(|| usize::from(node.text_range().start()));
+        if let Some(name) = ast::AnyHasName::cast(node).and_then(|named| named.name()) {
+            bindings
+                .entry(name.text().to_string())
+                .or_default()
+                .push(pattern);
+        }
+    }
+    Some(bindings)
 }
 
 /// Whether a macro path names the standard `include!` builtin (including `r#include`
