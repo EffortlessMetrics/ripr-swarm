@@ -1,0 +1,24 @@
+{
+  "id": "ts_blind_test_with_tested_caller",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_blind_test_with_tested_caller",
+  "vector": "a_blind_direct_test_beside_a_test_of_a_caller",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "static_unknown"
+    }
+  ]
+}

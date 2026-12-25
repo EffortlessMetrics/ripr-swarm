@@ -47,6 +47,7 @@ const PROXIMITY_REACH_OF_TESTED_CALLER_NOTE: &str = "Related tests share only a 
 
 mod side_flip;
 mod tuple_match;
+mod wrapper_operand;
 pub(in crate::analysis) use tuple_match::assertion_namespace_verified;
 
 pub(super) const PROPAGATION_BOUNDARY_UNVERIFIED: &str =
@@ -1351,6 +1352,7 @@ impl ClassifiedProbeEvidence {
                     context.index,
                     old,
                     context.owner_file_changed_lines.as_deref(),
+                    context.owner_old_body.as_deref(),
                 )?
                 .with_float_tail_sole_change(
                     context
@@ -1375,17 +1377,21 @@ impl ClassifiedProbeEvidence {
                     context.owner_suffix_unchanged,
                 )
             })
-            .filter(|pin| {
-                // #17305: the new text of the owner's only changed line.
+            .and_then(|pin| {
+                // #17305: the old text and position of the owner's only changed line.
                 let sole_change = context
                     .owner_sole_change
                     .as_deref()
                     .zip(context.owner_fn)
                     .and_then(|(old, owner)| {
                         let line = context.probe.location.line.checked_sub(owner.start_line)?;
-                        Some((old, owner.body.lines().nth(line)?))
+                        Some((owner, line, old))
                     });
-                pin.err_variant_old_owner_established(context.owner_removes_unpaired, sole_change)
+                pin.with_err_variant_old_owner(
+                    context.owner_removes_unpaired,
+                    sole_change,
+                    context.index,
+                )
             });
         // RIPR-SPEC-0229: which owner-call input selects a changed arm.
         // A same-named function elsewhere (a trait method on another enum
@@ -1595,7 +1601,7 @@ impl ClassifiedProbeEvidence {
         // from the workspace's indexed functions. Both package scopes must
         // resolve; an unscopable side (single-crate relative paths, absolute
         // paths) keeps today's behavior.
-        let cross_package_defeats = |test: &TestSummary, callee: &str| {
+        let cross_package_name_defeats = |test: &TestSummary, callee: &str| {
             memoized_file_defeat(&package_defeats_by_file, &test.file, callee, || {
                 let Some(test_package) = package_prefix(&test.file) else {
                     return false;
@@ -1611,6 +1617,66 @@ impl ClassifiedProbeEvidence {
                         && package_prefix(&function.file).as_deref() == Some(test_package.as_str())
                 })
             })
+        };
+        // #8116 (review 5817339252): the structural lookup above is shared per
+        // (file, callee), but the SCIP lift reads this test's own calls, so it
+        // is evaluated per test and never enters the file memo.
+        let cross_package_defeats = |test: &TestSummary, callee: &str| {
+            if !cross_package_name_defeats(test, callee) {
+                return false;
+            }
+            // #8116 (review 5783736897): the defeat lifts only when every
+            // same-named call in the test resolves to the owner, matching
+            // `scip_reference_admits_owner_call`. One call that binds a
+            // local function keeps the defeat, whatever order it appears.
+            if let (Some(bindings), Some(root), Some(owner)) = (
+                context.scip_bindings,
+                context.workspace_root,
+                context.owner_fn,
+            ) && test.calls.iter().any(|call| call.name == callee)
+                && test
+                    .calls
+                    .iter()
+                    .filter(|call| call.name == callee)
+                    .all(|call| {
+                        let Some(owner_range) = context
+                            .index
+                            .files()
+                            .get(&owner.file)
+                            .and_then(|facts| owner.body.range_in(&facts.data().source))
+                        else {
+                            return false;
+                        };
+                        let Some(source_line) =
+                            context.index.files().get(&test.file).and_then(|facts| {
+                                call.line
+                                    .checked_sub(1)
+                                    .and_then(|line| facts.data().source.lines().nth(line))
+                            })
+                        else {
+                            return false;
+                        };
+                        let same_line_count = test
+                            .calls
+                            .iter()
+                            .filter(|other| other.name == callee && other.line == call.line)
+                            .count();
+                        bindings.call_resolves_to_owner(
+                            root,
+                            &test.file,
+                            call.line,
+                            source_line,
+                            callee,
+                            &owner.file,
+                            &owner.name,
+                            owner_range,
+                            same_line_count,
+                        )
+                    })
+            {
+                return false;
+            }
+            true
         };
         // #15274: a value arm of a one-line tail `if` sits on its condition's
         // line, where the branch-selection readers (tuple guard, agreeing
@@ -1640,7 +1706,29 @@ impl ClassifiedProbeEvidence {
                 Some(PropagationWitnessDiagnostic::Valid(witness))
                     if witness.limitations.iter().any(|limit| limit == "result_map_callback_payload")
             );
+        // #17829: a loop over a literal range runs, but a call that reads its
+        // variable observes the change only where the two versions differ.
+        let range_input_baseline = std::cell::OnceCell::new();
+        let range_input_may_pin = |test: &TestSummary, assertion: &OracleFact| {
+            let baseline = range_input_baseline.get_or_init(|| {
+                let old = context.owner_sole_change.as_deref()?;
+                let owner = context.owner_fn?;
+                let changed = context.probe.location.line.checked_sub(owner.start_line)?;
+                let mut lines: Vec<&str> = owner.body.lines().collect();
+                *lines.get_mut(changed)? = old;
+                Some(lines.join("\n"))
+            });
+            crate::analysis::test_grip_evidence::literal_range_call_may_pin(
+                context.owner_fn,
+                baseline.as_deref(),
+                test,
+                assertion,
+            )
+        };
         let direct_owner_pin_admits = |test: &TestSummary, assertion: &OracleFact| {
+            if !range_input_may_pin(test, assertion) {
+                return false;
+            }
             owner_return_pin.as_ref().is_some_and(|pin| {
                 pin.admits(
                     test,
@@ -1694,6 +1782,9 @@ impl ClassifiedProbeEvidence {
                 .collect()
         };
         let owner_pin_admits = |test: &TestSummary, assertion: &OracleFact| {
+            if !range_input_may_pin(test, assertion) {
+                return false;
+            }
             // Refuses every owner-pin route, not only token overlap: none of them
             // observes the written output without an admitted display pin.
             if fmt_write_tail && !fmt_literal_edit {
@@ -1992,7 +2083,8 @@ impl ClassifiedProbeEvidence {
                     })
         };
         let owner_return_pin_admits = |test: &TestSummary, assertion: &OracleFact| {
-            owner_pin_admits(test, assertion) || inline_arm_reached_pin(test, assertion)
+            owner_pin_admits(test, assertion)
+                || range_input_may_pin(test, assertion) && inline_arm_reached_pin(test, assertion)
         };
         // #18663: only a workspace the index read completely, and an owner
         // whose sole change is a plain `return Err(..)` line, can name the
@@ -2025,6 +2117,14 @@ impl ClassifiedProbeEvidence {
             .and_then(|(owner, old_line)| {
                 crate::analysis::classify::ArmFloatChange::read(context.probe, owner, old_line)
             });
+        let helper_ignores_argument = |test: &TestSummary, name: &str| {
+            context.index.files().get(&test.file).is_some_and(|facts| {
+                crate::analysis::classify::helper_ignores_its_argument(
+                    facts.data().source.as_ref(),
+                    name,
+                )
+            })
+        };
         let reveal = reveal_outcome(
             context.probe,
             reveal_expression,
@@ -2195,27 +2295,55 @@ impl ClassifiedProbeEvidence {
                     .as_ref()
                     .map(|change| (change, &standard_equality as _)),
                 owner_parameters: &owner_parameters,
-                owner_value_helper_ignores_argument: &|test, name| {
-                    context.index.files().get(&test.file).is_some_and(|facts| {
-                        crate::analysis::classify::helper_ignores_its_argument(
-                            facts.data().source.as_ref(),
-                            name,
+                owner_value_helper_ignores_argument: &helper_ignores_argument,
+                asserted_operand_collapses_change: &|test, assertion| {
+                    let Some(owner) = context.owner_fn else {
+                        return false;
+                    };
+                    let change = context
+                        .probe
+                        .before
+                        .as_deref()
+                        .map(|before| (before, context.probe.expression.as_str()));
+                    // The test's file, the owner's and each wrapper's hold the
+                    // text the reading evaluates.
+                    let rebind_a_read_name = || {
+                        context
+                            .helper_chain
+                            .iter()
+                            .flat_map(|chain| chain.hops.iter().map(|hop| &hop.caller.file))
+                            .chain([&test.file, &owner.file])
+                            .any(|file| {
+                                context.index.files().get(file).is_none_or(|facts| {
+                                    crate::analysis::test_grip_evidence::rebinds_a_read_name(
+                                        facts.data().source.as_ref(),
+                                    )
+                                })
+                            })
+                    };
+                    change.is_some_and(|(before, after)| {
+                        crate::analysis::test_grip_evidence::asserted_operand_collapses_change(
+                            owner,
+                            before,
+                            after,
+                            test,
+                            &assertion.text,
+                            &rebind_a_read_name,
+                        )
+                    }) || context.helper_chain.as_ref().is_some_and(|chain| {
+                        wrapper_operand::wrapper_result_is_masked(
+                            owner,
+                            chain,
+                            change,
+                            (test, assertion),
+                            crate::analysis::test_grip_evidence::OperandFiles {
+                                helper_ignores_argument: &|name| {
+                                    helper_ignores_argument(test, name)
+                                },
+                                rebind_a_read_name: &rebind_a_read_name,
+                            },
                         )
                     })
-                },
-                asserted_operand_collapses_change: &|test, assertion| {
-                    context
-                        .owner_fn
-                        .zip(context.probe.before.as_deref())
-                        .is_some_and(|(owner, before)| {
-                            crate::analysis::test_grip_evidence::asserted_operand_collapses_change(
-                                owner,
-                                before,
-                                &context.probe.expression,
-                                test,
-                                &assertion.text,
-                            )
-                        })
                 },
                 asserted_operand_separates_change: &|test, assertion| {
                     context
