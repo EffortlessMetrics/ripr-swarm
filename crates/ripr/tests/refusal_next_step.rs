@@ -1148,6 +1148,19 @@ const LIVE_CASES: &[Case] = &[
     },
 ];
 
+/// Drop inherited `GIT_*` selectors (for example a hook's `GIT_INDEX_FILE` or
+/// `GIT_DIR`), so the scratch setup and the binary answer for the scratch
+/// directory and cannot touch the caller's repository. `cargo xtask precommit`
+/// runs this test and can itself run from a Git hook (#19956).
+fn without_inherited_git_selectors(command: &mut Command) -> &mut Command {
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(key);
+        }
+    }
+    command
+}
+
 fn scratch_repo(tag: &str) -> Result<PathBuf, String> {
     let dir = std::env::temp_dir().join(format!(
         "ripr-refusal-next-step-{tag}-{}",
@@ -1170,11 +1183,20 @@ fn scratch_repo(tag: &str) -> Result<PathBuf, String> {
         vec!["config", "user.email", "t@example.com"],
         vec!["config", "user.name", "t"],
         vec!["add", "-A"],
-        vec!["commit", "-q", "-m", "init"],
+        vec![
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ],
     ] {
-        let status = Command::new("git")
-            .args(&args)
-            .current_dir(&dir)
+        let mut git = Command::new("git");
+        git.args(&args).current_dir(&dir);
+        let status = without_inherited_git_selectors(&mut git)
             .status()
             .map_err(|error| format!("git {args:?}: {error}"))?;
         if !status.success() {
@@ -1189,9 +1211,9 @@ fn live_refusals_name_a_next_step() -> Result<(), String> {
     let repo = scratch_repo("live")?;
     let mut failures = Vec::new();
     for case in LIVE_CASES {
-        let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-            .args(case.args)
-            .current_dir(&repo)
+        let mut ripr = Command::new(env!("CARGO_BIN_EXE_ripr"));
+        ripr.args(case.args).current_dir(&repo);
+        let output = without_inherited_git_selectors(&mut ripr)
             .output()
             .map_err(|error| format!("run ripr {:?}: {error}", case.args))?;
         let label = format!("ripr {}", case.args.join(" "));
@@ -1918,9 +1940,9 @@ fn json_refusals_carry_a_grounded_structured_remedy() -> Result<(), String> {
     let mut failures = Vec::new();
     for case in JSON_CASES {
         let label = format!("ripr {}", case.args.join(" "));
-        let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-            .args(case.args)
-            .current_dir(&repo)
+        let mut ripr = Command::new(env!("CARGO_BIN_EXE_ripr"));
+        ripr.args(case.args).current_dir(&repo);
+        let output = without_inherited_git_selectors(&mut ripr)
             .output()
             .map_err(|error| format!("run {label}: {error}"))?;
         if output.status.code() != Some(case.exit) {
