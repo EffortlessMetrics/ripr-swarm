@@ -36,6 +36,8 @@ pub(super) struct FileFacts {
     /// References, and the ones that can only read.
     references: BTreeMap<String, usize>,
     reads: BTreeMap<String, usize>,
+    /// `const b = a`: the second names by the first.
+    second_names: BTreeMap<String, Vec<String>>,
     /// Functions known not to change or keep an argument.
     readers: Vec<String>,
     in_target: usize,
@@ -53,9 +55,20 @@ impl FileFacts {
 
     /// Whether the file only reads members or items of `name`.
     pub(super) fn only_reads(&self, name: &str) -> bool {
-        !self.written.contains(name)
+        self.only_reads_through(name, 0)
+    }
+
+    fn only_reads_through(&self, name: &str, depth: usize) -> bool {
+        depth < 4
+            && !self.written.contains(name)
             && self.references.get(name).copied().unwrap_or(0)
                 == self.reads.get(name).copied().unwrap_or(0)
+            && self
+                .second_names
+                .get(name)
+                .into_iter()
+                .flatten()
+                .all(|second| self.only_reads_through(second, depth + 1))
     }
 
     /// Whether the file declares `name` in any scope.
@@ -116,6 +129,21 @@ fn dotted(expression: &Expression<'_>) -> Option<String> {
             member.property.name
         )),
         _ => None,
+    }
+}
+
+/// Whether `expression` ends a chain that starts with `expect(..)`.
+fn is_matcher(mut expression: &Expression<'_>) -> bool {
+    loop {
+        match expression {
+            Expression::CallExpression(call) => {
+                return matches!(&call.callee, Expression::Identifier(name) if name.name == "expect");
+            }
+            other => match other.as_member_expression() {
+                Some(member) => expression = member.object(),
+                None => return false,
+            },
+        }
     }
 }
 
@@ -204,7 +232,7 @@ impl<'a> Visit<'a> for FileFacts {
                 || ["it", "test", "describe"]
                     .iter()
                     .any(|runner| callee.strip_prefix(runner) == Some(".each"))
-        });
+        }) || call.callee.is_member_expression() && is_matcher(&call.callee);
         if reader {
             for argument in &call.arguments {
                 if let Some(argument) = argument.as_expression() {
@@ -225,6 +253,18 @@ impl<'a> Visit<'a> for FileFacts {
                 for name in declarator.id.get_binding_identifiers() {
                     self.hoisted.insert(name.name.to_string());
                 }
+            }
+        }
+        for declarator in &declaration.declarations {
+            if let (true, BindingPattern::BindingIdentifier(second), Some(first)) = (
+                declaration.kind.is_const(),
+                &declarator.id,
+                &declarator.init,
+            ) && let Expression::Identifier(name) = unwrapped_any(first)
+            {
+                self.reads(first);
+                let seconds = self.second_names.entry(name.name.to_string());
+                seconds.or_default().push(second.name.to_string());
             }
         }
         walk::walk_variable_declaration(self, declaration);

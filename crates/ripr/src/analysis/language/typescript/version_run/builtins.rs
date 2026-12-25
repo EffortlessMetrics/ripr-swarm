@@ -3,7 +3,7 @@
 //! `None` for the rest.
 
 use super::interpreter::Run;
-use super::values::{Value, text, whole};
+use super::values::{Value, listed_in_order, text, whole};
 use std::rc::Rc;
 
 /// `Number.MAX_SAFE_INTEGER`.
@@ -404,7 +404,7 @@ pub(super) fn array_method<'a>(
                 found(at)
             })
         }
-        "join" => {
+        "join" | "toString" => {
             let separator = match args.first() {
                 None | Some(Value::Undefined) => Rc::from(","),
                 Some(Value::Str(separator)) => separator.clone(),
@@ -424,6 +424,11 @@ pub(super) fn array_method<'a>(
             let from = relative(args, 0, items.len(), 0)?;
             let to = relative(args, 1, items.len(), items.len())?;
             Some(Value::array(items.get(from..to.max(from))?.to_vec()))
+        }
+        // What a new array gives up; nothing reads what stays in it.
+        "splice" if one => {
+            let from = relative(args, 0, items.len(), 0)?;
+            Some(Value::array(items.get(from..)?.to_vec()))
         }
         "at" if one => {
             let at = number_at(args, 0)?.trunc();
@@ -606,6 +611,65 @@ fn array_from<'a>(run: &mut Run<'a>, args: &[Value<'a>]) -> Option<Value<'a>> {
     Some(Value::array(mapped))
 }
 
+/// `JSON.stringify` of plain data.
+fn json(value: &Value<'_>, out: &mut String) -> Option<()> {
+    if out.len() > ITEM_LIMIT {
+        return None;
+    }
+    match value {
+        Value::Str(letters) => {
+            out.push('"');
+            for letter in letters.chars() {
+                match letter {
+                    '"' | '\\' => out.extend(['\\', letter]),
+                    '\n' => out.push_str("\\n"),
+                    '\r' => out.push_str("\\r"),
+                    '\t' => out.push_str("\\t"),
+                    letter if letter.is_ascii_control() && letter != '\u{7f}' => return None,
+                    letter => out.push(letter),
+                }
+            }
+            out.push('"');
+        }
+        Value::Num(number) if !number.is_finite() => out.push_str("null"),
+        Value::Null | Value::Bool(_) | Value::Num(_) => out.push_str(&value.to_text()?),
+        Value::Arr(items) => {
+            out.push('[');
+            for (at, item) in items.iter().enumerate() {
+                if at > 0 {
+                    out.push(',');
+                }
+                match item {
+                    Value::Undefined | Value::Hole => out.push_str("null"),
+                    item => json(item, out)?,
+                }
+            }
+            out.push(']');
+        }
+        Value::Obj(members) if listed_in_order(members) => {
+            out.push('{');
+            let mut first = true;
+            for (name, value) in members.iter() {
+                if name == "toJSON" {
+                    return None;
+                }
+                if matches!(value, Value::Undefined) {
+                    continue;
+                }
+                if !std::mem::take(&mut first) {
+                    out.push(',');
+                }
+                json(&text(name)?, out)?;
+                out.push(':');
+                json(value, out)?;
+            }
+            out.push('}');
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
 /// `value instanceof Class` for a built-in class.
 pub(super) fn instance_of(value: &Value<'_>, class: &Value<'_>) -> Option<bool> {
     let Value::Builtin(class) = class else {
@@ -785,6 +849,21 @@ pub(super) fn call_builtin<'a>(
             }
             text(out)
         }
+        // Only escapes of ASCII; another one may be malformed and throw.
+        "decodeURIComponent" => {
+            let shown = first.to_text()?;
+            let mut parts = shown.split('%');
+            let mut out = parts.next()?.to_string();
+            for part in parts {
+                let code = u8::from_str_radix(part.get(..2)?, 16).ok()?;
+                if part.starts_with('+') || !code.is_ascii() {
+                    return None;
+                }
+                out.push(char::from(code));
+                out.push_str(part.get(2..)?);
+            }
+            text(out)
+        }
         "String" => {
             if args.is_empty() {
                 text("")
@@ -798,11 +877,7 @@ pub(super) fn call_builtin<'a>(
             let Value::Obj(members) = &first else {
                 return None;
             };
-            // JavaScript moves whole-number names to the front.
-            if members
-                .iter()
-                .any(|(name, _)| name.bytes().all(|byte| byte.is_ascii_digit()))
-            {
+            if !listed_in_order(members) {
                 return None;
             }
             let mut listed = Vec::new();
@@ -815,7 +890,19 @@ pub(super) fn call_builtin<'a>(
             }
             Some(Value::array(listed))
         }
+        "Symbol.for" => match &first {
+            Value::Str(name) => Some(Value::Symbol(name.clone())),
+            _ => None,
+        },
+        "JSON.stringify" if args.len() == 1 && !matches!(first, Value::Undefined) => {
+            let mut out = String::new();
+            json(&first, &mut out)?;
+            text(out)
+        }
         "Object.freeze" => Some(first),
+        "Object.create" if args.len() == 1 && matches!(first, Value::Null) => {
+            Some(Value::Obj(Rc::new(Vec::new())))
+        }
         // An object stays itself; a primitive would get a wrapper.
         "Object" if first.has_identity() => Some(first),
         "Object.is" => {

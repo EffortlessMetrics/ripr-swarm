@@ -66,6 +66,9 @@ pub(super) struct Run<'a> {
     owner: Option<&'a FunctionBody<'a>>,
     in_owner: bool,
     pub(super) owner_calls: Vec<Vec<Value<'a>>>,
+    /// What a `throw` on the way out carries, from the statement to the
+    /// handler or to the end of the call.
+    thrown: Option<Value<'a>>,
     /// Built-in globals the run read.
     pub(super) globals: BTreeSet<&'static str>,
     /// Module or test `const`s that hold an array or an object.
@@ -81,6 +84,7 @@ impl<'a> Run<'a> {
             owner: None,
             in_owner: false,
             owner_calls: Vec::new(),
+            thrown: None,
             globals: BTreeSet::new(),
             shared: BTreeSet::new(),
         }
@@ -163,6 +167,16 @@ impl<'a> Run<'a> {
     /// Gives the probe inputs a budget of their own.
     pub(super) fn start_probes(&mut self) {
         self.steps = 0;
+    }
+
+    /// What calling `callee` comes to: its value, or what it throws.
+    pub(super) fn outcome(
+        &mut self,
+        callee: &Value<'a>,
+        args: Vec<Value<'a>>,
+    ) -> Option<Value<'a>> {
+        self.thrown = None;
+        self.call(callee, args).or_else(|| self.thrown.take())
     }
 
     fn step(&mut self) -> Option<()> {
@@ -502,6 +516,38 @@ impl<'a> Run<'a> {
                     }
                 }
             }
+            Statement::TryStatement(attempt) if attempt.finalizer.is_none() => {
+                let inner = self.frame(Some(frame), false, Vec::new());
+                self.thrown = None;
+                if let Some(ended) = self.block(&attempt.block.body, inner) {
+                    return Some(ended);
+                }
+                // Without a `throw` the reader met something it cannot follow.
+                self.thrown.take()?;
+                let handler = attempt.handler.as_ref()?;
+                let inner = self.frame(Some(frame), false, Vec::new());
+                if let Some(error) = &handler.param {
+                    for name in error.pattern.get_binding_identifiers() {
+                        let unread = (name.name.as_str(), Binding::Unread);
+                        self.frames.get_mut(inner)?.names.push(unread);
+                    }
+                }
+                return self.block(&handler.body.body, inner);
+            }
+            Statement::ThrowStatement(throw) => {
+                let (class, given) = match unwrapped(&throw.argument) {
+                    Expression::NewExpression(new) => {
+                        let Expression::Identifier(class) = &new.callee else {
+                            return None;
+                        };
+                        let given = self.arguments(&new.arguments, frame)?;
+                        (class.name.to_string(), given)
+                    }
+                    other => (String::new(), vec![self.value(other, frame)?]),
+                };
+                self.thrown = Some(Value::Thrown(Rc::new((class, given))));
+                return None;
+            }
             Statement::BreakStatement(jump) if jump.label.is_none() => return Some(Flow::Break),
             Statement::ContinueStatement(jump) if jump.label.is_none() => {
                 return Some(Flow::Continue);
@@ -575,6 +621,19 @@ impl<'a> Run<'a> {
                     }
                 }
                 text(whole)
+            }
+            // String.raw`\d`: the text as it is written.
+            Expression::TaggedTemplateExpression(tagged) => {
+                let raw = unwrapped(&tagged.tag).as_member_expression()?;
+                let Value::Builtin("String") = self.value(raw.object(), frame)? else {
+                    return None;
+                };
+                let [only] = tagged.quasi.quasis.as_slice() else {
+                    return None;
+                };
+                (raw.static_property_name()? == "raw")
+                    .then(|| text(only.value.raw.as_str()))
+                    .flatten()
             }
             Expression::ArrayExpression(array) => {
                 let mut items = Vec::new();
@@ -729,10 +788,7 @@ impl<'a> Run<'a> {
             }
             MemberExpression::ComputedMemberExpression(member) => {
                 let name = self.value(&member.expression, frame)?;
-                match name {
-                    Value::Str(_) | Value::Num(_) => name.to_text(),
-                    _ => None,
-                }
+                name.to_key()
             }
             MemberExpression::PrivateFieldExpression(_) => None,
         }
@@ -818,7 +874,7 @@ impl<'a> Run<'a> {
             },
             Value::Arr(items) => match name {
                 // These write to their receiver, so it must be a new array.
-                "fill" if !makes_new_array(member.object()) => None,
+                "fill" | "splice" if !makes_new_array(member.object()) => None,
                 "sort" if makes_new_array(member.object()) => builtins::sorted(self, items, &args),
                 "reverse" if makes_new_array(member.object()) => {
                     Some(Value::array(items.iter().rev().cloned().collect()))
@@ -826,12 +882,19 @@ impl<'a> Run<'a> {
                 _ => builtins::array_method(self, items, name, &args),
             },
             Value::Obj(_) | Value::Builtin(_) => {
+                if name == "toString"
+                    && matches!(&object, Value::Obj(members)
+                        if members.iter().all(|(known, _)| known != name && !known.starts_with("__")))
+                {
+                    return text("[object Object]").map(Some);
+                }
                 let method = self.member(&object, name)?;
                 if call.optional && method.nullish() {
                     return Some(None);
                 }
                 self.call(&method, args)
             }
+            Value::Bool(_) if name == "toString" && args.is_empty() => text(object.to_text()?),
             _ => None,
         }
         .map(Some)
@@ -914,10 +977,7 @@ impl<'a> Run<'a> {
                 {
                     return None;
                 }
-                match self.value(expression, frame)? {
-                    name @ (Value::Str(_) | Value::Num(_)) => name.to_text(),
-                    _ => None,
-                }
+                self.value(expression, frame)?.to_key()
             }
         }
     }
@@ -1094,6 +1154,10 @@ pub(super) fn unwrapped<'a>(expression: &'a Expression<'a>) -> &'a Expression<'a
 fn makes_new_array(expression: &Expression<'_>) -> bool {
     match unwrapped(expression) {
         Expression::ArrayExpression(_) => true,
+        // Each side is new, or not an array.
+        Expression::LogicalExpression(either) => {
+            makes_new_array(&either.left) && makes_new_array(&either.right)
+        }
         Expression::NewExpression(new) => {
             matches!(&new.callee, Expression::Identifier(class) if class.name == "Array")
         }
@@ -1107,7 +1171,15 @@ fn makes_new_array(expression: &Expression<'_>) -> bool {
             .is_some_and(|name| {
                 matches!(
                     name,
-                    "slice" | "map" | "filter" | "concat" | "split" | "keys" | "values" | "from"
+                    "slice"
+                        | "map"
+                        | "filter"
+                        | "concat"
+                        | "split"
+                        | "keys"
+                        | "values"
+                        | "from"
+                        | "match"
                 )
             }),
         _ => false,
@@ -1132,7 +1204,8 @@ fn binary_value<'a>(
     };
     Some(match operator {
         Op::Addition => match (left, right) {
-            (Value::Str(_), _) | (_, Value::Str(_)) => {
+            (Value::Str(_) | Value::Arr(_) | Value::Obj(_), _)
+            | (_, Value::Str(_) | Value::Arr(_) | Value::Obj(_)) => {
                 return text(left.to_text()? + &right.to_text()?);
             }
             _ => {

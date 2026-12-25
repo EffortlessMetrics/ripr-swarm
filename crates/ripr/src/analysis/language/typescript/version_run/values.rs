@@ -30,10 +30,15 @@ pub(super) enum Value<'a> {
     Obj(Rc<Vec<(String, Value<'a>)>>),
     Regex(Rc<Pattern>),
     Func(Rc<Func<'a>>),
+    /// `Symbol.for("name")`; every call with one name gives the same symbol.
+    Symbol(Rc<str>),
     /// A built-in named by its global path: `Math`, `Math.max`, `String`.
     Builtin(&'static str),
     /// An object of a built-in class, known by its class alone.
     Host(&'static str),
+    /// What a call threw: the class and what its constructor was given. It
+    /// stands only for the outcome of a call, never for a value.
+    Thrown(Rc<(String, Vec<Value<'a>>)>),
     /// A place of `new Array(n)` nothing was written to. It stands only
     /// inside an array; a read of it is `undefined`.
     Hole,
@@ -42,7 +47,7 @@ pub(super) enum Value<'a> {
 }
 
 /// The built-ins read by name; anything else unbound is not read.
-const BUILTINS: [&str; 56] = [
+const BUILTINS: [&str; 61] = [
     "Math",
     "Math.min",
     "Math.max",
@@ -79,6 +84,7 @@ const BUILTINS: [&str; 56] = [
     "Object.entries",
     "Object.freeze",
     "Object.is",
+    "Object.create",
     "Object.assign",
     "Object.prototype",
     "Object.prototype.toString",
@@ -91,6 +97,9 @@ const BUILTINS: [&str; 56] = [
     "RegExp",
     "Set",
     "Symbol",
+    "Symbol.for",
+    "JSON",
+    "JSON.stringify",
     "WeakMap",
     "WeakSet",
     "TypeError",
@@ -99,10 +108,23 @@ const BUILTINS: [&str; 56] = [
     "parseInt",
     "encodeURI",
     "encodeURIComponent",
+    "decodeURIComponent",
 ];
 
 pub(super) fn builtin(path: &str) -> Option<&'static str> {
     BUILTINS.into_iter().find(|name| *name == path)
+}
+
+/// What the name of a member under a symbol starts with.
+pub(super) const SYMBOL_KEY: &str = "@@";
+
+/// Whether JavaScript lists the members in the order they are held in: a
+/// whole-number name would come first, and a symbol is left out.
+pub(super) fn listed_in_order(members: &[(String, Value<'_>)]) -> bool {
+    members.iter().all(|(name, _)| {
+        let whole_number = !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit());
+        !whole_number && !name.starts_with(SYMBOL_KEY)
+    })
 }
 
 /// The longest string the reader builds.
@@ -144,7 +166,13 @@ impl<'a> Value<'a> {
     pub(super) fn has_identity(&self) -> bool {
         !matches!(
             self,
-            Value::Undefined | Value::Null | Value::Bool(_) | Value::Num(_) | Value::Str(_)
+            Value::Undefined
+                | Value::Null
+                | Value::Bool(_)
+                | Value::Num(_)
+                | Value::Str(_)
+                | Value::Symbol(_)
+                | Value::Thrown(_)
         )
     }
 
@@ -154,13 +182,28 @@ impl<'a> Value<'a> {
             Value::Bool(_) => "boolean",
             Value::Num(_) => "number",
             Value::Str(_) => "string",
+            Value::Symbol(_) => "symbol",
             Value::Func(_) => "function",
-            Value::Builtin(name) if !matches!(*name, "Math" | "Object.prototype") => "function",
+            Value::Builtin(name) if !matches!(*name, "Math" | "JSON" | "Object.prototype") => {
+                "function"
+            }
             _ => "object",
         }
     }
 
-    /// `String(value)` of a primitive.
+    /// The name under which an object holds a member written with this key.
+    /// A symbol's starts with [`SYMBOL_KEY`], which no written name does.
+    pub(super) fn to_key(&self) -> Option<String> {
+        match self {
+            Value::Symbol(name) => Some(format!("{SYMBOL_KEY}{name}")),
+            Value::Str(name) if name.starts_with(SYMBOL_KEY) => None,
+            Value::Str(_) | Value::Num(_) => self.to_text(),
+            _ => None,
+        }
+    }
+
+    /// `String(value)` of a primitive, or of an array or object that brings
+    /// no text conversion of its own.
     pub(super) fn to_text(&self) -> Option<String> {
         Some(match self {
             Value::Undefined => "undefined".to_string(),
@@ -168,6 +211,23 @@ impl<'a> Value<'a> {
             Value::Bool(flag) => flag.to_string(),
             Value::Num(number) => number_text(*number)?,
             Value::Str(text) => text.to_string(),
+            Value::Arr(items) => {
+                let parts: Option<Vec<String>> = items
+                    .iter()
+                    .map(|item| match item {
+                        Value::Undefined | Value::Null | Value::Hole => Some(String::new()),
+                        item => item.to_text(),
+                    })
+                    .collect();
+                parts?.join(",")
+            }
+            Value::Obj(members)
+                if !members.iter().any(|(name, _)| {
+                    matches!(name.as_str(), "toString" | "valueOf") || name.starts_with(SYMBOL_KEY)
+                }) =>
+            {
+                "[object Object]".to_string()
+            }
             _ => return None,
         })
     }
@@ -216,7 +276,7 @@ impl<'a> Value<'a> {
             (Value::Num(a), Value::Num(b)) => {
                 (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits()
             }
-            (Value::Str(a), Value::Str(b)) => a == b,
+            (Value::Str(a), Value::Str(b)) | (Value::Symbol(a), Value::Symbol(b)) => a == b,
             (Value::Arr(a), Value::Arr(b)) => {
                 a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| a.same(b))
             }
@@ -225,6 +285,11 @@ impl<'a> Value<'a> {
                     && a.iter()
                         .zip(b.iter())
                         .all(|((name, a), (other, b))| name == other && a.same(b))
+            }
+            (Value::Thrown(a), Value::Thrown(b)) => {
+                a.0 == b.0
+                    && a.1.len() == b.1.len()
+                    && a.1.iter().zip(&b.1).all(|(a, b)| a.same_content(b))
             }
             (Value::Promise(a), Value::Promise(b)) => a.same(b),
             (Value::Builtin(a), Value::Builtin(b)) => a == b,
@@ -279,7 +344,10 @@ impl<'a> Value<'a> {
                 format!("[{}]", items?.join(", "))
             }
             Value::Obj(members) if members.is_empty() => "{}".to_string(),
-            Value::Obj(members) if members.len() <= 4 => {
+            Value::Obj(members)
+                if members.len() <= 4
+                    && !members.iter().any(|(name, _)| name.starts_with(SYMBOL_KEY)) =>
+            {
                 let members: Option<Vec<String>> = members
                     .iter()
                     .map(|(name, value)| Some(format!("{name}: {}", value.written()?)))
@@ -287,6 +355,7 @@ impl<'a> Value<'a> {
                 format!("{{ {} }}", members?.join(", "))
             }
             Value::Undefined | Value::Null | Value::Bool(_) | Value::Num(_) => self.to_text()?,
+            Value::Thrown(thrown) if !thrown.0.is_empty() => format!("a thrown {}", thrown.0),
             _ => return None,
         })
     }

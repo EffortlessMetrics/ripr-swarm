@@ -59,6 +59,8 @@ pub(super) struct Observed {
     /// stands nowhere in the file.
     pub(super) start: Option<u32>,
     pub(super) by_content: bool,
+    /// The matcher runs the observed callback and looks at what it throws.
+    pub(super) throws: bool,
 }
 
 /// The assertions of one test file.
@@ -324,8 +326,8 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
     for input in single.into_iter().chain(double).take(PROBES) {
         let (before, after) = (old.owner.clone(), new.owner.clone());
         let (Some(before), Some(after)) = (
-            old.run.call(&before, input.clone()),
-            new.run.call(&after, input.clone()),
+            old.run.outcome(&before, input.clone()),
+            new.run.outcome(&after, input.clone()),
         ) else {
             continue;
         };

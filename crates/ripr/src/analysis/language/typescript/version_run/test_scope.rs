@@ -156,6 +156,19 @@ impl<'a> TestFile<'a> {
         }
         let mut values = Vec::new();
         run_scopes(&scopes, None, &expression.expression, version, &mut values)?;
+        if observed.throws {
+            // `expect(() => f(1)).toThrow()` runs the callback and looks at
+            // nothing it returns.
+            for value in &mut values {
+                if !matches!(value, Value::Func(callback) if callback.params.items.is_empty()) {
+                    return None;
+                }
+                *value = match version.run.outcome(value, Vec::new())? {
+                    thrown @ Value::Thrown(_) => thrown,
+                    _ => Value::Undefined,
+                };
+            }
+        }
         Some(values)
     }
 
@@ -393,11 +406,21 @@ fn run_scopes<'a>(
         version.run.value(rows.table, frame?)
     };
     let items: Vec<Value<'a>> = match (rows.kind, table) {
-        (RowKind::Key, Some(Value::Obj(members))) => members
-            .iter()
-            .map(|(name, _)| text(name.clone()))
-            .collect::<Option<_>>()?,
-        (RowKind::Item | RowKind::Spread, Some(Value::Arr(items))) => items.to_vec(),
+        (RowKind::Key, Some(Value::Obj(members)))
+            if !members
+                .iter()
+                .any(|(name, _)| name.starts_with(values::SYMBOL_KEY)) =>
+        {
+            members
+                .iter()
+                .map(|(name, _)| text(name.clone()))
+                .collect::<Option<_>>()?
+        }
+        (RowKind::Item | RowKind::Spread, Some(Value::Arr(items)))
+            if !items.iter().any(|item| matches!(item, Value::Hole)) =>
+        {
+            items.to_vec()
+        }
         // The assertion may not read the row at all.
         _ => {
             let names = rows.names.iter().flat_map(|name| unread(name)).collect();

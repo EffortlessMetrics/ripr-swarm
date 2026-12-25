@@ -84,14 +84,16 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
         }
         let test = candidate.test;
         for assertion in &test.assertions {
-            // Any other strong kind (a mock call, an error) is not a returned
-            // value. A weaker assertion can still fail on one version alone,
+            // Any other strong kind (a mock call, a rejection) is not a
+            // returned value or a callback's error. A weaker assertion can still fail on one version alone,
             // so it is read as well.
             if assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
                 && !matches!(
                     assertion.oracle_kind,
                     OracleKind::ExactValue | OracleKind::WholeObjectEquality
                 )
+                && !(assertion.oracle_kind == OracleKind::ExactErrorVariant
+                    && assertion.matcher.starts_with("toThrow"))
             {
                 return None;
             }
@@ -108,10 +110,12 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             {
                 return None;
             }
+            let throws = assertion.matcher.starts_with("toThrow");
             let observed = Observed {
                 text: assertion.observed_expression.clone()?,
                 start: assertion.observed_start,
                 by_content: CONTENT_MATCHERS.contains(&assertion.matcher.as_str()),
+                throws,
             };
             match files.iter_mut().find(|file| file.path == test.file) {
                 Some(file) => file.observed.push(observed),

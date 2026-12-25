@@ -78,6 +78,35 @@ fn built_in_calls_and_written_places_have_the_value_javascript_gives_them() {
         ),
         (r#"[].constructor === Array"#, r#"true"#),
         (r#"Object([1, 2])"#, r#"[1, 2]"#),
+        (
+            r#"("a=1".match(/(.)=(.)/) || []).splice(1)"#,
+            r#"["a", "1"]"#,
+        ),
+        (r#"[1, 2].toString()"#, r#""1,2""#),
+        (r#"({ a: 1 }).toString()"#, r#""[object Object]""#),
+        (r#"true.toString()"#, r#""true""#),
+        (
+            r#"JSON.stringify({ a: "x\"\n", b: [1, undefined, NaN], c: undefined, d: { e: null } }) === '{"a":"x\\"\\n","b":[1,null,null],"d":{"e":null}}'"#,
+            "true",
+        ),
+        (r#"((k) => ({ [k]: 1, a: 2 })[k])(Symbol.for("k"))"#, "1"),
+        (r#"Symbol.for("a") === Symbol.for("a")"#, "true"),
+        (r#"typeof Symbol.for("a")"#, r#""symbol""#),
+        (r#"decodeURIComponent("a%20b%3D")"#, r#""a b=""#),
+        (
+            r#"((s) => { try { return decodeURIComponent(s); } catch { return s; } })("%41")"#,
+            r#""A""#,
+        ),
+        (
+            r#"`${[1, [2, null]]} ${{ a: 1 }}`"#,
+            r#""1,2, [object Object]""#,
+        ),
+        (r#"[1] + 2"#, r#""12""#),
+        (
+            r#"((n) => { try { if (n > 1) { throw new Error("x"); } return n; } catch (e) { return -1; } })(2)"#,
+            "-1",
+        ),
+        (r#"String.raw`a/\d`.length"#, "4"),
     ];
     for (expression, expected) in cases {
         assert_eq!(read(expression).as_deref(), Some(expected), "{expression}");
@@ -88,6 +117,9 @@ fn built_in_calls_and_written_places_have_the_value_javascript_gives_them() {
 fn a_place_without_a_value_or_an_array_two_names_hold_is_not_read() {
     for expression in [
         "Array(3).map(() => 1)",
+        "((s) => { try { return decodeURIComponent(s); } catch { return s; } })(\"%\")",
+        "((s) => { try { return decodeURIComponent(s); } catch { return s; } })(\"%E4%F6\")",
+        "Object.keys({ [Symbol.for(\"k\")]: 1 })",
         "[1, , 3].join()",
         "((a) => { const b = a; b[0] = 1; return a; })([2])",
         "((a) => { a.fill(1); return a; })([2])",
@@ -274,7 +306,6 @@ fn an_expression_outside_the_model_is_not_read() {
         "(0.5).toFixed(0)",
         "[2, 1].sort",
         "\"a\".localeCompare(\"b\")",
-        "({ a: 1 }).toString()",
         "(null).a",
         "\"ab\".replace(/(a)/, \"$1\")",
         "\"a1b\".split(/(\\d)/)",
@@ -349,6 +380,7 @@ fn versions(
                 .find(&format!("expect({text}"))
                 .and_then(|at| u32::try_from(at + "expect(".len()).ok()),
             by_content: true,
+            throws: text.starts_with("() =>"),
         });
     }
     change_is_unseen(
