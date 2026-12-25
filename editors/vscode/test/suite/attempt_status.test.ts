@@ -350,7 +350,7 @@ suite('Show Repair Attempt Status command (#4643)', () => {
         start: async () => undefined,
         stop: async () => undefined
       }),
-      createFileSystemWatcher: () => ({} as unknown as vscode.FileSystemWatcher),
+      createFileSystemWatcher: () => ({ dispose: () => undefined } as unknown as vscode.FileSystemWatcher),
       readFile: async () => undefined,
       runRipr: async (_command: string, args: string[]) => {
         runRiprCalls.push(args);
