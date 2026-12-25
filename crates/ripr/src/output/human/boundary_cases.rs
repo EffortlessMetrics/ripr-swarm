@@ -8,6 +8,7 @@
 //! hidden ones, and says how to tell a sufficient test without ripr.
 
 use super::triage::{HumanTriage, file_role_rank, triage_role_context};
+use crate::analysis::SourceRoleContext;
 use crate::app::CheckOutput;
 use crate::config::RiprConfig;
 use crate::domain::{ExposureClass, Finding, SourceCurrentness};
@@ -298,8 +299,20 @@ fn block(root: &Path, selected: Option<&Finding>, omitted: &[&Finding]) -> Optio
     Some(out)
 }
 
-/// Prints the block as a paragraph of its own below the digest. Changed test
-/// and bench code is left out: its boundaries are not the behavior to test.
+/// Whether the finding is on code whose behavior a test should pin. The source
+/// roles describe a Cargo package, so a changed Rust test or bench file is left
+/// out; the preview languages list no finding on their test files at all.
+fn is_production(finding: &Finding, root: &Path, context: &SourceRoleContext) -> bool {
+    let rust = finding
+        .probe
+        .location
+        .file
+        .extension()
+        .is_some_and(|extension| extension == "rs");
+    !rust || file_role_rank(finding, root, context) == 0
+}
+
+/// Prints the block as a paragraph of its own below the digest.
 pub(super) fn push_block(
     out: &mut String,
     output: &CheckOutput,
@@ -307,7 +320,7 @@ pub(super) fn push_block(
     config: &RiprConfig,
 ) {
     let context = triage_role_context(config);
-    let production = |finding: &&Finding| file_role_rank(finding, &output.root, &context) == 0;
+    let production = |finding: &&Finding| is_production(finding, &output.root, &context);
     let omitted: Vec<&Finding> = triage.omitted.iter().copied().filter(production).collect();
     let selected = triage.selected.filter(production);
     if let Some(text) = block(&output.root, selected, &omitted) {

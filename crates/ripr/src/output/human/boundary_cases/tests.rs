@@ -1,5 +1,7 @@
 use super::super::agent_tests::finding;
-use super::{block, comparisons};
+use super::super::triage::triage_role_context;
+use super::{block, comparisons, is_production};
+use crate::config::RiprConfig;
 use crate::domain::{DiscriminatorShape, ExposureClass, Finding, MissingDiscriminatorFact};
 use std::path::Path;
 
@@ -140,4 +142,23 @@ fn the_top_finding_and_the_possible_gaps_come_first() -> Result<(), String> {
         "{text}"
     );
     Ok(())
+}
+
+#[test]
+fn changed_rust_tests_are_left_out_and_other_languages_are_not() {
+    let context = triage_role_context(&RiprConfig::default());
+    for (file, expected) in [
+        ("src/lib.rs", true),
+        ("tests/fee.rs", false),
+        ("fee.py", true),
+        ("web/fee.ts", true),
+    ] {
+        let mut finding = open(3, "a > 0");
+        finding.probe.location.file = file.into();
+        assert_eq!(
+            is_production(&finding, Path::new("."), &context),
+            expected,
+            "{file}"
+        );
+    }
 }
