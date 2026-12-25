@@ -2427,6 +2427,10 @@ impl ClassifiedProbeEvidence {
                         || changed_factor
                             .as_ref()
                             .is_some_and(|factor| factor.expects_zero(test, &assertion.text))
+                        || crate::analysis::classify::expects_the_tests_own_fallback(
+                            test,
+                            &assertion.text,
+                        )
                         || context
                             .moved_expectations
                             .zip(context.owner_fn)

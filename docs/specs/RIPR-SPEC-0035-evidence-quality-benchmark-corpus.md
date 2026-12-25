@@ -459,6 +459,12 @@ when `self.n` is, and then `self.n * 2` was `0` as well. A new factor of `0`, a
 named factor, an added term, a division and any other expected value keep today's
 reading.
 
+An equality that expects the fallback the test itself wrote is capped the same way
+(#21251): `assert_eq!(parse("1").err().unwrap_or(E::Minus), E::Minus)` holds when
+the call returns no error at all. `unwrap_or_else(|| D)` and a plain local bound to
+such a value are read alike. A fallback that differs from the expected value keeps
+today's reading.
+
 The scalar self-computed cap maps Strong and Medium to Weak and preserves
 Weak, Smoke, None and Unknown exactly. An independent assertion keeps its
 original strength. The exact-variant contract and its bounded proof are in

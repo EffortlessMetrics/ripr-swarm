@@ -52,6 +52,7 @@ pub(in crate::analysis) use implicit_effect::{
 mod facade_reach;
 mod implicit_call;
 mod indirect_owner;
+mod test_fallback;
 mod unmoved_argument;
 mod unowned_literal;
 mod zero_factor;
@@ -264,6 +265,7 @@ pub(in crate::analysis) use owner_value_sink::{
     same_file_super_glob, use_may_rebind_owner,
 };
 pub(in crate::analysis) use sealed_assertion::compares_only_the_tests_own_values;
+pub(in crate::analysis) use test_fallback::expects_the_tests_own_fallback;
 pub(in crate::analysis) use unmoved_argument::CleanedArgument;
 pub(in crate::analysis) use zero_factor::ChangedFactor;
 pub(in crate::analysis) use pinned_shape::{
