@@ -1351,6 +1351,7 @@ impl OwnerPinSyntax {
                     | ProbeFamily::Predicate
                     | ProbeFamily::SideEffect
                     | ProbeFamily::CallDeletion
+                    | ProbeFamily::MatchArm
             ),
             Some("assert" | "debug_assert") => {
                 matches!(
@@ -1374,6 +1375,31 @@ impl OwnerPinSyntax {
             index,
             matches_context,
         );
+        // #5429: a match arm's equality asks only whether `assert_eq!` is the
+        // standard macro. A Cargo rename can put another crate's macro behind
+        // `pretty_assertions` (`package = "fake-assertions"`), and that
+        // macro may assert nothing, so the macro-binding refusal (the drop-in
+        // manifest proof included) withholds credit as it does for a returned
+        // value. A crate-qualified spelling (`pretty_assertions::assert_eq!`,
+        // `std::assert_eq!`) whose root proof fails is refused the same way.
+        // The rest of the execution-context reading keeps the arm's earlier
+        // admission.
+        if family == ProbeFamily::MatchArm
+            && matches!(
+                outer.as_deref(),
+                Some("assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne")
+            )
+        {
+            return match &refusal {
+                Some(AssertionRefusal::Syntax(AssertionContextRefusal::MacroBinding(_))) => false,
+                Some(AssertionRefusal::Syntax(AssertionContextRefusal::OpaqueMacro(path))) => {
+                    !path.rsplit_once("::").is_some_and(|(_, leaf)| {
+                        ADMITTED_ASSERTION_MACROS.contains(&leaf.trim_start_matches("r#"))
+                    })
+                }
+                _ => true,
+            };
+        }
         match refusal {
             None => true,
             // Identical spellings on one line, one of which provably runs

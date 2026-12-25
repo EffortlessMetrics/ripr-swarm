@@ -280,3 +280,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — inherent_receiver_macro_discard (24)
+
+Reason:
+RIPR-SPEC-0197: a match arm's assert_eq! asks the drop-in question too, so a local macro that discards its operands is not an exact-value oracle for the changed arm (#5429)
+
+Command:
+`cargo xtask goldens bless inherent_receiver_macro_discard --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

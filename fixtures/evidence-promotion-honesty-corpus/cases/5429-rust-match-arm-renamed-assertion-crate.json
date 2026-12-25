@@ -1,0 +1,21 @@
+{
+  "id": "5429-rust-match-arm-renamed-assertion-crate",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_match_arm_renamed_assertion_crate",
+  "vector": "a_renamed_dependency_assert_eq_does_not_expose_a_changed_match_arm",
+  "control": "must_stay_static_unknown",
+  "probe_family": "match_arm",
+  "assertions": [
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_class",
+      "class": "static_unknown"
+    }
+  ]
+}
