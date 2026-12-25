@@ -106,6 +106,7 @@ pub(in crate::analysis) use activation::{
     call_parameter_names, case_table_budget_exhausted, case_table_budget_reason,
     chain_row_transfer_stop, changed_comparison_conjunct, comparison_operands,
     computed_input_parameters, function_parameters as whole_signature_parameters,
+    guarded_boundary_argument_on_boundary, guarded_boundary_argument_resolved,
     guarded_boundary_row_reaches, literal_operand_value, local_boundary, macro_names_rebound,
     moved_threshold_boundary_probe, owner_plain_written_value, owner_receiver_borrow,
     owner_writes_field_only_at_probe, predicate_line_bool_guards, pushed_collection_compared_whole,
@@ -199,9 +200,9 @@ pub(in crate::analysis) use helper_transfer::{FieldProjectionReceipt, field_proj
 pub(in crate::analysis) use helper_transfer::{
     HELPER_RESULT_NOT_FORWARDED, HelperChain, ReturnedLedger,
     ambiguous_helper_entry_called_by_tests_of, callee_is_unique, chain_entry_pin_admits,
-    chain_forwards_return_to_observed_hops, chain_forwards_to_observed_hops,
-    chain_passes_effect_target_to_observed_hops, helper_only_reach,
-    hop_reach_keeps_weak_oracle_gap, resolve_chain_noting_private_rule,
+    chain_forwards_owner_result, chain_forwards_return_to_observed_hops,
+    chain_forwards_to_observed_hops, chain_passes_effect_target_to_observed_hops,
+    helper_only_reach, hop_reach_keeps_weak_oracle_gap, resolve_chain_noting_private_rule,
     resolve_chain_without_private_rule, returned_ledger, returned_ledger_caller_is_observed,
     selected_inherent_calls, single_tuple_field_type,
 };
