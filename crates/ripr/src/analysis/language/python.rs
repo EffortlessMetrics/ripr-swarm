@@ -400,6 +400,7 @@ mod module_parse;
 mod nested_result;
 mod no_behavior;
 mod oracles;
+mod other_uses;
 mod owner_exact;
 mod owner_method_result;
 mod owner_reentry;
@@ -733,6 +734,11 @@ struct PythonOwner {
     /// may be this owner's) exercises that definition instead. Empty until
     /// the workspace pass fills it.
     rival_definition_modules: Vec<String>,
+    /// Whether some file uses this top-level function in a way the caller walk
+    /// does not follow, such as `REG = {"f": f}` (`other_uses.rs`, #20411).
+    /// Only filled for the functions of a changed file.
+    #[serde(default)]
+    used_otherwise: bool,
     /// Module-scope literal constants visible in a function/method owner
     /// (not shadowed locally). Empty for class and module owners. Used only
     /// to resolve named predicate boundary operands (`boundary.rs`, #4227).
@@ -2532,6 +2538,14 @@ impl PythonAdapter {
                 owner.foreign_writes = foreign.clone();
             }
         }
+        other_uses::mark_other_uses(
+            &mut all_owners,
+            python_changed_files
+                .iter()
+                .map(|changed| changed.path.as_path()),
+            &workspace_read.sources,
+            &all_tests,
+        );
         let glob_doctests = std::cell::OnceCell::new();
         // Doctest examples (RIPR-SPEC-0238 rule 26) are tests that live in a
         // changed owner file; they need the file's old source to prove the

@@ -2243,6 +2243,13 @@ and another caller of the function leave the finding to the other rules. A
 change that differs at equality alone (`<` to `<=`) stays with the boundary
 rule above.
 
+The calls of the tests are taken for every call only when no file of the
+workspace uses the function in a way the caller walk does not follow. Such a use
+is the function as a value (`REG = {"f": f}`, `map(f, ns)`, `def run(n, fn=f)`), an
+import under another name, a call at import time, in a decorated function or
+property, or in a nested function or `lambda`, and a test method that pytest does
+not collect in its own file, which a subclass elsewhere may inherit.
+
 Static-limit findings must fail closed. They keep any observed reachability and
 oracle facts, but their infection and propagation stages remain `unknown`, the
 finding class is `static_unknown`, a typed stop reason is emitted, and no

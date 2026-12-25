@@ -1,8 +1,11 @@
 # RIPR-SPEC-0028: a changed comparison operator that every test input answers alike (#20411).
 [[extend]]
 id = "RIPR-SPEC-0028"
-code = ["crates/ripr/src/analysis/language/python/boundary/predicate_edit/same_order.rs"]
+code = ["crates/ripr/src/analysis/language/python/boundary/predicate_edit/same_order.rs", "crates/ripr/src/analysis/language/python/other_uses.rs"]
 tests = [
+  "crates/ripr/src/analysis/language/python/other_uses/tests.rs::a_function_handed_on_is_used_otherwise",
+  "crates/ripr/src/analysis/language/python/other_uses/tests.rs::a_plain_import_or_call_is_followed",
+  "crates/ripr/src/analysis/language/python/other_uses/tests.rs::a_test_nobody_collects_may_run_in_a_subclass",
   "crates/ripr/src/analysis/language/python/boundary/predicate_edit/same_order/tests.rs::inputs_that_give_both_operators_the_same_answer_earn_no_credit",
   "crates/ripr/src/analysis/language/python/boundary/predicate_edit/same_order/tests.rs::an_input_that_tells_the_operators_apart_keeps_its_reading",
   "crates/ripr/src/analysis/language/python/boundary/predicate_edit/same_order/tests.rs::only_a_changed_operator_between_equal_operands_is_read",

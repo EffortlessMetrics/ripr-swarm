@@ -362,6 +362,9 @@ pub(super) fn owner_paths_enumerated(
     // `months` computes a value a test may import and assert, an input no
     // row reads (#16973 review). A module that names the owner or another
     // function of the run outside its function bodies keeps the verdict.
+    if owner.used_otherwise {
+        return false;
+    }
     let run_names = |name: &String| name == &owner.name || owners.iter().any(|o| &o.name == name);
     let Some(module_names) = owner_source.and_then(|source| {
         let Ok(Mod::Module(module)) = parse(source, Mode::Module, "<owner>") else {
