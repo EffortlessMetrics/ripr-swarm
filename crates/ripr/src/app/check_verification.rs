@@ -7,12 +7,12 @@
 //! working-tree, partial-scope and no-scope disclosures. It adds no classifier
 //! decision of its own, and it is static evidence only.
 
-mod added_tests;
+mod tests_in_diff;
 
 use super::CheckOutput;
 use crate::analysis_outcome::AnalysisOutcomeKind;
 use crate::domain::{ExposureClass, Finding, LanguageStatus, OracleStrength, SourceCurrentness};
-use added_tests::AddedTests;
+use tests_in_diff::AddedTests;
 
 /// Why a check run does not establish completion, in record order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
