@@ -36,8 +36,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// On-disk schema version of a `python-file-facts` envelope. The rule for
 /// moving it is under "When to bump" below.
 ///
-/// History of the earlier rule, which bumped for every serialized fact
-/// field; do not add to it.
+/// History of the earlier bumps; do not add to it.
 /// `11`: each file records `<module>.<attr>` writes so a test-module
 /// constant another file rebinds is not credited (#11424). `10` entries
 /// lack that fact.
@@ -140,8 +139,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// `analyzer_version` field the retention prune reads, or the directory
 /// layout. A known case the identity does not separate: a packaged crate edited
 /// after packaging keeps its recorded commit, so a patch applied that way
-/// which changes a fact field must change this number too. The per-field
-/// entries above are the history of the earlier rule; do not add to them.
+/// which changes a fact field must change this number too.
 pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "45";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. The parse
