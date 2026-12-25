@@ -980,7 +980,7 @@ sys.exit(9)
     def test_job_is_queue_only_and_runs_no_candidate_code(self):
         text = (ROOT / ".github/workflows/routed-rust.yml").read_text()
         job = text.split("\n  cancel-superseded-queue-runs:\n", 1)[1].split("\n\n  # ", 1)[0]
-        self.assertIn("    if: ${{ github.event_name == 'merge_group' }}\n", job)
+        self.assertIn("    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (github.event_name == 'merge_group')\n", job)
         for forbidden in ("checkout", "cargo", "uses:", "needs:", "always()"):
             self.assertNotIn(forbidden, job)
         result_job = text.split("\n  result:\n", 1)[1]
