@@ -1147,4 +1147,6 @@ Closed form. Outside it the value keeps its ordinary reading:
 
 ripr assumes that the rest of the test passes: a test that fails with both
 versions for a reason not evaluated here can still be credited. So can a test of
-a line whose old text no longer builds.
+a line whose old text no longer builds. Number types are taken at their std meaning and
+with rustc's overflow lints on: a crate that redefines `u64`, or allows
+`overflowing_literals`, can read differently.
