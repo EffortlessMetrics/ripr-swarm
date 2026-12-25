@@ -616,12 +616,17 @@ fn scope_contains_test_fn(scope: &StubScope<'_>, rendered: &str, name: &str) -> 
         return false;
     };
     let expected = normalize_test_fn_text(rendered);
-    // A previous ripr wrote the pre-change prompt for this same test.
-    // Match that complete rendering too so --write preserves an existing stub.
-    let previous = expected.contains(PREDICATE_CHANGE_HINT).then(|| {
-        // Every prompt in the stub: one per mutable output.
-        expected.replace(PREDICATE_CHANGE_HINT, " before the predicate change")
-    });
+    // A previous ripr wrote an earlier prompt for this same test. Match
+    // those complete renderings too so --write preserves an existing stub.
+    let previous: Vec<String> = if expected.contains(PREDICATE_CHANGE_HINT) {
+        PREVIOUS_PREDICATE_CHANGE_HINTS
+            .iter()
+            // Every prompt in the stub: one per mutable output.
+            .map(|hint| expected.replace(PREDICATE_CHANGE_HINT, hint))
+            .collect()
+    } else {
+        Vec::new()
+    };
     parse
         .tree()
         .syntax()
@@ -640,7 +645,7 @@ fn scope_contains_test_fn(scope: &StubScope<'_>, rendered: &str, name: &str) -> 
                 return false;
             }
             let actual = normalize_test_fn_text(&function.syntax().text().to_string());
-            actual == expected || previous.as_ref() == Some(&actual)
+            actual == expected || previous.contains(&actual)
         })
 }
 
@@ -2289,15 +2294,25 @@ fn chosen_inputs_text(inputs: &[String]) -> String {
     }
 }
 
+/// What earlier versions ended a predicate-boundary prompt with. A stub
+/// written with one of them is the same test, so `--write` keeps it instead
+/// of adding a `_2` beside it.
+const PREVIOUS_PREDICATE_CHANGE_HINTS: [&str; 2] = [
+    " before the predicate change",
+    " after the predicate change (what the changed code returns now)",
+];
+
 /// The value contract a predicate-boundary prompt ends with.
-const PREDICATE_CHANGE_HINT: &str =
-    " after the predicate change (what the changed code returns now)";
+const PREDICATE_CHANGE_HINT: &str = " after the predicate change (what the change is meant to return; report a mismatch instead of asserting it)";
 
 /// A predicate change alters which branch the written inputs reach, so the
-/// label names which side to pin: what the changed code returns now, the
+/// label names which side to pin: what the change is meant to return, the
 /// same rule as the repair card and the `ripr init --agents` block (#17726).
-/// Either side discriminates the change at the boundary input, but only the
-/// current value passes against the working tree the loop verifies.
+/// Either side discriminates the change at the boundary input, and only the
+/// current value passes against the working tree the loop verifies. The
+/// change itself may be the bug (#20247), so the label never asks for
+/// whatever the code returns: where the code returns something else, the
+/// label says to report it instead of asserting it.
 fn after_predicate_change(seam: &RepoSeam, hint: String) -> String {
     if seam.kind() == SeamKind::PredicateBoundary {
         format!("{hint}{PREDICATE_CHANGE_HINT}")
