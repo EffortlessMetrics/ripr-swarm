@@ -573,6 +573,13 @@ selector is deterministic:
    affinity is advisory, so it does not lift a finding over a
    higher-confidence one (#14734). A row with no recorded relation
    confidence (an older artifact) still counts.
+   One key comes before gap metadata: a non-preview `static_unknown` finding
+   ranks behind the other findings of its repair-route tier (#21212). It is a
+   change `ripr` could not map to any behavior, yet it carries a gap identity
+   while a weak finding behind a named static limit does not, so gap metadata
+   alone let an unclassified `let` line lead the weak return value below it.
+   `infection_unknown` and `propagation_unknown` name their behavior and keep
+   the evidence order.
 
 Apart from the same-behavior shadowing in step 2, verdict order within one
 file role is unchanged: an unshadowed production unknown still leads a
