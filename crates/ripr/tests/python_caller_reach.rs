@@ -74,9 +74,12 @@ const REDUCERS: &str = "def dot(left, right):\n    return left + \"NEW\" + right
 
 const CALLED: &str = "class Base:\n    def __call__(self, left, right):\n        return self._join(left, right)\n\n    def _join(self, left, right):\n        return left + \"NEW\" + right\n";
 
+/// Name, files, the test file, and what the message says it uses.
+type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str, &'a str);
+
 #[test]
 fn a_function_that_tested_code_leads_to_names_the_test() -> Result<(), String> {
-    let cases: &[(&str, &[(&str, &str)], &str, &str)] = &[
+    let cases: &[Case<'_>] = &[
         (
             "a table in another file, read by a tested function",
             &[
