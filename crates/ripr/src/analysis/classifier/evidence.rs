@@ -1819,6 +1819,27 @@ impl ClassifiedProbeEvidence {
         // assertion asks or when the related-test window is ordered (#15026). The memo answers under its borrow without
         // cloning; unit-test contexts without a memo keep the per-probe cell.
         let owner_callers = std::cell::OnceCell::new();
+        // #21140: only a condition is credited by an assertion on the test's
+        // own values; every other family already refuses it, and its next step
+        // reads the assertion's own strength.
+        let reads_a_condition = context.probe.family == ProbeFamily::Predicate;
+        // Whether such an assertion was refused, so the same-test pairing
+        // below can still name the missing pairing as the reason.
+        let own_values_refused = std::cell::Cell::new(false);
+        let cleaned_argument = crate::analysis::classify::CleanedArgument::of(context);
+        // #20444, #20854: whether the assertion reads the
+        // same on both versions.
+        let reads_the_same = |test: &TestSummary, assertion: &str| {
+            cleaned_argument
+                .as_ref()
+                .is_some_and(|cleaned| cleaned.leaves(test, assertion))
+                || context
+                    .moved_expectations
+                    .zip(context.owner_fn)
+                    .is_some_and(|(moved, owner)| {
+                        moved.expected_side_moves(context.index, test, assertion, owner)
+                    })
+        };
         let expected_reaches_owner = |ty: Option<&str>, name: &str| {
             context.owner_fn.is_some_and(|owner| {
                 if let Some(memo) = context.owner_caller_names {
@@ -2628,6 +2649,33 @@ impl ClassifiedProbeEvidence {
                         })
                 },
                 expected_reaches_owner: &expected_reaches_owner,
+                equality_may_hold_on_both: &|test, assertion| {
+                    // Inputs already read as agreeing hold the change back on
+                    // their own, and their advice says so: another input, not
+                    // a stronger assertion.
+                    if infect.state != StageState::Yes {
+                        return false;
+                    }
+                    let own_values = reads_a_condition
+                        && crate::analysis::classify::compares_only_the_tests_own_values(
+                            test,
+                            &assertion.text,
+                        );
+                    if own_values {
+                        own_values_refused.set(true);
+                    }
+                    own_values
+                        || reads_the_same(test, &assertion.text)
+                            && context.owner_fn.is_some_and(|owner| {
+                                // The same test may check the owner elsewhere.
+                                crate::analysis::classify::every_use_is_judged(
+                                    test,
+                                    owner,
+                                    &assertion.text,
+                                    &|text| reads_the_same(test, text),
+                                )
+                            })
+                },
                 expected_operand_value: &|test, operand| {
                     context.owner_fn.and_then(|owner| {
                         expected_operand_value(context.index, test, operand, owner)
@@ -3094,7 +3142,8 @@ impl ClassifiedProbeEvidence {
             || returned_comparison_pairing.is_some()
             || adaptor_return_pairing.is_some())
             && infect.state == StageState::Yes
-            && discriminate.state == StageState::Yes
+            && (discriminate.state == StageState::Yes
+                || discriminate.state == StageState::Weak && own_values_refused.get())
             && !guard_side_flip_paired
             && !byte_peek_asserted
             // #5305: the test that pins the guard's own return is the pair:

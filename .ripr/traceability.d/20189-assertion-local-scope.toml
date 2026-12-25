@@ -1,0 +1,15 @@
+# Registers the in-scope local and quoted call controls (#20189 items 2 and 3).
+[[extend]]
+id = "RIPR-SPEC-0094"
+tests = [
+  "crates/ripr/tests/assertion_local_scope_20189.rs::a_second_let_of_the_name_does_not_hide_which_value_is_read",
+  "crates/ripr/tests/assertion_local_scope_20189.rs::a_second_let_of_the_name_keeps_the_credit_of_a_read_value",
+  "crates/ripr/tests/assertion_local_scope_20189.rs::the_part_that_holds_the_owner_call_keeps_its_credit",
+  "crates/ripr/tests/assertion_local_scope_20189.rs::a_call_quoted_by_stringify_supplies_no_input",
+  "crates/ripr/src/analysis/extract/calls/tests.rs::text_inside_stringify_is_no_call",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_value_sink.rs",
+  "crates/ripr/src/analysis/extract/calls.rs",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction.rs",
+]

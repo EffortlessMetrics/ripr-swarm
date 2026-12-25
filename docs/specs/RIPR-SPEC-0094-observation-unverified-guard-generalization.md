@@ -980,6 +980,12 @@ assertion's compared operands (never its message arguments) and answers:
 - `Absent`: no operand names a call of the owner, directly or through a name
   the test body binds exactly once with a plain `let`. Nothing changes; the
   rule has nothing to say about a test that reaches the owner another way.
+  When several `let`s bind the name, the one read is the last immutable plain
+  `let` before the assertion in the innermost block around it, so a `let` in
+  a sibling block, a closure or a macro argument is not the binding
+  (#20189). A pattern, `mut` or loop binding there gives no answer.
+  A field of a record or tuple literal, written at the read or held by such a
+  local (`let p = (over(10), 7);` then `p.0`), reads the part it selects.
 - `Reaches`: the call's value reaches a compared operand. Nothing changes.
 - `Masked`: an operand names the call and no listed shape carries its value.
   The assertion's strength relative to this probe is capped at weak, its row
