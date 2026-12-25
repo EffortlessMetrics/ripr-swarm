@@ -2,6 +2,7 @@
 //! input can tell apart from its baseline (#8659): an exact assertion on the
 //! owner is not a discriminator for a change its literal inputs never reach.
 
+use ripr::domain::{Confidence, StageState};
 use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, check_workspace};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,6 +25,27 @@ fn findings(lib: &str, old: &str, test: &str) -> Result<Vec<Finding>, String> {
 
 /// [`findings`] for a change on 1-based `line` of `lib`.
 fn findings_at(lib: &str, line: usize, old: &str, test: &str) -> Result<Vec<Finding>, String> {
+    findings_in_file("src/lib.rs", lib, line, old, test, &[])
+}
+
+fn findings_with_modules(
+    lib: &str,
+    line: usize,
+    old: &str,
+    test: &str,
+    modules: &[(&str, &str)],
+) -> Result<Vec<Finding>, String> {
+    findings_in_file("src/lib.rs", lib, line, old, test, modules)
+}
+
+fn findings_in_file(
+    path: &str,
+    lib: &str,
+    line: usize,
+    old: &str,
+    test: &str,
+    other: &[(&str, &str)],
+) -> Result<Vec<Finding>, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let repo = TempRepo {
@@ -42,7 +64,10 @@ fn findings_at(lib: &str, line: usize, old: &str, test: &str) -> Result<Vec<Find
         "Cargo.toml",
         "[package]\nname = \"invisible\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
     )?;
-    write("src/lib.rs", lib)?;
+    write(path, lib)?;
+    for &(file, source) in other {
+        write(file, source)?;
+    }
     write("tests/it.rs", test)?;
     let lines = lib.lines().collect::<Vec<_>>();
     let new = line
@@ -56,7 +81,7 @@ fn findings_at(lib: &str, line: usize, old: &str, test: &str) -> Result<Vec<Find
             .collect::<String>()
     };
     let diff = format!(
-        "diff --git a/src/lib.rs b/src/lib.rs\nindex 0000000..1111111 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{count} +1,{count} @@\n{}-{old}\n+{new}\n{}",
+        "diff --git a/{path} b/{path}\nindex 0000000..1111111 100644\n--- a/{path}\n+++ b/{path}\n@@ -1,{count} +1,{count} @@\n{}-{old}\n+{new}\n{}",
         context(0..line - 1),
         context(line..lines.len()),
         count = lines.len()
@@ -105,6 +130,104 @@ const POW_OLD: &str = "    base * 2u64.pow(attempt)";
 const MIN: &str =
     "pub fn capped(attempt: u32) -> u32 {\n    attempt.min(6)\n}\n\npub fn tail() {}\n";
 const MIN_OLD: &str = "    attempt.min(5)";
+
+#[test]
+fn macro_use_modules_preserve_the_same_value_reading_unless_they_may_rebind() -> Result<(), String>
+{
+    const LIB: &str = "pub fn scale(x: u32) -> u32 {
+    x * 3
+}
+#[macro_use]
+mod macros;
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn zero() {
+        assert_eq!(scale(0), 0);
+    }
+}
+";
+    let unrelated = [("src/macros.rs", "macro_rules! noop { () => {} }")];
+    // The written call feeds zero, but this macro checks one: the edit fails its test.
+    let rebound = [(
+        "src/macros.rs",
+        "macro_rules! assert_eq { ($f:ident($n:literal), $want:expr) => { assert!($f(1) == 2) }; }",
+    )];
+    let nested = [
+        (
+            "src/macros.rs",
+            "#[path = \"shadow.rs\"]\n#[macro_use]\nmod child;",
+        ),
+        ("src/shadow.rs", rebound[0].1),
+    ];
+    // rustc reports an ambiguous macro (E0659) when include! expands this binding.
+    let included = [
+        ("src/macros.rs", "include!(\"shadow.rs\");"),
+        ("src/shadow.rs", rebound[0].1),
+    ];
+    let opaque = [("src/macros.rs", "include!(env!(\"HIDDEN_MACROS\"));")];
+    for (shape, modules, class) in [
+        ("unrelated", &unrelated[..], ExposureClass::WeaklyExposed),
+        ("rebound", &rebound[..], ExposureClass::ReachableUnrevealed),
+        (
+            "nested rebinding",
+            &nested[..],
+            ExposureClass::ReachableUnrevealed,
+        ),
+        (
+            "included rebinding",
+            &included[..],
+            ExposureClass::ReachableUnrevealed,
+        ),
+        ("opaque include", &opaque[..], ExposureClass::StaticUnknown),
+        ("unresolved", &[][..], ExposureClass::StaticUnknown),
+    ] {
+        let findings = findings_with_modules(LIB, 2, "    x * 2", "", modules)?;
+        let finding = return_value(&findings)?;
+        assert_eq!(finding.class, class, "{shape}: {finding:?}");
+        assert_eq!(
+            reads_same_value(finding),
+            shape == "unrelated",
+            "{shape}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn resolving_macro_use_for_invisibility_does_not_grant_truth_table_credit() -> Result<(), String> {
+    let lib = "pub fn can_ship(paid: bool, in_stock: bool) -> bool {
+    in_stock && paid
+}
+#[macro_use]
+mod macros;
+";
+    let test = "use invisible::can_ship;
+#[test]
+fn rows() {
+    assert_eq!(can_ship(true, true), true);
+    assert_eq!(can_ship(true, false), false);
+    assert_eq!(can_ship(false, true), false);
+}
+";
+    let findings = findings_with_modules(
+        lib,
+        2,
+        "    paid && in_stock",
+        test,
+        &[("src/macros.rs", "macro_rules! noop { () => {} }")],
+    )?;
+    assert_eq!(
+        of_family(&findings, "predicate")?.ripr.infect.state,
+        ripr::domain::StageState::Unknown
+    );
+    assert_eq!(
+        return_value(&findings)?.class,
+        ExposureClass::PropagationUnknown
+    );
+    Ok(())
+}
 
 #[test]
 fn an_input_where_pow_bases_agree_does_not_expose_the_change() -> Result<(), String> {
@@ -505,6 +628,260 @@ fn a_record_literal_of_another_type_is_not_read_as_the_receiver() -> Result<(), 
     Ok(())
 }
 
+// #20204: a path-qualified owner call reads like the imported one.
+
+const CUT: &str = "pub fn cut(price: u32) -> u32 {\n    if price >= 100 { 1 } else { 2 }\n}\n\npub fn tail() {}\n";
+const AT_100: &str = "#[test]\nfn at_100() {\n    assert_eq!(cut(100), 1);\n}\n";
+const AT_5: &str = "#[test]\nfn at_5() {\n    assert_eq!(cut(5), 2);\n}\n";
+
+/// The predicate finding under `test`, whose calls spell the owner by its
+/// path or, when `imported`, through a `use`.
+fn cut_predicate(old: &str, test: &str, imported: bool) -> Result<Finding, String> {
+    let test = if imported {
+        format!("use invisible::cut;\n\n{test}")
+    } else {
+        test.replace("cut(", "invisible::cut(")
+    };
+    of_family(&findings(CUT, old, &test)?, "predicate").cloned()
+}
+
+#[test]
+fn a_path_qualified_call_at_which_both_versions_agree_is_not_a_discriminator() -> Result<(), String>
+{
+    // Each old condition is already true at 100 and differs elsewhere.
+    for old in ["true", "price < 200", "price % 2 == 0"] {
+        let old = format!("    if {old} {{ 1 }} else {{ 2 }}");
+        for imported in [true, false] {
+            let finding = cut_predicate(&old, AT_100, imported)?;
+            assert_eq!(
+                finding.class,
+                ExposureClass::WeaklyExposed,
+                "{old}, imported {imported}: {finding:?}"
+            );
+            assert!(reads_same_value(&finding), "{old}: {finding:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_path_qualified_call_that_separates_the_versions_keeps_the_credit() -> Result<(), String> {
+    // Controls: `>` and `>=` differ at 100, and a second test at 5 fails on
+    // the old always-true condition.
+    let operator = "    if price > 100 { 1 } else { 2 }";
+    let forced = "    if true { 1 } else { 2 }";
+    for (old, test) in [
+        (operator, AT_100.to_string()),
+        (forced, format!("{AT_100}\n{AT_5}")),
+    ] {
+        for imported in [true, false] {
+            let finding = cut_predicate(old, &test, imported)?;
+            assert_eq!(
+                finding.class,
+                ExposureClass::Exposed,
+                "{old}, imported {imported}: {finding:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_path_qualified_returned_comparison_reads_the_agreeing_input() -> Result<(), String> {
+    let lib = "pub fn cut(price: u32) -> bool {\n    price >= 100\n}\n\npub fn tail() {}\n";
+    let test = "#[test]\nfn at_100() {\n    assert!(invisible::cut(100));\n}\n";
+    for (old, class) in [
+        ("    price > 50", ExposureClass::WeaklyExposed),
+        ("    price > 100", ExposureClass::Exposed),
+        // No input separates an equivalent rewrite, so its reading stays.
+        ("    100 <= price", ExposureClass::Exposed),
+    ] {
+        let findings = findings(lib, old, test)?;
+        let finding = return_value(&findings)?;
+        assert_eq!(finding.class, class, "{old}: {finding:?}");
+    }
+    Ok(())
+}
+
+// #19009: a tuple field read (`self.0`) on a tuple-struct literal receiver.
+
+const TUPLE_DOUBLE: &str = "pub struct Unicode(pub u32);\n\nimpl Unicode {\n    pub fn doubled(&self) -> u32 {\n        self.0 + 2\n    }\n}\n";
+const TUPLE_DOUBLE_LINE: usize = 5;
+const TUPLE_DOUBLE_OLD: &str = "        self.0 * 2";
+
+fn tuple_double_test(body: &str) -> String {
+    format!("use invisible::Unicode;\n\n#[test]\nfn pinned() {{\n{body}\n}}\n")
+}
+
+#[test]
+fn a_tuple_receiver_at_which_both_operators_agree_does_not_expose_the_swap() -> Result<(), String> {
+    // `2 * 2 == 2 + 2`: the one asserted receiver cannot tell `*` from `+`.
+    for body in [
+        "    assert_eq!(Unicode(2).doubled(), 4);",
+        "    assert_eq!((Unicode(1 + 1)).doubled(), 4);",
+    ] {
+        let findings = findings_at(
+            TUPLE_DOUBLE,
+            TUPLE_DOUBLE_LINE,
+            TUPLE_DOUBLE_OLD,
+            &tuple_double_test(body),
+        )?;
+        let finding = return_value(&findings)?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{body}: {finding:?}");
+        assert!(reads_same_value(finding), "{body}: {finding:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_tuple_receiver_at_which_the_operators_differ_keeps_the_credit() -> Result<(), String> {
+    // Control: `5 * 2` is 10 before and `5 + 2` is 7 changed.
+    let findings = findings_at(
+        TUPLE_DOUBLE,
+        TUPLE_DOUBLE_LINE,
+        TUPLE_DOUBLE_OLD,
+        &tuple_double_test("    assert_eq!(Unicode(5).doubled(), 7);"),
+    )?;
+    let finding = return_value(&findings)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert!(!reads_same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_tuple_receiver_the_assertion_does_not_spell_keeps_its_reading() -> Result<(), String> {
+    // Controls: a binding, a constructor fn and a named field value each
+    // hold a receiver value the assertion does not show.
+    for body in [
+        "    let u = Unicode(2);\n    assert_eq!(u.doubled(), 4);",
+        "    assert_eq!(two().doubled(), 4);\n}\n\nfn two() -> Unicode {\n    Unicode(2)",
+        "    let n = 2;\n    assert_eq!(Unicode(n).doubled(), 4);",
+    ] {
+        let findings = findings_at(
+            TUPLE_DOUBLE,
+            TUPLE_DOUBLE_LINE,
+            TUPLE_DOUBLE_OLD,
+            &tuple_double_test(body),
+        )?;
+        let finding = return_value(&findings)?;
+        assert!(!reads_same_value(finding), "{body}: {finding:?}");
+    }
+    Ok(())
+}
+
+// #18865: a receiver built by the self type's own constructor fn.
+
+const BUILT: &str = "pub struct ByteSize(pub u64);\n\nimpl ByteSize {\n    pub fn b(n: u64) -> ByteSize {\n        let n = n + 1;\n        ByteSize(n)\n    }\n\n    pub fn is_zero(&self) -> bool {\n        self.0 == 2\n    }\n}\n";
+const BUILT_LINE: usize = 10;
+const BUILT_OLD: &str = "        self.0 == 0";
+
+fn built_test(body: &str) -> String {
+    format!("use invisible::ByteSize;\n\n#[test]\nfn pinned() {{\n{body}\n}}\n")
+}
+
+#[test]
+fn a_constructed_receiver_at_which_both_predicates_agree_does_not_expose_the_edit()
+-> Result<(), String> {
+    // `b(0)` stores 1: `1 == 0` and `1 == 2` are both false. `b(4)` stores 5.
+    for body in [
+        "    assert_eq!(ByteSize::b(0).is_zero(), false);",
+        "    assert!(!ByteSize::b(4).is_zero());",
+    ] {
+        let findings = findings_at(BUILT, BUILT_LINE, BUILT_OLD, &built_test(body))?;
+        let finding = return_value(&findings)?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{body}: {finding:?}");
+        assert!(reads_same_value(finding), "{body}: {finding:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_constructed_receiver_at_which_the_predicates_differ_is_not_read_as_agreeing()
+-> Result<(), String> {
+    // Control: `b(1)` stores 2, where the changed owner is true and the
+    // baseline false. The class is another gate's (#16114 withholds a
+    // returned comparison pinned away from its boundary); this reading must
+    // not claim the versions agree.
+    let findings = findings_at(
+        BUILT,
+        BUILT_LINE,
+        BUILT_OLD,
+        &built_test("    assert_eq!(ByteSize::b(1).is_zero(), true);"),
+    )?;
+    let finding = return_value(&findings)?;
+    assert!(!reads_same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+const BUILT_PART: &str = "pub struct ByteSize(pub u64);\n\nimpl ByteSize {\n    pub fn b(n: u64) -> ByteSize {\n        let n = n + 1;\n        ByteSize(n)\n    }\n\n    pub fn part(&self) -> u64 {\n        self.0 / 4\n    }\n}\n";
+const BUILT_PART_OLD: &str = "        self.0 / 2";
+
+#[test]
+fn a_constructed_receiver_at_which_both_quotients_agree_does_not_expose_the_edit()
+-> Result<(), String> {
+    // `b(0)` stores 1: `1 / 2` and `1 / 4` are both 0.
+    let findings = findings_at(
+        BUILT_PART,
+        BUILT_LINE,
+        BUILT_PART_OLD,
+        &built_test("    assert_eq!(ByteSize::b(0).part(), 0);"),
+    )?;
+    let finding = return_value(&findings)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert!(reads_same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_constructed_receiver_at_which_the_quotients_differ_keeps_the_credit() -> Result<(), String> {
+    // Control: `b(3)` stores 4: `4 / 2` is 2 before and `4 / 4` is 1 changed.
+    let findings = findings_at(
+        BUILT_PART,
+        BUILT_LINE,
+        BUILT_PART_OLD,
+        &built_test("    assert_eq!(ByteSize::b(3).part(), 1);"),
+    )?;
+    let finding = return_value(&findings)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert!(!reads_same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_constructor_the_reading_does_not_follow_keeps_its_reading() -> Result<(), String> {
+    // Controls: the stored value comes through a helper, a rebound binding or
+    // an early return, or the type is declared a second time in the file.
+    let body = built_test("    assert_eq!(ByteSize::b(0).is_zero(), false);");
+    for (name, lib) in [
+        (
+            "helper",
+            BUILT.replace("let n = n + 1;", "let n = shift(n);")
+                + "\nfn shift(n: u64) -> u64 {\n    n + 1\n}\n",
+        ),
+        (
+            "rebound",
+            BUILT.replace("let n = n + 1;", "let mut n = n; n += 1;"),
+        ),
+        (
+            "early return",
+            BUILT.replace(
+                "let n = n + 1;",
+                "if n > 9 { return ByteSize(0); } let n = n + 1;",
+            ),
+        ),
+        (
+            "second declaration",
+            BUILT.to_string()
+                + "\npub mod other {\n    pub enum ByteSize {\n        Zero,\n    }\n}\n",
+        ),
+    ] {
+        let findings = findings_at(&lib, BUILT_LINE, BUILT_OLD, &body)?;
+        let finding = return_value(&findings)?;
+        assert!(!reads_same_value(finding), "{name}: {finding:?}");
+    }
+    Ok(())
+}
+
 const LARGEST: &str = "pub fn largest<T: PartialOrd>(a: T, b: T) -> T {\n    if a > b { b } else { a }\n}\n\npub fn tail() {}\n";
 const LARGEST_OLD: &str = "    if a > b { a } else { b }";
 
@@ -601,6 +978,97 @@ fn a_tuple_the_versions_build_differently_keeps_the_credit() -> Result<(), Strin
     let finding = return_value(&findings)?;
     assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
     assert!(!reads_same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_tuple_tail_predicate_reaches_the_returned_tuple() -> Result<(), String> {
+    // #16006 item 1: the bool component reaches the returned tuple the test
+    // compares, so propagation must not stay unknown once a separating input
+    // exists (`pair(0)`).
+    let findings = findings(
+        PAIR,
+        PAIR_OLD,
+        "use invisible::pair;\n\n#[test]\nfn five() {\n    assert_eq!(pair(5), (5, true));\n}\n\n#[test]\nfn zero() {\n    assert_eq!(pair(0), (0, true));\n}\n",
+    )?;
+    let predicate = of_family(&findings, "predicate")?;
+    assert_eq!(predicate.class, ExposureClass::Exposed, "{predicate:?}");
+    assert_ne!(
+        predicate.ripr.propagate.state,
+        ripr::domain::StageState::Unknown,
+        "{predicate:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_tuple_tail_behind_an_early_return_is_credited_only_where_a_call_reaches_it()
+-> Result<(), String> {
+    // #16006 review: `pair(0)` passes the guard and separates `>` from `>=`
+    // in the tuple. `pair(-1)` leaves through the guard, and an expected value
+    // the test computes is no pin.
+    let lib = "pub fn pair(a: i32) -> (i32, bool) {\n    if a < 0 { return (a, false); }\n    (a, a >= 0)\n}\n\npub fn tail() {}\n";
+    let class = |asserts: &str| -> Result<ExposureClass, String> {
+        let found = findings_at(
+            lib,
+            3,
+            PAIR_OLD,
+            &format!(
+                "use invisible::pair;\n\nfn made() -> (i32, bool) {{\n    pair(0)\n}}\n\n#[test]\nfn pinned() {{\n{asserts}\n}}\n"
+            ),
+        )?;
+        Ok(of_family(&found, "predicate")?.class.clone())
+    };
+    assert_eq!(
+        class("    assert_eq!(pair(0), (0, true));")?,
+        ExposureClass::Exposed
+    );
+    for asserts in [
+        "    assert_eq!(pair(-1), (-1, false));",
+        "    assert_eq!(pair(5), (5, true));",
+        "    let _ = pair(0);\n    assert_eq!(pair(-1), (-1, false));",
+        "    assert_eq!(pair(0), made());",
+    ] {
+        assert_ne!(class(asserts)?, ExposureClass::Exposed, "{asserts}");
+    }
+    // The other exit may share the tuple's line, or the tuple's own `return`
+    // may be the conditional one: `pair(0)` never builds the tuple.
+    for (new, old) in [
+        (
+            "    if a <= 0 { return (a, true); } (a, a >= 0)",
+            "    if a <= 0 { return (a, true); } (a, a > 0)",
+        ),
+        (
+            "    if a > 0 { return (a, a >= 0); } (0, true)",
+            "    if a > 0 { return (a, a > 0); } (0, true)",
+        ),
+    ] {
+        let found = findings_at(
+            &format!("pub fn pair(a: i32) -> (i32, bool) {{\n{new}\n}}\n\npub fn tail() {{}}\n"),
+            2,
+            old,
+            "use invisible::pair;\n\n#[test]\nfn zero() {\n    assert_eq!(pair(0), (0, true));\n}\n",
+        )?;
+        let predicate = of_family(&found, "predicate")?;
+        assert_ne!(
+            predicate.class,
+            ExposureClass::Exposed,
+            "{new}: {predicate:?}"
+        );
+    }
+    let branch_return = "pub fn pair(a: i32, b: i32) -> (bool, i32) {\n    if b > 1 { return (a >= 0, b); }\n    (true, b)\n}\n\npub fn tail() {}\n";
+    let branch_findings = findings_at(
+        branch_return,
+        2,
+        "a > 0",
+        "use invisible::pair;\n\n#[test]\nfn reaches_branch() {\n    assert_eq!(pair(0, 3), (true, 3));\n}\n",
+    )?;
+    let branch_predicate = of_family(&branch_findings, "predicate")?;
+    assert_eq!(
+        branch_predicate.class,
+        ExposureClass::Exposed,
+        "{branch_predicate:?}"
+    );
     Ok(())
 }
 
@@ -1161,6 +1629,87 @@ fn a_qualified_pin_under_a_rebound_integer_name_keeps_the_credit() -> Result<(),
     Ok(())
 }
 
+/// #15529: only an assertion on the edited arm distinguishes these versions.
+/// The threshold itself is unchanged even when it shares the signature line.
+#[test]
+fn a_whole_function_arm_edit_credits_only_calls_taking_that_arm() -> Result<(), String> {
+    let before = "pub fn f(n: u32) -> u32 { if n > 5 { 1 } else { 2 } }";
+    for (old, new, reached, other) in [("1", "3", 9, 5), ("2", "4", 5, 9)] {
+        let after = before.replace(&format!("{{ {old} }}"), &format!("{{ {new} }}"));
+        for (input, expected, class) in [
+            (reached, old, ExposureClass::Exposed),
+            (
+                other,
+                if other == 5 { "2" } else { "1" },
+                ExposureClass::WeaklyExposed,
+            ),
+        ] {
+            let test = format!(
+                "use invisible::f;\n#[test]\nfn pins_value() {{\n    assert_eq!(f({input}), {expected});\n}}\n"
+            );
+            for (source, line, removed) in [
+                (after.clone(), 1, before.to_owned()),
+                (
+                    format!("/// Choose by threshold.\n#[inline]\n{after} // returns a score"),
+                    3,
+                    format!("{before} // returns a score"),
+                ),
+            ] {
+                let found = findings_at(&source, line, &removed, &test)?;
+                let rows: Vec<_> = found
+                    .iter()
+                    .map(|f| {
+                        (
+                            f.probe.family.as_str(),
+                            f.probe.before.as_deref(),
+                            f.probe.expression.as_str(),
+                            &f.class,
+                        )
+                    })
+                    .collect();
+                assert_eq!(
+                    rows,
+                    [("return_value", Some(old), new, &class)],
+                    "{after}, f({input})"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A digit shared with a different literal, or the condition's own threshold,
+/// does not make the returned arm ambiguous. Only the other returned arm can.
+#[test]
+fn a_digit_inside_another_literal_is_not_a_repeated_arm() -> Result<(), String> {
+    for (threshold, other, input, expected, class) in [
+        (6, 17, 9, 11, ExposureClass::Exposed),
+        (6, 17, 6, 17, ExposureClass::WeaklyExposed),
+        // Both new arms spell 7; the arm column still places the edit
+        // (#17463), and `fee(9) == 11` fails on the new owner.
+        (6, 7, 9, 11, ExposureClass::Exposed),
+        // The new arm `7` repeats the threshold, which is never returned.
+        (7, 17, 9, 11, ExposureClass::Exposed),
+        (7, 17, 6, 17, ExposureClass::WeaklyExposed),
+    ] {
+        let before = format!(
+            "pub fn fee(n: i32) -> i32 {{ if n > {threshold} {{ 11 }} else {{ {other} }} }}"
+        );
+        let after = before.replace("{ 11 }", "{ 7 }");
+        let test = format!(
+            "use invisible::fee;\n#[test]\nfn price() {{\n    assert_eq!(fee({input}), {expected});\n}}\n"
+        );
+        let found = findings_at(&after, 1, &before, &test)?;
+        let [finding] = found.as_slice() else {
+            return Err(format!("expected one finding for {after}: {found:?}"));
+        };
+        assert_eq!(finding.probe.family.as_str(), "return_value");
+        assert_eq!(finding.probe.expression, "7");
+        assert_eq!(finding.class, class, "{after}, fee({input})");
+    }
+    Ok(())
+}
+
 #[test]
 fn reversing_a_builtin_integer_condition_has_no_behavior_to_expose() -> Result<(), String> {
     let test = "#[test]\nfn at_six() {\n    assert_eq!(invisible::bucket(6), 2);\n}\n";
@@ -1373,6 +1922,59 @@ mod wrapped {
     Ok(())
 }
 
+/// The guard and the returned arm spell the same value. Only the guard
+/// changed, so the call inside it cannot borrow the unchanged arm's sink.
+#[test]
+fn a_guard_operand_cannot_claim_an_identically_spelled_return_arm() -> Result<(), String> {
+    let after =
+        "pub fn f(n: u32) -> Option<u32> { if Some(n) == Some(3) { Some(3) } else { None } }";
+    let before = after.replace("== Some(3)", "== Some(1)");
+    let test = "use invisible::f;\n#[test]\nfn pins() {\n    assert_eq!(f(3), Some(3));\n}\n";
+    let found = findings_at(after, 1, &before, test)?;
+    let call = return_value(&found)?;
+    assert_eq!(call.probe.expression, "Some(3)");
+    let sinks: Vec<_> = call
+        .flow_sinks
+        .iter()
+        .map(|sink| sink.text.as_str())
+        .collect();
+    assert_eq!(sinks, [after.trim_start_matches("pub ")]);
+    Ok(())
+}
+
+const REBOUND_SATURATING_DELAY: &str = "#[allow(non_camel_case_types)]\ntype u64 = u8;\n\npub fn delay_ms(n: u64) -> u64 {\n    200u8.saturating_add(n + 1).max(10)\n}\n";
+
+#[test]
+fn a_rebound_integer_name_at_a_saturating_input_reads_weakly_exposed() -> Result<(), String> {
+    // #19786: both versions saturate at 255 for `delay_ms(60)`, but the fold
+    // reads `u64` in its built-in range and falsely treats the change as exposed.
+    let findings = findings_at(
+        REBOUND_SATURATING_DELAY,
+        5,
+        "    200u8.saturating_add(n).max(10)",
+        "use invisible::delay_ms;\n\n#[test]\nfn t() {\n    assert_eq!(delay_ms(60), 255);\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_clean_integer_name_still_folds_saturating_agreement_at_the_asserted_input()
+-> Result<(), String> {
+    let lib = "pub fn delay_ms(n: u8) -> u8 {\n    200u8.saturating_add(n + 1).max(10)\n}\n";
+    let findings = findings_at(
+        lib,
+        2,
+        "    200u8.saturating_add(n).max(10)",
+        "use invisible::delay_ms;\n\n#[test]\nfn t() {\n    assert_eq!(delay_ms(60), 255);\n}\n",
+    )?;
+    let finding = return_value(&findings)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert!(reads_same_value(finding), "{finding:?}");
+    Ok(())
+}
+
 #[test]
 fn a_bare_integer_pin_requires_an_unshadowed_width() -> Result<(), String> {
     for (declaration, contradicted) in [
@@ -1425,6 +2027,167 @@ fn wrapped_bool_arithmetic_requires_an_unshadowed_width() -> Result<(), String> 
             assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
         }
         assert_eq!(same_value(finding), agrees, "{finding:?}");
+    }
+    Ok(())
+}
+
+fn multiplier_finding(body: &str) -> Result<Finding, String> {
+    multiplier_finding_with_items("fn zero() -> u32 { 0 }", body)
+}
+
+fn multiplier_finding_with_items(items: &str, body: &str) -> Result<Finding, String> {
+    let findings = findings(
+        "pub fn f(x: u32) -> u32 {\n    x * 3\n}\n",
+        "    x * 2",
+        &format!("use invisible::f;\n{items}\n#[test]\nfn checks() {{\n    {body}\n}}\n"),
+    )?;
+    return_value(&findings).cloned()
+}
+
+#[test]
+fn zero_bound_locally_or_in_each_table_row_hides_a_multiplier_change() -> Result<(), String> {
+    for body in [
+        "assert_eq!(f(0), 0);",
+        "let i: u32 = 0;\n    assert_eq!(f(i), 0);",
+        "let i = 0; assert_eq!(invisible::f(i), 0);",
+        "let i = (0x0_u32); assert_eq!(f(i), 0);",
+        "let i = 3 - 3;\n    assert_eq!(f(i), 0);",
+        "for i in [0, 0] { assert_eq!(f(i), 0); }",
+        "for (i, want) in [(0, 0)] { assert_eq!(f(i), want); }",
+    ] {
+        let finding = multiplier_finding(body)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{body}");
+        assert!(
+            reads_same_value(&finding),
+            "{body}: {:?}",
+            finding.ripr.infect
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unread_multiplier_input_stays_weak_without_claiming_equal_values() -> Result<(), String> {
+    for body in [
+        "let i = zero();\n    assert_eq!(f(i), 0);",
+        "assert_eq!(f(zero()), 0);",
+        "let i = zero(); assert_eq!(invisible::f(i), 0);",
+        "let i = 4;\n    { let i = zero(); assert_eq!(f(i), 0); }",
+        "for i in [zero()] { assert_eq!(f(i), 0); }",
+        "for (i, want) in [(0, 0), (zero(), 0)] { assert_eq!(f(i), want); }",
+        "for (i, want) in [(zero(), 0), (0, 0)] { assert_eq!(f(i), want); }",
+    ] {
+        let finding = multiplier_finding(body)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{body}");
+        assert!(
+            finding
+                .ripr
+                .infect
+                .summary
+                .contains("No asserted input was established"),
+            "{body}: {:?}",
+            finding.ripr.infect
+        );
+    }
+    for (items, body) in [
+        (
+            "use std::process::exit as stop;",
+            "for i in [4, stop(0)] { assert_eq!(f(i), 8); }",
+        ),
+        (
+            "fn stop() -> u32 { std::process::exit(0) }",
+            "for i in [4, stop()] { assert_eq!(f(i), 8); }",
+        ),
+        (
+            "fn zero() -> u32 { 0 }",
+            "let r#zero = || std::process::exit(0); for i in [4, zero()] { assert_eq!(f(i), 8); }",
+        ),
+        (
+            "macro_rules! stop { () => { return } }",
+            "for i in [4, stop!()] { assert_eq!(f(i), 8); }",
+        ),
+        (
+            "",
+            "for (i, want) in [(0, 0), #[cfg(any())] (4, 8)] { assert_eq!(f(i), want); }",
+        ),
+    ] {
+        let finding = multiplier_finding_with_items(items, body)?;
+        assert_eq!(finding.ripr.infect.state, StageState::Weak, "{body}");
+        assert_eq!(finding.ripr.infect.confidence, Confidence::Low, "{body}");
+    }
+    // A range may also lack execution evidence; infection alone cannot grant
+    // exposure to a range whose supplied value has not been established.
+    let range = multiplier_finding("for i in 0..1 { assert_eq!(f(i), 0); }")?;
+    assert_ne!(range.class, ExposureClass::Exposed, "{:?}", range.ripr);
+    let exits_before_loop =
+        multiplier_finding("for (i, want) in [(4, 8), (return, 0)] { assert_eq!(f(i), want); }")?;
+    assert_eq!(exits_before_loop.ripr.infect.state, StageState::Weak);
+    assert_eq!(exits_before_loop.ripr.infect.confidence, Confidence::Low);
+    Ok(())
+}
+
+#[test]
+fn a_known_nonzero_input_preserves_credit_for_a_multiplier_change() -> Result<(), String> {
+    for body in [
+        "let i = 4;\n    assert_eq!(f(i), 8);",
+        "let i = 0x4_u32; assert_eq!(f(i), 8);",
+        "let\n i = 4; assert_eq!(f(i), 8);",
+        "for (i, want) in [(4, 8), (0x0_u32, 0)] { assert_eq!(f(i), want); }",
+        "for (i, want) in [(0x0_u32, 0), (4, 8)] { assert_eq!(f(i), want); }",
+        "for (i, want) in [((0), 0), (4, 8)] { assert_eq!(f(i), want); }",
+        "let i = 6 - 2;\n    assert_eq!(f(i), 8);",
+        "let i = 4;\n    assert_eq!(f(i), 8);\n    assert_eq!(f(i), 8);",
+        "for (i, want) in [(0, 0), (4, 8)] { assert_eq!(f(i), want); }",
+        "let i = zero();\n    assert_eq!(f(i), 0);\n    assert_eq!(f(4), 8);",
+    ] {
+        let finding = multiplier_finding(body)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{body}: {:?}",
+            finding.ripr
+        );
+    }
+    // Other stages may cap exposure. Read the separating input at infection,
+    // even beside an opaque row or a later, unrelated binding.
+    for body in [
+        "for (i, want) in [(4, 8), (zero(), 0)] { assert_eq!(f(i), want); }",
+        "for (i, want) in [(zero(), 0), (4, 8)] { assert_eq!(f(i), want); }",
+        "let row = (zero(), 0); for (i, want) in [row, (4, 8)] { assert_eq!(f(i), want); }",
+        "let i = 4; let got = f(i); for i in [0] { assert_eq!(got, 8); }",
+    ] {
+        let finding = multiplier_finding(body)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{body}");
+        assert_eq!(finding.ripr.infect.state, StageState::Yes, "{body}");
+        assert_eq!(finding.ripr.infect.confidence, Confidence::Medium, "{body}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_literal_first_integer_pin_reads_like_a_call_first_one() -> Result<(), String> {
+    // `assert_eq!` is symmetric (#18248): `assert_eq!(44, fee(100))` fails on
+    // both versions exactly like `assert_eq!(fee(100), 44)`.
+    let lib = "pub fn fee(x: u32) -> u32 {\n    x * 3\n}\n";
+    for (assertion, contradicted) in [
+        ("assert_eq!(fee(100), 44);", true),
+        ("assert_eq!(44, fee(100));", true),
+        ("assert_eq!(300, fee(100));", false),
+    ] {
+        let test = format!("use invisible::fee;\n#[test]\nfn price() {{\n    {assertion}\n}}\n");
+        let results = findings_at(lib, 2, "    x * 2", &test)?;
+        let finding = return_value(&results)?;
+        let reads_contradicted = finding
+            .ripr
+            .infect
+            .summary
+            .contains("statically contradicts");
+        assert_eq!(reads_contradicted, contradicted, "{assertion}: {finding:?}");
+        if contradicted {
+            assert_ne!(finding.class, ExposureClass::Exposed, "{assertion}");
+        } else {
+            assert_eq!(finding.class, ExposureClass::Exposed, "{assertion}");
+        }
     }
     Ok(())
 }
@@ -1493,6 +2256,298 @@ fn range_tails_refuse_wrapped_literals_and_keep_in_range_agreement() -> Result<(
             "{after}: {:?}",
             finding.ripr.infect
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_written_endpoint_that_converts_to_the_old_count_endpoint_is_no_infection() -> Result<(), String>
+{
+    for (old, new, expected) in [
+        ("(0..44u8)", "(0..300u8)", "44"),
+        ("(0..2)", "(0..4294967298)", "2"),
+        ("(0u8..44)", "(0u8..0x12c)", "44"),
+        ("(44u8..=45)", "(300u8..=45)", "2"),
+        ("(0..128i8)", "(0..384i8)", "0"),
+    ] {
+        let lib = format!(
+            "#![allow(overflowing_literals)]\npub fn f(_x: u8) -> u64 {{\n    {new}.count() as u64\n}}\n"
+        );
+        let test = format!(
+            "use invisible::f;\n#[test]\nfn witness() {{\n    assert_eq!(f(0), {expected});\n}}\n"
+        );
+        let findings = findings_at(&lib, 3, &format!("    {old}.count() as u64"), &test)?;
+        let finding = return_value(&findings)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{old} -> {new}: {finding:?}"
+        );
+        assert!(
+            finding
+                .ripr
+                .infect
+                .summary
+                .contains("count the same primitive range"),
+            "{old} -> {new}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_separating_count_and_an_independent_oracle_keep_their_credit() -> Result<(), String> {
+    let lib = "#![allow(overflowing_literals)]\npub fn f(_x: u8) -> u32 {\n    (0..45u8).count() as u32\n}\npub fn other(x: u32) -> u32 {\n    x + 3\n}\n";
+    let test = "use invisible::{f, other};\n#[test]\nfn witness() {\n    assert_eq!(f(0), 45);\n    assert_eq!(other(1), 4);\n}\n";
+    for (line, old) in [(3, "    (0..44u8).count() as u32"), (6, "    x + 2")] {
+        let findings = findings_at(lib, line, old, test)?;
+        let finding = return_value(&findings)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    }
+    let equal = lib
+        .replace("(0..45u8)", "(0..44u8)")
+        .replace("_x: u8", "x: u8");
+    let equal_test = "use invisible::f;\n#[test]\nfn witness() { assert_eq!(f(44), 44); }\n";
+    let findings = findings_at(&equal, 3, "    (0..x).count() as u32", equal_test)?;
+    let finding = return_value(&findings)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert!(reads_same_value(finding), "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_custom_count_without_the_prelude_can_infer_a_wider_endpoint() -> Result<(), String> {
+    let lib = "#![no_implicit_prelude]\nextern crate std;\ntrait Count { fn count(self) -> u64; }\nimpl Count for ::std::ops::Range<u64> { fn count(self) -> u64 { self.end } }\npub fn f(_x: u8) -> u64 {\n    (0..4294967298).count()\n}\n";
+    let test = "use invisible::f;\n#[test]\nfn witness() { assert_eq!(f(0), 4294967298); }\n";
+    let findings = findings_at(lib, 6, "    (0..2).count()", test)?;
+    let finding = return_value(&findings)?;
+    assert!(
+        !finding
+            .ripr
+            .infect
+            .summary
+            .contains("count the same primitive range"),
+        "{finding:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn only_prelude_attributes_in_the_count_owner_scope_can_defeat_its_agreement() -> Result<(), String>
+{
+    let old = "    (0..2).count() as u64";
+    let body = "pub fn f(_x: u8) -> u64 {\n    (0..4294967298).count() as u64\n}\n";
+    for (name, path, header, other, call, agrees) in [
+        (
+            "comment",
+            "src/lib.rs",
+            "#![allow(overflowing_literals)]\n// no_implicit_prelude\n",
+            Vec::new(),
+            "f",
+            true,
+        ),
+        (
+            "doc",
+            "src/lib.rs",
+            "#![allow(overflowing_literals)]\n/// no_core\n",
+            Vec::new(),
+            "f",
+            true,
+        ),
+        (
+            "string",
+            "src/lib.rs",
+            "#![allow(overflowing_literals)]\nconst NOTE: &str = \"prelude_import\";\n",
+            Vec::new(),
+            "f",
+            true,
+        ),
+        (
+            "unrelated attribute argument",
+            "src/lib.rs",
+            "#![allow(overflowing_literals)]\n#[doc = \"no_implicit_prelude\"]\n",
+            Vec::new(),
+            "f",
+            true,
+        ),
+        (
+            "inline sibling",
+            "src/lib.rs",
+            "#![allow(overflowing_literals)]\n#[no_implicit_prelude] mod other {}\n",
+            Vec::new(),
+            "f",
+            true,
+        ),
+        (
+            "out-of-line sibling",
+            "src/lib.rs",
+            "#![allow(overflowing_literals)]\nmod other;\n",
+            vec![("src/other.rs", "#![no_implicit_prelude]\n")],
+            "f",
+            true,
+        ),
+        (
+            "sibling declaration",
+            "src/selected.rs",
+            "",
+            vec![(
+                "src/lib.rs",
+                "#![allow(overflowing_literals)]\n#[no_implicit_prelude] mod other {}\npub mod selected;\n",
+            )],
+            "selected::f",
+            true,
+        ),
+        (
+            "enclosing declaration",
+            "src/selected.rs",
+            "extern crate core;\ntrait Count { fn count(self) -> u64; }\nimpl Count for self::core::ops::Range<u64> { fn count(self) -> u64 { self.end } }\n",
+            vec![("src/lib.rs", "#[no_implicit_prelude] pub mod selected;\n")],
+            "selected::f",
+            false,
+        ),
+    ] {
+        let lib = format!("{header}{body}");
+        let line = lib
+            .lines()
+            .position(|line| line.contains("4294967298"))
+            .ok_or_else(|| format!("{name}: the changed count line is missing"))?
+            + 1;
+        let test =
+            format!("use invisible::{call};\n#[test]\nfn witness() {{ assert_eq!(f(0), 2); }}\n");
+        let results = findings_in_file(path, &lib, line, old, &test, &other)?;
+        let finding = return_value(&results)?;
+        assert_eq!(
+            finding
+                .ripr
+                .infect
+                .summary
+                .contains("count the same primitive range"),
+            agrees,
+            "{name}: {finding:?}"
+        );
+        if agrees {
+            assert_ne!(finding.class, ExposureClass::Exposed, "{name}: {finding:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn closure_tables_supply_multiplier_inputs_like_a_for_table() -> Result<(), String> {
+    // `for_each` over an inline array and a closure called with literal
+    // rows (#14215) run once per row, so they supply inputs the same way.
+    for body in [
+        "[0, 0].into_iter().for_each(|i| assert_eq!(f(i), 0));",
+        "[(0, 0)].into_iter().for_each(|(i, want)| assert_eq!(f(i), want));",
+        "let check = |i: u32, want: u32| assert_eq!(f(i), want); check(0, 0);",
+    ] {
+        let finding = multiplier_finding(body)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{body}");
+        assert!(
+            reads_same_value(&finding),
+            "{body}: {:?}",
+            finding.ripr.infect
+        );
+    }
+    for body in [
+        "[(4, 8), (0, 0)].into_iter().for_each(|(i, want)| assert_eq!(f(i), want));",
+        "let check = |i: u32, want: u32| assert_eq!(f(i), want); check(4, 8); check(0, 0);",
+    ] {
+        let finding = multiplier_finding(body)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{body}");
+    }
+    let unread = multiplier_finding(
+        "[(zero(), 0)].into_iter().for_each(|(i, want)| assert_eq!(f(i), want));",
+    )?;
+    assert_eq!(unread.ripr.infect.state, StageState::Weak);
+    assert_eq!(unread.ripr.infect.confidence, Confidence::Low);
+    Ok(())
+}
+
+#[test]
+fn an_unread_input_asserted_against_a_nonzero_product_keeps_credit() -> Result<(), String> {
+    // A nonzero expected product cannot hold at both factors, so an input
+    // the reader does not evaluate still separates the two versions.
+    for (items, body) in [
+        ("const Z: u32 = 4;", "assert_eq!(f(Z), 8);"),
+        ("", "let (i, want) = (4, 8); assert_eq!(f(i), want);"),
+        ("", "let i = if true { 4 } else { 0 }; assert_eq!(f(i), 8);"),
+        ("", "let i = 0; let i = 4; assert_eq!(f(i), 8);"),
+        ("", "let i = 0; { let i = 4; assert_eq!(f(i), 8); }"),
+        ("", "let mut i = 0; i = 4; assert_eq!(f(i), 8);"),
+        ("", "let mut i = 0; i += 4; assert_eq!(f(i), 8);"),
+        ("", "let i = 0; let j = i + 4; assert_eq!(f(j), 8);"),
+        (
+            "fn four() -> u32 { 4 }",
+            "let i = four(); assert_eq!(f(i), 8);",
+        ),
+        ("fn four() -> u32 { 4 }", "assert_eq!(8, f(four()));"),
+    ] {
+        let finding = multiplier_finding_with_items(items, body)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{body}: {:?}",
+            finding.ripr
+        );
+    }
+    // A macro that may rebind the input leaves it unread, and the nonzero
+    // product still separates the versions.
+    for body in [
+        "let i=0; put!(i); assert_eq!(f(i), 8);",
+        "for i in [0] { put!(i); assert_eq!(f(i), 8); }",
+    ] {
+        let finding = multiplier_finding_with_items(
+            "macro_rules! put { ($n:ident) => { let $n = 4; } }",
+            body,
+        )?;
+        assert_eq!(finding.ripr.infect.state, StageState::Yes, "{body}");
+    }
+    // Zero reaches the call through a binding the reader does not evaluate:
+    // the asserted zero product places it there.
+    for (items, body) in [
+        ("const Z: u32 = 0;", "assert_eq!(f(Z), 0);"),
+        ("", "let mut i = 4; i = 0; assert_eq!(f(i), 0);"),
+        ("", "let i = zero(); let want = 0; assert_eq!(f(i), want);"),
+    ] {
+        let finding =
+            multiplier_finding_with_items(&format!("fn zero() -> u32 {{ 0 }}\n{items}"), body)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{body}");
+        assert_eq!(finding.ripr.infect.state, StageState::Weak, "{body}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_wrapper_zero_is_not_read_as_a_zero_product_and_borrowed_rows_are_read() -> Result<(), String> {
+    let items = "fn zero() -> u32 { 0 }\nfn four() -> u32 { 4 }\nfn remaining(total: u32) -> u32 { 12 - total }";
+    // The asserted zero is the wrapper's result, at a nonzero product.
+    for body in [
+        "assert_eq!(remaining(f(four())), 0);",
+        "let i = four(); assert_eq!(remaining(f(i)), 0);",
+    ] {
+        let finding = multiplier_finding_with_items(items, body)?;
+        assert_eq!(finding.ripr.infect.state, StageState::Yes, "{body}");
+    }
+    // `.iter()` rows reach the owner as `*i`.
+    for body in [
+        "[0, 0].iter().for_each(|i| assert_eq!(f(*i), 0));",
+        "[(0u32, 0u32)].iter().for_each(|(i, want)| assert_eq!(f(*i), *want));",
+    ] {
+        let finding = multiplier_finding_with_items(items, body)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{body}");
+        assert!(
+            reads_same_value(&finding),
+            "{body}: {:?}",
+            finding.ripr.infect
+        );
+    }
+    for body in [
+        "[(4u32, 8u32), (0, 0)].iter().for_each(|(i, want)| assert_eq!(f(*i), *want));",
+        "let i = &4; assert_eq!(f(*i), 8);",
+    ] {
+        let finding = multiplier_finding_with_items(items, body)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{body}");
     }
     Ok(())
 }

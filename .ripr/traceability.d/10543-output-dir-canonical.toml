@@ -6,5 +6,5 @@ tests = [
 ]
 code = [
   "crates/ripr/src/cli/commands/first_pr.rs::parse_options",
-  "crates/ripr/src/cli/commands/pr_comments_github.rs",
+  "crates/ripr/src/cli/commands/pr/comments_github.rs",
 ]

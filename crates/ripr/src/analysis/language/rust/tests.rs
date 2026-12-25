@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::rust"))]
 #[test]
 fn skipped_unreadable_path_keeps_the_workspace_index_incomplete() {
     use super::workspace_index_spans_workspace as spans;
@@ -17,12 +18,12 @@ use super::{
     diff_changed_rust_line_limit_from_env, diff_identity_from_changed_files,
     diff_index_file_limit_from_env, diff_narrow_index_files_from_env,
     enforce_changed_rust_line_limit, enforce_changed_rust_line_limit_on_selection,
-    is_binary_source_path, is_cargo_binary_invocation, is_diff_scope_oversized,
-    is_generated_rust_file, is_generated_rust_file_with_patterns,
-    limitations_for_absent_changed_files, partial_diff_budgets, partial_diff_budgets_from_env,
-    partition_canonical_form, replace_witnessed_no_path_infection_summary,
-    select_partial_diff_partition, select_partial_diff_partition_with_identity,
-    select_partial_diff_scope, selection_with_open_files, sha256_hex, with_forced_diff_limit_env,
+    is_binary_source_path, is_cargo_binary_invocation, is_generated_rust_file,
+    is_generated_rust_file_with_patterns, limitations_for_absent_changed_files,
+    partial_diff_budgets, partial_diff_budgets_from_env, partition_canonical_form,
+    replace_witnessed_no_path_infection_summary, select_partial_diff_partition,
+    select_partial_diff_partition_with_identity, select_partial_diff_scope,
+    selection_with_open_files, sha256_hex, with_forced_diff_limit_env,
 };
 use crate::analysis::cancellation;
 use crate::analysis::diff::{ChangedFile, ChangedLine};
@@ -113,6 +114,9 @@ fn diff_analysis_indexes_changed_tests_without_probing_them() -> Result<(), Stri
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,
@@ -203,6 +207,9 @@ fn diff_analysis_populates_the_canonical_gap_identity() -> Result<(), String> {
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,
@@ -361,6 +368,9 @@ fn repo_operator_cap_uses_uncapped_direct_relations() -> Result<(), String> {
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+
+            scip_index_path: None,
+            scip_manifest_path: None,
         };
         let result = RustAdapter.analyze_repo(&options, &OraclePolicy::default())?;
         let findings: Vec<_> = result
@@ -431,6 +441,9 @@ fn repo_analysis_populates_the_canonical_gap_identity() -> Result<(), String> {
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
     )?;
@@ -527,6 +540,8 @@ fn repo_options(root: &Path) -> AnalysisOptions {
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     }
 }
 
@@ -632,6 +647,9 @@ fn repo_analysis_excludes_verus_region_and_keeps_sibling_fn() -> Result<(), Stri
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
     )?;
@@ -875,6 +893,8 @@ fn diff_options(root: PathBuf, mode: AnalysisMode) -> AnalysisOptions {
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     }
 }
 
@@ -2148,7 +2168,7 @@ fn auto_narrows_at_the_threshold_and_refuses_at_the_guard() -> Result<(), String
         || scoped_findings(&root, DependentScopeMode::Auto),
     );
     match refused {
-        Err(error) => assert!(is_diff_scope_oversized(&error), "{error}"),
+        Err(error) => assert!(error.starts_with("diff_scope_oversized:"), "{error}"),
         Ok(_) => return Err("a 1-file guard must refuse the run".to_string()),
     }
     Ok(())
@@ -2171,10 +2191,7 @@ fn auto_refuses_a_core_over_the_guard_before_building_it() -> Result<(), String>
         scoped_findings(&root, DependentScopeMode::Auto)
     });
     match refused {
-        Err(error) => assert!(
-            is_diff_scope_oversized(&error) && error.starts_with("diff_scope_oversized: 2 "),
-            "{error}"
-        ),
+        Err(error) => assert!(error.starts_with("diff_scope_oversized: 2 "), "{error}"),
         Ok(_) => return Err("a two-file core must not fit a 1-file guard".to_string()),
     }
     assert_eq!(
@@ -2655,6 +2672,9 @@ fn diff_analysis_skips_inline_cfg_test_helpers_but_keeps_production_controls() -
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,
@@ -2808,6 +2828,9 @@ fn diff_analysis_ownerless_fields_follow_resolved_context() -> Result<(), String
                 git_candidate: None,
                 production_like_targets: Default::default(),
                 test_harnesses: Vec::new(),
+
+                scip_index_path: None,
+                scip_manifest_path: None,
             },
             &OraclePolicy::default(),
             &changed_files,
@@ -2923,6 +2946,9 @@ fn binding_value_crate(
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,
@@ -3117,6 +3143,8 @@ fn absent_delimiter_boundary_returns_head() {
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,
@@ -3459,15 +3487,21 @@ fn changed_rust_line_guard_measures_the_selected_partition() -> Result<(), Strin
             &clamped,
             ALL_LANGUAGES,
         );
-        let PartialSelection::NothingFits(files) = &selection else {
+        let PartialSelection::NothingFits(_) = &selection else {
             return Err(format!("{label}: expected NothingFits, got {selection:?}"));
         };
-        assert_eq!(files.len(), nothing_fits.len(), "{label}");
         let refusal = match selection.into_scope() {
             Ok(scope) => return Err(format!("{label}: must refuse, got {scope:?}")),
             Err(refusal) => refusal,
         };
-        assert!(is_diff_scope_oversized(&refusal), "{label}: {refusal}");
+        assert!(refusal.is_diff_scope_oversized(), "{label}: {refusal}");
+        let refusal = refusal.to_string();
+        if !refusal.contains(&format!(
+            "every one of the {} changed file(s)",
+            nothing_fits.len()
+        )) {
+            return Err(format!("{label}: incorrect refused file count: {refusal}"));
+        }
         for needle in [
             "exceeds its language's changed-line limit on its own",
             "over the RIPR_MAX_DIFF_CHANGED_RUST_LINES limit (4)",
@@ -3849,7 +3883,8 @@ fn changed_rust_line_limit_rejects_oversized_diff_before_probe_expansion() -> Re
 
     let message = match enforce_changed_rust_line_limit(&files, 2) {
         Ok(()) => return Err("three changed Rust lines should exceed limit two".to_string()),
-        Err(message) => message,
+        Err(error) if error.is_diff_scope_oversized() => error.to_string(),
+        Err(other) => return Err(format!("expected typed Rust line guard: {other}")),
     };
 
     for needle in [
@@ -3870,7 +3905,7 @@ fn changed_rust_line_limit_rejects_oversized_diff_before_probe_expansion() -> Re
 #[test]
 fn changed_rust_line_limit_accepts_at_limit() -> Result<(), String> {
     let files = vec![changed_file("src/lib.rs", 1, 1)];
-    enforce_changed_rust_line_limit(&files, 2)
+    Ok(enforce_changed_rust_line_limit(&files, 2)?)
 }
 
 // --- Partial diff-scope partition tests (RIPR-PROP-0019, #1999) ---
@@ -4899,6 +4934,8 @@ fn analyze_diff_returns_limited_partial_scope_for_over_budget_diff() -> Result<(
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,
@@ -5446,6 +5483,8 @@ fn analyze_diff_error_with_cancelled_token(root: PathBuf) -> Result<String, Stri
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     };
     let policy = OraclePolicy::default();
     let result = cancellation::with_token(&token, || {
@@ -5557,6 +5596,8 @@ fn diff_analysis_treats_cargo_benches_as_evidence_not_production() -> Result<(),
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,
@@ -5648,6 +5689,8 @@ fn diff_analysis_seeds_probes_for_changed_repo_automation_files() -> Result<(), 
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,
@@ -5730,6 +5773,8 @@ fn diff_analysis_seeds_probes_for_changed_build_scripts() -> Result<(), String> 
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,
@@ -5798,6 +5843,8 @@ fn diff_analysis_seeds_declared_lib_root_outside_src_with_its_tests() -> Result<
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,
@@ -5855,6 +5902,8 @@ fn module_graph_diff(
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &diff::parse_unified_diff(diff),
@@ -6908,6 +6957,8 @@ fn diff_analysis_skips_build_scripts_cargo_never_compiles() -> Result<(), String
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,
@@ -6994,6 +7045,8 @@ fn diff_analysis_confirms_declared_test_targets_but_not_unconfirmed_names() -> R
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,
@@ -7137,6 +7190,8 @@ fn diff_analysis_registered_harness_target_never_seeds_production_probes() -> Re
                 adapter: crate::config::TestHarnessAdapter::LibtestMimicV1,
                 marker: "libtest_mimic".to_string(),
             }],
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,
@@ -7273,6 +7328,8 @@ fn diff_analysis_misdeclared_harness_target_keeps_seeding_and_records_the_confli
                 adapter: crate::config::TestHarnessAdapter::LibtestMimicV1,
                 marker: "libtest_mimic".to_string(),
             }],
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,
@@ -7381,6 +7438,8 @@ fn diff_analysis_opt_in_restores_production_like_analysis() -> Result<(), String
             git_candidate: None,
             production_like_targets: production_like,
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &changed_files,
@@ -7478,7 +7537,7 @@ fn probe_and_oracle_limit_sequence_lets_ffi_replace_wrapper_error() {
         ..Default::default()
     });
     let probe = finding.probe.clone();
-    apply_probe_and_oracle_limits(&mut finding, &probe, &rust_index, None, None, None);
+    apply_probe_and_oracle_limits(&mut finding, &probe, &rust_index, None, None, None, true);
     assert_eq!(
         finding.static_limit_kind,
         Some(StaticLimitKind::WrapperErrorBindingUnresolved),
@@ -7495,7 +7554,7 @@ fn probe_and_oracle_limit_sequence_lets_ffi_replace_wrapper_error() {
         ..Default::default()
     });
     let probe = ffi_finding.probe.clone();
-    apply_probe_and_oracle_limits(&mut ffi_finding, &probe, &ffi_index, None, None, None);
+    apply_probe_and_oracle_limits(&mut ffi_finding, &probe, &ffi_index, None, None, None, true);
     assert_eq!(
         ffi_finding.static_limit_kind,
         Some(StaticLimitKind::CrossLanguageOracleVisibilityUnresolved),

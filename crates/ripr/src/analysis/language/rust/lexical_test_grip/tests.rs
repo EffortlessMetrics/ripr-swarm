@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::rust"))]
 use super::*;
 use crate::analysis::diff;
 use crate::analysis::facts::TestFact;
@@ -45,6 +46,8 @@ fn analysis_options(root: PathBuf) -> AnalysisOptions {
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     }
 }
 

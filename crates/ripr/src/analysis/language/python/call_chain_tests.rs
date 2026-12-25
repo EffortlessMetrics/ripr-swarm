@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! A one-`return` owner read through a chain of one-`return` callers that a
 //! test pins (#9226): credited only when the pinned assertion holds with the
 //! old body and fails with the new one, through model callables only.
@@ -49,6 +50,8 @@ pub(super) fn classify(
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
