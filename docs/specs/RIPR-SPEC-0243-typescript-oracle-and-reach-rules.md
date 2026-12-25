@@ -683,8 +683,9 @@ the way, and a module that writes `module.exports` twice exports nothing here.
 The walk ignores conditions and argument values, so it says only that the code
 leads there. The rule
 relates no test, credits no oracle and offers no repair. A method, a function
-no tested declaration leads to, and a walk past 4,000 declarations or 1,500
-modules keep `no_static_path`.
+no tested declaration leads to, and a walk past 4,000 declarations, 1,500
+modules or 200,000 declarations for all changed functions of a run keep
+`no_static_path`.
 
 **Rule 21c. A package whose tests run under an unmodelled runner is unknown, not unreached (#16962).**
 When the nearest `package.json` above the changed owner names a test runner

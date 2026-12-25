@@ -30,8 +30,8 @@ use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_syntax::scope::ScopeFlags;
-use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -39,6 +39,8 @@ use std::rc::Rc;
 /// of them. Past either the finding keeps `no_static_path`.
 const MAX_PLACES: usize = 4_000;
 const MAX_MODULES: usize = 1_500;
+/// Declarations followed for all changed functions of a run.
+const MAX_WORK: usize = 200_000;
 
 /// The test and the name it uses.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,6 +63,32 @@ struct ModuleNames {
     forwards: Vec<(String, Option<String>, String)>,
     /// `export * from "source"`.
     stars: Vec<String>,
+    /// The imports and re-exports above by the module they come from.
+    from: HashMap<String, Vec<Link>>,
+}
+
+/// An entry of `imports`, `forwards` or `stars`.
+#[derive(Clone, Copy, Debug)]
+enum Link {
+    Import(usize),
+    Forward(usize),
+    Star,
+}
+
+/// The links of one module's importers.
+#[derive(Default)]
+struct Importers {
+    /// By the name they take.
+    named: HashMap<String, Vec<Importer>>,
+    /// Those that take the whole module, or what stands for it.
+    whole: Vec<Importer>,
+}
+
+struct Importer {
+    file: PathBuf,
+    path: String,
+    module: Rc<ModuleNames>,
+    link: Link,
 }
 
 /// One top-level declaration and the names its code uses.
@@ -118,6 +146,10 @@ pub(crate) struct CallerReachIndex<'a> {
     /// Module path to the files that name it in a specifier.
     importers: OnceCell<HashMap<String, Vec<&'a PathBuf>>>,
     modules: RefCell<HashMap<String, Rc<ModuleNames>>>,
+    links: RefCell<HashMap<String, Rc<Importers>>>,
+    /// Places no test uses, directly or not.
+    unused: RefCell<HashSet<Place>>,
+    work: Cell<usize>,
 }
 
 impl<'a> CallerReachIndex<'a> {
@@ -138,6 +170,9 @@ impl<'a> CallerReachIndex<'a> {
             asserting,
             importers: OnceCell::new(),
             modules: RefCell::default(),
+            links: RefCell::default(),
+            unused: RefCell::default(),
+            work: Cell::new(0),
         }
     }
 
@@ -169,15 +204,73 @@ impl<'a> CallerReachIndex<'a> {
         if self.modules.borrow().len() >= MAX_MODULES {
             return None;
         }
-        let names = self
+        let mut names = self
             .graph
             .sources
             .get(&key)
             .and_then(|source| module_names(file, source))
             .unwrap_or_default();
+        let imports = names.imports.iter().map(|import| &import.source);
+        let forwards = names.forwards.iter().map(|(_, _, source)| source);
+        let links: Vec<(&String, Link)> = imports
+            .enumerate()
+            .map(|(at, source)| (source, Link::Import(at)))
+            .chain(
+                forwards
+                    .enumerate()
+                    .map(|(at, source)| (source, Link::Forward(at))),
+            )
+            .chain(names.stars.iter().map(|source| (source, Link::Star)))
+            .collect();
+        let mut from: HashMap<String, Vec<Link>> = HashMap::new();
+        for (source, link) in links {
+            if let Edge::Module(module) = self.graph.resolve(file, source) {
+                from.entry(module).or_default().push(link);
+            }
+        }
+        names.from = from;
         let names = Rc::new(names);
         self.modules.borrow_mut().insert(key, Rc::clone(&names));
         Some(names)
+    }
+
+    /// Every link to `module`, read once.
+    fn links(&self, module: &str) -> Option<Rc<Importers>> {
+        if let Some(known) = self.links.borrow().get(module) {
+            return Some(Rc::clone(known));
+        }
+        let mut found = Importers::default();
+        for file in self.importers().get(module).into_iter().flatten() {
+            let names = self.module(file)?;
+            for link in names.from.get(module).into_iter().flatten() {
+                let name = match *link {
+                    Link::Import(at) => names.imports.get(at)?.imported.clone(),
+                    Link::Forward(at) => names.forwards.get(at)?.1.clone(),
+                    Link::Star => None,
+                };
+                let importer = || Importer {
+                    file: (*file).clone(),
+                    path: normalized_module_path(file),
+                    module: Rc::clone(&names),
+                    link: *link,
+                };
+                // `require` of an ES module, or a default import of a
+                // CommonJS one, is the namespace.
+                if name.is_none()
+                    || matches!(link, Link::Import(_)) && name.as_deref() == Some(DEFAULT)
+                {
+                    found.whole.push(importer());
+                }
+                if let Some(name) = name {
+                    found.named.entry(name).or_default().push(importer());
+                }
+            }
+        }
+        let found = Rc::new(found);
+        self.links
+            .borrow_mut()
+            .insert(module.to_string(), Rc::clone(&found));
+        Some(found)
     }
 
     /// The nearest test that uses something whose code leads to `owner`.
@@ -198,7 +291,12 @@ impl<'a> CallerReachIndex<'a> {
         let mut seen: HashMap<Place, Option<Place>> = HashMap::from([(start.clone(), None)]);
         let mut queue = VecDeque::from([start]);
         let stem = file_stem(&owner.file);
+        let mut used = false;
         while let Some(place) = queue.pop_front() {
+            self.work.set(self.work.get() + 1);
+            if self.work.get() > MAX_WORK {
+                return None;
+            }
             let mut tests = Vec::new();
             for next in self.users(&place)? {
                 match next {
@@ -206,12 +304,13 @@ impl<'a> CallerReachIndex<'a> {
                     // graph's to read.
                     User::Test(_, None) if place.owner => {}
                     User::Test(test_file, through) => {
+                        used = true;
                         if !self.replaces(&test_file, &place, &seen) {
                             tests.push((test_file, through));
                         }
                     }
                     User::Place(next) => {
-                        if !seen.contains_key(&next) {
+                        if !seen.contains_key(&next) && !self.unused.borrow().contains(&next) {
                             if seen.len() > MAX_PLACES {
                                 return None;
                             }
@@ -238,6 +337,10 @@ impl<'a> CallerReachIndex<'a> {
                     test_file,
                 });
             }
+        }
+        // A mock hides a test from this function only.
+        if !used {
+            self.unused.borrow_mut().extend(seen.into_keys());
         }
         None
     }
@@ -314,83 +417,88 @@ impl<'a> CallerReachIndex<'a> {
     }
 
     fn importing_users(&self, place: &Place) -> Option<Vec<User>> {
+        let links = self.links(&place.module)?;
+        let named = links.named.get(&place.name).into_iter().flatten();
         let mut users = Vec::new();
-        let Some(importers) = self.importers().get(&place.module) else {
-            return Some(users);
-        };
-        for file in importers {
-            let module = self.module(file)?;
-            let path = normalized_module_path(file);
-            let from = |source: &str| {
-                self.graph.resolve(file, source) == Edge::Module(place.module.clone())
+        for importer in named {
+            self.link_users(place, importer, place.member.clone(), &mut users);
+        }
+        for importer in &links.whole {
+            let default_import = match importer.link {
+                Link::Import(at) => importer.module.imports.get(at)?.imported.is_some(),
+                Link::Forward(_) | Link::Star => false,
             };
-            for (exported, imported, source) in &module.forwards {
-                if !from(source) {
-                    continue;
-                }
-                let member = match imported {
-                    Some(imported) if *imported == place.name => place.member.clone(),
-                    Some(_) => continue,
-                    None => Some(place.name.clone()),
-                };
-                let owner = place.owner;
-                users.push(User::Place(Place {
-                    module: path.clone(),
-                    exported: true,
-                    name: exported.clone(),
-                    member,
-                    owner,
-                }));
-            }
-            if place.name != DEFAULT && module.stars.iter().any(|source| from(source)) {
-                users.push(User::Place(Place {
-                    module: path.clone(),
-                    ..place.clone()
-                }));
-            }
-            for import in &module.imports {
-                let member = match &import.imported {
-                    Some(imported) if *imported == place.name => place.member.clone(),
-                    // `require` of an ES module, or a default import of a
-                    // CommonJS one, is the namespace.
-                    Some(imported) if imported != DEFAULT => continue,
-                    _ if place.name == DEFAULT => place.member.clone(),
-                    _ => Some(place.name.clone()),
-                };
-                if !from(&import.source) {
-                    continue;
-                }
-                let locals = std::slice::from_ref(&import.local);
-                let found = declarations_using(&module, &path, locals, member.as_deref());
-                let loose = module.loose.has(locals, member.as_deref());
-                if is_test_file(file) && self.asserting.contains_key(&normalized_path(file)) {
-                    if loose {
-                        users.push(User::Test((*file).clone(), None));
-                    } else if let Some(through) = used_by_a_test(&module, &path, found) {
-                        users.push(User::Test((*file).clone(), Some(through)));
-                    }
-                    continue;
-                }
-                users.extend(found);
-                // `import { a } from ...; export { a };`
-                users.extend(
-                    module
-                        .exports
-                        .iter()
-                        .filter(|(_, local)| *local == import.local)
-                        .map(|(exported, _)| {
-                            User::Place(Place {
-                                module: path.clone(),
-                                exported: true,
-                                name: exported.clone(),
-                                member: member.clone(),
-                                owner: place.owner,
-                            })
-                        }),
-                );
-            }
+            let member = match importer.link {
+                Link::Star if place.name == DEFAULT => continue,
+                Link::Star => place.member.clone(),
+                Link::Forward(_) => Some(place.name.clone()),
+                // Among the named ones.
+                Link::Import(_) if place.name == DEFAULT && default_import => continue,
+                Link::Import(_) if place.name == DEFAULT => place.member.clone(),
+                Link::Import(_) => Some(place.name.clone()),
+            };
+            self.link_users(place, importer, member, &mut users);
         }
         Some(users)
+    }
+
+    /// What uses `place` through one import or re-export, as `member` of it.
+    fn link_users(
+        &self,
+        place: &Place,
+        importer: &Importer,
+        member: Option<String>,
+        users: &mut Vec<User>,
+    ) {
+        let Importer {
+            file,
+            path,
+            module,
+            link,
+        } = importer;
+        let exported = |name: &str, member: &Option<String>| {
+            User::Place(Place {
+                module: path.clone(),
+                exported: true,
+                name: name.to_string(),
+                member: member.clone(),
+                owner: place.owner,
+            })
+        };
+        let import = match *link {
+            Link::Star => {
+                users.push(exported(&place.name, &member));
+                return;
+            }
+            Link::Forward(at) => {
+                let forward = module.forwards.get(at);
+                users.extend(forward.map(|(name, _, _)| exported(name, &member)));
+                return;
+            }
+            Link::Import(at) => match module.imports.get(at) {
+                Some(import) => import,
+                None => return,
+            },
+        };
+        let locals = std::slice::from_ref(&import.local);
+        let found = declarations_using(module, path, locals, member.as_deref());
+        if is_test_file(file) && self.asserting.contains_key(&normalized_path(file)) {
+            if module.loose.has(locals, member.as_deref()) {
+                users.push(User::Test(file.clone(), None));
+            } else if let Some(through) = used_by_a_test(module, path, found) {
+                users.push(User::Test(file.clone(), Some(through)));
+            }
+            return;
+        }
+        users.extend(found);
+        // `import { a } from ...; export { a };`
+        users.extend(
+            module
+                .exports
+                .iter()
+                .filter(|(_, local)| *local == import.local)
+                .map(|(name, _)| exported(name, &member)),
+        );
     }
 }
 
