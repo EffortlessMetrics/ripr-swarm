@@ -5518,6 +5518,29 @@ value (a shadowing local binding, a foreign same-name function) is decided by th
 ordinary classification rules.
 Implementation: `substitute_owner_call`.
 
+### Plain block operands (#20287)
+
+An `assert_eq!` whose one operand is a plain block ending in a call of the
+owner, and whose other operand is a literal, is read as that call:
+`assert_eq!({ let y = 6; cut(y) }, 3);` is `assert_eq!(cut(6), 3);`. The
+block may be parenthesized. It carries no label, modifier (`unsafe`, `async`,
+`const`, `try`) or attribute. Each statement is `let <name> = <literal>;`
+with an immutable plain name, no type annotation, no `else`, no attribute and
+an integer, `bool` or `char` literal, and no two statements bind one name.
+The tail is one path-spelled call with no macro call, closure, nested block
+or item; its arguments name nothing but the block's own bindings, each as a
+whole one-segment path expression. The reading writes each literal in place
+of its name. It applies to a sync free function returning a primitive scalar,
+under the same mask and same-value gates as the function-pointer reading
+(#9478), and every owner-identity and execution gate then judges the call.
+Refused, keeping the earlier reading: a block that reads a name bound
+outside it, a `use`, item, `mut` binding or expression statement in the
+block, and a tail that is more than the one call. Not read yet: a block bound
+by `let` before the assertion, and a call inside a closure.
+Implementation: `classify/owner_pin/block_tail.rs` (`block_tail_reading`).
+Tests: `crates/ripr/tests/block_tail_owner_call.rs`,
+`classify::owner_pin::block_tail::tests`.
+
 ## Implementation Mapping
 
 - `crates/ripr/src/analysis/classifier.rs`: `generated_owner_probe` reads an
