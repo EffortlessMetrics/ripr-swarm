@@ -886,6 +886,24 @@ impl Snapshot {
             .find(|item| item.canonical_id == id || item.finding_id == id)
     }
 
+    /// [`Self::require_item`] for the reads and the repair start that answer
+    /// for one item and cannot list its siblings (#20431): a canonical id
+    /// several items share is refused, naming each member's finding id, so
+    /// none of them is picked silently. `ripr_get_gap` alone serves the first
+    /// member and discloses the group.
+    pub(crate) fn require_single_item(&self, id: &str) -> Result<&GapItem, AttemptFailure> {
+        let item = self.require_item(id)?;
+        if !item.is_id_shared() || id != item.canonical_id {
+            return Ok(item);
+        }
+        Err(gaps::shared_id_refusal(
+            item,
+            self.items
+                .iter()
+                .filter(|member| member.canonical_id == item.canonical_id),
+        ))
+    }
+
     /// The served item for `id`, or the typed refusal: `owner_opt_out` when
     /// the id names a withheld finding (#14138), else `item_not_found`. Every
     /// single-item read (gap, limitation, repair card, repair start) resolves
@@ -1146,19 +1164,30 @@ impl ItemDigest {
     }
 }
 
-/// Pair the previous and current members of one canonical id: same facts on
-/// the same line first, then same facts on a moved line, then the same line
-/// with changed facts, then whatever remains in order. Returns each current
-/// member's previous one; unpaired members were added or removed.
+/// Pair the previous and current members of one canonical id, both in source
+/// order, returning each current member's previous one; unpaired members were
+/// added or removed. Nothing but source order tells members apart, so pairing
+/// must never hide a class change: an unchanged count pairs in order; a changed
+/// count pairs (same line first) only when every member of the larger side
+/// holds the same facts, so no choice of partner changes what is reported.
+/// Otherwise nothing is paired: every earlier member is removed and every
+/// current one added.
 fn pair_members<'a>(before: &'a [ItemDigest], now: &[ItemDigest]) -> Vec<Option<&'a ItemDigest>> {
-    let passes: [fn(&ItemDigest, &ItemDigest) -> bool; 4] = [
-        |before, now| before.same_facts(now) && before.line == now.line,
-        |before, now| before.same_facts(now),
-        |before, now| before.line == now.line,
-        |_, _| true,
-    ];
-    let mut free = before.iter().map(Some).collect::<Vec<_>>();
+    if before.len() == now.len() {
+        return before.iter().map(Some).collect();
+    }
+    let larger = if before.len() > now.len() {
+        before
+    } else {
+        now
+    };
     let mut paired = vec![None; now.len()];
+    if !larger.windows(2).all(|pair| pair[0].same_facts(&pair[1])) {
+        return paired;
+    }
+    let passes: [fn(&ItemDigest, &ItemDigest) -> bool; 2] =
+        [|before, now| before.line == now.line, |_, _| true];
+    let mut free = before.iter().map(Some).collect::<Vec<_>>();
     for matches in passes {
         for (item, slot) in now.iter().zip(paired.iter_mut()) {
             if slot.is_none() {
@@ -1187,6 +1216,10 @@ impl SnapshotDigest {
                     line: item.line(),
                     finding_id: item.finding_id.clone(),
                 });
+        }
+        // Source order, which [`pair_members`] relies on.
+        for members in items.values_mut() {
+            members.sort_by_key(|member| member.line);
         }
         Self {
             snapshot_id: snapshot.snapshot_id.clone(),
@@ -1312,7 +1345,7 @@ fn since_previous_digests(previous: &SnapshotDigest, now: &SnapshotDigest) -> Va
     let mut note = note.to_string();
     // #20431: a removed id can still list items when several shared it.
     if removed_from_group {
-        note.push_str(". A removed id that is still listed was shared by several items: each entry is one of them gone");
+        note.push_str(". A removed id that is still listed names several items: each entry is one earlier item not carried over. When their count changed and they could not be told apart, every earlier one is listed removed and every current one added");
     }
     json!({
         "previous_snapshot_id": previous.snapshot_id,
@@ -1954,7 +1987,7 @@ impl WorkspaceSession {
         requested: Option<&str>,
     ) -> Result<Value, AttemptFailure> {
         let snapshot = self.active_snapshot(requested)?;
-        let item = snapshot.require_item(canonical_id)?;
+        let item = snapshot.require_single_item(canonical_id)?;
         let mut document = item.limitation_document(&snapshot.snapshot_id);
         mark_stale_after_failure(&mut document, self);
         bounded_document(document, RECOVERY_LIMITATION_TOO_LARGE)

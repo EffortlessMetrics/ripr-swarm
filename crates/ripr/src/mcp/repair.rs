@@ -1564,7 +1564,7 @@ impl WorkspaceSession {
         let durable = match root {
             Some(root) => {
                 let snapshot = self.active_snapshot(requested)?;
-                let item = snapshot.require_item(canonical_id)?;
+                let item = snapshot.require_single_item(canonical_id)?;
                 let custody_notes = prepare_custody(Some(root), snapshot, item)?;
                 Some(DurableCheck {
                     snapshot_id: snapshot.snapshot_id.clone(),
@@ -1615,7 +1615,7 @@ impl WorkspaceSession {
         requested: Option<&str>,
     ) -> Result<DurableLookup, AttemptFailure> {
         let snapshot = self.active_snapshot(requested)?;
-        let item = snapshot.require_item(canonical_id)?;
+        let item = snapshot.require_single_item(canonical_id)?;
         let seam_id = if item.repair_readiness.ready {
             Some(item_seam_id(snapshot, item)?)
         } else {
@@ -1659,7 +1659,7 @@ impl WorkspaceSession {
             .with_data(json!({ "current_snapshot_id": snapshot_id })));
         }
         // #14138: a withheld owner opt-out id refuses with `owner_opt_out`.
-        let item = snapshot.require_item(canonical_id)?;
+        let item = snapshot.require_single_item(canonical_id)?;
         // #15240: the consumed-source custody check, read before readiness,
         // replay and creation on every route (see [`prepare_custody`]). A
         // store-aware prepare ran it off the session lock, for the snapshot

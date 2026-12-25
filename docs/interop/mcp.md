@@ -122,9 +122,14 @@ test edit: an unchanged class with a static limitation is expected while that
 limitation holds, and an identical snapshot means no evidence changed. It
 compares static readings only and says nothing about whether a test fails.
 Items that share a canonical id are compared one by one (see [Shared
-canonical ids](#shared-canonical-ids)): removing one of two lists that id in
-`removed` once while the other counts as kept, an `added` member of a shared
-id is its `finding_id`, and `class_changed`, `related_tests_changed` and
+canonical ids](#shared-canonical-ids)). Only source order tells them apart: an
+unchanged count pairs them in that order, so two that swap classes are two
+`class_changed` entries. A changed count pairs them only when the members of
+the larger side hold the same class, related-test count and limitation
+(removing one of two alike items lists the id in `removed` once); otherwise
+which one survived is not known, and every earlier one is listed in `removed`
+and every current one in `added`. An `added` member of a shared id is its
+`finding_id`, and `class_changed`, `related_tests_changed` and
 `unchanged_with_static_limitation` entries for a shared id also carry the
 member's `finding_id`.
 The first refresh of a session and a failed refresh omit it. `ripr_get_gap` bounds
@@ -288,8 +293,16 @@ and in receipts, so it names both. Only for such a group:
 - a `ripr_get_gap` (or `ripr://gap/{canonical_id}`) read by the shared id
   serves the first item and adds `shared_id`: `canonical_id`,
   `canonical_gap_group_size`, `served_finding_id`, `members` (`finding_id` and
-  `line`, at most 20) and `next`. The other single-item tools serve the first
-  item without that block, and name it in `finding_id` where they name one.
+  `line`, at most 20) and `next`;
+- every other single-item tool (`ripr_get_top_limitation`,
+  `ripr_get_repair_card`, `ripr_prepare_repair`) and its resource refuses the
+  shared id with `invalid_argument` instead of picking a member:
+  `data.argument` is `canonical_id`, `data.allowed` lists the member finding
+  ids (at most 20), and the detail names each with its line;
+- a member the list reports not repair-ready is never served a ready repair
+  card: an item the shared gate resolves to several seams (`seam_ambiguous`,
+  for example the same guard written twice) gets the card's `seam_not_found`
+  refusal, whether or not its id is shared.
 
 The `brief` text mode prints `finding_id=` on those list rows and a
 `shared canonical_id` line on that gap read.
@@ -326,7 +339,8 @@ once edits settle. Keep the snapshot's explicit `base`, if any, in the refresh
 request and re-read the limitation against the new snapshot. The read uses
 committed facts, so repeated reads are identical
 and analysis is never rerun. Failures are the gap read's: `stale_snapshot`,
-`item_not_found`, `no_snapshot`, `workspace_unavailable`, `result_too_large`.
+`item_not_found`, `no_snapshot`, `workspace_unavailable`, `result_too_large`,
+plus `invalid_argument` for a [shared canonical id](#shared-canonical-ids).
 The resource route reads the whole canonical id before the `/limitation`
 suffix; an existing item whose id itself ends in `/limitation` keeps the plain
 gap route.
@@ -1295,7 +1309,7 @@ only it is the mapping, not an observed `resources/read` response.
 
 | `data.code` | resources/read `error.code` | Class | Typical recovery |
 | --- | --- | --- | --- |
-| `invalid_argument` | `-32603` | caller error; tool-path only, not produced by `resources/read` | fix the argument named in `data.argument` (`data.allowed` lists accepted tokens) and call again |
+| `invalid_argument` | `-32603` | caller error; from `resources/read` only for a shared canonical id on the card and limitation resources (see [Shared canonical ids](#shared-canonical-ids)) | fix the argument named in `data.argument` (`data.allowed` lists accepted tokens) and call again |
 | `item_not_found` | `-32002` | identity miss (`-32602` for 2026-07-28 peers) | the id is not in the current snapshot; re-list with `ripr_list_gaps` |
 | `attempt_not_found` | `-32002` | identity miss (`-32602` for 2026-07-28 peers) | the attempt/receipt id does not exist; list attempts |
 | `no_snapshot` | `-32603` | retryable after refresh | call `ripr_refresh`, then retry |

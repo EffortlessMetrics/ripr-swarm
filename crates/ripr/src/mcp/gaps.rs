@@ -8,6 +8,7 @@
 //! `ripr_get_gap` / `ripr://gap/{canonical_id}`.
 
 use super::repair_admission::{SeamAdmission, SeamVerdict};
+use super::workspace::{AttemptFailure, CODE_INVALID_ARGUMENT};
 use crate::domain::Finding;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -1206,6 +1207,34 @@ pub(crate) fn mark_shared_ids(items: &mut [GapItem]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The refusal a single-item tool other than `ripr_get_gap` returns for a
+/// shared `canonical_id` (#20431): the member finding ids are the next step.
+pub(crate) fn shared_id_refusal<'a>(
+    first: &GapItem,
+    members: impl Iterator<Item = &'a GapItem>,
+) -> AttemptFailure {
+    let members = members.take(SHARED_ID_MEMBERS_LIMIT).collect::<Vec<_>>();
+    let listed = members
+        .iter()
+        .map(|item| format!("{} (line {})", item.finding_id, item.line()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    AttemptFailure::new(
+        CODE_INVALID_ARGUMENT,
+        format!(
+            "canonical_id names {} items and this tool never picks one: {listed}",
+            first.group_size
+        ),
+        "call again with one member's finding_id as canonical_id; ripr_get_gap reads each member",
+    )
+    .with_data(json!({
+        "argument": "canonical_id",
+        "canonical_id": first.canonical_id,
+        "canonical_gap_group_size": first.group_size,
+        "allowed": members.iter().map(|item| &item.finding_id).collect::<Vec<_>>(),
+    }))
 }
 
 /// The disclosure a gap read by a shared `canonical_id` carries (#20431):

@@ -475,30 +475,39 @@ fn item_bound_by_seam<'a>(
 /// binding is re-verified with the shared bind rule, as the card read does;
 /// an unbound or stale binding yields nulls, never another seam's goal.
 pub(super) fn prepared_test_goal(snapshot: &Snapshot, item: &GapItem) -> Value {
-    let goal = snapshot.card_producers.as_ref().and_then(|producers| {
-        let binding = producers
-            .bindings
-            .iter()
-            .find(|binding| binding.item_finding_id == item.finding_id)?;
-        let entry = &binding.seam;
-        let rebound = item_bound_by_seam(snapshot, entry, &producers.candidate_seams)?;
-        if rebound.finding_id != item.finding_id {
-            return None;
-        }
-        let readiness = repair_packet_eligibility(entry).readiness;
-        let witness = witness_from_findings(
-            &snapshot.findings,
-            entry,
-            readiness.canonical_gap_id.as_deref(),
-            &producers.candidate_seams,
-        )
-        .map(|(_, witness)| witness);
-        Some(card_test_goal(entry, witness.as_ref()))
-    });
+    let producers = snapshot.card_producers.as_ref();
+    let goal = producers
+        .filter(|_| !names_several_seams(item))
+        .and_then(|producers| {
+            let binding = producers
+                .bindings
+                .iter()
+                .find(|binding| binding.item_finding_id == item.finding_id)?;
+            let entry = &binding.seam;
+            let rebound = item_bound_by_seam(snapshot, entry, &producers.candidate_seams)?;
+            if rebound.finding_id != item.finding_id {
+                return None;
+            }
+            let readiness = repair_packet_eligibility(entry).readiness;
+            let witness = witness_from_findings(
+                &snapshot.findings,
+                entry,
+                readiness.canonical_gap_id.as_deref(),
+                &producers.candidate_seams,
+            )
+            .map(|(_, witness)| witness);
+            Some(card_test_goal(entry, witness.as_ref()))
+        });
     json!({
         "missing_discriminator": goal.as_ref().and_then(|goal| goal.missing_discriminator.clone()),
         "suggested_assertion": goal.and_then(|goal| goal.suggested_assertion),
     })
+}
+
+/// Whether the shared gate resolves this item to several seams (#20431), as
+/// the list row and `ripr_prepare_repair` report it.
+fn names_several_seams(item: &GapItem) -> bool {
+    item.repair_readiness.ineligibility == Some(super::repair_admission::SEAM_AMBIGUOUS)
 }
 
 /// Drop every binding whose item more than one seam claims. A shared
@@ -746,7 +755,7 @@ impl WorkspaceSession {
     ) -> Result<Value, AttemptFailure> {
         let snapshot = self.active_snapshot(requested)?;
         // #14138: a withheld owner opt-out id refuses with `owner_opt_out`.
-        let item = snapshot.require_item(canonical_id)?;
+        let item = snapshot.require_single_item(canonical_id)?;
         refuse_source_moved_during_refresh(snapshot, item, "repair card")?;
         // A saved tracked-worktree snapshot serves a card only when its source
         // custody was established at refresh (#7357): the findings and the seam
@@ -804,6 +813,12 @@ impl WorkspaceSession {
                     item.canonical_id
                 ),
             )));
+        }
+        // #20431: the binding joins one seam to one finding by line, while
+        // the shared gate can resolve that finding to several seams. The
+        // list's verdict wins: an ambiguous item binds no card.
+        if names_several_seams(item) {
+            return Err(unbound_item_refusal(item, producers));
         }
         let Some(binding) = producers
             .bindings
@@ -944,6 +959,21 @@ impl WorkspaceSession {
                 "retry with ripr_refresh",
             )
         })?;
+        // #20431: members of a shared id bind their own seams, so no member
+        // the list and prepare refuse may read a ready card.
+        if item.is_id_shared() && !item.repair_readiness.ready && !card_is_not_ready(&card_value) {
+            return Err(AttemptFailure::new(
+                CODE_SEAM_NOT_FOUND,
+                format!(
+                    "repair card for finding {} was refused: the item's list row is not repair-ready ({})",
+                    item.finding_id,
+                    item.repair_readiness
+                        .ineligibility
+                        .unwrap_or("repair_not_established")
+                ),
+                GATE_REFUSED_CARD_RECOVERY,
+            ));
+        }
         let snapshot_id = snapshot.snapshot_id.clone();
         let item_canonical_id = item.canonical_id.clone();
         let item_finding_id = item.finding_id.clone();
