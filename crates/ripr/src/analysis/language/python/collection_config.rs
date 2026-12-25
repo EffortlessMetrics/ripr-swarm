@@ -129,6 +129,13 @@ pub(super) fn apply_collection_config(
             found.retain(|(_, rules)| !rules.is_empty());
             found
         });
+        if test.constant_rebinding.builtin_monkeypatch
+            && chain
+                .iter()
+                .any(|(_, rules)| rules.configs.iter().any(|config| config.configures_plugins))
+        {
+            test.constant_rebinding.builtin_monkeypatch = false;
+        }
         // `--runxfail` runs a condition-free `xfail` row as an ordinary case,
         // so the cases that leave it out are not the input set: keep the
         // table unread (#17845 review).
@@ -1167,6 +1174,8 @@ struct IniRules {
     /// `addopts` contains `--runxfail`: an `xfail` mark is ignored and the
     /// test reports like any other (#17845 review).
     runxfail: bool,
+    /// The fixture registry can be changed by a configured pytest plugin.
+    configures_plugins: bool,
 }
 
 impl IniRules {
@@ -1212,6 +1221,10 @@ impl IniRules {
                 "python_functions" => &mut rules.python_functions,
                 "testpaths" => &mut rules.testpaths,
                 "norecursedirs" => &mut rules.norecursedirs,
+                "required_plugins" => {
+                    rules.configures_plugins = true;
+                    continue;
+                }
                 "addopts" => {
                     match words {
                         Some(words) => rules.scan_addopts(&words),
@@ -1266,6 +1279,7 @@ impl IniRules {
     }
 
     fn scan_addopts(&mut self, words: &[String]) {
+        self.configures_plugins |= words.iter().any(|word| word.starts_with("-p"));
         let mut index = 0;
         while index < words.len() {
             let word = &words[index];
