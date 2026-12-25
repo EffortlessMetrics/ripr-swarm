@@ -301,6 +301,16 @@ impl WorkspaceStatus {
     }
 }
 
+impl WorkspaceStatus {
+    /// This status with the configuration a later analysis of the same root
+    /// loaded, limitations included.
+    pub(crate) fn with_configuration(mut self, configuration: ConfigurationStatus) -> Self {
+        self.limitations = limitations(configuration.project_config_state, self.root.git_work_tree);
+        self.configuration = configuration;
+        self
+    }
+}
+
 /// The `ripr.toml` line is a fact about this root, not a constant: a cold
 /// agent on a Python or TypeScript repository without `ripr.toml` read
 /// "ripr.toml is detected" and went looking for a file that was not there.

@@ -1818,10 +1818,14 @@ fn tools_list_byte_budget_pins_the_session_context_sink() -> Result<(), String> 
     // 45,900. A loose
     // `{"type":"object"}` would fit the old ceiling but leave a validating
     // host unable to type the fields agents read to judge a re-check.
+    // #20436 budget decision: the gap list `outcome` declares the closed
+    // `languages_not_analyzed` rows, so a validating host can type the
+    // setting that left a changed language out. Measured full 46,168 over stdio (slim
+    // unchanged), so only the opt-in full budget moves, from 45,900 to 46,300.
     // AGENT_QUICKSTART.md rounds the complete stdio reply, not this result
     // payload. The default_tools_list_is_slim_and_full_is_the_opt_in test
     // checks the guide when a descriptor change moves that rounded cost.
-    for (mode, budget) in [(ToolsListMode::Slim, 12_300), (ToolsListMode::Full, 45_900)] {
+    for (mode, budget) in [(ToolsListMode::Slim, 12_300), (ToolsListMode::Full, 46_300)] {
         let payload = tools_list_result_for(mode);
         let bytes = serde_json::to_vec(&payload)
             .map_err(|error| format!("measure tools/list payload: {error}"))?

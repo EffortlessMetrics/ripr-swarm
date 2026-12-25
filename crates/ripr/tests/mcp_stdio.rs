@@ -3718,6 +3718,33 @@ exec '{git}' "$@"
         ));
     }
 
+    // #20442: a request reusing the running refresh's id is refused without
+    // running, under a null id so the refusal cannot settle the refresh; that
+    // refresh still gets its own reply after the release below.
+    session.send_raw(&tool_line(
+        "held-refresh",
+        "ripr_workspace_status",
+        json!({}),
+    )?)?;
+    let duplicate = session.next_reply(timeout)?;
+    if duplicate.get("id") != Some(&Value::Null)
+        || duplicate.pointer("/error/code") != Some(&json!(-32600))
+        || !duplicate
+            .pointer("/error/message")
+            .and_then(Value::as_str)
+            .is_some_and(|message| message.contains("\"held-refresh\" is already in flight"))
+    {
+        return Err(format!(
+            "a reused in-flight id was not refused by name: {duplicate}"
+        ));
+    }
+    // The id of an answered request is free again.
+    for _ in 0..2 {
+        let reused =
+            session.call_tool("status-reused", "ripr_workspace_status", json!({}), timeout)?;
+        structured_tool_success(&reused, "status under an answered id")?;
+    }
+
     let status = session.call_tool("status-during", "ripr_workspace_status", json!({}), timeout)?;
     let status = structured_tool_success(&status, "status during refresh")?;
     if status.pointer("/session/attempt_state") != Some(&json!("in_flight")) {
@@ -3775,6 +3802,20 @@ exec '{git}' "$@"
         "params": { "requestId": "list-cancelled", "reason": "client timeout" }
     }))?)?;
     session.send_raw(&tool_line("list-behind", "ripr_list_gaps", json!({}))?)?;
+    // A held read's id is in flight too (#20442).
+    session.send_raw(&tool_line(
+        "list-behind",
+        "ripr_workspace_status",
+        json!({}),
+    )?)?;
+    let duplicate = session.next_reply(timeout)?;
+    if duplicate.get("id") != Some(&Value::Null)
+        || duplicate.pointer("/error/code") != Some(&json!(-32600))
+    {
+        return Err(format!(
+            "a reused held-read id was not refused: {duplicate}"
+        ));
+    }
     let beside = session.call_tool("status-behind", "ripr_workspace_status", json!({}), timeout)?;
     let beside = structured_tool_success(&beside, "status behind a held read")?;
     if beside.pointer("/session/attempt_state") != Some(&json!("in_flight")) {
@@ -8273,17 +8314,17 @@ fn refresh_source_worktree_analyzes_saved_tracked_edits_without_cross_kind_reuse
     };
 
     // Omitted `source` on a clean checkout selects committed input (the
-    // `ripr check` default for a clean tree): empty committed diff, v1 shape
-    // with no source facts.
+    // `ripr check` default for a clean tree): empty committed diff, and the
+    // answer says which input ran (#20515).
     let committed = refresh(&mut session, "committed-1", json!({}))?;
     let committed_id = snapshot_id(&committed)?;
     if committed.pointer("/snapshot/outcome_kind") != Some(&json!("no_scope"))
-        || committed.get("requested_source").is_some()
-        || committed.get("captured_source").is_some()
+        || committed.get("requested_source") != Some(&json!("default"))
+        || committed.get("captured_source") != Some(&json!("committed"))
         || committed.pointer("/snapshot/source").is_some()
     {
         return Err(format!(
-            "omitted source must keep the committed v1 shape: {committed}"
+            "omitted source must say it read the committed input: {committed}"
         ));
     }
     // The explicit committed spelling is the same request.
@@ -8507,7 +8548,8 @@ fn refresh_source_worktree_analyzes_saved_tracked_edits_without_cross_kind_reuse
     if dirty_committed_id == mixed_id
         || dirty_committed_id == unstaged_id
         || again.pointer("/snapshot/outcome_kind") != Some(&json!("no_scope"))
-        || again.get("captured_source").is_some()
+        || again.get("requested_source") != Some(&json!("committed"))
+        || again.get("captured_source") != Some(&json!("committed"))
         || again.pointer("/scope/uncommitted_edits") != Some(&json!("outside this analysis"))
     {
         return Err(format!(
@@ -10268,5 +10310,70 @@ fn vitest_for_projects_the_boundary_through_check_and_mcp() -> Result<(), String
         );
     }
     assert_eq!(item["readiness"]["repair_packet_ready"], false);
+    Ok(())
+}
+
+/// #20514: a committed snapshot whose findings and seam inventory read
+/// different bytes (an untracked Rust file beside a committed change) is
+/// refused for that cause. The next step must not call it a saved-worktree
+/// snapshot, and it keeps the base the snapshot was analyzed against.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn committed_snapshot_over_untracked_rust_names_the_real_cause() -> Result<(), String> {
+    const TIMEOUT: Duration = Duration::from_mins(3);
+    let root = install_b4_repair_ready_fixture()?;
+    let _cleanup = FixtureGuard { root: root.clone() };
+    std::fs::write(root.join("src/extra.rs"), "pub fn extra() {}\n")
+        .map_err(|error| error.to_string())?;
+    let mut session = SequentialStdio::spawn(&root)?;
+    session.call("discover", "server/discover", json!({}), TIMEOUT)?;
+    let reply = session.call_tool(
+        "refresh",
+        "ripr_refresh",
+        json!({ "source": "committed", "base": "main" }),
+        TIMEOUT,
+    )?;
+    structured_tool_success(&reply, "ripr_refresh")?;
+    let listed = session.call_tool("list", "ripr_list_gaps", json!({}), TIMEOUT)?;
+    let listed = structured_tool_success(&listed, "ripr_list_gaps")?;
+    let id = listed["items"][0]["canonical_id"]
+        .as_str()
+        .ok_or_else(|| format!("the fixture lists no item: {listed}"))?
+        .to_string();
+    let prepare = json!({ "canonical_id": id });
+    let reply = session.call_tool("prepare", "ripr_prepare_repair", prepare.clone(), TIMEOUT)?;
+    let refusal = reply
+        .pointer("/result/structuredContent")
+        .ok_or_else(|| format!("prepare returned no document: {reply}"))?;
+    let next = &refusal["next"];
+    let detail = next["detail"].as_str().unwrap_or_default();
+    if refusal.pointer("/ineligibility/reason") != Some(&json!("worktree_source_not_committed"))
+        || next["kind"] != json!("commit_then_refresh")
+        || detail.contains("saved-worktree snapshot")
+        || !detail.contains("untracked ones included")
+        || !detail.contains("ineligibility.detail")
+        || next["mcp"]["arguments"] != json!({ "source": "committed", "base": "main" })
+    {
+        return Err(format!(
+            "the committed refusal must name its own cause and keep its base: {refusal}"
+        ));
+    }
+    // Following the printed step settles the cause.
+    commit_fixture(&root, "extra")?;
+    let reply = session.call_tool(
+        "refresh-next",
+        "ripr_refresh",
+        next["mcp"]["arguments"].clone(),
+        TIMEOUT,
+    )?;
+    structured_tool_success(&reply, "ripr_refresh after the step")?;
+    let reply = session.call_tool("prepare-next", "ripr_prepare_repair", prepare, TIMEOUT)?;
+    if reply.pointer("/result/structuredContent/ineligibility/reason")
+        == Some(&json!("worktree_source_not_committed"))
+    {
+        return Err(format!(
+            "the printed step did not settle the cause: {reply}"
+        ));
+    }
     Ok(())
 }

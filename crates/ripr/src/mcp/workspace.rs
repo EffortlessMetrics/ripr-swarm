@@ -651,6 +651,84 @@ pub(crate) struct Snapshot {
     /// (#6475). Served as `session.language_completeness`; deliberately not
     /// part of the snapshot identity, so existing identities are unchanged.
     pub(crate) language_view: Option<crate::analysis::language_outcome::LanguageCompletenessView>,
+    /// The configuration this refresh resolved and analyzed under (#20436).
+    /// Status serves it in place of the startup profile. `None` only for
+    /// snapshots unit tests build without a configuration. Not part of the
+    /// snapshot identity: the outcome already binds the config identity.
+    profile: Option<SessionProfile>,
+    /// What the refresh and list answers say about changed preview-language
+    /// files and changed files no adapter read (#20436, #20438).
+    language_scope: LanguageScope,
+}
+
+/// The changed-file languages whose answer is not Rust-grade, from the
+/// producer's own records. Both lists are empty for an all-Rust diff that Rust
+/// analyzed, and the documents then omit them.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LanguageScope {
+    /// Preview languages an adapter analyzed: the `preview_languages[]` rows
+    /// of `ripr check --format json`, so an empty result over them does not
+    /// read as Rust-grade clean.
+    preview: Vec<Value>,
+    /// Languages whose changed files were not analyzed, each with the cause
+    /// and the setting or build that changes it.
+    not_analyzed: Vec<Value>,
+}
+
+impl LanguageScope {
+    fn from_output(output: &crate::app::CheckOutput) -> Self {
+        let mut scope = Self::default();
+        for advisory in &output.preview_language_advisories {
+            let analyzed = advisory.analyzed(&output.language_runs);
+            let row = json!({
+                "language": advisory.language,
+                "file_count": advisory.file_count,
+                "enabled": advisory.enabled,
+                "analyzed": analyzed,
+                "why": advisory.report_why(&output.language_runs),
+            });
+            if analyzed {
+                scope.preview.push(row);
+            } else {
+                scope.not_analyzed.push(row);
+            }
+        }
+        // Rust is never a preview advisory; its exclusion by
+        // `[languages].enabled` is a typed limitation instead.
+        let excluded = output
+            .analysis_outcome
+            .iter()
+            .flat_map(|outcome| &outcome.limitations)
+            .filter(|limitation| {
+                limitation
+                    .bounded_detail
+                    .as_deref()
+                    .is_some_and(crate::analysis::is_rust_excluded_by_config_detail)
+            });
+        for limitation in excluded {
+            scope.not_analyzed.push(json!({
+                "language": crate::domain::LanguageId::Rust.as_str(),
+                "file_count": limitation.affected_items,
+                "enabled": false,
+                "analyzed": false,
+                "why": limitation.recovery.detail,
+            }));
+        }
+        scope
+    }
+
+    fn disclose_not_analyzed(&self, document: &mut Value) {
+        if !self.not_analyzed.is_empty() {
+            document["languages_not_analyzed"] = Value::Array(self.not_analyzed.clone());
+        }
+    }
+
+    fn disclose(&self, document: &mut Value) {
+        if !self.preview.is_empty() {
+            document["preview_languages"] = Value::Array(self.preview.clone());
+        }
+        self.disclose_not_analyzed(document);
+    }
 }
 
 /// The scope-relevant working-tree facts one snapshot was analyzed against.
@@ -858,6 +936,8 @@ impl Snapshot {
             custody,
             gap_item_recovery: gap_item_recovery(output, source),
             language_view: None,
+            profile: None,
+            language_scope: LanguageScope::from_output(output),
         })
     }
 
@@ -1704,6 +1784,9 @@ impl WorkspaceSession {
             outcome["analysis_status"] = json!("not_analyzed");
             outcome["clean"] = json!(false);
         }
+        // #20436: the kind token alone does not say which setting excluded
+        // the changed files.
+        snapshot.language_scope.disclose_not_analyzed(&mut outcome);
         // #14138: a snapshot whose every finding an owner opted out serves no
         // item; it is withheld, not clean.
         let owner_opt_outs = snapshot.owner_opt_out_disclosure();
@@ -1929,9 +2012,23 @@ impl WorkspaceSession {
         bounded_document(document, RECOVERY_SNAPSHOT_TOO_LARGE)
     }
 
+    /// The configuration the retained snapshot was analyzed under, once a
+    /// refresh has completed.
+    pub(super) fn refreshed_profile(&self) -> Option<&SessionProfile> {
+        self.last_good
+            .as_ref()
+            .and_then(|snapshot| snapshot.profile.as_ref())
+    }
+
     /// Session block for `ripr_workspace_status`. Facts only: no evidence
     /// detail, per progressive disclosure.
-    pub(crate) fn session_document(&self, profile: &SessionProfile) -> Value {
+    ///
+    /// `startup` is the profile resolved when the server started. It is served
+    /// only until a refresh completes; from then on the profile is the one
+    /// that refresh analyzed under (#20436).
+    pub(crate) fn session_document(&self, startup: &SessionProfile) -> Value {
+        let refreshed = self.refreshed_profile();
+        let profile = refreshed.unwrap_or(startup);
         let last_completed = self.last_good.as_ref().map(|snapshot| {
             let mut summary = json!({
                 "snapshot_id": snapshot.snapshot_id,
@@ -2012,7 +2109,7 @@ impl WorkspaceSession {
             "analysis_outcome": analysis_outcome,
             "profile": profile.document(),
             "limitations": profile
-                .session_limitation()
+                .session_limitation(refreshed.is_some())
                 .into_iter()
                 .chain([
                     "the session is in-memory: restarting the server drops the snapshot unless a new ripr_refresh commits one",
@@ -2501,6 +2598,7 @@ pub(crate) fn refresh_document(session: &WorkspaceSession) -> Value {
             summary["clean"] = json!(false);
         }
         disclose_owner_opt_outs(&mut summary, snapshot);
+        snapshot.language_scope.disclose(&mut summary);
         tag_source(summary, snapshot)
     });
     let snapshot = snapshot.map(|mut summary| {
@@ -2590,24 +2688,19 @@ pub(crate) fn refresh_document(session: &WorkspaceSession) -> Value {
     {
         document["since_previous"] = since_previous(previous, current);
     }
-    // #7357: requested and captured source are distinct facts. Both appear
-    // only once a worktree source is involved, so source-less callers keep
-    // the unchanged v1 shape.
-    let captured_worktree = session
+    // #7357: requested and captured source are distinct facts. Every refresh
+    // names both (#20515): the server instructions send the client here to
+    // learn which input ran, and a default request on a clean tree is where
+    // an agent most needs to see that its edits were not read.
+    document["requested_source"] = if session.desired_source_defaulted {
+        json!(RefreshSource::DEFAULT_REQUEST_NAME)
+    } else {
+        json!(session.desired_source.as_str())
+    };
+    document["captured_source"] = session
         .last_good
         .as_ref()
-        .is_some_and(|snapshot| snapshot.source == RefreshSource::Worktree);
-    if session.desired_source == RefreshSource::Worktree || captured_worktree {
-        document["requested_source"] = if session.desired_source_defaulted {
-            json!(RefreshSource::DEFAULT_REQUEST_NAME)
-        } else {
-            json!(session.desired_source.as_str())
-        };
-        document["captured_source"] = session
-            .last_good
-            .as_ref()
-            .map_or(Value::Null, |snapshot| json!(snapshot.source.as_str()));
-    }
+        .map_or(Value::Null, |snapshot| json!(snapshot.source.as_str()));
     document
 }
 
@@ -2646,29 +2739,7 @@ impl SessionProfile {
             return Self::built_in();
         };
         match crate::config::load_for_root(root) {
-            Ok(config) => {
-                let languages = config
-                    .languages()
-                    .enabled()
-                    .iter()
-                    .map(|language| language.as_str().to_string())
-                    .collect();
-                let posture = match crate::config::loaded_config_identity(&config) {
-                    Some(identity) => SessionConfigPosture::Loaded { identity },
-                    None => SessionConfigPosture::BuiltInDefaults,
-                };
-                // The effective mode the refresh runs, through the same
-                // `[analysis] mode` the check input applies (#14347).
-                let mode = config
-                    .analysis()
-                    .mode()
-                    .map_or(crate::app::Mode::Draft.as_str(), |mode| mode.as_str());
-                Self {
-                    mode,
-                    languages,
-                    posture,
-                }
-            }
+            Ok(config) => Self::from_config(&config),
             // A load failure with no config entry anywhere (for example the
             // marker-based language auto-enable refusing an unavailable
             // language on a feature-restricted build) is a defaults
@@ -2679,6 +2750,54 @@ impl SessionProfile {
                 ..Self::built_in()
             },
             Err(_) => Self::built_in(),
+        }
+    }
+
+    /// The profile of one loaded configuration: the startup resolution and
+    /// each refresh build it from the config they loaded.
+    fn from_config(config: &crate::config::RiprConfig) -> Self {
+        let languages = config
+            .languages()
+            .enabled()
+            .iter()
+            .map(|language| language.as_str().to_string())
+            .collect();
+        let posture = match crate::config::loaded_config_identity(config) {
+            Some(identity) => SessionConfigPosture::Loaded { identity },
+            None => SessionConfigPosture::BuiltInDefaults,
+        };
+        // The effective mode the refresh runs, through the same
+        // `[analysis] mode` the check input applies (#14347).
+        let mode = config
+            .analysis()
+            .mode()
+            .map_or(crate::app::Mode::Draft.as_str(), |mode| mode.as_str());
+        Self {
+            mode,
+            languages,
+            posture,
+        }
+    }
+
+    /// The config state and identity as the status document's
+    /// `workspace.configuration` spells them, so the two blocks of one
+    /// document agree after a refresh (#20436).
+    pub(super) fn workspace_configuration(&self) -> crate::workspace_status::ConfigurationStatus {
+        use crate::workspace_status::{ConfigurationStatus, ProjectConfigState};
+        let (project_config_state, project_config_identity) = match &self.posture {
+            SessionConfigPosture::Loaded { identity } => {
+                (ProjectConfigState::Loaded, Some(identity.clone()))
+            }
+            SessionConfigPosture::DetectedNotLoaded => {
+                (ProjectConfigState::DetectedNotLoaded, None)
+            }
+            SessionConfigPosture::BuiltInDefaults => {
+                (ProjectConfigState::BuiltInDefaultsOnly, None)
+            }
+        };
+        ConfigurationStatus {
+            project_config_state,
+            project_config_identity,
         }
     }
 
@@ -2718,16 +2837,24 @@ impl SessionProfile {
 
     /// The session-block limitation naming the configuration posture, so a
     /// zero finding count is never mistaken for a language gate (#6825).
-    fn session_limitation(&self) -> Option<&'static str> {
-        match self.posture {
-            SessionConfigPosture::Loaded { .. } => Some(
-                "this profile resolved ripr.toml at server startup; each ripr_refresh re-resolves it and binds the config identity it used in the snapshot outcome, so a post-startup ripr.toml edit is visible to the next refresh before it is visible here",
+    /// `refreshed` says whether a completed refresh, rather than server
+    /// startup, resolved this profile.
+    fn session_limitation(&self, refreshed: bool) -> Option<&'static str> {
+        match (&self.posture, refreshed) {
+            (SessionConfigPosture::Loaded { .. }, true) => Some(
+                "this profile is the ripr.toml the last completed ripr_refresh loaded; each ripr_refresh re-resolves it, so a later ripr.toml edit applies to the next refresh and is visible here once that refresh completes",
             ),
-            SessionConfigPosture::DetectedNotLoaded => Some(
+            (SessionConfigPosture::Loaded { .. }, false) => Some(
+                "this profile resolved ripr.toml at server startup; each ripr_refresh re-resolves it, and this profile becomes the one that refresh used once it completes",
+            ),
+            (SessionConfigPosture::DetectedNotLoaded, _) => Some(
                 "project-local ripr.toml is detected but could not be loaded; refresh fails closed with config_invalid until it parses",
             ),
-            SessionConfigPosture::BuiltInDefaults => Some(
-                "no workspace ripr.toml was loaded at server startup; each ripr_refresh re-resolves it, so a ripr.toml added after startup applies to the next refresh before it is visible here",
+            (SessionConfigPosture::BuiltInDefaults, true) => Some(
+                "no workspace ripr.toml was loaded by the last completed ripr_refresh; each ripr_refresh re-resolves it, so a ripr.toml added later applies to the next refresh and is visible here once that refresh completes",
+            ),
+            (SessionConfigPosture::BuiltInDefaults, false) => Some(
+                "no workspace ripr.toml was loaded at server startup; each ripr_refresh re-resolves it, so a ripr.toml added after startup applies to the next refresh and is visible here once that refresh completes",
             ),
         }
     }
@@ -2828,7 +2955,9 @@ pub(crate) fn run_check_cancellable(
             crate::config::CheckInputExplicit::default(),
         );
         if source == RefreshSource::Worktree {
-            return run_worktree_check(input, &config, root_identity, base);
+            let mut snapshot = run_worktree_check(input, &config, root_identity, base)?;
+            snapshot.profile = Some(SessionProfile::from_config(&config));
+            return Ok(snapshot);
         }
         let (output, language_view, findings_sources) =
             crate::app::check_workspace_with_config_typed(input, &config)
@@ -2863,6 +2992,7 @@ pub(crate) fn run_check_cancellable(
             )?;
             snapshot.base = base.map(str::to_string);
             snapshot.language_view = language_view;
+            snapshot.profile = Some(SessionProfile::from_config(&config));
             return Ok(snapshot);
         }
         let admission = super::repair_admission::SeamAdmission::evaluate(
@@ -2880,6 +3010,7 @@ pub(crate) fn run_check_cancellable(
         )?;
         snapshot.base = base.map(str::to_string);
         snapshot.language_view = language_view;
+        snapshot.profile = Some(SessionProfile::from_config(&config));
         // Bind the repair-card producers inside the same bounded attempt, after
         // the shared check authority completed: the snapshot commits complete —
         // items, findings, head, and card seams — or not at all (RIPR-SPEC-0215).

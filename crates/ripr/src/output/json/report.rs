@@ -688,16 +688,10 @@ pub(crate) fn render_with_config(
                 adv.enabled, analyzed
             ));
             field(&mut out, 3, "category", "preview_language_advisory", true);
-            let why_owned;
-            let why: &str = if analyzed {
-                "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
-            } else {
-                why_owned = adv.unaudited_why(&output.language_runs);
-                &why_owned
-            };
+            let why = adv.report_why(&output.language_runs);
             let nested =
                 crate::output::nested_python_preview::disclosure_from_advisory(adv, &output.root);
-            field(&mut out, 3, "why", why, nested.is_some());
+            field(&mut out, 3, "why", &why, nested.is_some());
             if let Some(disclosure) = nested {
                 push_nested_python_preview_fields(&mut out, &disclosure);
             }

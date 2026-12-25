@@ -192,7 +192,23 @@ official SDK transport:
   successful refresh clears all four, #17007),
   the committed
   snapshot's typed `AnalysisOutcome`, and profile/support facts. No
-  evidence detail is returned.
+  evidence detail is returned. The profile is resolved at startup and, once a
+  refresh completes, is the one that refresh analyzed under (#20436); the
+  `workspace.configuration` state and identity follow it, so the two blocks
+  never name different configurations.
+- A snapshot over changed files that are not Rust-grade says so (#20436,
+  #20438). The refresh `snapshot` carries `preview_languages`, the analyzed
+  preview rows `ripr check --format json` reports (`language`, `file_count`,
+  `enabled`, `analyzed`, `why`), zero findings included. Changed languages no
+  adapter analyzed are rows of the same shape in `languages_not_analyzed`, on
+  that `snapshot` and on the gap list `outcome`; for a language the loaded
+  config leaves out, `why` names `[languages] enabled`. A preview finding's
+  `ripr_get_gap` item carries `language_status`, `confidence` and
+  `confidence_why_capped` with the check JSON's values. All are absent for Rust
+  evidence, whose documents keep their bytes.
+- A request that reuses the id of an admitted or held request is refused with
+  `-32600` under a null id, naming the duplicate, and is not dispatched; the
+  original is still answered. Once a reply is flushed its id is free (#20442).
 - The session block additively carries `language_completeness`
   (`[{language, status}]`, #6475): one row per language the committed
   snapshot's analysis recorded, in canonical label order, with the closed
@@ -265,21 +281,21 @@ official SDK transport:
     the requested source when an attempt starts
     (`session.current_desired_input.source: "worktree"`, emitted only for a
     worktree request); each snapshot records the source it was captured
-    under. The refresh result adds `requested_source` and `captured_source`
-    (`null` before any snapshot) once a worktree source is requested or
-    captured, and snapshot summaries (`snapshot`, `last_completed_snapshot`,
+    under. Every refresh result carries `requested_source` and `captured_source`
+    (`null` before any snapshot), a clean-tree default included (#20515), and
+    snapshot summaries (`snapshot`, `last_completed_snapshot`,
     `last_known_good`) add `source: "worktree"` for a worktree capture.
     For an omitted `source`, `requested_source` is `"default"` (never the
     selected value), so `requested_source: "default"` with
     `captured_source: "worktree"` says the default selection read the
     working tree; `session.current_desired_input.source` names the selected
-    `worktree`. A default request that selected committed input on a session
-    with no worktree snapshot keeps the v1 shape.
+    `worktree`. A default request that selected committed input reports
+    `captured_source: "committed"`.
     A failed attempt keeps the last-known-good snapshot with its own tag: a
     failed worktree request never relabels a retained committed snapshot,
     and a failed committed request never relabels a retained worktree one.
-    Callers that pass no `source` on a clean tree see the unchanged v1
-    shapes.
+    `snapshot.source` and `session.current_desired_input.source` stay
+    worktree-only.
   - `since_previous` (#18063) is added to a successful refresh result that
     replaces an earlier snapshot in the same session; the first refresh and
     a failed one omit it. The server keeps only a per-item digest of the
@@ -627,6 +643,10 @@ official SDK transport:
   which additionally tolerates producer spelling drift (canonicalized
   `\\?\` prefixes, mixed separators, Windows case drift). A file the
   root does not contain keeps its full stable spelling.
+- `ripr_get_gap` `evidence` spells a nested package's
+  `typescript_verify_command` and `suggested_verify_command` as they run from
+  the server root, `(cd -- <dir> && ...)` (#20433); every other evidence line
+  is kept as produced.
 - `ripr_get_gap` and `ripr://gap/{canonical_id}` return one canonical
   item's complete bounded evidence bound to its snapshot identity:
   identity/location, changed behavior (expression, before/after, delta

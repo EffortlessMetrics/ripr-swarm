@@ -1,0 +1,17 @@
+[[extend]]
+id = "RIPR-SPEC-0211"
+tests = [
+  "crates/ripr/tests/mcp_workspace_config.rs::status_follows_the_config_the_last_refresh_loaded",
+  "crates/ripr/tests/mcp_workspace_config.rs::a_language_left_out_by_the_config_names_the_setting",
+  "crates/ripr/tests/mcp_workspace_config.rs::preview_language_answers_carry_the_check_grade",
+  "crates/ripr/tests/mcp_workspace_config.rs::rust_answers_carry_no_preview_grade",
+  "crates/ripr/tests/mcp_workspace_config.rs::nested_package_verify_command_runs_from_the_server_root",
+  "crates/ripr/tests/mcp_stdio.rs::running_refresh_answers_status_and_orders_snapshot_reads",
+  "crates/ripr/tests/mcp_stdio.rs::committed_snapshot_over_untracked_rust_names_the_real_cause",
+]
+code = [
+  "crates/ripr/src/mcp/workspace.rs",
+  "crates/ripr/src/mcp/gaps.rs",
+  "crates/ripr/src/mcp/transport.rs",
+  "crates/ripr/src/mcp/repair.rs",
+]

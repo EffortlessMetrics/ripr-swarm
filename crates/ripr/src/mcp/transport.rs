@@ -144,6 +144,16 @@ impl Admission {
             })
             .unwrap_or_default()
     }
+    /// Whether `id` names a request whose reply is still owed.
+    fn holds(&self, id: &RequestId) -> Result<bool, Error> {
+        self.slots().map(|slots| {
+            slots.refresh.as_ref() == Some(id)
+                || slots
+                    .serial
+                    .as_ref()
+                    .is_some_and(|(serial_id, _)| serial_id == id)
+        })
+    }
     fn admit(&self, id: RequestId, lane: Lane) -> Result<(), Error> {
         let mut slots = self.slots()?;
         if slots.serial.is_some() {
@@ -466,6 +476,9 @@ struct BoundedTransport<R, W> {
     /// ping and cancellation still reach the server (#17790); it stops only
     /// once this slot fills, keeping at most two held reads.
     held_next: Option<ClientJsonRpcMessage>,
+    /// A frame whose request id still held a slot when it was read. It is
+    /// looked at once more after the pending reply flush (#20442).
+    recheck: Option<Vec<u8>>,
     /// The serving session's attempt flag (see [`BesideRunningRefresh`]).
     attempt_running: Arc<AtomicBool>,
     /// The running attempt's cancellation (#18022).
@@ -604,6 +617,28 @@ fn oversized_request_id(prefix: &[u8]) -> Option<serde_json::Value> {
     // the captured value is the only output that matters.
     let _ = deserializer.deserialize_map(Members(&found));
     found.into_inner()
+}
+/// The refusal of a request that reuses the id of one still unanswered
+/// (#20442). Slots, cancellation and the client's own correlation are all
+/// keyed by id, so admitting it would leave one of the two unanswered. The
+/// error id is null on purpose: a reply carrying the shared id would settle
+/// the request that is still running.
+fn duplicate_request_id_error(id: &RequestId) -> std::io::Result<Vec<u8>> {
+    protocol_error_frame(
+        -32600,
+        &format!(
+            "request id {} is already in flight; this request was not run. Send it again with a new id: the first request keeps its id and is still answered",
+            json!(id)
+        ),
+    )
+}
+impl<R, W> BoundedTransport<R, W> {
+    /// Whether `id` belongs to a request that is admitted or held.
+    fn id_in_flight(&self, id: &RequestId) -> Result<bool, Error> {
+        Ok(request_id(self.held.as_ref()) == Some(id)
+            || request_id(self.held_next.as_ref()) == Some(id)
+            || self.admission.holds(id)?)
+    }
 }
 impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transport<RoleServer>
     for BoundedTransport<R, W>
@@ -770,7 +805,12 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transp
                     _ = self.admission.wake.notified() => continue,
                 }
             }
-            let read = tokio::select! {
+            let recheck = self.recheck.take();
+            let rechecked = recheck.is_some();
+            let read = if let Some(frame) = recheck {
+                Ok(FrameRead::Frame(frame))
+            } else {
+                tokio::select! {
                 _ = self.failure.wake.notified() => return None,
                 // Re-check the flag from the top: an attempt may have
                 // consumed the signal that left this wake behind.
@@ -782,6 +822,7 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transp
                     let mut reader = self.reader.lock().await;
                     reader.read_frame().await
                 } => read,
+                }
             };
             let frame = match read {
                 Ok(FrameRead::Eof) => {
@@ -860,6 +901,40 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transp
                             }
                         }
                         continue;
+                    }
+                    if let Some(id) = request_id(Some(&message)) {
+                        let refusal = match self.id_in_flight(id) {
+                            Ok(false) => None,
+                            // A client can read a reply before its slot is
+                            // released. Finish that flush and look again, so
+                            // reusing the id of an answered request stays
+                            // allowed. The frame is kept in the transport
+                            // because the SDK may drop this receive meanwhile.
+                            Ok(true) if !rechecked => {
+                                self.recheck = Some(frame);
+                                self.writer_needs_drain = true;
+                                continue;
+                            }
+                            Ok(true) => Some(duplicate_request_id_error(id)),
+                            Err(_) => {
+                                record_failure(&self.failure, "MCP admission unavailable");
+                                return None;
+                            }
+                        };
+                        match refusal {
+                            None => {}
+                            Some(Ok(frame)) => {
+                                self.pending_protocol_error = Some(frame);
+                                continue;
+                            }
+                            Some(Err(error)) => {
+                                record_failure(
+                                    &self.failure,
+                                    super::writer::failure_reason(&error),
+                                );
+                                return None;
+                            }
+                        }
                     }
                     preserve_malformed_request_params(&mut message, &frame);
                     if let ClientJsonRpcMessage::Request(request) = &message
@@ -1153,6 +1228,7 @@ where
             writer_needs_drain: false,
             held: None,
             held_next: None,
+            recheck: None,
             attempt_running,
             attempt_cancel,
             input_closed: input_closed.clone(),

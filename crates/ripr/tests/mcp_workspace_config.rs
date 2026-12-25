@@ -1023,3 +1023,337 @@ fn refresh_honors_the_analysis_table_like_ripr_check() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Call one tool and return its structured result.
+fn tool(session: &mut Session, name: &str, arguments: Value) -> Result<Value, String> {
+    let reply = session.call(
+        "tools/call",
+        json!({ "name": name, "arguments": arguments }),
+    )?;
+    structured_tool_result(&reply, name)
+}
+
+/// `ripr check --format json` on the same root: the CLI side of the oracle.
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+fn cli_check(root: &Path) -> Result<Value, String> {
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .args(["check", "--format", "json", "--root"])
+        .arg(root)
+        .env_remove("RIPR_GIT_TIMEOUT")
+        .output()
+        .map_err(|error| format!("spawn ripr check: {error}"))?;
+    serde_json::from_slice(&output.stdout).map_err(|error| {
+        format!(
+            "ripr check did not print JSON ({error}); stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })
+}
+
+#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
+fn write_files(root: &Path, files: &[(&str, &str)]) -> Result<(), String> {
+    for (path, text) in files {
+        let path = root.join(path);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        std::fs::write(path, text).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// #20436: status reports the configuration the last refresh loaded, not the
+/// one server startup saw, in the session and the workspace block alike.
+#[test]
+fn status_follows_the_config_the_last_refresh_loaded() -> Result<(), String> {
+    let root = write_rust_workspace()?;
+    let _guard = FixtureGuard { root: root.clone() };
+    let mut session = Session::spawn(&root)?;
+    initialize_session(&mut session)?;
+    let posture = |status: &Value| {
+        [
+            "/session/profile/project_config",
+            "/session/profile/mode",
+            "/session/current_desired_input/mode",
+            "/workspace/configuration/project_config_state",
+        ]
+        .map(|pointer| status.pointer(pointer).cloned().unwrap_or(Value::Null))
+    };
+    let defaults = [
+        json!("built_in_defaults"),
+        json!("draft"),
+        json!("draft"),
+        json!("built_in_defaults_only"),
+    ];
+
+    let startup = tool(&mut session, "ripr_workspace_status", json!({}))?;
+    assert_eq!(posture(&startup), defaults, "{startup}");
+
+    std::fs::write(root.join("ripr.toml"), "[analysis]\nmode = \"fast\"\n")
+        .map_err(|error| error.to_string())?;
+    // Written but not yet used by any refresh: status still says so.
+    let pending = tool(&mut session, "ripr_workspace_status", json!({}))?;
+    assert_eq!(posture(&pending), defaults, "{pending}");
+
+    tool(
+        &mut session,
+        "ripr_refresh",
+        json!({ "source": "committed" }),
+    )?;
+    let loaded = tool(&mut session, "ripr_workspace_status", json!({}))?;
+    assert_eq!(
+        posture(&loaded),
+        [
+            json!("loaded"),
+            json!("fast"),
+            json!("fast"),
+            json!("loaded")
+        ],
+        "{loaded}"
+    );
+    let identity = loaded
+        .pointer("/session/profile/config_identity")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("the loaded profile has no identity: {loaded}"))?;
+    assert_eq!(
+        loaded.pointer("/workspace/configuration/project_config_identity"),
+        Some(&json!(identity)),
+        "both blocks must name one configuration: {loaded}"
+    );
+
+    // Removing the file is followed the same way.
+    std::fs::remove_file(root.join("ripr.toml")).map_err(|error| error.to_string())?;
+    tool(
+        &mut session,
+        "ripr_refresh",
+        json!({ "source": "committed" }),
+    )?;
+    let removed = tool(&mut session, "ripr_workspace_status", json!({}))?;
+    assert_eq!(posture(&removed), defaults, "{removed}");
+    Ok(())
+}
+
+/// #20436: a change in a language the loaded config leaves out names the
+/// setting in the refresh and the list answers, not only the
+/// `language_adapter_unavailable` token.
+#[cfg(feature = "lang-python")]
+#[test]
+fn a_language_left_out_by_the_config_names_the_setting() -> Result<(), String> {
+    // (workspace, `[languages] enabled`, the language left out)
+    for (root, enabled, left_out) in [
+        (write_python_workspace()?, "rust", "python"),
+        (write_rust_workspace()?, "python", "rust"),
+    ] {
+        let _guard = FixtureGuard { root: root.clone() };
+        std::fs::write(
+            root.join("ripr.toml"),
+            format!("[languages]\nenabled = [\"{enabled}\"]\n"),
+        )
+        .map_err(|error| error.to_string())?;
+        let mut session = Session::spawn(&root)?;
+        initialize_session(&mut session)?;
+        let refresh = tool(
+            &mut session,
+            "ripr_refresh",
+            json!({ "source": "committed" }),
+        )?;
+        let list = tool(&mut session, "ripr_list_gaps", json!({}))?;
+        assert_eq!(
+            refresh.pointer("/snapshot/finding_count"),
+            Some(&json!(0)),
+            "{refresh}"
+        );
+        for row in [
+            refresh.pointer("/snapshot/languages_not_analyzed/0"),
+            list.pointer("/outcome/languages_not_analyzed/0"),
+        ] {
+            let row = row.ok_or_else(|| {
+                format!("the {left_out} change was dropped silently: {refresh} {list}")
+            })?;
+            assert_eq!(row["language"], json!(left_out), "{row}");
+            assert_eq!(row["analyzed"], json!(false), "{row}");
+            assert!(
+                row["why"].as_str().is_some_and(|why| {
+                    why.contains("[languages]") && why.contains("enabled") && why.contains(left_out)
+                }),
+                "the row must name the setting: {row}"
+            );
+        }
+        assert!(
+            refresh.pointer("/snapshot/preview_languages").is_none(),
+            "nothing was analyzed under preview support: {refresh}"
+        );
+    }
+    Ok(())
+}
+
+/// #20438: MCP answers for a preview language carry the grade
+/// `ripr check --format json` reports, with findings and with none.
+#[cfg(feature = "lang-python")]
+#[test]
+fn preview_language_answers_carry_the_check_grade() -> Result<(), String> {
+    let root = write_python_workspace()?;
+    let _guard = FixtureGuard { root: root.clone() };
+    let mut session = Session::spawn(&root)?;
+    initialize_session(&mut session)?;
+    let mut compare = |expect_findings: bool| -> Result<(), String> {
+        let refresh = tool(
+            &mut session,
+            "ripr_refresh",
+            json!({ "source": "committed" }),
+        )?;
+        let check = cli_check(&root)?;
+        let rows = check["preview_languages"]
+            .as_array()
+            .filter(|rows| rows.len() == 1)
+            .ok_or_else(|| format!("the CLI lost its preview row: {check}"))?;
+        let served = &refresh["snapshot"]["preview_languages"];
+        for key in ["language", "file_count", "enabled", "analyzed", "why"] {
+            assert_eq!(served[0][key], rows[0][key], "{key}: {refresh}");
+        }
+        let findings = check["findings"]
+            .as_array()
+            .ok_or_else(|| format!("the CLI lost its findings: {check}"))?;
+        assert_eq!(findings.is_empty(), !expect_findings, "{check}");
+        for finding in findings {
+            let gap = tool(
+                &mut session,
+                "ripr_get_gap",
+                json!({ "canonical_id": finding["id"] }),
+            )?;
+            assert_eq!(gap["item"]["language_status"], json!("preview"), "{gap}");
+            assert!(
+                gap["item"]["confidence_why_capped"].is_string(),
+                "the cap reason is missing: {gap}"
+            );
+            for key in ["language_status", "confidence", "confidence_why_capped"] {
+                assert_eq!(gap["item"][key], finding[key], "{key}: {gap}");
+            }
+        }
+        Ok(())
+    };
+    compare(true)?;
+
+    // A comment-only change: zero findings, still not a Rust-grade clean result.
+    fixture_git_ok(&root, &["update-ref", "refs/heads/main", "HEAD"])?;
+    let source = root.join("src/pricing.py");
+    let text = std::fs::read_to_string(&source).map_err(|error| error.to_string())?;
+    std::fs::write(&source, format!("# pricing rules\n{text}"))
+        .map_err(|error| error.to_string())?;
+    commit_fixture(&root, "comment")?;
+    compare(false)
+}
+
+/// The control for the row above: Rust evidence has no preview grade.
+#[test]
+fn rust_answers_carry_no_preview_grade() -> Result<(), String> {
+    let root = write_rust_workspace()?;
+    let _guard = FixtureGuard { root: root.clone() };
+    let mut session = Session::spawn(&root)?;
+    initialize_session(&mut session)?;
+    let refresh = tool(&mut session, "ripr_refresh", json!({}))?;
+    let list = tool(&mut session, "ripr_list_gaps", json!({}))?;
+    for (document, key) in [
+        (&refresh["snapshot"], "preview_languages"),
+        (&refresh["snapshot"], "languages_not_analyzed"),
+        (&list["outcome"], "languages_not_analyzed"),
+    ] {
+        assert!(document.get(key).is_none(), "{key}: {document}");
+    }
+    let id = list["items"][0]["canonical_id"]
+        .as_str()
+        .or_else(|| list["omitted_items"][0]["canonical_id"].as_str())
+        .ok_or_else(|| format!("the control lists no item: {list}"))?;
+    let gap = tool(&mut session, "ripr_get_gap", json!({ "canonical_id": id }))?;
+    for key in ["language_status", "confidence", "confidence_why_capped"] {
+        assert!(gap["item"].get(key).is_none(), "{key}: {gap}");
+    }
+    Ok(())
+}
+
+/// #20433: a nested package's verify command runs from the server root as the
+/// gap document prints it. `ripr check --format json` gives the same command
+/// and names the package directory; a root-level package keeps the bare command.
+#[cfg(all(unix, feature = "lang-typescript"))]
+#[test]
+fn nested_package_verify_command_runs_from_the_server_root() -> Result<(), String> {
+    const PREFIX: &str = "typescript_verify_command: ";
+    for (package, nested) in [("packages/a/", true), ("", false)] {
+        let root = workspace_name(if nested { "ts-nested" } else { "ts-root" });
+        let _ = std::fs::remove_dir_all(&root);
+        let _guard = FixtureGuard { root: root.clone() };
+        let at = |path: &str| format!("{package}{path}");
+        let source = |operator: &str| {
+            format!(
+                "export function label(n: number): string {{\n  if (n {operator} 10) {{ return \"big\"; }}\n  return \"small\";\n}}\n"
+            )
+        };
+        if nested {
+            write_files(
+                &root,
+                &[(
+                    "package.json",
+                    "{\"private\":true,\"workspaces\":[\"packages/*\"]}\n",
+                )],
+            )?;
+        }
+        write_files(
+            &root,
+            &[
+                (
+                    at("package.json").as_str(),
+                    "{\"name\":\"a\",\"scripts\":{\"test\":\"vitest run\"},\"devDependencies\":{\"vitest\":\"1\"}}\n",
+                ),
+                (at("src/label.ts").as_str(), source(">=").as_str()),
+                (
+                    at("test/label.test.ts").as_str(),
+                    "import { it, expect } from \"vitest\";\nimport { label } from \"../src/label\";\nit(\"labels\", () => { expect(label(50)).toBe(\"big\"); });\n",
+                ),
+            ],
+        )?;
+        fixture_git_ok(&root, &["init", "--quiet", "--initial-branch=main"])?;
+        commit_fixture(&root, "base")?;
+        fixture_git_ok(&root, &["checkout", "-q", "-b", "candidate"])?;
+        write_files(
+            &root,
+            &[(at("src/label.ts").as_str(), source(">").as_str())],
+        )?;
+        commit_fixture(&root, "candidate")?;
+
+        let check = cli_check(&root)?;
+        let finding = &check["findings"][0];
+        let command = |evidence: &Value| {
+            evidence
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .find_map(|line| line.strip_prefix(PREFIX))
+                .map(str::to_string)
+        };
+        let bare = command(&finding["evidence"])
+            .ok_or_else(|| format!("the CLI names no verify command: {check}"))?;
+        let expected = if nested {
+            format!("(cd -- packages/a && {bare})")
+        } else {
+            bare
+        };
+        let mut session = Session::spawn(&root)?;
+        initialize_session(&mut session)?;
+        tool(&mut session, "ripr_refresh", json!({}))?;
+        let gap = tool(
+            &mut session,
+            "ripr_get_gap",
+            json!({ "canonical_id": finding["id"] }),
+        )?;
+        let served = command(&gap["item"]["evidence"])
+            .ok_or_else(|| format!("the gap names no verify command: {gap}"))?;
+        assert_eq!(served, expected, "{gap}");
+        if nested {
+            // The directory the command enters holds the test it names.
+            let test = root.join("packages/a/test/label.test.ts");
+            assert!(served.contains("test/label.test.ts") && test.is_file());
+        }
+    }
+    Ok(())
+}
