@@ -590,6 +590,13 @@ export class RiprClientController {
   private crashStabilityTimer: ReturnType<typeof setTimeout> | undefined;
   private stoppingClient = false;
   private receivedTypedAnalysisStatus = false;
+  /**
+   * Enabled languages from the last `refresh completed` server log of this
+   * session. The typed `ripr/analysisStatus` owns the visible status but
+   * carries no enabled-language list, so Show Status and Diagnose Setup read
+   * the list from here when the status itself has none.
+   */
+  private reportedEnabledLanguages: string[] | undefined;
   private typedAnalysisStatusState: RiprAnalysisStatusPayload['state'] | undefined;
   private readonly dirtyRiprDocuments = new Set<string>();
   private firstUsefulAction: FirstUsefulActionStatus | undefined;
@@ -1576,6 +1583,7 @@ export class RiprClientController {
       }
       this.server = undefined;
       this.receivedTypedAnalysisStatus = false;
+      this.reportedEnabledLanguages = undefined;
       this.workspaceRoot = undefined;
       this.workspaceRootState = workspaceRootStateNoWorkspace();
       this.setupStatus = setupStatusWithoutWorkspace();
@@ -2327,6 +2335,14 @@ export class RiprClientController {
     const message = serverLogMessage(params);
     if (!message) {
       return;
+    }
+    if (message.startsWith('ripr analysis refresh completed')) {
+      // Read before the typed-status suppression below: the list is a fact
+      // about the completed refresh whichever notification paints the status.
+      const reported = enabledLanguagesFromRefreshCompletedMessage(message);
+      if (reported) {
+        this.reportedEnabledLanguages = reported;
+      }
     }
     if (this.shouldSuppressRefreshLifecycleLog(message)) {
       return;
@@ -3189,7 +3205,8 @@ export class RiprClientController {
       activeDocumentRelativePath: activeDocumentRelativePath(this.workspaceRoot),
       server: this.server,
       documentLanguages: RIPR_DOCUMENT_SELECTORS.map((selector) => selector.language),
-      setupStatus: this.setupStatus
+      setupStatus: this.setupStatus,
+      reportedEnabledLanguages: this.reportedEnabledLanguages
     };
   }
 
@@ -3289,6 +3306,9 @@ export interface RiprStatusContext {
   server?: ResolvedServer;
   documentLanguages: string[];
   setupStatus: RiprSetupStatus;
+  /** Enabled languages the server last reported for this session, used when
+   * the visible status carries none (typed analysis status). */
+  reportedEnabledLanguages?: readonly string[];
 }
 
 type RiprSetupFileState = 'found' | 'missing' | 'unreadable' | 'noWorkspace';
@@ -3446,8 +3466,9 @@ function statusContextLines(status: RiprStatusState, context: RiprStatusContext)
   }
   lines.push(`Server started: ${serverStartedSummary(status.kind)}`);
   lines.push(setupFileLine('Config', context.setupStatus.config));
-  if (status.enabledLanguages) {
-    lines.push(`Enabled languages: ${status.enabledLanguages.length > 0 ? status.enabledLanguages.join(', ') : 'none'}`);
+  const enabledLanguages = status.enabledLanguages ?? context.reportedEnabledLanguages;
+  if (enabledLanguages) {
+    lines.push(`Enabled languages: ${enabledLanguages.length > 0 ? enabledLanguages.join(', ') : 'none'}`);
   } else {
     lines.push('Enabled languages: not reported yet; read from ripr.toml by the server refresh.');
   }
@@ -4730,6 +4751,17 @@ function statusFromRefreshCompletedMessage(message: string): RiprStatusState {
 function numberField(message: string, field: string): number | undefined {
   const match = message.match(new RegExp(`${field}=(\\d+)`));
   return match ? Number.parseInt(match[1], 10) : undefined;
+}
+
+/**
+ * The enabled-language list a `refresh completed` log line reports, or
+ * undefined when the line does not say (an older server).
+ */
+export function enabledLanguagesFromRefreshCompletedMessage(message: string): string[] | undefined {
+  if (numberField(message, 'enabled_languages') === 0) {
+    return [];
+  }
+  return stringListField(message, 'enabled_language_names');
 }
 
 function stringListField(message: string, field: string): string[] | undefined {

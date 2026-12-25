@@ -70,6 +70,11 @@ shows through its diagnostics and commands, are in the
 
 ### Fixed
 
+- `ripr: Show Status` and `ripr: Diagnose Setup` list the enabled languages
+  the server reported. With a current server they always said "Enabled
+  languages: not reported yet", even after an analysis had finished
+  ([#20306](https://github.com/EffortlessMetrics/ripr-swarm/issues/20306)).
+
 - Start or Continue Repair and Copy Repair Packet at Cursor say why the line
   has no repair instead of only "no repair gap". If a finding is there, they
   point at its hover and Quick Fix. If the actionable profile hides the line's
