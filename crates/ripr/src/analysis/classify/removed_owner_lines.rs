@@ -76,10 +76,7 @@ pub(in crate::analysis) fn one_line_tail_change(
 /// return, or leaves the old tail uncompared. `changed` is the change
 /// [`one_line_tail_change`] answers, when it answers one.
 ///
-/// A removed line counts only strictly inside the owner's body: a removed
-/// line placed at the owner's first line may belong to the item before it (a
-/// hunk that rewrites several one-line functions places every removed line at
-/// the first new line).
+/// Only lines of the old body count ([`removed_body_lines`]).
 pub(in crate::analysis) fn whole_body_tail_lost_its_old_return(
     probe: &Probe,
     owner: &FunctionSummary,
@@ -88,14 +85,7 @@ pub(in crate::analysis) fn whole_body_tail_lost_its_old_return(
     if probe.location.line <= owner.start_line || !changes_whole_body_tail(probe, owner) {
         return false;
     }
-    let removed: Vec<&str> = changed
-        .removed_lines
-        .iter()
-        .filter(|removed| {
-            removed.new_side_line > owner.start_line && removed.new_side_line <= owner.end_line
-        })
-        .map(|removed| removed.text.as_str())
-        .collect();
+    let removed = removed_body_lines(owner, changed);
     // Several removed lines that [`one_line_tail_change`] did not write as one
     // (the new tail is wrapped too, or the signature changed with it) leave
     // the old tail compared with nothing.
@@ -104,6 +94,40 @@ pub(in crate::analysis) fn whole_body_tail_lost_its_old_return(
         [old] => old_tail_after_inert_lines(&[old], &owner.body).is_none(),
         _ => true,
     }
+}
+
+/// The lines the diff removes from the old body of `owner`.
+///
+/// A removed line placed at the owner's first line may belong to the item
+/// before it (a hunk that rewrites several one-line functions places every
+/// removed line at the first new line). It is the owner's when it follows the
+/// removed line that declares the owner, up to the brace that closes it.
+fn removed_body_lines<'a>(owner: &FunctionSummary, changed: &'a ChangedFile) -> Vec<&'a str> {
+    let at = |line: usize| {
+        changed
+            .removed_lines
+            .iter()
+            .filter(move |removed| removed.new_side_line == line)
+            .map(|removed| removed.text.as_str())
+    };
+    let mut lines = Vec::new();
+    let mut beside_header = at(owner.start_line);
+    if let Some(header) = beside_header.find(|text| declares(text, &owner.name)) {
+        let indent = header.len() - header.trim_start().len();
+        lines.extend(beside_header.take_while(|text| {
+            text.trim() != "}" || text.len() - text.trim_start().len() != indent
+        }));
+    }
+    lines.extend((owner.start_line + 1..=owner.end_line).flat_map(at));
+    lines
+}
+
+/// Whether `text` is a line that declares a function named `name`.
+fn declares(text: &str, name: &str) -> bool {
+    text.split_once("fn ").is_some_and(|(_, rest)| {
+        rest.strip_prefix(name)
+            .is_some_and(|after| after.starts_with(['(', '<']))
+    })
 }
 
 /// The old tail when `removed`, the lines the diff removes inside an owner
