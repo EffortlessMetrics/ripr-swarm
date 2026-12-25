@@ -29092,21 +29092,6 @@
         {"type": "must_not_promote"},
         {"type": "expected_class", "class": "no_static_path"}
       ]
-    },
-    {
-      "id": "rust_added_guard_rest_same_value_stays_weak",
-      "language": "rust",
-      "tier": "pure",
-      "source_fixture": "fixtures/rust_added_guard_same_value",
-      "vector": "added_guard_input_sits_on_its_literal_while_the_remaining_body_already_gives_the_guard_value",
-      "control": "must_stay_weakly_exposed",
-      "probe_family": "predicate",
-      "assertions": [
-        {"type": "must_not_report_clean"},
-        {"type": "expected_finding_count", "count": 1},
-        {"type": "must_not_promote"},
-        {"type": "expected_class", "class": "weakly_exposed"}
-      ]
     }
   ]
 }

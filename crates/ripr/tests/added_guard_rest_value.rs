@@ -43,10 +43,15 @@ fn predicate_classes(case: &Case) -> Result<Vec<ExposureClass>, String> {
         .filter(|line| !line.starts_with('-'))
         .map(|line| format!("{}\n", line.get(1..).unwrap_or_default()))
         .collect();
-    let patch = format!(
-        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n{}",
-        case.hunk
-    );
+    // A blank context line is written empty here and gets its leading space
+    // back, so this file holds no trailing whitespace.
+    let hunk: String = case
+        .hunk
+        .lines()
+        .map(|line| format!("{}\n", if line.is_empty() { " " } else { line }))
+        .collect();
+    let patch =
+        format!("diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n{hunk}");
     let write = |path: &str, text: &str| {
         std::fs::write(repo.root.join(path), text)
             .map_err(|error| format!("write {path} failed: {error}"))
@@ -163,7 +168,7 @@ fn t0() {
         name: "condition_on_a_non_ascii_constant",
         hunk: r#"@@ -1,5 +1,8 @@
  pub const CAFÉ: &str = "é";
- 
+
  pub fn parse(s: &str) -> u32 {
 +    if s == CAFÉ {
 +        return 3;
@@ -188,7 +193,7 @@ const SAME_VALUE: &[Case] = &[
         hunk: r#"@@ -1,6 +1,9 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn f(s: &str) -> Result<u32, E> {
 +    if s == "-1" {
 +        return Err(E::Invalid(0));
@@ -209,7 +214,7 @@ fn t0() {
         hunk: r#"@@ -1,6 +1,9 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn f(s: &str) -> Result<u32, E> {
 +    if s == "-1" {
 +        return Err(E::Invalid(0));
@@ -231,7 +236,7 @@ fn t0() {
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
  fn conv(_: std::num::ParseIntError) -> E { E::Invalid(0) }
- 
+
  pub fn f(s: &str) -> Result<u32, E> {
 +    if s == "-1" {
 +        return Err(E::Invalid(0));
@@ -252,7 +257,7 @@ fn t0() {
         hunk: r#"@@ -1,6 +1,9 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn f(s: &str) -> Result<u32, E> {
 +    if s == "-1" {
 +        return Err(E::Invalid(0));
@@ -273,7 +278,7 @@ fn t0() {
         hunk: r#"@@ -1,6 +1,9 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn f(s: &str) -> Result<u32, E> {
 +    if s == "-1" {
 +        return Err(E::Invalid(0))
@@ -296,7 +301,7 @@ fn t0() {
  pub enum E { Invalid(usize), Other }
  fn conv(_: std::num::ParseIntError) -> E { E::Invalid(0) }
  fn helper(s: &str) -> Result<u32, E> { s.parse().map_err(conv) }
- 
+
  pub fn parse(s: &str) -> Result<u32, E> {
 +    if s == "-1" {
 +        return Err(E::Invalid(0));
@@ -319,7 +324,7 @@ fn t0() {
  pub enum E { Invalid(usize), Other }
  fn conv(_: std::num::ParseIntError) -> E { E::Invalid(0) }
  fn helper(s: &str) -> Result<u32, E> { s.parse().map_err(conv) }
- 
+
  pub fn parse(s: &str) -> Result<u32, E> {
 +    if s == "-1" {
 +        return Err(E::Invalid(0));
@@ -343,7 +348,7 @@ fn t0() {
         hunk: r#"@@ -1,9 +1,12 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn f(s: &str) -> Result<u32, E> {
 +    if s == "-1" {
 +        return Err(E::Invalid(0));
@@ -367,7 +372,7 @@ fn t0() {
         hunk: r#"@@ -1,9 +1,12 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn f(s: &str) -> Result<u32, E> {
 +    if s == "-1" {
 +        return Err(E::Other);
@@ -391,7 +396,7 @@ fn t0() {
         hunk: r#"@@ -1,9 +1,12 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn f(s: &str) -> Result<u32, E> {
 +    if s == "-1" {
 +        return Err(E::Other);
@@ -415,7 +420,7 @@ fn t0() {
         hunk: r#"@@ -1,10 +1,13 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn f(s: &str) -> Result<u32, E> {
 +    if s == "-1" {
 +        return Err(E::Other);
@@ -440,7 +445,7 @@ fn t0() {
         hunk: r#"@@ -1,7 +1,10 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn f(s: &str) -> Result<u32, E> {
 +    if s == "" {
 +        return Err(E::Other);
@@ -462,7 +467,7 @@ fn t0() {
         hunk: r#"@@ -1,6 +1,9 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn parse(é: &str) -> Result<u32, E> {
 +    if é == "é✓" {
 +        return Err(E::Invalid(0));
@@ -483,8 +488,8 @@ fn t0() {
         hunk: r#"@@ -1,7 +1,10 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
- 
+
+
  pub fn parse(s: &str) -> Result<u32, E> {
 +    if s == "0" {
 +        return Err(E::Invalid(0));
@@ -509,14 +514,14 @@ fn t1() {
         hunk: r#"@@ -1,12 +1,17 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn parse(s: &str) -> Result<u32, E> {
 +    if s == "-1" {
 +        return Err(E::Invalid(0));
 +    }
      s.parse().map_err(|_| E::Invalid(0))
  }
- 
+
  #[cfg(test)]
  mod tests {
      #[test]
@@ -542,7 +547,7 @@ const OTHER_VALUE: &[Case] = &[
         hunk: r#"@@ -1,9 +1,12 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn f(s: &str) -> Result<u32, E> {
 +    if s == "a" {
 +        return Err(E::Other);
@@ -566,7 +571,7 @@ fn t0() {
         hunk: r#"@@ -1,7 +1,10 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn f(s: &str) -> Option<usize> {
 +    if s == "0" {
 +        return None;
@@ -588,7 +593,7 @@ fn t0() {
         hunk: r#"@@ -1,7 +1,10 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn f(a: u32) -> Option<u32> {
 +    if a == 3 {
 +        return None;
@@ -610,7 +615,7 @@ fn t0() {
         hunk: r#"@@ -1,6 +1,9 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn f(s: &str) -> Result<usize, E> {
 +    if s == "7" {
 +        return Err(E::Invalid(0));
@@ -631,7 +636,7 @@ fn t0() {
         hunk: r#"@@ -1,7 +1,10 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn f(s: &str) -> Result<u32, E> {
 +    if s == "9" {
 +        return Ok(0);
@@ -653,7 +658,7 @@ fn t0() {
         hunk: r#"@@ -1,6 +1,9 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn f(a: u32) -> u32 {
 +    if a == 3 {
 +        return 0;
@@ -674,7 +679,7 @@ fn t0() {
         hunk: r#"@@ -1,6 +1,9 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn f(a: u32) -> Option<u32> {
 +    if a == 3 {
 +        return None;
@@ -696,7 +701,7 @@ fn t0() {
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
  fn h(a: u32) -> u32 { a + 1 }
- 
+
  pub fn f(a: u32) -> u32 {
 +    if a == 3 {
 +        return 0;
@@ -717,7 +722,7 @@ fn t0() {
         hunk: r#"@@ -1,6 +1,9 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn f(a: u32) -> u32 {
 +    if a == 3 {
 +        return 0;
@@ -738,7 +743,7 @@ fn t0() {
         hunk: r#"@@ -1,6 +1,9 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn f(a: u32) -> u32 {
 +    if a == 3 {
 +        return 0;
@@ -759,7 +764,7 @@ fn t0() {
         hunk: r#"@@ -1,9 +1,12 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn f(a: u32) -> u32 {
 +    if a == 3 {
 +        return 0;
@@ -783,7 +788,7 @@ fn t0() {
         hunk: r#"@@ -1,6 +1,9 @@
  #[derive(Debug, PartialEq)]
  pub struct S { pub n: u32 }
- 
+
  pub fn f(a: u32) -> S {
 +    if a == 3 {
 +        return S { n: 0 };
@@ -804,7 +809,7 @@ fn t0() {
         hunk: r#"@@ -1,6 +1,9 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn f(a: u32) -> u32 {
 +    if a == 3 {
 +        return u32::MAX;
@@ -825,7 +830,7 @@ fn t0() {
         hunk: r#"@@ -1,9 +1,12 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn f(a: u32) -> u32 {
 +    if a == 3 {
 +        return 0;
@@ -849,7 +854,7 @@ fn t0() {
         hunk: r#"@@ -1,6 +1,9 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn f(s: &str) -> Option<u32> {
 +    if s == "1" {
 +        return Some(0);
@@ -869,7 +874,7 @@ fn t0() {
         name: "effect_counter_lost",
         hunk: r#"@@ -1,9 +1,12 @@
  pub static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
- 
+
  pub fn f(a: u32) -> Option<u32> {
 +    if a == 3 {
 +        return None;
@@ -895,7 +900,7 @@ fn t0() {
         hunk: r#"@@ -1,6 +1,9 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn f(s: &str) -> String {
 +    if s == "x" {
 +        return s.to_string();
@@ -914,7 +919,7 @@ fn t0() {
     Case {
         name: "guard_vec_new",
         hunk: r#"@@ -1,4 +1,7 @@
- 
+
  pub fn f(a: u32) -> Vec<u32> {
 +    if a == 0 {
 +        return Vec::new();
@@ -939,7 +944,7 @@ fn t1() {
         hunk: r#"@@ -1,6 +1,9 @@
  const fn h(a: u32) -> u32 { a + 1 }
  const fn unused(){}
- 
+
  pub const fn f(a: u32) -> u32 {
 +    if a == 3 {
 +        return 0;
@@ -958,7 +963,7 @@ fn t0() {
     Case {
         name: "int_cast",
         hunk: r#"@@ -1,4 +1,7 @@
- 
+
  pub fn f(a: u8) -> u32 {
 +    if a == 3 {
 +        return 0;
@@ -977,7 +982,7 @@ fn t0() {
     Case {
         name: "match_scrutinee_tuple",
         hunk: r#"@@ -1,7 +1,10 @@
- 
+
  pub fn f(a: u32, b: u32) -> Option<u32> {
 +    if a == 3 {
 +        return None;
@@ -999,7 +1004,7 @@ fn t0() {
     Case {
         name: "match_int_arm_none",
         hunk: r#"@@ -1,7 +1,10 @@
- 
+
  pub fn f(a: u32) -> Option<u32> {
 +    if a == 3 {
 +        return None;
@@ -1021,7 +1026,7 @@ fn t0() {
     Case {
         name: "if_tail_same_other_branch",
         hunk: r#"@@ -1,8 +1,11 @@
- 
+
  pub fn f(a: u32) -> u32 {
 +    if a == 3 {
 +        return 0;
@@ -1044,7 +1049,7 @@ fn t0() {
     Case {
         name: "doc_edit_usize_ok",
         hunk: r#"@@ -1,4 +1,7 @@
- 
+
  pub fn f(a: usize) -> usize {
 +    if a == 3 {
 +        return 0;
@@ -1065,7 +1070,7 @@ fn t0() {
         hunk: r#"@@ -1,6 +1,9 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn f(s: &str) -> Result<i64, E> {
 +    if s == "5" {
 +        return Err(E::Other);
@@ -1086,7 +1091,7 @@ fn t0() {
         hunk: r#"@@ -1,6 +1,9 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn f(s: &str) -> Result<u128, E> {
 +    if s == "5" {
 +        return Err(E::Other);
@@ -1107,7 +1112,7 @@ fn t0() {
         hunk: r##"@@ -1,6 +1,9 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn f(s: &str) -> Result<u32, E> {
 +    if s == "#5" {
 +        return Err(E::Other);
@@ -1128,7 +1133,7 @@ fn t0() {
         hunk: r#"@@ -1,7 +1,10 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn f(s: &str) -> Result<u32, E> {
 +    if s == "5" {
 +        return Err(E::Other);
@@ -1152,7 +1157,7 @@ fn t0() {
  pub enum E { Invalid(usize), Other }
  fn conv(_: std::num::ParseIntError) -> E { E::Invalid(0) }
  fn helper(s: &str) -> Result<u32, E> { s.parse().map_err(conv) }
- 
+
  pub fn parse(s: &str) -> Result<u32, E> {
 +    if s == "5" {
 +        return Err(E::Invalid(0));
@@ -1175,7 +1180,7 @@ fn t0() {
  pub enum E { Invalid(usize), Other }
  fn conv(_: std::num::ParseIntError) -> E { E::Invalid(0) }
  fn helper(s: &str) -> Result<u32, E> { s.parse().map_err(conv) }
- 
+
  pub fn parse(s: &str) -> Result<u32, E> {
 +    if s == " 5 " {
 +        return Err(E::Invalid(0));
@@ -1198,7 +1203,7 @@ fn t0() {
  pub enum E { Invalid(usize), Other }
  fn conv(_: std::num::ParseIntError) -> E { E::Invalid(0) }
  fn helper(s: &str) -> Result<u32, E> { s.parse().map_err(conv) }
- 
+
  pub fn parse(s: &str) -> Result<u32, E> {
 +    if s == "-1" {
 +        return Err(E::Invalid(0));
@@ -1221,7 +1226,7 @@ fn t0() {
  pub enum E { Invalid(usize), Other }
  fn conv(_: std::num::ParseIntError) -> E { E::Invalid(0) }
  fn helper(s: &str) -> Result<u32, E> { s.parse().map_err(conv) }
- 
+
  pub fn parse(s: &str) -> Result<u32, E> {
 +    if s == "-1" {
 +        return Err(E::Invalid(2));
@@ -1244,7 +1249,7 @@ fn t0() {
  pub enum E { Invalid(usize), Other }
  fn conv(_: std::num::ParseIntError) -> E { E::Invalid(0) }
  fn helper(s: &str) -> Result<u32, E> { s.parse().map_err(conv) }
- 
+
  pub fn parse(s: &str) -> Result<u32, E> {
 +    if s == "-1" {
 +        return Err(E::Invalid(0));
@@ -1268,7 +1273,7 @@ fn t0() {
         hunk: r#"@@ -1,6 +1,9 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn f(s: &str) -> Result<i32, E> {
 +    if s == "-1" {
 +        return Err(E::Other);
@@ -1289,7 +1294,7 @@ fn t0() {
         hunk: r#"@@ -1,6 +1,9 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn f(s: &str) -> Result<u32, E> {
 +    if s == "+1" {
 +        return Err(E::Other);
@@ -1310,7 +1315,7 @@ fn t0() {
         hunk: r#"@@ -1,6 +1,9 @@
  #[derive(Debug, PartialEq)]
  pub enum E { Bad(&'static str), Invalid(usize), Other }
- 
+
  pub fn parse(s: &str) -> Result<u32, E> {
 +    if s == "x" {
 +        return Err(E::Bad("empty input"));
@@ -1331,7 +1336,7 @@ fn t0() {
         hunk: r#"@@ -1,9 +1,12 @@
  #[derive(Debug, PartialEq)]
  pub enum E { Bad(&'static str), Invalid(usize), Other }
- 
+
  pub fn parse(s: &str) -> Result<u32, E> {
 +    if s == "x" {
 +        return Err(E::Bad("a b"));
@@ -1355,7 +1360,7 @@ fn t0() {
         hunk: r#"@@ -1,6 +1,9 @@
  #[derive(Debug, PartialEq)]
  pub enum E { C(char) }
- 
+
  pub fn parse(s: &str) -> Result<u32, E> {
 +    if s == "x" {
 +        return Err(E::C(' '));
@@ -1376,7 +1381,7 @@ fn t0() {
         hunk: r#"@@ -1,6 +1,9 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn parse(s: &str) -> Result<u32, String> {
 +    if s == "x" {
 +        return Err(String::from("not found"));
@@ -1397,7 +1402,7 @@ fn t0() {
         hunk: r#"@@ -1,6 +1,9 @@
  #[derive(Debug, PartialEq)]
  pub enum E { Bad(&'static str), Invalid(usize), Other }
- 
+
  pub fn parse(s: &str) -> Result<u32, E> {
 +    if s == "x" {
 +        return Err(E::Bad("abc"));
@@ -1472,7 +1477,7 @@ fn t0() {
         hunk: r#"@@ -1,6 +1,9 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn parse(s: &str) -> Result<u32, E> {
 +    if s == "0" {
 +        return Err(E::Invalid(0));
@@ -1502,7 +1507,7 @@ fn t1() {
  impl std::str::FromStr for W0 { type Err = (); fn from_str(_: &str) -> Result<W0, ()> { Ok(W0) } }
  #[allow(non_camel_case_types)]
  pub type u32 = W0;
- 
+
  pub fn parse(s: &str) -> Result<u32, E> {
 +    if s == "x" {
 +        return Err(E::Invalid(0));
@@ -1523,8 +1528,8 @@ fn t0() {
         hunk: r#"@@ -1,7 +1,10 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
- 
+
+
  pub fn parse(s: &str) -> Result<u32, E> {
 +    if s == "5" {
 +        return Err(E::Invalid(0));
@@ -1549,7 +1554,7 @@ fn t1() {
         hunk: r#"@@ -1,10 +1,13 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn parse(s: &str) -> Result<u32, E> {
 +    if s == "-1" {
 +        return Err(E::Invalid(0));
@@ -1576,7 +1581,7 @@ fn t0() {
  pub enum E { Invalid(usize), Other }
  #[allow(non_snake_case)]
  fn Err(_e: E) -> Result<u32, E> { Ok(0) }
- 
+
  pub fn parse(s: &str) -> Result<u32, E> {
 +    if s == "-1" {
 +        return Err(E::Invalid(0));
@@ -1604,7 +1609,7 @@ fn t0() {
      type Err = ();
      fn from_str(s: &str) -> Result<Self, ()> { s.parse::<i64>().map(u32).map_err(|_| ()) }
  }
- 
+
  pub fn parse(s: &str) -> Result<u32, E> {
 +    if s == "-1" {
 +        return Err(E::Invalid(0));
@@ -1628,7 +1633,7 @@ fn t0() {
  pub trait Wide { type W; }
  impl Wide for u32 { type W = i64; }
  type Result<T, Z> = std::result::Result<<T as Wide>::W, Z>;
- 
+
  pub fn parse(s: &str) -> Result<u32, E> {
 +    if s == "-1" {
 +        return Err(E::Invalid(0));
@@ -1649,7 +1654,7 @@ fn t0() {
         hunk: r#"@@ -1,9 +1,12 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  pub fn parse(s: &str) -> Result<u32, E> {
 +    if s == "-0" {
 +        return Err(E::Invalid(0));
@@ -1681,7 +1686,7 @@ fn t0() {
      fn Invalid(_: usize) -> E { E::Other }
  }
  fn conv<E: Mk>(_e: std::num::ParseIntError) -> E { E::Invalid(0) }
- 
+
  pub fn parse(s: &str) -> Result<u32, E> {
 +    if s == "-1" {
 +        return Err(E::Invalid(0));
@@ -1706,7 +1711,7 @@ const STANDS_ASIDE: &[Case] = &[
         hunk: r#"@@ -1,9 +1,12 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
- 
+
  fn conv(_e: std::num::ParseIntError) -> E {
 -    E::Other
 +    E::Invalid(0)
@@ -1735,7 +1740,7 @@ fn t0() {
  mod extra {
      pub fn id(x: usize) -> usize { x }
  }
- 
+
  pub fn parse(s: &str) -> Result<u32, E> {
 +    if s == "-1" {
 +        return Err(E::Invalid(0));
@@ -1759,7 +1764,7 @@ fn t0() {
  mod extra {
      include!("extra.rs");
  }
- 
+
  pub fn parse(s: &str) -> Result<u32, E> {
 +    if s == "-1" {
 +        return Err(E::Invalid(0));
