@@ -5815,6 +5815,110 @@ keys); do not take the next number.
   `a_bigint_return_is_not_a_readable_scalar`,
   `an_unreadable_expected_side_keeps_the_verdict` and
   `a_lookup_that_is_not_all_distinct_literals_keeps_exposed`.
+- #18936: a one-line `return <expression>` replaced by a one-line
+  `return <scalar literal>` at the function level of a plain function or
+  arrow owner is not observed when every assertion of every oracle-eligible
+  related test is an exact check that a whole owner call equals that literal
+  (object-row and `each` rows are read per row; a barrel that re-exports the
+  owner under its own name is the owner's own call). The edited statement yields
+  the literal for any input, so an assertion that held on the replaced
+  expression holds on the literal whichever return its call takes: the
+  finding reads `weakly_exposed` and names the literal. No discriminator is
+  named and no repair packet is ready: the changed line's own discriminator
+  (`return value == true`) is what every assertion already checks.
+  A rule that names the exact input to add (a collapsed conditional, a
+  dropped operand, an arm no test enters) keeps its own finding text, and the repair packet stays
+  not ready.
+
+  The reading takes an unchanged related test to have held before the edit.
+  This was decided on 2026-12-24 for PR #19473: a static check never runs
+  either version, RIPR-SPEC-0238 (a `match` pattern neither message meets)
+  and rule 20 here already read an unchanged test that way, and an `exposed`
+  that rests only on a test already failing would send a reader away from
+  the missing input. The assumption can only withdraw credit, the finding
+  line states it, and no repair packet follows from it. A related test in a
+  file the diff also changes may be new or re-expected and keeps the
+  verdict. A test committed red before the edit that turns green on the
+  literal reads `weakly_exposed` although it does tell the versions apart;
+  an old expression that throws for the tested input is one such case.
+
+  The rule applies only to a lone one-for-one line replacement in the file.
+  These keep the verdict:
+  - a literal that replaced a literal (the #15306 reading), `undefined` or a
+    BigInt;
+  - an old expression that reads none of the owner's parameters: a constant
+    that differs from the literal gave every call another value, so an
+    assertion expecting the literal failed before the edit and tells the
+    versions apart (`return NaN;` to `return 0;`);
+  - a nested callback's return, a method, generator or concise-arrow owner,
+    and an owner its module names a second time in code (recursion, alias,
+    wrapper; comments and literals are not code);
+  - a mention of the owner in a related test's file other than its import
+    and one call inside each judged assertion's observed argument: a hook, a
+    helper, a local bound to the call, an alias, a callback argument, a
+    nested call, a second call on the line, a registration not read as a
+    test;
+  - an owner that is its module's default export (a test may import it under
+    any name);
+  - any other TypeScript or JavaScript source ripr reads that spells the
+    owner's name, a string or comment included, outside an `export { owner }
+    from` list that keeps the name: a wrapper a test may reach the owner
+    through, a helper, a test ripr did not relate;
+  - a source that loads a path ripr does not read (a pruned directory such as
+    `build`, a generated file), behind an alias or not: a wrapper may sit there;
+  - a workspace with a `.vue`, `.svelte` or `.astro` file, or one whose
+    sources were not all read, a configured `excluded_file_patterns` included;
+  - a replaced expression that may do more than compute its value. It may
+    hold names, literals, member reads, operators, `.test(...)` on a regex
+    literal or on a module `const` regex without `g` or `y`, and the methods
+    `startsWith`, `endsWith`, `includes`, `indexOf`, `has`, `trim`,
+    `toLowerCase`, `toUpperCase`, `slice`, `charAt`, `isArray` and
+    `isInteger`;
+  - a related test's file whose code holds `try`, `catch`, `fail`,
+    `fails`, `failing`, `expectFailure`, `resolves`, `rejects` or `extend`: a caught
+    or expected failure passes when the comparison fails, and a promise
+    modifier rejects a plain literal;
+  - a related test's file that uses a mock, spy, stub, patched prototype,
+    proxy or coercion hook, defines a getter or its own version of one of
+    those methods, spells a `\u` escape, loads a module outside its
+    import lines (`importActual` included), or uses a namespace object other than as `S.member`;
+  - a non-direct relation, a truthiness or other non-exact assertion, a
+    negated, dynamic, mock or error expected side, a member or transform of
+    the result, and any assertion expecting another value (`0` and `-0` are
+    different values).
+
+  Known limits: a source that reaches the owner without spelling its name (a
+  computed key, `Object.values` of the module in another file), a getter or
+  a custom object that a test imports from another file, a stand-in method
+  installed by a logical or destructuring assignment (`o.has ??= ..`), a caller named only
+  in markdown, HTML or JSON, an import alias that maps to a pruned or
+  generated file without spelling it, and a test inside a pruned directory
+  are not seen.
+  `tests/returned_literal_pin_tests.rs` pins the reader
+  (`a_return_replaced_by_a_literal_is_located` and its refusals) and the
+  production path: `a_literal_every_row_already_expects_is_not_exposed`,
+  `hand_written_assertions_that_all_expect_the_literal_are_not_exposed`,
+  `a_barrel_import_of_the_owner_reads_the_same_way`,
+  `a_row_expecting_another_result_keeps_exposed`,
+  `an_assertion_the_reader_cannot_equate_keeps_the_verdict`,
+  `a_constant_replaced_by_the_expected_literal_keeps_exposed`,
+  `a_related_test_the_diff_changes_keeps_exposed`,
+  `an_owner_call_outside_the_related_tests_keeps_exposed`,
+  `an_owner_mention_outside_the_judged_checks_keeps_the_verdict`,
+  `a_caught_expected_or_promised_check_keeps_the_verdict`,
+  `an_unchanged_test_is_taken_to_hold_before_the_edit`,
+  `another_source_that_names_the_owner_keeps_exposed`,
+  `a_related_file_that_can_see_past_the_checks_keeps_the_verdict`,
+  `an_old_expression_that_may_do_more_than_read_is_refused`,
+  `a_stateful_or_unknown_module_regex_keeps_exposed`,
+  `an_owner_a_test_may_know_by_another_name_keeps_the_verdict`,
+  `a_check_and_an_import_over_several_lines_are_read`,
+  `a_rule_that_names_the_input_keeps_its_text`,
+  `an_owner_named_again_in_its_module_keeps_exposed` and
+  `a_string_literal_every_assertion_expects_is_not_exposed`. Not covered:
+  an edit whose alternate result needs value evaluation (`&&` to `||`, a
+  changed `join` separator no tested input contains twice) keeps its
+  existing reading.
 - #15393: an edit that changes only one default parameter value of the owner
   (on a one-line signature or its own parameter line) is not observed when
   every call of every direct, aliased or barrel-followed related test passes
@@ -6199,6 +6303,10 @@ keys); do not take the next number.
   reads the owner's literal returns and the related assertions' expected
   values; `classify_resolved_owner` in `classifier.rs` withholds
   `observation_confirmed` when the changed arm is unpinned.
+- #18936: `crates/ripr/src/analysis/language/typescript/returned_literal_pin_guard.rs`
+  reads the changed literal return and the related assertions' expected
+  values; `classify_resolved_owner` in `classifier.rs` withholds
+  `observation_confirmed` when every one of them already expects the literal.
 - #17759: `crates/ripr/src/analysis/language/typescript/collapsed_ternary_guard.rs`
   reads the collapsed conditional; `ts_return_change_witnessed` and
   `ts_collapsed_arm_witnessed` in `classifier.rs` evaluate observed literal

@@ -6521,7 +6521,7 @@ fn quoted_plain_string(value: &str) -> bool {
 /// complete static import: `Some(true)` for `import <clause> from '<path>'`
 /// with only an optional `;` after the specifier, `Some(false)` for any
 /// other shape, and `None` while the specifier has not appeared yet.
-fn closed_import_statement(statement: &str) -> Option<bool> {
+pub(super) fn closed_import_statement(statement: &str) -> Option<bool> {
     let rest = statement.trim().strip_prefix("import")?;
     let Some(open) = rest.find(['\'', '"']) else {
         // Still gathering a multi-line clause, unless it already holds code.
@@ -10974,6 +10974,9 @@ pub(crate) struct OwnerLineContext<'a> {
     /// imports the owner (#18359): the `missing` line a `no_static_path`
     /// finding reads as unknown instead.
     pub(crate) computed_module_load: Option<String>,
+    /// Every path the diff changes (#18936). A related test in one of them
+    /// may be new or re-expected, so nothing says it held before the edit.
+    pub(crate) changed_paths: Vec<PathBuf>,
     pub(super) named_object_sites: Vec<super::named_object_calls::Site>,
     /// The package's manifest declares a test runner ripr does not recognise
     /// (#16962), so an empty relation set does not establish that no test
@@ -11030,6 +11033,7 @@ pub(crate) fn owner_line_context<'a>(
         cross_module_fan_in_limited: false,
         collection_member_scan: CollectionMemberScan::default(),
         computed_module_load: None,
+        changed_paths: Vec::new(),
         named_object_sites: Vec::new(),
         unrecognized_runner: None,
     }
@@ -12240,6 +12244,26 @@ fn classify_resolved_owner_once(
             || ts_dropped_additive_term(old, line_text).is_some()
             || ts_dropped_boolean_operand(old, line_text).is_some()
     });
+    // #18936: a return replaced by a literal every related assertion on the
+    // owner already expects; an assertion that held before holds after.
+    let returned_literal_expected = (strong_oracle_present
+        && context.single_line_replacement
+        && !context.cross_module_fan_in_limited
+        && pin_facts.is_empty()
+        && lookup_change.is_none())
+    .then(|| returned_literal_pin(owner, line, line_text, old_line_text))
+    .flatten()
+    .filter(|change| {
+        ts_returned_literal_already_expected(
+            change,
+            owner,
+            related_candidates,
+            sources.filter(|_| context.collection_member_scan.workspace_read_complete),
+            &context.changed_paths,
+            alias_map,
+            workspace_root,
+        )
+    });
     let returned_expression_unexercised = strong_oracle_present
         && !shape_has_its_own_rule
         && ts_returned_expression_unexercised(
@@ -12632,6 +12656,8 @@ fn classify_resolved_owner_once(
                 "The change writes `{parameter}.{field}`, which `{}` does not return; every related assertion checks only the returned value, so it passes on both versions. Assert `{parameter}.{field}` on the object the test passes in.",
                 owner.name
             )
+        } else if let Some(change) = &returned_literal_expected {
+            ts_returned_literal_already_expected_missing(&owner.name, change)
         } else if returned_expression_unexercised {
             // RIPR-SPEC-0246 rule 11: when the same-outcome inputs are a
             // ternary comparison edit every observed call proves with a
@@ -12828,6 +12854,22 @@ fn classify_resolved_owner_once(
         workspace_root,
     };
     ts_apply_post_ladder_rules(&mut verdict, &mut static_limit, &post_ladder_context);
+    // #18936: every related assertion already expects the returned literal. A
+    // rule above that names the exact input to add (a collapsed conditional, a
+    // dropped operand, an unentered arm) keeps its own text, still without a
+    // discriminator every assertion already checks.
+    let literal_already_expected = returned_literal_expected.is_some();
+    let returned_literal_expected = returned_literal_expected
+        .filter(|_| !ladder_exposed || matches!(verdict.class, ExposureClass::Exposed));
+    if ladder_exposed && let Some(change) = &returned_literal_expected {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.observe_state = StageState::Weak;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![ts_returned_literal_already_expected_missing(
+            &owner.name,
+            change,
+        )];
+    }
     // RIPR-SPEC-0246 rule 7: a setup hook that calls the owner outside every
     // test body. It reads an actionable gap, never a credit.
     let hook_owner_unknown = !ladder_exposed
@@ -13266,6 +13308,10 @@ fn classify_resolved_owner_once(
         && static_limit.is_none()
         && boundary_arm_operand.is_none()
         && !input_not_shown
+        // #18936: the changed line's own discriminator (`return value ==
+        // true`) is what every assertion already checks; requesting it again
+        // would be a repair that passes on both versions.
+        && !literal_already_expected
     {
         let mut facts = typescript_missing_discriminators(
             &probe_shape,
@@ -13609,6 +13655,11 @@ fn classify_resolved_owner_once(
         "The test calls the exported property, but its runtime binding is unresolved.".to_string()
     } else if ladder_unresolved_unknown {
         "TypeScript preview adapter: the related tests hold assertion-like code in a callback the extractor cannot resolve; discriminate unknown (RIPR-SPEC-0246 rule 4).".to_string()
+    } else if ladder_exposed
+        && returned_literal_expected.is_some()
+        && matches!(class, ExposureClass::WeaklyExposed)
+    {
+        RETURNED_LITERAL_EXPECTED_SUMMARY.to_string()
     } else if ladder_exposed && !matches!(class, ExposureClass::Exposed) {
         // A post-ladder rule (RIPR-SPEC-0246, RIPR-SPEC-0248) withdrew the
         // ladder's credit; its missing line says why.
@@ -13661,6 +13712,8 @@ fn classify_resolved_owner_once(
         "TypeScript preview adapter: strong oracle found but every exact assertion expects another arm's result; the changed arm's old result is not pinned.".to_string()
     } else if assigned_field_unreturned.is_some() {
         "TypeScript preview adapter: strong oracle found but the changed field write lands on a parameter the owner does not return; no assertion reads that field.".to_string()
+    } else if returned_literal_expected.is_some() {
+        RETURNED_LITERAL_EXPECTED_SUMMARY.to_string()
     } else if returned_expression_unexercised {
         "TypeScript preview adapter: strong oracle found but its literal inputs give the old and the changed code the same value; the assertion does not discriminate the change.".to_string()
     } else if call_argument_field_unobserved {
@@ -13713,6 +13766,8 @@ fn classify_resolved_owner_once(
         post_ladder_next_step.filter(|_| matches!(class, ExposureClass::WeaklyExposed))
     {
         step
+    } else if literal_already_expected && matches!(class, ExposureClass::WeaklyExposed) {
+        crate::domain::RETURNED_LITERAL_NEXT_STEP.to_string()
     } else {
         match &class {
         ExposureClass::Exposed => {
