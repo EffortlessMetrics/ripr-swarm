@@ -592,3 +592,113 @@ fn limits_never_complete_beside_another_refusal() -> Result<(), String> {
     assert_eq!(exposed.closable_limits, None);
     Ok(())
 }
+
+/// #20302: one `infection_unknown` limit on `crate::f` at line 20, pinned
+/// exactly by `tests/sample.rs:10`, in a run whose diff added the listed
+/// `(file, lines)`.
+fn one_limit_with_diff(added: &[(&str, &[usize])]) -> Result<CheckOutput, String> {
+    let mut limit = finding("b", ExposureClass::InfectionUnknown, OracleStrength::Strong);
+    limit.probe.location.line = 20;
+    let mut output = complete_with(vec![limit])?;
+    let mut index = crate::analysis_outcome::ChangedLineIndex::default();
+    for (file, lines) in added {
+        index.record((*file).to_string(), lines.iter().copied());
+    }
+    if let Some(outcome) = output.analysis_outcome.as_mut() {
+        outcome.changed_lines = Some(index);
+    }
+    Ok(output)
+}
+
+fn awaiting_ids(output: &CheckOutput) -> Vec<&str> {
+    output
+        .limits_awaiting_a_test()
+        .into_iter()
+        .map(|finding| finding.id.as_str())
+        .collect()
+}
+
+#[test]
+fn a_limit_finishes_only_through_a_test_the_diff_adds() -> Result<(), String> {
+    // The exact test was there before the change: listed as work.
+    let predating = one_limit_with_diff(&[("src/lib.rs", &[20])])?;
+    assert_eq!(predating.verification().closable_limits, None);
+    assert_eq!(awaiting_ids(&predating), ["b"]);
+
+    // An edit elsewhere in the test file is not this test being added.
+    let edited_nearby = one_limit_with_diff(&[("src/lib.rs", &[20]), ("tests/sample.rs", &[11])])?;
+    assert_eq!(edited_nearby.verification().closable_limits, None);
+    assert_eq!(awaiting_ids(&edited_nearby), ["b"]);
+
+    // The diff adds the test's first line: the loop may finish.
+    let added = one_limit_with_diff(&[("src/lib.rs", &[20]), ("tests/sample.rs", &[10])])?;
+    assert_eq!(
+        added.verification().closable_limits,
+        Some(vec![(ExposureClass::InfectionUnknown, 1)])
+    );
+    assert!(awaiting_ids(&added).is_empty());
+
+    // Rows packed past the bounded list do not refuse an added exact test,
+    // and still refuse one that predates the diff when nothing is known.
+    let mut packed = one_limit_with_diff(&[("src/lib.rs", &[20]), ("tests/sample.rs", &[10])])?;
+    packed.findings[0].related_tests_matched_total = Some(9);
+    assert!(packed.verification().closable_limits.is_some());
+    packed
+        .analysis_outcome
+        .as_mut()
+        .ok_or("fixture must carry an analysis outcome")?
+        .changed_lines = None;
+    assert_eq!(packed.verification().closable_limits, None);
+
+    // An added test that only smoke-checks spends the round and refuses.
+    let mut smoke = one_limit_with_diff(&[("src/lib.rs", &[20]), ("tests/sample.rs", &[10])])?;
+    smoke.findings[0].related_tests[0].oracle_strength = OracleStrength::Smoke;
+    assert_eq!(smoke.verification().closable_limits, None);
+    assert!(awaiting_ids(&smoke).is_empty());
+    Ok(())
+}
+
+#[test]
+fn the_added_test_rule_leaves_other_limits_on_the_diff_blind_rule() -> Result<(), String> {
+    // No changed-line index: nothing is known, so nothing awaits and the
+    // older exact test still vouches.
+    let mut blind = one_limit_with_diff(&[])?;
+    blind
+        .analysis_outcome
+        .as_mut()
+        .ok_or("fixture must carry an analysis outcome")?
+        .changed_lines = None;
+    assert!(blind.verification().closable_limits.is_some());
+    assert!(awaiting_ids(&blind).is_empty());
+
+    // A named static limit says tests cannot settle it: never asked for.
+    let mut named = one_limit_with_diff(&[("src/lib.rs", &[20])])?;
+    named.findings[0].static_limit_kind =
+        Some(crate::domain::StaticLimitKind::RustTransitiveReachUnresolved);
+    assert!(named.verification().closable_limits.is_some());
+    assert!(awaiting_ids(&named).is_empty());
+
+    // A module-level owner has no function for a test to call.
+    let mut ownerless = one_limit_with_diff(&[("src/lib.rs", &[20])])?;
+    ownerless.findings[0].probe.owner = None;
+    assert!(awaiting_ids(&ownerless).is_empty());
+
+    // Another finding reads `exposed` on the same line: a test notices it.
+    let mut sibling = one_limit_with_diff(&[("src/lib.rs", &[20])])?;
+    let mut exposed = finding("a", ExposureClass::Exposed, OracleStrength::Strong);
+    exposed.probe.location.line = 20;
+    sibling.findings.push(exposed);
+    sibling.summary.findings = 2;
+    sibling.summary.exposed = 1;
+    assert_eq!(
+        sibling.verification().closable_limits,
+        Some(vec![(ExposureClass::InfectionUnknown, 1)])
+    );
+    assert!(awaiting_ids(&sibling).is_empty());
+
+    // A preview-language limit is advisory and never listed here.
+    let mut preview = one_limit_with_diff(&[("src/lib.rs", &[20])])?;
+    preview.findings[0].language_status = Some(crate::domain::LanguageStatus::Preview);
+    assert!(awaiting_ids(&preview).is_empty());
+    Ok(())
+}

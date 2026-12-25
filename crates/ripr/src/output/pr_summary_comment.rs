@@ -13,6 +13,7 @@
 
 use crate::output::ci_summary::gate_verdict::GateVerdict;
 use crate::output::review_comments::digest::ReviewDigest;
+use crate::output::review_comments_receipt::HeadUnbound;
 use serde_json::{Value, json};
 
 /// First line of the comment. Only a comment posted by the workflow's own
@@ -74,7 +75,10 @@ pub(crate) fn summary_request(
     {
         return None;
     }
-    let body = render_body(&digest, head_sha, run_url, gate);
+    // #19107: what the run receipt says about the files the report was read
+    // from decides how the footer may name the head commit.
+    let head_unbound = HeadUnbound::of_guidance(guidance);
+    let body = render_body(&digest, head_sha, run_url, gate, head_unbound);
     Some(match existing {
         Some(id) => SummaryRequest {
             method: "PATCH",
@@ -147,6 +151,7 @@ fn render_body(
     head_sha: &str,
     run_url: &str,
     gate: &GateState,
+    head_unbound: Option<HeadUnbound>,
 ) -> String {
     let mut body = format!("{SUMMARY_MARKER}\n### RIPR test-evidence review\n\n");
     if let Some(verdict) = &gate.verdict {
@@ -204,20 +209,35 @@ fn render_body(
     if let Some(url) = safe_url(run_url) {
         body.push_str(&format!("\n[Full report and artifacts]({url})\n"));
     }
-    let sha: String = head_sha.chars().take(7).collect();
-    if gate.can_block() {
-        body.push_str(&format!(
-            "\n<sub>Static evidence for {}. Not a mutation run and not coverage. Not advisory: `RIPR_GATE_MODE` is set to {}, so this check can block merging.</sub>\n",
-            code(&sha),
-            code(&gate.mode)
-        ));
-    } else {
-        body.push_str(&format!(
-            "\n<sub>Advisory static evidence for {}. Not a mutation run, not coverage, and it does not block merging.</sub>\n",
-            code(&sha)
-        ));
-    }
+    body.push_str(&footer(head_sha, gate, head_unbound));
     body
+}
+
+/// The closing line: what the evidence describes and whether the check can
+/// block. When the run receipt says the report was read from files that are
+/// not, or were not shown to be, the head commit, the line says that instead
+/// of calling the report evidence for that commit (#19107).
+fn footer(head_sha: &str, gate: &GateState, head_unbound: Option<HeadUnbound>) -> String {
+    let sha: String = head_sha.chars().take(7).collect();
+    let subject = match head_unbound {
+        None => format!("static evidence for {}.", code(&sha)),
+        Some(unbound) => format!(
+            "static evidence read from a working tree that {} {}, so it does not describe that commit.",
+            unbound.relation(),
+            code(&sha)
+        ),
+    };
+    if gate.can_block() {
+        let subject = subject.replacen("static", "Static", 1);
+        format!(
+            "\n<sub>{subject} Not a mutation run and not coverage. Not advisory: `RIPR_GATE_MODE` is set to {}, so this check can block merging.</sub>\n",
+            code(&gate.mode)
+        )
+    } else {
+        format!(
+            "\n<sub>Advisory {subject} Not a mutation run, not coverage, and it does not block merging.</sub>\n"
+        )
+    }
 }
 
 /// The changed expression and the short name of its owner, or the seam kind
