@@ -1985,7 +1985,12 @@ declarations cannot be read, no witness completes and propagation reads
 `x.map(double)`) asks the same question only when the owner's file holds
 another function of the same attribute-free path (#15198): for a gated or
 mounted owner with no such twin, the rules that read its tests and gates
-decide. Ungated owners, an owner beside an unrelated
+decide. Every other probe in the owner asks it under the same condition
+(#20366): a deleted call or a side-effect change in the twin a test build
+leaves out is in no test binary, so its `call_deletion` and `side_effect`
+findings read `propagation_unknown` (`cfg_gated_owner`) instead of taking
+the credit of a test that runs the other twin. A file that does not spell
+`fn <name>` twice holds no twin and is not parsed for one. Ungated owners, an owner beside an unrelated
 `cfg(test)` module and a same-named function on another path keep the
 credit. A `#[path]` module declaration gates the owners it may reach:
 the file its relative literal names, resolved against the declaring file's

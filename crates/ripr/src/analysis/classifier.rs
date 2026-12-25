@@ -567,24 +567,28 @@ fn classify_with_owner(
     let bare_name_tail =
         owner_fn.is_some_and(|owner| super::classify::returns_bare_name_tail(probe, owner));
     // #15198: a tail that computes its value asks it only beside a twin.
-    let twin_beside_computed_tail = || {
+    // #20366: so does every other probe. A change in the twin a test build
+    // compiles out is in no test binary, whatever family reads it, so call
+    // and side-effect probes ask the same gate decision as returned tails.
+    // The text test keeps files without a second `fn <name>` from a parse.
+    let beside_twin = || {
         owner_fn.is_some_and(|owner| {
-            super::classify::changes_computed_whole_body_tail(probe, owner)
-                && find_file_facts(index, &owner.file).is_some_and(|facts| {
-                    crate::analysis::diff::owner_has_same_path_twin(
+            find_file_facts(index, &owner.file).is_some_and(|facts| {
+                super::classify::names_function_twice(facts.source.as_ref(), &owner.name)
+                    && crate::analysis::diff::owner_has_same_path_twin(
                         facts.source.as_ref(),
                         &owner.name,
                         owner.start_line,
                         owner.end_line,
                     )
-                })
+            })
         })
     };
     context.owner_may_be_swapped = owner_fn.is_some_and(|owner| {
         (super::classify::changes_constant_owner_tail(probe, owner)
             || bare_name_tail
             || super::classify::changes_sibling_direct_return_tail_probe(probe, owner, index)
-            || twin_beside_computed_tail())
+            || beside_twin())
             && find_file_facts(index, &owner.file).is_none_or(|facts| {
                 crate::analysis::diff::owner_may_be_swapped(
                     facts.source.as_ref(),
