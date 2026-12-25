@@ -2495,6 +2495,10 @@ fn apply_rust_no_static_path_limit(
     transitive_reach: &classify::TransitiveReachIndex<'_>,
     dependency_edges: Option<&classify::DependencyEdgeContext<'_>>,
 ) {
+    if needs_proximity_reach_limit(finding) && needs_witness_beyond_owner_named(finding) {
+        apply_rust_reach_limit_beyond_owner_named(finding, probe, transitive_reach);
+        return;
+    }
     if needs_proximity_reach_limit(finding) {
         apply_rust_proximity_reach_limit(finding, probe, index, transitive_reach, dependency_edges);
         return;
@@ -2709,22 +2713,10 @@ fn apply_rust_proximity_reach_limit(
     // With an admission rule, rank only admitted witnesses: filtering the
     // single best one would let a nearer ineligible witness hide an
     // eligible one and drop the limit (#14970).
-    let beyond_owner_named = needs_witness_beyond_owner_named(finding);
-    let owner_in_name = owner_name.to_ascii_lowercase();
-    // The same containment that relates a test as `owner_named_test`.
-    let names_other = |test_name: &str| {
-        !beyond_owner_named || !test_name.to_ascii_lowercase().contains(&owner_in_name)
-    };
     let transitive = if cross_package_only {
         transitive_reach.transitive_witness_admitted(&owner_name, &admits)
     } else {
-        // The memoized witness answers unless it is a refused test.
-        match transitive_reach.transitive_witness(&owner_name) {
-            Some(witness) if !names_other(&witness.test_name) => {
-                transitive_reach.transitive_witness_named(&owner_name, &names_other)
-            }
-            settled => settled,
-        }
+        transitive_reach.transitive_witness(&owner_name)
     };
     if let Some(witness) = transitive {
         apply_rust_transitive_reach_limit(finding, &owner_name, &witness, transitive_reach);
@@ -2735,7 +2727,7 @@ fn apply_rust_proximity_reach_limit(
             &owner_name,
         );
     } else if let Some(witness) = transitive_reach
-        .macro_reach_witness_named(&owner_name, &names_other)
+        .macro_reach_witness(&owner_name)
         .filter(|witness| admits(&witness.test_file, &witness.entry_symbol))
     {
         apply_rust_macro_reach_limit(finding, &owner_name, &witness);
@@ -2748,13 +2740,58 @@ fn apply_rust_proximity_reach_limit(
     } else if let Some(witness) = if cross_package_only {
         transitive_reach.deep_transitive_witness_admitted(&owner_name, &admits)
     } else {
-        match transitive_reach.deep_transitive_witness(&owner_name) {
-            Some(witness) if !names_other(&witness.test_name) => {
-                transitive_reach.deep_transitive_witness_named(&owner_name, &names_other)
-            }
-            settled => settled,
-        }
+        transitive_reach.deep_transitive_witness(&owner_name)
     } {
+        apply_rust_transitive_reach_limit(finding, &owner_name, &witness, transitive_reach);
+        unresolved_reach_next_step(
+            finding,
+            &witness.test_name,
+            &witness.entry_symbol,
+            &owner_name,
+        );
+    }
+}
+
+/// [`apply_rust_proximity_reach_limit`] for a finding
+/// [`needs_witness_beyond_owner_named`] selects: the same three searches in the
+/// same order, naming only tests that do not name the owner.
+fn apply_rust_reach_limit_beyond_owner_named(
+    finding: &mut Finding,
+    probe: &Probe,
+    transitive_reach: &classify::TransitiveReachIndex<'_>,
+) {
+    let Some(owner_name) = owner_name_from_id(&probe.owner, &probe.location.file) else {
+        return;
+    };
+    // The same containment that relates a test as `owner_named_test`.
+    let owner_in_name = owner_name.to_ascii_lowercase();
+    let names_other = |test_name: &str| !test_name.to_ascii_lowercase().contains(&owner_in_name);
+    // The memoized witness answers unless it is an owner-named test.
+    let bounded = match transitive_reach.transitive_witness(&owner_name) {
+        Some(witness) if !names_other(&witness.test_name) => {
+            transitive_reach.transitive_witness_named(&owner_name, &names_other)
+        }
+        settled => settled,
+    };
+    if bounded.is_none()
+        && let Some(witness) = transitive_reach.macro_reach_witness_named(&owner_name, &names_other)
+    {
+        apply_rust_macro_reach_limit(finding, &owner_name, &witness);
+        unresolved_reach_next_step(
+            finding,
+            &witness.test_name,
+            &witness.entry_symbol,
+            &owner_name,
+        );
+        return;
+    }
+    let deep = || match transitive_reach.deep_transitive_witness(&owner_name) {
+        Some(witness) if !names_other(&witness.test_name) => {
+            transitive_reach.deep_transitive_witness_named(&owner_name, &names_other)
+        }
+        settled => settled,
+    };
+    if let Some(witness) = bounded.or_else(deep) {
         apply_rust_transitive_reach_limit(finding, &owner_name, &witness, transitive_reach);
         unresolved_reach_next_step(
             finding,
