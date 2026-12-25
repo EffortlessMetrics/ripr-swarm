@@ -1,0 +1,11 @@
+# Registers the per-test macro hop reading (#21005) under RIPR-SPEC-0094.
+[[extend]]
+id = "RIPR-SPEC-0094"
+code = [
+  "crates/ripr/src/analysis/classify/transitive_reach.rs",
+  "crates/ripr/src/analysis/classify/transitive_reach/macro_hop.rs",
+]
+tests = [
+  "crates/ripr/tests/macro_hop_test_reach.rs::a_macro_no_test_runs_lends_an_unrelated_assertion_no_credit",
+  "crates/ripr/tests/macro_hop_test_reach.rs::a_test_whose_own_path_holds_the_macro_keeps_its_credit",
+]

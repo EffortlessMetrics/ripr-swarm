@@ -328,7 +328,13 @@ because it has the right oracle kind.
 This rule narrows only the existing kind-based effect confirmation branch;
 collection/field and token confirmation retain their authority. Proximity
 without an actual owner caller and opaque macro invocation retain their prior
-reading. Direct and helper effect observers retain credit. Indexed implicit
+reading. A workspace `macro_rules!` body that names the owner, or a
+name on the way to it, opens only the tests with that macro on their own path
+(#21005): a test that names the macro, calls a function that uses it, or calls
+a function its body declares around the mention. A body that declares a
+language-dispatched method there, or a `fn` whose name the invocation supplies,
+still opens every test, and so does a chain past the transitive depth.
+Direct and helper effect observers retain credit. Indexed implicit
 trait dispatch retains the established effect-observer reading (#7820): owners
 reachable from known trait methods such as `Iterator::next` and `Add::add`
 are distinct from unknown standard calls and lexical containers. Free and

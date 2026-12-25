@@ -21,6 +21,7 @@
 //! - If no candidate transitive path is found the finding is left exactly as-is.
 
 mod isolated_calls;
+mod macro_hop;
 mod reach_kind;
 
 use crate::analysis::classify::call_identity::{
@@ -256,6 +257,9 @@ struct ReachGraph<'a> {
     /// would find them. Built in one pass over every source, instead of one
     /// pass per owner and invoked macro name.
     macro_definitions: HashMap<&'a str, Vec<Option<&'a str>>>,
+    /// Built when an owner a macro body may reach is first asked about; see
+    /// [`Self::macro_hops`].
+    macro_index: OnceLock<macro_hop::MacroIndex<'a>>,
     /// Invocations of same-file `macro_rules!` generators whose body emits a
     /// `#[test]`. The generated tests are not in `all_tests`, so without
     /// these a test written through a generator has no witness.
@@ -597,6 +601,7 @@ impl<'a> ReachGraph<'a> {
             name_graph: OnceLock::new(),
             macro_invocations: OnceLock::new(),
             macro_definitions,
+            macro_index: OnceLock::new(),
             generated_tests,
             derive_entries,
             file_derives: Mutex::default(),
@@ -1573,9 +1578,14 @@ pub(in crate::analysis) struct OwnerReach<'g, 'a> {
     trait_dispatch_reachable: bool,
     /// The name walk is blind to the path: some `macro_rules!` body names
     /// the owner (a production function may reach it through a macro hop),
-    /// or a chain past `MAX_TRANSITIVE_DEPTH` reaches it. Any test may run it
-    /// (#9167 review).
+    /// or a chain past `MAX_TRANSITIVE_DEPTH` reaches it (#9167 review).
     path_untraced: bool,
+    /// The part of `path_untraced` no test can be told apart by: a chain past
+    /// `MAX_TRANSITIVE_DEPTH`. Any test may run the owner.
+    past_depth_bound: OnceLock<bool>,
+    /// The macro hops to the owner, built when `path_untraced` first leaves a
+    /// test's reach open (#21005).
+    macro_hops: OnceLock<macro_hop::MacroHops<'a>>,
     /// Every name with a name path to the owner at any depth, built on the
     /// first assertion that asks (#11552).
     unbounded_reaching: OnceLock<HashSet<&'a str>>,
@@ -2083,10 +2093,21 @@ impl OwnerReach<'_, '_> {
     /// not name an inherent crate function. A call to another test function
     /// (also absent from the production index) keeps the allowance. Only constructors, indexed
     /// functions with no name path to the owner, and unindexed calls when no
-    /// trait method leads to the owner rule it out. Macro bodies are the
-    /// caller's concern.
+    /// trait method leads to the owner rule it out. A workspace macro body
+    /// that names the owner, or a name on the way to it, opens only the tests
+    /// with that macro on their own way to it (#21005). Macros outside the
+    /// workspace are the caller's concern.
     pub(in crate::analysis) fn test_may_reach(&self, test: &TestFact) -> bool {
-        if self.path_untraced {
+        if self.path_untraced
+            && (*self.past_depth_bound.get_or_init(|| {
+                self.graph
+                    .walk_past_bound(&self.owner_name, |_| Some(()))
+                    .is_some()
+            }) || self
+                .macro_hops
+                .get_or_init(|| self.graph.macro_hops(&self.owner_name))
+                .may_run_owner(test))
+        {
             return true;
         }
         if self.implicit_dispatch && self.fmt_dispatch_may_run(test) {
@@ -2104,7 +2125,9 @@ impl OwnerReach<'_, '_> {
             );
             reach_kind::reach_kind_counts_for_may_reach(
                 kind,
-                self.trait_dispatch_reachable,
+                // A macro body may declare the function or trait method an
+                // unindexed name calls, so the name stays open beside one.
+                self.trait_dispatch_reachable || self.path_untraced,
                 self.graph.is_test_name(name),
             )
         })
@@ -3101,6 +3124,8 @@ impl<'a> TransitiveReachIndex<'a> {
             // (`outer -> mac!(helper) -> helper -> owner`), hides a hop from
             // the name walk.
             path_untraced,
+            past_depth_bound: OnceLock::new(),
+            macro_hops: OnceLock::new(),
             unbounded_reaching: OnceLock::new(),
         }
     }
