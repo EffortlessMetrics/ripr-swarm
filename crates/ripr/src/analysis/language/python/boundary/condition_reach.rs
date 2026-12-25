@@ -196,7 +196,7 @@ impl<'a> ConditionReach<'a> {
 
     fn holds(&self, atom: &Atom, row: &CallRow, reads: &mut usize) -> Option<bool> {
         #[cfg(test)]
-        work::ATOM_READS.with(|count| count.set(count.get() + 1));
+        ATOM_READS.with(|count| count.set(count.get() + 1));
         if let Some((left, op, right)) = &atom.plain {
             let value = |side: &Side| match side {
                 Side::Parameter(name) => row
@@ -212,7 +212,7 @@ impl<'a> ConditionReach<'a> {
             return None;
         }
         #[cfg(test)]
-        work::GUARD_READS.with(|count| count.set(count.get() + 1));
+        GUARD_READS.with(|count| count.set(count.get() + 1));
         guard_condition_holds(
             self.owner,
             &atom.text,
@@ -913,13 +913,11 @@ fn fits_signature(
         })
 }
 
-/// Reads made on this thread, for the test that pins them as linear.
+// Reads made on this thread, for the test that pins them as linear.
 #[cfg(test)]
-mod work {
-    thread_local! {
-        pub(super) static ATOM_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-        pub(super) static GUARD_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    }
+thread_local! {
+    static ATOM_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static GUARD_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

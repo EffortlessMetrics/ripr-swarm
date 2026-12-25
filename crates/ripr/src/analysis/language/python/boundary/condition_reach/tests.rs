@@ -1,4 +1,6 @@
-use super::work::{ATOM_READS, GUARD_READS};
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
+
+use super::{ATOM_READS, GUARD_READS};
 use crate::analysis::language::python::reexport_tests::analyze_one_line;
 
 /// `arms` earlier returns before the changed `n > 5`, asked by three calls.
