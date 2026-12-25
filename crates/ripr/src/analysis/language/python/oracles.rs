@@ -359,6 +359,7 @@ fn make_assertions_unknown(assertions: &mut [PythonAssertion]) {
         assertion.bare_bool_call = None;
         assertion.known_equality_helper = None;
         assertion.owner_exact_callee = None;
+        assertion.exception_message_membership = None;
     }
 }
 
@@ -581,6 +582,11 @@ fn collect_with_item_assertions(
                     assertion.oracle_kind = OracleKind::ExactErrorVariant;
                     assertion.oracle_strength = OracleStrength::Strong;
                     assertion.gate_text = format!("{}\n{comparison}", assertion.gate_text);
+                } else if let Some((comparison, members)) =
+                    bound_exception_membership(item, after, source)
+                {
+                    assertion.exception_message_membership = Some(members);
+                    assertion.gate_text = format!("{}\n{comparison}", assertion.gate_text);
                 }
             }
             out.push(assertion);
@@ -640,26 +646,134 @@ fn bound_exception_comparison(
         return None;
     };
     for stmt in after {
-        // In an `and` chain an earlier operand runs before the equality, so a
-        // chain that rebinds or mutates the error credits nothing
-        // (`assert setattr(N.value, "args", ...) is None and str(N.value) ==
-        // "..."`). A lone equality has nothing before it in its statement.
-        let chain_touches = matches!(stmt, Stmt::Assert(assert_stmt)
-            if matches!(assert_stmt.test.as_ref(), Expr::BoolOp(_)))
-            && statement_touches_name(stmt, bound, source);
-        if !chain_touches {
-            for (left, right) in required_equalities(stmt) {
-                // One operand reads the error; the other must not, or the
-                // comparison can hold for any message (`str(e.value) ==
-                // str(e.value.args[0])`), as a tautology does (rule 1).
+        match scan_rule14_equality(stmt, bound, field, source) {
+            Rule14Scan::Found(text) => return Some(text),
+            Rule14Scan::Invalidate => return None,
+            Rule14Scan::Miss => {}
+        }
+        if statement_touches_name(stmt, bound, source) {
+            return None;
+        }
+    }
+    None
+}
+
+/// RIPR-SPEC-0238 rule 14 (amended #17436): the text of the first statement
+/// after a bound exception item that checks membership of a value-preserving
+/// read of the raised error in a literal tuple, list or set of string
+/// literals, when nothing in between rebinds or mutates the bound name.
+fn bound_exception_membership(
+    item: &ast::WithItem,
+    after: &[Stmt],
+    source: &SourceText<'_>,
+) -> Option<(String, Vec<String>)> {
+    let Some(Expr::Name(bound)) = item.optional_vars.as_deref() else {
+        return None;
+    };
+    let bound = bound.id.as_str();
+    let Expr::Call(call) = &item.context_expr else {
+        return None;
+    };
+    let name = expr_full_name(call.func.as_ref())?;
+    let field = if is_unittest_receiver(&name, "assertRaises")
+        || is_unittest_receiver(&name, "assertRaisesRegex")
+    {
+        "exception"
+    } else if name == "pytest.raises" || name == "raises" {
+        "value"
+    } else {
+        return None;
+    };
+    for stmt in after {
+        match scan_rule14_membership(stmt, bound, field, source) {
+            Rule14Scan::Found(membership) => return Some(membership),
+            Rule14Scan::Invalidate => return None,
+            Rule14Scan::Miss => {}
+        }
+        if statement_touches_name(stmt, bound, source) {
+            return None;
+        }
+    }
+    None
+}
+
+enum Rule14Scan<T> {
+    Found(T),
+    /// An `and` conjunct before the pin rebinds or mutates the bound name.
+    Invalidate,
+    Miss,
+}
+
+fn flatten_and_conjuncts<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
+    match expr {
+        Expr::BoolOp(bool_op) if bool_op.op == ast::BoolOp::And => {
+            for value in &bool_op.values {
+                flatten_and_conjuncts(value, out);
+            }
+        }
+        _ => out.push(expr),
+    }
+}
+
+fn membership_operands_expr(expr: &Expr) -> Option<(&Expr, &Expr)> {
+    match expr {
+        Expr::Compare(compare)
+            if compare.ops.len() == 1 && matches!(compare.ops[0], ast::CmpOp::In) =>
+        {
+            Some((compare.left.as_ref(), compare.comparators.first()?))
+        }
+        Expr::Call(call)
+            if expr_full_name(call.func.as_ref())
+                .is_some_and(|name| is_unittest_receiver(&name, "assertIn")) =>
+        {
+            compared_operands(call)
+        }
+        _ => None,
+    }
+}
+
+fn equality_operands_expr(expr: &Expr) -> Option<(&Expr, &Expr)> {
+    match expr {
+        Expr::Compare(compare)
+            if compare.ops.len() == 1 && matches!(compare.ops[0], ast::CmpOp::Eq) =>
+        {
+            Some((compare.left.as_ref(), compare.comparators.first()?))
+        }
+        Expr::Call(call)
+            if expr_full_name(call.func.as_ref())
+                .is_some_and(|name| name.rsplit('.').next() == Some("assertEqual")) =>
+        {
+            compared_operands(call)
+        }
+        _ => None,
+    }
+}
+
+fn scan_rule14_equality(
+    stmt: &Stmt,
+    bound: &str,
+    field: &str,
+    source: &SourceText<'_>,
+) -> Rule14Scan<String> {
+    if let Stmt::Assert(assert_stmt) = stmt
+        && let Expr::BoolOp(bool_op) = assert_stmt.test.as_ref()
+        && bool_op.op == ast::BoolOp::And
+        && statement_touches_name(stmt, bound, source)
+    {
+        let mut conjuncts = Vec::new();
+        flatten_and_conjuncts(assert_stmt.test.as_ref(), &mut conjuncts);
+        for conjunct in conjuncts {
+            if calls_into(conjunct, bound) {
+                return Rule14Scan::Invalidate;
+            }
+            if let Some((left, right)) = equality_operands_expr(conjunct) {
                 let pinned = |read: &Expr, other: &Expr| {
                     reads_raised_error(read, bound, field) && !mentions_name(source, other, bound)
                 };
                 if !pins_no_value(source, left, right)
                     && (pinned(left, right) || pinned(right, left))
                 {
-                    // The failure message observes nothing (rule 4).
-                    return Some(format!(
+                    return Rule14Scan::Found(format!(
                         "assert {} == {}",
                         text_for_range(source, left.range()).trim(),
                         text_for_range(source, right.range()).trim()
@@ -667,11 +781,155 @@ fn bound_exception_comparison(
                 }
             }
         }
-        if statement_touches_name(stmt, bound, source) {
-            return None;
+        return Rule14Scan::Miss;
+    }
+    for (left, right) in required_equalities(stmt) {
+        let pinned = |read: &Expr, other: &Expr| {
+            reads_raised_error(read, bound, field) && !mentions_name(source, other, bound)
+        };
+        if !pins_no_value(source, left, right) && (pinned(left, right) || pinned(right, left)) {
+            return Rule14Scan::Found(format!(
+                "assert {} == {}",
+                text_for_range(source, left.range()).trim(),
+                text_for_range(source, right.range()).trim()
+            ));
         }
     }
-    None
+    Rule14Scan::Miss
+}
+
+fn scan_rule14_membership(
+    stmt: &Stmt,
+    bound: &str,
+    field: &str,
+    source: &SourceText<'_>,
+) -> Rule14Scan<(String, Vec<String>)> {
+    if let Stmt::Assert(assert_stmt) = stmt
+        && let Expr::BoolOp(bool_op) = assert_stmt.test.as_ref()
+        && bool_op.op == ast::BoolOp::And
+        && statement_touches_name(stmt, bound, source)
+    {
+        let mut conjuncts = Vec::new();
+        flatten_and_conjuncts(assert_stmt.test.as_ref(), &mut conjuncts);
+        for conjunct in conjuncts {
+            if calls_into(conjunct, bound) {
+                return Rule14Scan::Invalidate;
+            }
+            if let Some((needle, container)) = membership_operands_expr(conjunct) {
+                let pins = reads_raised_error(needle, bound, field)
+                    && !mentions_name(source, container, bound);
+                if pins && let Some(members) = literal_string_container(container) {
+                    let comparison = membership_comparison_text(stmt, needle, container, source);
+                    return Rule14Scan::Found((comparison, members));
+                }
+            }
+        }
+        return Rule14Scan::Miss;
+    }
+    for (needle, container) in required_memberships(stmt) {
+        let pins =
+            reads_raised_error(needle, bound, field) && !mentions_name(source, container, bound);
+        if pins && let Some(members) = literal_string_container(container) {
+            let comparison = membership_comparison_text(stmt, needle, container, source);
+            return Rule14Scan::Found((comparison, members));
+        }
+    }
+    Rule14Scan::Miss
+}
+
+fn membership_comparison_text(
+    stmt: &Stmt,
+    needle: &Expr,
+    container: &Expr,
+    source: &SourceText<'_>,
+) -> String {
+    match stmt {
+        Stmt::Expr(_) => text_for_range(source, stmt.range()).trim().to_string(),
+        _ => format!(
+            "assert {} in {}",
+            text_for_range(source, needle.range()).trim(),
+            text_for_range(source, container.range()).trim()
+        ),
+    }
+}
+
+/// Every membership a passing `stmt` requires: `assert N in (...)`, or
+/// `self.assertIn(N, (...))`.
+fn required_memberships(stmt: &Stmt) -> Vec<(&Expr, &Expr)> {
+    fn conjuncts<'a>(test: &'a Expr, out: &mut Vec<(&'a Expr, &'a Expr)>) {
+        match test {
+            Expr::BoolOp(bool_op) if bool_op.op == ast::BoolOp::And => {
+                for value in &bool_op.values {
+                    conjuncts(value, out);
+                }
+            }
+            Expr::Compare(compare)
+                if compare.ops.len() == 1 && matches!(compare.ops[0], ast::CmpOp::In) =>
+            {
+                if let Some(right) = compare.comparators.first() {
+                    out.push((compare.left.as_ref(), right));
+                }
+            }
+            _ => {}
+        }
+    }
+    match stmt {
+        Stmt::Assert(assert_stmt) if matches!(assert_stmt.test.as_ref(), Expr::BoolOp(_)) => {
+            let mut out = Vec::new();
+            conjuncts(assert_stmt.test.as_ref(), &mut out);
+            out
+        }
+        _ => membership_operands(stmt).into_iter().collect(),
+    }
+}
+
+/// The needle and container of `assert N in C` or `self.assertIn(N, C)`.
+fn membership_operands(stmt: &Stmt) -> Option<(&Expr, &Expr)> {
+    match stmt {
+        Stmt::Assert(assert_stmt) => match assert_stmt.test.as_ref() {
+            Expr::Compare(compare)
+                if compare.ops.len() == 1 && matches!(compare.ops[0], ast::CmpOp::In) =>
+            {
+                Some((compare.left.as_ref(), compare.comparators.first()?))
+            }
+            _ => None,
+        },
+        Stmt::Expr(expr_stmt) => match expr_stmt.value.as_ref() {
+            Expr::Call(call)
+                if expr_full_name(call.func.as_ref())
+                    .is_some_and(|name| is_unittest_receiver(&name, "assertIn")) =>
+            {
+                compared_operands(call)
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// A tuple, list or set display whose every element is a string literal.
+fn literal_string_container(expr: &Expr) -> Option<Vec<String>> {
+    let elements = match expr {
+        Expr::Tuple(tuple) => &tuple.elts,
+        Expr::List(list) => &list.elts,
+        Expr::Set(set) => &set.elts,
+        _ => return None,
+    };
+    if elements.is_empty() {
+        return None;
+    }
+    let mut members = Vec::with_capacity(elements.len());
+    for element in elements {
+        let Expr::Constant(ast::ExprConstant {
+            value: ast::Constant::Str(text),
+            ..
+        }) = element
+        else {
+            return None;
+        };
+        members.push(text.clone());
+    }
+    Some(members)
 }
 
 /// Every equality a passing `stmt` requires: the one `assert A == B` or
@@ -833,6 +1091,7 @@ fn calls_into(expr: &Expr, name: &str) -> bool {
         }
         Expr::Tuple(tuple) => tuple.elts.iter().any(recurse),
         Expr::List(list) => list.elts.iter().any(recurse),
+        Expr::Set(set) => set.elts.iter().any(recurse),
         Expr::Name(_) | Expr::Constant(_) => false,
         _ => true,
     }
@@ -893,6 +1152,7 @@ fn assertion_from_assert(
             assert_gate_expr(assert_stmt.test.as_ref(), source)
         ),
         exception_body_end: None,
+        exception_message_membership: None,
         exception_with_items: None,
         source_range: Some(assert_stmt.range),
         observed_operands: assert_gate_values(assert_stmt.test.as_ref(), source)
@@ -1227,6 +1487,7 @@ fn assertion_from_expr(
         return Some(PythonAssertion {
             gate_text: format!("{text}\n{callable_call}"),
             exception_body_end: None,
+            exception_message_membership: None,
             exception_with_items: None,
             callable_call: Some(callable_call),
             helper_origin: super::PythonHelperOrigin::Inline,
@@ -1257,6 +1518,7 @@ fn assertion_from_expr(
         text,
         gate_text,
         exception_body_end: None,
+        exception_message_membership: None,
         exception_with_items: None,
         callable_call: None,
         helper_origin: super::PythonHelperOrigin::Inline,

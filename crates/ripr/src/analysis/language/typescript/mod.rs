@@ -279,6 +279,7 @@ mod repo;
 #[cfg(test)]
 mod repo_tests;
 mod returned_closure_count;
+mod returned_literal_pin_guard;
 mod returned_option_guard;
 mod returned_state_guard;
 mod rounding_mode_guard;
@@ -413,6 +414,7 @@ pub(crate) use parse::*;
 pub(crate) use paths::*;
 pub(crate) use probe_shape::*;
 pub(crate) use related_tests::*;
+pub(crate) use returned_literal_pin_guard::*;
 pub(crate) use returned_state_guard::*;
 pub(crate) use returned_value_witness::*;
 pub(crate) use rounding_mode_guard::*;
@@ -558,6 +560,7 @@ fn changed_owner_line_context<'a>(
         &context.mock_paths,
         module_graph,
     );
+    context.unrecognized_runner = unrecognized_runner_for_owner(&owner.file, workspace_root);
     // #18083: a runner setup mock limits only an owner that uses its module.
     offpath_mocks::add_inherited_owner_mocks(
         &mut context.mock_paths,
@@ -946,9 +949,12 @@ impl TypeScriptAdapter {
             read_failures.push(TypeScriptReadFailure { file, error });
         }
         // #18940: a member can be said to be spelled nowhere only when
-        // the walk reached every source and every source was read.
-        let workspace_read_complete =
-            workspace_walk_complete && read_limits.is_empty() && read_failures.is_empty();
+        // the walk reached every source and every source was read. A file
+        // the configuration excludes was not read.
+        let workspace_read_complete = workspace_walk_complete
+            && read_limits.is_empty()
+            && read_failures.is_empty()
+            && excluded_file_patterns.is_empty();
         // Build tsconfig.json alias map unless explicitly opted out (RIPR-SPEC-0099).
         // fail-closed: None when the flag is explicitly set false, when tsconfig is absent, when extends/
         // references are present, or when any other parse/resolution failure occurs.
@@ -1992,6 +1998,10 @@ impl TypeScriptAdapter {
                                 .clone_from(&removed_throw_candidates);
                             context.collection_member_scan.workspace_read_complete =
                                 workspace_read_complete;
+                            context.changed_paths = changed_files
+                                .iter()
+                                .map(|changed| changed.path.clone())
+                                .collect();
                             context
                         });
                         classify_resolved_owner(
