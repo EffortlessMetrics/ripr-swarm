@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Which boundaries read a local the owner computes (#20482).
 
 use super::{LocalComparison, boundary_local};
