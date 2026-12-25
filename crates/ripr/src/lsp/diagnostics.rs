@@ -1148,6 +1148,10 @@ pub(super) fn quarantine_withdrawal_diagnostic(reason: DocumentStalenessReason) 
             "await_analysis_or_refresh",
             "They return when ripr analyzes the saved file; run `ripr.refresh` if they do not.",
         ),
+        DocumentStalenessReason::DeletedOnDisk => (
+            "restore_file",
+            "They return when the file exists again; restore it, or close this editor.",
+        ),
         DocumentStalenessReason::OutsideAnalyzedRoot => (
             "open_repository_in_own_session",
             OUTSIDE_ANALYZED_ROOT_ROUTE,
