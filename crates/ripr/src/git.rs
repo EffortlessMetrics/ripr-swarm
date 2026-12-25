@@ -838,6 +838,7 @@ fn git_command_with_filter_pins(
     filter_pins: &RepositoryFilterPins,
 ) -> Command {
     let mut command = Command::new("git");
+    crate::process_owner::program_path::drop_relative_path_entries(&mut command);
     // Several callers read Git's stderr for a known cause (dubious ownership,
     // no merge base, a damaged repository). A translated Git would word those
     // differently and silently lose the match, so messages stay in English.

@@ -42,6 +42,40 @@ pub(crate) fn path_command_exists(path: &Path) -> bool {
     }
 }
 
+/// Keep a bare program name from resolving inside the checkout (#17514).
+///
+/// A child started with `current_dir` in the analyzed checkout resolves a
+/// relative or empty `PATH` entry against that checkout, so a committed `git`
+/// or `cargo` would run. When ripr's `PATH` has such an entry, the child gets
+/// the absolute entries only, which also covers the programs it starts itself.
+/// An ordinary all-absolute `PATH` is inherited unchanged. Absolute entries
+/// that lie inside the checkout stay: the user named that directory.
+pub(crate) fn drop_relative_path_entries(command: &mut std::process::Command) {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    if let Some(absolute) = absolute_path_entries(&path) {
+        command.env("PATH", absolute);
+    }
+}
+
+/// `path` without its relative and empty entries, or `None` when every entry
+/// is absolute already.
+pub(crate) fn absolute_path_entries(path: &OsStr) -> Option<std::ffi::OsString> {
+    if path.is_empty() || std::env::split_paths(path).all(|entry| entry.is_absolute()) {
+        return None;
+    }
+    let kept: Vec<PathBuf> = std::env::split_paths(path)
+        .filter(|entry| entry.is_absolute())
+        .collect();
+    if kept.is_empty() {
+        // An empty `PATH` means the working directory to `execvp`, so name a
+        // directory that holds no program instead.
+        return Some(std::ffi::OsString::from("/"));
+    }
+    // Entries split from one `PATH` always join; keep the inherited value if
+    // that ever fails on a platform with quoting rules of its own.
+    std::env::join_paths(kept).ok()
+}
+
 /// PATH-only lookup. Empty and `.` PATH entries are cwd aliases (`where` and
 /// Windows empty PATH components); they are skipped so a checkout `prove.cmd`
 /// cannot read as "available on PATH". Pure over its inputs so the Windows

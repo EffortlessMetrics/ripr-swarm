@@ -2827,16 +2827,19 @@ fn doctor_tool_command(tool: impl AsRef<OsStr>) -> std::process::Command {
     {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let pathext = std::env::var("PATHEXT").ok();
-        let dirs: Vec<std::path::PathBuf> = std::env::split_paths(&path).collect();
+        // A relative entry would name a shim inside the analyzed checkout.
+        let dirs: Vec<std::path::PathBuf> = std::env::split_paths(&path)
+            .filter(|dir| dir.is_absolute())
+            .collect();
         if let Some(shim) =
             resolve_windows_batch_shim(tool, &dirs, pathext.as_deref(), &|p| p.is_file())
         {
-            // A relative PATH entry was checked against this process's
-            // directory; pin that before a probe moves the child's cwd.
-            program = std::path::absolute(&shim).unwrap_or(shim).into_os_string();
+            program = shim.into_os_string();
         }
     }
-    std::process::Command::new(program)
+    let mut command = std::process::Command::new(program);
+    crate::process_owner::program_path::drop_relative_path_entries(&mut command);
+    command
 }
 
 /// Resolve a Windows batch shim (`<tool>.cmd`/`<tool>.bat`) on PATH for a bare

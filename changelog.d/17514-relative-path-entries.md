@@ -1,0 +1,2 @@
+<!-- section: Security -->
+- `ripr` no longer lets a relative or empty `PATH` entry (such as `.` or a leading `:`) pick a `git`, `cargo` or `rustc` committed in the analyzed repository: the programs it starts there see only the absolute entries. `ripr doctor` and the Cargo metadata probe also decline to start `cargo` or `rustc` when a toolchain or Cargo configuration file is linked to a device such as `/dev/zero` (#17514).

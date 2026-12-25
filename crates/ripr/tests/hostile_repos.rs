@@ -284,6 +284,66 @@ fn shell_metacharacter_root_name_does_not_execute() -> Result<(), String> {
     Ok(())
 }
 
+/// #17514: ripr starts `git`, `cargo` and `rustc` inside the checkout, so a
+/// relative or empty `PATH` entry ahead of the real ones resolved to programs
+/// the repository committed. The change must be found with the user's own git
+/// and no planted program may run.
+#[cfg(unix)]
+#[test]
+fn relative_path_entries_do_not_run_committed_programs() -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("relative-path")?;
+    let root = scratch.path.join("r");
+    let marker = scratch.path.join("planted-program-ran");
+    repo(&root, change_lib)?;
+    for name in ["git", "cargo", "rustc"] {
+        let program = root.join(name);
+        fs::write(
+            &program,
+            format!("#!/bin/sh\necho {name} >> '{}'\nexit 1\n", marker.display()),
+        )
+        .map_err(|e| format!("write {name} failed: {e}"))?;
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("chmod {name} failed: {e}"))?;
+    }
+    let user_path = std::env::var("PATH").map_err(|e| format!("PATH: {e}"))?;
+    for path in [format!(".:{user_path}"), format!(":{user_path}")] {
+        let envs = [("PATH", path.as_str())];
+        assert_found_change(&ripr(&root, &["check"], &envs)?, "check")?;
+        assert_no_panic(&ripr(&root, &["doctor"], &envs)?, "doctor")?;
+        if let Ok(ran) = fs::read_to_string(&marker) {
+            return Err(format!("PATH={path}: planted programs ran:\n{ran}"));
+        }
+    }
+    Ok(())
+}
+
+/// #17514: `cargo` and `rustc` read a toolchain file or Cargo configuration
+/// linked to `/dev/zero` until memory ran out. Doctor names the file instead
+/// of starting them.
+#[cfg(unix)]
+#[test]
+fn device_linked_toolchain_files_are_named_instead_of_read() -> Result<(), String> {
+    let scratch = Scratch::new("device-toolchain")?;
+    for name in ["rust-toolchain.toml", ".cargo/config.toml"] {
+        let root = scratch.path.join(name.replace(['/', '.'], "-"));
+        repo(&root, change_lib)?;
+        let file = root.join(name);
+        fs::create_dir_all(root.join(".cargo")).map_err(|e| format!("mkdir failed: {e}"))?;
+        std::os::unix::fs::symlink("/dev/zero", &file)
+            .map_err(|e| format!("link {name} failed: {e}"))?;
+        let ran = ripr(&root, &["doctor"], &[("RUSTUP_TOOLCHAIN", "")])?;
+        assert_no_panic(&ran, name)?;
+        if !format!("{}{}", ran.stdout, ran.stderr).contains("is a device, FIFO or socket") {
+            return Err(format!(
+                "{name}: doctor did not name the file\n{}",
+                ran.stdout
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// A summary alone cannot detect a printed command selecting an encoded
 /// sibling: both repositories deliberately contain the same one-probe change.
 #[test]
