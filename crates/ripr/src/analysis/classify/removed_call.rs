@@ -170,22 +170,23 @@ fn calls(test: &TestFact, name: &str) -> bool {
 /// is written in front of `(` and is told by the keyword.
 fn binds_or_passes(code: &str, name: &str) -> bool {
     code.split_inclusive(';').any(|statement| {
-        let in_use = words(statement)
-            .find(|word| !word.is_empty())
-            .is_some_and(|word| word == "use");
-        !in_use
-            && statement.match_indices(name).any(|(at, _)| {
-                let before = statement.get(..at).unwrap_or_default();
-                let after = statement.get(at + name.len()..).unwrap_or_default();
-                let whole_word = !before.ends_with(is_word) && !after.starts_with(is_word);
-                let keyword = before
-                    .trim_end()
-                    .rsplit(|ch: char| !is_word(ch))
-                    .next()
-                    .unwrap_or_default();
-                whole_word
-                    && (!after.trim_start().starts_with('(') || matches!(keyword, "struct" | "fn"))
-            })
+        statement.match_indices(name).any(|(at, _)| {
+            let before = statement.get(..at).unwrap_or_default();
+            // A `use` may follow the brace that opens the test:
+            // `fn t() { use shop::tax;`. It runs to the `;`.
+            if words(before).any(|word| word == "use") {
+                return false;
+            }
+            let after = statement.get(at + name.len()..).unwrap_or_default();
+            let whole_word = !before.ends_with(is_word) && !after.starts_with(is_word);
+            let keyword = before
+                .trim_end()
+                .rsplit(|ch: char| !is_word(ch))
+                .next()
+                .unwrap_or_default();
+            whole_word
+                && (!after.trim_start().starts_with('(') || matches!(keyword, "struct" | "fn"))
+        })
     })
 }
 
