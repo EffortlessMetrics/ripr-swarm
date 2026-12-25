@@ -168,6 +168,11 @@ fn a_caller_that_something_else_can_run_keeps_reach_undecided() -> Result<(), St
             "pub extern \"C\" fn outer(bag: &Bag) -> usize {\n    bag.nth_by()\n}\n".to_string(),
             "",
         ),
+        // The test spells the raw name without its prefix.
+        (
+            "pub fn r#entry(bag: &Bag) -> usize {\n    bag.nth_by()\n}\n".to_string(),
+            "    #[test]\n    fn entered() {\n        assert_eq!(entry(&Bag(vec![1])), 3);\n    }\n",
+        ),
         // Another type's method may hand the value to this one.
         (
             "pub struct Shelf(pub Bag);\nimpl Shelf {\n    pub fn nth_by(&self) -> usize {\n        self.0.nth_by()\n    }\n}\n"

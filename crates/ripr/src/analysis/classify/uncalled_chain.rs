@@ -146,7 +146,10 @@ impl UnseenReachNames {
 /// production code, parsed in full, with no attribute that may register or
 /// export it, no foreign ABI, and not a program's entry point.
 fn entered_only_by_name(function: &FunctionSummary, index: &RustIndex) -> bool {
+    // A source may spell `r#entry` without the prefix (`w::entry(..)`), which
+    // no count of the raw name sees.
     if function.name.is_empty()
+        || function.name.starts_with("r#")
         || function.name == "main"
         || function.source_role != FunctionSourceRole::Production
         || !function.item.has_body
