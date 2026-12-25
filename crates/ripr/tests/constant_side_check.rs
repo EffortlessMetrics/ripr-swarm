@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 const PARSE: (&str, &str) = ("Option<u32>", "s.parse().ok()");
 const CHECKED: (&str, &str) = ("Result<(), ()>", "s.parse::<u32>().map(drop).map_err(drop)");
+const LONG: (&str, &str) = ("bool", "s.len() > 3");
 const TEXT: (&str, &str) = ("String", "s.trim().to_string()");
 
 /// Whether the new body's finding reads `exposed` for one test.
@@ -92,6 +93,15 @@ fn a_side_check_the_constant_makes_fail_reads_exposed() -> Result<(), String> {
             "\"xyzzy\".into()",
             "assert!(read(\" \").is_empty());",
         ),
+        // `true` and `false` decide a bare `assert!` of the call.
+        ("bool_false", LONG, "false", "assert!(read(\"four\"));"),
+        ("bool_true", LONG, "true", "assert!(!read(\"a\"));"),
+        (
+            "bool_eq",
+            LONG,
+            "false",
+            "assert_eq!(read(\"four\"), true);",
+        ),
     ] {
         assert!(
             reads_exposed(name, owner, new, statements, "")?,
@@ -138,6 +148,22 @@ impl String { pub fn is_empty(&self) -> bool { self.0.len() < 9 } }
             TEXT,
             "String::new()",
             "assert!(read(\"\").is_empty());",
+            "",
+        ),
+        ("true_holds", LONG, "true", "assert!(read(\"four\"));", ""),
+        ("false_holds", LONG, "false", "assert!(!read(\"a\"));", ""),
+        (
+            "bool_eq_holds",
+            LONG,
+            "false",
+            "assert_eq!(read(\"a\"), false);",
+            "",
+        ),
+        (
+            "bool_skipped",
+            LONG,
+            "false",
+            "if !read(\"four\") { return; } assert!(read(\"four\"));",
             "",
         ),
         // Another operand can keep the condition true.

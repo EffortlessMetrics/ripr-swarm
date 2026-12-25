@@ -200,6 +200,15 @@ pub(in crate::analysis) fn returned_call_became_a_constant(
         && body_constant(&owner.body).is_some()
 }
 
+/// Whether `expression` is `true` or `false` and is all that `owner` returns.
+pub(in crate::analysis::classify) fn is_the_whole_boolean_body(
+    expression: &str,
+    owner: &FunctionSummary,
+) -> bool {
+    let value = expression_constant(expression);
+    matches!(value, Some(Constant::Bool(_))) && value == body_constant(&owner.body)
+}
+
 /// The constant that is the whole body of the function `definition`.
 fn body_constant(definition: &str) -> Option<Constant> {
     constant(&tail_expression(definition)?)
