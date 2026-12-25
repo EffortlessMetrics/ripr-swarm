@@ -2891,6 +2891,15 @@ idx + 1 });` got no pin and read as a gap although
    arm also changed, refuses the pin (#17305); a payload-only edit keeps it
    (`fixtures/err_one_line_tail_if_reroute_control`,
    `fixtures/err_one_line_tail_if_payload_exact_pin`).
+   For a sole scalar tuple-payload edit on a bare unary integer owner, the
+   pin reads the selected branch of both owners (#17309). It withholds
+   credit when the same authenticated error variant yields equal payloads
+   at the asserted literal input and different payloads at another input
+   on the existing unary separation grid. Both versions must select that
+   same variant for each comparison. An equivalent rewrite, a condition
+   that selects only the agreement input, or an unreadable computation
+   supplies no such witness and keeps the existing reading. The fixture
+   is `fixtures/err_selected_payload_coincident`.
 2. Owner's enum. `Type` is declared once in the workspace and every sibling
    the gate read is one of its declared variants (an associated constant
    such as `Type::NO_EQUALS` may hold any variant). The owner's file must
@@ -4908,8 +4917,12 @@ assertions. This repair shares the existing callback without that larger migrati
     `let` (`let p = finish; p(0);`), and a bound always-`Err` value under `?`
     (`let r: Result<(), &str> = Err("x"); r?;`). An exiting method of a unit
     struct called by its type name at the test root (`S.finish()`) does not
-    read `exposed` either, while a unit struct's quiet method or another unit
-    struct's method of the same name stays `exposed` (#19988). After a root
+    read `exposed` either, and neither does the same call on a value the
+    test binds to that type before the call (`let s = S; s.finish();`,
+    `let s: S = S;`, an alias of the bound name, or a borrow of the type
+    name), while a unit struct's quiet method or another unit
+    struct's method of the same name stays `exposed`, including on a value
+    bound or re-bound to that other type (#19988). After a root
     `panic!`,
     `unreachable!`, an always-failing `?`, a process exit, a root `return` or
     a call of an exiting helper, the return-value family no longer credits a
@@ -5154,9 +5167,9 @@ assertions. This repair shares the existing callback without that larger migrati
   `an_early_err_variant_pin_reads_only_the_owner_result`,
   `an_early_err_variant_pin_refuses_a_test_file_that_rebinds_the_enum`,
   `only_a_declared_enum_variant_completes_the_error_witness`; in
-  `propagation_witness.rs`,
+  `crates/ripr/src/analysis/classify/propagation_witness/tests.rs`,
   `a_payload_carrying_err_on_its_own_line_completes_the_error_witness`; in
-  `reveal.rs`, `a_payload_change_needs_the_whole_value_owner_pin`,
+  `crates/ripr/src/analysis/classify/reveal/tests.rs`, `a_payload_change_needs_the_whole_value_owner_pin`,
   `a_sibling_exclusion_does_not_confirm_a_payload_only_change`);
   literal `matches!` pins
   (`a_literal_matches_pattern_pins_the_owner_value`); rendered scalar pins
@@ -5254,7 +5267,7 @@ assertions. This repair shares the existing callback without that larger migrati
   `a_clone_field_pin_needs_a_receiver_built_without_the_clone` and
   `a_clone_field_pin_refuses_generic_types_and_instantiated_impls` in the same
   test module; `a_clone_field_owner_pin_is_credited_only_through_reveals_gates`
-  in `analysis/classify/reveal.rs`; the public-API controls in
+  in `crates/ripr/src/analysis/classify/reveal/tests.rs`; the public-API controls in
   `crates/ripr/tests/clone_field_whole_equality.rs`.
 - CFG authority (`analysis/facts/cfg_predicates/tests.rs`):
   `test_build_availability_preserves_unknown_and_boolean_identity` and
@@ -5303,12 +5316,12 @@ assertions. This repair shares the existing callback without that larger migrati
   `a_macro_body_that_binds_a_trusted_name_makes_it_ambiguous`,
   `a_macro_body_site_names_the_macro_and_its_reach`, and the body rows of
   `stored_macro_candidates_record_each_binding_construct`.
-- Short-circuit tail propagation (#8037): `propagation_witness.rs`
+- Short-circuit tail propagation (#8037): `crates/ripr/src/analysis/classify/propagation_witness/tests.rs`
   `short_circuit_owner_tail_completes_only_an_admitted_chain`;
   `crates/ripr/tests/short_circuit_or_tail.rs`
   `an_or_tail_run_to_its_end_by_a_table_is_exposed` and
   `an_or_tail_whose_changed_operand_never_runs_stays_below_exposed`.
-- Dropped or added guard operands (#8361): `owner_pin/short_circuit.rs`
+- Dropped or added guard operands (#8361): `crates/ripr/src/analysis/classify/owner_pin/short_circuit/tests.rs`
   unit tests `a_guard_operand_change_is_whole_top_level_operands_only`,
   `guard_operand_runs_agree_only_when_every_run_reads_the_identity_value`,
   `layout_whitespace_cannot_invert_the_chain_direction`,
@@ -5333,7 +5346,7 @@ assertions. This repair shares the existing callback without that larger migrati
   (`fixtures/guard_operand_dropped_agreement`) stays `weakly_exposed` and
   its positive control `rust_guard_operand_added_deciding_row`
   (`fixtures/guard_operand_added_deciding_row`) stays `exposed`.
-- Short-circuit tails (#7969): `owner_pin/short_circuit.rs` unit tests
+- Short-circuit tails (#7969): `crates/ripr/src/analysis/classify/owner_pin/short_circuit/tests.rs` unit tests
   `reads_homogeneous_comparison_chains_over_parameters`,
   `refuses_anything_that_can_call_panic_or_mix_operators`,
   `evaluates_operands_on_literal_values`,
@@ -5369,7 +5382,8 @@ assertions. This repair shares the existing callback without that larger migrati
   (`a_helper_comparing_its_parameters_pins_the_arguments_the_test_passes`,
   `a_direct_template_rendering_pins_a_scalar_owner`,
   `decoy_helper_arguments_lend_no_pin`); unit
-  `owner_pin/helper_arguments.rs` (`reads_only_a_bare_call_statement`,
+  `crates/ripr/src/analysis/classify/owner_pin/helper_arguments/tests.rs`
+  (`reads_only_an_exact_bare_or_propagated_call_statement`,
   `reads_a_template_around_one_placeholder`,
   `reads_parameter_types_without_spacing`,
   `reads_only_literal_expected_values`, `compares_only_one_by_value_type`);
@@ -6219,3 +6233,36 @@ apart.
 
 The rule only withholds the exact reading. The tests are
 `crates/ripr/tests/collapsed_owner_operand.rs`.
+
+### A bare `assert!` on a changed condition takes the context gate (#19988)
+
+For a changed condition (a `predicate` probe), a bare `assert!` now takes
+the same run-context gate as `assert_eq!`. Before, only `assert_eq!` was
+gated for this family, so an `assert!(!over(10))` after
+`if over(5) { return; }` kept a weak credit, and the finding asked for an
+`assert_eq!`. Behind the same guard that `assert_eq!` was refused, so the
+advice made the reading worse.
+
+Now a guarded `assert!` is refused for the same reasons as `assert_eq!` (an
+earlier conditional `return`, a call to a macro ripr cannot expand, a
+closure that returns, a loop body). The finding reads
+`reachable_unrevealed`, carries the "not credited" note, and names the
+guard: move the check before the conditional return. An unguarded `assert!`
+keeps its reading, and a guarded sibling test does not lower it.
+
+An `assert!` inside an `if` branch or a `match` arm keeps the reading it had
+before this gate, because the result that chose the branch is the test's own
+check (`if let Ok(_) = g(2) { assert!(false, "..") }` fails when `g(2)`
+starts to succeed). That holds only when the test body has no `return`, `?`,
+`break` or `continue` anywhere, even after the branch or inside a closure:
+the rule does not work out whether an exit can skip the branch, so any exit
+keeps the refusal. After `if over(5) { return; }` a branch-held `assert!` is
+still refused. A bare `assert!` whose macro name another file may rebind
+(`#[macro_use] extern crate`) also keeps its earlier reading, because this
+gate is about whether the assertion runs. A test
+that also holds an unconditional `assert!(false);` fails on both versions,
+so it reads as an always-failing statement (#19186) and is not credited.
+
+This rule only withholds credit. Reading a guard ripr could decide on
+literals (`if over(5)`, where both versions answer `false`) is not part of
+it. The tests are `crates/ripr/tests/predicate_assert_run_context.rs`.
