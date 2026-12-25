@@ -49,8 +49,8 @@ renders an `inspect_static_limitation` packet rather than a repair packet
 (#6775). Both surfaces apply the same configured-off policy.
 
 The expanded packet may also carry the shared repair-loop handoff: a
-`next.before_snapshot_command` that prepares its artifact directories before
-the initial snapshot, an after-snapshot command, a verify command that writes
+`next.before_snapshot_command` for the initial snapshot, an after-snapshot
+command, a verify command that writes
 the verify artifact, and a seam-scoped receipt command when the envelope
 selects exactly one actionable seam. A packet's `suggested_test_command` is a
 proposed Cargo name filter, not evidence that the named test already exists or
@@ -297,9 +297,9 @@ The brief should use schema version `0.2`:
     }
   ],
   "next": {
-    "inspect_packet": "mkdir -p target/ripr/workflow && ripr check --root . --mode draft --format agent-seam-packets-json > target/ripr/workflow/agent-seam-packets.json",
-    "before_snapshot_command": "mkdir -p target/ripr/workflow && ripr check --root . --mode draft --format repo-exposure-json > target/ripr/workflow/before.repo-exposure.json",
-    "after_snapshot_command": "mkdir -p target/ripr/workflow && ripr check --root . --mode draft --format repo-exposure-json > target/ripr/workflow/after.repo-exposure.json",
+    "inspect_packet": "ripr check --root . --mode draft --format agent-seam-packets-json > target/ripr/workflow/agent-seam-packets.json",
+    "before_snapshot_command": "ripr check --root . --mode draft --format repo-exposure-json > target/ripr/workflow/before.repo-exposure.json",
+    "after_snapshot_command": "ripr check --root . --mode draft --format repo-exposure-json > target/ripr/workflow/after.repo-exposure.json",
     "verify_after_edit": "ripr agent verify --root . --before target/ripr/workflow/before.repo-exposure.json --after target/ripr/workflow/after.repo-exposure.json --json > target/ripr/workflow/agent-verify.json",
     "write_receipt": "ripr agent receipt --root . --verify-json target/ripr/workflow/agent-verify.json --seam-id f3c9e4d21a0b7c88 --json --out target/ripr/reports/agent-receipt.json"
   },
@@ -344,9 +344,12 @@ Field contract:
   commands are identical for every seam, so schema `0.2` states them once under
   `next` instead of repeating them per seam (#13673).
 - `next.before_snapshot_command` and `next.after_snapshot_command` — the
-  commands that capture static evidence before and after a focused test. Each
-  redirects into `target/ripr/workflow` and carries a `mkdir -p` prefix for
-  that directory, so each runs verbatim in a fresh checkout (#4592, #7289).
+  commands that capture static evidence before and after a focused test. Each,
+  like `next.inspect_packet`, is one plain command with one redirect into
+  `target/ripr/workflow`, with no `mkdir -p` or `&&` (#20656). A shell
+  redirect creates no parent directories, so the brief creates that directory
+  under the analyzed root and each command runs when pasted first in a fresh
+  checkout (#4592, #7289).
 - When `top_seams` is empty, every `next` command (`inspect_packet`,
   `before_snapshot_command`, `after_snapshot_command`, `verify_after_edit`)
   is `null`: no seam names a packet to inspect or a focused test whose effect
@@ -576,7 +579,10 @@ required.
 
 - JSON on stdout for `--json`.
 - A future human summary may be added after the JSON contract is implemented.
-- No files are written by default.
+- No files are written by default, apart from the analysis cache.
+- When the brief selects a seam, it creates the empty `target/ripr/workflow`
+  directory under the analyzed root, so the `next` redirects have a parent.
+  A failure is reported in `warnings` and does not fail the brief (#20656).
 - No source files are edited.
 
 ## Non-Goals
