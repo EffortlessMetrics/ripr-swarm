@@ -6004,6 +6004,10 @@ version returns something else there:
 - one line changed, and both versions are evaluated at the test's literal
   arguments and differ (`x + 1` to `0` at 4).
 
+An assertion that compares a call named like the function with another constant
+of the same kind (`Some(3)` against `None`, `"hello"` against `""`) fails on the
+new version, so it keeps the reading it had before this rule.
+
 A constant is an integer, `bool`, `char` or string literal, `None`, `()`, an
 empty `String` or list, or one of these inside `Some`, `Ok` or `Err`.
 `"x".into()`, `.to_string()`, `.to_owned()`, `String::from` and

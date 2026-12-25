@@ -82,6 +82,10 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// #9870: a Result.map callback runs only on Ok. Token coincidence in
     /// an unrelated assertion cannot establish that callback's observation.
     pub(in crate::analysis) owner_return_pin_required: bool,
+    /// #21004: an assertion that compares the owner's own result with another
+    /// constant than the one the whole new body is. It fails on the new
+    /// version, so `owner_return_pin_required` does not apply to it.
+    pub(in crate::analysis) expects_another_constant: &'a dyn Fn(&OracleFact) -> bool,
     /// Exact wrapper assertion observing the boundary of a private boolean
     /// whole-return tail (#9849). Separate from direct owner-pin credit.
     pub(in crate::analysis) wrapper_return_pin: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
@@ -296,6 +300,7 @@ fn reveal_evidence_closed_constant(
         &ReturnOracleAdmission {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
+            expects_another_constant: &|_| false,
             returned_closure_pin_required: false,
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
@@ -361,6 +366,7 @@ fn reveal_evidence_with_exit(
             recording_double_observed: &|_, _| false,
             assertion_has_known_implicit_observer: &|_, _| None,
             owner_return_pin_required: false,
+            expects_another_constant: &|_| false,
             returned_closure_pin_required: false,
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
@@ -444,6 +450,7 @@ fn reveal_evidence_proximity_reach_pinning(
         &ReturnOracleAdmission {
             recording_double_observed: &|_, _| false,
             owner_return_pin_required: false,
+            expects_another_constant: &|_| false,
             returned_closure_pin_required: false,
             owner_is_free_function: false,
             owner_return_pin: &|_, _| false,
@@ -5419,6 +5426,8 @@ fn analyze_related_assertions(
                 && !invokes_opaque_macro(&test.body)
                 && implicit_observer != Some(true));
 
+            let pin_required = return_admission.owner_return_pin_required
+                && !(return_admission.expects_another_constant)(assertion);
             // #4478: whether this `assert_eq!` pins the owner's whole return
             // value through a call that names the owner. The owner-side and
             // test-side identity gates live in `owner_pin`; the family and
@@ -6159,7 +6168,7 @@ fn analyze_related_assertions(
                                             && !effect_side_owner_dependent
                                             && !effect_operands_owner_independent
                                             && effect_observation == EffectObservation::Possible))))))
-                    && (!return_admission.owner_return_pin_required
+                    && (!pin_required
                         || owner_return_pin_holds(
                             &match_context,
                             assertion,
@@ -6255,9 +6264,9 @@ fn analyze_related_assertions(
                     relation_confidence,
                     miss: (constant_receipt
                         || owner_value_masked
-                        || ((!effect_kind_confirms || return_admission.owner_return_pin_required)
+                        || ((!effect_kind_confirms || pin_required)
                             && !observation_confirmed
-                            && (return_admission.owner_return_pin_required
+                            && (pin_required
                                 || effect_observer_confirms(assertion)
                                 || implicit_observer == Some(false))))
                     .then_some(RelatedTestMiss::ObservationUnconfirmed),
