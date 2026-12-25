@@ -80,6 +80,9 @@ pub(super) struct MountedDeclaration {
     pub(super) inline_names: Vec<String>,
     /// The `#[path = "..."]` literal on the declaration, when present.
     pub(super) path_literal: Option<String>,
+    /// The declaration, or an inline module around it, carries a `#[cfg]`
+    /// that no test build satisfies.
+    pub(super) absent_from_test_build: bool,
 }
 
 impl MountedDeclaration {
@@ -209,6 +212,10 @@ impl ParentModule {
                 scopes,
                 inline_names,
                 path_literal,
+                absent_from_test_build: node
+                    .ancestors()
+                    .filter_map(ast::Module::cast)
+                    .any(|module| cfg_absent_in_test(&module)),
             });
         }
         Some(((*root).clone(), declarations))
@@ -515,6 +522,104 @@ fn binds_outside_enum(module: &ParentModule, query: &ParentQuery<'_>) -> bool {
                 })
                 && !(matches!(root, "std" | "core" | "alloc") && (extern_root || !rebound(root)))
         })
+}
+
+/// Whether an item is provably absent from a test build: one of its
+/// `#[cfg]`s is false whatever the platform and features are, as
+/// `#[cfg(any())]` and `#[cfg(not(test))]` are. A gate that `test` alone
+/// does not decide (`unix`, a feature) proves nothing, so the item counts as
+/// one that may be present (#20074).
+fn cfg_absent_in_test(item: &impl HasAttrs) -> bool {
+    item.attrs().any(|attr| {
+        // Comments are left out: a comma or a `not(test)` in one is not part
+        // of the gate.
+        let text: String = attr
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| !matches!(token.kind(), SyntaxKind::COMMENT | SyntaxKind::WHITESPACE))
+            .map(|token| token.text().to_string())
+            .collect();
+        text.strip_prefix("#[cfg(")
+            .and_then(|rest| rest.strip_suffix(")]"))
+            .is_some_and(|gate| cfg_value_in_test(gate) == Some(false))
+    })
+}
+
+/// The value of a `#[cfg]` expression in a test build, when it is provable
+/// from `test` alone: `Some(true)`, `Some(false)`, or `None` when another
+/// name or a `key = "value"` option decides it.
+fn cfg_value_in_test(expr: &str) -> Option<bool> {
+    let expr = expr.trim();
+    for (operator, empty_value) in [("any", Some(false)), ("all", Some(true))] {
+        if let Some(inner) = cfg_call_args(expr, operator) {
+            if inner.trim().is_empty() {
+                return empty_value;
+            }
+            let values: Vec<Option<bool>> = split_cfg_args(inner)
+                .iter()
+                .map(|arg| cfg_value_in_test(arg))
+                .collect();
+            return if operator == "any" {
+                if values.contains(&Some(true)) {
+                    Some(true)
+                } else if values.contains(&None) {
+                    None
+                } else {
+                    Some(false)
+                }
+            } else if values.contains(&Some(false)) {
+                Some(false)
+            } else if values.iter().any(|value| value.is_none()) {
+                None
+            } else {
+                Some(true)
+            };
+        }
+    }
+    if let Some(inner) = cfg_call_args(expr, "not") {
+        return cfg_value_in_test(inner).map(|value| !value);
+    }
+    if expr.contains('=') {
+        return None;
+    }
+    if expr == "test" {
+        return Some(true);
+    }
+    None
+}
+
+/// The argument text of `any(..)`, `all(..)` or `not(..)` when `expr` is
+/// exactly that call.
+fn cfg_call_args<'a>(expr: &'a str, operator: &str) -> Option<&'a str> {
+    let inner = expr.strip_prefix(operator)?.trim_start();
+    let inner = inner.strip_prefix('(')?;
+    inner.strip_suffix(')')
+}
+
+/// The top-level comma-separated arguments of a `cfg` expression list.
+fn split_cfg_args(inner: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut start = 0usize;
+    for (at, ch) in inner.char_indices() {
+        match ch {
+            '"' => in_string = !in_string,
+            '(' if !in_string => depth += 1,
+            ')' if !in_string => depth = depth.saturating_sub(1),
+            ',' if !in_string && depth == 0 => {
+                args.push(inner[start..at].trim().to_string());
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = inner[start..].trim();
+    if !tail.is_empty() {
+        args.push(tail.to_string());
+    }
+    args
 }
 
 /// The `#[path = "..."]` literal on a parsed module declaration, when present.

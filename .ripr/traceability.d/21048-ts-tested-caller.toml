@@ -1,0 +1,24 @@
+# Registers the tested-caller pair (#21048) under RIPR-SPEC-0243 and the corpus.
+[[extend]]
+id = "RIPR-SPEC-0243"
+fixtures = [
+  "fixtures/typescript_blind_test_with_tested_caller",
+  "fixtures/typescript_blind_test_with_untested_caller",
+]
+tests = [
+  "crates/ripr/tests/typescript_tested_caller.rs::a_tested_caller_makes_a_blind_direct_test_unknown",
+  "crates/ripr/tests/typescript_tested_caller.rs::a_rule_after_the_ladder_steps_back_for_a_tested_caller",
+  "crates/ripr/tests/typescript_tested_caller.rs::without_a_tested_caller_the_gap_stays",
+  "crates/ripr/tests/typescript_tested_caller.rs::a_direct_test_that_notices_keeps_its_credit",
+  "crates/ripr/tests/typescript_tested_caller.rs::a_projected_read_steps_back_for_a_tested_caller",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/related_tests.rs::tested_callers",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_blind_test_with_tested_caller",
+  "fixtures/typescript_blind_test_with_untested_caller",
+]
