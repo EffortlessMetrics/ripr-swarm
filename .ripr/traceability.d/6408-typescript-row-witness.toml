@@ -1,11 +1,13 @@
 [[extend]]
 id = "RIPR-SPEC-0204"
 tests = [
+  "crates/ripr/src/analysis/language/typescript/row_miss_tests/witness_parity_tests.rs::only_the_exact_boundary_row_witnesses_the_change",
   "crates/ripr/src/analysis/language/typescript/row_miss_tests/witness_parity_tests.rs::split_predicate_rows_survive_source_and_projection_reordering",
 ]
 
 [[extend]]
 id = "RIPR-SPEC-0224"
 tests = [
+  "crates/ripr/src/analysis/language/typescript/row_miss_tests/witness_parity_tests.rs::only_the_exact_boundary_row_witnesses_the_change",
   "crates/ripr/src/analysis/language/typescript/row_miss_tests/witness_parity_tests.rs::split_predicate_rows_survive_source_and_projection_reordering",
 ]
