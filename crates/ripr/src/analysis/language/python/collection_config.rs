@@ -1163,6 +1163,8 @@ struct IniRules {
     python_functions: Option<Vec<String>>,
     testpaths: Option<Vec<String>>,
     norecursedirs: Option<Vec<String>>,
+    /// `filterwarnings` holds an `error` entry, or `addopts` a `-W`.
+    warnings_filtered: bool,
     ignore: Vec<String>,
     ignore_glob: Vec<String>,
     unevaluated: bool,
@@ -1172,8 +1174,6 @@ struct IniRules {
     /// `addopts` contains `--runxfail`: an `xfail` mark is ignored and the
     /// test reports like any other (#17845 review).
     runxfail: bool,
-    /// `filterwarnings` holds an `error` entry, or `addopts` a `-W`.
-    warnings_filtered: bool,
 }
 
 impl IniRules {
@@ -1221,17 +1221,17 @@ impl IniRules {
                 }
                 "python_files" => &mut rules.python_files,
                 "python_classes" => &mut rules.python_classes,
-                "python_functions" => &mut rules.python_functions,
-                "testpaths" => &mut rules.testpaths,
-                "norecursedirs" => &mut rules.norecursedirs,
                 "filterwarnings" => {
-                    rules.warnings_filtered = words.is_none_or(|words| {
+                    rules.warnings_filtered |= words.is_none_or(|words| {
                         words
                             .iter()
                             .any(|word| word.trim_start().starts_with("error"))
                     });
                     continue;
                 }
+                "python_functions" => &mut rules.python_functions,
+                "testpaths" => &mut rules.testpaths,
+                "norecursedirs" => &mut rules.norecursedirs,
                 "addopts" => {
                     match words {
                         Some(words) => rules.scan_addopts(&words),
@@ -1293,9 +1293,6 @@ impl IniRules {
             if word.starts_with("-o") || word.starts_with("--override-ini") {
                 self.unknown_import_path = true;
             }
-            if word.starts_with("-W") || word.starts_with("--pythonwarnings") {
-                self.warnings_filtered = true;
-            }
             if let Some(long) = word.strip_prefix("--") {
                 let (name, inline) = match long.split_once('=') {
                     Some((name, value)) => (format!("--{name}"), Some(value.to_string())),
@@ -1350,6 +1347,9 @@ impl IniRules {
                 self.unevaluated = true;
             }
         }
+        self.warnings_filtered |= words
+            .iter()
+            .any(|word| word.starts_with("-W") || word.starts_with("--pythonwarnings"));
     }
 
     fn file_exclusion(&self, relative: &str) -> Option<&'static str> {

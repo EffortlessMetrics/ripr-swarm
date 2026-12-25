@@ -1363,6 +1363,12 @@ fn a_configuration_that_may_fail_on_warnings_is_recorded_on_the_test() -> Result
             true,
         ),
         (
+            "warn-addopts-and-ini",
+            "pytest.ini",
+            "[pytest]\naddopts = -W error\nfilterwarnings =\n    ignore::DeprecationWarning\n",
+            true,
+        ),
+        (
             "warn-override",
             "pytest.ini",
             "[pytest]\naddopts = -o filterwarnings=error\n",
