@@ -19584,7 +19584,9 @@ Field contract:
 - `packets[].nearest_strong_test_to_imitate` — first ranked related
   test with `oracle_strength: "strong"`, or `null` when no strong
   related test is visible. This is an imitation target, not a
-  requirement to clone that test.
+  requirement to clone that test. When `relation_reason` does not say that
+  the test calls the changed function, `reason` says so and asks to copy only
+  the form of its assertion.
 - `packets[].evidence` — per-stage `StageState` strings.
 - `packets[].observed_values` — literal scalars seen in owner-call
   arguments across related tests.
