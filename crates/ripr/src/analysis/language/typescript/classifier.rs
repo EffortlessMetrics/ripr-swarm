@@ -12988,6 +12988,10 @@ fn classify_resolved_owner_once(
     // and that reach reads unknown, as it does when it is the only one.
     let callers_may_notice =
         !context.tested_callers.is_empty() || context.cross_module_fan_in_limited;
+    // A constant has readers, not callers: the test that pins its new value
+    // keeps the remedy that names it.
+    let is_constant = matches!(owner.owner_kind, OwnerKind::ModuleFunction)
+        && super::probe_shape::module_scalar_constant_literal(line_text).is_some();
     let mut tested_caller_unknown = static_limit.is_none()
         && matches!(verdict.class, ExposureClass::WeaklyExposed)
         && (ladder_exposed
@@ -12997,6 +13001,7 @@ fn classify_resolved_owner_once(
             || !loose_demoted.is_empty()
             || !binding_demoted.tests.is_empty()
             || error_facts.reads_moved_error_keys())
+        && !is_constant
         && callers_may_notice;
     if tested_caller_unknown {
         ts_leave_to_tested_callers(&mut verdict, &owner.name, &context.tested_callers);
@@ -13278,8 +13283,10 @@ fn classify_resolved_owner_once(
                 && weak
                 && context.single_line_replacement
                 && ts_selected_switch_return(&post_ladder_context))
-            // Both versions were run: what the tested inputs do is known.
-            && (shape.behavior_neutral || !inputs_hide_change)
+            // What the tested inputs show is known: both versions were run, or
+            // the read drops the difference whether or not the line runs.
+            && (shape.behavior_neutral
+                || !(inputs_hide_change || projected_read_hides_change))
         {
             verdict.class = ExposureClass::InfectionUnknown;
             verdict.observe_state = StageState::Unknown;
