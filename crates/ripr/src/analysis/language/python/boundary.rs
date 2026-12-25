@@ -559,7 +559,7 @@ fn boundary_evidence_from_test_calls(
             }))
         .then_some(walk)
     });
-    // Calls an earlier condition keeps from the changed one (#20517).
+    // Calls another condition keeps from the changed one (#20517).
     let mut unreached: Vec<CallRow> = Vec::new();
     let mut boundary_is_reachable = true;
     if let (Some((left, right)), Some(source)) = (&operands, owner_source) {
@@ -615,7 +615,7 @@ fn boundary_evidence_from_test_calls(
                             discriminator: discriminator.filter(|_| boundary_is_reachable),
                             observed_values: Vec::new(),
                             reason: format!(
-                                "no strong related test call to `{}` that static evidence can read gets to the changed boundary of `{condition}`: an earlier condition decides the result for each of them",
+                                "no strong related test call to `{}` that static evidence can read gets to the changed boundary of `{condition}`: another condition decides the result for each of them",
                                 owner.name
                             ),
                         });
@@ -1265,8 +1265,14 @@ fn boundary_evidence_from_test_calls(
             }
             _ => format!("{left} equal to {right}"),
         };
+        // A call the guards send away may still pass equal operands.
+        let kept = if unreached.is_empty() {
+            ""
+        } else {
+            " that gets to the changed condition"
+        };
         format!(
-            "No strong related test call places {place}{constants}; {}",
+            "No strong related test call{kept} places {place}{constants}; {}",
             observed_lists.join("; ")
         )
     };

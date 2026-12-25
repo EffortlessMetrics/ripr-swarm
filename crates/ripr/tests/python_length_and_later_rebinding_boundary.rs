@@ -880,3 +880,61 @@ fn an_operator_call_keeps_its_verdict_below_a_guard() -> Result<(), String> {
     assert_eq!(class(&found), "exposed", "{}", missing(&found));
     Ok(())
 }
+
+/// `value < 5` -> `value >= 5` changes every result, so a call off the
+/// boundary already notices the edit.
+#[test]
+fn an_edit_seen_away_from_the_boundary_keeps_the_verdict() -> Result<(), String> {
+    for (before, after) in [
+        ("if flag and value < 5", "if flag and value >= 5"),
+        ("if flag and value == 5", "if flag and value > 5"),
+        ("if flag and value <= 5", "if flag and value > 5"),
+    ] {
+        let source = format!(
+            "def pick(value, flag=True):\n    if value is None:\n        return None\n    {after}:\n        value = 0\n        return \"big\"\n    return \"small\"\n"
+        );
+        for elif in [false, true] {
+            let (source, before, after) = if elif {
+                (
+                    source.replace(
+                        &format!("    {after}:"),
+                        &format!("    if value == 1:\n        value = 1\n    el{after}:"),
+                    ),
+                    format!("    el{before}:"),
+                    format!("    el{after}:"),
+                )
+            } else {
+                (
+                    source.clone(),
+                    format!("    {before}:"),
+                    format!("    {after}:"),
+                )
+            };
+            let found = finding(&source, &before, &after, &asserts(&[("9", "big")]))?;
+            assert_eq!(class(&found), "exposed", "{after}: {}", missing(&found));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_gap_message_is_true_of_the_calls_kept_from_the_comparison() -> Result<(), String> {
+    // The guard sends the equal call away, and the others miss the bound.
+    let found = floor_edit(TWO, &asserts(&[("2, floor=2", "two"), ("3, floor=2", "3")]))?;
+    let text = missing(&found);
+    assert!(
+        text.contains("test call that gets to the changed condition places value equal to floor"),
+        "{text}"
+    );
+    // A later operand decides here.
+    let source = "def pick(value, flag=True):\n    if value is None:\n        return None\n    if value >= 5 and flag:\n        value = 0\n        return \"big\"\n    return \"small\"\n";
+    let found = finding(
+        source,
+        "    if value > 5 and flag:",
+        "    if value >= 5 and flag:",
+        &asserts(&[("5, False", "small")]),
+    )?;
+    let text = missing(&found);
+    assert!(text.contains("another condition decides"), "{text}");
+    Ok(())
+}

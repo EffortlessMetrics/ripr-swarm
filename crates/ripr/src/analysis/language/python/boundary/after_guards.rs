@@ -60,7 +60,8 @@ pub(super) fn split(
 ) -> Option<Reach> {
     let old = conjuncts(old_line_text?)?;
     let new = conjuncts(line_text)?;
-    let (edited, same_sides) = edited_comparison(&old, &new)?;
+    let (edited, old_op) = edited_comparison(&old, &new)?;
+    let same_sides = old_op.is_some();
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<module>"), owner_source) else {
         return None;
     };
@@ -85,7 +86,16 @@ pub(super) fn split(
         boundary_is_reachable: false,
     };
     for row in rows {
-        let calls = match reads.gets_to(&place, edited, row) {
+        let reaches = reads.gets_to(&place, edited, row);
+        // `n < 5` -> `n >= 5` also differs away from the boundary. A call that
+        // sees the edit there leaves no equal input to ask for, so the
+        // limitation keeps the test's own verdict.
+        if reaches == Some(true)
+            && old_op.is_some_and(|old_op| reads.differs_off_equality(&place, edited, old_op, row))
+        {
+            return None;
+        }
+        let calls = match reaches {
             Some(true) => &mut reach.reaching,
             Some(false) => &mut reach.unreached,
             None => &mut reach.unknown,
@@ -109,10 +119,23 @@ pub(super) fn split(
 }
 
 /// One part of a header as written, and for a single comparison its two sides
-/// and whether it holds when they are equal.
+/// and its operator.
 struct Conjunct {
     text: String,
-    comparison: Option<([String; 2], bool)>,
+    comparison: Option<([String; 2], &'static str)>,
+}
+
+/// The equality and order operators this reading follows.
+fn operator(op: &CmpOp) -> Option<&'static str> {
+    match op {
+        CmpOp::Eq => Some("=="),
+        CmpOp::NotEq => Some("!="),
+        CmpOp::Lt => Some("<"),
+        CmpOp::LtE => Some("<="),
+        CmpOp::Gt => Some(">"),
+        CmpOp::GtE => Some(">="),
+        _ => None,
+    }
 }
 
 /// The operands of the `and` a one-line `if` / `elif` header tests (or its one
@@ -144,13 +167,8 @@ fn conjuncts(line: &str) -> Option<Vec<Conjunct>> {
         let comparison = match operand {
             Expr::Compare(compare) => match (compare.ops.as_slice(), &compare.comparators[..]) {
                 ([op], [right]) => {
-                    let holds_at_equality = match op {
-                        CmpOp::Eq | CmpOp::LtE | CmpOp::GtE => Some(true),
-                        CmpOp::NotEq | CmpOp::Lt | CmpOp::Gt => Some(false),
-                        _ => None,
-                    };
                     let sides = [written(&compare.left)?, written(right)?];
-                    holds_at_equality.map(|holds| (sides, holds))
+                    operator(op).map(|op| (sides, op))
                 }
                 _ => None,
             },
@@ -174,8 +192,8 @@ fn and_operands(condition: &Expr) -> Vec<&Expr> {
 /// The place, among the operands, of the one comparison the edit changed. An
 /// edit that keeps the operands has to change the result where they are equal:
 /// `n == 5` -> `n >= 5` does not, so an input there says nothing about it.
-/// Also whether the edit keeps the operands.
-fn edited_comparison(old: &[Conjunct], new: &[Conjunct]) -> Option<(usize, bool)> {
+/// Also the old operator when the edit keeps the operands.
+fn edited_comparison(old: &[Conjunct], new: &[Conjunct]) -> Option<(usize, Option<&'static str>)> {
     if old.len() != new.len() {
         return None;
     }
@@ -185,12 +203,16 @@ fn edited_comparison(old: &[Conjunct], new: &[Conjunct]) -> Option<(usize, bool)
         .enumerate()
         .filter(|(_, (old, new))| old.text != new.text);
     let (index, (old, new)) = changed.next()?;
-    let ((old_sides, old_holds), (new_sides, new_holds)) =
+    let ((old_sides, old_op), (new_sides, new_op)) =
         (old.comparison.as_ref()?, new.comparison.as_ref()?);
-    if changed.next().is_some() || (old_sides == new_sides && old_holds == new_holds) {
+    let holds_at_equality = |op: &str| matches!(op, "==" | "<=" | ">=");
+    let same_sides = old_sides == new_sides;
+    if changed.next().is_some()
+        || (same_sides && holds_at_equality(old_op) == holds_at_equality(new_op))
+    {
         return None;
     }
-    Some((index.checked_sub(1)?, old_sides == new_sides))
+    Some((index.checked_sub(1)?, same_sides.then_some(*old_op)))
 }
 
 /// The changed condition in the parsed owner.
@@ -313,6 +335,33 @@ impl Reads<'_> {
         Some(true)
     }
 
+    /// Whether the call gives the old and the new edited comparison different
+    /// results with unequal sides.
+    fn differs_off_equality(
+        &self,
+        place: &Place<'_>,
+        edited: usize,
+        old_op: &str,
+        row: &CallRow,
+    ) -> bool {
+        let Some(Expr::Compare(new)) = and_operands(place.condition).get(edited).copied() else {
+            return false;
+        };
+        let ([op], [right]) = (new.ops.as_slice(), new.comparators.as_slice()) else {
+            return false;
+        };
+        let (Some(new_op), Some(left), Some(right)) = (
+            operator(op),
+            self.value(&new.left, row),
+            self.value(right, row),
+        ) else {
+            return false;
+        };
+        let result = |op: &str| compare_literal_values(&left, op, &right);
+        result("==") == Some(false)
+            && matches!((result(old_op), result(new_op)), (Some(old), Some(new)) if old != new)
+    }
+
     fn holds(&self, condition: &Expr, row: &CallRow) -> Option<bool> {
         match condition {
             Expr::BoolOp(found) => {
@@ -335,13 +384,7 @@ impl Reads<'_> {
                 let op = match op {
                     CmpOp::Is if right == "None" => return Some(left == "None"),
                     CmpOp::IsNot if right == "None" => return Some(left != "None"),
-                    CmpOp::Eq => "==",
-                    CmpOp::NotEq => "!=",
-                    CmpOp::Lt => "<",
-                    CmpOp::LtE => "<=",
-                    CmpOp::Gt => ">",
-                    CmpOp::GtE => ">=",
-                    _ => return None,
+                    _ => operator(op)?,
                 };
                 compare_literal_values(&left, op, &right)
             }

@@ -2219,9 +2219,10 @@ it. When every strong call the reader recognizes is read and known not to get
 there, the boundary is missing. A missing boundary names the equal operands as the input to add only
 when the edit keeps both operands and one of the calls would get to the
 comparison with them equal, because a guard may send exactly that input away.
-When no call is known to get there and one may, or when the edit's two comparisons agree
-where their unchanged operands are equal (`n == 5` to `n >= 5`), the limitation
-stays.
+When no call is known to get there and one may, when the edit's two comparisons agree
+where their unchanged operands are equal (`n == 5` to `n >= 5`), or when a call
+that gets there already gives them different results with unequal operands
+(`n < 5` to `n >= 5`), the limitation stays.
 
 A condition that is exactly one `<`, `<=`, `>` or `>=` between `len(name)` and
 an integer literal is placed by the number of items each strong call passes
