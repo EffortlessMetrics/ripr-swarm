@@ -1389,6 +1389,12 @@ strong:
   a missing expectation, a promise argument and `t.notThrows` /
   `t.notThrowsAsync` stay `broad_error` / weak. (Amended 2026-10-26, #10400.)
 
+A changed `throw` or rejection that stays weak with no named missing check gets
+an error-shaped next step, never `toBe` / `toEqual` (#21337). With a related
+error assertion, it says to check by hand whether that test already notices the
+change; without one, it asks for a test that makes the line run and asserts the
+exact error. The class does not change.
+
 Rule 4's message-only guard applies to all of them: on a message-only
 change, a chai string (also the message of a chai class and message
 check) must be a substring of exactly one of the old and new messages (as
