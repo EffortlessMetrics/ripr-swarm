@@ -1725,7 +1725,7 @@
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"yes","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach matches_caret: test_any, test_basic, test_caret", "infection unknown: Related tests pass no literal ripr can compare with the changed boundary [0] (inputs are strings, computed values or fixtures); activation/infection is unknown, and if a test input drives the compared value, one that sits exactly on the boundary would settle it", "propagation unknown: Propagation unknown: the related tests reach `matches_caret` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator not established (infection_unknown); related oracle: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: ver.minor >= minor (line 145)", "related test tests/test_version_req.rs:321 test_any uses weak relational check oracle: assert!(req.matches(&parsed), \"did not match {}\", string);", "related test tests/test_version_req.rs:38 test_basic uses weak relational check oracle: assert!(req.matches(&parsed), \"did not match {}\", string);", "related test tests/test_version_req.rs:203 test_caret uses weak relational check oracle: assert!(req.matches(&parsed), \"did not match {}\", string);", "related test tests/test_version_req.rs:408 test_cargo3202 uses weak relational check oracle: assert!(req.matches(&parsed), \"did not match {}\", string);", "related test tests/test_version_req.rs:52 test_exact uses weak relational check oracle: assert!(req.matches(&parsed), \"did not match {}\", string);", "source assertion argument value \"did not match {}\" at line 25", "source assertion argument value \"matched {}\" at line 33"],
+      "evidence_path": ["reach yes: Related tests appear to reach matches_caret: test_any, test_basic, test_caret", "infection unknown: Related tests pass no literal ripr can compare with the changed boundary [0] (inputs are strings, computed values or fixtures); activation/infection is unknown, and if a test input drives the compared value, one that sits exactly on the boundary would settle it", "propagation unknown: Propagation unknown: the related tests reach `matches_caret` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator not established (infection_unknown); related oracle: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: ver.minor >= minor (line 145)", "related test tests/test_version_req.rs:321 test_any uses no oracle", "related test tests/test_version_req.rs:38 test_basic uses no oracle", "related test tests/test_version_req.rs:203 test_caret uses no oracle", "related test tests/test_version_req.rs:408 test_cargo3202 uses no oracle", "related test tests/test_version_req.rs:52 test_exact uses no oracle", "source assertion argument value \"did not match {}\" at line 25", "source assertion argument value \"matched {}\" at line 33"],
       "flow_sinks": [
         {"kind":"return_value","text":"ver.minor >= minor","line":145}
       ],
@@ -1765,77 +1765,91 @@
       ],
       "missing_discriminators": [
       ],
-      "related_tests_total": 23,
+      "related_tests_total": 13,
       "related_tests": [
         {
           "name": "test_any",
           "file": "tests/test_version_req.rs",
           "line": 321,
-          "oracle_strength": "weak",
-          "oracle_kind": "relational_check",
-          "oracle": "assert!(req.matches(&parsed), \"did not match {}\", string);",
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
           "relation_reason": "helper_owner_call",
-          "relation_confidence": "high"
+          "relation_confidence": "high",
+          "miss": "assertion_admission_unproven",
+          "why": "assertion admission unproven: ripr could not establish that this assertion counts here"
         },
         {
           "name": "test_basic",
           "file": "tests/test_version_req.rs",
           "line": 38,
-          "oracle_strength": "weak",
-          "oracle_kind": "relational_check",
-          "oracle": "assert!(req.matches(&parsed), \"did not match {}\", string);",
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
           "relation_reason": "helper_owner_call",
-          "relation_confidence": "high"
+          "relation_confidence": "high",
+          "miss": "assertion_admission_unproven",
+          "why": "assertion admission unproven: ripr could not establish that this assertion counts here"
         },
         {
           "name": "test_caret",
           "file": "tests/test_version_req.rs",
           "line": 203,
-          "oracle_strength": "weak",
-          "oracle_kind": "relational_check",
-          "oracle": "assert!(req.matches(&parsed), \"did not match {}\", string);",
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
           "relation_reason": "helper_owner_call",
-          "relation_confidence": "high"
+          "relation_confidence": "high",
+          "miss": "assertion_admission_unproven",
+          "why": "assertion admission unproven: ripr could not establish that this assertion counts here"
         },
         {
           "name": "test_cargo3202",
           "file": "tests/test_version_req.rs",
           "line": 408,
-          "oracle_strength": "weak",
-          "oracle_kind": "relational_check",
-          "oracle": "assert!(req.matches(&parsed), \"did not match {}\", string);",
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
           "relation_reason": "helper_owner_call",
-          "relation_confidence": "high"
+          "relation_confidence": "high",
+          "miss": "assertion_admission_unproven",
+          "why": "assertion admission unproven: ripr could not establish that this assertion counts here"
         },
         {
           "name": "test_exact",
           "file": "tests/test_version_req.rs",
           "line": 52,
-          "oracle_strength": "weak",
-          "oracle_kind": "relational_check",
-          "oracle": "assert!(req.matches(&parsed), \"did not match {}\", string);",
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
           "relation_reason": "helper_owner_call",
-          "relation_confidence": "high"
+          "relation_confidence": "high",
+          "miss": "assertion_admission_unproven",
+          "why": "assertion admission unproven: ripr could not establish that this assertion counts here"
         },
         {
           "name": "test_greater_than",
           "file": "tests/test_version_req.rs",
           "line": 79,
-          "oracle_strength": "weak",
-          "oracle_kind": "relational_check",
-          "oracle": "assert!(req.matches(&parsed), \"did not match {}\", string);",
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
           "relation_reason": "helper_owner_call",
-          "relation_confidence": "high"
+          "relation_confidence": "high",
+          "miss": "assertion_admission_unproven",
+          "why": "assertion admission unproven: ripr could not establish that this assertion counts here"
         },
         {
           "name": "test_less_than",
           "file": "tests/test_version_req.rs",
           "line": 95,
-          "oracle_strength": "weak",
-          "oracle_kind": "relational_check",
-          "oracle": "assert!(req.matches(&parsed), \"did not match {}\", string);",
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
           "relation_reason": "helper_owner_call",
-          "relation_confidence": "high"
+          "relation_confidence": "high",
+          "miss": "assertion_admission_unproven",
+          "why": "assertion admission unproven: ripr could not establish that this assertion counts here"
         },
         {
           "name": "test_multiple",
@@ -1849,8 +1863,8 @@
         }
       ],
       "stop_reasons": ["infection_evidence_unknown"],
-      "oracle_kind": "relational_check",
-      "oracle_strength": "weak",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see which side of the changed condition they exercise, then name an input that would exercise the other side. ripr.toml does not support fixture/builder value mappings. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown.",
       "suggested_next_action": "Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see which side of the changed condition they exercise, then name an input that would exercise the other side. ripr.toml does not support fixture/builder value mappings. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown.",
       "language": "rust",
@@ -1895,7 +1909,7 @@
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"yes","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach matches_caret: test_any, test_basic, test_caret", "infection unknown: Predicate compares `ver.minor` with `minor`, and ripr can read no literal or same-file constant for either, so it cannot tell which side of the boundary a test reaches (a value taken from a test input, the runtime or a random draw is not decidable statically; a test input that makes the two equal would settle it)", "propagation unknown: Propagation unknown: the related tests reach `matches_caret` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator not established (infection_unknown); related oracle: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: ver.minor >= minor (line 145)", "related test tests/test_version_req.rs:321 test_any uses weak relational check oracle: assert!(req.matches(&parsed), \"did not match {}\", string);", "related test tests/test_version_req.rs:38 test_basic uses weak relational check oracle: assert!(req.matches(&parsed), \"did not match {}\", string);", "related test tests/test_version_req.rs:203 test_caret uses weak relational check oracle: assert!(req.matches(&parsed), \"did not match {}\", string);", "related test tests/test_version_req.rs:408 test_cargo3202 uses weak relational check oracle: assert!(req.matches(&parsed), \"did not match {}\", string);", "related test tests/test_version_req.rs:52 test_exact uses weak relational check oracle: assert!(req.matches(&parsed), \"did not match {}\", string);", "source assertion argument value \"did not match {}\" at line 25", "source assertion argument value \"matched {}\" at line 33"],
+      "evidence_path": ["reach yes: Related tests appear to reach matches_caret: test_any, test_basic, test_caret", "infection unknown: Predicate compares `ver.minor` with `minor`, and ripr can read no literal or same-file constant for either, so it cannot tell which side of the boundary a test reaches (a value taken from a test input, the runtime or a random draw is not decidable statically; a test input that makes the two equal would settle it)", "propagation unknown: Propagation unknown: the related tests reach `matches_caret` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator not established (infection_unknown); related oracle: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: ver.minor >= minor (line 145)", "related test tests/test_version_req.rs:321 test_any uses no oracle", "related test tests/test_version_req.rs:38 test_basic uses no oracle", "related test tests/test_version_req.rs:203 test_caret uses no oracle", "related test tests/test_version_req.rs:408 test_cargo3202 uses no oracle", "related test tests/test_version_req.rs:52 test_exact uses no oracle", "source assertion argument value \"did not match {}\" at line 25", "source assertion argument value \"matched {}\" at line 33"],
       "flow_sinks": [
         {"kind":"return_value","text":"ver.minor >= minor","line":145}
       ],
@@ -1935,92 +1949,108 @@
       ],
       "missing_discriminators": [
       ],
-      "related_tests_total": 20,
+      "related_tests_total": 11,
       "related_tests": [
         {
           "name": "test_any",
           "file": "tests/test_version_req.rs",
           "line": 321,
-          "oracle_strength": "weak",
-          "oracle_kind": "relational_check",
-          "oracle": "assert!(req.matches(&parsed), \"did not match {}\", string);",
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
           "relation_reason": "helper_owner_call",
-          "relation_confidence": "high"
+          "relation_confidence": "high",
+          "miss": "assertion_admission_unproven",
+          "why": "assertion admission unproven: ripr could not establish that this assertion counts here"
         },
         {
           "name": "test_basic",
           "file": "tests/test_version_req.rs",
           "line": 38,
-          "oracle_strength": "weak",
-          "oracle_kind": "relational_check",
-          "oracle": "assert!(req.matches(&parsed), \"did not match {}\", string);",
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
           "relation_reason": "helper_owner_call",
-          "relation_confidence": "high"
+          "relation_confidence": "high",
+          "miss": "assertion_admission_unproven",
+          "why": "assertion admission unproven: ripr could not establish that this assertion counts here"
         },
         {
           "name": "test_caret",
           "file": "tests/test_version_req.rs",
           "line": 203,
-          "oracle_strength": "weak",
-          "oracle_kind": "relational_check",
-          "oracle": "assert!(req.matches(&parsed), \"did not match {}\", string);",
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
           "relation_reason": "helper_owner_call",
-          "relation_confidence": "high"
+          "relation_confidence": "high",
+          "miss": "assertion_admission_unproven",
+          "why": "assertion admission unproven: ripr could not establish that this assertion counts here"
         },
         {
           "name": "test_cargo3202",
           "file": "tests/test_version_req.rs",
           "line": 408,
-          "oracle_strength": "weak",
-          "oracle_kind": "relational_check",
-          "oracle": "assert!(req.matches(&parsed), \"did not match {}\", string);",
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
           "relation_reason": "helper_owner_call",
-          "relation_confidence": "high"
+          "relation_confidence": "high",
+          "miss": "assertion_admission_unproven",
+          "why": "assertion admission unproven: ripr could not establish that this assertion counts here"
         },
         {
           "name": "test_exact",
           "file": "tests/test_version_req.rs",
           "line": 52,
-          "oracle_strength": "weak",
-          "oracle_kind": "relational_check",
-          "oracle": "assert!(req.matches(&parsed), \"did not match {}\", string);",
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
           "relation_reason": "helper_owner_call",
-          "relation_confidence": "high"
+          "relation_confidence": "high",
+          "miss": "assertion_admission_unproven",
+          "why": "assertion admission unproven: ripr could not establish that this assertion counts here"
         },
         {
           "name": "test_greater_than",
           "file": "tests/test_version_req.rs",
           "line": 79,
-          "oracle_strength": "weak",
-          "oracle_kind": "relational_check",
-          "oracle": "assert!(req.matches(&parsed), \"did not match {}\", string);",
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
           "relation_reason": "helper_owner_call",
-          "relation_confidence": "high"
+          "relation_confidence": "high",
+          "miss": "assertion_admission_unproven",
+          "why": "assertion admission unproven: ripr could not establish that this assertion counts here"
         },
         {
           "name": "test_less_than",
           "file": "tests/test_version_req.rs",
           "line": 95,
-          "oracle_strength": "weak",
-          "oracle_kind": "relational_check",
-          "oracle": "assert!(req.matches(&parsed), \"did not match {}\", string);",
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
           "relation_reason": "helper_owner_call",
-          "relation_confidence": "high"
+          "relation_confidence": "high",
+          "miss": "assertion_admission_unproven",
+          "why": "assertion admission unproven: ripr could not establish that this assertion counts here"
         },
         {
           "name": "test_multiple",
           "file": "tests/test_version_req.rs",
           "line": 119,
-          "oracle_strength": "weak",
-          "oracle_kind": "relational_check",
-          "oracle": "assert!(req.matches(&parsed), \"did not match {}\", string);",
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
           "relation_reason": "helper_owner_call",
-          "relation_confidence": "high"
+          "relation_confidence": "high",
+          "miss": "assertion_admission_unproven",
+          "why": "assertion admission unproven: ripr could not establish that this assertion counts here"
         }
       ],
       "stop_reasons": ["infection_evidence_unknown"],
-      "oracle_kind": "relational_check",
-      "oracle_strength": "weak",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see which side of the changed condition they exercise, then name an input that would exercise the other side. ripr.toml does not support fixture/builder value mappings. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown.",
       "suggested_next_action": "Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see which side of the changed condition they exercise, then name an input that would exercise the other side. ripr.toml does not support fixture/builder value mappings. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown.",
       "language": "rust",
@@ -2251,7 +2281,7 @@
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"yes","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach matches_caret: test_any, test_basic, test_caret", "infection unknown: Predicate compares `ver.minor` with `minor`, and ripr can read no literal or same-file constant for either, so it cannot tell which side of the boundary a test reaches (a value taken from a test input, the runtime or a random draw is not decidable statically; a test input that makes the two equal would settle it)", "propagation unknown: Propagation unknown: the related tests reach `matches_caret` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator not established (infection_unknown); related oracle: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: ver.minor == minor (line 147)", "related test tests/test_version_req.rs:321 test_any uses weak relational check oracle: assert!(req.matches(&parsed), \"did not match {}\", string);", "related test tests/test_version_req.rs:38 test_basic uses weak relational check oracle: assert!(req.matches(&parsed), \"did not match {}\", string);", "related test tests/test_version_req.rs:203 test_caret uses weak relational check oracle: assert!(req.matches(&parsed), \"did not match {}\", string);", "related test tests/test_version_req.rs:408 test_cargo3202 uses weak relational check oracle: assert!(req.matches(&parsed), \"did not match {}\", string);", "related test tests/test_version_req.rs:52 test_exact uses weak relational check oracle: assert!(req.matches(&parsed), \"did not match {}\", string);", "source assertion argument value \"did not match {}\" at line 25", "source assertion argument value \"matched {}\" at line 33"],
+      "evidence_path": ["reach yes: Related tests appear to reach matches_caret: test_any, test_basic, test_caret", "infection unknown: Predicate compares `ver.minor` with `minor`, and ripr can read no literal or same-file constant for either, so it cannot tell which side of the boundary a test reaches (a value taken from a test input, the runtime or a random draw is not decidable statically; a test input that makes the two equal would settle it)", "propagation unknown: Propagation unknown: the related tests reach `matches_caret` only through a caller that does not forward its result unchanged (helper_result_not_forwarded)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator not established (infection_unknown); related oracle: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: ver.minor == minor (line 147)", "related test tests/test_version_req.rs:321 test_any uses no oracle", "related test tests/test_version_req.rs:38 test_basic uses no oracle", "related test tests/test_version_req.rs:203 test_caret uses no oracle", "related test tests/test_version_req.rs:408 test_cargo3202 uses no oracle", "related test tests/test_version_req.rs:52 test_exact uses no oracle", "source assertion argument value \"did not match {}\" at line 25", "source assertion argument value \"matched {}\" at line 33"],
       "flow_sinks": [
         {"kind":"return_value","text":"ver.minor == minor","line":147}
       ],
@@ -2291,92 +2321,108 @@
       ],
       "missing_discriminators": [
       ],
-      "related_tests_total": 20,
+      "related_tests_total": 11,
       "related_tests": [
         {
           "name": "test_any",
           "file": "tests/test_version_req.rs",
           "line": 321,
-          "oracle_strength": "weak",
-          "oracle_kind": "relational_check",
-          "oracle": "assert!(req.matches(&parsed), \"did not match {}\", string);",
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
           "relation_reason": "helper_owner_call",
-          "relation_confidence": "high"
+          "relation_confidence": "high",
+          "miss": "assertion_admission_unproven",
+          "why": "assertion admission unproven: ripr could not establish that this assertion counts here"
         },
         {
           "name": "test_basic",
           "file": "tests/test_version_req.rs",
           "line": 38,
-          "oracle_strength": "weak",
-          "oracle_kind": "relational_check",
-          "oracle": "assert!(req.matches(&parsed), \"did not match {}\", string);",
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
           "relation_reason": "helper_owner_call",
-          "relation_confidence": "high"
+          "relation_confidence": "high",
+          "miss": "assertion_admission_unproven",
+          "why": "assertion admission unproven: ripr could not establish that this assertion counts here"
         },
         {
           "name": "test_caret",
           "file": "tests/test_version_req.rs",
           "line": 203,
-          "oracle_strength": "weak",
-          "oracle_kind": "relational_check",
-          "oracle": "assert!(req.matches(&parsed), \"did not match {}\", string);",
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
           "relation_reason": "helper_owner_call",
-          "relation_confidence": "high"
+          "relation_confidence": "high",
+          "miss": "assertion_admission_unproven",
+          "why": "assertion admission unproven: ripr could not establish that this assertion counts here"
         },
         {
           "name": "test_cargo3202",
           "file": "tests/test_version_req.rs",
           "line": 408,
-          "oracle_strength": "weak",
-          "oracle_kind": "relational_check",
-          "oracle": "assert!(req.matches(&parsed), \"did not match {}\", string);",
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
           "relation_reason": "helper_owner_call",
-          "relation_confidence": "high"
+          "relation_confidence": "high",
+          "miss": "assertion_admission_unproven",
+          "why": "assertion admission unproven: ripr could not establish that this assertion counts here"
         },
         {
           "name": "test_exact",
           "file": "tests/test_version_req.rs",
           "line": 52,
-          "oracle_strength": "weak",
-          "oracle_kind": "relational_check",
-          "oracle": "assert!(req.matches(&parsed), \"did not match {}\", string);",
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
           "relation_reason": "helper_owner_call",
-          "relation_confidence": "high"
+          "relation_confidence": "high",
+          "miss": "assertion_admission_unproven",
+          "why": "assertion admission unproven: ripr could not establish that this assertion counts here"
         },
         {
           "name": "test_greater_than",
           "file": "tests/test_version_req.rs",
           "line": 79,
-          "oracle_strength": "weak",
-          "oracle_kind": "relational_check",
-          "oracle": "assert!(req.matches(&parsed), \"did not match {}\", string);",
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
           "relation_reason": "helper_owner_call",
-          "relation_confidence": "high"
+          "relation_confidence": "high",
+          "miss": "assertion_admission_unproven",
+          "why": "assertion admission unproven: ripr could not establish that this assertion counts here"
         },
         {
           "name": "test_less_than",
           "file": "tests/test_version_req.rs",
           "line": 95,
-          "oracle_strength": "weak",
-          "oracle_kind": "relational_check",
-          "oracle": "assert!(req.matches(&parsed), \"did not match {}\", string);",
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
           "relation_reason": "helper_owner_call",
-          "relation_confidence": "high"
+          "relation_confidence": "high",
+          "miss": "assertion_admission_unproven",
+          "why": "assertion admission unproven: ripr could not establish that this assertion counts here"
         },
         {
           "name": "test_multiple",
           "file": "tests/test_version_req.rs",
           "line": 119,
-          "oracle_strength": "weak",
-          "oracle_kind": "relational_check",
-          "oracle": "assert!(req.matches(&parsed), \"did not match {}\", string);",
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
           "relation_reason": "helper_owner_call",
-          "relation_confidence": "high"
+          "relation_confidence": "high",
+          "miss": "assertion_admission_unproven",
+          "why": "assertion admission unproven: ripr could not establish that this assertion counts here"
         }
       ],
       "stop_reasons": ["infection_evidence_unknown"],
-      "oracle_kind": "relational_check",
-      "oracle_strength": "weak",
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
       "recommended_next_step": "Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see which side of the changed condition they exercise, then name an input that would exercise the other side. ripr.toml does not support fixture/builder value mappings. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown.",
       "suggested_next_action": "Open the related test, check whether it reaches the changed code, and inspect other existing tests. Trace their inputs through the local or computed operand (including default and empty cases) to see which side of the changed condition they exercise, then name an input that would exercise the other side. ripr.toml does not support fixture/builder value mappings. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown.",
       "language": "rust",

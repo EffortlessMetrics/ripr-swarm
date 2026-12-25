@@ -8959,6 +8959,7 @@ fn crate_identifier(name: &str) -> String {
 /// A file, a name, and the invocation start of a generated owner of that
 /// name, which does not count as a rival definer (#9478).
 type MacroDefinedKey = (std::path::PathBuf, String, Option<u32>);
+type GeneratedOwnerInvocationKey = (std::path::PathBuf, String, usize);
 
 #[derive(Clone, Debug, Default)]
 pub(in crate::analysis) struct FileUseStatements {
@@ -8975,6 +8976,10 @@ pub(in crate::analysis) struct FileUseStatements {
             std::path::PathBuf,
             std::sync::Arc<super::macro_item_names::MacroSites>,
         >,
+    >,
+    /// Per (file, name, line): start of the owner-macro invocation (#9478).
+    generated_owner_invocations: crate::analysis::sync_memo::SyncMemo<
+        std::collections::BTreeMap<GeneratedOwnerInvocationKey, Option<u32>>,
     >,
 }
 
@@ -9002,6 +9007,26 @@ impl FileUseStatements {
         let defined = sites.may_define_beside(callee, own_invocation);
         self.macro_defined.borrow_mut().insert(key, defined);
         defined
+    }
+
+    /// Memoized [`generated_owner_invocation_start`] for one generated owner.
+    pub(in crate::analysis) fn generated_owner_invocation(
+        &self,
+        file: &std::path::Path,
+        source: &str,
+        name: &str,
+        line: usize,
+    ) -> Option<u32> {
+        let file = file.to_path_buf();
+        let key = (file.clone(), name.to_string(), line);
+        if let Some(known) = self.generated_owner_invocations.borrow().get(&key) {
+            return *known;
+        }
+        let start = crate::analysis::syntax::generated_owner_invocation_start(source, line, name);
+        self.generated_owner_invocations
+            .borrow_mut()
+            .insert(key, start);
+        start
     }
 
     /// `use_statements_import_foreign_callee_name` over `source`'s statements,
