@@ -3552,11 +3552,14 @@ pub fn normalized(a: &str, b: &str) -> f64 {
 
 The reading is `fn name(a: &str, ..) -> T { guards; <tail> }`:
 - every parameter is spelled `ident: &str`, and `T` is `f64`, `bool`, an integer
-  type or `&str`; generics, `where` clauses, `impl` returns, `String`, `&String`,
-  `&[T]`, `Option<&str>`, `&mut str` and any other parameter type refuse;
+  type, `&str` or `String` (#20724); generics, `where` clauses, `impl` returns,
+  and a `String`, `&String`, `&[T]`, `Option<&str>`, `&mut str` or any other
+  parameter type refuse;
 - a guard is `if COND { return LIT; }` where `COND` joins `<parameter>.is_empty()`
   with `!`, `&&`, `||` and parentheses, and `LIT` is an integer, a float
-  `digits.digits`, `true`, `false` or a plain string literal, optionally signed.
+  `digits.digits`, `true`, `false` or a plain string literal, optionally signed,
+  or for a `String` return the owned-text spellings listed under the
+  integer-guard reading below.
   A float needs the `f64` return type, and two float spellings are one value
   when they parse to the same `f64` (`1.0` and `1.00`; `0.0` and `-0.0`). Two
   float literals count as different values for a pin only when they also
@@ -3582,7 +3585,8 @@ An argument is read only as a plain string literal (`""`, `"abc"`) with no
 escape, no raw, byte or C prefix; its length is compared with zero and nothing
 else is read of it. A variable, a const, `String::new()`, `&..`, `concat!` or
 an escaped literal refuses. The pinned value is read with the same literal
-rules. Both versions are the one `&str` reading, the diff must change only that
+rules, and a pinned text may also be spelled `"a".to_string()` or
+`"a".to_owned()`. Both versions are the one `&str` reading, the diff must change only that
 one `return` line (the #14387 rule above), and the propagation witness
 `closed_guard_return_owner_exit` completes for the float, bool and string
 payloads as it does for integers, only for an owner the pin's declaration
@@ -3650,7 +3654,7 @@ The reading is `fn name(n: T, ..) -> R { guards; <tail> }`:
   integer evaluator knows; `usize` and `isize` take its 32-bit range). Mixed
   integer types, `&str` parameters beside integers, floats, `char`, references,
   generics, `mut` bindings and receivers refuse, because one range checks every
-  value; `R` is a bare `f64`, `bool` or integer type;
+  value; `R` is a bare `f64`, `bool`, `String` or integer type, or `&'static str`;
 - a guard is `if COND { return LIT; }`. `COND` is the integer rule's own
   comparison (`== != < <= > >=` over decimal literals and parameters joined by
   `+ - * / %`, unary `-` and parentheses) joined by `&&`, `||`, parentheses and
@@ -3658,8 +3662,16 @@ The reading is `fn name(n: T, ..) -> R { guards; <tail> }`:
   not of the integer and refuses). A cast, method call, const, path, call,
   suffixed or non-decimal literal, shift or bit operator refuses;
 - `LIT` is a float (`R` is `f64`), `true`/`false` (`R` is `bool`) or an integer
-  that fits `R` (and the parameters' type, the one range the evaluator checks).
-  A string payload, `&str`, `String`, `Option` and `Result` returns refuse;
+  that fits `R` (and the parameters' type, the one range the evaluator checks),
+  or text (#20724): a plain string literal for `&'static str`; for `String`
+  exactly `"a".to_string()`, `"a".to_owned()`, `"a".into()`, `String::from("a")`
+  or `String::new()`. The `&str` reading above takes a `String` return and these
+  payloads too. A `String` owner's file must bind neither `String`, `str` nor a
+  built-in integer type name, and glob-import nothing foreign; a `String` type
+  that a macro expansion declares is not seen (recorded limit). The pin spells the text as the literal,
+  `"a".to_string()` or `"a".to_owned()`. For a `String` payload only that pin
+  confirms: the text's words in another assertion do not. `Option` and `Result`
+  returns, `format!`, and any other call refuse;
 - the guards end at the first statement that is not one (a `let`, a macro, a
   call); the rest is the never-evaluated tail, so reaching it is "no evidence".
 
