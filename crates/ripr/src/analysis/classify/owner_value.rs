@@ -734,7 +734,10 @@ impl<'a> Parser<'a> {
             .then_some(Cond::Empty(position))
     }
 
-    /// A signed integer, a signed float, `true`, `false` or a plain string.
+    /// A signed integer, a signed float, `true`, `false`, a plain string, or
+    /// owned text built from one (#20724): `"a".to_string()`, `.to_owned()`,
+    /// `.into()`, `String::from("a")` and `String::new()`. Whether `String`
+    /// is the standard one is the owner-level check's question.
     fn str_literal(&mut self) -> Option<Ret> {
         let negative = self.eat_sym("-");
         let token = self.peek()?.clone();
@@ -754,9 +757,41 @@ impl<'a> Parser<'a> {
             Token::Ident(word) if !negative && (word == "true" || word == "false") => {
                 Some(Ret::Lit(Lit::Bool(word == "true")))
             }
-            Token::Str(content) if !negative => Some(Ret::Lit(Lit::Str(content))),
+            Token::Str(content) if !negative => {
+                if self.eat_sym(".") && !self.owning_method() {
+                    return None;
+                }
+                Some(Ret::Lit(Lit::Str(content)))
+            }
+            Token::Ident(word) if !negative && word == "String" => {
+                if !(self.eat_sym(":") && self.eat_sym(":")) {
+                    return None;
+                }
+                let content = if self.eat_ident("new") {
+                    self.eat_sym("(").then(String::new)?
+                } else {
+                    if !(self.eat_ident("from") && self.eat_sym("(")) {
+                        return None;
+                    }
+                    let Some(Token::Str(content)) = self.peek().cloned() else {
+                        return None;
+                    };
+                    self.at += 1;
+                    content
+                };
+                self.eat_sym(")").then_some(Ret::Lit(Lit::Str(content)))
+            }
             _ => None,
         }
+    }
+
+    /// The call after `"text".` that builds the same text as a `String`.
+    fn owning_method(&mut self) -> bool {
+        ["to_string", "to_owned", "into"]
+            .into_iter()
+            .any(|method| self.eat_ident(method))
+            && self.eat_sym("(")
+            && self.eat_sym(")")
     }
 
     /// `if COND { return LIT; }` over integer comparisons (the integer
@@ -1067,7 +1102,7 @@ impl ClosedOwner {
         }
         // Only a bare scalar or `&str` return: no generics, `impl`, `where`.
         let returns = match &signature[at + 2..] {
-            [Token::Ident(returned)] if returned == "f64" || returned == "bool" => {
+            [Token::Ident(returned)] if ["f64", "bool", "String"].contains(&returned.as_str()) => {
                 Some(returned.clone())
             }
             [Token::Ident(returned)] if range_of(returned).is_some() => Some(returned.clone()),
@@ -1196,9 +1231,10 @@ impl ClosedOwner {
     /// range the evaluator checks), a guard is `if COND { return LIT; }`, a
     /// `COND` is integer comparisons joined by `!(..)`, `&&`, `||` and
     /// parentheses (the integer rule's own `Cond::Compare` and `Expr`), `LIT`
-    /// is a float (`R` is `f64`), a bool (`R` is `bool`) or an integer that
-    /// fits `R`, and the tail is never evaluated. Only for an owner the
-    /// integer rule refuses, so it never changes what that rule reads.
+    /// is a float (`R` is `f64`), a bool (`R` is `bool`), text (`R` is `String`
+    /// or `&'static str`) or an integer that fits `R`, and the tail is never
+    /// evaluated. Only for an owner the integer rule refuses, so it never
+    /// changes what that rule reads.
     fn read_int_guards(definition: &str, name: &str) -> Option<Self> {
         let (signature, body) = Self::opaque_front(definition, name)?;
         let mut at = 3;
@@ -1228,8 +1264,17 @@ impl ClosedOwner {
             }
         }
         let range = range_of(parameter_type?)?;
-        let [Token::Sym("->"), Token::Ident(returned)] = &signature[at + 1..] else {
-            return None;
+        let returned = match &signature[at + 1..] {
+            [Token::Sym("->"), Token::Ident(returned)] => returned,
+            // `&'static str`: the lexer names no quote.
+            [
+                Token::Sym("->"),
+                Token::Sym("&"),
+                Token::Other,
+                Token::Ident(lifetime),
+                Token::Ident(returned),
+            ] if lifetime == "static" && returned == "str" => returned,
+            _ => return None,
         };
         let mut parser = Parser {
             tokens: &body,
@@ -1241,6 +1286,7 @@ impl ClosedOwner {
         let fits = |ret: &Ret| match ret {
             Ret::Lit(Lit::Float(_)) => returned == "f64",
             Ret::Lit(Lit::Bool(_)) => returned == "bool",
+            Ret::Lit(Lit::Str(_)) => returned == "String" || returned == "str",
             Ret::Plain(Expr::Literal(value)) => {
                 range_of(returned).is_some_and(|(low, high)| (low..=high).contains(value))
             }
@@ -1872,6 +1918,16 @@ impl ClosedChange {
         };
         matches!((self.before.run(&arguments), self.after.run(&arguments)),
             (Some(Outcome::SelectedErr(old)), Some(Outcome::SelectedErr(new))) if old == new)
+    }
+
+    /// The text type an integer-guard or `&str` owner is declared to return,
+    /// `String` or (integer guards only) `str`: a name the owner's file must
+    /// leave to the standard library (#20724).
+    pub(super) fn returned_text_type(&self) -> Option<&str> {
+        self.after
+            .returns
+            .as_deref()
+            .filter(|returned| self.after.opaque() && ["String", "str"].contains(returned))
     }
 
     /// #12394 item 5: the two versions of one struct field's initializer,
@@ -2941,9 +2997,24 @@ fn call_string_arguments(call: &str, name: &str) -> Option<Vec<i128>> {
 }
 
 /// The pinned value in the `&str` reading: a signed integer or float, `true`,
-/// `false` or a plain string literal. Anything else is not a literal pin.
+/// `false` or a plain string literal, which `"a".to_string()` and its like
+/// compare equal to. Anything else is not a literal pin.
 fn literal_outcome_str(expected: &str) -> Option<Outcome> {
-    let tokens = lex_source(expected)?;
+    let mut tokens = lex_source(expected)?;
+    if let [Token::Str(_), rest @ ..] = tokens.as_slice()
+        && !rest.is_empty()
+    {
+        let mut parser = Parser {
+            tokens: rest,
+            at: 0,
+            parameters: &[],
+            selected_err: None,
+        };
+        if !(parser.eat_sym(".") && parser.owning_method() && parser.at == rest.len()) {
+            return None;
+        }
+        tokens.truncate(1);
+    }
     let (negative, rest) = match tokens.as_slice() {
         [Token::Sym("-"), rest @ ..] => (true, rest),
         rest => (false, rest),
@@ -2964,10 +3035,19 @@ fn literal_outcome_str(expected: &str) -> Option<Outcome> {
     }
 }
 
-/// Whether `text` is one literal the `&str` reading evaluates: a signed integer
-/// or float, `true`, `false` or a plain string.
+/// Whether `text` is one value the opaque-tail readings evaluate: a signed
+/// integer or float, `true`, `false`, a plain string, or a `String` built from
+/// one ([`Parser::str_literal`]).
 pub(super) fn is_str_reading_literal(text: &str) -> bool {
-    literal_outcome_str(text).is_some()
+    lex_source(text).is_some_and(|tokens| {
+        let mut parser = Parser {
+            tokens: &tokens,
+            at: 0,
+            parameters: &[],
+            selected_err: None,
+        };
+        parser.str_literal().is_some() && parser.at == tokens.len()
+    })
 }
 
 /// The tuple struct an owner is lowered over (#12808).

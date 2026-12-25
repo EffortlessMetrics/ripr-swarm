@@ -401,126 +401,144 @@ impl ClassifiedProbeEvidence {
             }
             _ => None,
         };
-        let propagation_witness = current_path_witness_with_operators(
-            context.probe,
-            &flow_sinks,
-            &|path| {
-                context.owner_fn.is_some_and(|owner| {
-                    crate::analysis::classify::owner_builds_declared_error_variant(
-                        path,
-                        owner,
-                        context.index,
-                    )
-                })
-            },
-            &|core| {
-                context.owner_fn.is_some_and(|owner| {
-                    crate::analysis::classify::offset_core_is_primitive_integer(
-                        core,
-                        owner,
-                        context.index,
-                    )
-                })
-            },
-        )
-        .or_else(|| {
-            fallible_checks
-                .iter()
-                .find_map(|receipt| fallible_literal_witness(context.probe, &flow_sinks, receipt))
-        })
-        .or_else(|| {
-            context.owner_fn.and_then(|owner| {
-                crate::analysis::classify::constant_tail_witness(context.probe, owner, &flow_sinks)
+        let owned_text_witness = context.owner_fn.and_then(|owner| {
+            crate::analysis::classify::owned_text_return_witness(
+                context.probe,
+                owner,
+                context.index,
+                &flow_sinks,
+            )
+        });
+        // The text's own words in an assertion say nothing about which exit the
+        // call took (`assert_eq!(f(3), "0sec")` beside a changed `f(0)`).
+        let owned_text_pin_required = owned_text_witness.is_some();
+        let propagation_witness = owned_text_witness
+            .or_else(|| {
+                current_path_witness_with_operators(
+                    context.probe,
+                    &flow_sinks,
+                    &|path| {
+                        context.owner_fn.is_some_and(|owner| {
+                            crate::analysis::classify::owner_builds_declared_error_variant(
+                                path,
+                                owner,
+                                context.index,
+                            )
+                        })
+                    },
+                    &|core| {
+                        context.owner_fn.is_some_and(|owner| {
+                            crate::analysis::classify::offset_core_is_primitive_integer(
+                                core,
+                                owner,
+                                context.index,
+                            )
+                        })
+                    },
+                )
             })
-        })
-        .or_else(|| {
-            context
-                .owner_fn
-                .zip(context.constant_tail_change.as_ref())
-                .and_then(|(owner, change)| {
-                    crate::analysis::classify::constant_tail_change_witness(
+            .or_else(|| {
+                fallible_checks.iter().find_map(|receipt| {
+                    fallible_literal_witness(context.probe, &flow_sinks, receipt)
+                })
+            })
+            .or_else(|| {
+                context.owner_fn.and_then(|owner| {
+                    crate::analysis::classify::constant_tail_witness(
                         context.probe,
                         owner,
                         &flow_sinks,
-                        change,
                     )
                 })
-        })
-        .or_else(|| {
-            context.owner_fn.and_then(|owner| {
-                crate::analysis::classify::early_return_literal_witness(
-                    context.probe,
-                    owner,
-                    context.index,
-                    &flow_sinks,
-                )
             })
-        })
-        .or_else(|| {
-            context.owner_fn.and_then(|owner| {
-                crate::analysis::classify::concat_tail_witness(
-                    context.probe,
-                    owner,
-                    context.index,
-                    &flow_sinks,
-                )
+            .or_else(|| {
+                context
+                    .owner_fn
+                    .zip(context.constant_tail_change.as_ref())
+                    .and_then(|(owner, change)| {
+                        crate::analysis::classify::constant_tail_change_witness(
+                            context.probe,
+                            owner,
+                            &flow_sinks,
+                            change,
+                        )
+                    })
             })
-        })
-        .or_else(|| {
-            context.owner_fn.and_then(|owner| {
-                crate::analysis::classify::result_map_witness(
-                    context.probe,
-                    owner,
-                    context.index,
-                    &flow_sinks,
-                )
+            .or_else(|| {
+                context.owner_fn.and_then(|owner| {
+                    crate::analysis::classify::early_return_literal_witness(
+                        context.probe,
+                        owner,
+                        context.index,
+                        &flow_sinks,
+                    )
+                })
             })
-        })
-        .or_else(|| {
-            context.owner_fn.and_then(|owner| {
-                crate::analysis::classify::format_tail_witness(
-                    context.probe,
-                    owner,
-                    context
+            .or_else(|| {
+                context.owner_fn.and_then(|owner| {
+                    crate::analysis::classify::concat_tail_witness(
+                        context.probe,
+                        owner,
+                        context.index,
+                        &flow_sinks,
+                    )
+                })
+            })
+            .or_else(|| {
+                context.owner_fn.and_then(|owner| {
+                    crate::analysis::classify::result_map_witness(
+                        context.probe,
+                        owner,
+                        context.index,
+                        &flow_sinks,
+                    )
+                })
+            })
+            .or_else(|| {
+                context.owner_fn.and_then(|owner| {
+                    crate::analysis::classify::format_tail_witness(
+                        context.probe,
+                        owner,
+                        context
+                            .index
+                            .files()
+                            .get(&owner.file)
+                            .map(|facts| facts.data().source.as_ref()),
+                        &flow_sinks,
+                    )
+                })
+            })
+            .or_else(|| {
+                returned_ledger.as_ref().and_then(|_| {
+                    crate::analysis::classify::returned_ledger_witness(context.probe, &flow_sinks)
+                })
+            })
+            .map(|mut witness| {
+                if let (Some(owner), Some(ledger)) = (context.owner_fn, returned_ledger.as_ref()) {
+                    crate::analysis::classify::retain_returned_ledger(
+                        &mut witness,
+                        &owner.id,
+                        &ledger.parameter,
+                        &ledger.caller,
+                        &ledger.local,
+                    );
+                    if let Some(helper) = context
                         .index
-                        .files()
-                        .get(&owner.file)
-                        .map(|facts| facts.data().source.as_ref()),
-                    &flow_sinks,
-                )
-            })
-        })
-        .or_else(|| {
-            returned_ledger.as_ref().and_then(|_| {
-                crate::analysis::classify::returned_ledger_witness(context.probe, &flow_sinks)
-            })
-        })
-        .map(|mut witness| {
-            if let (Some(owner), Some(ledger)) = (context.owner_fn, returned_ledger.as_ref()) {
-                crate::analysis::classify::retain_returned_ledger(
-                    &mut witness,
-                    &owner.id,
-                    &ledger.parameter,
-                    &ledger.caller,
-                    &ledger.local,
-                );
-                if let Some(helper) = context
-                    .index
-                    .functions()
-                    .iter()
-                    .find(|function| function.id == ledger.caller)
-                {
-                    witness.selected_helper_calls =
-                        crate::analysis::classify::selected_inherent_calls(
-                            helper,
-                            context.index,
-                            context.workspace_complete,
-                        );
-                    witness.semantic_digest = witness.compute_semantic_digest();
+                        .functions()
+                        .iter()
+                        .find(|function| function.id == ledger.caller)
+                    {
+                        witness.selected_helper_calls =
+                            crate::analysis::classify::selected_inherent_calls(
+                                helper,
+                                context.index,
+                                context.workspace_complete,
+                            );
+                        witness.semantic_digest = witness.compute_semantic_digest();
+                    }
                 }
-            }
-            PropagationWitnessDiagnostic::from_witness(witness)
-        });
+                PropagationWitnessDiagnostic::from_witness(witness)
+            });
         let field_projection = propagation_witness.as_ref().and_then(|diagnostic| {
             let PropagationWitnessDiagnostic::Valid(witness) = diagnostic else {
                 return None;
@@ -2065,7 +2083,7 @@ impl ClassifiedProbeEvidence {
                 owner_return_pin: &owner_return_pin_admits,
                 tolerance_pins: &tolerance_pins,
                 fixture_receiver_pin: &fixture_receiver_pin_admits,
-                owner_return_pin_required: map_callback_pin_required,
+                owner_return_pin_required: map_callback_pin_required || owned_text_pin_required,
                 wrapper_return_pin: &|test, assertion| {
                     wrapper_boundary_probe.is_some()
                         && context.related_tests.iter().any(|(related, reason)| {

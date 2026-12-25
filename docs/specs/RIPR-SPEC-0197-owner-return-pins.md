@@ -3587,7 +3587,7 @@ The reading is `fn name(n: T, ..) -> R { guards; <tail> }`:
   integer evaluator knows; `usize` and `isize` take its 32-bit range). Mixed
   integer types, `&str` parameters beside integers, floats, `char`, references,
   generics, `mut` bindings and receivers refuse, because one range checks every
-  value; `R` is a bare `f64`, `bool` or integer type;
+  value; `R` is a bare `f64`, `bool`, `String` or integer type, or `&'static str`;
 - a guard is `if COND { return LIT; }`. `COND` is the integer rule's own
   comparison (`== != < <= > >=` over decimal literals and parameters joined by
   `+ - * / %`, unary `-` and parentheses) joined by `&&`, `||`, parentheses and
@@ -3595,8 +3595,16 @@ The reading is `fn name(n: T, ..) -> R { guards; <tail> }`:
   not of the integer and refuses). A cast, method call, const, path, call,
   suffixed or non-decimal literal, shift or bit operator refuses;
 - `LIT` is a float (`R` is `f64`), `true`/`false` (`R` is `bool`) or an integer
-  that fits `R` (and the parameters' type, the one range the evaluator checks).
-  A string payload, `&str`, `String`, `Option` and `Result` returns refuse;
+  that fits `R` (and the parameters' type, the one range the evaluator checks),
+  or text (#20724): a plain string literal for `&'static str`; for `String`
+  exactly `"a".to_string()`, `"a".to_owned()`, `"a".into()`, `String::from("a")`
+  or `String::new()`. The `&str` reading above takes a `String` return and these
+  payloads too. A `String` owner's file must bind neither `String` nor `str` and
+  glob-import nothing foreign; a `String` type that a macro expansion declares
+  is not seen (recorded limit). The pin spells the text as the literal,
+  `"a".to_string()` or `"a".to_owned()`. For a `String` payload only that pin
+  confirms: the text's words in another assertion do not. `Option` and `Result`
+  returns, `format!`, and any other call refuse;
 - the guards end at the first statement that is not one (a `let`, a macro, a
   call); the rest is the never-evaluated tail, so reaching it is "no evidence".
 

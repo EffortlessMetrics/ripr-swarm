@@ -144,8 +144,12 @@ fn the_return_literal_must_fit_the_declared_return_type() {
     assert!(!reads("n: u32) -> bool", ("1", "0")));
     assert!(!reads("n: u32) -> u8", ("1", "300")));
     assert!(!reads("n: u32) -> u32", ("1", "-1")));
-    assert!(!reads("n: u32) -> &'static str", ("\"a\"", "\"b\"")));
-    assert!(!reads("n: u32) -> String", ("\"a\"", "\"b\"")));
+    // #20724: owned text and a `'static` text are read.
+    assert!(reads("n: u32) -> &'static str", ("\"a\"", "\"b\"")));
+    assert!(reads(
+        "n: u32) -> String",
+        ("\"a\".to_string()", "\"b\".to_string()")
+    ));
     assert!(!reads("n: u32) -> Option<u32>", ("Some(1)", "Some(2)")));
     assert!(!reads("n: u32) -> f64", ("1.0", "true")));
     assert!(!reads("n: u32", ("1", "2")), "no return type");
