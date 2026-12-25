@@ -223,6 +223,8 @@ mod receipt_recovery_root;
 #[cfg(unix)]
 #[path = "cli_smoke/receipt_write_containment.rs"]
 mod receipt_write_containment;
+#[path = "cli_smoke/repo_growth_work.rs"]
+mod repo_growth_work;
 #[path = "cli_smoke/related_test_count.rs"]
 mod related_test_count;
 #[cfg(feature = "lang-typescript")]

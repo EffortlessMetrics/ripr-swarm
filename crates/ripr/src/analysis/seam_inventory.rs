@@ -3306,7 +3306,7 @@ pub(crate) fn with_shared_complete_preparation<T>(body: impl FnOnce() -> T) -> T
     // `then`, not `then_some`: an eagerly built guard for a nested call would
     // be dropped at once and clear the outer scope's preparation.
     let _close = opened.then(|| Close);
-    body()
+    crate::analysis::seam_cache::with_one_answer_per_cache_base(body)
 }
 
 fn shared_complete_preparation(
