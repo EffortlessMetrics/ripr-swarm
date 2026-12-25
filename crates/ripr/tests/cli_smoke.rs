@@ -4588,6 +4588,42 @@ fn emitted_delta_repair_writes_committed_comparison_in_user_repo()
             .ok_or("missing deltas")?
             .is_empty()
     );
+    // #19196: the comparison carries its own seam policy. Caps inherited from
+    // the caller's environment must not shrink either snapshot.
+    let uncapped = std::fs::read(&delta)?;
+    assert_success(&run_command_with_env(
+        env!("CARGO_BIN_EXE_ripr"),
+        root,
+        &args,
+        &[
+            ("RIPR_REPO_EXPOSURE_SEAM_LIMIT", "1"),
+            ("RIPR_PILOT_SEAM_BUDGET", "1"),
+        ],
+    )?);
+    assert_eq!(
+        String::from_utf8(std::fs::read(&delta)?)?,
+        String::from_utf8(uncapped.clone())?,
+        "inherited seam caps changed the canonical comparison",
+    );
+    // #19196: neither snapshot reads configuration above its materialized
+    // revision. A broken `ripr.toml` over the temporary directory is not this
+    // repository's policy.
+    let outer = tempfile::tempdir()?;
+    std::fs::write(outer.path().join("ripr.toml"), "not toml [")?;
+    let scratch = outer.path().join("tmp");
+    std::fs::create_dir(&scratch)?;
+    let scratch = scratch.to_str().ok_or("temporary path is not UTF-8")?;
+    assert_success(&run_command_with_env(
+        env!("CARGO_BIN_EXE_ripr"),
+        root,
+        &args,
+        &[("TMPDIR", scratch), ("TEMP", scratch), ("TMP", scratch)],
+    )?);
+    assert_eq!(
+        String::from_utf8(std::fs::read(&delta)?)?,
+        String::from_utf8(uncapped)?,
+        "configuration above the temporary directory changed the canonical comparison",
+    );
     let repaired = cli(&["pilot", "--out", "target/pilot"])?;
     assert_success(&repaired);
     let repaired_stderr = String::from_utf8(repaired.stderr)?;
@@ -4623,6 +4659,30 @@ fn emitted_delta_repair_writes_committed_comparison_in_user_repo()
         Some(&member),
         &args,
     )?);
+    assert_eq!(std::fs::read(&member_delta)?, expected);
+    // #19196: a member snapshot is governed by committed configuration above
+    // the member, as the member is in the checkout. A broken repository-level
+    // `ripr.toml` at the head revision therefore stops the head snapshot.
+    std::fs::write(root.join("ripr.toml"), "not toml [")?;
+    run_git(root, &["add", "ripr.toml"])?;
+    advance_fixture_head(root, "repository configuration")?;
+    // An explicit base: the default base is read from the checkout's own
+    // `ripr.toml`, which is the broken file, and that refusal is not the one
+    // under test.
+    let governed = cli(&[
+        "pr-evidence",
+        "--canonical-delta",
+        "--root",
+        "src",
+        "--base",
+        "HEAD~1",
+    ])?;
+    assert!(!governed.status.success());
+    let message = String::from_utf8(governed.stderr)?;
+    assert!(
+        message.contains("head snapshot failed") && message.contains("ripr.toml"),
+        "{message}"
+    );
     assert_eq!(std::fs::read(&member_delta)?, expected);
     Ok(())
 }
