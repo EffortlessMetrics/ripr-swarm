@@ -813,7 +813,7 @@ fn boundary_evidence_from_test_calls(
         || rows.iter().any(|row| {
             // A discarded call is not strong evidence, so its unresolved
             // inputs do not choose the reason (#18243).
-            if discarded_call::result_is_discarded(row, related_candidates, returns) {
+            if discarded_call::result_is_unread(row, related_candidates, returns) {
                 return false;
             }
             let mut operands: Vec<&str> = vec![&left, &right];
@@ -832,7 +832,7 @@ fn boundary_evidence_from_test_calls(
     // not observe (#18243).
     let observed_rows: Vec<&CallRow> = rows
         .iter()
-        .filter(|row| !discarded_call::result_is_discarded(row, related_candidates, returns))
+        .filter(|row| !discarded_call::result_is_unread(row, related_candidates, returns))
         .collect();
     let moved = (!equality_gate && walk.is_none())
         .then(|| {
@@ -944,7 +944,7 @@ fn boundary_evidence_from_test_calls(
     for row in &rows {
         // A call whose result no strong assertion reads places an input the
         // test does not observe (#18243).
-        if discarded_call::result_is_discarded(row, related_candidates, returns) {
+        if discarded_call::result_is_unread(row, related_candidates, returns) {
             continue;
         }
         let left_candidates = candidates(&left, row);

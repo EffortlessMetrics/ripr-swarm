@@ -35,6 +35,23 @@ pub(super) use weak_read::ReturnShape;
 pub(super) fn result_is_discarded(
     row: &CallRow,
     related_candidates: &[PythonRelatedCandidate<'_>],
+) -> bool {
+    discards(row, related_candidates, ReturnShape::default())
+}
+
+/// [`result_is_discarded`], or read only in a way that says the same for
+/// everything the owner `returns` (#20311).
+pub(super) fn result_is_unread(
+    row: &CallRow,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    returns: ReturnShape,
+) -> bool {
+    result_is_discarded(row, related_candidates) || discards(row, related_candidates, returns)
+}
+
+fn discards(
+    row: &CallRow,
+    related_candidates: &[PythonRelatedCandidate<'_>],
     returns: ReturnShape,
 ) -> bool {
     let statement = row
