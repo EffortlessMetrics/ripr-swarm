@@ -56,6 +56,12 @@ fn script_edits_have_one_language_or_stay_unresolved() -> Checked<()> {
     let edit = |file: &str| format!("--- a/{file}\n+++ b/{file}\n@@ -1 +1 @@\n-old\n+new\n");
     let js = edit("src/utils.js");
     let ts = edit("src/utils.ts");
+    let git = |file: &str| format!("diff --git a/{file} b/{file}\n{}", edit(file));
+    let git_ts = git("src/utils.ts");
+    let mode_only = "diff --git a/src/run.js b/src/run.js\nold mode 100644\nnew mode 100755\n";
+    let empty_file = "diff --git a/src/empty.js b/src/empty.js\nnew file mode 100644\n";
+    let header_only = "--- a/src/utils.js\n+++ b/src/utils.js\n".to_string();
+    let renamed = js.replace("+++ b/src/utils.js", "+++ b/src/moved.js");
     for (patch, expected) in [
         (js.clone(), "javascript"),
         (format!("{js}{}", edit("test/utils.cjs")), "javascript"),
@@ -65,6 +71,14 @@ fn script_edits_have_one_language_or_stay_unresolved() -> Checked<()> {
         (format!("{js}{}", edit("README.md")), UNKNOWN),
         (js.replace("@@ -1 +1 @@", "@@ -1 +1,2 @@"), UNKNOWN),
         (String::new(), UNKNOWN),
+        (header_only, UNKNOWN),
+        (renamed, UNKNOWN),
+        (format!("{}{js}", edit("src/types.d.ts")), UNKNOWN),
+        (format!("{git_ts}{}", git("src/view.tsx")), "typescript"),
+        (format!("{mode_only}{git_ts}"), UNKNOWN),
+        (format!("{git_ts}{mode_only}"), UNKNOWN),
+        (format!("{empty_file}{git_ts}"), UNKNOWN),
+        (format!("{git_ts}{empty_file}"), UNKNOWN),
     ] {
         if fixtures::script_language(&patch) != expected {
             return Err(format!("expected {expected} for patch {patch:?}"));

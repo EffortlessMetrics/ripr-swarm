@@ -108,6 +108,22 @@ fn goldens(c: &mut Collector<'_>, family: &str, dir: &str, language: &str) -> Ch
 // JS and TS share one adapter. Only the changed files identify its language.
 // A mixed patch needs per-owner adjudication before it can enter either profile.
 pub(super) fn script_language(patch: &str) -> &'static str {
+    // The parser drops a git section with no `---`/`+++` lines (mode change,
+    // empty file), so its file would go unread.
+    let mut unread = false;
+    for line in patch.lines() {
+        if line.starts_with("diff --git ") {
+            if unread {
+                return UNKNOWN;
+            }
+            unread = true;
+        } else if line.starts_with("--- ") {
+            unread = false;
+        }
+    }
+    if unread {
+        return UNKNOWN;
+    }
     let Ok(diff) = crate::python_judged_panel::parse_unified_diff(patch) else {
         return UNKNOWN;
     };

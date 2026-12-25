@@ -74,6 +74,7 @@ fn retained_owners_keep_truth_output_runtime_and_approximations_separate() -> Re
         ("javascript_commonjs_entered_branch", "javascript"),
         ("hidden_row_span_fallback", "typescript"),
         ("typescript_commonjs_require", "typescript"), // test is JS, edit is TS
+        ("typescript_inline_require_member", "javascript"), // edit is JS only
         ("typescript_probe_facts", "unknown"),         // edits both JS and TS
         ("typescript_static_limit_taxonomy", "unknown"),
     ] {

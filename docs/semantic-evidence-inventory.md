@@ -19,7 +19,7 @@ Regenerate after the evidence changes. Review source rows and limitations when s
 
 ## JavaScript and TypeScript fixtures
 
-The inventory reads changed paths in `diff.patch` to distinguish JavaScript from TypeScript in executable fixtures whose directory indicates the shared adapter or has no known language. A JavaScript test can exercise a TypeScript change, and a directory named `typescript_*` can contain a JavaScript change. The fixture and its golden outputs share the changed language. Within those fixtures a mixed or unresolved patch keeps `unknown` until an owner can establish a more precise identity. Each linked promotion control retains its own declared language.
+The inventory reads changed paths in `diff.patch` to distinguish JavaScript from TypeScript in executable fixtures whose directory indicates the shared adapter or has no known language. A JavaScript test can exercise a TypeScript change, and a directory named `typescript_*` can contain a JavaScript change. The fixture and its golden outputs share the changed language. Changed `.ts`, `.tsx`, `.mts` and `.cts` files read TypeScript; `.js`, `.jsx`, `.mjs` and `.cjs` files read JavaScript. Within those fixtures the result is `unknown` when the patch changes both languages or any other file, or has a deletion, a rename, a section without hunks or a form the reader cannot parse. It stays `unknown` until an owner can establish a more precise identity. Each linked promotion control retains its own declared language.
 
 ## External Perl language facts
 
