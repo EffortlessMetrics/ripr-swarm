@@ -2556,7 +2556,7 @@ fn custom_lib_root_reading(index: &RustIndex, file: &Path) -> CustomRootReading 
 /// `core/Cargo.toml`'s `[lib] path = "source/entry.rs"` is package `core/`,
 /// which the path shape cannot tell without a `src/` or `tests/` component
 /// (#14495).
-fn package_key_in(index: &RustIndex, file: &Path) -> Option<String> {
+pub(super) fn package_key_in(index: &RustIndex, file: &Path) -> Option<String> {
     match custom_lib_root_placement(index, file) {
         Some(placement) => placement.package,
         None => package_key(file),
