@@ -1,0 +1,287 @@
+//! #21350: a test reaches a free function through a re-export
+//! (`pub use rates::scale;`, `pub use rates::*;`) or a module path
+//! (`fx::rates::scale(2)`, `use fx::rates; rates::scale(2)`,
+//! `crate::rates::scale(2)`). The changed constant's reader is then the
+//! function the test calls, so a test written for the new value counts.
+//! Where the name may belong to something else, the constant stays
+//! undecided.
+
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+const CARGO_TOML: &str = "[package]\nname = \"fx\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+const RATES_OLD: &str = "pub const FACTOR: u32 = 3;\npub fn scale(n: u32) -> u32 { n * FACTOR }\n";
+const RATES_NEW: &str = "pub const FACTOR: u32 = 5;\npub fn scale(n: u32) -> u32 { n * FACTOR }\n";
+/// A value named `scale` that is not the changed function.
+const TWIN: &str = "pub static scale: fn(u32) -> u32 = |n| n * 5;\n";
+
+struct Repo(PathBuf);
+
+impl Repo {
+    /// `files` beside `src/rates.rs` on the base, then the constant changed.
+    fn create(files: &[(&str, &str)]) -> Result<Self, String> {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "ripr-free-module-path-{}-{}",
+            std::process::id(),
+            SEQUENCE.fetch_add(1, Ordering::Relaxed)
+        ));
+        let repo = Self(root);
+        repo.write(".gitignore", "/target/\n")?;
+        repo.write("Cargo.toml", CARGO_TOML)?;
+        repo.write("src/rates.rs", RATES_OLD)?;
+        for (name, text) in files {
+            repo.write(name, text)?;
+        }
+        repo.git(&["-c", "init.templateDir=", "init", "-q"])?;
+        repo.git(&["config", "user.email", "t@example.com"])?;
+        repo.git(&["config", "user.name", "t"])?;
+        repo.git(&["config", "commit.gpgSign", "false"])?;
+        repo.git(&["add", "-A"])?;
+        repo.git(&["commit", "-qm", "base"])?;
+        repo.write("src/rates.rs", RATES_NEW)?;
+        Ok(repo)
+    }
+
+    fn write(&self, name: &str, text: &str) -> Result<(), String> {
+        let path = self.0.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(path, text).map_err(|e| e.to_string())
+    }
+
+    fn git(&self, args: &[&str]) -> Result<(), String> {
+        let output = Command::new("git")
+            .current_dir(&self.0)
+            .args(args)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ))
+        }
+    }
+
+    /// Whether `ripr check` reads the changed constant as `exposed`.
+    fn exposed(&self) -> Result<bool, String> {
+        let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .current_dir(&self.0)
+            .args(["check", "--root", ".", "--json"])
+            .output()
+            .map_err(|e| e.to_string())?;
+        let text = String::from_utf8_lossy(&output.stdout).to_string();
+        if !text.contains("\"findings\"") {
+            return Err(format!(
+                "no report: {text}{}",
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        Ok(text.contains("\"classification\": \"exposed\""))
+    }
+}
+
+impl Drop for Repo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn test_file(imports: &str, call: &str) -> String {
+    format!("{imports}\n#[test]\nfn scales() {{ assert_eq!({call}, 10); }}\n")
+}
+
+fn reading(lib: &str, imports: &str, call: &str, more: &[(&str, &str)]) -> Result<bool, String> {
+    let test = test_file(imports, call);
+    let mut files = vec![("src/lib.rs", lib), ("tests/t.rs", test.as_str())];
+    files.extend_from_slice(more);
+    Repo::create(&files)?.exposed()
+}
+
+fn expect(case: &str, wanted: bool, got: bool) -> Result<(), String> {
+    if wanted == got {
+        Ok(())
+    } else {
+        Err(format!("{case}: exposed is {got}, wanted {wanted}"))
+    }
+}
+
+#[test]
+fn a_reexport_or_a_module_path_reaches_the_function() -> Result<(), String> {
+    let cases: [(&str, &str, &str, &str); 6] = [
+        (
+            "named re-export",
+            "mod rates;\npub use rates::scale;\n",
+            "use fx::scale;",
+            "scale(2)",
+        ),
+        (
+            "glob re-export",
+            "mod rates;\npub use rates::*;\n",
+            "use fx::scale;",
+            "scale(2)",
+        ),
+        (
+            "re-export by path",
+            "mod rates;\npub use rates::scale;\n",
+            "",
+            "fx::scale(2)",
+        ),
+        ("module path", "pub mod rates;\n", "", "fx::rates::scale(2)"),
+        (
+            "imported module",
+            "pub mod rates;\n",
+            "use fx::rates;",
+            "rates::scale(2)",
+        ),
+        (
+            "re-export in a module",
+            "mod rates;\npub mod api {\n    pub use crate::rates::scale;\n}\n",
+            "",
+            "fx::api::scale(2)",
+        ),
+    ];
+    for (case, lib, imports, call) in cases {
+        expect(case, true, reading(lib, imports, call, &[])?)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_unit_test_reaches_the_function_through_the_crate_path() -> Result<(), String> {
+    let lib = "pub mod rates;\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn scales() { assert_eq!(crate::rates::scale(2), 10); }\n}\n";
+    let repo = Repo::create(&[("src/lib.rs", lib)])?;
+    expect("crate path", true, repo.exposed()?)
+}
+
+#[test]
+fn a_path_through_another_module_of_the_name_stays_undecided() -> Result<(), String> {
+    // `fx::api::rates` is `other::rates`, not the file `src/rates.rs`.
+    let lib = format!(
+        "pub mod rates;\npub mod other {{\n    pub mod rates {{\n        {TWIN}    }}\n}}\npub mod api {{\n    pub use super::other::rates;\n}}\n"
+    );
+    expect(
+        "module re-exported from elsewhere",
+        false,
+        reading(&lib, "", "fx::api::rates::scale(2)", &[])?,
+    )?;
+    expect(
+        "imported module re-exported from elsewhere",
+        false,
+        reading(&lib, "use fx::api::rates;", "rates::scale(2)", &[])?,
+    )
+}
+
+#[test]
+fn a_name_something_else_may_supply_stays_undecided() -> Result<(), String> {
+    // An included item takes the name from the glob.
+    expect(
+        "include beside a glob re-export",
+        false,
+        reading(
+            "mod rates;\npub use rates::*;\ninclude!(\"tw.rs\");\n",
+            "use fx::scale;",
+            "scale(2)",
+            &[("src/tw.rs", TWIN)],
+        )?,
+    )?;
+    // Two globs: the second may supply the name when the first cannot.
+    expect(
+        "two glob re-exports",
+        false,
+        reading(
+            "mod rates;\nmod other {}\npub use other::*;\npub use rates::*;\n",
+            "use fx::scale;",
+            "scale(2)",
+            &[],
+        )?,
+    )?;
+    // `::rates` is a dependency of that name in the 2018 edition and later.
+    expect(
+        "re-export of an absolute path",
+        false,
+        reading(
+            "mod rates;\npub use ::rates::scale;\n",
+            "use fx::scale;",
+            "scale(2)",
+            &[],
+        )?,
+    )
+}
+
+#[test]
+fn a_test_file_that_may_rebind_the_name_stays_undecided() -> Result<(), String> {
+    let lib = "pub mod rates;\npub use rates::*;\n";
+    let helper = format!("mod h {{\n    {TWIN}}}\n");
+    expect(
+        "include in the test file",
+        false,
+        reading(
+            lib,
+            &format!("use fx::*;\n{helper}include!(\"tw.in\");"),
+            "scale(2)",
+            &[("tests/tw.in", "use h::scale;\n")],
+        )?,
+    )?;
+    expect(
+        "import written by a macro",
+        false,
+        reading(
+            lib,
+            &format!("use fx::*;\n{helper}macro_rules! m {{ () => {{ use h::scale; }} }}\nm!();"),
+            "scale(2)",
+            &[],
+        )?,
+    )?;
+    let common =
+        format!("pub mod fx {{\n    {TWIN}    pub mod rates {{\n        {TWIN}    }}\n}}\n");
+    let more = [("tests/common/mod.rs", common.as_str())];
+    expect(
+        "crate name imported from a test module",
+        false,
+        reading(
+            lib,
+            "mod common;\nuse common::fx;\nuse fx::scale;",
+            "scale(2)",
+            &more,
+        )?,
+    )?;
+    expect(
+        "module path under an imported crate name",
+        false,
+        reading(
+            lib,
+            "mod common;\nuse common::fx;\nuse fx::rates;",
+            "rates::scale(2)",
+            &more,
+        )?,
+    )
+}
+
+#[test]
+fn a_module_another_file_or_build_may_replace_stays_undecided() -> Result<(), String> {
+    let twin = [("src/tw.rs", TWIN)];
+    expect(
+        "path attribute with a comment inside",
+        false,
+        reading(
+            "#[path /* c */ = \"tw.rs\"]\npub mod rates;\n",
+            "",
+            "fx::rates::scale(2)",
+            &twin,
+        )?,
+    )?;
+    let shim = format!(
+        "#[r#cfg(any())]\npub mod rates;\nmod shim {{\n    pub mod rates {{\n        {TWIN}    }}\n}}\npub use shim::*;\n"
+    );
+    expect(
+        "raw cfg on the module",
+        false,
+        reading(&shim, "", "fx::rates::scale(2)", &[])?,
+    )
+}

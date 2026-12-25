@@ -1,0 +1,360 @@
+//! #21350: a free function reached through a module path or a re-export.
+//!
+//! `fx::rates::scale(2)`, `use fx::rates; rates::scale(2)` and
+//! `crate::rates::scale(2)` name the function by its module, and
+//! `pub use rates::scale;` or `pub use rates::*;` in the crate root hand it
+//! on under the root's own name. Each reading here follows the written path
+//! to one module and asks the existing delivery rule whether that module
+//! hands over the owner. A step that is renamed, compiled under a `cfg`,
+//! written by a macro or not found gives no answer.
+
+use super::{
+    FreeOwnerBinding, ModuleScope, OwnerPinSyntax, ScopeContext, composed_root,
+    declared_module_names, file_use_statements, flattened_use_paths, partition_name_uses,
+    split_binding_use, split_glob_prefix, starts_with_word, test_crate_binds_root,
+    use_statement_binds_name, whole_word_offsets,
+};
+use crate::analysis::extract::mask_comments_and_strings;
+use crate::analysis::rust_index::{RustIndex, TestSummary};
+use ra_ap_syntax::{AstNode, ast, ast::HasAttrs};
+use std::path::{Path, PathBuf};
+
+/// Whether a `mod` declaration carries a `path` attribute spelled in any way
+/// but `#[path = "..."]`. The module edges read the plain spelling; with a
+/// comment or a space inside the attribute the file they name need not be
+/// the file the compiler loads.
+pub(super) fn path_attribute_is_unusual(module: &ast::Module) -> bool {
+    module.attrs().any(|attribute| {
+        let text: String = attribute
+            .syntax()
+            .text()
+            .to_string()
+            .split_whitespace()
+            .collect();
+        let raw = attribute.syntax().text().to_string();
+        attribute.simple_name().as_deref() == Some("path")
+            && !(raw.starts_with("#[") && text.starts_with("#[path=\""))
+            || (attribute.simple_name().is_none() && text.contains("path"))
+    })
+}
+
+impl FreeOwnerBinding<'_> {
+    /// The child module `first` of a crate root file. A path that starts
+    /// with a child module's name means that module in the root in every
+    /// edition; below the root the 2015 edition reads the same spelling from
+    /// the crate root, so only the root is read here.
+    pub(super) fn root_child_module(
+        first: &str,
+        scope: ScopeContext<'_>,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> Option<(PathBuf, Vec<String>)> {
+        if !scope.stack.is_empty() || composed_root(scope.file, index) != scope.file {
+            return None;
+        }
+        Self::local_module_child(scope.file, scope.stack, first, index, syntax)
+    }
+
+    /// Whether an item-position macro call in `scope` may write an import or
+    /// an item named `name` that its arguments do not spell: an `include!`,
+    /// or a macro that a workspace file defines beside a spelling of the
+    /// name. A written import or item takes the name from a glob.
+    pub(super) fn scope_macro_may_bind(scope: &ModuleScope, name: &str, index: &RustIndex) -> bool {
+        scope.macro_calls.iter().any(|called| {
+            let called = called.trim_start_matches("r#");
+            called.is_empty()
+                || called == "include"
+                || index.files().iter().any(|(_, facts)| {
+                    let source: &str = &facts.source;
+                    source.contains("macro_rules")
+                        && source.contains(called)
+                        && source.contains(name)
+                        && {
+                            let masked = mask_comments_and_strings(source);
+                            !whole_word_offsets(&masked, name).is_empty()
+                                && whole_word_offsets(&masked, "macro_rules").into_iter().any(
+                                    |at| {
+                                        masked[at + "macro_rules".len()..]
+                                            .trim_start()
+                                            .strip_prefix('!')
+                                            .is_some_and(|rest| {
+                                                starts_with_word(
+                                                    rest.trim_start().trim_start_matches("r#"),
+                                                    called,
+                                                )
+                                            })
+                                    },
+                                )
+                        }
+                })
+        })
+    }
+
+    /// Whether `source` gives the name `module` to a module of its own or
+    /// to an import, so a path that starts with it need not start at the
+    /// crate of that name.
+    pub(super) fn source_binds_module_name(source: &str, module: &str) -> bool {
+        if !source.contains(module) {
+            return false;
+        }
+        let masked = mask_comments_and_strings(source);
+        declared_module_names(&masked).contains(&module)
+            || file_use_statements(source)
+                .iter()
+                .any(|statement| use_statement_binds_name(statement, module))
+            || flattened_use_paths(source).iter().any(|import| {
+                // `use twin::fx::{self};` binds `fx`.
+                let path = import.path.strip_suffix("::self").unwrap_or(&import.path);
+                let bound = import
+                    .alias
+                    .as_deref()
+                    .or_else(|| path.rsplit("::").next())
+                    .map(|name| name.trim_start_matches("r#"));
+                bound == Some(module) && path.trim_start_matches("::").contains("::")
+            })
+    }
+
+    /// [`Self::scope_macro_may_bind`] for every module of `file`. An
+    /// unread file may bind.
+    pub(super) fn file_macro_may_bind(
+        file: &Path,
+        name: &str,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        syntax.file_scopes(index, file).is_none_or(|scopes| {
+            scopes
+                .scopes
+                .iter()
+                .any(|scope| Self::scope_macro_may_bind(scope, name, index))
+        })
+    }
+
+    /// [`Self::resolve_use_prefix`] for a path as written. A path that does
+    /// not start with `::` may start at a child module of the crate root.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "policy:21350: the written path beside the use-prefix walk's own arguments"
+    )]
+    pub(super) fn resolve_written_use(
+        &self,
+        written: &str,
+        first: &str,
+        segments: &[&str],
+        scope: ScopeContext<'_>,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+        reexport_hops: u8,
+    ) -> Option<(PathBuf, Vec<String>)> {
+        if !written.trim_start().starts_with("::")
+            && let Some((file, stack)) = Self::root_child_module(first, scope, index, syntax)
+        {
+            return self.resolve_module_path(
+                index,
+                syntax,
+                scope,
+                &file,
+                &stack,
+                segments,
+                reexport_hops,
+            );
+        }
+        self.resolve_use_prefix(first, segments, scope, index, syntax, reexport_hops)
+    }
+
+    /// Whether `file` declares its out-of-line child `child` in the module
+    /// `stack`. A `mod rates;` at the top of the file is not the `rates` of
+    /// an inline module beside it.
+    pub(super) fn child_declared_in(
+        file: &Path,
+        stack: &[String],
+        child: &Path,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        let Some(context) = index.execution_context(child) else {
+            return false;
+        };
+        let mut direct = context
+            .edges
+            .iter()
+            .filter(|edge| edge.child == child && edge.parent == file);
+        let (Some(edge), None) = (direct.next(), direct.next()) else {
+            return false;
+        };
+        let Some(facts) = index.files().get(file) else {
+            return false;
+        };
+        syntax.file_scopes(index, file).is_some_and(|scopes| {
+            scopes
+                .scope_at(&facts.data().source, edge.line)
+                .is_some_and(|scope| scope.stack == stack)
+        })
+    }
+
+    /// Whether the one glob import of `target` names the owner's module.
+    ///
+    /// With one glob and no import of the name, the name in `target` is the
+    /// owner or nothing. A second glob could supply the name when the first
+    /// cannot see a private owner, so two globs give no answer.
+    pub(super) fn sole_glob_names_owner_module(
+        &self,
+        target: &ModuleScope,
+        context: ScopeContext<'_>,
+        owner_inline: &[String],
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        let (bindings, globs) = partition_name_uses(&target.uses, self.name);
+        let [glob] = globs.as_slice() else {
+            return false;
+        };
+        // A macro or an `include!` in the module may write an item of the
+        // name, and an item takes the name from a glob.
+        if !bindings.is_empty()
+            || target.conditional_uses.contains(glob)
+            || !target.macro_calls.is_empty()
+            || !target.macro_defs.is_empty()
+        {
+            return false;
+        }
+        let Some((first, prefix)) = split_glob_prefix(&glob.path) else {
+            return false;
+        };
+        self.resolve_written_use(&glob.path, first, &prefix, context, index, syntax, 0)
+            .is_some_and(|(file, stack)| {
+                file == *self.owner_file && stack.as_slice() == owner_inline
+            })
+    }
+
+    /// Whether `prefix::name` walks, module by module, to a module that
+    /// hands over the owner. The path starts at `crate` from a test of the
+    /// owner's crate, at a name of the owner's library, or at a module the
+    /// test's own scope imports once (`use fx::rates;`).
+    pub(super) fn path_walks_to_owner(
+        &self,
+        prefix: &str,
+        test: &TestSummary,
+        test_source: &str,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        let segments: Vec<&str> = prefix.split("::").collect();
+        let Some((root, rest)) = segments.split_first() else {
+            return false;
+        };
+        // A doc example is its own crate, and `self` and `super` are read by
+        // the same-file rule.
+        if index.doctest_source(test).is_some()
+            || matches!(*root, "self" | "super" | "")
+            || rest
+                .iter()
+                .any(|segment| matches!(*segment, "self" | "super" | "crate" | ""))
+        {
+            return false;
+        }
+        let roots = syntax.target_roots(index);
+        let Some(owner_root) = roots.root(self.owner_file, index) else {
+            return false;
+        };
+        if composed_root(self.owner_file, index) != owner_root {
+            return false;
+        }
+        let Some(nesting) =
+            syntax.item_nesting(index, self.owner_file, self.name, self.owner_start_line)
+        else {
+            return false;
+        };
+        let own_invocation = index.files().get(self.owner_file).and_then(|facts| {
+            crate::analysis::syntax::generated_owner_invocation_start(
+                &facts.data().source,
+                self.owner_start_line,
+                self.name,
+            )
+        });
+        if nesting.cfg_gated
+            || syntax.file_cfg_gated(index, self.owner_file)
+            || syntax.crate_may_hide_name(
+                index,
+                &owner_root,
+                self.name,
+                roots,
+                self.owner_file,
+                own_invocation,
+            )
+        {
+            return false;
+        }
+        let start = match *root {
+            "crate" => (roots.root(&test.file, index).as_ref() == Some(&owner_root))
+                .then(|| (owner_root.clone(), Vec::new())),
+            _ if self.library_root_names_owner(root, test, test_source, index, syntax) => {
+                Some((owner_root.clone(), Vec::new()))
+            }
+            _ => self.imported_module(root, test, test_source, index, syntax),
+        };
+        let Some((file, stack)) = start else {
+            return false;
+        };
+        let context = ScopeContext {
+            file: &test.file,
+            source: test_source,
+            stack: &[],
+        };
+        self.resolve_module_path(index, syntax, context, &file, &stack, rest, 1)
+            .is_some_and(|(file, stack)| {
+                self.resolved_module_delivers_owner(file, stack, &nesting.modules, index, syntax)
+            })
+    }
+
+    /// The module `name` that the test's own module scope imports with one
+    /// plain `use ..::name;`. The test body may spell the name only as the
+    /// start of a path: an item, a local import or a macro argument of that
+    /// name there could take its place, and so could a glob import.
+    fn imported_module(
+        &self,
+        name: &str,
+        test: &TestSummary,
+        test_source: &str,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> Option<(PathBuf, Vec<String>)> {
+        let masked = mask_comments_and_strings(&test.body);
+        if whole_word_offsets(&masked, name)
+            .into_iter()
+            .any(|at| !masked[at + name.len()..].starts_with("::") || masked[..at].ends_with("r#"))
+            || flattened_use_paths(&test.body)
+                .iter()
+                .any(|import| import.path.ends_with('*'))
+        {
+            return None;
+        }
+        let scopes = syntax.file_scopes(index, &test.file)?;
+        let scope = scopes.scope_of_test(test_source, test)?;
+        let (bindings, _) = partition_name_uses(&scope.uses, name);
+        let [binding] = bindings.as_slice() else {
+            return None;
+        };
+        if binding.alias.is_some()
+            || scope.conditional_uses.contains(binding)
+            || scope.has_twin(name)
+        {
+            return None;
+        }
+        let (first, middle) = split_binding_use(binding, name)?;
+        // Another import may give the crate's name to something else.
+        if !matches!(first, "crate" | "self" | "super")
+            && test_crate_binds_root(test, first, index, syntax)
+        {
+            return None;
+        }
+        let context = ScopeContext {
+            file: &test.file,
+            source: test_source,
+            stack: &scope.stack,
+        };
+        let (file, stack) =
+            self.resolve_written_use(&binding.path, first, &middle, context, index, syntax, 1)?;
+        self.resolve_module_path(index, syntax, context, &file, &stack, &[name], 1)
+    }
+}

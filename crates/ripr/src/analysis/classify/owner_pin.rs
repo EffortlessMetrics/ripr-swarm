@@ -57,6 +57,7 @@ mod fallback_receiver;
 mod fallible_check;
 mod fixture_receiver;
 pub(super) mod float_tail;
+mod free_module_path;
 mod helper_arguments;
 pub(in crate::analysis::classify) mod path_value;
 mod persisted_macro_scan;
@@ -10050,7 +10051,8 @@ impl FreeOwnerBinding<'_> {
         if let Some(known) = syntax.path_memo.borrow().verdicts.get(&key) {
             return *known;
         }
-        let verdict = self.path_reaches_owner_uncached(prefix, test, test_source, index, syntax);
+        let verdict = self.path_reaches_owner_uncached(prefix, test, test_source, index, syntax)
+            || self.path_walks_to_owner(prefix, test, test_source, index, syntax);
         syntax.path_memo.borrow_mut().verdicts.insert(key, verdict);
         verdict
     }
@@ -10164,6 +10166,7 @@ impl FreeOwnerBinding<'_> {
             return false;
         };
         if file_renames_to(test_source, root)
+            || Self::file_macro_may_bind(&test.file, root, index, syntax)
             || !index
                 .member_crates
                 .test_import_names(&test.file, &owner_root, self.doctest)
@@ -10300,9 +10303,10 @@ impl FreeOwnerBinding<'_> {
                 source: test_source,
                 stack: &scope.stack,
             };
-            return globs
-                .iter()
-                .all(|glob| self.glob_delivers_owner(glob, context, &owner_inline, index, syntax));
+            return !Self::scope_macro_may_bind(scope, self.name, index)
+                && globs.iter().all(|glob| {
+                    self.glob_delivers_owner(glob, context, &owner_inline, index, syntax)
+                });
         }
         // Neither: the owner is lexically visible only beside the test.
         // Anywhere else the bare name is unresolved, the prelude, or a
@@ -10483,7 +10487,7 @@ impl FreeOwnerBinding<'_> {
             return false;
         };
         let Some((target_file, target_stack)) =
-            self.resolve_use_prefix(first, &middle, scope, index, syntax, 1)
+            self.resolve_written_use(&use_path.path, first, &middle, scope, index, syntax, 1)
         else {
             return false;
         };
@@ -10505,7 +10509,7 @@ impl FreeOwnerBinding<'_> {
         let Some((first, middle)) = split_binding_use(use_path, self.name) else {
             return false;
         };
-        self.resolve_use_prefix(first, &middle, scope, index, syntax, 0)
+        self.resolve_written_use(&use_path.path, first, &middle, scope, index, syntax, 0)
             .is_some_and(|(file, stack)| {
                 file == *self.owner_file && stack.as_slice() == owner_inline
             })
@@ -10545,7 +10549,10 @@ impl FreeOwnerBinding<'_> {
                 self.resolve_module_path(index, syntax, scope, &root, &[], segments, reexport_hops)
             }
             _ => {
-                if !self.krate_root_names_owner_crate(first, scope.file, scope.source, index) {
+                if Self::source_binds_module_name(scope.source, first)
+                    || Self::file_macro_may_bind(scope.file, first, index, syntax)
+                    || !self.krate_root_names_owner_crate(first, scope.file, scope.source, index)
+                {
                     return None;
                 }
                 let root = composed_root(self.owner_file, index);
@@ -10670,7 +10677,11 @@ impl FreeOwnerBinding<'_> {
             }
             let key = (file.clone(), segment.to_string());
             if let Some(next) = syntax.mod_children(index).get(&key) {
-                file = next.clone()?;
+                let next = next.clone()?;
+                if !Self::child_declared_in(&file, &stack, &next, index, syntax) {
+                    return None;
+                }
+                file = next;
                 stack = Vec::new();
                 continue;
             }
@@ -10740,7 +10751,7 @@ impl FreeOwnerBinding<'_> {
         let (transports, _) = partition_name_uses(&target.uses, self.name);
         transports.iter().any(|transport| {
             self.use_resolves_to_owner_module(transport, context, owner_inline, index, syntax)
-        })
+        }) || self.sole_glob_names_owner_module(target, context, owner_inline, index, syntax)
     }
 
     /// #7097: whether the glob `use_path` (`*`-terminated) delivers
@@ -10760,7 +10771,7 @@ impl FreeOwnerBinding<'_> {
             return false;
         };
         let Some((target_file, target_stack)) =
-            self.resolve_use_prefix(first, &prefix, scope, index, syntax, 1)
+            self.resolve_written_use(&use_path.path, first, &prefix, scope, index, syntax, 1)
         else {
             return false;
         };
@@ -11864,7 +11875,10 @@ fn module_declaration_cfg_gated(
                 })
         })
         .peekable();
-    on_line.peek().is_none() || on_line.any(|module| has_cfg_that_may_drop(&module))
+    on_line.peek().is_none()
+        || on_line.any(|module| {
+            has_cfg_that_may_drop(&module) || free_module_path::path_attribute_is_unusual(&module)
+        })
 }
 
 /// #7082: whether `node` carries an attribute that may drop or relocate it
@@ -11877,7 +11891,10 @@ fn has_cfg_that_may_drop(node: &impl ast::HasAttrs) -> bool {
         Some(ast::Meta::CfgAttrMeta(meta)) => {
             cfg_attr_payload_may_drop(&meta.syntax().text().to_string())
         }
-        _ => false,
+        // `#[r#cfg(..)]` is `cfg` too (#21350 review).
+        _ => attr
+            .path()
+            .is_some_and(|path| path.syntax().text().to_string().starts_with("r#cfg")),
     })
 }
 
@@ -16817,6 +16834,8 @@ struct ModuleScope {
     /// offset.
     macro_args: Vec<(u32, String)>,
     macro_defs: Vec<String>,
+    /// The macro name of each item-position invocation.
+    macro_calls: Vec<String>,
 }
 
 impl OwnerPinSyntax {
@@ -16921,6 +16940,7 @@ impl FileScopes {
             twins: Vec::new(),
             macro_args: Vec::new(),
             macro_defs: Vec::new(),
+            macro_calls: Vec::new(),
         };
         let mut children = Vec::new();
         for item in container.children().filter_map(ast::Item::cast) {
@@ -17070,6 +17090,12 @@ impl ModuleScope {
             // An invocation may emit the name from its arguments (`emit!(weight)`);
             // only the token tree counts, never the macro's own name.
             ast::Item::MacroCall(call) => {
+                self.macro_calls.push(
+                    call.path()
+                        .and_then(|path| path.segment())
+                        .map(|segment| segment.syntax().text().to_string())
+                        .unwrap_or_default(),
+                );
                 if let Some(tree) = call.token_tree() {
                     self.macro_args.push((
                         call.syntax().text_range().start().into(),
