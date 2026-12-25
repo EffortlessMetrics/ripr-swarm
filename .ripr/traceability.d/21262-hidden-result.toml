@@ -1,0 +1,17 @@
+# A result read through a match, a closure or a list (#21262).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/hidden_result_same_value_21262.rs::a_result_both_versions_hide_is_not_credited",
+]
+fixtures = [
+  "fixtures/hidden_result_agreeing",
+  "fixtures/hidden_result_separating",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/hidden_result_agreeing",
+  "fixtures/hidden_result_separating",
+]

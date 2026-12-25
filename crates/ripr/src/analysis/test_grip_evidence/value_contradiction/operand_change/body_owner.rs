@@ -14,6 +14,7 @@
 
 use super::agreement::{Seeds, combinations};
 use super::float::Width;
+use super::receiver::Shape;
 use super::{
     BTreeMap, Operand, Reading, Scalar, Scope, Version, binary_value, integer, literal_value,
     parse_clean_source_file_memoized, parse_operand, shared_type,
@@ -22,6 +23,7 @@ use ra_ap_syntax::{
     AstNode, ast,
     ast::{BinaryOp, HasArgList, HasGenericArgs, HasName},
 };
+use std::rc::Rc;
 
 /// The owner's body on each version.
 pub(super) struct BodyOwner {
@@ -61,6 +63,8 @@ pub(super) enum Declared {
     Maybe(Box<Declared>),
     Outcome(Box<Declared>),
     List(Box<Declared>),
+    /// A struct whose fields are read.
+    Record(Rc<Shape>),
     Other,
 }
 
@@ -73,10 +77,10 @@ enum Exit {
 }
 
 impl BodyOwner {
-    pub(super) fn read(current: &str, baseline: &str) -> Option<Self> {
+    pub(super) fn read(current: &str, baseline: &str, shape: Option<&Rc<Shape>>) -> Option<Self> {
         Some(Self {
-            current: Body::read(current)?,
-            baseline: Body::read(baseline)?,
+            current: Body::read(current, shape)?,
+            baseline: Body::read(baseline, shape)?,
         })
     }
 
@@ -106,7 +110,12 @@ impl BodyOwner {
     pub(super) fn separates(&self, reading: &Reading<'_>, seeds: &Seeds) -> bool {
         // A method's receiver is tried like a first argument.
         let is_method = self.current.receiver.is_some();
-        let receivers = is_method.then(|| reading.receiver.as_ref().map(|of| of.samples(seeds)));
+        let receivers = is_method.then(|| {
+            reading
+                .receiver
+                .as_ref()
+                .map(|of| of.shape().samples(seeds))
+        });
         let parameters = self
             .current
             .parameters
@@ -214,6 +223,13 @@ impl Body {
         lent == Some(Lent::Written)
     }
 
+    /// The type of the parameter at `position`.
+    pub(super) fn parameter(&self, position: usize) -> Option<&Declared> {
+        self.parameters
+            .get(position)
+            .map(|(_, _, declared)| declared)
+    }
+
     fn bound(
         &self,
         receiver: Option<Operand>,
@@ -236,7 +252,8 @@ impl Body {
         Some(names)
     }
 
-    pub(super) fn read(function_text: &str) -> Option<Self> {
+    /// `shape` is the struct whose fields are read, if any.
+    pub(super) fn read(function_text: &str, shape: Option<&Rc<Shape>>) -> Option<Self> {
         let parse = parse_clean_source_file_memoized(function_text)?;
         let function = parse
             .tree()
@@ -268,12 +285,15 @@ impl Body {
                     return None;
                 };
                 let name = plain_binding(&pattern)?;
-                let (lent, declared) = match param.ty()? {
+                let ty = param.ty()?;
+                let shape = shape.filter(|shape| shape.is_of(&ty));
+                let (lent, declared) = match ty {
                     ast::Type::RefType(reference) if reference.mut_token().is_some() => {
                         (Lent::Written, Declared::read(&reference.ty()?))
                     }
                     ty => (Lent::Read, Declared::read(&ty)),
                 };
+                let declared = shape.map_or(declared, |shape| Declared::Record(Rc::clone(shape)));
                 Some((name, lent, declared))
             })
             .collect::<Option<Vec<_>>>()?;
@@ -337,7 +357,7 @@ impl Declared {
     /// spells: a number or a text, or a list of them.
     pub(super) fn is_typed(&self) -> bool {
         match self {
-            Self::Scalar(_) | Self::Float(_) | Self::Text => true,
+            Self::Scalar(_) | Self::Float(_) | Self::Text | Self::Record(_) => true,
             Self::List(element) => {
                 matches!(**element, Self::Scalar(_) | Self::Float(_) | Self::Text)
             }
@@ -397,6 +417,7 @@ impl Declared {
             (Self::Scalar(Scalar::Bool), value @ Operand::Bool(_))
             | (Self::Text, value @ Operand::Text(_)) => value,
             (Self::Float(width), Operand::Float(value)) => Operand::Float(value.held(*width)?),
+            (Self::Record(shape), value) => shape.hold(value)?,
             (Self::Scalar(_) | Self::Float(_) | Self::Text, _) => return None,
             (Self::Maybe(payload), Operand::Maybe(None)) => match payload.default_value() {
                 Some(default) => Operand::Empty(Box::new(default)),
@@ -439,7 +460,16 @@ impl Declared {
                     .map(Operand::Vector)
                     .collect()
             }
+            Self::Record(shape) => shape.samples(seeds),
             Self::Maybe(_) | Self::Outcome(_) | Self::Other => Vec::new(),
+        }
+    }
+
+    /// `before`, a place the function writes through, as `after` leaves it.
+    pub(super) fn updated(&self, before: Operand, after: Operand) -> Option<Operand> {
+        match self {
+            Self::Record(shape) => shape.updated(before, after),
+            _ => Some(after),
         }
     }
 
@@ -449,7 +479,9 @@ impl Declared {
             Self::Scalar(Scalar::Bool) => Some(Operand::Bool(false)),
             Self::Text => Some(Operand::Text(String::new())),
             Self::List(_) => Some(Operand::Vector(Vec::new())),
-            Self::Float(_) | Self::Maybe(_) | Self::Outcome(_) | Self::Other => None,
+            Self::Float(_) | Self::Maybe(_) | Self::Outcome(_) | Self::Record(_) | Self::Other => {
+                None
+            }
         }
     }
 }
@@ -719,9 +751,10 @@ fn bound_whole(pattern: &ast::IdentPat) -> Option<String> {
     plain_binding(pattern).filter(|name| name.starts_with(|first: char| first.is_ascii_lowercase()))
 }
 
-/// Whether a pattern of literals, `|` and `_` takes `value`. `None` for any
-/// other pattern: a name binds, or is a constant.
-fn pattern_takes(pattern: &ast::Pat, value: &Operand) -> Option<bool> {
+/// Whether a pattern of literals, `|`, `_`, `None`, `Some(..)`, `Ok(..)` and
+/// `Err(..)` takes `value`. `None` for any other pattern: a name binds, or is a
+/// constant.
+pub(super) fn pattern_takes(pattern: &ast::Pat, value: &Operand) -> Option<bool> {
     match pattern {
         ast::Pat::WildcardPat(_) => Some(true),
         ast::Pat::LiteralPat(pattern) => {
@@ -736,8 +769,49 @@ fn pattern_takes(pattern: &ast::Pat, value: &Operand) -> Option<bool> {
             }
             Some(false)
         }
+        ast::Pat::IdentPat(pattern) if pattern.syntax().text() == "None" => match value {
+            Operand::Maybe(held) => Some(held.is_none()),
+            Operand::Empty(_) => Some(true),
+            _ => None,
+        },
+        ast::Pat::TupleStructPat(pattern) => {
+            let (field, held) = payload(pattern, value)?;
+            held.map_or(Some(false), |held| pattern_takes(&field, held))
+        }
         _ => None,
     }
+}
+
+/// The name `n` that `Some(n)`, `Ok(n)` or `Err(n)` binds, with the value it
+/// takes from `value`. `None` when the pattern binds no name or takes no value.
+pub(super) fn bound_payload(pattern: &ast::Pat, value: &Operand) -> Option<(String, Operand)> {
+    let ast::Pat::TupleStructPat(pattern) = pattern else {
+        return None;
+    };
+    let (ast::Pat::IdentPat(name), Some(held)) = payload(pattern, value)? else {
+        return None;
+    };
+    Some((bound_whole(&name)?, held.clone()))
+}
+
+/// The one field of `Some(..)`, `Ok(..)` or `Err(..)`, with what `value` holds
+/// there. The outer `None` for any other pattern or value.
+fn payload<'a>(
+    pattern: &ast::TupleStructPat,
+    value: &'a Operand,
+) -> Option<(ast::Pat, Option<&'a Operand>)> {
+    let mut fields = pattern.fields();
+    let (Some(field), None) = (fields.next(), fields.next()) else {
+        return None;
+    };
+    let held = match (pattern.path()?.syntax().text().to_string().as_str(), value) {
+        ("Some", Operand::Maybe(held)) => held.as_deref(),
+        ("Some", Operand::Empty(_)) => None,
+        ("Ok", Operand::Outcome(held)) => held.as_deref().ok(),
+        ("Err", Operand::Outcome(held)) => held.as_ref().err().map(AsRef::as_ref),
+        _ => return None,
+    };
+    Some((field, held))
 }
 
 /// The value of an expression only a returned value, or a test of one, spells:
@@ -822,8 +896,9 @@ fn limit(path: &str) -> Option<Operand> {
     }
 }
 
-/// The text of `format!("v{} {name}", n + 2)`. Only `{}` and `{name}` are read:
-/// a width, a precision and `{:?}` leave the text unread.
+/// The text of `format!("v{} {name}", n + 2)`. `{}` and `{name}` are read, and
+/// `{:?}` of an integer or a `bool`, which prints the same. A width, a precision
+/// and `{:?}` of another value leave the text unread.
 fn formatted(tokens: &str, eval: &dyn Fn(Option<ast::Expr>) -> Option<Operand>) -> Option<Operand> {
     let ast::Expr::ArrayExpr(array) = parse_operand(&bracketed(tokens)?)? else {
         return None;
@@ -851,12 +926,20 @@ fn formatted(tokens: &str, eval: &dyn Fn(Option<ast::Expr>) -> Option<Operand>) 
             rest = after;
         } else {
             let (name, after) = rest.strip_prefix('{')?.split_once('}')?;
+            let (name, debug) = match name.strip_suffix(":?") {
+                Some(name) => (name, true),
+                None => (name, false),
+            };
             let value = if name.is_empty() {
                 arguments.next()
             } else {
                 parse_operand(name).filter(|name| super::plain_name(name).is_some())
             };
-            text.push_str(&displayed(&eval(value)?)?);
+            let value = eval(value)?;
+            if debug && !matches!(value, Operand::Int { .. } | Operand::Bool(_)) {
+                return None;
+            }
+            text.push_str(&displayed(&value)?);
             rest = after;
         }
     }
@@ -925,17 +1008,21 @@ impl<'a> OneArgument<'a> {
         if let ast::Pat::RefPat(reference) = &pattern {
             pattern = reference.pat()?;
         }
-        let ast::Pat::IdentPat(pattern) = pattern else {
-            return None;
+        let name = match pattern {
+            ast::Pat::IdentPat(pattern) => plain_binding(&pattern)?,
+            // No expression reads `_`.
+            ast::Pat::WildcardPat(_) => String::from("_"),
+            _ => return None,
         };
         Some(Self {
-            name: plain_binding(&pattern)?,
+            name,
             body: closure.body()?,
             names,
         })
     }
 
-    /// `receiver.map(..)`, `.filter(..)`, `.any(..)` or `.all(..)`.
+    /// `receiver.map(..)`, `.filter(..)`, `.any(..)` or `.all(..)`, and the
+    /// methods of `Option` and `Result` that hand their closure the payload.
     pub(super) fn each(
         &self,
         method: &str,
@@ -955,7 +1042,24 @@ impl<'a> OneArgument<'a> {
             ("map", Operand::Maybe(Some(value))) => {
                 Some(Operand::Maybe(Some(Box::new(at(value)?))))
             }
-            ("map", Operand::Maybe(None) | Operand::Empty(_)) => Some(Operand::Maybe(None)),
+            ("map" | "and_then", Operand::Maybe(None) | Operand::Empty(_)) => {
+                Some(Operand::Maybe(None))
+            }
+            ("and_then", Operand::Maybe(Some(value)) | Operand::Outcome(Ok(value)))
+            | ("unwrap_or_else", Operand::Outcome(Err(value))) => at(value),
+            ("map", Operand::Outcome(Ok(value))) => {
+                Some(Operand::Outcome(Ok(Box::new(at(value)?))))
+            }
+            ("map_err", Operand::Outcome(Err(value))) => {
+                Some(Operand::Outcome(Err(Box::new(at(value)?))))
+            }
+            ("map" | "and_then", Operand::Outcome(Err(_)))
+            | ("map_err", Operand::Outcome(Ok(_))) => Some(receiver.clone()),
+            ("unwrap_or_else", Operand::Outcome(Ok(value))) => Some(value.as_ref().clone()),
+            ("is_some_and", Operand::Maybe(Some(value)))
+            | ("is_ok_and", Operand::Outcome(Ok(value))) => holds(value).map(Operand::Bool),
+            ("is_some_and", Operand::Maybe(None) | Operand::Empty(_))
+            | ("is_ok_and", Operand::Outcome(Err(_))) => Some(Operand::Bool(false)),
             ("map", Operand::Vector(values)) => values
                 .iter()
                 .map(at)
@@ -1073,6 +1177,11 @@ pub(super) fn container_method(
         ("contains", Operand::Text(text), [Operand::Text(part)]) => {
             Some(Operand::Bool(text.contains(part.as_str())))
         }
+        ("contains", Operand::Vector(values) | Operand::List(values), [sought])
+            if values.iter().all(|value| same_kind(value, sought)) =>
+        {
+            Some(Operand::Bool(values.iter().any(|value| value.same(sought))))
+        }
         ("starts_with", Operand::Text(text), [Operand::Text(part)]) => {
             Some(Operand::Bool(text.starts_with(part.as_str())))
         }
@@ -1130,4 +1239,14 @@ pub(super) fn container_method(
         ("unwrap_err", Operand::Outcome(Err(value)), []) => Some(value.as_ref().clone()),
         _ => None,
     }
+}
+
+/// Whether both are integers, texts or `bool`s, whose values are compared.
+fn same_kind(left: &Operand, right: &Operand) -> bool {
+    matches!(
+        (left, right),
+        (Operand::Int { .. }, Operand::Int { .. })
+            | (Operand::Text(_), Operand::Text(_))
+            | (Operand::Bool(_), Operand::Bool(_))
+    )
 }

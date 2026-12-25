@@ -160,8 +160,12 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
 /// `Self` in a method or an associated function.
 fn versions(receiver: Option<&Receiver>, current: &str, baseline: &str) -> Option<Rc<BodyOwner>> {
     match receiver {
-        Some(of) => BodyOwner::read(&of.spell_out(current), &of.spell_out(baseline)),
-        None => BodyOwner::read(current, baseline),
+        Some(of) => BodyOwner::read(
+            &of.spell_out(current),
+            &of.spell_out(baseline),
+            Some(of.shape()),
+        ),
+        None => BodyOwner::read(current, baseline, None),
     }
     .map(Rc::new)
 }
@@ -736,16 +740,34 @@ impl Reading<'_> {
                 }),
                 Scope::Wrapper(..) | Scope::Owner(_) => block_tail(block),
             }),
-            // `match v { _ => e }` reads nothing of `v`.
             ast::Expr::MatchExpr(matched) => {
-                let mut arms = matched.match_arm_list()?.arms();
-                let (Some(arm), None) = (arms.next(), arms.next()) else {
-                    return None;
-                };
-                match (arm.pat()?, arm.guard()) {
-                    (ast::Pat::WildcardPat(_), None) => eval(arm.expr()),
-                    _ => None,
+                let arms: Vec<_> = matched.match_arm_list()?.arms().collect();
+                // `match v { _ => e }` reads nothing of `v`.
+                if let [arm] = arms.as_slice()
+                    && let (ast::Pat::WildcardPat(_), None) = (arm.pat()?, arm.guard())
+                {
+                    return eval(arm.expr());
                 }
+                self.body_owner.as_ref()?;
+                let value = eval(matched.expr())?;
+                for arm in arms {
+                    if arm.guard().is_some() {
+                        return None;
+                    }
+                    let pattern = arm.pat()?;
+                    if let Some((name, held)) = body_owner::bound_payload(&pattern, &value) {
+                        let mut names = match scope {
+                            Scope::Owner(names) => names.clone(),
+                            Scope::Test | Scope::Wrapper(..) => BTreeMap::new(),
+                        };
+                        names.insert(name, held);
+                        return self.eval(&arm.expr()?, version, Scope::Owner(&names), depth + 1);
+                    }
+                    if body_owner::pattern_takes(&pattern, &value)? {
+                        return eval(arm.expr());
+                    }
+                }
+                None
             }
             ast::Expr::TupleExpr(tuple) => tuple
                 .fields()
@@ -793,7 +815,15 @@ impl Reading<'_> {
                     Some(_) => return None,
                 };
                 let receiver = eval(call.receiver())?;
-                if let Scope::Owner(names) = scope
+                let none = BTreeMap::new();
+                let names = match scope {
+                    Scope::Owner(names) => Some(names),
+                    // A closure of the test reads its argument and constants;
+                    // any other name in it leaves the call unread.
+                    Scope::Test if self.body_owner.is_some() => Some(&none),
+                    Scope::Test | Scope::Wrapper(..) => None,
+                };
+                if let Some(names) = names
                     && let Some(ast::Expr::ClosureExpr(closure)) = call.arg_list()?.args().next()
                     && let Some(run) = body_owner::OneArgument::read(&closure, names)
                 {
@@ -815,7 +845,12 @@ impl Reading<'_> {
                         .first()
                         .is_some_and(|owner| *owner == name.text())
                 {
-                    return body.at(self, version, Some(declared.hold(receiver)?), arguments);
+                    return body.at(
+                        self,
+                        version,
+                        Some(declared.shape().hold(receiver)?),
+                        arguments,
+                    );
                 }
                 let value = body_owner::container_method(name.text(), &receiver, &arguments)
                     .or_else(|| method_value(name.text(), receiver, &arguments))?;

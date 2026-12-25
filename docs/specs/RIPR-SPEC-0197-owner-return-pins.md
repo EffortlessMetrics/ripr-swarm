@@ -6478,6 +6478,30 @@ calls of `vec!` and `format!` are followed to the assertion that reads them, and
 
 The tests are `crates/ripr/tests/collected_results_21131.rs`.
 
+### A struct handed to the function (#21261)
+
+A parameter of type `C`, `&C` or `&mut C` is read when the owner's file declares
+the struct once, without a type parameter, and the function is an item of that
+file or a method of the struct. The field types come from the declaration, as
+they do for `self` (#20969). `f(&C { k: 2 })` then has a value on each version,
+and what the function writes through `&mut C` is compared field by field. A field
+of another type than a number, a `bool`, a text or a list of these is not read,
+and a function that uses one keeps its credit.
+
+The tests are `crates/ripr/tests/struct_argument_same_value_21261.rs`.
+
+### A result read through a match, a closure or a list (#21262)
+
+Where the owner's value is read on both versions, so is what the test does with
+it: a `match` without guards over literals, `Some(..)`, `Ok(..)`, `Err(..)` and
+`None`; `map`, `map_err`, `and_then`, `unwrap_or_else`, `is_some_and` and
+`is_ok_and` with a closure of one argument; `contains` on a list; and `{:?}` of a
+number or a `bool`. `f(10).map(|n| n + 1).unwrap_or(11)` is 11 on both versions of
+`n > 10` changed to `n >= 10` and reads `weakly_exposed`; `unwrap_or(0)` keeps its
+credit. A closure or an arm that reads another local is not evaluated.
+
+The tests are `crates/ripr/tests/hidden_result_same_value_21262.rs`.
+
 ### An asserted operand that reads the owner's value through other code (#17872)
 
 For a changed comparison, an equality whose operand holds the owner call

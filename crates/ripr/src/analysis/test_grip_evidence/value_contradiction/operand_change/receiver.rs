@@ -7,6 +7,9 @@
 //!
 //! `Counter::new(2)` is read by running `new`, when the type has one such
 //! function and its body is one the evaluation reads.
+//!
+//! A function outside an `impl` that takes such a struct (`f(&c)`,
+//! `f(&mut c)`) is read the same way.
 
 use super::agreement::{Seeds, combinations};
 use super::body_owner::{Body, Declared};
@@ -15,33 +18,45 @@ use crate::analysis::facts::{FunctionImplContext, FunctionSummary};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{
     AstNode, SyntaxNode, ast,
-    ast::{HasGenericParams, HasModuleItem, HasName},
+    ast::{HasGenericArgs, HasGenericParams, HasModuleItem, HasName},
 };
+use std::rc::Rc;
 
-/// The type a method's `impl` names, with its fields' declared types.
+/// The type a method's `impl` names, or a function's parameter has.
 pub(super) struct Receiver {
-    name: String,
-    fields: BTreeMap<String, Declared>,
-    /// The changed function's own name.
-    owner: String,
+    shape: Rc<Shape>,
+    /// The changed function's own name, for an associated one.
+    owner: Option<String>,
     /// The other functions of the type that take no receiver, by name.
     constructors: BTreeMap<String, Body>,
 }
 
+/// A struct's name, with its fields' declared types.
+#[derive(Debug)]
+pub(super) struct Shape {
+    name: String,
+    fields: BTreeMap<String, Declared>,
+}
+
 impl Receiver {
-    /// `None` for a function outside an `impl`, and where another method of the
-    /// type has the owner's name, since a call does not say which it runs.
+    /// `None` for a function outside an `impl` that takes no struct, and where
+    /// another method of the type has the owner's name, since a call does not
+    /// say which it runs.
     pub(super) fn read(owner: &FunctionSummary, source: &str) -> Option<Self> {
-        let FunctionImplContext::Impl { self_type } = &owner.impl_context else {
-            return None;
-        };
         let parse = parse_clean_source_file_memoized(source)?;
         let file = parse.tree();
+        let (self_type, associated) = match &owner.impl_context {
+            FunctionImplContext::Impl { self_type } => (self_type.clone(), true),
+            _ => (parameter_struct(owner, &file)?, false),
+        };
         let mut structs = file
             .syntax()
             .descendants()
             .filter_map(ast::Struct::cast)
-            .filter(|item| item.name().is_some_and(|name| name.text() == self_type));
+            .filter(|item| {
+                item.name()
+                    .is_some_and(|name| name.text() == self_type.as_str())
+            });
         let (Some(item), None) = (structs.next(), structs.next()) else {
             return None;
         };
@@ -74,22 +89,9 @@ impl Receiver {
                 }
             }
         }
-        if functions.get(&owner.name).map(Vec::len) != Some(1) {
+        if associated && functions.get(&owner.name).map(Vec::len) != Some(1) {
             return None;
         }
-        let constructors = functions
-            .into_iter()
-            .filter(|(name, _)| *name != owner.name)
-            .filter_map(|(name, functions)| {
-                let [function] = functions.as_slice() else {
-                    return None;
-                };
-                let list = function.param_list()?;
-                (list.self_param().is_none())
-                    .then(|| Body::read(&spelled_out(function.syntax(), self_type)))?
-                    .map(|body| (name, body))
-            })
-            .collect();
         let fields = match item.field_list()? {
             ast::FieldList::RecordFieldList(list) => list
                 .fields()
@@ -106,10 +108,26 @@ impl Receiver {
                 .map(|(position, field)| Some((position.to_string(), Declared::read(&field.ty()?))))
                 .collect::<Option<_>>()?,
         };
-        Some(Self {
+        let shape = Rc::new(Shape {
             name: self_type.clone(),
             fields,
-            owner: owner.name.clone(),
+        });
+        let constructors = functions
+            .into_iter()
+            .filter(|(name, _)| !associated || *name != owner.name)
+            .filter_map(|(name, functions)| {
+                let [function] = functions.as_slice() else {
+                    return None;
+                };
+                let list = function.param_list()?;
+                (list.self_param().is_none())
+                    .then(|| Body::read(&spelled_out(function.syntax(), &self_type), Some(&shape)))?
+                    .map(|body| (name, body))
+            })
+            .collect();
+        Some(Self {
+            shape,
+            owner: associated.then(|| owner.name.clone()),
             constructors,
         })
     }
@@ -119,7 +137,7 @@ impl Receiver {
     pub(super) fn spell_out(&self, text: &str) -> String {
         parse_clean_source_file_memoized(text).map_or_else(
             || text.to_string(),
-            |parse| spelled_out(parse.tree().syntax(), &self.name),
+            |parse| spelled_out(parse.tree().syntax(), &self.shape.name),
         )
     }
 
@@ -137,17 +155,32 @@ impl Receiver {
         };
         let path = callee.path()?;
         let of = path.qualifier()?.segment()?.name_ref()?;
-        if of.text() != self.name {
+        if of.text() != self.shape.name {
             return None;
         }
         let name = path.segment()?.name_ref()?;
-        if name.text() == self.owner {
+        if self
+            .owner
+            .as_deref()
+            .is_some_and(|owner| name.text() == owner)
+        {
             let owner = reading.body_owner.as_ref()?;
             return owner.at(reading, version, None, arguments);
         }
         self.constructors
             .get(name.text())?
             .at(reading, version, None, arguments)
+    }
+
+    pub(super) fn shape(&self) -> &Rc<Shape> {
+        &self.shape
+    }
+}
+
+impl Shape {
+    /// Whether `ty`, or what it refers to, is this struct by its bare name.
+    pub(super) fn is_of(&self, ty: &ast::Type) -> bool {
+        struct_name(ty).is_some_and(|name| name == self.name)
     }
 
     /// Values of this type to try an owner on, with the fields that are read.
@@ -194,6 +227,48 @@ impl Receiver {
             }
         }
         Some(Operand::Record(path, fields))
+    }
+}
+
+/// The struct that a parameter of `owner`, a function of the file itself, names.
+fn parameter_struct(owner: &FunctionSummary, file: &ast::SourceFile) -> Option<String> {
+    let mut named = file.items().filter_map(|item| match item {
+        ast::Item::Fn(function) => {
+            (function.name()?.text() == owner.name.as_str()).then_some(function)
+        }
+        _ => None,
+    });
+    let (Some(function), None) = (named.next(), named.next()) else {
+        return None;
+    };
+    let structs: Vec<String> = file
+        .items()
+        .filter_map(|item| match item {
+            ast::Item::Struct(item) => Some(item.name()?.text().to_string()),
+            _ => None,
+        })
+        .collect();
+    function
+        .param_list()?
+        .params()
+        .filter_map(|param| struct_name(&param.ty()?))
+        .find(|name| structs.contains(name))
+}
+
+/// The bare name `C` that `C`, `&C` or `&mut C` spells.
+fn struct_name(ty: &ast::Type) -> Option<String> {
+    match ty {
+        ast::Type::RefType(reference) => match reference.ty()? {
+            ast::Type::RefType(_) => None,
+            of => struct_name(&of),
+        },
+        ast::Type::PathType(of) => {
+            let path = of.path()?;
+            let segment = path.segment()?;
+            (path.qualifier().is_none() && segment.generic_arg_list().is_none())
+                .then(|| segment.name_ref().map(|name| name.text().to_string()))?
+        }
+        _ => None,
     }
 }
 

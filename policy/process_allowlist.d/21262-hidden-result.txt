@@ -1,0 +1,2 @@
+crates/ripr/tests/hidden_result_same_value_21262.rs|Command::new|1|cli-tests|Runs the built ripr binary (`check --diff --format json`) against an isolated temp package to prove a test that passes on both versions is not credited. No shell, network, or user-repository mutation.
+crates/ripr/tests/hidden_result_same_value_21262.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.

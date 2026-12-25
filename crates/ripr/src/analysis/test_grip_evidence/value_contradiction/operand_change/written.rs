@@ -104,13 +104,31 @@ impl Reading<'_> {
         {
             return None;
         }
-        let value = self.eval(&initializer, version, Scope::Owner(names), 0)?;
+        let value = match self.eval(&initializer, version, Scope::Owner(names), 0) {
+            Some(value) => value,
+            None => self.built(version, &initializer, names)?,
+        };
         let value = match binding.ty() {
             Some(ty) => Declared::read(&ty).hold(value)?,
             None => value,
         };
         names.insert(pattern.name()?.text().to_string(), value);
         Some(())
+    }
+
+    /// The value of `Counter::new(2)`.
+    fn built(&self, version: Version, value: &ast::Expr, names: &Names) -> Option<Operand> {
+        let ast::Expr::CallExpr(call) = value else {
+            return None;
+        };
+        let arguments = call
+            .arg_list()?
+            .args()
+            .map(|argument| self.eval(&argument, version, Scope::Owner(names), 0))
+            .collect::<Option<_>>()?;
+        self.receiver
+            .as_ref()?
+            .constructed(self, version, &call.expr()?, arguments)
     }
 
     /// Run `counter.grow(2);` or `grow(&mut counter, 2);`.
@@ -139,7 +157,7 @@ impl Reading<'_> {
         };
         let declared = self.receiver.as_ref();
         let given = match &held {
-            Some(held) => Some(declared?.hold(held.clone())?),
+            Some(held) => Some(declared?.shape().hold(held.clone())?),
             None => None,
         };
         let mut places = Vec::new();
@@ -163,12 +181,15 @@ impl Reading<'_> {
         if body.writes(None) {
             // A temporary receiver is gone after the call.
             if let Some(name) = receiver.as_ref().and_then(plain_name) {
-                let after = declared?.updated(held?, written.receiver.take()?)?;
+                let after = declared?.shape().updated(held?, written.receiver.take()?)?;
                 names.insert(name, after);
             }
         }
         for (position, name) in places {
-            names.insert(name, written.arguments.get(position)?.clone());
+            let before = names.get(&name)?.clone();
+            let after = written.arguments.get(position)?.clone();
+            let after = body.parameter(position)?.updated(before, after)?;
+            names.insert(name, after);
         }
         Some(())
     }
