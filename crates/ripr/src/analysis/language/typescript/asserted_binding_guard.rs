@@ -1307,7 +1307,6 @@ pub(crate) fn asserted_binding_demotions(
                     assertion.oracle_kind,
                     OracleKind::ExactValue | OracleKind::WholeObjectEquality
                 )
-                && assertion.observed_start.is_some()
         };
         let compares_dynamic = |assertion: &TypeScriptAssertion| {
             function
@@ -1354,13 +1353,35 @@ pub(crate) fn asserted_binding_demotions(
             if !strong(assertion) {
                 return None;
             }
-            let start = assertion.observed_start?;
             let written = assertion.observed_expression.as_deref()?;
             // The recorded text must still stand at the recorded place: a
             // substituted table row or an inlined helper reads another call.
-            if !source.get(start as usize..)?.starts_with(written.trim()) {
-                return None;
-            }
+            let stands_at = |at: u32| {
+                source
+                    .get(at as usize..)
+                    .is_some_and(|text| text.starts_with(written.trim()))
+            };
+            let start = if let Some(start) = assertion.observed_start {
+                stands_at(start).then_some(start)?
+            } else {
+                // A file rewritten before the tests were read keeps its
+                // lines, not its offsets.
+                let line_of = |at: u32| {
+                    source
+                        .get(..at as usize)
+                        .map(|text| text.matches('\n').count() + 1)
+                };
+                let mut moved = file
+                    .comparisons
+                    .keys()
+                    .copied()
+                    .filter(|at| stands_at(*at) && line_of(*at) == Some(assertion.line));
+                let only = moved.next()?;
+                if moved.next().is_some() {
+                    return None;
+                }
+                only
+            };
             let compared = file.comparisons.get(&start)?;
             if redeclared(assertion) && file.is_written_by_test(&compared.observed, 0) {
                 return Some(Reason::WrittenValue);
