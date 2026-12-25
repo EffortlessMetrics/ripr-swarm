@@ -177,3 +177,9 @@ number = 16575
 state = "closed"
 flaky = true
 title = "Flaky: cli_smoke error_next_steps::first_pr_spellings_withhold_uninspected_explicit_ledger_regeneration fails with a pathless io NotFound on a hosted shard"
+
+[[issue]]
+number = 21314
+state = "closed"
+flaky = true
+title = "Flaky test: real_clock_rejects_quadratic_work_at_the_guard_sizes passes quadratic work on a noisy runner"

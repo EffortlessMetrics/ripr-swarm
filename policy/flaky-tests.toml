@@ -340,6 +340,19 @@ root_cause = "On a ratio failure the growth guard remeasured both sizes and judg
 guard = "inflated_retry_small_samples_cannot_hide_observed_quadratic_growth"
 
 [[flake]]
+id = "scale-control-quadratic-margin"
+test = "testing::scale::tests::real_clock_rejects_quadratic_work_at_the_guard_sizes"
+lane = "hosted Focused Tests (lib, Linux, nextest)"
+class = "wall-clock-load"
+status = "fixed"
+issue = 21314
+first_seen = "2026-12-25"
+evidence = ["run 51761162551 (PR #20973, head 4d11651b78, a Python-only change)"]
+symptom = "The should_panic control did not panic: the first measurement saw a 3.50x ratio and the remeasure 2.76x, so the guard accepted quadratic work."
+root_cause = "The control's work grew 4x against a 3x bound, so a large batch measured about a quarter too fast passed. The control now does work that grows 8x, still rejected when the large batch is measured 40% too fast. The test is renamed real_clock_rejects_superlinear_work_at_the_guard_sizes."
+guard = "cubic_work_fails_when_the_large_batch_runs_40_percent_too_fast"
+
+[[flake]]
 id = "lsp-cancelled-refresh-refused-filter-pin-race"
 test = "lsp::diagnostics::cancelled_refresh_is_named_by_the_token_not_the_error_text"
 lane = "merge-queue test shard 1 (Linux, nextest)"

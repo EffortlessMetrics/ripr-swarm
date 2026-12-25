@@ -55,6 +55,16 @@ fn matched_2x_quadratic_work_fails_even_below_the_initial_floor() {
 }
 
 #[test]
+#[should_panic(expected = "fast cubic: growth exceeded")]
+fn cubic_work_fails_when_the_large_batch_runs_40_percent_too_fast() {
+    // The margin of the real-clock control below: 8x growth, measured at 60%.
+    assert_measured_growth("fast cubic", 1, 2, 3, |size, repetitions| {
+        let percent = if size == 2 { 60 } else { 100 };
+        Duration::from_micros(2 * (size.pow(3) * repetitions * percent / 100) as u64)
+    });
+}
+
+#[test]
 fn quadratic_glob_growth_passes() {
     assert_measured_growth("quadratic glob", 1, 2, 6, |size, repetitions| {
         Duration::from_micros(2 * (size * size * repetitions) as u64)
@@ -318,9 +328,14 @@ fn spin(units: usize) {
 }
 
 #[test]
-#[should_panic(expected = "quadratic stand-in: growth exceeded")]
-fn real_clock_rejects_quadratic_work_at_the_guard_sizes() {
-    // Deliberately quadratic work through the real wall clock: doubling
-    // the size quadruples the cost, so the 3x guard must still fail.
-    assert_growth_within("quadratic stand-in", 1_000, 2_000, 3, |n| spin(n * n / 4));
+#[should_panic(expected = "cubic stand-in: growth exceeded")]
+fn real_clock_rejects_superlinear_work_at_the_guard_sizes() {
+    // Real work through the real wall clock. Doubling the size makes this
+    // cost 8 times as much, so the 3x guard still fails when a loaded runner
+    // measures the large batch 40% too fast. Quadratic work (4x) left room
+    // for only 25% and passed twice on hosted runners (#15100, #21314). The
+    // fake-clock tests above pin how the guard judges exact ratios.
+    assert_growth_within("cubic stand-in", 1_000, 2_000, 3, |n| {
+        spin(n * n / 1_000 * n / 4);
+    });
 }
