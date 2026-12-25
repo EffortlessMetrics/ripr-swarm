@@ -962,7 +962,10 @@ fn receiver_constructor_boundary_facts(
 pub(in crate::analysis) fn drop_receivers_built_by_changed_code(
     probe: &Probe,
     owner_fn: Option<&FunctionSummary>,
-    changed: Option<&crate::analysis::diff::ChangedFile>,
+    changed: Option<(
+        &crate::analysis::diff::ChangedFile,
+        &std::collections::BTreeSet<std::path::PathBuf>,
+    )>,
     index: &crate::analysis::rust_index::RustIndex,
     activation: &mut ActivationEvidence,
 ) {
@@ -973,9 +976,9 @@ pub(in crate::analysis) fn drop_receivers_built_by_changed_code(
     if !activation.observed_values.iter().any(built) {
         return;
     }
-    let mut sides = changed.and_then(|changed| {
+    let mut sides = changed.and_then(|(changed, files)| {
         let line = probe.location.line;
-        super::helper_transfer::ReceiverSides::read(index, owner, changed, line, before)
+        super::helper_transfer::ReceiverSides::read(index, owner, changed, files, line, before)
     });
     let tests = index.tests();
     activation.observed_values.retain(|fact| {

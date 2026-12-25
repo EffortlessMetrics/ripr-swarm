@@ -119,6 +119,8 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     pub owner_file_changed_lines: Option<Vec<usize>>,
     /// #20375: the diff of the owner's file. `None` when it is not at hand.
     pub owner_file_diff: Option<&'a crate::analysis::diff::ChangedFile>,
+    /// #20375: the files the diff changes. `None` when they are not at hand.
+    pub changed_files: Option<&'a std::collections::BTreeSet<std::path::PathBuf>>,
     /// #19190: the owner's text before the diff up to the probe's line, rebuilt
     /// by putting each added line there back to the removed line it replaces;
     /// later lines keep their new text. `None` when the diff is not at hand,
@@ -197,6 +199,7 @@ impl<'a> ProbeContext<'a> {
             moved_threshold_probe: None,
             owner_file_changed_lines: None,
             owner_file_diff: None,
+            changed_files: None,
             owner_old_body: None,
             owner_suffix_unchanged: false,
             byte_peek_change: None,

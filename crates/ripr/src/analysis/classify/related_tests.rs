@@ -270,6 +270,8 @@ pub(in crate::analysis) struct RelatedTestCandidateIndex {
     /// Tests the diff adds or changes (#8387). Ranking only; see
     /// [`super::DiffTouchedTests`].
     diff_touched: super::DiffTouchedTests,
+    /// The files the diff changes (#20375). Empty in a run without a diff.
+    changed_files: std::collections::BTreeSet<std::path::PathBuf>,
     /// Changed single-line constants with their old and new declarations
     /// (RIPR-SPEC-0048), for the value-flow check.
     changed_consts: super::ChangedConsts,
@@ -450,6 +452,21 @@ impl RelatedTestCandidateIndex {
     ) -> Self {
         self.diff_touched = diff_touched;
         self
+    }
+
+    /// Record the files the diff changes (#20375).
+    pub(in crate::analysis) fn with_changed_files(
+        mut self,
+        files: std::collections::BTreeSet<std::path::PathBuf>,
+    ) -> Self {
+        self.changed_files = files;
+        self
+    }
+
+    pub(in crate::analysis) fn changed_files(
+        &self,
+    ) -> &std::collections::BTreeSet<std::path::PathBuf> {
+        &self.changed_files
     }
 
     pub(in crate::analysis) fn diff_touched(&self) -> &super::DiffTouchedTests {

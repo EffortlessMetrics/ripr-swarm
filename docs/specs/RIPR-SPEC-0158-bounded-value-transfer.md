@@ -536,8 +536,12 @@ constants. The two syntax trees must agree on:
   neither the owner, the type nor a constructor, only the re-exports and the
   `impl`s count;
 - every constant, static and `pub use` whose name the test spells, with the items
-  around it, outside a `#[cfg(test)]` module;
+  around it, outside a `#[cfg(test)]` module. A private import counts too when it
+  sits in a module around the owner;
 - the file's own attributes.
+
+A tuple struct's constructor may be in another file. When the diff changes that
+file at all, a test that names the constructor has no known old answer.
 
 Otherwise the old answer is unknown. Comments, blank lines, a trailing comma,
 visibility, `const fn`, the order of the items, attributes such as `derive` and

@@ -689,6 +689,7 @@ fn classify_with_owner(
             .collect()
     });
     context.owner_file_diff = changed_file;
+    context.changed_files = Some(candidate_index.changed_files());
     // Only a diff that changes the owner beyond the probe's line reads it.
     context.owner_old_body = changed_file
         .zip(owner_fn)

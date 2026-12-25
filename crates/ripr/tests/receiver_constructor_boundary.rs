@@ -206,13 +206,19 @@ fn predicate_finding_with(
     diff: &str,
     integration_test: Option<&str>,
 ) -> Result<Value, String> {
+    let mut files = vec![("src/lib.rs", source)];
+    files.extend(integration_test.map(|test| ("tests/t.rs", test)));
+    predicate_finding_in(&files, diff)
+}
+
+/// The predicate finding of a crate that holds `files`.
+fn predicate_finding_in(files: &[(&str, &str)], diff: &str) -> Result<Value, String> {
     let scratch = Scratch::create()?;
-    if let Some(test) = integration_test {
-        std::fs::create_dir(scratch.0.join("tests")).map_err(|error| error.to_string())?;
-        std::fs::write(scratch.0.join("tests/t.rs"), test).map_err(|error| error.to_string())?;
-    }
+    std::fs::create_dir(scratch.0.join("tests")).map_err(|error| error.to_string())?;
     std::fs::write(scratch.0.join("Cargo.toml"), MANIFEST).map_err(|error| error.to_string())?;
-    std::fs::write(scratch.0.join("src/lib.rs"), source).map_err(|error| error.to_string())?;
+    for (path, text) in files {
+        std::fs::write(scratch.0.join(path), text).map_err(|error| error.to_string())?;
+    }
     let diff_file = scratch.0.join("change.diff");
     std::fs::write(&diff_file, diff).map_err(|error| error.to_string())?;
     let report = check_workspace(CheckInput {
@@ -1197,6 +1203,53 @@ fn a_name_the_test_expects_that_now_means_another_constant_is_not_read() -> Resu
     ] {
         let found = class(&above, line, removed, expected)?;
         assert_eq!(found == "exposed", exposed, "{expected}: {found}\n{above}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_constructor_in_another_file_the_diff_changes_is_not_read() -> Result<(), String> {
+    // The old constructor halves its argument, so the test passes before and after.
+    let files = [
+        (
+            "src/lib.rs",
+            "mod build;\nmod spare;\npub struct Size(pub u64);\nimpl Size {\n    pub fn full(&self, n: u64) -> bool {\n        n >= self.0\n    }\n}\n",
+        ),
+        (
+            "src/build.rs",
+            "use super::*;\nimpl Size {\n    pub const fn of(v: u64) -> Self {\n        Size(v)\n    }\n}\n",
+        ),
+        ("src/spare.rs", "pub fn spare() -> u64 {\n    2\n}\n"),
+        (
+            "tests/t.rs",
+            "use receiver_boundary::*;\n\n#[test]\nfn t() {\n    assert!(Size::of(10).full(10));\n}\n",
+        ),
+    ];
+    let operator = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -6 +6 @@\n-        n > self.0\n+        n >= self.0\n";
+    let spare = "diff --git a/src/spare.rs b/src/spare.rs\n--- a/src/spare.rs\n+++ b/src/spare.rs\n@@ -2 +2 @@\n-    1\n+    2\n";
+    let build = "diff --git a/src/build.rs b/src/build.rs\n--- a/src/build.rs\n+++ b/src/build.rs\n@@ -4 +4 @@\n-        Size(v / 2)\n+        Size(v)\n";
+    for (hunk, exposed) in [("", true), (spare, true), (build, false)] {
+        let finding = predicate_finding_in(&files, &format!("{hunk}{operator}"))?;
+        assert_eq!(finding["classification"] == "exposed", exposed, "{finding}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_private_import_an_inline_test_sees_is_compared() -> Result<(), String> {
+    // `E` was `a::E`, which is `false`, so the test passes before and after.
+    let source = "pub mod a {\n    pub const E: bool = false;\n}\npub mod b {\n    pub const E: bool = true;\n}\nuse b::E;\npub struct Quota {\n    pub limit: u64,\n}\nimpl Quota {\n    pub fn over(&self) -> bool {\n        self.limit >= 10\n    }\n}\npub mod other {\n    use super::a::E;\n    pub const SPARE: bool = E;\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn t() {\n        assert_eq!(Quota { limit: 10 }.over(), E);\n    }\n}\n";
+    let header = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n";
+    let operator = "@@ -13 +13 @@\n-        self.limit > 10\n+        self.limit >= 10\n";
+    let switched = "@@ -7 +7 @@\n-use a::E;\n+use b::E;\n";
+    let apart = "@@ -17 +17 @@\n-    use super::b::E;\n+    use super::a::E;\n";
+    for (hunks, exposed) in [
+        (operator.to_string(), true),
+        (format!("{switched}{operator}"), false),
+        (format!("{operator}{apart}"), true),
+    ] {
+        let finding = predicate_finding(source, &format!("{header}{hunks}"))?;
+        assert_eq!(finding["classification"] == "exposed", exposed, "{finding}");
     }
     Ok(())
 }

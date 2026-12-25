@@ -22,6 +22,7 @@ use ra_ap_syntax::{
     ast::{self, HasGenericParams, HasName, HasVisibility},
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 
 type Names = BTreeSet<String>;
 
@@ -35,6 +36,9 @@ pub(in crate::analysis::classify) struct ReceiverSides {
     owner: String,
     /// The type's functions without a receiver, in either version.
     constructors: Names,
+    /// The type's functions without a receiver in another file the diff changes.
+    /// Their old text is not read.
+    changed_elsewhere: Names,
     /// The constants and re-exports only one of the two files declares.
     changed_constants: Names,
     /// The answer for each set of constructors a test names.
@@ -49,11 +53,13 @@ struct Side {
 impl ReceiverSides {
     /// `None` when the owner is not an inherent method, one of the two texts
     /// cannot be read, or the diff changes more of the owner than the one
-    /// comparison that is its body. `before` is the old text of `line`.
+    /// comparison that is its body. `before` is the old text of `line`, and
+    /// `changed_files` is every file of the diff.
     pub(in crate::analysis::classify) fn read(
         index: &RustIndex,
         owner: &FunctionSummary,
         changed: &ChangedFile,
+        changed_files: &BTreeSet<PathBuf>,
         line: usize,
         before: &str,
     ) -> Option<Self> {
@@ -104,7 +110,19 @@ impl ReceiverSides {
             names,
             owner: owner.name.clone(),
             constructors,
-            changed_constants: changed_constants(&new, &old),
+            changed_elsewhere: index
+                .functions()
+                .iter()
+                .filter(|function| {
+                    function.file != owner.file
+                        && !function.item.has_self_param
+                        && changed_files.contains(&function.file)
+                        && matches!(&function.item.container,
+                            FunctionContainer::Inherent { self_ty: of } if of == self_ty)
+                })
+                .map(|function| function.name.clone())
+                .collect(),
+            changed_constants: changed_constants(&new, &old, &path_of(new_owner.syntax())),
             answers: BTreeMap::new(),
         })
     }
@@ -113,7 +131,9 @@ impl ReceiverSides {
     /// boundary and the same owner to call.
     pub(in crate::analysis::classify) fn agree_for(&mut self, test_body: &str) -> bool {
         let words = || test_body.split(|ch: char| !ch.is_alphanumeric() && ch != '_');
-        if words().any(|word| self.changed_constants.contains(word)) {
+        if words().any(|word| {
+            self.changed_constants.contains(word) || self.changed_elsewhere.contains(word)
+        }) {
             return false;
         }
         let mut called: Names = words()
@@ -572,8 +592,10 @@ fn impl_target(block: &ast::Impl) -> Option<Names> {
 /// The names of the constants and re-exports that one of the two files declares
 /// and the other does not, each compared with the items around it: an equal one
 /// in another module is another constant, and a new one can hide what a glob or a
-/// trait gave the name. Those of a `#[cfg(test)]` module belong to the test.
-fn changed_constants(new: &ast::SourceFile, old: &ast::SourceFile) -> Names {
+/// trait gave the name. An import without `pub` counts in the modules around the
+/// owner, where a test module sees it. Those of a `#[cfg(test)]` module belong to
+/// the test.
+fn changed_constants(new: &ast::SourceFile, old: &ast::SourceFile, owner: &[String]) -> Names {
     type Declared = BTreeSet<(Vec<String>, String, String)>;
     let constants = |file: &ast::SourceFile| {
         let mut found = Declared::new();
@@ -583,13 +605,17 @@ fn changed_constants(new: &ast::SourceFile, old: &ast::SourceFile) -> Names {
                     .into_iter()
                     .collect()
             };
+            let path = path_of(item.syntax());
             let named = match &item {
                 ast::Item::Const(item) => own_text(name_of(item)),
                 ast::Item::Static(item) => own_text(name_of(item)),
-                ast::Item::Use(import) if import.visibility().is_some() => imported(import),
+                ast::Item::Use(import)
+                    if import.visibility().is_some() || owner.ends_with(&path) =>
+                {
+                    imported(import)
+                }
                 _ => continue,
             };
-            let path = path_of(item.syntax());
             if path.iter().any(|head| head.contains("cfg ( test )")) {
                 continue;
             }
