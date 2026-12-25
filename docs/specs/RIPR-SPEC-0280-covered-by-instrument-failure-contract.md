@@ -264,7 +264,8 @@ On a 4-core, 15 GB host, whole-workspace Clippy checks the `ripr` library
 test (about 9.8 GB) beside an `xtask` unit. At Cargo's default job count that
 run was stopped by the memory limit; at two jobs it passed once (12.8 GB) and
 was stopped once (13.6 GB). Local `precommit` sets `CARGO_BUILD_JOBS=1` for
-the Clippy and enumeration children it starts when all of these hold:
+the Clippy, enumeration and contract-test children it starts when all of
+these hold:
 
 - `CARGO_BUILD_JOBS` is not already set;
 - the smallest readable memory bound is below 24 GiB:

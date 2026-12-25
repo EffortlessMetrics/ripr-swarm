@@ -1,0 +1,2 @@
+<!-- section: Internal / CI -->
+- `cargo xtask precommit` now runs the `refusal_next_step` and `cli_reference_doc` tests of `ripr` in one Cargo invocation when the change set touches `ripr` or `ripr-contract` production source, `policy/refusal-next-step.d/`, `crates/ripr/Cargo.toml`, `docs/CLI_REFERENCE.md` or either test file. Other change sets record a skipped row, a failure names the rerun and regeneration commands, and hosted `ci-policy` is unchanged (#19956).
