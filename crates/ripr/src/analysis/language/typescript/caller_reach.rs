@@ -1037,6 +1037,15 @@ impl<'a> Visit<'a> for Uses {
         self.whole.insert(name.name.to_string());
     }
 
+    /// `typeof check` looks at a function without running it.
+    fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
+        if unary.operator != UnaryOperator::Typeof
+            || !matches!(unary.argument, Expression::Identifier(_))
+        {
+            walk::walk_unary_expression(self, unary);
+        }
+    }
+
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
         if let Some(name) = function.id.as_ref().filter(|_| function.is_declaration()) {
             self.bound.insert(name.name.to_string());

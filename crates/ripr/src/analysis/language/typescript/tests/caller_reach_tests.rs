@@ -157,6 +157,11 @@ fn a_whole_default_export_counts_only_when_the_test_uses_it_whole() -> Result<()
         ),
         ("default-member", "lib.zero()", ExposureClass::NoStaticPath),
         (
+            "default-typeof",
+            "typeof lib === \"function\" ? 2 : 0",
+            ExposureClass::NoStaticPath,
+        ),
+        (
             "default-computed-member",
             "lib[\"zero\"]()",
             ExposureClass::NoStaticPath,
