@@ -973,8 +973,7 @@ export class AgentHandoffController {
     if (!server || !this.host.actionRootStillCurrent(generation, documentUri, (target) => this.host.copyActionRootBlocker(target))) {
       return;
     }
-    // Forward slashes on every platform, as ripr prints and accepts paths.
-    const relativePath = path.relative(workspaceFolder.uri.fsPath, documentUri.fsPath).split(path.sep).join('/');
+    const relativePath = path.relative(workspaceFolder.uri.fsPath, documentUri.fsPath);
     const activeLine = editor ? editor.selection.active.line + 1 : undefined;
     const line = lineFromTarget(target) ?? activeLine ?? 1;
     const lineSelector = `${relativePath}:${line}`;

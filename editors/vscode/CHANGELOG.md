@@ -253,7 +253,7 @@ shows through its diagnostics and commands, are in the
   ([#17414](https://github.com/EffortlessMetrics/ripr-swarm/issues/17414)).
 - Copy Context names a line as `src/lib.rs:2` on Windows too, the way ripr
   prints it, instead of `src\lib.rs:2`
-  ([#2769](https://github.com/EffortlessMetrics/ripr-swarm/issues/2769)).
+  ([#20791](https://github.com/EffortlessMetrics/ripr-swarm/issues/20791)).
 
 ### Security
 
