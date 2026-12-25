@@ -2743,9 +2743,13 @@ fn bare_name_bound_to_other_module(test: &PythonTest, owner: &PythonOwner) -> bo
 }
 /// Records on each free-function owner the module paths of other workspace
 /// files defining a free function of the same name (#8759), the affirmative
-/// evidence [`bare_name_bound_to_other_module`] needs.
-pub(super) fn apply_rival_definition_modules(owners: &mut [PythonOwner]) {
-    let index = RivalDefinitionIndex::from_owners(owners.iter());
+/// evidence [`bare_name_bound_to_other_module`] needs. `test_definitions` are
+/// the own functions of files that a test pattern names ([`defined_here`]).
+pub(super) fn apply_rival_definition_modules(
+    owners: &mut [PythonOwner],
+    test_definitions: &[PythonOwner],
+) {
+    let index = RivalDefinitionIndex::from_owners(owners.iter().chain(test_definitions));
     index.apply(owners);
 }
 
@@ -2795,6 +2799,19 @@ impl RivalDefinitionIndex {
                 .collect();
         }
     }
+}
+
+/// Whether a free function of a file named like a test (`pkg/ends_in_test.py`,
+/// `tests/helpers.py`) is a definition of its own (#20405). A file that also
+/// imports the name, reads it as an attribute or star-imports may hand the
+/// call on to the owner, so its function rules nothing out.
+pub(super) fn defined_here(owner: &PythonOwner, source: &str) -> bool {
+    is_free_function(owner)
+        && !owner
+            .imports
+            .iter()
+            .any(|import| import.imported == owner.name || import.imported == "*")
+        && super::route_client::attribute_word_count(source, &owner.name) == 0
 }
 
 fn is_free_function(owner: &PythonOwner) -> bool {

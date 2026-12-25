@@ -55,8 +55,8 @@ use super::super::probe_shape::{canonical_python_gap_for, classify_probe_shape};
 use super::super::reexports::apply_package_reexports_from;
 use super::super::related_tests::{
     ProjectNameIndex, PythonRelatedCandidate, RivalDefinitionIndex, SrcModuleIndex,
-    TestLocalShadowIndex, apply_class_facts, apply_project_module_names_with, find_related_tests,
-    owner_module_paths, related_test_candidates, related_tests_for_candidates,
+    TestLocalShadowIndex, apply_class_facts, apply_project_module_names_with, defined_here,
+    find_related_tests, owner_module_paths, related_test_candidates, related_tests_for_candidates,
 };
 use super::super::sink_alignment::classify_sink_alignment_with_old;
 use super::super::source_facts::{
@@ -515,7 +515,12 @@ pub(in crate::analysis::language::python) fn build_repo_evidence(
             .chain(&input.ambiguous_files)
             .chain(&input.capped_source_paths),
     );
-    let rival_index = rival_definition_index(root, &input.production_files, &all_tests);
+    let rival_index = rival_definition_index(
+        root,
+        &input.production_files,
+        input.test_files.iter().chain(&input.helper_files),
+        &all_tests,
+    );
 
     let mut production = input.production_files.iter().map(|relative| {
         let prepared = load_facts_with_source(root, relative).and_then(|(mut facts, source)| {
@@ -756,15 +761,17 @@ pub(in crate::analysis::language::python) fn partial_disclosure(
     }
 }
 
-/// The free-function definitions of every production file a test imports a
-/// name from (`from M import name`), for [`RivalDefinitionIndex::apply`].
+/// The free-function definitions of every file a test imports a name from
+/// (`from M import name`), for [`RivalDefinitionIndex::apply`]. A file named
+/// like a test counts with the functions it defines itself (#20405).
 /// Only such an import can bind a name to a rival module, so other files are
 /// not needed. A file whose text never spells an imported name defines none
 /// of them and is not parsed. An unreadable or unparsable file contributes no
 /// rival, which can only withhold less credit, never add any.
-fn rival_definition_index(
+fn rival_definition_index<'a>(
     root: &Path,
     production_files: &[PathBuf],
+    test_files: impl Iterator<Item = &'a PathBuf>,
     tests: &[PythonTest],
 ) -> RivalDefinitionIndex {
     let mut names_by_module: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
@@ -782,7 +789,11 @@ fn rival_definition_index(
         }
     }
     let mut index = RivalDefinitionIndex::default();
-    for relative in production_files {
+    let files = production_files
+        .iter()
+        .map(|relative| (relative, false))
+        .chain(test_files.map(|relative| (relative, true)));
+    for (relative, named_like_test) in files {
         let names: BTreeSet<&str> = owner_module_paths(relative)
             .iter()
             .filter_map(|path| names_by_module.get(path.as_str()))
@@ -802,7 +813,12 @@ fn rival_definition_index(
         }
         let facts = extract_source_facts(relative, &source);
         if source_facts_parse_error(&facts).is_none() {
-            index.extend(facts.owners.iter());
+            index.extend(
+                facts
+                    .owners
+                    .iter()
+                    .filter(|owner| !named_like_test || defined_here(owner, &source)),
+            );
         }
     }
     index

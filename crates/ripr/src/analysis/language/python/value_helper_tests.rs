@@ -133,7 +133,7 @@ fn given_a_helper_local_import_of_a_rival_owner_then_the_module_import_does_not_
         .chain(extract_owners(Path::new("src/pkg/other.py"), rival))
         .filter(|owner| owner.name == "total")
         .collect();
-    super::related_tests::apply_rival_definition_modules(&mut owners);
+    super::related_tests::apply_rival_definition_modules(&mut owners, &[]);
     let owner = owners
         .iter()
         .find(|owner| owner.file == Path::new(CORE))

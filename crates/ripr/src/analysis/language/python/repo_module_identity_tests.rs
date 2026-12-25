@@ -70,6 +70,40 @@ fn given_same_named_function_in_unimported_module_when_repo_mode_then_no_relatio
     Ok(())
 }
 
+/// #20405: `pkg/ends_in_test.py` is named like a test file, yet it defines the
+/// `quote` that the test imports, so `pkg/b.py::quote` is not related.
+#[test]
+fn given_import_from_module_named_like_a_test_when_repo_mode_then_no_relation_elsewhere()
+-> Result<(), String> {
+    let test = QUOTE_TEST.replace("pkg.a", "pkg.ends_in_test");
+    let related = |tag: &str, module: &str| -> Result<usize, String> {
+        let files = [
+            ("pkg/ends_in_test.py", module),
+            ("pkg/b.py", QUOTE),
+            ("tests/ends_in_test_test.py", test.as_str()),
+        ];
+        Ok(repo_finding(tag, &files, "pkg/b.py", 2)?
+            .related_tests
+            .len())
+    };
+    let script = format!("{QUOTE}\n\nif __name__ == \"__main__\":\n    quote(1.0)\n");
+    assert_eq!(related("named-like-test", &script)?, 0);
+    // A module that hands the call on to the owner rules nothing out.
+    for (tag, module) in [
+        (
+            "forwarded-name",
+            "from pkg.b import quote as real\n\n\ndef quote(total):\n    return real(total)\n",
+        ),
+        (
+            "forwarded-attribute",
+            "import pkg.b\n\n\ndef quote(total):\n    return pkg.b.quote(total)\n",
+        ),
+    ] {
+        assert_eq!(related(tag, module)?, 1, "{tag}");
+    }
+    Ok(())
+}
+
 const PRICE: &str = "def price(x):\n    return x + 2\n";
 const PRICE_TEST: &str =
     "from core import price\n\n\ndef test_price():\n    assert price(1) == 3\n";
