@@ -176,7 +176,7 @@ blocked ledger. A `no_records` ledger stays admissible.
   `refusal_input_error_requires_explicit_consumable_false`,
   `gate_admits_consumable_document_with_known_refusal_status`,
   `gate_refuses_a_blocked_gap_ledger_and_admits_an_empty_clean_one`.
-- `crates/ripr/src/output/gap_decision_ledger.rs`:
+- `crates/ripr/src/output/gap_decision_ledger/tests.rs`:
   `gap_decision_ledger_refuses_diff_scope_oversized_refusal_envelope`,
   `gap_decision_ledger_refuses_repo_scope_oversized_refusal_envelope`,
   `gap_decision_ledger_refusal_admission_keeps_healthy_controls`,

@@ -1888,6 +1888,7 @@ fn find_related_tests_with_candidates<'a>(
             test.calls.iter().any(|call| {
                 chain.hops.iter().any(|hop| {
                     hop.caller.name == call.name
+                        && entry_result_is_read(index, &hop.caller, owner_fn, probe)
                         && ((is_spaced_direct_call_site(
                             &masked_call_line_for(candidates, index, test, call.line, &call.text),
                             &hop.caller.name,
@@ -1896,13 +1897,12 @@ fn find_related_tests_with_candidates<'a>(
                             test,
                             &hop.caller,
                             call.line,
-                        )) || (member_entry_shares_the_owners_package(&hop.caller, owner_fn)
-                            && own_crate_qualified_entry_call(
-                                index,
-                                test,
-                                &hop.caller,
-                                call.line,
-                            )))
+                        )) || own_crate_qualified_entry_call(
+                            index,
+                            test,
+                            &hop.caller,
+                            call.line,
+                        ))
                         // #6780 Devin review: a test-local closure or nested
                         // fn named like the hop caller shadows it, so the
                         // call never reaches the helper.
@@ -3395,17 +3395,23 @@ fn own_crate_qualified_entry_call(
     own_crate_qualified_entry_path(index, test, caller, call_line).is_some()
 }
 
-/// #20001: whether a workspace member's entry `caller` may relate its own
-/// tests to `owner`: only when both are items of one package. A chain that
-/// crosses into another member forwards no result this analysis reads, so
-/// relating the test would replace the named reach limit with a gap the test
-/// may already close. The root package's entries keep their existing reading.
-fn member_entry_shares_the_owners_package(
+/// #20001/#20139: whether a helper chain's entry `caller` may relate its tests
+/// to `owner`. Inside one package it may. Across packages the only result this
+/// analysis reads is a comparison's boundary input, through a hop that spells
+/// the crate (RIPR-SPEC-0407) or a bare call of the imported owner. For any
+/// other change, relating the test would replace the named reach limit with a
+/// gap the test may already close.
+fn entry_result_is_read(
+    index: &RustIndex,
     caller: &FunctionSummary,
     owner: Option<&FunctionSummary>,
+    probe: &Probe,
 ) -> bool {
-    let package = package_prefix(&caller.file);
-    package.is_none() || owner.is_some_and(|owner| package_prefix(&owner.file) == package)
+    let same_package = owner.is_some_and(|owner| {
+        super::call_identity::package_key_in(index, &caller.file)
+            == super::call_identity::package_key_in(index, &owner.file)
+    });
+    same_package || super::infection::probes_a_comparison(probe)
 }
 
 /// [`own_crate_qualified_entry_call`] with the established spelling: the
@@ -12304,6 +12310,28 @@ pub(in crate::analysis) fn free_function_call_text<'text>(
         masked[at + name.len()..].starts_with('(') && is_free_function_call_at(&masked, at, name)
     })?;
     text.get(at..)
+}
+
+/// Whether one captured call's raw source text spells the bare free-function
+/// call `name(` — the only spelling an imported alias can bind to. A
+/// module-qualified path (`rival::name(`) names that module's function, not
+/// the alias, even when the module name is lowercase (#14508 review).
+pub(in crate::analysis) fn call_text_spells_bare_free_call(text: &str, name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    let masked = mask_comments_and_strings(text);
+    let mut calls = masked
+        .match_indices(name)
+        .map(|(at, _)| at)
+        .filter(|&at| is_free_function_call_at(&masked, at, name))
+        .peekable();
+    calls.peek().is_some()
+        && calls.all(|at| {
+            let qualifier = masked[..at].trim_end();
+            let qualifier = qualifier.strip_suffix("r#").unwrap_or(qualifier);
+            !qualifier.trim_end().ends_with("::")
+        })
 }
 
 /// The text a captured call named like `owner` contributes as an owner
