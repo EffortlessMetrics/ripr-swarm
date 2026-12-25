@@ -698,4 +698,28 @@ fn every_block_runs_the_existing_tests_before_the_loop() {
             "{block}"
         );
     }
+    // A mixed project keeps the Rust block, whose step runs only `cargo test`;
+    // the preview note names its own tests.
+    for mixed in [
+        AgentLanguages {
+            python: true,
+            ..AgentLanguages::RUST
+        },
+        AgentLanguages {
+            typescript: true,
+            ..AgentLanguages::RUST
+        },
+    ] {
+        let block = mixed.block();
+        let note = block
+            .split("Python/TypeScript files here are a preview")
+            .nth(1)
+            .unwrap_or("");
+        assert!(
+            note.contains(
+                "run those tests on the change too: a test that fails already notices it"
+            ),
+            "{block}"
+        );
+    }
 }
