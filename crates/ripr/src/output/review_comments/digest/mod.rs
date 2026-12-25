@@ -1,5 +1,6 @@
 //! Aggregate review digest presentation for PR summaries and CI headlines.
 mod classification;
+mod unread_files;
 
 pub(crate) use classification::{
     PREVIEW_NOT_PROJECTED, PREVIEW_UNLISTED_NOTE, bounded_report, changed_limitations,
@@ -41,6 +42,8 @@ pub(crate) struct ReviewDigest<'a> {
     cap_omitted: Option<(u64, bool)>,
     pub(crate) complete: bool,
     pub(crate) completeness: Completeness,
+    /// Which changed files an otherwise finished analysis did not read.
+    unread_files: Option<String>,
     /// The report came from `review-comments --gap-ledger`.
     gap_ledger: bool,
     /// The pull request changed preview-language files this report does not
@@ -98,6 +101,7 @@ impl<'a> ReviewDigest<'a> {
             bounded: bounded_report(report),
             complete: completeness == Completeness::Complete,
             completeness,
+            unread_files: unread_files::note(report),
             gap_ledger: gap_cards,
             preview_unlisted: preview_files_unlisted(report),
         }
@@ -150,7 +154,10 @@ impl<'a> ReviewDigest<'a> {
         }
         match self.completeness {
             Completeness::Complete => {}
-            Completeness::Incomplete => notes.push("The analysis did not complete for this revision, so this is not a clean result.".into()),
+            Completeness::Incomplete => notes.push(self.unread_files.clone().unwrap_or_else(|| {
+                "The analysis did not complete for this revision, so this is not a clean result."
+                    .into()
+            })),
             Completeness::NotRecorded => {
                 let mut note = "This report does not record whether the analysis completed for this revision, so this is not a clean result.".to_string();
                 // A gap-ledger report takes its outcome from the ledger, not
