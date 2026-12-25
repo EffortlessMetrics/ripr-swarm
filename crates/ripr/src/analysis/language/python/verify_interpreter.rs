@@ -11,6 +11,8 @@
 //! - A project `.venv/bin/python` or `venv/bin/python` (POSIX only) replaces
 //!   `python`, root-relative, because that is the interpreter the project's
 //!   pytest lives in.
+//!   A `python -m unittest` route names it too (#20823): the test imports the
+//!   project's dependencies there, and `unittest` is in every venv.
 //! - When that venv statically lacks pytest, or its layout cannot be read
 //!   statically, the route confidence drops below `high`.
 //! - A Windows-layout project venv caps a PATH pytest command at medium.
@@ -222,6 +224,7 @@ fn apply_at_on(root: &Path, findings: &mut [Finding], tests: &[super::PythonTest
                 test_file.as_deref(),
                 &mut finding.evidence,
             );
+            root_decision.rewrite_unittest(&mut finding.evidence, &[]);
             continue;
         };
         let decision = decisions
@@ -244,6 +247,7 @@ fn apply_at_on(root: &Path, findings: &mut [Finding], tests: &[super::PythonTest
             test_file.as_deref(),
             &mut finding.evidence,
         );
+        decision.rewrite_unittest(&mut finding.evidence, &foreign);
     }
 }
 
@@ -831,6 +835,31 @@ impl PytestVerifyInterpreter {
             .position(|line| line.starts_with(CONFIDENCE))
             .map_or(evidence.len(), |at| at + 1);
         evidence.insert(at, format!("{VENV_PYTEST}{}", self.pytest_fact()));
+    }
+
+    /// Name the venv interpreter in the unittest commands of `evidence`, with
+    /// the same `foreign` exemption as [`Self::rewrite_evidence`]. Runs after
+    /// the Django pass, which reads the PATH spelling and may choose
+    /// `manage.py test` instead. The confidence stays: `unittest` needs no
+    /// install.
+    fn rewrite_unittest(&self, evidence: &mut [String], foreign: &[usize]) {
+        let Some(venv_python) = self.venv_python else {
+            return;
+        };
+        for (index, line) in evidence.iter_mut().enumerate() {
+            if foreign.contains(&index) {
+                continue;
+            }
+            for prefix in [SUGGESTED, PER_TEST] {
+                if let Some(label) = line
+                    .strip_prefix(prefix)
+                    .and_then(|command| command.strip_prefix(PATH_UNITTEST))
+                {
+                    *line = format!("{prefix}{venv_python} -m unittest {label}");
+                    break;
+                }
+            }
+        }
     }
 }
 
