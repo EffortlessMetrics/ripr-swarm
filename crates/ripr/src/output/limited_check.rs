@@ -5,52 +5,24 @@ use crate::output::refusal::RefusalBlock;
 use serde_json::{Value, json};
 
 const CONFIG_INVALID_IDENTITY: &str = "config_invalid";
-const DIFF_SCOPE_OVERSIZED_PREFIX: &str = "diff_scope_oversized:";
 const DIFF_SCOPE_REPAIR_ROUTE: &str = "analysis/diff-scope-budget";
 const REPO_SCOPE_OVERSIZED_PREFIX: &str = "repo_scope_oversized:";
 const REPO_SCOPE_REPAIR_ROUTE: &str = "analysis/repo-scope-budget";
 
-/// The refusal basis for a diff-scope guard error: which language's budget
-/// actually fired (#10730). The preview guards name their env override in
-/// the refusal text, so the basis derives from that name; every other
-/// diff-scope refusal (Rust line/file guards) keeps `rust_diff_scope_budget`
-/// exactly as before. The `--json` consumer must see the budget it can act
-/// on — a Python refusal reporting a Rust basis would claim more than the
-/// envelope enforces (evidence honesty). A refusal naming several limits
-/// (the #13641 nothing-fits refusal) names the largest file's limit first,
-/// so the basis follows the env named earliest in the message.
-fn diff_scope_basis(error: &str) -> &'static str {
-    [
-        (
-            crate::analysis::DIFF_CHANGED_RUST_LINE_LIMIT_ENV,
-            "rust_diff_scope_budget",
-        ),
-        (
-            crate::analysis::DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV,
-            "python_diff_scope_budget",
-        ),
-        (
-            crate::analysis::DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV,
-            "typescript_diff_scope_budget",
-        ),
-    ]
-    .into_iter()
-    .filter_map(|(env, basis)| error.find(env).map(|position| (position, basis)))
-    .min_by_key(|(position, _)| *position)
-    .map_or("rust_diff_scope_budget", |(_, basis)| basis)
-}
-
 pub(crate) fn render_diff_scope_limited_check_json(
     input: &CheckInput,
-    error: &str,
+    error: &CoreError,
 ) -> Result<Option<String>, String> {
-    if !is_diff_scope_oversized(error) && !is_repo_scope_oversized(error) {
-        return Ok(None);
-    }
-
-    // Same non-consumable envelope for both scope guards (#2109 review):
-    // only the scope identity differs.
-    let (scope, run_status, basis, repair_route) = if is_repo_scope_oversized(error) {
+    let message = error.to_string();
+    let (scope, run_status, basis, repair_route) = if let Some(guard) = error.diff_scope_oversized()
+    {
+        (
+            "diff",
+            crate::diff_scope_guard::DIFF_SCOPE_OVERSIZED_KIND,
+            guard.json_basis(),
+            DIFF_SCOPE_REPAIR_ROUTE,
+        )
+    } else if is_repo_scope_oversized(&message) {
         (
             "repo",
             "repo_scope_oversized",
@@ -58,12 +30,7 @@ pub(crate) fn render_diff_scope_limited_check_json(
             REPO_SCOPE_REPAIR_ROUTE,
         )
     } else {
-        (
-            "diff",
-            "diff_scope_oversized",
-            diff_scope_basis(error),
-            DIFF_SCOPE_REPAIR_ROUTE,
-        )
+        return Ok(None);
     };
 
     let mut value = json!({
@@ -99,7 +66,7 @@ pub(crate) fn render_diff_scope_limited_check_json(
                 "run_status": run_status,
                 "basis": basis,
                 "downstream_consumable": false,
-                "message": error,
+                "message": message,
                 "repair_route": repair_route
             }
         ]
@@ -110,13 +77,9 @@ pub(crate) fn render_diff_scope_limited_check_json(
     }
     // The shared refusal block (#11584) rides beside the frozen scope-guard
     // keys; `message` stays the guard's own diagnostic verbatim.
-    RefusalBlock::from_prose(run_status, error).insert_into(&mut value);
+    RefusalBlock::from_prose(run_status, &message).insert_into(&mut value);
 
     render_pretty_with_newline(&value, "limited check").map(Some)
-}
-
-fn is_diff_scope_oversized(error: &str) -> bool {
-    error.trim_start().starts_with(DIFF_SCOPE_OVERSIZED_PREFIX)
 }
 
 fn is_repo_scope_oversized(error: &str) -> bool {

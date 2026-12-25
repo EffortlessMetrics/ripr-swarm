@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::{container_holds_identifier, dynamic_assertion_why};
 
 #[test]

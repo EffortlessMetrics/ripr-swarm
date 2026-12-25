@@ -4,6 +4,7 @@
 //! to execute that route. In particular, the human display string is never
 //! the source from which a consumer may reconstruct `program` or `args`.
 
+use super::operational_identity::CommandId;
 use std::fmt;
 use std::path::{Component, Path};
 
@@ -163,7 +164,7 @@ pub struct CommandSpec {
     /// Must equal [`CommandSpec::SCHEMA_VERSION`].
     pub schema_version: String,
     /// The route identity; must be non-empty.
-    pub command_id: String,
+    pub command_id: CommandId,
     /// What the route is for; must match `authority_boundary`.
     pub role: CommandRole,
     /// How the route may be run.
@@ -503,10 +504,10 @@ impl CommandSpec {
                 self.schema_version.clone(),
             ));
         }
-        validate_non_empty("command_id", &self.command_id)?;
+        validate_non_empty("command_id", self.command_id.as_str())?;
         validate_non_empty("program", &self.program)?;
         validate_non_empty("display", &self.display)?;
-        validate_no_nul("command_id", &self.command_id)?;
+        validate_no_nul("command_id", self.command_id.as_str())?;
         validate_no_nul("program", &self.program)?;
         validate_no_nul("display", &self.display)?;
         for argument in &self.args {
