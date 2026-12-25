@@ -280,7 +280,11 @@ fn with_early_returns_joined(function: &str) -> Option<String> {
     let body = owner.body()?.stmt_list()?;
     let mut joined = String::new();
     let mut closing = String::new();
-    let mut rest = usize::from(body.l_curly_token()?.text_range().end());
+    // Between the braces, each one byte long.
+    let braces = body.syntax().text_range();
+    let start = usize::from(braces.start()) + 1;
+    let end = usize::from(braces.end()).checked_sub(1)?;
+    let mut rest = start;
     for statement in body.statements() {
         let Some((condition, value)) = early_return(&statement) else {
             break;
@@ -289,8 +293,6 @@ fn with_early_returns_joined(function: &str) -> Option<String> {
         closing.push_str(" }");
         rest = usize::from(statement.syntax().text_range().end());
     }
-    let start = usize::from(body.l_curly_token()?.text_range().end());
-    let end = usize::from(body.r_curly_token()?.text_range().start());
     Some(format!(
         "{}{joined}{}{closing}{}",
         function.get(..start)?,
