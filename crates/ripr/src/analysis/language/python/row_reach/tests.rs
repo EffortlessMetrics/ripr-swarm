@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::{qualified_call_is_owner, trailing_name_start};
 
 /// #14089: the scan stopped on a non-ASCII identifier char and the slice

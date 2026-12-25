@@ -536,7 +536,7 @@ fn python_only_pull_request_guidance_carries_the_python_card() -> Result<()> {
         .as_str()
         .ok_or("summary request has no body")?
         .to_owned();
-    assert!(body.contains("1 changed-behavior spot(s)"), "{body}");
+    assert!(body.contains("1 changed-behavior spot where"), "{body}");
     assert!(body.contains("| `calculator.py:2` |"), "{body}");
     assert!(!body.contains("did not complete"), "{body}");
     Ok(())

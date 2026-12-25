@@ -351,10 +351,24 @@ fn possible_shadows_are_not_lost_when_unique_attribution_is_refused() -> Result<
     let roots = syntax.target_roots(&index);
     assert!(roots.root(Path::new("src/shared.rs"), &index).is_none());
     for root in ["src/lib.rs", "src/main.rs"] {
-        assert!(syntax.crate_may_hide_name(&index, Path::new(root), "weight", roots));
+        assert!(syntax.crate_may_hide_name(
+            &index,
+            Path::new(root),
+            "weight",
+            roots,
+            Path::new(""),
+            None,
+        ));
         assert!(test_crate_may_bind(Path::new(root), "std", &index, roots));
     }
-    assert!(!syntax.crate_may_hide_name(&index, Path::new("src/bin/other.rs"), "weight", roots));
+    assert!(!syntax.crate_may_hide_name(
+        &index,
+        Path::new("src/bin/other.rs"),
+        "weight",
+        roots,
+        Path::new(""),
+        None,
+    ));
     assert!(!test_crate_may_bind(
         Path::new("src/bin/other.rs"),
         "std",
@@ -563,6 +577,7 @@ fn alternative_execution_ancestry_obeys_depth_and_cycle_bounds() -> Result<(), S
             declaration: "mod child;".to_string(),
             line: 1,
             requires_test: false,
+            block_level: false,
         };
         // A valid shallow route runs first; a bad alternative must still fail.
         let mut parents = BTreeMap::from([(

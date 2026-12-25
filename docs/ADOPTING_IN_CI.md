@@ -108,8 +108,9 @@ What to expect on the first pull request:
   | `security-events: write` | SARIF upload to code scanning | set `RIPR_UPLOAD_SARIF` to `"false"` in the workflow, then delete the line |
 
 - **Time.** About a minute on a small repository. The workflow checks out
-  the full history (`fetch-depth: 0`) to compare with the base branch, so on a
-  large repository the checkout is most of that.
+  one commit, and its `Install ripr` step (`fetch-base: true`) fetches only
+  the branch it compares with and as much history as the two sides need to
+  meet, so a large repository does not pay for every branch's full history.
 - **Cache.** As for the Action: reused on later pushes to the same pull
   request.
 
@@ -137,7 +138,10 @@ controls ripr's own PR review comments; it does not change gate behavior. The
 workflow also uploads SARIF (`RIPR_UPLOAD_SARIF: "true"` in the file), and
 GitHub code scanning then shows each diff finding on a changed line as a review
 comment from `github-advanced-security[bot]` whatever `RIPR_COMMENT_MODE` says.
-Set `RIPR_UPLOAD_SARIF` to `"false"` in the workflow to stop those.
+Findings ripr could not judge, and findings that tests appear to notice, are
+left out of that upload and stay in the `ripr-reports` artifact, so each
+comment names a gap. Set `RIPR_UPLOAD_SARIF` to `"false"` in the workflow
+to stop those comments.
 
 ## 3. Create a baseline
 
@@ -161,6 +165,13 @@ repository](BASELINE_LEDGER_WORKFLOW.md#baselining-the-whole-repository)).
 Full steps and review checklist:
 [baseline ledger workflow](BASELINE_LEDGER_WORKFLOW.md).
 
+`create` writes each entry with `reviewed: false`, `owner: null` and
+`review_after: null`, and `ripr zero status` then warns that baseline entries
+are missing review metadata. No command sets these fields: edit
+`.ripr/gate-baseline.json` and fill `owner` and `review_after` (`YYYY-MM-DD`)
+under each entry's `review` object before committing. Steps and a `jq` example:
+[Review metadata](BASELINE_LEDGER_WORKFLOW.md#review-metadata).
+
 ## 4. Enable baseline-check
 
 After the baseline PR is merged, set both variables:
@@ -173,6 +184,47 @@ RIPR_GATE_BASELINE=.ripr/gate-baseline.json
 Findings already in the baseline stay visible and non-blocking; new
 policy-eligible gaps block. Repair a blocked finding with a focused test, or
 acknowledge it visibly as the baseline ledger workflow describes.
+
+## Reproduce the CI gate locally
+
+`ripr gate check` is the one-command local form of the workflow's gate: it runs
+`ripr review-comments` for `--base..--head`, then `ripr gate evaluate` over that
+guidance, so a failing CI gate can be approximated before pushing. It is an
+approximation: the workflow's `gate evaluate` also reads the repo-exposure report,
+PR labels JSON, SARIF policy, agent verify/receipt evidence and calibration
+files, which `gate check` does not take. Commit your
+change first; it reads committed history only. The workflow's settings map to
+flags:
+
+| Workflow setting | Local flag |
+| --- | --- |
+| `RIPR_GATE_MODE` | `--mode` (`visible-only`, `acknowledgeable`, `baseline-check`, `calibrated-gate`) |
+| `RIPR_GATE_BASELINE` | `--baseline PATH` |
+| the PR base branch | `--base origin/main` (the ref the pull request targets) |
+| a PR label such as `ripr-waive` | `--label ripr-waive` |
+
+Reproduce a `baseline-check` run:
+
+```bash
+ripr gate check --base origin/main --mode baseline-check --baseline .ripr/gate-baseline.json
+```
+
+It prints `Wrote ...` lines and exits like `gate evaluate`: 0 for
+pass/advisory/acknowledged, 3 for `blocked` (the message names the gap and a
+repair route), and 2 for `config_error` (for example a missing baseline). The
+decision is written to `target/ripr/reports/gate-decision.json` and `.md`, the
+same files the workflow uploads. `gate check` defaults to `--mode
+acknowledgeable` when `--mode` is omitted, which differs from the workflow, where
+an unset `RIPR_GATE_MODE` skips the gate step entirely. In `acknowledgeable` mode a blocked run
+passes once the pull request carries the waiver label:
+
+```bash
+ripr gate check --base origin/main --label ripr-waive
+```
+
+Locally you assert the label with `--label`; on GitHub you add the `ripr-waive`
+label to the pull request. The same run in `visible-only` records the decision
+without blocking, which is the input for step 3.
 
 ## Why a new gap stayed advisory
 
@@ -194,8 +246,10 @@ not that the pull request is blocked. The summary gives the reason on the next
 lines:
 
 - `Reason:` names a base branch that is not in the checkout. The generated
-  workflow checks out with `fetch-depth: 0`; a shallow checkout (a lower
-  `fetch-depth`, or another checkout action) cannot compare against the base.
+  workflow's `Install ripr` step fetches it (`fetch-base: true`); a workflow
+  without that line, or a run whose step warned that it could not fetch the
+  base, cannot compare against it. Setting `fetch-depth: 0` on the checkout
+  also repairs it.
 - `No pull request in this run` appears on a manual run (`workflow_dispatch`).
   Repository-wide reports do not need a pull request; the changed-behavior
   findings do.
@@ -210,6 +264,10 @@ decision) and the `ripr-reports` artifact upload are not guarded and still
 run, so a contributor and a maintainer can read the same `gate-decision.md`. SARIF upload needs `security-events: write`; it is
 `continue-on-error`, and when it fails the `Explain failed SARIF upload` step
 names the usual causes (a read-only token among them) without failing the job.
+If a comment step fails on a same-repository pull request, for example because
+the workflow's `pull-requests` permission is `read`, the step prints a warning
+that names the missing permission and how to turn the comments off, also
+without failing the job.
 Nothing here makes a fork pull request a trusted run: the workflow does not use
 `pull_request_target`, and it should not be changed to.
 

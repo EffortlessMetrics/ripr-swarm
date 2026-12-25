@@ -161,12 +161,12 @@ To use this guide's development features, install the development build
 cargo install --locked --git https://github.com/EffortlessMetrics/ripr-swarm ripr
 ```
 
-If the Windows Git install reports `error: path too long` during checkout, run
-`git config --global core.longpaths true` and retry. This enables long paths
-for Git repositories used by your Windows account. Some files under `metrics/`
-can exceed the 260-character Windows path limit inside
-`%USERPROFILE%\.cargo\git\checkouts`; the packaged crate
-(`cargo install ripr`) does not include them.
+Repository paths are kept short enough for this checkout under
+`%USERPROFILE%\.cargo\git\checkouts` on Windows (see
+[Windows long paths](WINDOWS.md#long-paths)). If the install still reports
+`error: path too long`, for example with a `CARGO_HOME` deeper than the
+default, run `git config --global core.longpaths true` and retry. This enables
+long paths for Git repositories used by your Windows account.
 
 From a `ripr-swarm` checkout, `cargo install --path crates/ripr` does the same.
 Every source route compiles, and a cold build takes a while: on GitHub-hosted
@@ -216,8 +216,10 @@ ripr check
 
 In this development build, `check` uses uncommitted tracked edits when present,
 otherwise committed history against the default base. On a clean checkout of
-the base branch, edit a tracked source file and run `ripr check` again. For a new
-file, first use `git add -N PATH` so it enters the tracked diff. See
+the base branch, a plain `ripr check` analyzes the last commit (`--base HEAD~1`)
+and says so on stderr. To inspect a new change, edit a tracked source file and
+run `ripr check` again. For a new file, first use `git add -N PATH` so it enters
+the tracked diff. See
 [Choose the change](#choose-the-change) for explicit diff selection.
 
 ### What you see
@@ -358,7 +360,13 @@ The CLI resolves its default base by trying `origin/HEAD`, then `origin/main`,
 ripr check --base REF
 ```
 
-On an unchanged base branch, an empty diff is expected. To analyze a saved patch,
+On a clean checkout of the base branch, the diff against that base is empty.
+A plain human-format `ripr check` there analyzes the last commit instead
+(`--base HEAD~1`) when HEAD has a parent and that commit changes files, and
+prints `ripr: analyzed the last commit (--base HEAD~1)` on stderr.
+Explicit `--base`, `--diff`, `--worktree` or `--scope` runs, output formats
+other than `human`, and `--output-dir` or `--write-artifact` runs keep the
+empty result. To analyze a saved patch,
 use `ripr check --diff PATH`, replacing `PATH` with your patch file. The common
 options are in `ripr help check`; `ripr help check --all` lists every option,
 output format, and environment variable.
@@ -472,7 +480,7 @@ Python analysis is `preview`: its evidence is advisory, not Rust-grade. No
 `ripr.toml` is needed. The CLI auto-enables the preview when the repository root
 has a Python marker (`pyproject.toml`, `setup.py`, `setup.cfg`,
 `requirements.txt`, `pytest.ini`, `tox.ini`, or `noxfile.py`) or Python source
-under `src/` or `tests/`. Work from a Python repository on a branch whose
+at the root or under `src/` or `tests/`. Work from a Python repository on a branch whose
 change is committed: the repair start below refuses an uncommitted production
 change, and `check` prints the `git commit` to run when it sees one.
 To try it first on a small project with a known gap, use the
@@ -502,8 +510,8 @@ the by-hand alternative: `ripr first-pr`, your test edit, the verify command,
 then a `ripr receipt write` command. Either route can move the same gap to
 `exposed`.
 
-If the preview is not enabled (no marker and no Python source under `src/` or
-`tests/`), `check` skips Python files and prints:
+If the preview is not enabled (no marker and no regular, non-generated Python
+source file at the root or under `src/` or `tests/`; a symlink does not count), `check` skips Python files and prints:
 
 ```text
 Note: this diff contains 1 Python file. The Python adapter is preview and not enabled, so these files were not analyzed — this is NOT a clean Rust-grade result. Enable it in ripr.toml [languages] to analyze them.
@@ -565,40 +573,51 @@ downloads the runner, so it fails until dependencies are installed). It prints t
 `enabled = ["rust"]` keeps TypeScript off. Evidence limits are in
 [Known Limits](#known-limits) and [Language adapters](LANGUAGE_ADAPTER_PREVIEW.md).
 
-Repair packets are produced for TypeScript sources (`.ts`, `.tsx`, `.mts`,
-`.cts`). A finding in a JavaScript file (`.js`, `.jsx`, `.mjs`, `.cjs`) is
-analyzed, but `check` says its repair packet is not ready and `pilot`,
-`agent repair` and `first-pr` do not route it: strengthen that test by hand and
-rerun `ripr check`.
+Repair packets are produced mainly for TypeScript sources (`.ts`, `.tsx`,
+`.mts`, `.cts`). A finding in a JavaScript file (`.js`, `.jsx`, `.mjs`, `.cjs`)
+is analyzed, and `check` says which case applies. Usually its repair packet is
+not ready (a CommonJS Jest test, for example) and `pilot`, `agent repair` and
+`first-pr` do not route it: strengthen that test by hand and rerun
+`ripr check`. When `check` says the packet is complete (an ES-module
+`node:test` test, for example), it prints the same `ripr agent repair` start as
+for TypeScript.
 
 ### Python and TypeScript repair route
 
-Run each step as `check` prints it:
+For TypeScript, first make sure `node_modules/` is in `.gitignore` and commit
+that change. Editing `.gitignore` after the attempt starts counts as an edit.
+Then run each step as `check` prints it:
 
 ```bash
 ripr agent repair --gap-id 'gap:<language>:...' --base main --root /path/to/repo --phase before
 ```
 
-`check` prints this line with the real gap ID, quoted, and your root.
+`check` prints this line with the real gap ID (quoted when it contains shell
+characters) and your root.
 
 1. Edit only the one test file the packet names; production code stays
    unchanged.
 2. **Commit** the test.
-   Do not run the test runner yet: vitest, jest and similar runners write
-   cache files (for example under `node_modules/`) that the attempt counts as
-   edits, which ends it without a receipt.
+   Any other new file in the checkout counts as an edit and ends the attempt
+   without a receipt, with two exceptions, so the focused test can run now.
+   Python: interpreter and tool caches (`__pycache__/*.pyc`, `.pytest_cache`,
+   `.mypy_cache`, `.ruff_cache`, `.hypothesis`, `htmlcov`, a root `.coverage`
+   or `coverage.xml`). TypeScript: Vitest's cache under a Git-ignored
+   `node_modules/` (`node_modules/.vite`, `node_modules/.vitest-cache`), which
+   is why `node_modules/` must already be ignored. Hold other JavaScript runners,
+   and anything that writes elsewhere, until after `continue`.
 3. Run the `ripr continue --attempt repair-attempt-...` line the previous command
    printed. It runs the after phase: when the gap reads `exposed` it writes the
    receipt under `target/ripr/reports/`. It compares static evidence only and
    does not run your tests. If you save its output, write it outside the
    repository (for example `> ../ripr-continue.out 2> ../ripr-continue.err`);
    a log file inside the checkout counts as an edit.
-4. Run the verify command from `check` yourself after `continue` succeeds and
+4. Run the verify command from `check` yourself, if you have not already, and
    keep the test only if it passes.
 
 `ripr repair` (seam-based) and `ripr agent stub` are Rust-only: on a Python or
-TypeScript path `ripr repair` refuses with exit `3` and points to `ripr check`
-or `ripr pilot`, and `ripr agent stub
+TypeScript path `ripr repair` refuses with exit `3` and points to the
+`ripr agent repair --gap-id ...` start that `ripr check` prints, and `ripr agent stub
 --at PATH:N` exits `3` with `stub generation supports Rust files only`.
 
 ## VS Code First Hour
@@ -643,9 +662,11 @@ ripr init --ci github
 ```
 
 Review the generated files before committing them. `init` writes a `ripr.toml`
-beside the workflow. Its `[languages] enabled` list starts at `["rust"]` and
-adds `python` or `typescript` when `init` detects that project (for example
-`enabled = ["rust", "python"]`). Once the file exists that list is
+beside the workflow. Its `[languages] enabled` list names the languages `init`
+detects: `python` or `typescript` for those projects, with `rust` first when the
+repository has Rust (for example `enabled = ["rust", "python"]`, or just
+`enabled = ["python"]` in a Python-only repository). Nothing detected keeps
+`["rust"]`. Once the file exists that list is
 authoritative: a preview language it does not name is no longer auto-enabled.
 Add a language you start using later. Marker-based detection applies
 whenever no `enabled` list is set, so a `ripr.toml` that only tunes other
@@ -885,8 +906,8 @@ In the development build, these extensions also share the language
 classification used by repair eligibility, related-test packet labels, and
 targeted reruns. Recognizing a file does not make its findings repairable:
 a complete supported route and sufficient evidence are still required, and
-within this family repair packets are currently produced for TypeScript
-sources only, not for JavaScript files. Read
+within this family repair packets are produced for TypeScript sources and for
+only some JavaScript files. Read
 the reported limitation or next action; an absent repair packet is not evidence
 that the change is safe.
 
