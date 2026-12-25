@@ -1,6 +1,8 @@
 //! A write to an owner-local Vue ref is credited only by a test that reads the
 //! ref after the write ran (#21299).
 
+#![cfg(feature = "lang-typescript")]
+
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
