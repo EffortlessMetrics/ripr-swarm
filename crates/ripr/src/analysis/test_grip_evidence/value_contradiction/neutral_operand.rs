@@ -73,8 +73,7 @@ fn swapped_operator_operands(before: &str, after: &str) -> Option<Vec<String>> {
     // Both operators are of one precedence below, so the operands are the same.
     operation(&old, *old_at)?;
     let new = operation(&new, *new_at)?;
-    let operand = |side: Option<ast::Expr>| side.map(|side| compact(side.syntax()));
-    let (left, right) = (operand(new.lhs())?, operand(new.rhs())?);
+    let (left, right) = (new.lhs()?, new.rhs()?);
     let family = |operator: &str| match operator {
         "*" | "/" | "%" => Some(Neutral::Left),
         "+" | "-" => Some(Neutral::Right),
@@ -88,11 +87,10 @@ fn swapped_operator_operands(before: &str, after: &str) -> Option<Vec<String>> {
     // `0 - x` is not `0 + x`, and `x / 0` does not return.
     let left = (neutral != Neutral::Right).then_some(left);
     let right = (neutral != Neutral::Left).then_some(right);
-    let names: Vec<String> = [left, right]
-        .into_iter()
-        .flatten()
-        .filter(|name| is_plain_name(name))
-        .collect();
+    let mut names = Vec::new();
+    for operand in [left, right].into_iter().flatten() {
+        names_that_zero(&operand, &mut names);
+    }
     (!names.is_empty()).then_some(names)
 }
 
@@ -115,11 +113,39 @@ fn expression(text: &str) -> Option<SyntaxNode> {
     Some(function.body()?.syntax().clone())
 }
 
-fn compact(node: &SyntaxNode) -> String {
-    node.text()
-        .to_string()
-        .split_whitespace()
-        .collect::<String>()
+/// The plain names whose zero makes `operand` zero: the name itself, a factor
+/// of a product (`idx * 64`), the left side of `/`, `%` and a shift, and any
+/// of these behind parentheses or a cast.
+fn names_that_zero(operand: &ast::Expr, names: &mut Vec<String>) {
+    match operand {
+        ast::Expr::ParenExpr(inner) => {
+            if let Some(inner) = inner.expr() {
+                names_that_zero(&inner, names);
+            }
+        }
+        ast::Expr::CastExpr(inner) => {
+            if let Some(inner) = inner.expr() {
+                names_that_zero(&inner, names);
+            }
+        }
+        ast::Expr::BinExpr(expression) => {
+            let operator = expression.op_token().map(|token| token.text().to_string());
+            let (left, right) = match operator.as_deref() {
+                Some("*" | "&") => (expression.lhs(), expression.rhs()),
+                Some("/" | "%" | "<<" | ">>") => (expression.lhs(), None),
+                _ => return,
+            };
+            for side in [left, right].into_iter().flatten() {
+                names_that_zero(&side, names);
+            }
+        }
+        other => {
+            let name = other.syntax().text().to_string();
+            if is_plain_name(&name) {
+                names.push(name);
+            }
+        }
+    }
 }
 
 fn is_plain_name(text: &str) -> bool {

@@ -8,7 +8,15 @@ fn only_an_operator_neutral_at_zero_names_its_operand() {
     assert_eq!(names("idx * 64 + low", "idx / 64 + low"), ["idx"]);
     assert_eq!(names("Some(max - idx)", "Some(max + idx)"), ["idx"]);
     assert_eq!(names("one << idx", "one >> idx"), ["one", "idx"]);
+    // An operand that a zero factor makes zero.
+    assert_eq!(names("max - idx * 64", "max + idx * 64"), ["idx"]);
+    assert_eq!(
+        names("max - (idx as u64 * w)", "max + (idx as u64 * w)"),
+        ["idx", "w"]
+    );
+    assert_eq!(names("max - idx / 64", "max + idx / 64"), ["idx"]);
     for (before, after) in [
+        ("max - (idx + 1)", "max + (idx + 1)"),
         // Not neutral at zero.
         ("idx * 64", "idx + 64"),
         ("a & b", "a | b"),

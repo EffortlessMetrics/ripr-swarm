@@ -6263,7 +6263,9 @@ credited as `exposed`.
 This applies when the whole change is one operator, both operators agree at a
 zero operand, and that operand is such a local: the left operand of `*`, `/`
 and `%`, the right operand of `+` and `-`, and either operand of `<<` and `>>`.
-Any other operand keeps its earlier reading, including a literal, a parameter
+An operand that is zero when the local is zero counts too: a product with the
+local as a factor (`max - idx * 64`), or the local behind a cast. Any other
+operand keeps its earlier reading, including a literal, a parameter
 and a local the owner binds without `self`.
 
 The tests are `crates/ripr/tests/neutral_state_operand_pin.rs`.
