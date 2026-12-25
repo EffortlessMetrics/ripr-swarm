@@ -73,7 +73,7 @@ impl Workspace {
     /// Whether `member/src/lib.rs` may trust `json!`. The refused graph is
     /// asserted first, so no case passes by reading a resolved one.
     fn member_trusted(&self) -> Result<bool, String> {
-        match full_metadata_probe(&self.0) {
+        match platform_metadata_probe(&self.0, None) {
             Err(MetadataProbeFailure::UnsuccessfulExit(Some(_))) => {}
             other => return Err(format!("the graph must be refused, got {other:?}")),
         }
