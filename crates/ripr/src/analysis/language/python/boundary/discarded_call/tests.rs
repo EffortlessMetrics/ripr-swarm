@@ -197,7 +197,7 @@ fn a_branch_that_may_raise_keeps_the_credit_of_every_read() -> Result<(), String
         "assert n < 5",
         "check(n)",
         "return f\"{TABLE[n]}\"",
-        "return f\"{n:d}\"",
+        "return f\"{n:>3}\"",
         "return \"big\" + n",
         "return \"%d\" % n",
         "return [look(n)]",
