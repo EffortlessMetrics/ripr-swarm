@@ -2154,6 +2154,8 @@ fn an_expected_integer_neither_version_returns_is_recognized() -> Result<(), Str
     assert!(read.expected_matches_neither_version("owner(6)", "999"));
     assert!(!read.expected_matches_neither_version("owner(6)", "5_000"));
     assert!(!read.expected_matches_neither_version("owner(6)", "6_400"));
+    assert!(read.expected_matches_neither_version("owner(6)", "3_000_000_000"));
+    assert!(read.expected_matches_neither_version("owner(6)", "3_000_000_000u64"));
     // An expected operand or a call the fold does not read says nothing.
     assert!(!read.expected_matches_neither_version("owner(6)", "CAP"));
     assert!(!read.expected_matches_neither_version("owner(n)", "999"));
@@ -2185,6 +2187,14 @@ fn a_plain_comparison_keeps_a_call_it_cannot_evaluate() -> Result<(), String> {
     assert!(plain.refuses_call("owner(0)"));
     assert!(!plain.refuses_call("owner(6)"));
     assert!(!plain.refuses_call("owner(n)"));
+    assert!(plain.expected_matches_neither_version("owner(6)", "999"));
+    assert!(!plain.expected_matches_neither_version("owner(6)", "5_000"));
+    assert!(!plain.expected_matches_neither_version("owner(6)", "6_400"));
+    assert!(!plain.expected_matches_neither_version("owner(6)", "CAP"));
+    assert!(!plain.expected_matches_neither_version("owner(n)", "999"));
+    assert!(!plain.expected_matches_neither_version("owner(6)", "18_446_744_073_709_556_616u64",));
+    assert!(plain.expected_matches_neither_version("owner(6)", "3_000_000_000"));
+    assert!(plain.expected_matches_neither_version("owner(6)", "3_000_000_000u64"));
     Ok(())
 }
 
