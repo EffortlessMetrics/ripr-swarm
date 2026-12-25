@@ -129,7 +129,11 @@ const HELPER_OWNER: &str = "pub fn even(x: u32) -> bool {\n    x % 2 == 0\n}\n\n
 
 const PRODUCTION_CALL_OWNER: &str = "pub fn cut(price: u32, flag: bool) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n\npub fn member() -> u32 {\n    cut(100, true)\n}\n";
 
-const SHADOWING_OWNER: &str = "pub fn cut(price: u32, flag: bool) -> u32 {\n    if COND {\n        return 1;\n    } else {\n        return 2;\n    }\n    #[allow(non_upper_case_globals)]\n    const flag: bool = true;\n}\n";
+const CONST_BELOW_OWNER: &str = "pub fn cut(price: u32, flag: bool) -> u32 {\n    if COND {\n        return 1;\n    } else {\n        return 2;\n    }\n    #[allow(non_upper_case_globals)]\n    const flag: bool = true;\n}\n";
+
+const IMPORT_BELOW_OWNER: &str = "mod m {\n    pub const flag: bool = true;\n}\n\npub fn cut(price: u32, flag: bool) -> u32 {\n    if COND {\n        return 1;\n    } else {\n        return 2;\n    }\n    use m::flag;\n}\n";
+
+const FALSE_BELOW_OWNER: &str = "pub fn cut(price: u32, flag: bool) -> u32 {\n    if COND {\n        return 1;\n    } else {\n        return 2;\n    }\n    #[allow(non_upper_case_globals)]\n    const flag: bool = false;\n}\n";
 
 /// `(owner, old condition, new condition, test body)`.
 type Case = (&'static str, &'static str, &'static str, &'static str);
@@ -262,6 +266,7 @@ fn a_let_bound_guard_that_may_be_false_stays_exposed() -> Result<(), String> {
     // Each of these reaches the call with `flag` false, so it tells the
     // versions apart: a `false` literal, a shadowing `let`, a reassigned
     // binding, a pattern, a loop variable, and a second call beside the bound one.
+    // In the last the owner's own constant shadows its parameter.
     expect_class(
         &[
             (
@@ -299,6 +304,12 @@ fn a_let_bound_guard_that_may_be_false_stays_exposed() -> Result<(), String> {
                 "flag || price > 100",
                 "flag || price >= 100",
                 "let flag = true;\n    assert_eq!(app::cut(100, flag), 1);\n    assert_eq!(app::cut(100, false), 1);",
+            ),
+            (
+                FALSE_BELOW_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "let flag = true;\n    assert_eq!(app::cut(100, flag), 1);",
             ),
         ],
         "exposed",
@@ -410,9 +421,16 @@ fn a_changed_guard_some_call_tells_apart_stays_exposed() -> Result<(), String> {
                 "flag && price >= 100",
                 "assert_eq!(app::cut(100, false), 2);\n    assert_eq!(app::cut(100, 2 > 1), 1);",
             ),
-            // Here the constant below the `if` is the condition's `flag`.
+            // Here the constant or the import below the `if` is the
+            // condition's `flag`.
             (
-                SHADOWING_OWNER,
+                CONST_BELOW_OWNER,
+                "!flag && price > 100",
+                "flag && price >= 100",
+                "assert_eq!(app::cut(100, false), 2);",
+            ),
+            (
+                IMPORT_BELOW_OWNER,
                 "!flag && price > 100",
                 "flag && price >= 100",
                 "assert_eq!(app::cut(100, false), 2);",

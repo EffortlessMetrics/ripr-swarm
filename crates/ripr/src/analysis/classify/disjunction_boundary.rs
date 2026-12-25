@@ -384,6 +384,11 @@ fn calls_agree(
                 return None;
             }
             let bound = let_bound_arguments(&file, source, start, arguments);
+            // A value read through a `let` counts only for an owner whose
+            // own names cannot shadow its parameters.
+            if bound != arguments && holds_other_names(&owner.body) {
+                return None;
+            }
             let arguments: Vec<&str> = bound.iter().map(|argument| argument.trim()).collect();
             if old.holds(&parameters, &arguments, largest)?
                 != new.holds(&parameters, &arguments, largest)?
@@ -441,18 +446,19 @@ fn let_bound_arguments(
     crate::analysis::test_grip_evidence::with_let_bound_values(body, arguments, &is_literal)
 }
 
-/// Whether a function's body holds an item or a glob import. An item has its
-/// own scope, and either can shadow a local or a parameter; a glob does so
-/// without spelling the name.
+/// Whether a function's body spells the keyword of an item or an import. An
+/// item has its own scope, and either can shadow a local or a parameter; a
+/// glob import does so without spelling the name.
 fn holds_other_names(function: &str) -> bool {
     let masked = crate::analysis::extract::mask_comments_and_strings(function);
     let Some((_signature, body)) = masked.split_once('{') else {
         return true;
     };
-    let mut words = body.split(|ch: char| !is_word(ch));
-    words.any(|word| {
-        matches!(word, "fn" | "mod" | "impl" | "trait" | "const" | "static")
-            || (word == "use" && body.contains('*'))
+    body.split(|ch: char| !is_word(ch)).any(|word| {
+        matches!(
+            word,
+            "fn" | "mod" | "impl" | "trait" | "const" | "static" | "use"
+        )
     })
 }
 
