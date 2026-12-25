@@ -1,4 +1,5 @@
-//! Public-API controls for a unit-struct receiver imported by name (#17538).
+//! Public-API controls for a unit-struct receiver imported by name (#17538) or
+//! named as a type elsewhere (#21430).
 //!
 //! `Large.size(100)` names the receiver's type when `Large` is a workspace
 //! unit struct. A test module that imports it as `use super::Large;` (rather
@@ -128,6 +129,39 @@ fn a_re_export_or_longer_path_still_refuses_the_name() -> Result<(), String> {
         if found.contains(&ExposureClass::Exposed) {
             return Err(format!("{import}: must stay unresolved: {found:?}"));
         }
+    }
+    Ok(())
+}
+
+/// Code that takes the struct as an argument, returns it or stores it does not
+/// change what `Large.size(100)` calls (#21430).
+#[test]
+fn a_type_use_beside_the_struct_keeps_the_receiver() -> Result<(), String> {
+    for used in [
+        "fn via(large: &Large) -> i32 { large.size(1) }",
+        "fn make() -> Large { Large }",
+        "struct Shelf { all: Vec<Large> }",
+    ] {
+        let import = format!("use super::*;\n    {used}");
+        let found = classes(&import, LARGE_DIFF, 7)?;
+        assert!(found.contains(&ExposureClass::Exposed), "{used}: {found:?}");
+        let found = classes(&import, SMALL_DIFF, 4)?;
+        assert!(
+            !found.contains(&ExposureClass::Exposed),
+            "{used}: {found:?}"
+        );
+    }
+    // A binding or a generic parameter of that name still refuses.
+    for bound in [
+        "fn via(kind: (i32,)) -> i32 { let (Large,) = kind; Large }",
+        "fn via<Large>(large: Large) -> Large { large }",
+    ] {
+        let import = format!("use super::*;\n    {bound}");
+        let found = classes(&import, LARGE_DIFF, 7)?;
+        assert!(
+            !found.contains(&ExposureClass::Exposed),
+            "{bound}: {found:?}"
+        );
     }
     Ok(())
 }
