@@ -3474,9 +3474,10 @@ fn static_member_chain<'b, 'a>(
 /// length of literal array rows, `1` for literal non-array rows, `None` when
 /// the table is not a literal array.
 fn table_row_width(factory_args: &[Argument<'_>]) -> Option<usize> {
-    let [Argument::ArrayExpression(table)] = factory_args else {
+    let [table] = factory_args else {
         return None;
     };
+    let table = super::table_rows::table_array(table)?;
     let mut width = None;
     for element in &table.elements {
         let row = match element {
