@@ -49,7 +49,7 @@ Evidence
   - source function argument value delay = None at line 7
 
 Weakness
-  - A strong Python oracle reaches `schedule`, but static evidence does not place a related test input at the changed predicate boundary `(delay is not None) != (delay is not None and delay != 7)`. Every strong related call gives `delay is not None` and `delay is not None and delay != 7` the same truth value, so no observed input selects a different branch
+  - A strong Python oracle reaches `schedule`, but static evidence does not place a related test input at the changed predicate boundary `(delay is not None) != (delay is not None and delay != 7)`. Every related call gives `delay is not None` and `delay is not None and delay != 7` the same truth value, so no observed input selects a different branch
 
 Next step
   Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `(delay is not None) != (delay is not None and delay != 7)`
@@ -85,4 +85,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/python_condition_same_truth_raises_weakly_exposed/input --diff <cwd>/fixtures/python_condition_same_truth_raises_weakly_exposed/diff.patch --mode fast probe:src_lib.py:python_preview:ac6e8857
   ripr context --root <cwd>/fixtures/python_condition_same_truth_raises_weakly_exposed/input --diff <cwd>/fixtures/python_condition_same_truth_raises_weakly_exposed/diff.patch --mode fast --at probe:src_lib.py:python_preview:ac6e8857
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

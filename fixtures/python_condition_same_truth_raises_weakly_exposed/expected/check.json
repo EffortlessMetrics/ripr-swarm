@@ -56,12 +56,12 @@
         {"stage":"observe","state":"yes","confidence":"low"},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `schedule`", "infection weak: Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary.", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_error_variant` (rank 5)", "discriminator weak: Related Python test uses an `exact_error_variant` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: if delay is not None and delay != 7: (line 14)", "related test tests/test_lib.py:5 test_not_ready uses strong exact error variant oracle: pytest.raises(RuntimeError, match=\"not ready\")", "source function argument value delay = None at line 7", "missing discriminator (delay is not None) != (delay is not None and delay != 7): Every strong related call gives `delay is not None` and `delay is not None and delay != 7` the same truth value, so no observed input selects a different branch"],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `schedule`", "infection weak: Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary.", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_error_variant` (rank 5)", "discriminator weak: Related Python test uses an `exact_error_variant` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: if delay is not None and delay != 7: (line 14)", "related test tests/test_lib.py:5 test_not_ready uses strong exact error variant oracle: pytest.raises(RuntimeError, match=\"not ready\")", "source function argument value delay = None at line 7", "missing discriminator (delay is not None) != (delay is not None and delay != 7): Every related call gives `delay is not None` and `delay is not None and delay != 7` the same truth value, so no observed input selects a different branch"],
       "flow_sinks": [
         {"kind":"unknown","text":"if delay is not None and delay != 7:","line":14}
       ],
       "evidence": ["owner: schedule", "owner_kind: function", "missing_discriminator: (delay is not None) != (delay is not None and delay != 7)", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_lib.py", "suggested_test_name: test_not_ready", "suggested_test_node_id: tests/test_lib.py::test_not_ready", "suggested_verify_command: python -m pytest tests/test_lib.py::test_not_ready", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_not_ready)", "test_verify_command: python -m pytest tests/test_lib.py::test_not_ready (test_not_ready)", "related_test_relation: syntactic_call (test_not_ready)", "test_oracle: exact_error_variant strong (test_not_ready)", "test_oracle_shape: exception_assertion (test_not_ready)"],
-      "missing": ["A strong Python oracle reaches `schedule`, but static evidence does not place a related test input at the changed predicate boundary `(delay is not None) != (delay is not None and delay != 7)`. Every strong related call gives `delay is not None` and `delay is not None and delay != 7` the same truth value, so no observed input selects a different branch."],
+      "missing": ["A strong Python oracle reaches `schedule`, but static evidence does not place a related test input at the changed predicate boundary `(delay is not None) != (delay is not None and delay != 7)`. Every related call gives `delay is not None` and `delay is not None and delay != 7` the same truth value, so no observed input selects a different branch."],
       "assertion_texts": {
         "7": "schedule(None)"
       },
@@ -76,7 +76,7 @@
         "missing_discriminators": [
           {
             "value": "(delay is not None) != (delay is not None and delay != 7)",
-            "reason": "Every strong related call gives `delay is not None` and `delay is not None and delay != 7` the same truth value, so no observed input selects a different branch",
+            "reason": "Every related call gives `delay is not None` and `delay is not None and delay != 7` the same truth value, so no observed input selects a different branch",
             "flow_sink": {"kind":"unknown","text":"if delay is not None and delay != 7:","line":14}
           }
         ]
@@ -91,7 +91,7 @@
       "missing_discriminators": [
         {
           "value": "(delay is not None) != (delay is not None and delay != 7)",
-          "reason": "Every strong related call gives `delay is not None` and `delay is not None and delay != 7` the same truth value, so no observed input selects a different branch",
+          "reason": "Every related call gives `delay is not None` and `delay is not None and delay != 7` the same truth value, so no observed input selects a different branch",
           "flow_sink": {"kind":"unknown","text":"if delay is not None and delay != 7:","line":14}
         }
       ],

@@ -35,8 +35,8 @@ Start here:
   Changed behavior: if delay is not None and delay != 7:
   Missing check: A strong Python oracle reaches `schedule`, but static evidence does not place a
     related test input at the changed predicate boundary `(delay is not None) != (delay is not None
-    and delay != 7)`. Every strong related call gives `delay is not None` and `delay is not None and
-    delay != 7` the same truth value, so no observed input selects a different branch
+    and delay != 7)`. Every related call gives `delay is not None` and `delay is not None and delay
+    != 7` the same truth value, so no observed input selects a different branch
   Related test: tests/test_lib.py:5 test_not_ready
   Suggested test file: tests/test_lib.py
   Suggested test: test_not_ready
@@ -60,4 +60,4 @@ More:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

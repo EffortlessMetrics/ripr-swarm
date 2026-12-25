@@ -5,7 +5,7 @@
 
 use super::{
     BoundaryActivation, CallRow, PythonAssertionFocus, PythonBoundaryEvidence, PythonOwner,
-    PythonRelatedCandidate, ValueContext, ValueFact, literal_value,
+    PythonRelatedCandidate, ValueContext, ValueFact, candidate_call_rows, literal_value,
     strong_owner_call_rows_with_gaps, unrebound_constants,
 };
 use crate::analysis::language::python::{
@@ -107,7 +107,9 @@ fn same_result_gap(
     candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> Option<PythonBoundaryEvidence> {
-    agreeing_gap(change, owner, candidates, focus, |rows| {
+    let constants = unrebound_constants(owner, candidates);
+    let calls = strong_owner_call_rows_with_gaps(owner, &constants, candidates, focus);
+    agreeing_gap(change, owner, calls, "strong related", |rows| {
         comparison_rows_agree(change, owner, source, rows)
     })
 }
@@ -120,7 +122,6 @@ pub(in crate::analysis::language::python) fn whole_condition_gap(
     change: (usize, &str, &str),
     owner: &PythonOwner,
     candidates: &[PythonRelatedCandidate<'_>],
-    focus: &PythonAssertionFocus,
 ) -> Option<PythonBoundaryEvidence> {
     let (_, new, old) = change;
     // The truthiness-swap rule read a plain swap already, and its refusals
@@ -131,18 +132,28 @@ pub(in crate::analysis::language::python) fn whole_condition_gap(
     {
         return None;
     }
-    agreeing_gap(change, owner, candidates, focus, |rows| {
+    // Every related test counts, also one with a weak assertion
+    // (`assert pick(0) != "many"`): it may be the one that notices.
+    let constants = unrebound_constants(owner, candidates);
+    let mut calls = (Vec::new(), false);
+    for candidate in candidates {
+        let (rows, gaps, _) = candidate_call_rows(owner, &constants, candidate, false, 0, false);
+        calls.0.extend(rows);
+        calls.1 |= gaps;
+    }
+    agreeing_gap(change, owner, calls, "related", |rows| {
         condition_truth::rows_agree(branch_condition(old)?, branch_condition(new)?, owner, rows)
     })
 }
 
-/// The exclusion both readings share: a plain function, every strong call
-/// read, and `agree` finding the same result for each.
+/// The exclusion both readings share: a plain function, every one of `calls`
+/// read (their rows, and whether some call gave none), and `agree` finding the
+/// same result for each.
 fn agreeing_gap(
     (_, new, old): (usize, &str, &str),
     owner: &PythonOwner,
-    candidates: &[PythonRelatedCandidate<'_>],
-    focus: &PythonAssertionFocus,
+    (rows, gaps): (Vec<CallRow>, bool),
+    which: &str,
     agree: impl FnOnce(&[CallRow]) -> Option<()>,
 ) -> Option<PythonBoundaryEvidence> {
     let indentation = |line: &str| line.len() - line.trim_start().len();
@@ -160,8 +171,6 @@ fn agreeing_gap(
     }
     let old_condition = branch_condition(old)?;
     let new_condition = branch_condition(new)?;
-    let constants = unrebound_constants(owner, candidates);
-    let (rows, gaps) = strong_owner_call_rows_with_gaps(owner, &constants, candidates, focus);
     if rows.is_empty() || gaps {
         return None;
     }
@@ -173,7 +182,7 @@ fn agreeing_gap(
         observed_calls: Default::default(),
         observed_values,
         reason: format!(
-            "Every strong related call gives `{old_condition}` and `{new_condition}` the same truth value, so no observed input selects a different branch"
+            "Every {which} call gives `{old_condition}` and `{new_condition}` the same truth value, so no observed input selects a different branch"
         ),
     })
 }

@@ -705,10 +705,12 @@ def test_five():
     )
 }
 
-/// Only a truthiness check passes 7 (`'7000'` and `'no'` are both truthy); the exact check passes 5.
+/// Only a truthiness check passes 7 (`'7000'` and `'no'` are both truthy); the
+/// exact check passes 5. Such a check notices other edits, and its answer is
+/// not read, so this rule withholds nothing.
 /// pytest: 2 passed before, 2 passed after.
 #[test]
-fn a_smoke_call_that_changes_arm_does_not_credit() -> Result<(), String> {
+fn a_weak_call_that_changes_arm_leaves_the_class_alone() -> Result<(), String> {
     reads_as(
         OWNER_6,
         EDIT_1,
@@ -723,9 +725,44 @@ def test_seven_smoke():
 def test_five():
     assert schedule(5, 1) == '5000'
 "#,
+        "exposed",
+    )
+}
+
+/// `n <= 1` to `n == 1`: the exact checks of 1 and 2 pass on both sides, and
+/// each weaker test passes before the edit and fails after it.
+#[test]
+fn a_weaker_check_that_notices_the_edit_keeps_exposed() -> Result<(), String> {
+    for weaker in [
+        "    assert name(0) != \"many\"\n",
+        "    assert \"one\" in name(0)\n",
+        "    with pytest.raises(TypeError):\n        name(\"x\")\n",
+    ] {
+        let test = format!(
+            "import pytest\nfrom m import name\n\n\ndef test_exact():\n    assert name(1) == \"one\"\n    assert name(2) == \"many\"\n\n\ndef test_weaker():\n{weaker}"
+        );
+        reads_as(
+            NAME,
+            ("if n is None or n <= 1:", "if n is None or n == 1:"),
+            &test,
+            "exposed",
+        )
+        .map_err(|error| format!("{weaker}: {error}"))?;
+    }
+    // Without the weaker test nothing tells the two conditions apart.
+    reads_as(
+        NAME,
+        ("if n is None or n <= 1:", "if n is None or n == 1:"),
+        "from m import name\n\n\ndef test_exact():\n    assert name(1) == \"one\"\n    assert name(2) == \"many\"\n",
         "weakly_exposed",
     )
 }
+
+const NAME: &str = r#"def name(n):
+    if n is None or n <= 1:
+        return "one"
+    return "many"
+"#;
 
 /// `if delay:` to `if delay is not None:`; 0 changes arm.
 /// pytest: 1 passed before, 1 failed after.

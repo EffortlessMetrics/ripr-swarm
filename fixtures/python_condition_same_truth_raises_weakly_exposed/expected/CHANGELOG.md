@@ -12,3 +12,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_condition_same_truth_raises_weakly_exposed (2)
+
+Reason:
+RIPR-SPEC-0238: every related call counts (#20393)
+
+Command:
+`cargo xtask goldens bless python_condition_same_truth_raises_weakly_exposed --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
