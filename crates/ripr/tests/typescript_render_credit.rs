@@ -193,3 +193,77 @@ fn a_test_that_can_pass_without_the_change_is_not_credited() -> Result<(), Strin
     }
     Ok(())
 }
+
+/// The class of the changed label line when the test mocks the hook to return
+/// `count` items. The hook, the label component and the setup mock are in
+/// other files.
+fn cart_class(count: usize, shown: &str) -> Result<String, String> {
+    let line = |many: &str| format!("  return <b>{{n > 1 ? t(\"{many}\") : t(\"one\")}}</b>;");
+    let test = format!(
+        r#"import {{ screen }} from "@testing-library/react";
+import {{ beforeEach, describe, expect, it, vi }} from "vitest";
+import {{ renderWithUnit }} from "@/test/render";
+const {{ useCart }} = vi.hoisted(() => ({{ useCart: vi.fn() }}));
+vi.mock("@/api/cart", () => ({{ default: useCart }}));
+import {{ Cart }} from "./Cart";
+describe("Cart", () => {{
+  beforeEach(() => {{ vi.clearAllMocks(); }});
+  it("shows the count", () => {{
+    useCart.mockReturnValue({{ data: {{ count: {count} }} }});
+    renderWithUnit(<Cart />);
+    expect(screen.getByText("{shown}")).toBeInTheDocument();
+  }});
+}});
+"#
+    );
+    let report = check(
+        &[
+            (
+                "tsconfig.json",
+                r#"{"compilerOptions":{"paths":{"@/*":["./src/*"]}}}"#,
+            ),
+            (
+                "vitest.config.ts",
+                "export default { test: { environment: 'jsdom', setupFiles: ['./setup.ts'] } };\n",
+            ),
+            (
+                "setup.ts",
+                "import { vi } from 'vitest';\nvi.mock('i18n', () => ({ useTranslation: () => ({ t: (key) => key }) }));\n",
+            ),
+            (
+                "src/api/cart.ts",
+                "export default function useCart() { return fetch('/cart'); }\n",
+            ),
+            (
+                "src/test/unit.ts",
+                "import { createContext } from \"react\";\nexport const Unit = createContext(\"\");\n",
+            ),
+            (
+                "src/test/render.tsx",
+                "import { render } from \"@testing-library/react\";\nimport { Unit } from \"./unit\";\nexport function renderWithUnit(ui) {\n  return render(ui, { wrapper: ({ children }) => <Unit.Provider value=\"pcs\">{children}</Unit.Provider> });\n}\n",
+            ),
+            ("src/Cart.test.tsx", &test),
+        ],
+        "src/Cart.tsx",
+        &format!(
+            "import {{ useTranslation }} from \"i18n\";\nimport useCart from \"@/api/cart\";\nexport function Cart() {{\n  const {{ t }} = useTranslation();\n  const n = useCart().data.count;\n{}\n}}\n",
+            line("several")
+        ),
+        &format!("@@ -6 +6 @@\n-{}\n+{}\n", line("many"), line("several")),
+    )?;
+    match report["findings"].as_array().map(Vec::as_slice) {
+        Some([finding]) => Ok(finding["classification"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()),
+        _ => Err(format!("expected one finding: {report}")),
+    }
+}
+
+#[test]
+fn a_mocked_hook_and_the_files_of_the_project_are_followed() -> Result<(), String> {
+    assert_eq!(cart_class(2, "several")?, "exposed");
+    // The mocked result renders the arm that did not change.
+    assert_ne!(cart_class(1, "one")?, "exposed");
+    Ok(())
+}

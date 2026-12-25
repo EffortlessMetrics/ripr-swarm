@@ -11,6 +11,7 @@ use std::rc::Rc;
 
 /// What a statement did to the function that runs it.
 pub(super) enum Flow<'a> {
+    Break,
     Next,
     Return(Val<'a>),
 }
@@ -138,6 +139,16 @@ impl<'a> Machine<'a> {
                     UnaryOperator::LogicalNot => Val::Bool(!value.truthy()),
                     UnaryOperator::UnaryNegation => Val::Num(-value.to_number()?),
                     UnaryOperator::UnaryPlus => Val::Num(value.to_number()?),
+                    UnaryOperator::Void => Val::Undefined,
+                    UnaryOperator::Typeof => text(match value {
+                        Val::Undefined => "undefined",
+                        Val::Bool(_) => "boolean",
+                        Val::Num(_) => "number",
+                        Val::Str(_) => "string",
+                        Val::Fun(_) => "function",
+                        Val::Null | Val::Arr(_) | Val::Obj(_) => "object",
+                        _ => return unknown("typeof"),
+                    }),
                     _ => return unknown("unary operator"),
                 }
             }
@@ -383,18 +394,18 @@ impl<'a> Machine<'a> {
             } => self.update_state(instance, *slot, reducer.as_ref(), arguments),
             Fun::Mock(mock) => {
                 if self.rendering {
-                    return unknown("mock called while rendering");
+                    mock.in_render.set(true);
+                }
+                if mock.outside && mock.result.borrow().is_none() && self.changes_mock_results {
+                    return unknown("mock result set by another test");
                 }
                 mock.calls.borrow_mut().push(arguments.clone());
-                if let Some(result) = mock.result.borrow().as_ref() {
-                    return Ok(result.clone());
-                }
-                match &mock.body {
-                    Some(body) => {
-                        let body = body.clone();
-                        self.call(&body, arguments)
-                    }
-                    None => Ok(Val::Undefined),
+                let answer = mock.result.borrow().clone();
+                match (answer, &mock.body) {
+                    (Some(Answer::Value(value)), _) => Ok(value),
+                    (Some(Answer::Call(body)), _) => self.call(&body, arguments),
+                    (None, Some(body)) => self.call(&body.clone(), arguments),
+                    (None, None) => Ok(Val::Undefined),
                 }
             }
             Fun::Native("act") if !awaiting && arguments.iter().any(is_async) => {
@@ -406,7 +417,9 @@ impl<'a> Machine<'a> {
                 unknown("user action not awaited")
             }
             // A `findBy` query that is not awaited is a promise.
-            Fun::Method(_, name) if name.starts_with("find") && !awaiting => {
+            Fun::Method(_, name)
+                if (name.starts_with("findBy") || name.starts_with("findAllBy")) && !awaiting =>
+            {
                 unknown("query not awaited")
             }
             Fun::Method(receiver, name) => {
@@ -474,19 +487,38 @@ impl<'a> Machine<'a> {
                 self.bind(&assignment.left, value, scope)
             }
             BindingPattern::ObjectPattern(object_pattern) => {
-                if object_pattern.rest.is_some() {
-                    return unknown("rest pattern");
-                }
+                let mut taken = Vec::new();
                 for property in &object_pattern.properties {
                     let name = self.key(&property.key, property.computed, scope)?;
                     let field = self.member(&value, &name)?;
+                    taken.push(name);
                     self.bind(&property.value, field, scope)?;
+                }
+                if let Some(rest) = &object_pattern.rest {
+                    let Val::Obj(from) = &value else {
+                        return unknown("rest of a non-object");
+                    };
+                    if from.open {
+                        return unknown("rest of a runtime object");
+                    }
+                    let left: Vec<_> = from
+                        .fields
+                        .borrow()
+                        .iter()
+                        .filter(|(name, _)| !taken.contains(name))
+                        .cloned()
+                        .collect();
+                    let left = Val::Obj(Rc::new(Object {
+                        fields: RefCell::new(left),
+                        open: false,
+                    }));
+                    self.bind(&rest.argument, left, scope)?;
                 }
                 Ok(())
             }
             BindingPattern::ArrayPattern(array) => {
-                let (Val::Arr(values), None) = (value, &array.rest) else {
-                    return unknown("array pattern");
+                let Val::Arr(values) = value else {
+                    return unknown("array pattern on a non-array");
                 };
                 let values = values.borrow().clone();
                 for (index, element) in array.elements.iter().enumerate() {
@@ -494,6 +526,10 @@ impl<'a> Machine<'a> {
                         let value = values.get(index).cloned().unwrap_or(Val::Undefined);
                         self.bind(element, value, scope)?;
                     }
+                }
+                if let Some(rest) = &array.rest {
+                    let left = values.into_iter().skip(array.elements.len()).collect();
+                    self.bind(&rest.argument, list(left), scope)?;
                 }
                 Ok(())
             }
@@ -566,6 +602,46 @@ impl<'a> Machine<'a> {
             | Statement::EmptyStatement(_)
             | Statement::TSTypeAliasDeclaration(_)
             | Statement::TSInterfaceDeclaration(_) => {}
+            Statement::SwitchStatement(switch) => {
+                let subject = self.eval(&switch.discriminant, scope)?;
+                let scope = self.child_scope(scope);
+                let mut entered = None;
+                for (index, case) in switch.cases.iter().enumerate() {
+                    if let Some(test) = &case.test
+                        && self.eval(test, &scope)?.strictly_equals(&subject)
+                    {
+                        entered = Some(index);
+                        break;
+                    }
+                }
+                let entered =
+                    entered.or_else(|| switch.cases.iter().position(|case| case.test.is_none()));
+                for case in switch.cases.iter().skip(entered.unwrap_or(usize::MAX)) {
+                    match self.block(&case.consequent, &scope)? {
+                        Flow::Next => {}
+                        Flow::Break => break,
+                        returned => return Ok(returned),
+                    }
+                }
+            }
+            Statement::BreakStatement(stop) if stop.label.is_none() => return Ok(Flow::Break),
+            Statement::ForOfStatement(each) if !each.r#await => {
+                let ForStatementLeft::VariableDeclaration(declaration) = &each.left else {
+                    return unknown("loop target");
+                };
+                let Some(declarator) = declaration.declarations.first() else {
+                    return unknown("loop target");
+                };
+                for value in self.items(&each.right, scope)? {
+                    let scope = self.child_scope(scope);
+                    self.bind(&declarator.id, value, &scope)?;
+                    match self.statement(&each.body, &scope)? {
+                        Flow::Next => {}
+                        Flow::Break => break,
+                        returned => return Ok(returned),
+                    }
+                }
+            }
             _ => return unknown("statement"),
         }
         Ok(Flow::Next)
@@ -577,6 +653,14 @@ impl<'a> Machine<'a> {
             JSXElementName::Identifier(tag) => ElementKind::Tag(tag.name.as_str()),
             JSXElementName::IdentifierReference(name) => {
                 let named = self.read_name(name.name.as_str(), scope)?;
+                self.component_kind(named)?
+            }
+            JSXElementName::MemberExpression(member) => {
+                let JSXMemberExpressionObject::IdentifierReference(object) = &member.object else {
+                    return unknown("element name");
+                };
+                let object = self.read_name(object.name.as_str(), scope)?;
+                let named = self.member(&object, member.property.name.as_str())?;
                 self.component_kind(named)?
             }
             _ => return unknown("element name"),

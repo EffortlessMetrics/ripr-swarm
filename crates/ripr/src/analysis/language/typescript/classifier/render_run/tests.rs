@@ -15,21 +15,12 @@ fn run(component: &str, body: &str) -> Result<bool, &'static str> {
 }
 
 fn run_file(component: &str, test: &str, line: usize) -> Result<bool, &'static str> {
-    let given = |file: &str, source: &str| RunSource {
-        file: PathBuf::from(file),
-        source: source.to_string(),
-    };
-    let (component, test) = (given("src/C.tsx", component), given("src/C.test.tsx", test));
-    // The product runs on the parse worker, whose stack is larger still.
-    std::thread::Builder::new()
-        .stack_size(64 * 1024 * 1024)
-        .spawn(move || {
-            run_test(&component, &test, line, &Allocator::default())
-                .map(|answer| answer == TestAnswer::Passes)
-        })
-        .map_err(|_error| "no thread")?
-        .join()
-        .unwrap_or(Err("panicked"))
+    run_project(
+        &[("src/C.tsx", component), ("src/C.test.tsx", test)],
+        &[],
+        &[],
+        line,
+    )
 }
 
 /// `component` holds one `<<old|new>>` edit.
@@ -227,7 +218,7 @@ fn anything_outside_the_subset_stops_the_run() {
         assert_eq!(run(component, shows), Err(why), "{component}");
     }
     for (body, why) in [
-        ("render(<C n={1} />, { wrapper: C });", "library call"),
+        ("render(<C n={1} />, { hydrate: true });", "render options"),
         (
             "render(<C n={1} />);\nexpect(screen.getByText('1')).toMatchSnapshot();",
             "matcher",
@@ -273,7 +264,6 @@ fn a_test_file_that_changes_its_environment_is_not_read() {
         assert_eq!(run_file(component, &test(setup), 5), Ok(true), "{setup}");
     }
     for setup in [
-        "vi.mock('./C', () => ({ C: () => null }));",
         "vi.spyOn(Math, 'round');",
         "beforeEach(() => { document.body.innerHTML = ''; });",
         "install();",
@@ -283,6 +273,9 @@ fn a_test_file_that_changes_its_environment_is_not_read() {
     ] {
         assert!(run_file(component, &test(setup), 5).is_err(), "{setup}");
     }
+    // The test renders the mock, which shows nothing.
+    let mocked = "vi.mock('./C', () => ({ C: () => null }));";
+    assert_eq!(run_file(component, &test(mocked), 5), Ok(false));
 }
 
 #[test]
@@ -349,7 +342,13 @@ fn a_failing_test_names_the_statement_that_fails() {
             format!("{HEAD}it('works', () => {{\n{body}\n}});\n"),
         );
         assert_eq!(
-            run_test(&component, &test, 4, &Allocator::default()),
+            run_test(
+                &component,
+                &test,
+                4,
+                &Project::default(),
+                &Allocator::default()
+            ),
             Ok(TestAnswer::FailsAt(lines.0, lines.1)),
             "{body}"
         );
@@ -508,5 +507,175 @@ fn a_hook_called_by_the_test_updates_inside_act_only() {
     assert_eq!(
         test("result.current.up();"),
         Err("state update outside act")
+    );
+}
+
+/// The test file's answer when the project holds `files`, with `links` naming
+/// the file each import of another file resolves to.
+fn run_project(
+    files: &[(&str, &str)],
+    setup: &[&str],
+    links: &[(&str, &str, &str)],
+    line: usize,
+) -> Result<bool, &'static str> {
+    let given = |(file, source): &(&str, &str)| RunSource {
+        file: PathBuf::from(file),
+        source: source.to_string(),
+    };
+    let [component, test, others @ ..] = files else {
+        return Err("no component and test");
+    };
+    let (component, test) = (given(component), given(test));
+    let project = Project {
+        files: others.iter().map(given).collect(),
+        setup: setup.iter().map(PathBuf::from).collect(),
+        links: links
+            .iter()
+            .map(|(importer, from, file)| {
+                let file = (!file.is_empty()).then(|| PathBuf::from(file));
+                ((PathBuf::from(importer), from.to_string()), file)
+            })
+            .collect(),
+    };
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(move || {
+            run_test(&component, &test, line, &project, &Allocator::default())
+                .map(|answer| answer == TestAnswer::Passes)
+                .map_err(|(why, _)| why)
+        })
+        .map_err(|_error| "no thread")?
+        .join()
+        .unwrap_or(Err("panicked"))
+}
+
+const ORDERS: &str = r#"import classNames from 'classnames';
+import { useTranslation } from 'i18n';
+import Row from './Row';
+import useOrders from '../api/orders';
+export function C({ dense }) {
+  const { t } = useTranslation();
+  const { data, error } = useOrders();
+  if (error) return <p>{t('orders.error')}</p>;
+  const rows = [];
+  for (const order of data) rows.push(<Row key={order.id} {...order} />);
+  return <ul className={classNames('orders', { dense })}>{rows}</ul>;
+}"#;
+const ROW: &str = "const Row = ({ name, children, ...rest }) => <li {...rest}>{name}{children}</li>;\nRow.displayName = 'Row';\nexport default Row;\n";
+const SETUP: &str = "import { vi } from 'vitest';\nvi.mock('i18n', () => ({ useTranslation: () => ({ t: (key) => key }) }));\n";
+
+fn orders(component: &str, setup: &str, head: &str, body: &str) -> Result<bool, &'static str> {
+    let test = format!(
+        "import {{ render, screen }} from '@testing-library/react';\nimport {{ beforeEach, expect, it, vi }} from 'vitest';\nimport {{ C }} from './C';\n{head}\nit('shows orders', () => {{\n{body}\n}});\n"
+    );
+    let line = test
+        .lines()
+        .position(|line| line.starts_with("it("))
+        .map_or(0, |at| at + 1);
+    run_project(
+        &[
+            ("src/C.tsx", component),
+            ("src/C.test.tsx", &test),
+            ("src/Row.tsx", ROW),
+            ("setup.ts", setup),
+            (
+                "api/orders.ts",
+                "export default function useOrders() { return { data: [] }; }",
+            ),
+        ],
+        &["setup.ts"],
+        &[
+            ("src/C.tsx", "./Row", "src/Row.tsx"),
+            ("src/C.tsx", "../api/orders", "api/orders.ts"),
+            ("src/C.test.tsx", "../api/orders", "api/orders.ts"),
+            ("src/C.tsx", "i18n", ""),
+            ("setup.ts", "i18n", ""),
+        ],
+        line,
+    )
+}
+
+const MOCKED: &str = "const { useOrders } = vi.hoisted(() => ({ useOrders: vi.fn() }));\nvi.mock('../api/orders', () => ({ default: useOrders }));\nbeforeEach(() => { vi.clearAllMocks(); });";
+const TWO: &str = "useOrders.mockReturnValue({ data: [{ id: 1, name: 'Tea' }, { id: 2, name: 'Milk' }] });\nconst { container } = render(<C dense />);\n";
+
+#[test]
+fn a_component_is_followed_through_files_and_mocked_modules() {
+    let body = format!(
+        "{TWO}expect(container.querySelectorAll('li')).toHaveLength(2);\nexpect(screen.getByText('Milk')).toBeInTheDocument();\nexpect(container.querySelector('.dense')).toHaveClass('orders');"
+    );
+    assert_eq!(orders(ORDERS, SETUP, MOCKED, &body), Ok(true));
+    let failing = "useOrders.mockReturnValue({ error: 1 });\nrender(<C />);\nexpect(screen.getByText('orders.error')).toBeInTheDocument();";
+    assert_eq!(orders(ORDERS, SETUP, MOCKED, failing), Ok(true));
+    let changed = ORDERS.replace("orders.error", "orders.failed");
+    assert_eq!(orders(&changed, SETUP, MOCKED, failing), Ok(false));
+    // Without the mock the component reads the project's own file.
+    let empty = "const { container } = render(<C />);\nexpect(container.querySelectorAll('li')).toHaveLength(0);";
+    assert_eq!(orders(ORDERS, SETUP, "", empty), Ok(true));
+}
+
+#[test]
+fn a_mock_that_cannot_be_worked_out_stops_the_run() {
+    let shown = format!("{TWO}expect(screen.getByText('Milk')).toBeInTheDocument();");
+    assert_eq!(orders(ORDERS, SETUP, MOCKED, &shown), Ok(true));
+    // Another test of the file may have left its result behind.
+    let left = "render(<C />);\nexpect(screen.getByText('Milk')).toBeInTheDocument();";
+    let earlier = format!(
+        "{MOCKED}\ntest('earlier', () => {{ useOrders.mockReturnValue({{ data: [] }}); }});"
+    );
+    assert_eq!(
+        orders(ORDERS, SETUP, &earlier, left),
+        Err("mock result set by another test")
+    );
+    // React may render more often than the run does.
+    let counted = format!("{TWO}expect(useOrders).toHaveBeenCalledTimes(1);");
+    assert_eq!(
+        orders(ORDERS, SETUP, MOCKED, &counted),
+        Err("number of renders")
+    );
+    for (setup, head, why) in [
+        ("", MOCKED, "package import"),
+        (SETUP, "vi.mock('../api/orders');", "automatic module mock"),
+        (
+            SETUP,
+            "vi.mock('../api/orders', () => ({ orders: vi.fn() }));",
+            "export missing from a mock",
+        ),
+        (
+            SETUP,
+            "vi.mock('react/jsx-runtime', () => ({}));",
+            "mock of the test runtime",
+        ),
+        (
+            SETUP,
+            "beforeEach(() => { vi.mock('../api/orders', () => ({ default: vi.fn() })); });",
+            "module mock inside a function",
+        ),
+    ] {
+        let body = "render(<C />);\nexpect(screen.getByText('Milk')).toBeInTheDocument();";
+        assert_eq!(orders(ORDERS, setup, head, body), Err(why), "{head}");
+    }
+}
+
+#[test]
+fn context_wrappers_and_number_matchers_are_read() {
+    let component = "import { createContext, memo, useContext } from 'react';\nconst Unit = createContext('g');\nexport const C = memo(({ n }) => <b data-testid='b'>{n} {useContext(Unit)}</b>);\nexport const Kilo = ({ children }) => <Unit.Provider value='kg'>{children}</Unit.Provider>;";
+    let test = |options: &str, unit: &str| {
+        format!(
+            "import {{ render, screen }} from '@testing-library/react';\nimport {{ expect, it }} from 'vitest';\nimport {{ C, Kilo }} from './C';\nit('works', () => {{\nrender(<C n={{2}} />{options});\nexpect(screen.getAllByTestId('b').length).toBeGreaterThan(0);\nexpect(screen.getByTestId('b')).toHaveTextContent('2 {unit}');\n}});\n"
+        )
+    };
+    assert_eq!(run_file(component, &test("", "g"), 4), Ok(true));
+    assert_eq!(
+        run_file(component, &test(", { wrapper: Kilo }", "kg"), 4),
+        Ok(true)
+    );
+    assert_eq!(
+        run_file(component, &test(", { wrapper: Kilo }", "g"), 4),
+        // `2 kg` does not hold `2 g`.
+        Ok(false)
+    );
+    assert_eq!(
+        run_file(component, &test(", { hydrate: true }", "g"), 4),
+        Err("render options")
     );
 }

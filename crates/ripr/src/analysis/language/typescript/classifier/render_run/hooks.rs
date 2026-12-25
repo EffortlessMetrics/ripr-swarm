@@ -52,6 +52,7 @@ pub(super) struct Tree<'a> {
     pub(super) roots: Vec<Root<'a>>,
     instances: HashMap<Rc<str>, Instance<'a>>,
     stack: Vec<Rendering<'a>>,
+    pub(super) contexts: Vec<(Val<'a>, Val<'a>)>,
     ready: [Vec<PendingEffect<'a>>; 2],
     pub(super) changed: bool,
     /// Values typed into inputs React does not control.
@@ -400,6 +401,23 @@ impl<'a> Machine<'a> {
                     }
                 }
                 Ok(Val::Undefined)
+            }
+            "useContext" => {
+                let provided = self
+                    .tree
+                    .contexts
+                    .iter()
+                    .rev()
+                    .find(|(context, _)| context.same(&first))
+                    .map(|(_, value)| value.clone());
+                match (provided, &first) {
+                    (Some(value), _) => Ok(value),
+                    (None, Val::Obj(context)) => match context.get("$default") {
+                        Some(value) => Ok(value),
+                        None => unknown("context"),
+                    },
+                    _ => unknown("context"),
+                }
             }
             _ => unknown("hook"),
         }

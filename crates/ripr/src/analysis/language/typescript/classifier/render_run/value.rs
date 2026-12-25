@@ -87,11 +87,22 @@ pub(super) struct Closure<'a> {
     pub(super) scope: Scope<'a>,
 }
 
+/// What a test told a mock to do.
+#[derive(Clone)]
+pub(super) enum Answer<'a> {
+    Value(Val<'a>),
+    Call(Val<'a>),
+}
+
 pub(super) struct Mock<'a> {
     pub(super) calls: RefCell<Vec<Vec<Val<'a>>>>,
-    pub(super) result: RefCell<Option<Val<'a>>>,
+    pub(super) result: RefCell<Option<Answer<'a>>>,
     pub(super) body: Option<Val<'a>>,
     pub(super) shared: Cell<bool>,
+    /// Called by a component, which React may render more often.
+    pub(super) in_render: Cell<bool>,
+    /// Made once for the whole test file.
+    pub(super) outside: bool,
 }
 
 pub(super) type Scope<'a> = Rc<ScopeData<'a>>;

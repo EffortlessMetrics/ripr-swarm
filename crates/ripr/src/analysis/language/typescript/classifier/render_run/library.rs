@@ -1,6 +1,7 @@
 //! The JavaScript, React and test-library functions the render run knows.
 
 use super::Machine;
+use super::react::Element;
 use super::value::*;
 use std::rc::Rc;
 
@@ -8,15 +9,37 @@ const STRING_METHODS: &[&str] = &[
     "toUpperCase",
     "toLowerCase",
     "trim",
+    "trimStart",
+    "trimEnd",
     "split",
     "slice",
     "includes",
     "startsWith",
     "endsWith",
+    "charAt",
     "replace",
+    "repeat",
+    "padStart",
     "toString",
 ];
-const ARRAY_METHODS: &[&str] = &["map", "filter", "slice", "join"];
+const ARRAY_METHODS: &[&str] = &[
+    "map",
+    "filter",
+    "reduce",
+    "slice",
+    "join",
+    "sort",
+    "some",
+    "every",
+    "find",
+    "findIndex",
+    "includes",
+    "indexOf",
+    "concat",
+    "reverse",
+    "forEach",
+    "push",
+];
 const HOOKS: &[&str] = &[
     "useState",
     "useReducer",
@@ -25,8 +48,9 @@ const HOOKS: &[&str] = &[
     "useCallback",
     "useEffect",
     "useLayoutEffect",
+    "useContext",
 ];
-const MATH: &[&str] = &["round", "floor", "ceil", "abs", "min", "max"];
+const MATH: &[&str] = &["round", "floor", "ceil", "abs", "min", "max", "trunc"];
 /// Whole-page queries of `screen`, and the same names on a render result.
 fn is_query(name: &str) -> bool {
     [
@@ -45,12 +69,33 @@ fn known(names: &[&'static str], name: &str) -> Option<&'static str> {
     names.iter().copied().find(|known| *known == name)
 }
 
+/// `ArrowLeft`, not `createLucideIcon` or `icons`.
+fn is_component_name(name: &str) -> bool {
+    name.starts_with(|ch: char| ch.is_ascii_uppercase())
+}
+
+/// A package that is read as a library and never looked for in the project.
+pub(super) fn is_known_module(module: &str) -> bool {
+    matches!(
+        module,
+        "react"
+            | "@testing-library/react"
+            | "@testing-library/user-event"
+            | "vitest"
+            | "@jest/globals"
+            | "classnames"
+            | "clsx"
+            | "lucide-react"
+    ) || module.starts_with("react-icons/")
+}
+
 /// What a library module exports under `name`.
 pub(super) fn library_export<'a>(module: &str, name: &str) -> Option<Val<'a>> {
     let found = match module {
         "react" => match name {
+            "default" | "*" => return Some(Val::Host("React")),
             "Fragment" => return Some(Val::Host("React.Fragment")),
-            _ => known(HOOKS, name)?,
+            _ => known(HOOKS, name).or_else(|| known(&["createContext", "memo"], name))?,
         },
         "@testing-library/user-event" => match name {
             "default" | "userEvent" => return Some(Val::Host("userEvent")),
@@ -61,11 +106,17 @@ pub(super) fn library_export<'a>(module: &str, name: &str) -> Option<Val<'a>> {
             "fireEvent" => return Some(Val::Host("fireEvent")),
             _ => known(&["render", "renderHook", "act", "within"], name)?,
         },
+        "classnames" | "clsx" if matches!(name, "default" | "clsx") => "classnames",
         "vitest" | "@jest/globals" => match name {
             "expect" => "expect",
             "vi" | "jest" => return Some(Val::Host("vi")),
             _ => return None,
         },
+        // An icon draws an `svg` without any text.
+        "lucide-react" if is_component_name(name) && name != "Icon" => return Some(text("svg")),
+        _ if module.starts_with("react-icons/") && is_component_name(name) => {
+            return Some(text("svg"));
+        }
         _ => return None,
     };
     Some(native(found))
@@ -77,6 +128,8 @@ pub(super) fn global<'a>(name: &str) -> Option<Val<'a>> {
         "NaN" => Val::Num(f64::NAN),
         "Infinity" => Val::Num(f64::INFINITY),
         "Math" => Val::Host("Math"),
+        "Object" => Val::Host("Object"),
+        "Array" => Val::Host("Array"),
         "vi" | "jest" => Val::Host("vi"),
         "String" => native("String"),
         "Number" => native("Number"),
@@ -114,6 +167,10 @@ impl<'a> Machine<'a> {
                     "preventDefault" | "stopPropagation" if held.get("$prevented").is_some() => {
                         Ok(method())
                     }
+                    "Provider" if held.get("$default").is_some() => Ok(super::value::object(
+                        vec![("$provider", object.clone())],
+                        true,
+                    )),
                     "unmount" | "rerender" if held.get("$root").is_some() => Ok(method()),
                     _ if is_query(name) && held.get("container").is_some() => Ok(method()),
                     _ => unknown("runtime object member"),
@@ -127,9 +184,12 @@ impl<'a> Machine<'a> {
                         Fun::Matcher(value.clone(), *negated, Rc::from(name))
                     })))
                 }
-                Fun::Mock(_) if matches!(name, "mockReturnValue" | "mockClear" | "mockReset") => {
+                Fun::Mock(_)
+                    if matches!(name, "mockReturnValue" | "mockImplementation" | "mockClear") =>
+                {
                     Ok(method())
                 }
+                Fun::Native("Number") if name == "isInteger" => Ok(method()),
                 _ => unknown("function member"),
             },
             Val::Node(path) => self.node_member(path, name),
@@ -141,13 +201,20 @@ impl<'a> Machine<'a> {
                     ))))
                 }),
                 ("screen", _) if is_query(name) => Ok(method()),
-                ("vi", "fn")
+                ("React", _) => library_export("react", name).map_or(unknown("React member"), Ok),
+                ("Object", "keys" | "values" | "entries")
+                | ("Array", "isArray" | "from")
+                | ("vi", "fn" | "mocked" | "hoisted" | "clearAllMocks")
                 | ("userEvent", "setup" | "click" | "type" | "clear")
                 | ("fireEvent", "click" | "change" | "submit" | "keyDown" | "keyUp") => {
                     Ok(method())
                 }
                 _ => unknown("library member"),
             },
+            Val::Element(element) if name == "props" => Ok(Val::Obj(Rc::new(Object {
+                fields: std::cell::RefCell::new(element.props.clone()),
+                open: false,
+            }))),
             _ => unknown("member"),
         }
     }
@@ -181,8 +248,37 @@ impl<'a> Machine<'a> {
             ("String", Some(value)) => value.to_text().map(Val::Str),
             ("Number", Some(value)) => value.to_number().map(Val::Num),
             ("Boolean", Some(value)) => Ok(Val::Bool(value.truthy())),
-            ("expect", Some(value)) if arguments.len() == 1 => {
+            ("expect", Some(value)) if matches!(arguments.as_slice(), [_] | [_, Val::Str(_)]) => {
                 Ok(Val::Fun(Rc::new(Fun::Matcher(value, false, Rc::from("")))))
+            }
+            ("classnames", _) => {
+                let mut names = Vec::new();
+                for argument in &arguments {
+                    class_names(argument, &mut names)?;
+                }
+                Ok(text(&names.join(" ")))
+            }
+            ("createContext", first) => {
+                let fields = vec![("$default", first.unwrap_or(Val::Undefined))];
+                Ok(object(fields, true))
+            }
+            ("memo", Some(component)) if arguments.len() == 1 => {
+                Ok(object(vec![("$memo", component)], true))
+            }
+            ("render", Some(element)) if arguments.len() == 2 => {
+                let Some(Val::Obj(options)) = arguments.get(1) else {
+                    return unknown("render options");
+                };
+                let wrapper = match options.fields.borrow().as_slice() {
+                    [(name, wrapper)] if name.as_ref() == "wrapper" => wrapper.clone(),
+                    _ => return unknown("render options"),
+                };
+                let element = Val::Element(Rc::new(Element {
+                    kind: self.component_kind(wrapper)?,
+                    key: None,
+                    props: vec![(Rc::from("children"), element)],
+                }));
+                self.native_call("render", vec![element])
             }
             ("render", Some(element)) if arguments.len() == 1 => {
                 let index = self.mount(element, None)?;
@@ -290,12 +386,21 @@ impl<'a> Machine<'a> {
                 },
             },
             Val::Fun(function) => {
-                let Fun::Mock(mock) = function.as_ref() else {
-                    return unknown("function method");
+                let mock = match (function.as_ref(), arguments.first()) {
+                    (Fun::Mock(mock), _) => mock,
+                    // `Number.isInteger(value)`.
+                    (Fun::Native("Number"), Some(value)) => {
+                        return Ok(Val::Bool(matches!(value, Val::Num(held)
+                            if held.is_finite() && same_number(held.fract(), 0.0))));
+                    }
+                    _ => return unknown("function method"),
                 };
                 match name {
                     "mockReturnValue" => {
-                        *mock.result.borrow_mut() = arguments.into_iter().next();
+                        *mock.result.borrow_mut() = arguments.into_iter().next().map(Answer::Value);
+                    }
+                    "mockImplementation" => {
+                        *mock.result.borrow_mut() = arguments.into_iter().next().map(Answer::Call);
                     }
                     "mockClear" => {
                         mock.calls.borrow_mut().clear();
@@ -314,7 +419,40 @@ impl<'a> Machine<'a> {
         let first = arguments.first().cloned();
         match (host, first) {
             ("Math", _) => math(name, &arguments),
-            ("vi", body) => Ok(self.new_mock(body)),
+            ("vi", Some(value)) if name == "mocked" => Ok(value),
+            ("vi", None) if name == "clearAllMocks" => {
+                self.clear_calls();
+                Ok(Val::Undefined)
+            }
+            ("vi", Some(body)) if name == "hoisted" => self.call(&body, Vec::new()),
+            ("vi", body) if name == "fn" => Ok(self.new_mock(body)),
+            ("Array", Some(Val::Arr(values))) if name == "from" && arguments.len() == 1 => {
+                Ok(list(values.borrow().clone()))
+            }
+            ("Array", Some(value)) if name == "isArray" => {
+                Ok(Val::Bool(matches!(value, Val::Arr(_))))
+            }
+            ("Object", Some(Val::Obj(held))) if !held.open => {
+                // Integer-like keys would be listed first, in number order.
+                let fields = held.fields.borrow();
+                if fields
+                    .iter()
+                    .any(|(key, _)| key.starts_with(|ch: char| ch.is_ascii_digit()))
+                {
+                    return unknown("numeric object keys");
+                }
+                Ok(list(
+                    fields
+                        .iter()
+                        .map(|(key, value)| match name {
+                            "keys" => Val::Str(Rc::clone(key)),
+                            "values" => value.clone(),
+                            _ => list(vec![Val::Str(Rc::clone(key)), value.clone()]),
+                        })
+                        .collect(),
+                ))
+            }
+
             ("screen", _) => self.query(None, name, &arguments),
             ("userEvent", None) if name == "setup" => Ok(Val::Host("userEvent")),
             ("userEvent", Some(Val::Node(path))) => {
@@ -412,12 +550,16 @@ impl<'a> Machine<'a> {
             None => unknown("array callback"),
         };
         Ok(match name {
-            "map" => {
+            "map" | "forEach" => {
                 let mut out = Vec::new();
                 for (index, value) in values.iter().enumerate() {
                     out.push(each(self, index, value)?);
                 }
-                list(out)
+                if name == "map" {
+                    list(out)
+                } else {
+                    Val::Undefined
+                }
             }
             "filter" => {
                 let mut out = Vec::new();
@@ -427,6 +569,43 @@ impl<'a> Machine<'a> {
                     }
                 }
                 list(out)
+            }
+            "some" | "every" | "find" | "findIndex" => {
+                let mut hit = None;
+                for (index, value) in values.iter().enumerate() {
+                    if each(self, index, value)?.truthy() == (name != "every") {
+                        hit = Some((index, value.clone()));
+                        break;
+                    }
+                }
+                match name {
+                    "some" => Val::Bool(hit.is_some()),
+                    "every" => Val::Bool(hit.is_none()),
+                    "find" => hit.map_or(Val::Undefined, |(_, value)| value),
+                    _ => Val::Num(hit.map_or(-1.0, |(index, _)| index as f64)),
+                }
+            }
+            "push" => {
+                held.borrow_mut().extend(arguments);
+                Val::Num(held.borrow().len() as f64)
+            }
+            "reduce" => {
+                let mut rest = values.iter().enumerate();
+                let mut total = match arguments.get(1) {
+                    Some(start) => start.clone(),
+                    None => match rest.next() {
+                        Some((_, value)) => value.clone(),
+                        None => return unknown("reduce of an empty array"),
+                    },
+                };
+                let Some(callback) = &first else {
+                    return unknown("array callback");
+                };
+                for (index, value) in rest {
+                    total =
+                        self.call(callback, vec![total, value.clone(), Val::Num(index as f64)])?;
+                }
+                total
             }
             "slice" => list(
                 slice_range(values.len(), &arguments)?
@@ -448,9 +627,92 @@ impl<'a> Machine<'a> {
                 }
                 text(&parts.join(&*by))
             }
+            "includes" | "indexOf" => {
+                let Some(wanted) = &first else {
+                    return unknown("array search");
+                };
+                let at = values
+                    .iter()
+                    .position(|value| value.strictly_equals(wanted));
+                if name == "includes" {
+                    Val::Bool(at.is_some())
+                } else {
+                    Val::Num(at.map_or(-1.0, |index| index as f64))
+                }
+            }
+            "concat" => {
+                let mut out = values;
+                for argument in arguments {
+                    match argument {
+                        Val::Arr(more) => out.extend(more.borrow().iter().cloned()),
+                        other => out.push(other),
+                    }
+                }
+                list(out)
+            }
+            "reverse" => {
+                held.borrow_mut().reverse();
+                Val::Arr(Rc::clone(held))
+            }
+            "sort" => {
+                let sorted = self.sorted(values, first.as_ref())?;
+                *held.borrow_mut() = sorted;
+                Val::Arr(Rc::clone(held))
+            }
             _ => return unknown("array method"),
         })
     }
+
+    /// A stable insertion sort, so that the comparator may stop the run.
+    fn sorted(&mut self, values: Vec<Val<'a>>, by: Option<&Val<'a>>) -> Run<Vec<Val<'a>>> {
+        let mut out: Vec<Val<'a>> = Vec::with_capacity(values.len());
+        for value in values {
+            let mut at = out.len();
+            while let Some(before) = at.checked_sub(1).and_then(|index| out.get(index)) {
+                let later = match by {
+                    Some(by) => {
+                        self.call(by, vec![before.clone(), value.clone()])?
+                            .to_number()?
+                            > 0.0
+                    }
+                    None => {
+                        let (a, b) = (before.to_text()?, value.to_text()?);
+                        if !a.is_ascii() || !b.is_ascii() {
+                            return unknown("order of non-ASCII text");
+                        }
+                        a > b
+                    }
+                };
+                if !later {
+                    break;
+                }
+                at -= 1;
+            }
+            out.insert(at, value);
+        }
+        Ok(out)
+    }
+}
+
+/// What the `classnames` and `clsx` packages collect from one argument.
+fn class_names(value: &Val<'_>, names: &mut Vec<String>) -> Run<()> {
+    match value {
+        _ if !value.truthy() => {}
+        Val::Str(_) | Val::Num(_) => names.push(value.to_text()?.to_string()),
+        Val::Arr(values) => {
+            for value in values.borrow().iter() {
+                class_names(value, names)?;
+            }
+        }
+        Val::Obj(held) if !held.open => {
+            let fields = held.fields.borrow();
+            let named = fields.iter().filter(|(_, value)| value.truthy());
+            names.extend(named.map(|(name, _)| name.to_string()));
+        }
+        Val::Bool(_) => {}
+        _ => return unknown("class name"),
+    }
+    Ok(())
 }
 
 /// The index range of `slice(start, end)`.
@@ -527,6 +789,8 @@ fn string_method<'a>(held: &str, name: &str, arguments: &[Val<'a>]) -> Run<Val<'
         ("toUpperCase", []) if ascii => text(&held.to_ascii_uppercase()),
         ("toLowerCase", []) if ascii => text(&held.to_ascii_lowercase()),
         ("trim", []) => text(held.trim()),
+        ("trimStart", []) => text(held.trim_start()),
+        ("trimEnd", []) => text(held.trim_end()),
         ("includes", [Val::Str(part)]) => Val::Bool(held.contains(part.as_ref())),
         ("startsWith", [Val::Str(part)]) => Val::Bool(held.starts_with(part.as_ref())),
         ("endsWith", [Val::Str(part)]) => Val::Bool(held.ends_with(part.as_ref())),
@@ -541,8 +805,23 @@ fn string_method<'a>(held: &str, name: &str, arguments: &[Val<'a>]) -> Run<Val<'
         ("slice", [] | [_] | [_, _]) if ascii => {
             text(held.get(slice_range(held.len(), arguments)?).unwrap_or(""))
         }
+        ("charAt", [Val::Num(at)]) if ascii && at.fract() == 0.0 => {
+            let found = held
+                .char_indices()
+                .find(|(index, _)| same_number(*index as f64, *at));
+            text(&found.map(|(_, ch)| ch.to_string()).unwrap_or_default())
+        }
         ("replace", [Val::Str(from), Val::Str(to)]) if !to.contains('$') => {
             text(&held.replacen(from.as_ref(), to, 1))
+        }
+        ("repeat", [Val::Num(times)]) if (0.0..=100.0).contains(times) => {
+            text(&held.repeat(whole(*times)?))
+        }
+        ("padStart", [Val::Num(width), Val::Str(fill)])
+            if ascii && fill.len() == 1 && (0.0..=100.0).contains(width) =>
+        {
+            let missing = whole(*width)?.saturating_sub(held.len());
+            text(&format!("{}{held}", fill.repeat(missing)))
         }
         _ => return unknown("string method"),
     })

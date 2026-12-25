@@ -8,6 +8,8 @@ pub(super) enum ElementKind<'a> {
     Tag(&'a str),
     Fragment,
     Component(Val<'a>),
+    /// `<Context.Provider>`; the value is the context object.
+    Provider(Val<'a>),
 }
 
 /// What JSX evaluates to: a description, rendered later.
@@ -60,6 +62,12 @@ impl<'a> Machine<'a> {
                 Ok(ElementKind::Component(value))
             }
             Val::Host("React.Fragment") => Ok(ElementKind::Fragment),
+            Val::Str(tag) if tag.as_ref() == "svg" => Ok(ElementKind::Tag("svg")),
+            Val::Obj(held) => match (held.get("$provider"), held.get("$memo")) {
+                (Some(context), _) => Ok(ElementKind::Provider(context)),
+                (_, Some(component)) => self.component_kind(component),
+                _ => unknown("element type"),
+            },
             _ => unknown("element type"),
         }
     }
@@ -99,6 +107,14 @@ impl<'a> Machine<'a> {
                     if let Some(children) = prop(&element.props, "children") {
                         self.render_value(&children, &format!("{path}/f"), out)?;
                     }
+                }
+                ElementKind::Provider(context) => {
+                    let held = prop(&element.props, "value").unwrap_or(Val::Undefined);
+                    self.tree.contexts.push((context.clone(), held));
+                    if let Some(children) = prop(&element.props, "children") {
+                        self.render_value(&children, &format!("{path}/p"), out)?;
+                    }
+                    self.tree.contexts.pop();
                 }
                 ElementKind::Component(component) => {
                     let props = Val::Obj(Rc::new(Object {

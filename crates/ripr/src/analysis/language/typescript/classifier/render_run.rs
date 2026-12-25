@@ -10,13 +10,16 @@
 mod dom;
 mod eval;
 mod events;
+mod files;
 mod hooks;
 mod library;
 mod names;
 mod react;
 mod value;
 
+use super::super::tsconfig::TsAliasMap;
 use super::super::types::TypeScriptTest;
+use files::{Import, MAX_FILES, ModuleMock, Project};
 use hooks::Tree;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
@@ -65,6 +68,7 @@ pub(crate) fn outcomes(
     component: &Path,
     (line, old_text, new_text): (usize, &str, &str),
     tests: &[&TypeScriptTest],
+    aliases: Option<&TsAliasMap>,
 ) -> Option<Vec<Option<RenderOutcome>>> {
     if tests.len() > MAX_TESTS || !tests.iter().any(|test| test.body_text.contains("render")) {
         return None;
@@ -74,14 +78,58 @@ pub(crate) fn outcomes(
         file: after.file.clone(),
         source: with_line(&after.source, line, new_text, old_text)?,
     };
+    let mut project = Project::default();
+    for file in tests.iter().flat_map(|test| test.mocks_in_file.iter()) {
+        let file = &file.file;
+        if !tests.iter().any(|test| test.file == *file) && !project.setup.contains(file) {
+            project.files.push(read_run_source(root, file)?);
+            project.setup.push(file.clone());
+        }
+    }
+    let project = RefCell::new(project);
     let outcome = |test: &&TypeScriptTest| {
         let test_source = read_run_source(root, &test.file)?;
+        let answer = |component| {
+            answer(
+                component,
+                &test_source,
+                test.line,
+                &project,
+                |(importer, from)| {
+                    read_run_source(root, &imported_file(root, aliases, importer, from)?)
+                },
+            )
+        };
         Some(RenderOutcome {
-            after: answer(&after, &test_source, test.line)?,
-            before: answer(&before, &test_source, test.line)?,
+            after: answer(&after)?,
+            before: answer(&before)?,
         })
     };
     Some(tests.iter().map(outcome).collect())
+}
+
+/// The project file that `importer` names as `from`.
+fn imported_file(
+    root: &Path,
+    aliases: Option<&TsAliasMap>,
+    importer: &Path,
+    from: &str,
+) -> Option<PathBuf> {
+    if from.starts_with('.') {
+        let target = joined(importer.parent()?, from)?;
+        let target = super::super::paths::normalized_path(&target);
+        return super::super::setup_file_mocks::module_file_candidates(&target)
+            .into_iter()
+            .find(|candidate| root.join(candidate).is_file())
+            .map(PathBuf::from);
+    }
+    let aliases = aliases?;
+    if from.starts_with('#') && !aliases.paths_key_matches(from) {
+        return aliases.resolve_subpath_import(importer, from);
+    }
+    aliases
+        .resolve(from)
+        .or_else(|| aliases.resolve_under_base_url(from))
 }
 
 fn read_run_source(root: &Path, file: &Path) -> Option<RunSource> {
@@ -113,13 +161,42 @@ fn with_line(source: &str, line: usize, new_text: &str, old_text: &str) -> Optio
     Some(lines.join("\n"))
 }
 
-fn answer(component: &RunSource, test: &RunSource, test_line: usize) -> Option<TestAnswer> {
-    let (component, given) = (component.clone(), test.clone());
-    super::super::parse::parse_on_worker(&test.file, &test.source, move |_, _, allocator| {
-        run_test(&component, &given, test_line, allocator).ok()
-    })
-    .ok()
-    .flatten()
+/// The answer of one test. Each time the run reaches an import whose file it
+/// does not have, `find` reads that file and the run starts again.
+fn answer(
+    component: &RunSource,
+    test: &RunSource,
+    test_line: usize,
+    project: &RefCell<Project>,
+    find: impl Fn((&Path, &str)) -> Option<RunSource>,
+) -> Option<TestAnswer> {
+    for _ in 0..=MAX_FILES * 2 {
+        let (component, given) = (component.clone(), test.clone());
+        let held = project.borrow().clone();
+        let result = super::super::parse::parse_on_worker(
+            &test.file,
+            &test.source,
+            move |_, _, allocator| run_test(&component, &given, test_line, &held, allocator),
+        )
+        .ok()?;
+        let (importer, from) = match result {
+            Ok(answer) => return Some(answer),
+            Err((_, wanted)) => wanted?,
+        };
+        let source = find((&importer, &from));
+        let mut project = project.borrow_mut();
+        let file = source.as_ref().map(|source| source.file.clone());
+        project.links.push(((importer, from), file));
+        if let Some(source) = source
+            && !project.files.iter().any(|held| held.file == source.file)
+        {
+            if project.files.len() >= MAX_FILES {
+                return None;
+            }
+            project.files.push(source);
+        }
+    }
+    None
 }
 
 struct Module<'a> {
@@ -132,7 +209,17 @@ struct Module<'a> {
 }
 
 struct Machine<'a> {
+    allocator: &'a Allocator,
     modules: Vec<Module<'a>>,
+    project: &'a Project,
+    /// The import the run stopped at because its file was not read yet.
+    wanted: Option<Import>,
+    mocks: Vec<ModuleMock<'a>>,
+    made_mocks: Vec<Val<'a>>,
+    /// `vi.clearAllMocks()` ran, so no mock holds calls of another test.
+    calls_cleared: bool,
+    /// Some test of the file gives a mock a result.
+    changes_mock_results: bool,
     tree: Tree<'a>,
     steps: usize,
     depth: usize,
@@ -171,12 +258,23 @@ fn run_test(
     component: &RunSource,
     test: &RunSource,
     test_line: usize,
+    project: &Project,
     allocator: &Allocator,
-) -> Result<TestAnswer, &'static str> {
+) -> Result<TestAnswer, (&'static str, Option<Import>)> {
     let mut failed = None;
+    let mut wanted = None;
     let outcome = (|| {
         let mut machine = Machine {
+            allocator,
             modules: Vec::new(),
+            project,
+            wanted: None,
+            mocks: Vec::new(),
+            made_mocks: Vec::new(),
+            calls_cleared: false,
+            changes_mock_results: ["mockReturn", "mockImpl", "mockRes", "mockRej"]
+                .iter()
+                .any(|setter| test.source.contains(setter)),
             tree: Tree::default(),
             steps: 0,
             depth: 0,
@@ -197,11 +295,12 @@ fn run_test(
         }
         let ended = machine.run(test_line);
         failed = machine.failed;
+        wanted = machine.wanted.take();
         ended.map(|()| machine.asserted)
     })();
     match outcome {
         Ok(true) => Ok(TestAnswer::Passes),
-        Ok(false) => Err("no assertion ran"),
+        Ok(false) => Err(("no assertion ran", None)),
         Err(Stop::Thrown) => {
             let line = |at: u32| {
                 let before = test.source.bytes().take(at as usize);
@@ -210,7 +309,7 @@ fn run_test(
             let (start, end) = failed.map_or((0, 0), |span| (span.start, span.end));
             Ok(TestAnswer::FailsAt(line(start), line(end)))
         }
-        Err(Stop::Unknown(why)) => Err(why),
+        Err(Stop::Unknown(why)) => Err((why, wanted)),
     }
 }
 
@@ -254,6 +353,14 @@ fn call_name<'b>(call: &'b CallExpression<'_>) -> Option<&'b str> {
         Expression::Identifier(name) => Some(name.name.as_str()),
         _ => None,
     }
+}
+
+/// `vi.mock(..)` or `jest.mock(..)`.
+fn is_module_mock(call: &CallExpression<'_>) -> bool {
+    matches!(&call.callee, Expression::StaticMemberExpression(member)
+        if member.property.name == "mock"
+            && matches!(&member.object, Expression::Identifier(name)
+                if matches!(name.name.as_str(), "vi" | "jest")))
 }
 
 fn callback<'a>(call: &'a CallExpression<'a>, at: usize) -> Option<&'a Expression<'a>> {
@@ -361,8 +468,13 @@ impl<'a> Machine<'a> {
             return unknown("test file");
         };
         let (program, source, scope) = (module.program, module.source, Rc::clone(&module.scope));
+        self.note_module_mocks(0)?;
+        let project = self.project;
+        for file in &project.setup {
+            let home = self.read_module(file)?;
+            self.note_module_mocks(home)?;
+        }
         for marker in [
-            ".mock(",
             ".doMock(",
             ".unmock(",
             ".spyOn(",
@@ -428,6 +540,7 @@ impl<'a> Machine<'a> {
                         // Its body runs before any test does.
                         Some("describe") if !quiet_suite(call) => return unknown("suite call"),
                         Some("it" | "test" | "describe" | "afterEach" | "afterAll") => {}
+                        None if top && is_module_mock(call) => {}
                         _ => {
                             // `it.each(..)(..)` and the like: another test.
                             let written = call.span.source_text(self.module_source(scope));
@@ -587,64 +700,35 @@ impl<'a> Machine<'a> {
         scope: &Scope<'a>,
     ) -> Run<Option<Val<'a>>> {
         for declarator in &variables.declarations {
-            let BindingPattern::BindingIdentifier(id) = &declarator.id else {
-                if declarator
-                    .id
-                    .span()
-                    .source_text(self.module_source(scope))
-                    .contains(name)
-                {
-                    return unknown("module pattern");
-                }
-                continue;
+            let written = declarator.id.span().source_text(self.module_source(scope));
+            let bound = match &declarator.id {
+                BindingPattern::BindingIdentifier(id) if id.name == name => id.name.as_str(),
+                BindingPattern::BindingIdentifier(_) => continue,
+                _ if written.contains(name) => written,
+                _ => continue,
             };
-            if id.name != name {
-                continue;
-            }
             // `let` may be written by any function of the module.
             let (VariableDeclarationKind::Const, Some(init)) = (variables.kind, &declarator.init)
             else {
                 return unknown("module variable");
             };
-            let bound = id.name.as_str();
             if let Some(module) = self.modules.get_mut(index) {
                 if module.pending.contains(&bound) {
                     return unknown("module cycle");
                 }
                 module.pending.push(bound);
             }
-            let value = self.eval(init, scope)?;
+            // Vitest runs `vi.hoisted` and the module's constants once.
+            let value = self.outside_test(|machine| machine.eval(init, scope))?;
             if let Some(module) = self.modules.get_mut(index) {
                 module.pending.pop();
             }
-            scope.declare(bound, value.clone());
-            return Ok(Some(value));
+            self.bind(&declarator.id, value, scope)?;
+            if let Some(value) = scope.read(name) {
+                return Ok(Some(value));
+            }
         }
         Ok(None)
-    }
-
-    fn imported(&mut self, index: usize, from: &str, name: &str) -> Run<Val<'a>> {
-        if !from.starts_with('.') {
-            return library::library_export(from, name).map_or(unknown("package import"), Ok);
-        }
-        let Some(base) = self
-            .modules
-            .get(index)
-            .and_then(|module| module.file.parent())
-        else {
-            return unknown("import path");
-        };
-        let Some(target) = joined(base, from) else {
-            return unknown("import path");
-        };
-        let found = self
-            .modules
-            .iter()
-            .position(|module| names_module(&target, &module.file));
-        let Some(found) = found else {
-            return unknown("import of another file");
-        };
-        self.exported(found, name)
     }
 
     fn exported(&mut self, index: usize, name: &str) -> Run<Val<'a>> {
@@ -652,11 +736,10 @@ impl<'a> Machine<'a> {
             return unknown("module");
         };
         let (program, scope) = (module.program, Rc::clone(&module.scope));
-        if program
-            .body
-            .iter()
-            .any(|statement| matches!(statement, Statement::ExpressionStatement(_)))
-        {
+        if program.body.iter().any(|statement| {
+            matches!(statement, Statement::ExpressionStatement(one)
+                if !names_a_component(&one.expression))
+        }) {
             return unknown("module with top-level effects");
         }
         for statement in &program.body {
@@ -701,6 +784,14 @@ impl<'a> Machine<'a> {
         }
         unknown("missing export")
     }
+}
+
+/// `Card.displayName = "Card"`.
+fn names_a_component(expression: &Expression<'_>) -> bool {
+    matches!(expression, Expression::AssignmentExpression(assignment)
+        if matches!(&assignment.right, Expression::StringLiteral(_))
+            && matches!(&assignment.left, AssignmentTarget::StaticMemberExpression(member)
+                if member.property.name == "displayName"))
 }
 
 /// `base` joined with a relative module path, without `.` and `..` steps.

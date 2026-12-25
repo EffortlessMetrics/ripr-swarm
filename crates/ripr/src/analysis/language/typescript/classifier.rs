@@ -12000,6 +12000,7 @@ fn classify_resolved_owner_once(
             owner,
             (line, old_line_text, line_text),
             related_candidates,
+            alias_map,
         )
     } else {
         None
@@ -15637,6 +15638,7 @@ fn ts_render_reading<'a>(
     owner: &TypeScriptOwner,
     (line, old_line_text, line_text): (usize, Option<&str>, &str),
     candidates: &[TypeScriptRelatedCandidate<'a>],
+    aliases: Option<&TsAliasMap>,
 ) -> Option<TsRenderReading<'a>> {
     use render_run::TestAnswer;
     let mut tests: Vec<&'a TypeScriptTest> = Vec::new();
@@ -15650,6 +15652,7 @@ fn ts_render_reading<'a>(
         &owner.file,
         (line, old_line_text?, line_text),
         &tests,
+        aliases,
     )?;
     let seen = tests.iter().zip(&outcomes).find_map(|(test, outcome)| {
         let outcome = outcome.as_ref()?;

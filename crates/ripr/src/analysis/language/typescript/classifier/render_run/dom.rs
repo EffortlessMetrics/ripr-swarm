@@ -327,6 +327,21 @@ impl<'a> Machine<'a> {
             ("toBeDefined", None) => !matches!(value, Val::Undefined),
             ("toBeTruthy", None) => value.truthy(),
             ("toBeFalsy", None) => !value.truthy(),
+            (
+                "toBeGreaterThan"
+                | "toBeGreaterThanOrEqual"
+                | "toBeLessThan"
+                | "toBeLessThanOrEqual",
+                expected,
+            ) => {
+                let (held, limit) = (number(Some(value))?, number(expected)?);
+                match name {
+                    "toBeGreaterThan" => held > limit,
+                    "toBeGreaterThanOrEqual" => held >= limit,
+                    "toBeLessThan" => held < limit,
+                    _ => held <= limit,
+                }
+            }
             ("toHaveLength", expected) => {
                 let length = match value {
                     Val::Arr(values) => values.borrow().len(),
@@ -356,6 +371,9 @@ impl<'a> Machine<'a> {
                 let calls = mock.calls.borrow();
                 match name {
                     "toHaveBeenCalled" => !calls.is_empty(),
+                    "toHaveBeenCalledTimes" if mock.in_render.get() => {
+                        return unknown("number of renders");
+                    }
                     "toHaveBeenCalledTimes" => same_number(calls.len() as f64, number(first)?),
                     _ => {
                         let wanted = list(arguments.to_vec());

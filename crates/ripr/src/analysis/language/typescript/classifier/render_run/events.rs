@@ -286,12 +286,29 @@ impl<'a> Machine<'a> {
         Ok(())
     }
 
-    pub(super) fn new_mock(&self, body: Option<Val<'a>>) -> Val<'a> {
-        Val::Fun(Rc::new(Fun::Mock(Mock {
+    pub(super) fn new_mock(&mut self, body: Option<Val<'a>>) -> Val<'a> {
+        let mock = Val::Fun(Rc::new(Fun::Mock(Mock {
             calls: RefCell::new(Vec::new()),
             result: RefCell::new(None),
             body,
-            shared: Cell::new(!self.in_test),
-        })))
+            shared: Cell::new(!self.in_test && !self.calls_cleared),
+            in_render: Cell::new(false),
+            outside: !self.in_test,
+        })));
+        self.made_mocks.push(mock.clone());
+        mock
+    }
+
+    /// `vi.clearAllMocks()`: forgets calls and keeps results.
+    pub(super) fn clear_calls(&mut self) {
+        self.calls_cleared = true;
+        for mock in &self.made_mocks {
+            if let Val::Fun(function) = mock
+                && let Fun::Mock(mock) = function.as_ref()
+            {
+                mock.calls.borrow_mut().clear();
+                mock.shared.set(false);
+            }
+        }
     }
 }

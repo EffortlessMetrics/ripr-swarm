@@ -65,8 +65,13 @@ The run knows a small subset of the language and of React:
 - literals, templates, arithmetic, comparisons, conditions, destructuring with
   defaults, spreads in arrays, objects and props, optional chaining, arrow functions and plain functions;
 - a listed set of string, number, array and `Math` functions;
-- JSX elements, fragments and function components of the same file;
-- `render(element)`, the `ByText`, `ByTestId`, `ByPlaceholderText`,
+- JSX elements, fragments, function components, `memo`, `createContext` with
+  `useContext` and `Provider`;
+- other files of the project that the test or the component imports, by a relative
+  path, a `tsconfig.json` / `jsconfig.json` path or a `package.json` subpath;
+- `classnames` and `clsx`, and `react-icons` and `lucide-react` icons, which draw an
+  `svg` without text;
+- `render(element)` with or without a `wrapper`, the `ByText`, `ByTestId`, `ByPlaceholderText`,
   `ByAltText` and `ByTitle` queries without options, `ByLabelText`, `ByRole`
   with or without a `name`, `querySelector` with one
   tag, class or id, and `textContent`, `className`, `id` and `getAttribute`;
@@ -79,10 +84,13 @@ The run knows a small subset of the language and of React:
   `useLayoutEffect`, with renders repeated until nothing changes;
 - `fireEvent` clicks, changes, submits and keys; awaited `userEvent` clicks,
   typing and clearing; `act`, `renderHook`, `rerender`, `unmount` and `within`;
-- `vi.fn()` and `jest.fn()` made inside the test, with `toHaveBeenCalled`,
+- `vi.mock(path, factory)` and `jest.mock(path, factory)` at the top level of the test
+  file or of a runner setup file, `vi.hoisted`, `vi.mocked` and `vi.clearAllMocks`;
+- `vi.fn()` and `jest.fn()` with `mockReturnValue`, `mockImplementation`, `toHaveBeenCalled`,
   `toHaveBeenCalledTimes` and `toHaveBeenCalledWith`; `toHaveValue` and
   `toBeChecked`;
-- assignments to local variables and to `ref.current`;
+- `toBeGreaterThan`, `toBeLessThan` and their `OrEqual` forms;
+- assignments to local variables and to `ref.current`, `switch`, `for (.. of ..)`;
 - `beforeEach`, `beforeAll` and constants around the test.
 
 A role query is answered for the common roles, and only when nothing on the page
@@ -91,17 +99,23 @@ may hide an element: no `hidden`, `aria-hidden`, `style`, `inert`,
 `aria-label`, one label, `alt`, or plain text; a name put together in another way
 stops the run.
 
-Anything else stops the run without an answer: another hook, a rest pattern, an import
-of another file or package, a module with top-level effects, an
-`import "./patch"` for its effects, a `let` of the
-module, an event inside `act`, a state update outside
-`act`, a user action that is not awaited, a mock shared between tests, a test file that mocks, spies, sets timers or
-names `document`, a suite whose body calls anything but tests and hooks, a
-`findBy` query that is not awaited, a test that reaches no assertion. Runner setup files are
-not read.
+A mock answers with what this test, or a hook around it, told it to return. When
+only another test of the file gives it a result, or a component calls it and the
+test counts the calls, the run stops: the order of tests and the number of renders
+are not known.
 
-The run is bounded: 20,000 steps, 64 nested calls, 16 related tests for a line
-and 64 KiB for a file. Past a bound it gives no answer.
+Anything else stops the run without an answer: another hook, an import of
+a package outside the lists above, a module with top-level effects, an
+`import "./patch"` for its effects, a write to a `let` of the module, an event
+inside `act`, a state update outside `act`, a user action that is not awaited, a
+module mock without a factory, inside a function, or of React or the page itself, a
+queued result such as `mockReturnValueOnce`, a promise, a test file that spies, sets
+timers or names `document`, a suite whose body calls anything but tests and hooks, a
+`findBy` query that is not awaited, a test that reaches no assertion. Only the module
+mocks of a runner setup file are read.
+
+The run is bounded: 20,000 steps, 64 nested calls, 16 related tests for a line,
+32 other files and 64 KiB for a file. Past a bound it gives no answer.
 
 **Rule 1. A change every related test answers the same way is not `exposed`.**
 When the run gives an answer for every related test on both versions, and every
@@ -131,18 +145,21 @@ already.
 
 - No verdict changes for a component the run cannot answer.
 - This is not a runtime result. A finding never says that a test was run.
-- Context, timers, requests and custom events are not read yet.
+- Timers, promises, requests and custom events are not read yet.
 
 ## Acceptance Examples
 
 1. `cents / 100` becomes `cents / 1000`; the only test renders `cents={0}` and
    expects `0.00`: `weakly_exposed`.
 2. As example 1, with a second test that renders `cents={250}`: `exposed`.
-3. As example 1, where the component imports another file: the verdict it had
+3. As example 1, where the component imports a package that is not listed: the verdict it had
    without this rule.
 4. `"9+"` becomes `"10+"` in one arm of a condition; the only test renders that
    arm and expects `getByText("10+")` to be in the document: `exposed`.
 5. As example 4, where the test's props render the other arm: `weakly_exposed`.
+6. As example 4, where the text comes from a component of another file that reads a
+   hook the test mocks with `vi.mock`: `exposed` when the mocked result renders the
+   changed arm, `weakly_exposed` when it renders the other.
 
 ## Test Mapping
 
@@ -160,6 +177,7 @@ already.
 - `crates/ripr/src/analysis/language/typescript/classifier/render_run.rs`: `outcomes`,
   modules and test files; `render_run/eval.rs`: expressions and statements;
   `render_run/react.rs`: components; `render_run/dom.rs`: queries and matchers;
+  `render_run/files.rs`: other files and module mocks;
   `render_run/library.rs`: known functions; `render_run/value.rs`: values.
 - `crates/ripr/src/analysis/language/typescript/classifier.rs`:
   `ts_render_reading` (both rules).
