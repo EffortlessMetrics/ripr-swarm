@@ -113,6 +113,9 @@ pub(in crate::analysis) struct DependencyEdgeContext<'a> {
         std::sync::OnceLock<std::collections::HashMap<&'a str, Vec<&'a FunctionSummary>>>,
     /// The scan root, for reading a manifest's package and library name.
     pub(in crate::analysis) root: &'a std::path::Path,
+    /// Admitted SCIP reference bindings when the caller supplied a matching
+    /// index and manifest (#8116).
+    pub(in crate::analysis) scip_bindings: Option<&'a crate::analysis::scip::ScipReferenceBindings>,
 }
 
 /// #6617: the nearest-manifest identity of every package that has an
@@ -2082,6 +2085,10 @@ fn collect_related_tests<'a>(
                         )
                     })
                 }))
+            && !(calls_owner
+                && owner_fn.is_some_and(|owner| {
+                    scip_reference_admits_owner_call(dependency_edges, owner, test, &owner.name)
+                }))
             && !typed_receiver_crosses_edge()
         {
             continue;
@@ -2602,6 +2609,66 @@ struct SameNameDefinitions<'s> {
     unattributed: bool,
     /// The definitions themselves, owner included.
     definitions: &'s [&'s FunctionSummary],
+}
+
+fn same_line_same_name_call_count(test: &TestSummary, callee: &str, line: usize) -> usize {
+    test.calls
+        .iter()
+        .filter(|call| call.name == callee && call.line == line)
+        .count()
+}
+
+fn scip_reference_admits_owner_call(
+    dependency_edges: Option<&DependencyEdgeContext<'_>>,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    callee: &str,
+) -> bool {
+    let Some(context) = dependency_edges else {
+        return false;
+    };
+    let Some(bindings) = context.scip_bindings else {
+        return false;
+    };
+    let Some(owner_range) = context
+        .index
+        .files()
+        .get(&owner.file)
+        .and_then(|facts| owner.body.range_in(&facts.data().source))
+    else {
+        return false;
+    };
+    // #8116: a test is related through SCIP only when every call it makes to
+    // this name resolves to the owner. One call that binds a local function
+    // (beside a discarded owner call) leaves the assertion's own callee
+    // unestablished, so the whole test keeps the conservative relation.
+    if !test.calls.iter().any(|call| call.name == callee) {
+        return false;
+    }
+    test.calls
+        .iter()
+        .filter(|call| call.name == callee)
+        .all(|call| {
+            // CallFact.text is trimmed or synthesized deny-only text, not a source span.
+            let Some(source_line) = context.index.files().get(&test.file).and_then(|facts| {
+                call.line
+                    .checked_sub(1)
+                    .and_then(|line| facts.data().source.lines().nth(line))
+            }) else {
+                return false;
+            };
+            bindings.call_resolves_to_owner(
+                context.root,
+                &test.file,
+                call.line,
+                source_line,
+                callee,
+                &owner.file,
+                &owner.name,
+                owner_range.clone(),
+                same_line_same_name_call_count(test, callee, call.line),
+            )
+        })
 }
 
 /// #2972: whether one captured, callable path-dependency declaration lets
