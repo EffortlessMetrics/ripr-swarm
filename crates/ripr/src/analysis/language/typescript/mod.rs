@@ -2637,6 +2637,24 @@ impl TypeScriptAdapter {
             }
         }
         dedup_typescript_probe_ids(&mut findings, &minted_owners);
+        // A project without tests has none to inspect: ask for a first one.
+        if all_tests.is_empty()
+            && workspace_walk_complete
+            && read_limits.is_empty()
+            && read_failures.is_empty()
+            && parse_limits.is_empty()
+            && !workspace_files.iter().any(|file| is_test_file(file))
+            && !super::first_test::sources_may_hold_tests(source_cache.values().map(String::as_str))
+        {
+            super::first_test::ask_for_first_test(
+                &mut findings,
+                &super::first_test::FirstTestWording {
+                    missing_prefix: "No statically linked test call to ",
+                    inspect: "inspect existing test calls and their import/export paths; if no suitable test exists, ",
+                    no_tests: crate::domain::NO_TYPESCRIPT_TESTS,
+                },
+            );
+        }
         if !any_non_evidence_file {
             let kinds = [format!("test: {}", evidence_only_files.len())];
             limitations.extend(crate::analysis::evidence_only::evidence_only_limitation(
