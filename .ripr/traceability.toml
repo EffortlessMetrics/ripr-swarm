@@ -3889,6 +3889,8 @@ spec = "docs/specs/RIPR-SPEC-0026-language-adapter-contract.md"
 tests = [
   "crates/ripr/tests/generator_header_skip.rs::generator_headed_typescript_and_python_files_have_no_finding_and_are_named",
   "crates/ripr/tests/generator_header_skip.rs::a_header_that_does_not_claim_generation_keeps_the_file_analyzed",
+  "crates/ripr/tests/generator_header_skip.rs::a_migration_that_django_generated_has_no_finding_and_is_named",
+  "crates/ripr/src/analysis/generator_header/django_migration_tests.rs",
   "crates/ripr/src/analysis/generator_header_tests.rs::generator_markers_in_comments_are_headers",
   "crates/ripr/src/analysis/generator_header_tests.rs::code_lines_and_partial_markers_are_not_headers",
   "crates/ripr/src/analysis/generator_header_tests.rs::only_the_first_five_lines_are_read",
@@ -3966,6 +3968,7 @@ fixtures = [
 ]
 code = [
   "crates/ripr/src/analysis/generator_header.rs",
+  "crates/ripr/src/analysis/generator_header/django_migration.rs",
   "crates/ripr/Cargo.toml",
   "crates/ripr/src/config.rs",
   "crates/ripr-contract/src/config/typescript.rs",
