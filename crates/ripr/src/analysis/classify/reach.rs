@@ -1454,7 +1454,23 @@ pub(in crate::analysis) fn invokes_opaque_macro(body: &str) -> bool {
             .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '_'))
             .map_or(0, |(index, c)| index + c.len_utf8());
         let name = &body[start..bang];
-        !name.is_empty() && !TRANSPARENT_TEST_MACROS.contains(&name)
+        !name.is_empty()
+            && !TRANSPARENT_TEST_MACROS.contains(&name)
+            && !(matches!(name, "join" | "try_join") && ends_with_tokio_path(&body[..start]))
+    })
+}
+
+/// #20595: whether `text` ends with the path of `tokio::join!`, which polls its
+/// operands and runs nothing else.
+fn ends_with_tokio_path(text: &str) -> bool {
+    text.strip_suffix("tokio::").is_some_and(|before| {
+        !before.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            && before
+                .strip_suffix("::")
+                .unwrap_or(before)
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_' && c != ':')
     })
 }
 

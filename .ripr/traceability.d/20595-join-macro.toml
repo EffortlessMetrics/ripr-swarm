@@ -1,0 +1,7 @@
+# An assertion after `tokio::join!` or `tokio::try_join!` runs (#20595).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/join_macro_20595.rs::an_assertion_after_a_join_macro_runs",
+  "crates/ripr/tests/join_macro_20595.rs::a_join_macro_that_may_not_be_tokios_stays_refused",
+]

@@ -10293,6 +10293,7 @@ fn has_escape_among(
                 .unwrap_or_default();
             let json_visible = literal_json_import_visible_among(json_uses, call.syntax());
             if (!is_trusted_macro(&path, trusted)
+                && !(qualified.drop_ins && is_polled_join(&path, &call))
                 && !is_standard_qualified_macro(&path, &call, trusted)
                 && !(qualified.drop_ins && is_qualified_drop_in_macro(&path, &call, trusted)))
                 || path == "json"
@@ -10722,6 +10723,25 @@ fn is_standard_qualified_macro(path: &str, call: &ast::MacroCall, trusted: &[&st
         .next()
         .is_some_and(|leaf| STANDARD_ASSERTIONS.contains(&leaf) && trusted.contains(&leaf))
         && std_macro_root_is_unrebound(&path, call.syntax())
+}
+
+/// #20595: `tokio::join!(..)` or `tokio::try_join!(..)` where `tokio` is the
+/// crate. Both expand to an expression that polls their operands and yields the
+/// outputs, so the statements after them run. An `Err` ends `try_join!` early
+/// and not the test. The operands are scanned for exits like an assertion's.
+fn is_polled_join(path: &str, call: &ast::MacroCall) -> bool {
+    let path: String = path.split_whitespace().collect();
+    let Some(name @ ("join" | "try_join")) = path
+        .strip_prefix("::")
+        .unwrap_or(&path)
+        .strip_prefix("tokio::")
+    else {
+        return false;
+    };
+    call.syntax()
+        .ancestors()
+        .last()
+        .is_some_and(|file| file_keeps_crate_path(&file, "tokio", Some(name)))
 }
 
 /// `pretty_assertions::assert_eq!` (or `assert_ne!`) under a root nothing in
