@@ -35,6 +35,8 @@ pub(in crate::analysis) use rust::oracles::apply_complete_proximity_macro_limit;
 pub(crate) use rust::{producer_gap_names_seam_shape, rust_gap_id_for_seam_shape};
 #[cfg(feature = "lang-typescript")]
 mod typescript;
+#[cfg(all(test, feature = "lang-typescript"))]
+pub(crate) use typescript::committed_snapshot_strengths;
 #[cfg(feature = "lang-typescript")]
 pub(crate) use typescript::{
     NestedOwnerIdentity, TypeScriptFileFactStore, nested_owner_call, snapshot_repository_boundary,

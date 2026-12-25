@@ -65,6 +65,11 @@ pub(crate) struct CommittedSourceOverlay {
     /// A runner config in an ancestor shared by all tests under this root
     /// differs from HEAD. Its name is outside the overlay's source namespace.
     parent_snapshot_config_changed: bool,
+    #[cfg(feature = "lang-typescript")]
+    /// The enclosing superproject's revision or runner configs could not be
+    /// verified. Only the snapshot runner-config walk reads this, so ordinary
+    /// submodule development does not disturb other manifest readers.
+    superproject_unverified: bool,
 }
 
 #[derive(Debug, Default)]
@@ -205,6 +210,8 @@ impl CommittedSourceOverlay {
             untracked: BTreeSet::new(),
             snapshot_inputs: BTreeSet::new(),
             parent_snapshot_config_changed: false,
+            #[cfg(feature = "lang-typescript")]
+            superproject_unverified: false,
             unsupported_head: BTreeSet::new(),
             entries: entries
                 .into_iter()
@@ -376,6 +383,17 @@ pub(crate) fn snapshot_inputs_differ_in(root: &Path, directory: &Path) -> bool {
         slot.borrow()
             .as_ref()
             .is_some_and(|overlay| overlay.snapshot_inputs_differ_in(root, directory))
+    })
+}
+
+/// `true` when the installed overlay for `root` could not verify the
+/// superproject above a submodule checkout (RIPR-SPEC-0258).
+#[cfg(feature = "lang-typescript")]
+pub(crate) fn superproject_unverified(root: &Path) -> bool {
+    CURRENT_OVERLAY.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|overlay| overlay.serves(root) && overlay.superproject_unverified)
     })
 }
 
@@ -688,14 +706,13 @@ pub(crate) fn probe(
         Some(prefix) => prefix,
         None => repository_prefix(root, deadline)?,
     };
-    let parent_snapshot_config_changed = superproject_unverified
-        || records.snapshot_inputs.iter().any(|name| {
-            !name.starts_with(&prefix)
-                && !name.ends_with(".snap")
-                && Path::new(name)
-                    .parent()
-                    .is_some_and(|dir| Path::new(&prefix).starts_with(dir))
-        });
+    let parent_snapshot_config_changed = records.snapshot_inputs.iter().any(|name| {
+        !name.starts_with(&prefix)
+            && !name.ends_with(".snap")
+            && Path::new(name)
+                .parent()
+                .is_some_and(|dir| Path::new(&prefix).starts_with(dir))
+    });
     let below_root = |paths: Vec<String>| {
         paths
             .into_iter()
@@ -733,6 +750,7 @@ pub(crate) fn probe(
         && ignored.directories.is_empty()
         && snapshot_inputs.is_empty()
         && !parent_snapshot_config_changed
+        && !superproject_unverified
     {
         return Ok(None);
     }
@@ -787,6 +805,8 @@ pub(crate) fn probe(
         snapshot_inputs,
         #[cfg(any(test, feature = "lang-typescript"))]
         parent_snapshot_config_changed,
+        #[cfg(feature = "lang-typescript")]
+        superproject_unverified,
     }))
 }
 

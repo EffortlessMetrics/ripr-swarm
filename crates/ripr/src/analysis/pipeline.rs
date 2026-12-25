@@ -465,16 +465,11 @@ fn committed_history_overlay(
     let Some(overlay) = committed_source::probe(&options.root, options.git_timeout)? else {
         return Ok(None);
     };
-    if crate::stderr_diagnostics() {
-        let dirty = overlay.dirty_paths().collect::<Vec<_>>();
-        eprintln!(
-            "{}",
-            terminal_safe(format!(
-                "ripr: committed-history diff; reading HEAD content for {} tracked file(s) with uncommitted changes: {}",
-                dirty.len(),
-                dirty.join(", ")
-            ))
-        );
+    if crate::stderr_diagnostics()
+        && let Some(message) =
+            committed_dirty_disclosure(&overlay.dirty_paths().collect::<Vec<_>>())
+    {
+        eprintln!("{}", terminal_safe(message));
     }
     if let Some(message) =
         committed_paths_missing_disclosure(&overlay.committed_paths_missing_on_disk())
@@ -482,6 +477,18 @@ fn committed_history_overlay(
         eprintln!("{}", terminal_safe(message));
     }
     Ok(Some(std::sync::Arc::new(overlay)))
+}
+
+/// An overlay can exist with no dirty path (ignored files, or an unverified
+/// superproject), and then there is nothing to name.
+fn committed_dirty_disclosure(dirty: &[&str]) -> Option<String> {
+    (!dirty.is_empty()).then(|| {
+        format!(
+            "ripr: committed-history diff; reading HEAD content for {} tracked file(s) with uncommitted changes: {}",
+            dirty.len(),
+            dirty.join(", ")
+        )
+    })
 }
 
 /// Tracked files that exist at HEAD but were deleted from the working tree

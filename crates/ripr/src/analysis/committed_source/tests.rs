@@ -1,5 +1,7 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::committed_source"))]
 use super::*;
+#[cfg(feature = "lang-typescript")]
+use crate::domain::OracleStrength;
 
 const DEADLINE: Option<Duration> = Some(Duration::from_mins(1));
 
@@ -556,7 +558,7 @@ fn submodule_snapshot_requires_clean_ancestor_configs_and_a_matching_gitlink() -
     let check = |expected: bool| -> Result<(), String> {
         for root in [&child, &child.join("pkg")] {
             let overlay = probe(root, DEADLINE)?;
-            let changed = overlay.is_some_and(|o| o.snapshot_inputs_differ_in(root, Path::new("")));
+            let changed = overlay.is_some_and(|o| o.superproject_unverified);
             assert_eq!(changed, expected, "root {}", root.display());
         }
         Ok(())
@@ -597,6 +599,100 @@ fn submodule_snapshot_requires_clean_ancestor_configs_and_a_matching_gitlink() -
     check(true)?;
     commit_all(&repo.0, "update tracked child")?;
     check(false)
+}
+
+/// The credit itself, not only the overlay flag. No runner config is on disk
+/// in any case below, so nothing but the superproject check can withhold it.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn submodule_snapshot_credit_requires_a_verified_superproject() -> Result<(), String> {
+    const TEST: &str = "import { price } from \"../src/price\";\n\ntest(\"price\", () => {\n  expect(price(150)).toMatchSnapshot();\n});\n";
+    let source = fixture_root("snapshot-credit-source")?;
+    write(&source.0, "test/price.test.ts", TEST)?;
+    write(
+        &source.0,
+        "test/__snapshots__/price.test.ts.snap",
+        "// Jest Snapshot v1, https://jestjs.io/docs/snapshot-testing\n\nexports[`price 1`] = `140`;\n\n",
+    )?;
+    commit_all(&source.0, "child")?;
+    let repo = fixture_root("snapshot-credit-superproject")?;
+    let source_path = source.0.to_str().ok_or("non-UTF-8 fixture path")?;
+    git(
+        &repo.0,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            source_path,
+            "apps/child",
+        ],
+    )?;
+    commit_all(&repo.0, "parent without runner configs")?;
+    let child = repo.0.join("apps/child");
+    let check = |expected: OracleStrength, case: &str| -> Result<(), String> {
+        let overlay = probe(&child, DEADLINE)?.map(Arc::new);
+        with_overlay(overlay, || {
+            assert_eq!(
+                crate::analysis::language::committed_snapshot_strengths(
+                    &child,
+                    Path::new("test/price.test.ts"),
+                    TEST,
+                ),
+                vec![expected],
+                "{case}"
+            );
+            // The superproject verdict stays with the snapshot reader: other
+            // manifest readers of the root are not told its inputs differ.
+            assert!(!snapshot_inputs_differ_in(&child, Path::new("")), "{case}");
+        });
+        Ok(())
+    };
+    check(OracleStrength::Strong, "verified superproject")?;
+
+    write(
+        &repo.0,
+        "jest.config.cjs",
+        "module.exports = {snapshotResolver: './resolver'};",
+    )?;
+    commit_all(&repo.0, "parent resolver")?;
+    for (mark, unmark) in [
+        ("--skip-worktree", "--no-skip-worktree"),
+        ("--assume-unchanged", "--no-assume-unchanged"),
+    ] {
+        git(&repo.0, &["update-index", mark, "jest.config.cjs"])?;
+        std::fs::remove_file(repo.0.join("jest.config.cjs")).map_err(|e| e.to_string())?;
+        assert!(
+            git(&repo.0, &["status", "--porcelain"])?.is_empty(),
+            "{mark}: fixture must hide the removal from status"
+        );
+        check(OracleStrength::Medium, mark)?;
+        git(&repo.0, &["update-index", unmark, "jest.config.cjs"])?;
+        git(&repo.0, &["restore", "jest.config.cjs"])?;
+    }
+    git(&repo.0, &["rm", "-q", "jest.config.cjs"])?;
+    commit_all(&repo.0, "remove parent resolver")?;
+    check(OracleStrength::Strong, "committed removal")?;
+
+    git(
+        &child,
+        &[
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "unrecorded child",
+        ],
+    )?;
+    check(OracleStrength::Medium, "child ahead of the gitlink")?;
+    commit_all(&repo.0, "record child")?;
+    check(OracleStrength::Strong, "recorded child")
 }
 
 #[test]
@@ -753,6 +849,8 @@ fn missing_on_disk_disclosure_names_bounded_paths() {
         untracked: BTreeSet::new(),
         snapshot_inputs: BTreeSet::new(),
         parent_snapshot_config_changed: false,
+        #[cfg(feature = "lang-typescript")]
+        superproject_unverified: false,
         entries: BTreeMap::from([
             ("gone.rs".to_string(), Some(b"x".to_vec())),
             ("never.rs".to_string(), None),

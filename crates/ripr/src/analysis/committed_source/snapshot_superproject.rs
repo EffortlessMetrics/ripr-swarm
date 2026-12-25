@@ -1,6 +1,9 @@
 //! Authority for runner configs read above a submodule's own Git worktree.
 
-use super::{SNAPSHOT_PARENT_LIMIT, git_bytes, normalized_key, parse_ls_tree_z, status_records};
+use super::{
+    SNAPSHOT_PARENT_LIMIT, git_bytes, normalized_key, parent_snapshot_pathspecs, parse_ls_tree_z,
+    status_records,
+};
 use std::{
     path::{Path, PathBuf},
     time::Duration,
@@ -24,8 +27,9 @@ pub(super) fn unverified(root: &Path, prefix: &str, deadline: Option<Duration>) 
         top.to_path_buf()
     };
     let mut remaining = SNAPSHOT_PARENT_LIMIT.saturating_sub(depth);
-    // The config reader decides which checkouts belong to a superproject,
-    // including submodules that retain a .git directory.
+    // The config reader decides which checkouts belong to a superproject: a
+    // `.git` pointer file. A submodule that keeps a `.git` directory reads as
+    // its own repository top and is not checked here (#19253).
     while checkout.join(".git").exists()
         && !crate::analysis::language::snapshot_repository_boundary(&checkout)
     {
@@ -85,12 +89,34 @@ fn verified_parent(child: &Path, deadline: Option<Duration>) -> Option<(PathBuf,
     // Run in the containing directory so Git supplies its literal prefix.
     // The child's own Git commands cannot inspect these superproject paths.
     let directory = relative.parent()?;
-    let records = status_records(child.parent()?, directory.to_str()?, false, deadline).ok()?;
+    let child_parent = child.parent()?;
+    let directory_prefix = directory.to_str()?;
+    let records = status_records(child_parent, directory_prefix, false, deadline).ok()?;
     let changed = records.snapshot_inputs.iter().any(|name| {
         !name.ends_with(".snap")
             && Path::new(name)
                 .parent()
                 .is_some_and(|dir| directory.starts_with(dir))
     });
-    (!changed).then(|| (parent, relative.components().count()))
+    if changed || index_hides_configs(child_parent, directory_prefix, deadline)? {
+        return None;
+    }
+    Some((parent, relative.components().count()))
+}
+
+/// `git status` reports nothing for a path the index marks skip-worktree
+/// (`ls-files -v` tag `S`, which sparse checkout sets by itself) or
+/// assume-unchanged (a lowercase tag), even when the file was edited or
+/// removed. Such a runner config cannot be compared with `HEAD`.
+fn index_hides_configs(directory: &Path, prefix: &str, deadline: Option<Duration>) -> Option<bool> {
+    let specs = parent_snapshot_pathspecs(prefix, true);
+    let mut args = vec!["--no-literal-pathspecs", "ls-files", "-v", "-z", "--"];
+    args.extend(specs.iter().map(String::as_str));
+    let listing = git_bytes(directory, &args, deadline).ok()?;
+    Some(
+        listing
+            .split(|byte| *byte == 0)
+            .filter_map(<[u8]>::first)
+            .any(|tag| *tag == b'S' || tag.is_ascii_lowercase()),
+    )
 }

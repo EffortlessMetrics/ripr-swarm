@@ -395,9 +395,17 @@ existing rules and limits.
 - When the walk crosses a submodule pointer, a committed-history run
   checks the superproject’s `HEAD` for a gitlink to the exact child commit
   and checks the ancestor runner configs against that superproject revision.
-  A missing or mismatched gitlink, a changed config, or an unresolved
-  superproject keeps the snapshot medium. The same 16-level bound covers
-  the entire walk across nested submodules.
+  A missing or mismatched gitlink, a changed config, a config the parent
+  index marks skip-worktree or assume-unchanged (`git status` cannot see
+  it change), or an unresolved superproject keeps the snapshot medium. The
+  same 16-level bound covers the entire walk across nested submodules.
+- Ordinary submodule development, where the child's `HEAD` is ahead of the
+  superproject's gitlink, therefore keeps snapshots medium until the
+  superproject commits the new revision.
+- A runner config or `package.json` present above the analysis root
+  currently refuses whatever it says, because the reader opens files only
+  under the root. So a verified superproject can read strong only when no
+  such file exists above the root.
 - An untracked or ignored `.snap` file is refused only in a
   committed-history run; a `--worktree` run still reads the working tree
   (#7708 item 3).
@@ -482,8 +490,9 @@ existing rules and limits.
    `jest.config.js` sets a `snapshotResolver`: medium; the same package with a
    worktree pointer (`gitdir: ../.git/worktrees/app`): strong. In a
    committed-history run, removing a superproject resolver locally keeps
-   the child’s snapshot medium. Committing its removal with the correct
-   child revision restores eligibility for strong credit.
+   the child’s snapshot medium, as does removing it behind skip-worktree or
+   assume-unchanged. Committing its removal with the correct child revision,
+   leaving no runner config above the child, reads strong.
 9. Rule 3, effect seam (`queue.push("shipped " + id)` in `enqueue`, or in
    `Outbox.send`): `expect(enqueue([], 7))`, `const r = enqueue([], 7);
    expect(r)` and `const box = new Outbox(); expect(box.send(7))` with a

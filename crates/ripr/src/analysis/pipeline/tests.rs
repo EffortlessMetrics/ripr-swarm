@@ -7870,3 +7870,13 @@ fn a_scope_that_misses_only_by_letter_case_names_the_file_it_meant() -> Result<(
     );
     Ok(())
 }
+
+#[test]
+fn committed_dirty_disclosure_is_silent_without_dirty_paths() {
+    assert_eq!(super::committed_dirty_disclosure(&[]), None);
+    assert!(
+        super::committed_dirty_disclosure(&["src/a.ts"]).is_some_and(
+            |line| line.ends_with("1 tracked file(s) with uncommitted changes: src/a.ts")
+        )
+    );
+}
