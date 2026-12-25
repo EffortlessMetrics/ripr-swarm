@@ -6668,11 +6668,18 @@ kept their good tests uncredited. When the diff changes one line of a function,
 ripr follows each related test itself through the function, once with the old
 line and once with the new one.
 
-- A test that passes on one version and fails on the other notices the change.
-  The finding is `exposed`, and its evidence names the assertion that fails.
+- A test that passes on the new version and fails on the old one notices the
+  change. The finding is `exposed`, and its evidence names the assertion that
+  fails. That assertion must ask for one value: a comparison with `==`,
+  `matches!`, or a plain `bool` result. `assert!(n >= 3)` also fails on the old
+  version for some changes, but it lets other wrong values pass, so it earns no
+  credit.
 - When every related test passes on both versions, no input reaches a
   difference. An `exposed` predicate, return-value or call finding then becomes
-  `weakly_exposed`. This part is skipped when a macro or another function may
+  `weakly_exposed`. This part is skipped when no input near the test's own
+  separates the versions either: `5 + v` for `v + 5` is a rewrite, and no test
+  could notice it. It is skipped for a call finding while the new line still
+  makes the call. It is also skipped when a macro or another function may
   run the owner, because a test ripr did not relate may use that. A helper that
   only the related tests name is no such function: it ran with them.
 - Anything else leaves the finding as it was.
@@ -6711,6 +6718,8 @@ There is no answer, and so no credit, when:
 - the project declares a type, value, macro or trait method under one of the
   standard names the owner or the test uses, or imports `HashMap` from another
   crate, or has a trait method of the name the test calls on a struct;
+- the old function is not surely the one the diff replaced, as when its module
+  moved in the same diff, or the file on disk still holds the old line;
 - the test calls the function through a path ripr cannot resolve to the owner,
   or has an attribute other than `#[test]`.
 
