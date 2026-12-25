@@ -23,7 +23,7 @@ fn quiet(rows: &[&str], new: &[usize], old: &[usize]) -> Result<Vec<usize>, Stri
     let changed = files.first().ok_or("the diff names no file")?;
     assert_eq!(
         reconstruct_old_source(&new_source, changed).as_deref(),
-        Some(old_source.as_str())
+        Some(old_source.trim_end())
     );
     let set = |lines: &[usize]| lines.iter().copied().collect::<BTreeSet<_>>();
     Ok(reindented_lines(

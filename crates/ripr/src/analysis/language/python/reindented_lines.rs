@@ -1,5 +1,5 @@
 //! Lines a diff only re-indented (#21333), the Python side of
-//! RIPR-SPEC-0348 Rule 6.
+//! RIPR-SPEC-0348 Rule 8.
 //!
 //! Wrapping code in `if ready:` or `try:` makes git report every line of the
 //! old body as removed and added again. The wrapper is the change a test
@@ -134,8 +134,8 @@ fn reindented_lines(
 /// One version of the file.
 #[derive(Default)]
 struct Side {
-    /// Everything that encloses a line, for each line whose first token
-    /// starts there.
+    /// Everything that encloses a line, for each line that starts with a
+    /// token of its own.
     around: BTreeMap<usize, Vec<Opener>>,
     /// The first and last line of each header that opens a block, grouped by
     /// compound statement: an `if` with its `elif` and `else`.
@@ -161,7 +161,8 @@ impl Side {
         let mut header = (0, 0, false);
         let mut closed: Option<usize> = None;
         let (mut line, mut scanned) = (1usize, 0usize);
-        let mut string_ends = 0usize;
+        // The line the last token ended on.
+        let mut last_line = 0usize;
         for token in lex(source, Mode::Module) {
             let (token, range) = token.ok()?;
             let mut line_at = |offset: usize| {
@@ -207,13 +208,10 @@ impl Side {
             // belongs to the line before it.
             let continued =
                 logical.is_some() && open.last().is_none_or(|opener| opener.statement.is_some());
-            if start != string_ends && !continued {
-                side.around.entry(start).or_insert_with(|| open.clone());
+            if start != last_line && !continued {
+                side.around.insert(start, open.clone());
             }
-            if end > start {
-                string_ends = end;
-                side.around.remove(&end);
-            }
+            last_line = end;
             let continues = matches!(token, Tok::Elif | Tok::Else | Tok::Except | Tok::Finally);
             match &mut logical {
                 Some(read) => read.1 = end,

@@ -1,4 +1,4 @@
-# Registers the Python side of Rule 6: re-indented lines have no finding.
+# Registers the Python side (Rule 8): re-indented lines have no finding.
 [[extend]]
 id = "RIPR-SPEC-0348"
 tests = [
@@ -13,6 +13,9 @@ tests = [
   "crates/ripr/src/analysis/language/python/reindented_lines/tests.rs::text_inside_a_string_keeps_its_finding",
   "crates/ripr/src/analysis/language/python/reindented_lines/tests.rs::a_line_after_a_backslash_keeps_its_finding",
   "crates/ripr/src/analysis/language/python/reindented_lines/tests.rs::a_file_that_cannot_be_read_keeps_every_finding",
+  "crates/ripr/tests/python_reindented_lines.rs::a_new_condition_is_reported_without_the_body_it_wraps",
+  "crates/ripr/tests/python_reindented_lines.rs::an_edited_line_inside_the_wrapped_body_keeps_its_finding",
+  "crates/ripr/tests/python_reindented_lines.rs::a_line_that_leaves_a_block_that_stays_keeps_its_finding",
 ]
 code = [
   "crates/ripr/src/analysis/diff/unchanged_lines.rs",
