@@ -87,31 +87,44 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
-          reports="$GITHUB_WORKSPACE/target/ripr/reports"
-          score_status="$reports/typescript-stryker-score-status.tsv"
-          mkdir -p "$reports/stryker"; : > "$score_status"; : > "$RUNNER_TEMP/xtask-args"
+          reports="$GITHUB_WORKSPACE/target/ripr/reports"; validated="$RUNNER_TEMP/validated.tsv"
+          mkdir -p "$reports/stryker"; : > "$validated"
           for name in $(jq -r '.packages[].name' benchmarks/mutation_spot_check/corpus-typescript.json); do
-            report="$RUNNER_TEMP/corpus/$name/reports/mutation/mutation.json"; score_rc=0
+            report="$RUNNER_TEMP/corpus/$name/reports/mutation/mutation.json"; score_rc=1; limit=missing_stryker_report
             row() { awk -F'\t' -v n="$name" '$1 == n {print $2}' "$reports/$1"; }
-            base=$(row typescript-baseline-status.tsv); ran=no
-            if [ "$base" = 0 ] && [ "$(row typescript-stryker-status.tsv)" = 0 ] && [ -f "$report" ]; then ran=yes; fi
-            if [ "$ran" = no ]; then
-              score_rc=1
-            else
-              cp "$report" "$reports/stryker/$name.json"
-              cargo xtask mutation-spot-check --validate-stryker-report "$report" || score_rc=$?
+            base=$(row typescript-baseline-status.tsv)
+            if [[ $base =~ ^[1-9][0-9]*$ ]]; then
+              limit=instrument_baseline_failed
+            elif [ "$base" = 0 ] && [ "$(row typescript-stryker-status.tsv)" = 0 ] && [ -f "$report" ]; then
+              cp "$report" "$reports/stryker/$name.json"; score_rc=0; limit=none
+              cargo xtask mutation-spot-check --validate-stryker-report "$report" || { score_rc=$?; limit=invalid_stryker_report; }
+            fi
+            printf '%s\t%s\t%s\n' "$name" "$score_rc" "$limit" >> "$validated"
+          done
+
+      - name: Replay a sample of the reported survivors
+        # Only a package whose sample agrees is handed to scoring (#17470).
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -uo pipefail
+          reports="$GITHUB_WORKSPACE/target/ripr/reports"; args="$RUNNER_TEMP/xtask-args"
+          score_status="$reports/typescript-stryker-score-status.tsv"
+          mkdir -p "$reports/stryker-replay"; : > "$score_status"; : > "$args"
+          while IFS=$'\t' read -r -u 3 name score_rc limit; do
+            checkout="$RUNNER_TEMP/corpus/$name"; report="$checkout/reports/mutation/mutation.json"
+            if [ "$limit" = none ]; then
+              python3 benchmarks/mutation_spot_check/replay_stryker.py "$checkout" "$report" \
+                "$reports/stryker-replay/$name.json" || score_rc=$?
+              case "$score_rc" in 0) ;; 10) limit=instrument_disagrees ;; *) limit=instrument_replay_failed ;; esac
             fi
             printf '%s\t%s\n' "$name" "$score_rc" >> "$score_status"
-            if [[ $base =~ ^[1-9][0-9]*$ ]]; then
-              printf -- '--limitation %s=instrument_baseline_failed ' "$name" >> "$RUNNER_TEMP/xtask-args"
-            elif [ "$score_rc" -eq 0 ]; then
-              printf -- '--repo %s=%s --stryker-report %s=%s ' "$name" "$RUNNER_TEMP/corpus/$name" "$name" "$report" >> "$RUNNER_TEMP/xtask-args"
-            elif [ "$ran" = yes ]; then
-              printf -- '--limitation %s=invalid_stryker_report ' "$name" >> "$RUNNER_TEMP/xtask-args"
+            if [ "$limit" = none ]; then
+              printf -- '--repo %s=%s --stryker-report %s=%s ' "$name" "$checkout" "$name" "$report" >> "$args"
             else
-              printf -- '--limitation %s=missing_stryker_report ' "$name" >> "$RUNNER_TEMP/xtask-args"
+              printf -- '--limitation %s=%s ' "$name" "$limit" >> "$args"
             fi
-          done
+          done 3< "$RUNNER_TEMP/validated.tsv"
 
       - name: Score ripr against the Stryker outcomes
         # Advisory lane: a scoring failure must not hide the receipt upload;
@@ -133,6 +146,7 @@ jobs:
             target/ripr/reports/typescript-baseline-status.tsv
             target/ripr/reports/typescript-stryker-score-status.tsv
             target/ripr/reports/stryker/*.json
+            target/ripr/reports/stryker-replay/*.json
           if-no-files-found: error
 
       - name: Fail when the receipt is missing or a package failed
@@ -149,4 +163,4 @@ jobs:
           [ -z "$failed_baseline" ] || { echo "The unmutated tests failed for: $failed_baseline; the receipt names these limitations"; exit 1; }
           [ -f "$score_status" ] || { echo "no per-package Stryker score status was recorded"; exit 1; }
           unscored=$(awk -F'\t' '$2 != 0 {print $1 " (exit " $2 ")"}' "$score_status")
-          [ -z "$unscored" ] || { echo "Stryker report validation failed for: $unscored; the receipt names these limitations"; exit 1; }
+          [ -z "$unscored" ] || { echo "Stryker validation or survivor replay failed for: $unscored; the receipt names these limitations"; exit 1; }
