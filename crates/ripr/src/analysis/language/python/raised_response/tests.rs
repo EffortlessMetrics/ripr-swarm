@@ -480,7 +480,7 @@ fn a_client_that_may_miss_the_route_pins_no_404() -> Result<(), String> {
         ),
         (
             client,
-            "    with TestClient(app) as c:\n        yield c\n",
+            "    with TestClient(app) as entered:\n        yield entered\n",
             1,
             "a client in a `with` block",
         ),
