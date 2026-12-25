@@ -55,9 +55,21 @@ paths/roles/sizes/digests, and one aggregate payload digest. Runtime
 compatibility evidence is copied from `policy/distribution.toml`; it remains
 `unqualified` until #4489 records measured compatibility.
 
+It also writes `native-closure.json`: what the executable needs from the machine
+it starts on, read from the ELF, Mach-O or PE headers of the staged file. The
+receipt names the file by digest and lists its architecture, every shared
+library it loads, library search paths, the newest glibc version it asks for,
+and the oldest macOS or Windows subsystem version it accepts. The build stops
+when the executable needs more than the target's `wheel_platform_tag` in
+`policy/distribution.toml` promises: a library outside the operating system's
+own set, a newer glibc or macOS, a search path, or another architecture. Reading
+headers does not run the program, so the workflow also starts the extracted
+Linux binaries in an image with glibc 2.34 and the Windows binary in an image
+without the Visual C++ runtime, and has each one check a fixture there.
+
 `release-server-archive` archives only this staged directory. The qualification
 workflow extracts the resulting archive and runs the same Rust verifier over
-the extracted bytes before recording `archive_readback_verified: true` in that
+the extracted bytes, measuring the closure again, before recording `archive_readback_verified: true` in that
 target's build identity; the aggregate receipt repeats the field only after an
 all-targets gate asserts every per-target readback flag. It
 retains the exact JSON/Markdown identities with each target's build identity,
