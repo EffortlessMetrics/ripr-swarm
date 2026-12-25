@@ -64,6 +64,15 @@ impl<'a> PageElement<'a> {
         out
     }
 
+    /// The chain from the element at `path` out to this one.
+    pub(super) fn chain<'p>(&'p self, path: &str, out: &mut Vec<&'p PageElement<'a>>) -> bool {
+        if self.path.as_ref() == path || self.elements().any(|element| element.chain(path, out)) {
+            out.push(self);
+            return true;
+        }
+        false
+    }
+
     /// The value of a page attribute, spelled as the browser holds it.
     pub(super) fn attribute(&self, name: &str) -> Run<Option<Rc<str>>> {
         let key = match name {
@@ -143,8 +152,10 @@ impl<'a> Machine<'a> {
     }
 
     fn page_elements(&self) -> impl Iterator<Item = &PageElement<'a>> {
-        self.page
+        self.tree
+            .roots
             .iter()
+            .map(|root| &root.page)
             .flat_map(|root| std::iter::once(root).chain(root.descendants()))
     }
 
@@ -161,7 +172,7 @@ impl<'a> Machine<'a> {
         };
         let roots: Vec<&PageElement<'a>> = match within {
             Some(path) => vec![self.page_element(path)?],
-            None => self.page.iter().collect(),
+            None => self.tree.roots.iter().map(|root| &root.page).collect(),
         };
         let name = match arguments.get(1) {
             None => None,
@@ -332,9 +343,33 @@ impl<'a> Machine<'a> {
                     .any(|held| held.strictly_equals(expected)),
                 _ => return unknown("containment"),
             },
+            ("toHaveBeenCalled" | "toHaveBeenCalledTimes" | "toHaveBeenCalledWith", _) => {
+                let Val::Fun(function) = value else {
+                    return unknown("call matcher on another value");
+                };
+                let Fun::Mock(mock) = function.as_ref() else {
+                    return unknown("call matcher on another function");
+                };
+                if mock.shared.get() {
+                    return unknown("mock shared between tests");
+                }
+                let calls = mock.calls.borrow();
+                match name {
+                    "toHaveBeenCalled" => !calls.is_empty(),
+                    "toHaveBeenCalledTimes" => same_number(calls.len() as f64, number(first)?),
+                    _ => {
+                        let wanted = list(arguments.to_vec());
+                        let mut found = false;
+                        for call in calls.iter() {
+                            found |= list(call.clone()).deep_equals(&wanted, false)?;
+                        }
+                        found
+                    }
+                }
+            }
             ("toBeInTheDocument", None) => match value {
                 Val::Null => false,
-                Val::Node(_) => true,
+                Val::Node(path) => self.page_element(path).is_ok(),
                 _ => return unknown("page matcher on another value"),
             },
             ("toHaveTextContent", Some(expected)) if arguments.len() == 1 => {
@@ -380,6 +415,14 @@ impl<'a> Machine<'a> {
                 }
                 off(node) == (name == "toBeDisabled")
             }
+            ("toBeChecked", None) => match value {
+                Val::Node(path) => self.checked(path)?,
+                _ => return unknown("page matcher on another value"),
+            },
+            ("toHaveValue", Some(expected)) => match value {
+                Val::Node(path) => self.input_value(path)?.strictly_equals(expected),
+                _ => return unknown("page matcher on another value"),
+            },
             _ => return unknown("matcher"),
         })
     }

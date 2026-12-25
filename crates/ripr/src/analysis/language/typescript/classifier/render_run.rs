@@ -1,23 +1,26 @@
 //! A bounded run of one React Testing Library test, read from source.
 //!
 //! The run works out what a small function component renders for the props the
-//! test itself passes, and answers the test's queries and matchers. It
+//! test itself passes, follows the test's clicks and typing through hooks,
+//! and answers the test's queries and matchers. It
 //! starts no process and reads no file but the ones it is given. Everything
 //! outside the modeled subset stops the run without an answer, and so does
 //! the work limit, so a caller learns "passes", "fails" or nothing.
 
 mod dom;
 mod eval;
+mod events;
+mod hooks;
 mod library;
 mod names;
 mod react;
 mod value;
 
 use super::super::types::TypeScriptTest;
+use hooks::Tree;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::*;
 use oxc_span::GetSpan;
-use react::PageElement;
 use std::cell::RefCell;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
@@ -63,7 +66,7 @@ pub(crate) fn outcomes(
     (line, old_text, new_text): (usize, &str, &str),
     tests: &[&TypeScriptTest],
 ) -> Option<Vec<Option<RenderOutcome>>> {
-    if tests.len() > MAX_TESTS || !tests.iter().any(|test| test.body_text.contains("render(")) {
+    if tests.len() > MAX_TESTS || !tests.iter().any(|test| test.body_text.contains("render")) {
         return None;
     }
     let after = read_run_source(root, component)?;
@@ -130,12 +133,18 @@ struct Module<'a> {
 
 struct Machine<'a> {
     modules: Vec<Module<'a>>,
-    /// The containers `render` added to the page.
-    page: Vec<PageElement<'a>>,
+    tree: Tree<'a>,
     steps: usize,
     depth: usize,
     /// The next call is the test callback, which may be `async`.
     entering_test: bool,
+    in_test: bool,
+    /// Inside `act`, whose renders wait until it ends.
+    in_act: bool,
+    /// React is running a handler or an effect, whose updates it renders.
+    handling: bool,
+    /// React is calling components now.
+    rendering: bool,
     /// The expression under the last `await`, and whether the next call is it.
     awaited: Option<oxc_span::Span>,
     awaiting: bool,
@@ -168,10 +177,14 @@ fn run_test(
     let outcome = (|| {
         let mut machine = Machine {
             modules: Vec::new(),
-            page: Vec::new(),
+            tree: Tree::default(),
             steps: 0,
             depth: 0,
             entering_test: false,
+            in_test: false,
+            in_act: false,
+            handling: false,
+            rendering: false,
             awaited: None,
             awaiting: false,
             asserted: false,
@@ -458,6 +471,7 @@ impl<'a> Machine<'a> {
         }
         let test = self.eval(function, scope)?;
         self.entering_test = true;
+        self.in_test = true;
         self.call(&test, Vec::new())?;
         Ok(())
     }

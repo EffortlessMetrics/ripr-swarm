@@ -17,6 +17,15 @@ const STRING_METHODS: &[&str] = &[
     "toString",
 ];
 const ARRAY_METHODS: &[&str] = &["map", "filter", "slice", "join"];
+const HOOKS: &[&str] = &[
+    "useState",
+    "useReducer",
+    "useRef",
+    "useMemo",
+    "useCallback",
+    "useEffect",
+    "useLayoutEffect",
+];
 const MATH: &[&str] = &["round", "floor", "ceil", "abs", "min", "max"];
 /// Whole-page queries of `screen`, and the same names on a render result.
 fn is_query(name: &str) -> bool {
@@ -39,13 +48,22 @@ fn known(names: &[&'static str], name: &str) -> Option<&'static str> {
 /// What a library module exports under `name`.
 pub(super) fn library_export<'a>(module: &str, name: &str) -> Option<Val<'a>> {
     let found = match module {
-        "react" if name == "Fragment" => return Some(Val::Host("React.Fragment")),
+        "react" => match name {
+            "Fragment" => return Some(Val::Host("React.Fragment")),
+            _ => known(HOOKS, name)?,
+        },
+        "@testing-library/user-event" => match name {
+            "default" | "userEvent" => return Some(Val::Host("userEvent")),
+            _ => return None,
+        },
         "@testing-library/react" => match name {
             "screen" => return Some(Val::Host("screen")),
-            _ => known(&["render"], name)?,
+            "fireEvent" => return Some(Val::Host("fireEvent")),
+            _ => known(&["render", "renderHook", "act", "within"], name)?,
         },
         "vitest" | "@jest/globals" => match name {
             "expect" => "expect",
+            "vi" | "jest" => return Some(Val::Host("vi")),
             _ => return None,
         },
         _ => return None,
@@ -59,6 +77,7 @@ pub(super) fn global<'a>(name: &str) -> Option<Val<'a>> {
         "NaN" => Val::Num(f64::NAN),
         "Infinity" => Val::Num(f64::INFINITY),
         "Math" => Val::Host("Math"),
+        "vi" | "jest" => Val::Host("vi"),
         "String" => native("String"),
         "Number" => native("Number"),
         "Boolean" => native("Boolean"),
@@ -92,6 +111,10 @@ impl<'a> Machine<'a> {
                     _ => Ok(Val::Undefined),
                 },
                 None => match name {
+                    "preventDefault" | "stopPropagation" if held.get("$prevented").is_some() => {
+                        Ok(method())
+                    }
+                    "unmount" | "rerender" if held.get("$root").is_some() => Ok(method()),
                     _ if is_query(name) && held.get("container").is_some() => Ok(method()),
                     _ => unknown("runtime object member"),
                 },
@@ -104,6 +127,9 @@ impl<'a> Machine<'a> {
                         Fun::Matcher(value.clone(), *negated, Rc::from(name))
                     })))
                 }
+                Fun::Mock(_) if matches!(name, "mockReturnValue" | "mockClear" | "mockReset") => {
+                    Ok(method())
+                }
                 _ => unknown("function member"),
             },
             Val::Node(path) => self.node_member(path, name),
@@ -115,6 +141,11 @@ impl<'a> Machine<'a> {
                     ))))
                 }),
                 ("screen", _) if is_query(name) => Ok(method()),
+                ("vi", "fn")
+                | ("userEvent", "setup" | "click" | "type" | "clear")
+                | ("fireEvent", "click" | "change" | "submit" | "keyDown" | "keyUp") => {
+                    Ok(method())
+                }
                 _ => unknown("library member"),
             },
             _ => unknown("member"),
@@ -132,6 +163,8 @@ impl<'a> Machine<'a> {
             "id" => Ok(Val::Str(
                 element.attribute("id")?.unwrap_or_else(|| Rc::from("")),
             )),
+            "value" => self.input_value(path),
+            "checked" => self.checked(path).map(Val::Bool),
             "getAttribute" | "querySelector" | "querySelectorAll" => Ok(Val::Fun(Rc::new(
                 Fun::Method(Val::Node(Rc::clone(path)), Rc::from(name)),
             ))),
@@ -141,6 +174,9 @@ impl<'a> Machine<'a> {
 
     pub(super) fn native_call(&mut self, name: &str, arguments: Vec<Val<'a>>) -> Run<Val<'a>> {
         let first = arguments.first().cloned();
+        if HOOKS.contains(&name) {
+            return self.hook(name, arguments);
+        }
         match (name, first) {
             ("String", Some(value)) => value.to_text().map(Val::Str),
             ("Number", Some(value)) => value.to_number().map(Val::Num),
@@ -149,9 +185,35 @@ impl<'a> Machine<'a> {
                 Ok(Val::Fun(Rc::new(Fun::Matcher(value, false, Rc::from("")))))
             }
             ("render", Some(element)) if arguments.len() == 1 => {
-                let container = Val::Node(self.mount(&element)?);
-                Ok(object(vec![("container", container)], true))
+                let index = self.mount(element, None)?;
+                Ok(object(
+                    vec![
+                        ("$root", Val::Num(index as f64)),
+                        ("container", Val::Node(Rc::from(format!("r{index}")))),
+                    ],
+                    true,
+                ))
             }
+            ("renderHook", Some(callback)) if arguments.len() == 1 => {
+                let result = object(Vec::new(), false);
+                let Val::Obj(held) = &result else {
+                    return unknown("hook result");
+                };
+                let index = self.mount(callback, Some(Rc::clone(held)))?;
+                Ok(object(
+                    vec![("$root", Val::Num(index as f64)), ("result", result)],
+                    true,
+                ))
+            }
+            ("act", Some(callback)) if !self.in_act => {
+                self.entering_test = true;
+                self.in_act = true;
+                self.call(&callback, Vec::new())?;
+                self.in_act = false;
+                self.settle()?;
+                Ok(Val::Undefined)
+            }
+            ("within", Some(node @ Val::Node(_))) => Ok(object(vec![("container", node)], true)),
             _ => unknown("library call"),
         }
     }
@@ -191,21 +253,143 @@ impl<'a> Machine<'a> {
                     )),
                 }
             }
-            Val::Obj(held) => match held.get("container") {
-                Some(Val::Node(path)) => self.query(Some(&path), name, &arguments),
-                _ => unknown("query on another object"),
+            Val::Obj(held) => match name {
+                "preventDefault" => {
+                    held.set("$prevented", Val::Bool(true));
+                    Ok(Val::Undefined)
+                }
+                "stopPropagation" => {
+                    held.set("$stopped", Val::Bool(true));
+                    Ok(Val::Undefined)
+                }
+                "unmount" | "rerender" => {
+                    let Some(Val::Num(root)) = held.get("$root") else {
+                        return unknown("render result");
+                    };
+                    let index = whole(root)?;
+                    if name == "unmount" {
+                        self.unmount(index)?;
+                        return Ok(Val::Undefined);
+                    }
+                    let (Some(element), Some(root)) =
+                        (arguments.into_iter().next(), self.tree.roots.get_mut(index))
+                    else {
+                        return unknown("rerender");
+                    };
+                    if root.hook.is_some() {
+                        return unknown("rerender of a hook");
+                    }
+                    root.element = element;
+                    self.tree.changed = true;
+                    self.settle()?;
+                    Ok(Val::Undefined)
+                }
+                _ => match held.get("container") {
+                    Some(Val::Node(path)) => self.query(Some(&path), name, &arguments),
+                    _ => unknown("query on another object"),
+                },
             },
+            Val::Fun(function) => {
+                let Fun::Mock(mock) = function.as_ref() else {
+                    return unknown("function method");
+                };
+                match name {
+                    "mockReturnValue" => {
+                        *mock.result.borrow_mut() = arguments.into_iter().next();
+                    }
+                    "mockClear" => {
+                        mock.calls.borrow_mut().clear();
+                        mock.shared.set(false);
+                    }
+                    _ => return unknown("mock method"),
+                }
+                Ok(receiver.clone())
+            }
             Val::Host(host) => self.host_call(host, name, arguments),
             _ => unknown("method"),
         }
     }
 
     fn host_call(&mut self, host: &str, name: &str, arguments: Vec<Val<'a>>) -> Run<Val<'a>> {
-        match host {
-            "Math" => math(name, &arguments),
-            "screen" => self.query(None, name, &arguments),
+        let first = arguments.first().cloned();
+        match (host, first) {
+            ("Math", _) => math(name, &arguments),
+            ("vi", body) => Ok(self.new_mock(body)),
+            ("screen", _) => self.query(None, name, &arguments),
+            ("userEvent", None) if name == "setup" => Ok(Val::Host("userEvent")),
+            ("userEvent", Some(Val::Node(path))) => {
+                if self.page_listens_to_pointer_or_focus() {
+                    return unknown("pointer or focus handlers");
+                }
+                match (name, arguments.get(1)) {
+                    ("click", None) => self.click(&path)?,
+                    ("type", Some(Val::Str(typed))) if arguments.len() == 2 => {
+                        let typed = Rc::clone(typed);
+                        self.type_text(&path, &typed)?;
+                    }
+                    ("clear", None) => self.change_value(&path, text(""))?,
+                    _ => return unknown("user action"),
+                }
+                Ok(Val::Undefined)
+            }
+            ("fireEvent", Some(Val::Node(path))) => {
+                let init = match arguments.get(1) {
+                    None => Vec::new(),
+                    Some(Val::Obj(init)) if !init.open => init.fields.borrow().clone(),
+                    Some(_) => return unknown("event fields"),
+                };
+                match name {
+                    "click" if init.is_empty() => self.click(&path)?,
+                    "change" => {
+                        let value = match init.as_slice() {
+                            [(field, Val::Obj(target))] if field.as_ref() == "target" => {
+                                target.get("value")
+                            }
+                            _ => None,
+                        };
+                        match value {
+                            Some(value @ Val::Str(_)) => self.change_value(&path, value)?,
+                            _ => return unknown("change event fields"),
+                        }
+                    }
+                    "keyDown" | "keyUp" | "submit" => {
+                        let handler = match name {
+                            "keyDown" => "onKeyDown",
+                            "keyUp" => "onKeyUp",
+                            _ => "onSubmit",
+                        };
+                        let fields = init
+                            .iter()
+                            .map(|(field, value)| (field.as_ref(), value.clone()))
+                            .collect();
+                        self.dispatch(&path, handler, fields)?;
+                        self.settle()?;
+                    }
+                    _ => return unknown("event"),
+                }
+                Ok(Val::Undefined)
+            }
             _ => unknown("library call"),
         }
+    }
+
+    fn page_listens_to_pointer_or_focus(&self) -> bool {
+        self.tree.roots.iter().any(|root| {
+            root.page.descendants().iter().any(|element| {
+                element.props.iter().any(|(name, _)| {
+                    [
+                        "onMouse",
+                        "onPointer",
+                        "onFocus",
+                        "onBlur",
+                        "onKeyPress",
+                        "style",
+                    ]
+                    .iter()
+                    .any(|handler| name.starts_with(handler))
+                })
+            })
+        })
     }
 
     fn array_method(

@@ -21,6 +21,11 @@ enum Link<'a> {
     Cut,
 }
 
+fn is_async(value: &Val<'_>) -> bool {
+    matches!(value, Val::Fun(function)
+        if matches!(function.as_ref(), Fun::Closure(closure) if closure.is_async))
+}
+
 impl<'a> Machine<'a> {
     pub(super) fn eval(
         &mut self,
@@ -141,6 +146,20 @@ impl<'a> Machine<'a> {
                 let right = self.eval(&binary.right, scope)?;
                 binary_value(binary.operator, &left, &right)?
             }
+            Expression::AssignmentExpression(assignment) => self.assignment(assignment, scope)?,
+            Expression::UpdateExpression(update) => {
+                let SimpleAssignmentTarget::AssignmentTargetIdentifier(name) = &update.argument
+                else {
+                    return unknown("update of a member");
+                };
+                let held = self.read_name(name.name.as_str(), scope)?.to_number()?;
+                let next = match update.operator {
+                    UpdateOperator::Increment => held + 1.0,
+                    UpdateOperator::Decrement => held - 1.0,
+                };
+                self.write_local(name.name.as_str(), Val::Num(next), scope)?;
+                Val::Num(if update.prefix { next } else { held })
+            }
             Expression::AwaitExpression(awaited) => {
                 self.awaited = Some(unwrapped(&awaited.argument).span());
                 self.eval(&awaited.argument, scope)?
@@ -219,6 +238,54 @@ impl<'a> Machine<'a> {
             Expression::StaticMemberExpression(member) => self.static_link(member, scope),
             Expression::ComputedMemberExpression(member) => self.computed_link(member, scope),
             other => Ok(Link::Value(self.eval(other, scope)?)),
+        }
+    }
+
+    fn assignment(
+        &mut self,
+        assignment: &'a AssignmentExpression<'a>,
+        scope: &Scope<'a>,
+    ) -> Run<Val<'a>> {
+        match &assignment.left {
+            AssignmentTarget::AssignmentTargetIdentifier(name) => {
+                let name = name.name.as_str();
+                let right = self.eval(&assignment.right, scope)?;
+                let value = match assignment.operator {
+                    AssignmentOperator::Assign => right,
+                    operator => {
+                        let Some(operator) = operator.to_binary_operator() else {
+                            return unknown("logical assignment");
+                        };
+                        let held = self.read_name(name, scope)?;
+                        binary_value(operator, &held, &right)?
+                    }
+                };
+                self.write_local(name, value.clone(), scope)?;
+                Ok(value)
+            }
+            AssignmentTarget::StaticMemberExpression(member)
+                if assignment.operator == AssignmentOperator::Assign =>
+            {
+                let target = self.eval(&member.object, scope)?;
+                let value = self.eval(&assignment.right, scope)?;
+                match target {
+                    // A ref: `box.current = value`.
+                    Val::Obj(held) if !held.open && !self.rendering => {
+                        held.set(member.property.name.as_str(), value.clone());
+                        Ok(value)
+                    }
+                    _ => unknown("write to a member"),
+                }
+            }
+            _ => unknown("assignment target"),
+        }
+    }
+
+    fn write_local(&mut self, name: &str, value: Val<'a>, scope: &Scope<'a>) -> Run<()> {
+        if scope.assign(name, value) {
+            Ok(())
+        } else {
+            unknown("write to a module variable")
         }
     }
 
@@ -309,7 +376,35 @@ impl<'a> Machine<'a> {
                 self.entering_test = false;
                 self.run_closure(closure, arguments)
             }
+            Fun::Update {
+                instance,
+                slot,
+                reducer,
+            } => self.update_state(instance, *slot, reducer.as_ref(), arguments),
+            Fun::Mock(mock) => {
+                if self.rendering {
+                    return unknown("mock called while rendering");
+                }
+                mock.calls.borrow_mut().push(arguments.clone());
+                if let Some(result) = mock.result.borrow().as_ref() {
+                    return Ok(result.clone());
+                }
+                match &mock.body {
+                    Some(body) => {
+                        let body = body.clone();
+                        self.call(&body, arguments)
+                    }
+                    None => Ok(Val::Undefined),
+                }
+            }
+            Fun::Native("act") if !awaiting && arguments.iter().any(is_async) => {
+                unknown("asynchronous act not awaited")
+            }
             Fun::Native(name) => self.native_call(name, arguments),
+            // A user action that is not awaited has not happened yet.
+            Fun::Method(Val::Host("userEvent"), name) if name.as_ref() != "setup" && !awaiting => {
+                unknown("user action not awaited")
+            }
             // A `findBy` query that is not awaited is a promise.
             Fun::Method(_, name) if name.starts_with("find") && !awaiting => {
                 unknown("query not awaited")

@@ -64,21 +64,7 @@ impl<'a> Machine<'a> {
         }
     }
 
-    /// `render(element)`: adds one container to the page and returns its path.
-    pub(super) fn mount(&mut self, element: &Val<'a>) -> Run<Rc<str>> {
-        let path: Rc<str> = Rc::from(format!("r{}", self.page.len()));
-        let mut children = Vec::new();
-        self.render_value(element, &path, &mut children)?;
-        self.page.push(PageElement {
-            tag: "div",
-            path: Rc::clone(&path),
-            props: Vec::new(),
-            children,
-        });
-        Ok(path)
-    }
-
-    fn render_value(
+    pub(super) fn render_value(
         &mut self,
         value: &Val<'a>,
         path: &str,
@@ -119,10 +105,14 @@ impl<'a> Machine<'a> {
                         fields: std::cell::RefCell::new(element.props.clone()),
                         open: false,
                     }));
-                    let rendered = self.call(component, vec![props])?;
-                    self.depth += 1;
-                    self.render_value(&rendered, &format!("{path}/c"), out)?;
-                    self.depth -= 1;
+                    let path: Rc<str> = Rc::from(format!("{path}/c"));
+                    self.with_instance(&path, component, |machine| {
+                        let rendered = machine.call(component, vec![props])?;
+                        machine.depth += 1;
+                        machine.render_value(&rendered, &path, out)?;
+                        machine.depth -= 1;
+                        Ok(())
+                    })?;
                 }
                 ElementKind::Tag(tag) => {
                     let path = format!("{path}/{tag}");

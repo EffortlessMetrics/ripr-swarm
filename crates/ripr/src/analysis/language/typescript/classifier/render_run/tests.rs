@@ -184,7 +184,7 @@ fn anything_outside_the_subset_stops_the_run() {
             "import of another file",
         ),
         (
-            "import { useState } from 'react';\nexport function C({ n }) { const [v] = useState(n); return <b>{v}</b>; }",
+            "import { useId } from 'react';\nexport function C({ n }) { const v = useId(); return <b>{v}</b>; }",
             "package import",
         ),
         (
@@ -234,7 +234,7 @@ fn anything_outside_the_subset_stops_the_run() {
         ),
         (
             "render(<C n={1} />);\nscreen.getByText('1').textContent = '2';",
-            "expression",
+            "write to a member",
         ),
         ("render(<C n={1} />);", "no assertion ran"),
         (
@@ -448,4 +448,65 @@ fn roles_labels_names_and_patterns_answer_like_testing_library() {
             "{check}"
         );
     }
+}
+
+/// Runs `body` after `component` with the user-event and event imports.
+fn run_events(component: &str, body: &str) -> Result<bool, &'static str> {
+    let head = "import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';\nimport userEvent from '@testing-library/user-event';\nimport { expect, it, vi } from 'vitest';\nimport { C } from './C';\n";
+    run_file(
+        component,
+        &format!("{head}it('works', async () => {{\n{body}\n}});\n"),
+        5,
+    )
+}
+
+#[test]
+fn events_and_hooks_answer_like_react() {
+    let counter = "import { useEffect, useState } from 'react';\nexport function C({ onDone }) {\n  const [n, setN] = useState(0);\n  const [name, setName] = useState('');\n  useEffect(() => { if (n === 2) onDone(n); }, [n]);\n  return <div><button onClick={() => { setN(n + 1); setN((held) => held + 1); }}>Go</button><input aria-label=\"Name\" value={name} onChange={(e) => setName(e.target.value)} /><p>{n}:{name}</p></div>;\n}";
+    for (body, expected) in [
+        (
+            "render(<C onDone={() => {}} />);\nfireEvent.click(screen.getByText('Go'));\nexpect(screen.getByText('2:')).toBeVisible();",
+            Ok(true),
+        ),
+        (
+            "const done = vi.fn();\nrender(<C onDone={done} />);\nexpect(done).not.toHaveBeenCalled();\nawait userEvent.click(screen.getByRole('button'));\nexpect(done).toHaveBeenCalledWith(2);",
+            Ok(true),
+        ),
+        (
+            "render(<C onDone={() => {}} />);\nawait userEvent.type(screen.getByLabelText('Name'), 'Al');\nexpect(screen.getByLabelText('Name')).toHaveValue('Al');\nexpect(screen.getByText('0:A')).toBeVisible();",
+            Ok(false),
+        ),
+        (
+            "render(<C onDone={() => {}} />);\nuserEvent.click(screen.getByText('Go'));\nexpect(screen.getByText('0:')).toBeVisible();",
+            Err("user action not awaited"),
+        ),
+        (
+            "render(<C onDone={() => {}} />);\nact(() => { fireEvent.click(screen.getByText('Go')); });\nexpect(screen.getByText('2:')).toBeVisible();",
+            Err("event inside act"),
+        ),
+    ] {
+        assert_eq!(run_events(counter, body), expected, "{body}");
+    }
+}
+
+#[test]
+fn a_hook_called_by_the_test_updates_inside_act_only() {
+    let hook = "import { useState } from 'react';\nexport function C(start) {\n  const [n, setN] = useState(start);\n  return { n, up: () => setN(n + 1) };\n}";
+    let test = |step: &str| {
+        run_events(
+            hook,
+            &format!(
+                "const {{ result }} = renderHook(() => C(3));\n{step}\nexpect(result.current.n).toBe(4);"
+            ),
+        )
+    };
+    assert_eq!(test("act(() => result.current.up());"), Ok(true));
+    assert_eq!(
+        test("act(() => { result.current.up(); result.current.up(); });"),
+        Ok(true)
+    );
+    assert_eq!(
+        test("result.current.up();"),
+        Err("state update outside act")
+    );
 }

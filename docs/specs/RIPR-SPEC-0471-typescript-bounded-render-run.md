@@ -75,6 +75,14 @@ The run knows a small subset of the language and of React:
   `toContain`, `toBeInTheDocument`, `toHaveTextContent`, `toHaveAttribute` and
   `toHaveClass`, `toBeVisible`, `toBeEnabled` and `toBeDisabled`, each with or without `.not`;
 - text patterns that are plain text with optional `^`, `$` and the `i` flag;
+- `useState`, `useReducer`, `useRef`, `useMemo`, `useCallback`, `useEffect` and
+  `useLayoutEffect`, with renders repeated until nothing changes;
+- `fireEvent` clicks, changes, submits and keys; awaited `userEvent` clicks,
+  typing and clearing; `act`, `renderHook`, `rerender`, `unmount` and `within`;
+- `vi.fn()` and `jest.fn()` made inside the test, with `toHaveBeenCalled`,
+  `toHaveBeenCalledTimes` and `toHaveBeenCalledWith`; `toHaveValue` and
+  `toBeChecked`;
+- assignments to local variables and to `ref.current`;
 - `beforeEach`, `beforeAll` and constants around the test.
 
 A role query is answered for the common roles, and only when nothing on the page
@@ -83,10 +91,11 @@ may hide an element: no `hidden`, `aria-hidden`, `style`, `inert`,
 `aria-label`, one label, `alt`, or plain text; a name put together in another way
 stops the run.
 
-Anything else stops the run without an answer: a hook, a rest pattern, an import
+Anything else stops the run without an answer: another hook, a rest pattern, an import
 of another file or package, a module with top-level effects, an
 `import "./patch"` for its effects, a `let` of the
-module, a ref, an assignment, a test file that mocks, spies, sets timers or
+module, an event inside `act`, a state update outside
+`act`, a user action that is not awaited, a mock shared between tests, a test file that mocks, spies, sets timers or
 names `document`, a suite whose body calls anything but tests and hooks, a
 `findBy` query that is not awaited, a test that reaches no assertion. Runner setup files are
 not read.
@@ -122,7 +131,7 @@ already.
 
 - No verdict changes for a component the run cannot answer.
 - This is not a runtime result. A finding never says that a test was run.
-- Hooks, effects and events are not read yet.
+- Context, timers, requests and custom events are not read yet.
 
 ## Acceptance Examples
 

@@ -3,7 +3,7 @@
 use super::names::TextPattern;
 use super::react::Element;
 use oxc_ast::ast::{Expression, FormalParameters, FunctionBody};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// Why a run ended early.
@@ -63,6 +63,13 @@ pub(super) struct Object<'a> {
 
 pub(super) enum Fun<'a> {
     Closure(Closure<'a>),
+    /// `useState`'s setter or `useReducer`'s dispatch for one hook slot.
+    Update {
+        instance: Rc<str>,
+        slot: usize,
+        reducer: Option<Val<'a>>,
+    },
+    Mock(Mock<'a>),
     /// A library function read by name.
     Native(&'static str),
     /// A method bound to its receiver.
@@ -80,6 +87,13 @@ pub(super) struct Closure<'a> {
     pub(super) scope: Scope<'a>,
 }
 
+pub(super) struct Mock<'a> {
+    pub(super) calls: RefCell<Vec<Vec<Val<'a>>>>,
+    pub(super) result: RefCell<Option<Val<'a>>>,
+    pub(super) body: Option<Val<'a>>,
+    pub(super) shared: Cell<bool>,
+}
+
 pub(super) type Scope<'a> = Rc<ScopeData<'a>>;
 
 pub(super) struct ScopeData<'a> {
@@ -92,6 +106,19 @@ pub(super) struct ScopeData<'a> {
 impl<'a> ScopeData<'a> {
     pub(super) fn declare(&self, name: &'a str, value: Val<'a>) {
         self.names.borrow_mut().push((name, value));
+    }
+
+    /// Whether a local binding was rewritten; a module binding never is.
+    pub(super) fn assign(&self, name: &str, value: Val<'a>) -> bool {
+        let mut names = self.names.borrow_mut();
+        if let Some((_, held)) = names.iter_mut().rev().find(|(bound, _)| *bound == name) {
+            *held = value;
+            return true;
+        }
+        drop(names);
+        self.parent
+            .as_ref()
+            .is_some_and(|parent| parent.assign(name, value))
     }
 
     pub(super) fn read(&self, name: &str) -> Option<Val<'a>> {
@@ -184,6 +211,18 @@ impl<'a> Val<'a> {
             (Self::Obj(a), Self::Obj(b)) => Rc::ptr_eq(a, b),
             (Self::Fun(a), Self::Fun(b)) => match (a.as_ref(), b.as_ref()) {
                 (Fun::Native(a), Fun::Native(b)) => a == b,
+                (
+                    Fun::Update {
+                        instance: a,
+                        slot: x,
+                        ..
+                    },
+                    Fun::Update {
+                        instance: b,
+                        slot: y,
+                        ..
+                    },
+                ) => a == b && x == y,
                 _ => Rc::ptr_eq(a, b),
             },
             (Self::Element(a), Self::Element(b)) => Rc::ptr_eq(a, b),
