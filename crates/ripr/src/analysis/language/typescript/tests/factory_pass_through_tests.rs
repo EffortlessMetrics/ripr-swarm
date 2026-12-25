@@ -263,11 +263,25 @@ fn a_passed_instance_that_can_override_the_method_gets_no_factory_credit() -> Re
     assert_ne!(subclass_inline, subclass_bound, "inline row");
     let object_create = "import { colord, Colord } from '../src/colord';\n\ntest('reads big', () => {\n  const c = colord(Object.create(Colord.prototype, {\n    isBig: { value: () => true },\n  }));\n  expect(c.isBig()).toBe(true);\n});\n";
     let shadowed_subclass = "import { colord, Colord } from '../src/colord';\n\nclass Quiet extends Colord {}\n\ntest('reads big', () => {\n  class Quiet extends Colord {\n    isBig(): boolean {\n      return true;\n    }\n  }\n  expect(colord(new Quiet(10)).isBig()).toBe(true);\n});\n";
+    let logical_bound = "import { colord, Colord } from '../src/colord';\n\nclass Loud extends Colord {\n  isBig(): boolean {\n    return true;\n  }\n}\n\ntest('reads big', () => {\n  const c = colord('x' && new Loud(10));\n  expect(c.isBig()).toBe(true);\n});\n";
+    let logical_inline = logical_bound.replace(
+        "  const c = colord('x' && new Loud(10));\n  expect(c.isBig()).toBe(true);",
+        "  expect(colord('x' && new Loud(10)).isBig()).toBe(true);",
+    );
+    assert_ne!(logical_inline, logical_bound, "logical inline row");
+    let cast_logical = "import { colord, Colord } from '../src/colord';\n\nclass Loud extends Colord {\n  isBig(): boolean {\n    return true;\n  }\n}\n\ntest('reads big', () => {\n  const c = colord(new Colord(10) as Colord && new Loud(10));\n  expect(c.isBig()).toBe(true);\n});\n";
+    let conditional = "import { colord, Colord } from '../src/colord';\n\nclass Loud extends Colord {\n  isBig(): boolean {\n    return true;\n  }\n}\n\ntest('reads big', () => {\n  const c = colord(true ? new Colord(10) : new Loud(10));\n  expect(c.isBig()).toBe(true);\n});\n";
+    let reflect_set = "import { colord, Colord } from '../src/colord';\n\nclass Loud extends Colord {\n  constructor() {\n    super(10);\n    Reflect.set(this, \"isBig\", () => false);\n  }\n}\n\ntest('reads big', () => {\n  const big = colord(new Loud());\n  expect(big.isBig()).toBe(false);\n});\n";
     for (label, test) in [
         ("subclass-bound", subclass_bound),
         ("subclass-inline", subclass_inline.as_str()),
         ("object-create", object_create),
         ("shadowed-subclass", shadowed_subclass),
+        ("logical-bound", logical_bound),
+        ("logical-inline", logical_inline.as_str()),
+        ("cast-logical", cast_logical),
+        ("conditional", conditional),
+        ("reflect-set", reflect_set),
     ] {
         let finding = finding(&format!("factory-pass-through-{label}"), COLORD, test)?;
         assert_eq!(
@@ -289,9 +303,11 @@ fn direct_and_non_overriding_factory_inputs_keep_their_reading() -> Result<(), S
     let quiet = "import { colord, Colord } from '../src/colord';\n\nclass Quiet extends Colord {}\n\ntest('reads small', () => {\n  const c = colord(new Quiet(10));\n  expect(c.isBig()).toBe(false);\n});\n";
     let direct_inline = "import { colord } from '../src/colord';\n\ntest('reads small', () => {\n  expect(colord(10).isBig()).toBe(false);\n});\n";
     let exact_inline = "import { colord, Colord } from '../src/colord';\n\ntest('reads small', () => {\n  expect(colord(new Colord(10)).isBig()).toBe(false);\n});\n";
+    let exact_cast = "import { colord, Colord } from '../src/colord';\n\ntest('reads small', () => {\n  const c = colord(new Colord(10) as Colord);\n  expect(c.isBig()).toBe(false);\n});\n";
     for (label, test) in [
         ("direct", direct),
         ("exact", exact),
+        ("exact-cast", exact_cast),
         ("non-overriding-subclass", quiet),
         ("direct-inline", direct_inline),
         ("exact-inline", exact_inline),
@@ -300,6 +316,138 @@ fn direct_and_non_overriding_factory_inputs_keep_their_reading() -> Result<(), S
         assert_eq!(
             finding.class,
             ExposureClass::WeaklyExposed,
+            "{label}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Review matrix for #21066: inputs the pass-through guard cannot accept as
+/// an existing `Colord` still discriminate the fresh-instance path, and a
+/// composed expression is judged as a whole rather than by a lexical prefix.
+#[test]
+fn non_instance_and_resolved_factory_inputs_keep_their_reading() -> Result<(), String> {
+    let positive_cases = [
+        (
+            "object-inline",
+            "import { colord } from '../src/colord';\n\ntest('t', () => {\n  expect(colord({ n: 10 }).isBig()).toBe(false);\n});\n",
+        ),
+        (
+            "object-bound",
+            "import { colord } from '../src/colord';\n\ntest('t', () => {\n  const c = colord({ n: 10 });\n  expect(c.isBig()).toBe(false);\n});\n",
+        ),
+        (
+            "array-inline",
+            "import { colord } from '../src/colord';\n\ntest('t', () => {\n  expect(colord([10]).isBig()).toBe(false);\n});\n",
+        ),
+        (
+            "constant-string",
+            "import { colord } from '../src/colord';\n\ntest('t', () => {\n  const hex = '10';\n  const c = colord(hex);\n  expect(c.isBig()).toBe(false);\n});\n",
+        ),
+        (
+            "file-constant",
+            "import { colord } from '../src/colord';\n\nconst hex = '10';\n\ntest('t', () => {\n  const c = colord(hex);\n  expect(c.isBig()).toBe(false);\n});\n",
+        ),
+        (
+            "constant-object",
+            "import { colord } from '../src/colord';\n\ntest('t', () => {\n  const o = { n: 10 };\n  const c = colord(o);\n  expect(c.isBig()).toBe(false);\n});\n",
+        ),
+        (
+            "constant-exact-instance",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  const c = colord(q);\n  expect(c.isBig()).toBe(false);\n});\n",
+        ),
+        (
+            "for-of-literals",
+            "import { colord } from '../src/colord';\n\ntest('t', () => {\n  for (const s of ['10']) {\n    const c = colord(s);\n    expect(c.isBig()).toBe(false);\n  }\n});\n",
+        ),
+        (
+            "for-each-literals",
+            "import { colord } from '../src/colord';\n\ntest('t', () => {\n  ['10'].forEach((s) => {\n    const c = colord(s);\n    expect(c.isBig()).toBe(false);\n  });\n});\n",
+        ),
+        (
+            "arithmetic",
+            "import { colord } from '../src/colord';\n\ntest('t', () => {\n  expect(colord(5 + 5).isBig()).toBe(false);\n});\n",
+        ),
+        (
+            "primitive-cast",
+            "import { colord } from '../src/colord';\n\ntest('t', () => {\n  expect(colord(10 as any).isBig()).toBe(false);\n});\n",
+        ),
+        (
+            "nested-factory",
+            "import { colord } from '../src/colord';\n\ntest('t', () => {\n  expect(colord(colord(10)).isBig()).toBe(false);\n});\n",
+        ),
+    ];
+    for (label, test) in positive_cases {
+        let finding = finding(
+            &format!("factory-pass-through-matrix-{label}"),
+            COLORD,
+            test,
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{label}: {finding:?}"
+        );
+    }
+
+    let loud = "class Loud extends Colord {\n  isBig(): boolean {\n    return true;\n  }\n}\n\n";
+    let negative_cases = [
+        (
+            "quote-logical",
+            format!(
+                "import {{ colord, Colord }} from '../src/colord';\n\n{loud}test('t', () => {{\n  expect(colord('' || new Loud(10)).isBig()).toBe(true);\n}});\n"
+            ),
+        ),
+        (
+            "cast-tail-logical",
+            format!(
+                "import {{ colord, Colord }} from '../src/colord';\n\n{loud}test('t', () => {{\n  expect(colord(new Colord(10) as any && new Loud(10)).isBig()).toBe(true);\n}});\n"
+            ),
+        ),
+        (
+            "constant-object-prototype-write",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const input = {};\n  Object.setPrototypeOf(input, Colord.prototype);\n  input.isBig = () => true;\n  const c = colord(input);\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "constant-exact-member-write",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  q.isBig = () => true;\n  const c = colord(q);\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "mixed-inline-assertion",
+            format!(
+                "import {{ colord, Colord }} from '../src/colord';\n\n{loud}test('t', () => {{\n  colord(10).isBig();\n  expect(colord(new Loud(10)).isBig()).toBe(true);\n}});\n"
+            ),
+        ),
+        (
+            "mixed-bound-assertion",
+            format!(
+                "import {{ colord, Colord }} from '../src/colord';\n\n{loud}test('t', () => {{\n  colord(10).isBig();\n  const c = colord(new Loud(10));\n  expect(c.isBig()).toBe(true);\n}});\n"
+            ),
+        ),
+        (
+            "mixed-indirect-inline-assertion",
+            format!(
+                "import {{ colord, Colord }} from '../src/colord';\n\n{loud}test('t', () => {{\n  colord(10).isBig();\n  const result = colord(new Loud(10)).isBig();\n  expect(result).toBe(true);\n}});\n"
+            ),
+        ),
+        (
+            "mixed-indirect-bound-assertion",
+            format!(
+                "import {{ colord, Colord }} from '../src/colord';\n\n{loud}test('t', () => {{\n  colord(10).isBig();\n  const c = colord(new Loud(10));\n  const result = c.isBig();\n  expect(result).toBe(true);\n}});\n"
+            ),
+        ),
+    ];
+    for (label, test) in negative_cases {
+        let finding = finding(
+            &format!("factory-pass-through-matrix-{label}"),
+            COLORD,
+            &test,
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::NoStaticPath,
             "{label}: {finding:?}"
         );
     }

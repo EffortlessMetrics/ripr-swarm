@@ -1,6 +1,9 @@
 <!-- section: Fixed -->
-- TypeScript preview: a pass-through instance factory no longer relates a test
-  whose passed object can carry an overriding member, including an overriding
-  test-file subclass or `Object.create`; primitive inputs, exact fresh
-  instances, and subclasses shown to inherit the member unchanged keep their
-  reading (#21066).
+- TypeScript preview: pass-through instance factories now parse the passed
+  expression instead of matching text. Inputs that cannot pass `instanceof`
+  (literals, object and array literals, arithmetic, resolved constants and
+  literal-array loop items) keep credit, as do exact fresh instances and
+  subclasses shown to inherit the member unchanged; overriding subclasses,
+  prototype/object mutation shapes, and composed expressions that can yield
+  them do not, and one safe factory call no longer credits an assertion whose
+  own receiver is overriding (#21066).

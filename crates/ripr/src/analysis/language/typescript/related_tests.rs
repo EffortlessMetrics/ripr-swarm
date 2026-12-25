@@ -5375,6 +5375,30 @@ fn factory_built_method_call(
     }
     let masked = super::classifier::ts_mask_literals_and_comments(&test.body_text);
     let callees = owner_factory_callees(test, owner, &masked, alias_map, workspace_root);
+    let constructor_names =
+        constructor_names_for_method_owner(test, owner, alias_map, workspace_root);
+    let safe_constructors = pass_through_safe_constructor_names(test, owner, &constructor_names);
+    let factory_inputs = pass_through_factory_inputs(&callees);
+    let input_facts = PassThroughInputFacts {
+        safe_constructors: &safe_constructors,
+        constructor_names: &constructor_names,
+        factories: &factory_inputs,
+    };
+    // A safe factory call elsewhere in the test does not make an overriding
+    // asserted receiver discriminate the owner. Judge the asserted receiver
+    // by its own factory argument; when every asserted factory receiver is
+    // unsafe, no pass-through relation stands (#21066 review).
+    let (safe_asserted, unsafe_asserted) = pass_through_factory_assertion_safety(
+        test,
+        owner,
+        workspace_root,
+        &masked,
+        &callees,
+        input_facts,
+    );
+    if unsafe_asserted && !safe_asserted {
+        return false;
+    }
     if factory_receivers_for_callees(test, owner, &masked, &callees, alias_map, workspace_root)
         .iter()
         .any(|receiver| contains_member_call_name(&masked, receiver, &owner.name))
@@ -5391,15 +5415,14 @@ fn factory_built_method_call(
         .extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| matches!(extension, "ts" | "tsx" | "mts" | "cts"));
-    let constructor_names =
-        constructor_names_for_method_owner(test, owner, alias_map, workspace_root);
-    let safe_constructors = pass_through_safe_constructor_names(test, owner, &constructor_names);
     super::inline_new_receiver::contains_inline_factory_member_call(
         &masked,
         &callees,
         &owner.name,
         type_arguments,
-        |factory, args| pass_through_arguments_are_safe(&safe_constructors, factory, args),
+        |factory, args| {
+            pass_through_arguments_are_safe(test, owner, workspace_root, input_facts, factory, args)
+        },
     )
 }
 
@@ -5443,8 +5466,14 @@ fn factory_receivers_for_callees(
     let constructor_names =
         constructor_names_for_method_owner(test, owner, alias_map, workspace_root);
     let safe_constructors = pass_through_safe_constructor_names(test, owner, &constructor_names);
+    let factory_inputs = pass_through_factory_inputs(callees);
+    let input_facts = PassThroughInputFacts {
+        safe_constructors: &safe_constructors,
+        constructor_names: &constructor_names,
+        factories: &factory_inputs,
+    };
     factory_receiver_names(body, callees, |factory, args| {
-        pass_through_arguments_are_safe(&safe_constructors, factory, args)
+        pass_through_arguments_are_safe(test, owner, workspace_root, input_facts, factory, args)
     })
     .into_iter()
     .filter(|receiver| {
@@ -5654,12 +5683,34 @@ fn test_local_class_inherits_member(
         || test_local_class_inherits_member(test, owner, constructor_names, &fact.base, depth - 1)
 }
 
+/// `(spelling, pass-through position)` facts for every owner factory, in the
+/// form the input classifier uses to judge a nested factory call by its own
+/// argument.
+fn pass_through_factory_inputs(callees: &[FactoryCallee]) -> Vec<(String, Option<usize>)> {
+    callees
+        .iter()
+        .map(|callee| (callee.spelling.clone(), callee.pass_through_parameter))
+        .collect()
+}
+
+/// Constructor and factory facts one input judgment shares across every
+/// argument in a test.
+#[derive(Clone, Copy)]
+struct PassThroughInputFacts<'a> {
+    safe_constructors: &'a [String],
+    constructor_names: &'a [String],
+    factories: &'a [(String, Option<usize>)],
+}
+
 /// Whether the argument list of a factory call is safe at its pass-through
 /// position. A plain factory has no such position. A missing argument is
 /// `undefined`, so the guard cannot pass it through; a spread at or before
 /// the position makes the position unknown.
 fn pass_through_arguments_are_safe(
-    safe_constructors: &[String],
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    workspace_root: Option<&Path>,
+    input_facts: PassThroughInputFacts<'_>,
     factory: &FactoryCallee,
     args: &str,
 ) -> bool {
@@ -5677,125 +5728,89 @@ fn pass_through_arguments_are_safe(
     let Some(argument) = arguments.get(parameter) else {
         return true;
     };
-    pass_through_input_is_safe(safe_constructors, argument)
+    super::pass_through_input::input_is_safe(
+        test,
+        owner,
+        workspace_root,
+        input_facts.safe_constructors,
+        input_facts.constructor_names,
+        input_facts.factories,
+        argument,
+    )
 }
 
-/// `true` when `argument` cannot be an object whose own member overrides the
-/// owner's implementation: a primitive literal, or an inline construction of
-/// an established non-overriding class. Anything else fails closed.
-fn pass_through_input_is_safe(safe_constructors: &[String], argument: &str) -> bool {
-    let expression = transparent_expression(argument);
-    primitive_pass_through_input(expression)
-        || safe_constructors
-            .iter()
-            .any(|constructor| exact_new_expression(expression, constructor))
-}
-
-/// Strip wrappers that do not change the runtime value: parentheses,
-/// non-null assertions and `await`. Type casts are handled by the exact
-/// constructor parser so an invalid cast tail cannot make text disappear.
-fn transparent_expression(mut expression: &str) -> &str {
-    loop {
-        let trimmed = expression.trim();
-        if let Some(rest) = trimmed.strip_prefix("await")
-            && rest.chars().next().is_some_and(char::is_whitespace)
-        {
-            expression = rest;
-            continue;
-        }
-        if let Some(stripped) = trimmed.strip_suffix('!') {
-            expression = stripped;
-            continue;
-        }
-        if let Some(inner) = trimmed.strip_prefix('(') {
-            if let Some(close) = super::classifier::balanced_close_offset(inner) {
-                let tail = inner[close + 1..].trim();
-                if tail.is_empty()
-                    || tail == "!"
-                    || tail.starts_with("as ")
-                    || tail.starts_with("satisfies ")
-                {
-                    expression = &inner[..close];
-                    continue;
-                }
+/// Whether the assertions directly judge safe and/or unsafe pass-through
+/// factory receivers for this method. The scan covers an inline receiver in
+/// the asserted expression and a local authenticated as a factory receiver;
+/// each occurrence is judged by the argument list of its own factory call.
+fn pass_through_factory_assertion_safety(
+    test: &TypeScriptTest,
+    owner: &TypeScriptOwner,
+    workspace_root: Option<&Path>,
+    masked: &str,
+    callees: &[FactoryCallee],
+    input_facts: PassThroughInputFacts<'_>,
+) -> (bool, bool) {
+    let type_arguments = test
+        .file
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| matches!(extension, "ts" | "tsx" | "mts" | "cts"));
+    let bound_receivers = factory_receiver_bindings(masked, callees);
+    let mut safe_asserted = false;
+    let mut unsafe_asserted = false;
+    let mut scan_expression = |expression: &str| {
+        let expression_masked = super::classifier::ts_mask_literals_and_comments(expression);
+        for (factory, args) in super::inline_new_receiver::inline_factory_member_calls(
+            &expression_masked,
+            callees,
+            &owner.name,
+            type_arguments,
+        ) {
+            if pass_through_arguments_are_safe(
+                test,
+                owner,
+                workspace_root,
+                input_facts,
+                factory,
+                args,
+            ) {
+                safe_asserted = true;
+            } else {
+                unsafe_asserted = true;
             }
-            return trimmed;
         }
-        return trimmed;
-    }
-}
-
-/// `true` for a literal that is always a primitive value, which `instanceof`
-/// can never pass through.
-fn primitive_pass_through_input(expression: &str) -> bool {
-    matches!(expression, "true" | "false" | "null")
-        || expression.starts_with(['\'', '"', '`'])
-        || numeric_literal(expression)
-}
-
-fn numeric_literal(expression: &str) -> bool {
-    let unsigned = expression.strip_prefix(['+', '-']).unwrap_or(expression);
-    for (prefix, radix) in [
-        ("0x", 16),
-        ("0X", 16),
-        ("0b", 2),
-        ("0B", 2),
-        ("0o", 8),
-        ("0O", 8),
-    ] {
-        if let Some(digits) = unsigned.strip_prefix(prefix) {
-            return !digits.is_empty() && digits.chars().all(|ch| ch == '_' || ch.is_digit(radix));
+        for (receiver, factory, args) in &bound_receivers {
+            if !contains_member_call_name(&expression_masked, receiver, &owner.name) {
+                continue;
+            }
+            if pass_through_arguments_are_safe(
+                test,
+                owner,
+                workspace_root,
+                input_facts,
+                factory,
+                args,
+            ) {
+                safe_asserted = true;
+            } else {
+                unsafe_asserted = true;
+            }
         }
-    }
-    if let Some(digits) = unsigned.strip_suffix('n') {
-        return !digits.is_empty() && digits.chars().all(|ch| ch == '_' || ch.is_ascii_digit());
-    }
-    let mut digit = false;
-    let mut exponent = false;
-    for ch in unsigned.chars() {
-        match ch {
-            '0'..='9' => digit = true,
-            '_' | '.' => {}
-            'e' | 'E' => exponent = true,
-            '+' | '-' if exponent => {}
-            _ => return false,
+    };
+    for assertion in &test.assertions {
+        let Some(observed) = assertion.observed_expression.as_deref() else {
+            continue;
+        };
+        scan_expression(observed);
+        let bare = observed.trim();
+        if is_safe_javascript_identifier(bare)
+            && let Some(initializer) = super::classifier::single_local_initializer_text(test, bare)
+        {
+            scan_expression(&initializer);
         }
     }
-    digit
-}
-
-/// `true` when `expression` is exactly `new <constructor>(...)`, allowing
-/// constructor type arguments and a trailing non-null assertion or type cast.
-/// Chained calls, conditionals and every other tail are not exact.
-fn exact_new_expression(expression: &str, constructor: &str) -> bool {
-    let Some(after_new) = expression.strip_prefix("new") else {
-        return false;
-    };
-    if !after_new.chars().next().is_some_and(char::is_whitespace) {
-        return false;
-    }
-    let name_text = after_new.trim_start();
-    let Some(after_constructor) = name_text.strip_prefix(constructor) else {
-        return false;
-    };
-    if after_constructor
-        .chars()
-        .next()
-        .is_some_and(is_javascript_identifier_char)
-    {
-        return false;
-    }
-    let Some(after_types) = skip_type_arguments(after_constructor.trim_start()) else {
-        return false;
-    };
-    let Some(arguments) = after_types.trim_start().strip_prefix('(') else {
-        return false;
-    };
-    let Some(close) = super::classifier::balanced_close_offset(arguments) else {
-        return false;
-    };
-    let tail = arguments[close + 1..].trim();
-    tail.is_empty() || tail == "!" || tail.starts_with("as ") || tail.starts_with("satisfies ")
+    (safe_asserted, unsafe_asserted)
 }
 
 /// Locals the body binds exactly once to a bare factory call: `const box =
@@ -5808,6 +5823,21 @@ fn factory_receiver_names(
     callees: &[FactoryCallee],
     mut pass_through_arguments_safe: impl FnMut(&FactoryCallee, &str) -> bool,
 ) -> Vec<String> {
+    factory_receiver_bindings(body, callees)
+        .into_iter()
+        .filter(|(_, factory, args)| pass_through_arguments_safe(factory, args))
+        .map(|(name, _, _)| name)
+        .collect()
+}
+
+/// Every structurally authenticated local bound to a bare factory call, with
+/// its callee fact and argument text. Safety of the pass-through input is the
+/// caller's per-call judgment; collecting every binding first lets an
+/// assertion distinguish a safe receiver from an overriding one.
+fn factory_receiver_bindings<'b, 'c>(
+    body: &'b str,
+    callees: &'c [FactoryCallee],
+) -> Vec<(String, &'c FactoryCallee, &'b str)> {
     let writes = super::tests_extract::strict_identifier_writes(body);
     let mut receivers = Vec::new();
     for keyword in ["const", "let", "var"] {
@@ -5835,9 +5865,6 @@ fn factory_receiver_names(
             let Some((factory, args)) = initializer_bare_factory_call(initializer, callees) else {
                 continue;
             };
-            if !pass_through_arguments_safe(factory, args) {
-                continue;
-            }
             if !mentioned_only_in_declaring_block(body, body.len() - after.len(), name) {
                 continue;
             }
@@ -5846,8 +5873,13 @@ fn factory_receiver_names(
                 .map(|kw| word_declaration_count(body, kw, name))
                 .sum::<usize>();
             let written = writes.iter().filter(|(written, _)| written == name).count();
-            if declarations == 1 && written == 1 {
-                push_unique_string(&mut receivers, name.to_string());
+            if declarations == 1
+                && written == 1
+                && !receivers
+                    .iter()
+                    .any(|(seen, _, _): &(String, &FactoryCallee, &str)| seen == name)
+            {
+                receivers.push((name.to_string(), factory, args));
             }
         }
     }

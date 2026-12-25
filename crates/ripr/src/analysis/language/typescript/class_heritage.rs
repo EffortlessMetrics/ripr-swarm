@@ -23,9 +23,10 @@
 //! or its file can supply or replace a member without naming it as a plain
 //! identifier key: a decorator, a computed, string or numeric key, a static
 //! block, a constructor that returns a value, `this[...]`, `Object.assign(
-//! this`, a second declaration or a reassignment of the class name, or any
-//! mention in the file of `defineProperty`, `defineProperties`,
-//! `setPrototypeOf`, `__proto__` or `<Class>.prototype`. A class expression,
+//! this`, a `Reflect`/`Object` write whose first argument is `this`, a second
+//! declaration or a reassignment of the class name, or any mention in the file
+//! of `defineProperty`, `defineProperties`, `setPrototypeOf`, `__proto__` or
+//! `<Class>.prototype`. A class expression,
 //! a class nested in a function or namespace, and a mixin, call or member
 //! heritage (`extends mixin(Base)`, `extends ns.Base`) are not recorded.
 
@@ -189,7 +190,8 @@ pub(crate) fn class_heritage_facts(
             || super::tests_extract::identifier_written_strictly(source, base.name.as_str())
             || compact_source.contains(&format!("{name}.prototype"))
             || text.is_empty()
-            || super::instance_factories::this_written_without_a_name(text);
+            || super::instance_factories::this_written_without_a_name(text)
+            || intrinsic_write_targets_this(class);
         for element in &class.body.body {
             let (key, computed) = match element {
                 ClassElement::MethodDefinition(method) => {
@@ -263,6 +265,57 @@ pub(crate) fn class_heritage_facts(
         });
     }
     facts
+}
+
+/// `true` when a call inside the class writes or deletes instance members
+/// through a reflective intrinsic whose first argument is `this`. The AST walk
+/// makes whitespace and comments irrelevant; aliased intrinsics are outside
+/// this direct syntax rule.
+fn intrinsic_write_targets_this(class: &Class<'_>) -> bool {
+    use oxc_ast_visit::Visit;
+
+    struct Visitor {
+        found: bool,
+    }
+
+    impl<'a> Visit<'a> for Visitor {
+        fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+            if intrinsic_call_writes_this(call) {
+                self.found = true;
+            }
+            oxc_ast_visit::walk::walk_call_expression(self, call);
+        }
+    }
+
+    let mut visitor = Visitor { found: false };
+    visitor.visit_class(class);
+    visitor.found
+}
+
+fn intrinsic_call_writes_this(call: &oxc_ast::ast::CallExpression<'_>) -> bool {
+    let Some(target) = call
+        .arguments
+        .first()
+        .and_then(|argument| argument.as_expression())
+    else {
+        return false;
+    };
+    if !matches!(target.get_inner_expression(), Expression::ThisExpression(_)) {
+        return false;
+    }
+    let callee = call.callee.get_inner_expression();
+    [
+        ("Object", "assign"),
+        ("Object", "defineProperty"),
+        ("Object", "defineProperties"),
+        ("Object", "setPrototypeOf"),
+        ("Reflect", "set"),
+        ("Reflect", "defineProperty"),
+        ("Reflect", "deleteProperty"),
+        ("Reflect", "setPrototypeOf"),
+    ]
+    .iter()
+    .any(|(object, method)| callee.is_specific_member_access(object, method))
 }
 
 /// `true` when `constructor` holds a `return` that is not a bare `return;`.

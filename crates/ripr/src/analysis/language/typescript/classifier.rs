@@ -8001,6 +8001,13 @@ struct SingleLocalInitializer {
     name_start: usize,
 }
 
+/// The initializer text of a bare local, when it is the test body's single
+/// stable declaration of that local. Sibling relation gates use the same
+/// one-hop alias reading as the classifier's observation proof.
+pub(super) fn single_local_initializer_text(test: &TypeScriptTest, ident: &str) -> Option<String> {
+    single_local_initializer(test, ident).map(|declaration| declaration.initializer)
+}
+
 fn single_local_initializer(test: &TypeScriptTest, ident: &str) -> Option<SingleLocalInitializer> {
     let body = test.body_text.as_str();
     let body_bytes = body.as_bytes();

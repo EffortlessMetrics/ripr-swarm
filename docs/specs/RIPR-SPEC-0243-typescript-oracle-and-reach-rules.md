@@ -4486,17 +4486,30 @@ the masker.
     may be an instance of a subclass that overrides the member, so a factory
     with a guard refuses when its file writes `extends Class` anywhere, or
     mentions `hasInstance`. At the test's call site (2026-12-25, #21066), the
-    pass-through argument must also be statically shown not to carry an
-    overriding member: a missing argument, a primitive literal (`instanceof`
-    cannot pass it through), or an exact inline `new` of the owner's class or
-    of a subclass already shown to inherit the member unchanged. A
-    top-level test-file `extends` chain is followed under the same member and
-    opacity rules as a source-file subclass, so `class Quiet extends Colord
-    {}` keeps credit while `class Loud extends Colord { isBig() { ... } }`
-    refuses. `Object.create(...)`, an unknown or conditional value, a chained
-    construction, a spread that makes the pass-through position uncertain,
-    and an object binding stay unknown and refuse. The direct input
-    (`colord(10)`) and exact fresh-instance controls keep their reading.
+    pass-through argument is parsed as an expression rather than read by a
+    lexical prefix. Credit stands when the expression cannot pass the guard
+    (a primitive, template, arithmetic result, object or array literal whose
+    literal does not install `__proto__`) or when it is an exact `new` of the
+    owner's class or of a subclass shown to inherit the member unchanged.
+    Parentheses, `as`, `satisfies`, non-null and type assertions are
+    transparent; a singly initialized immutable constant, a file-level
+    constant, a loop over a literal array, and a nested owner factory call are
+    resolved the same way. A resolved constant whose object is written at the
+    asserted member or `__proto__`, through a computed member, or through a
+    reflective/object mutation intrinsic is not an immutable control and
+    refuses. A top-level test-file `extends` chain is followed
+    under the same member and opacity rules as a source-file subclass, so
+    `class Quiet extends Colord {}` keeps credit while `class Loud extends
+    Colord { isBig() { ... } }` refuses. A logical or conditional branch that
+    can yield an overriding or unresolved object refuses; `Object.create`,
+    `Object.assign`, `Object.setPrototypeOf`, a chained construction and a
+    spread that makes the pass-through position uncertain refuse. An
+    unresolved value keeps credit only when the test file has no visible way
+    to make an overriding object: no owner-extending or unresolved imported
+    class and no prototype/member mutation intrinsic. One safe factory call
+    in the test does not credit an assertion whose own factory receiver is
+    overriding. The direct input (`colord(10)`) and exact fresh-instance
+    controls keep their reading.
     A bodiless class method (a TypeScript overload signature, an `abstract`
     method, or a `declare class` member) defines nothing at runtime and is
     not an owner (#18442). The overloaded implementation is then the only

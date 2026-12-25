@@ -147,23 +147,43 @@ pub(super) fn contains_inline_factory_member_call(
     type_arguments: bool,
     mut pass_through_arguments_safe: impl FnMut(&FactoryCallee, &str) -> bool,
 ) -> bool {
+    inline_factory_member_calls(masked, callees, method_name, type_arguments)
+        .into_iter()
+        .any(|(callee, args)| pass_through_arguments_safe(callee, args))
+}
+
+/// Every inline `callee(args).method(...)` receiver in `masked`, with the
+/// callee fact and argument text for each occurrence. The member match is
+/// syntactic only; the caller judges each argument list on its own.
+pub(super) fn inline_factory_member_calls<'m, 'c>(
+    masked: &'m str,
+    callees: &'c [FactoryCallee],
+    method_name: &str,
+    type_arguments: bool,
+) -> Vec<(&'c FactoryCallee, &'m str)> {
     if method_name.is_empty() || !method_name.chars().all(is_javascript_identifier_char) {
-        return false;
+        return Vec::new();
     }
-    callees.iter().any(|callee| {
-        !callee.spelling.is_empty()
-            && masked
-                .match_indices(callee.spelling.as_str())
-                .any(|(at, _)| {
-                    inline_factory_receiver_end(masked, at, &callee.spelling, type_arguments)
-                        .is_some_and(|(end, args)| {
-                            pass_through_arguments_safe(callee, args)
-                                && masked[end..]
-                                    .strip_prefix(method_name)
-                                    .is_some_and(|tail| tail.starts_with('('))
-                        })
-                })
-    })
+    let mut calls = Vec::new();
+    for callee in callees {
+        if callee.spelling.is_empty() {
+            continue;
+        }
+        for (at, _) in masked.match_indices(callee.spelling.as_str()) {
+            let Some((end, args)) =
+                inline_factory_receiver_end(masked, at, &callee.spelling, type_arguments)
+            else {
+                continue;
+            };
+            if masked[end..]
+                .strip_prefix(method_name)
+                .is_some_and(|tail| tail.starts_with('('))
+            {
+                calls.push((callee, args));
+            }
+        }
+    }
+    calls
 }
 
 /// Longest type-argument list an inline factory call may carry; a longer one
