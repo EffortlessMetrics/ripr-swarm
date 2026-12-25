@@ -649,6 +649,42 @@ impl TsAliasMap {
         self.packages.resolve(specifier)
     }
 
+    /// The existing file a `paths` key maps `specifier` to with the extension
+    /// it is written with, for a file the compiler does not load
+    /// (`@/Counter.vue`). The first match wins without the proofs
+    /// [`Self::resolve`] needs: the answer only ever makes a finding unknown
+    /// (#20700).
+    pub(crate) fn exact_file(&self, specifier: &str) -> Option<PathBuf> {
+        self.projects().find_map(|project| {
+            let literal = project
+                .literal_entries
+                .get(specifier)
+                .map(|templates| (templates, None));
+            let glob = || {
+                project
+                    .glob_entries
+                    .iter()
+                    .filter_map(|entry| {
+                        let captured = match_glob(specifier, &entry.prefix, &entry.suffix)?;
+                        Some((entry.prefix.len(), &entry.templates, captured))
+                    })
+                    .max_by_key(|(prefix, _, _)| *prefix)
+                    .map(|(_, templates, captured)| (templates, Some(captured)))
+            };
+            let (templates, captured) = literal.or_else(glob)?;
+            templates.iter().find_map(|template| {
+                let expanded = match &captured {
+                    Some(captured) => template.replace('*', captured),
+                    None => template.clone(),
+                };
+                let file = project.anchored(&expanded.replace('\\', "/"))?;
+                std::fs::symlink_metadata(self.root.join(&file))
+                    .is_ok_and(|on_disk| on_disk.is_file())
+                    .then_some(file)
+            })
+        })
+    }
+
     /// Whether a `paths` key (exact or single-`*` pattern) owns `specifier`.
     /// The wrong-owner safeguard (`normalized_relative_import_module`,
     /// #12754 slice) consults this to withhold the root map when a nearer
