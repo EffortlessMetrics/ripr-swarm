@@ -12861,19 +12861,17 @@ fn classify_resolved_owner_once(
     // The rules above judge the tests that call the owner. A test of one of
     // its callers can notice the edit all the same (`g` returns `f(n) + 1`),
     // and that reach reads unknown, as it does when it is the only one.
-    let tested_caller_unknown = static_limit.is_none()
+    let callers_may_notice =
+        !context.tested_callers.is_empty() || context.cross_module_fan_in_limited;
+    let mut tested_caller_unknown = static_limit.is_none()
         && matches!(verdict.class, ExposureClass::WeaklyExposed)
-        && (ladder_exposed || returned_expression_unexercised || projected_read_hides_change)
-        && (!context.tested_callers.is_empty() || context.cross_module_fan_in_limited);
+        && (ladder_exposed
+            || returned_expression_unexercised
+            || projected_read_hides_change
+            || change_unseen.is_some())
+        && callers_may_notice;
     if tested_caller_unknown {
-        verdict.class = ExposureClass::StaticUnknown;
-        verdict.observe_state = StageState::Unknown;
-        verdict.discriminate_state = StageState::Unknown;
-        verdict.missing = vec![ts_tested_caller_summary(
-            &owner.name,
-            &context.tested_callers,
-            verdict.missing.first().map_or("", String::as_str),
-        )];
+        ts_leave_to_tested_callers(&mut verdict, &owner.name, &context.tested_callers);
     }
     // RIPR-SPEC-0246 rule 7: a setup hook that calls the owner outside every
     // test body. It reads an actionable gap, never a credit.
@@ -12952,6 +12950,10 @@ fn classify_resolved_owner_once(
         // for both defaults (`slugify("abc")` for a `lower` flag).
         if let Some(unseen) = unseen_by_tested_inputs() {
             verdict.missing = vec![unseen];
+            if callers_may_notice {
+                tested_caller_unknown = true;
+                ts_leave_to_tested_callers(&mut verdict, &owner.name, &context.tested_callers);
+            }
         } else {
             verdict.class = ExposureClass::Exposed;
             verdict.observe_state = StageState::Yes;
@@ -14258,6 +14260,19 @@ struct TsPostLadderContext<'a> {
     reexport_index: &'a ReExportIndex,
     alias_map: Option<&'a TsAliasMap>,
     workspace_root: Option<&'a Path>,
+}
+
+/// Reads `verdict` as unknown and names the tested callers before its own
+/// missing line.
+fn ts_leave_to_tested_callers(verdict: &mut TsLadderVerdict, owner: &str, callers: &[String]) {
+    verdict.class = ExposureClass::StaticUnknown;
+    verdict.observe_state = StageState::Unknown;
+    verdict.discriminate_state = StageState::Unknown;
+    verdict.missing = vec![ts_tested_caller_summary(
+        owner,
+        callers,
+        verdict.missing.first().map_or("", String::as_str),
+    )];
 }
 
 /// Missing-evidence line for an edit the owner's own tests do not notice,

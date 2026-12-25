@@ -402,3 +402,93 @@ it("f", () => {
         "through its callers (`g`)",
     )
 }
+
+/// One more accepted text.
+const LISTED: Edit = Edit {
+    source: r#"export function f(s: string) {
+  return @@;
+}
+"#,
+    old: r#"["a", "b"].includes(s)"#,
+    new: r#"["a", "b", "c"].includes(s)"#,
+};
+
+/// A default the tests apply.
+const DEFAULT: Edit = Edit {
+    source: r#"export function f(s: string, options: { upper?: boolean } = {}) {
+  const upper = @@;
+  return upper ? s.toUpperCase() : s;
+}
+"#,
+    old: "options.upper ?? false",
+    new: "options.upper ?? true",
+};
+
+/// No text the owner's own test writes shows the edit (#20427, #20429).
+#[test]
+fn an_input_that_hides_the_edit_steps_back_for_a_tested_caller() -> Result<(), String> {
+    assert_reads(
+        &[
+            (
+                "a text on neither list",
+                &LISTED,
+                r#"import { expect, it } from "vitest";
+import { f } from "./m";
+it("f", () => {
+  expect(f("abc")).toBe(false);
+});
+"#,
+                &[
+                    (
+                        "src/g.ts",
+                        r#"import { f } from "./m";
+export function g(s: string) {
+  return f(s) ? 1 : 2;
+}
+"#,
+                    ),
+                    (
+                        "src/g.test.ts",
+                        r#"import { expect, it } from "vitest";
+import { g } from "./g";
+it("g", () => {
+  expect(g("c")).toBe(2);
+});
+"#,
+                    ),
+                ],
+            ),
+            (
+                "a default no digit shows",
+                &DEFAULT,
+                r#"import { expect, it } from "vitest";
+import { f } from "./m";
+it("f", () => {
+  expect(f("1")).toBe("1");
+});
+"#,
+                &[
+                    (
+                        "src/g.ts",
+                        r#"import { f } from "./m";
+export function g(s: string) {
+  return f(s) + "!";
+}
+"#,
+                    ),
+                    (
+                        "src/g.test.ts",
+                        r#"import { expect, it } from "vitest";
+import { g } from "./g";
+it("g", () => {
+  expect(g("a")).toBe("a!");
+});
+"#,
+                    ),
+                ],
+            ),
+        ],
+        "static_unknown",
+        "through its callers (`g`)",
+    )
+}
