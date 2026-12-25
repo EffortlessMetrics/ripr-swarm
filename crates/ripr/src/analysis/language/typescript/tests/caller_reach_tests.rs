@@ -197,5 +197,19 @@ fn the_test_named_after_the_module_is_preferred() -> Result<(), String> {
             ("test/persist.async.test.ts", TEST_PERSIST),
         ],
         "`test/persist.async.test.ts` uses `persist`",
+    )?;
+    // Another test of the file has a local of the same name.
+    let local = format!(
+        "{TEST_PERSIST}it(\"is local\", () => {{\n  const persist = 1;\n  expect(persist).toBe(1);\n}});\n"
+    );
+    reached(
+        "reach-prefixed-suite",
+        "src/persist.ts",
+        &[
+            ("src/persist.ts", source),
+            ("test/devtools.test.ts", TEST_PERSIST),
+            ("test/persistAsync.test.ts", &local),
+        ],
+        "`test/persistAsync.test.ts` uses `persist`",
     )
 }

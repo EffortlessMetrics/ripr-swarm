@@ -29,6 +29,7 @@ use super::types::{TypeScriptOwner, TypeScriptTest};
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
+use oxc_syntax::scope::ScopeFlags;
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -78,7 +79,8 @@ struct Uses {
     names: BTreeSet<String>,
     /// Property names read or called on anything.
     properties: BTreeSet<String>,
-    /// Names bound inside the code, which hide the module's own.
+    /// Names the function or block being read binds, which hide the ones
+    /// around it.
     bound: BTreeSet<String>,
     /// Members read on `this`.
     this: BTreeSet<String>,
@@ -222,7 +224,13 @@ impl<'a> CallerReachIndex<'a> {
             // The suite of the owner's own module says the most.
             let named = tests
                 .iter()
-                .position(|file| file_stem(file).split('.').next() == Some(stem.as_str()));
+                .position(|file| file_stem(file).split('.').next() == Some(stem.as_str()))
+                // `persistAsync.test.ts`
+                .or_else(|| {
+                    tests
+                        .iter()
+                        .position(|file| file_stem(file).starts_with(&stem))
+                });
             if !tests.is_empty() {
                 return Some(CallerReach {
                     caller: shown(&place),
@@ -596,7 +604,7 @@ impl ModuleNames {
                     self.declarations.push(Declared {
                         name: id.name.to_string(),
                         uses: uses_of(|uses| {
-                            uses.visit_function(function, oxc_syntax::scope::ScopeFlags::empty());
+                            uses.visit_function(function, ScopeFlags::empty());
                         }),
                         ..Declared::default()
                     });
@@ -804,15 +812,22 @@ impl Uses {
     fn add(&mut self, other: Self) {
         self.names.extend(other.names);
         self.properties.extend(other.properties);
-        self.bound.extend(other.bound);
         self.this.extend(other.this);
+    }
+
+    /// Reads a function or block with names of its own.
+    fn inside(&mut self, read: impl FnOnce(&mut Self)) {
+        let outer = std::mem::take(&mut self.bound);
+        let names = std::mem::take(&mut self.names);
+        read(self);
+        let own = std::mem::replace(&mut self.bound, outer);
+        self.names.retain(|name| !own.contains(name));
+        self.names.extend(names);
     }
 
     /// Whether one of `locals` is used, and `member` of something.
     fn has(&self, locals: &[String], member: Option<&str>) -> bool {
-        locals
-            .iter()
-            .any(|local| self.names.contains(local) && !self.bound.contains(local))
+        locals.iter().any(|local| self.names.contains(local))
             && member.is_none_or(|member| self.properties.contains(member))
     }
 }
@@ -821,6 +836,21 @@ impl Uses {
 impl<'a> Visit<'a> for Uses {
     fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
         self.names.insert(name.name.to_string());
+    }
+
+    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        if let Some(name) = function.id.as_ref().filter(|_| function.is_declaration()) {
+            self.bound.insert(name.name.to_string());
+        }
+        self.inside(|uses| walk::walk_function(uses, function, flags));
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        self.inside(|uses| walk::walk_arrow_function_expression(uses, arrow));
+    }
+
+    fn visit_block_statement(&mut self, block: &BlockStatement<'a>) {
+        self.inside(|uses| walk::walk_block_statement(uses, block));
     }
 
     fn visit_binding_identifier(&mut self, name: &BindingIdentifier<'a>) {
