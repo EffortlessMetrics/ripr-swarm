@@ -393,3 +393,75 @@ fn a_method_std_does_not_give_the_receiver_is_a_trait_of_another_file() -> Resul
     }
     Ok(())
 }
+
+#[test]
+fn a_literal_type_or_attribute_that_changes_the_run_is_heeded() -> Result<(), String> {
+    let owner = |signature, changed, baseline| Owner {
+        prelude: "",
+        module: "",
+        signature,
+        changed,
+        baseline,
+    };
+    // The baseline's sum passes 128 on the way to 127 and panics.
+    check_class(
+        &owner(
+            "(n: usize) -> i8",
+            "[127, 1, -1, 2].iter().skip(n).take(1).sum()",
+            "[127, 1, -1, 2].iter().skip(n).take(3).sum()",
+        ),
+        "assert_eq!(f(0), 127);",
+        "exposed",
+    )?;
+    // The compiler leaves the first `7` out.
+    check_class(
+        &owner(
+            "(v: &[i32]) -> Option<i32>",
+            "v.iter().copied().nth(3)",
+            "v.iter().copied().nth(2)",
+        ),
+        "assert_eq!(f(&[0, 0, #[cfg(any())] 7, 7, 8]), Some(8));",
+        "exposed",
+    )?;
+    // No array of one item tells the two apart.
+    check_class(
+        &owner(
+            "(v: &[i32; 1]) -> Vec<i32>",
+            "v.iter().copied().take(3).collect()",
+            "v.iter().copied().take(2).collect()",
+        ),
+        "assert_eq!(f(&[7]), vec![7]);",
+        "exposed",
+    )?;
+    // The alias hides what `collect` builds, not that both build the same.
+    let mut alias = owner(
+        "(v: &[i32]) -> Out",
+        "v.iter().copied().take(3).collect()",
+        "v.iter().copied().take(2).collect()",
+    );
+    alias.prelude = "pub type Out = std::collections::BTreeSet<i32>;\n";
+    check_class(&alias, "assert_eq!(f(&[1]), [1].into());", "weakly_exposed")?;
+    expect_pairs(&[
+        (
+            "(v: &[&str]) -> String",
+            "v.iter().copied().take(3).collect()",
+            "v.iter().copied().take(2).collect()",
+            "f(&[\"a\", \"b\", \"\"]), \"ab\"",
+            "f(&[\"a\", \"b\", \"c\"]), \"abc\"",
+        ),
+        (
+            "(n: u64) -> Option<u64>",
+            "n.checked_div(200_000)",
+            "n.checked_div(100_000)",
+            "f(10), Some(0)",
+            "f(100_000), Some(0)",
+        ),
+        (
+            "(o: Option<&str>) -> String",
+            "o.unwrap_or(\"170141183460469231731687303715884105727\").to_string()",
+            "o.unwrap_or(\"170141183460469231731687303715884105726\").to_string()",
+            "f(Some(\"a\")), \"a\"",
+            "f(None), \"170141183460469231731687303715884105727\"",
+        ),
+    ])
+}

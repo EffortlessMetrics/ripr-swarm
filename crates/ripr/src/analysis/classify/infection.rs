@@ -1462,10 +1462,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                             owner,
                             (before, &probe.expression),
                             related_tests,
-                            || {
-                                let file = index.files().get(&owner.file)?;
-                                Some(&*file.data().source)
-                            },
+                            |path| Some(&*index.files().get(path)?.data().source),
                         )
                         .then_some(crate::analysis::test_grip_evidence::InvisibilityReason::SameValueAtEveryAssertedInput)
                     })

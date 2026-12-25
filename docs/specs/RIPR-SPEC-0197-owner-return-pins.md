@@ -5764,7 +5764,9 @@ equal-value summary, when all of the following hold:
 1. The owner is a free or associated function without a receiver, not `async`
    and without type parameters. Its parameters are integers up to 64 bits,
    `bool`, `char`, `str`, `String`, and slices, arrays, `Vec` or `Option` of
-   those, by value or by shared reference.
+   those, by value or by shared reference. An array type keeps its length,
+   which must be a literal. The return type decides what a bare `collect()`
+   builds. A target other than `Vec` or `String` is compared by its items.
 2. Its body is plain immutable `let` statements and a tail made of literals,
    comparisons, `Some`/`Ok`/`Err`, `String::from`, `vec!`, `format!`,
    one-parameter closures and a listed set of integer, `char`, text, slice,
@@ -5780,15 +5782,20 @@ equal-value summary, when all of the following hold:
 3. Every mention of the owner in the code of every related test that names it
    is a call whose arguments are literals, `vec!` or array expressions,
    listed conversions, or names one immutable `let` binds to such a value.
+   An attribute on any part of an argument or of the owner's body stops the
+   reading, since `#[cfg]` can take that part out.
 4. Both versions return the same value at each of those calls.
 5. A sample input, built from the parameter types and from the lengths,
    characters and texts both versions spell, makes them return different
    values. An equivalent rewrite (`{:4}` to `{:>4}` for an integer) has none
-   and keeps its reading.
-6. The owner's file does not redefine a name the reading takes from std, and
-   declares no trait with a method the owner's body calls.
+   and keeps its reading. For a `collect` whose target is not read, the values
+   must differ in a set or a map of the items too.
+6. Neither the owner's file nor a file of those tests redefines a name the
+   reading takes from std, uses `#[macro_use]`, or declares a trait with a
+   method the owner's or the test's body calls.
 
-A value that may panic or overflow, a float, a pointer-sized integer outside
+A value that may panic or overflow, at any step of a `sum` or `product` too, a
+float, a pointer-sized integer outside
 the range a 32-bit target holds, and any other method or expression leave the
 finding as it was. A trait from another file that gives a type a method std
 already gives it is not looked for. Conditions 2 and 5 of the reading above

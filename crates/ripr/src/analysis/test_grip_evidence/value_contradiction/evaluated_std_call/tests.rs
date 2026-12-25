@@ -222,6 +222,11 @@ fn only_a_change_some_input_shows_is_read() {
             "v.iter().take(300).count()",
             "v.iter().take(200).count()",
         ),
+        (
+            "(v: &[i32]) -> BTreeSet<i32>",
+            "v.iter().copied().take(3).collect()",
+            "v.iter().copied().take(2).collect()",
+        ),
         ("(s: &str)", "s.trim_matches('#')", "s.trim_matches('%')"),
         (
             "(s: &str)",
@@ -234,6 +239,23 @@ fn only_a_change_some_input_shows_is_read() {
             "s.replacen(\"--\", \"+\", n)",
         ),
         ("(o: Option<u8>)", "o.unwrap_or(3)", "o.unwrap_or(4)"),
+        // Samples read a literal's value, not its digits.
+        (
+            "(n: u64)",
+            "n.checked_div(100_000)",
+            "n.checked_div(200_000)",
+        ),
+        (
+            "(n: u64)",
+            "n.checked_div(0x186A0)",
+            "n.checked_div(0x30D40)",
+        ),
+        // The largest integer has no upper neighbour.
+        (
+            "(o: Option<&str>)",
+            "o.unwrap_or(\"170141183460469231731687303715884105727\")",
+            "o.unwrap_or(\"170141183460469231731687303715884105726\")",
+        ),
     ] {
         assert!(separates(signature, changed, unchanged), "{changed}");
     }
@@ -241,6 +263,18 @@ fn only_a_change_some_input_shows_is_read() {
         ("(n: i32)", "format!(\"{:>4}\", n)", "format!(\"{:4}\", n)"),
         ("(v: &[i32])", "v.len()", "v.iter().count()"),
         ("(s: &str)", "s.trim()", "s.trim_start().trim_end()"),
+        // A set, which this target may be, keeps no order.
+        (
+            "(v: &[i32]) -> BTreeSet<i32>",
+            "v.iter().copied().rev().collect()",
+            "v.iter().copied().collect()",
+        ),
+        // One item is all this array ever holds.
+        (
+            "(v: &[i32; 1])",
+            "v.iter().take(2).count()",
+            "v.iter().take(3).count()",
+        ),
     ] {
         assert!(!separates(signature, changed, unchanged), "{changed}");
     }
@@ -256,6 +290,9 @@ fn a_file_that_redefines_a_std_name_is_not_read() {
         "struct String;",
         "trait Rep { fn repeat(self, n: usize) -> String; }",
         "#![no_implicit_prelude]",
+        "#[macro_use] extern crate other;",
+        "macro_rules! vec { () => {}; }",
+        "use other::pack as vec;",
         "fn broken( {",
     ] {
         assert!(rebinds_a_read_name(source, body), "{source}");
@@ -270,4 +307,54 @@ fn a_file_that_redefines_a_std_name_is_not_read() {
     ] {
         assert!(!rebinds_a_read_name(source, body), "{source}");
     }
+}
+
+#[test]
+fn the_return_type_decides_what_a_bare_collect_builds() {
+    let words = "[\"ab\", \"\", \"c\"]";
+    let body = "v.iter().copied().take(2).collect()";
+    assert_eq!(value("(v: &[&str]) -> String", body, &[words]), text("ab"));
+    // Another target compares by its items, whatever it builds of them.
+    let set = |body: &str| value("(v: &[&str]) -> BTreeSet<&str>", body, &["[\"ab\"]"]);
+    assert!(set(body).is_some());
+    assert_eq!(set(body), set("v.iter().copied().take(3).collect()"));
+    assert_ne!(set(body), set("v.iter().copied().take(0).collect()"));
+}
+
+#[test]
+fn a_reduction_that_overflows_on_the_way_has_no_value() {
+    let sum = |tail: &str| {
+        value(
+            "(n: usize) -> i8",
+            &format!("[127, 1, -1, 2].iter().skip(n).take(3).{tail}"),
+            &["0"],
+        )
+    };
+    // The end is 127, one step before it is 128.
+    assert_eq!(sum("sum::<i8>()"), None);
+    // Without a written type the step's bound is unknown.
+    assert_eq!(sum("sum()"), None);
+    assert_eq!(
+        value("(v: &[i8]) -> i8", "v.iter().sum()", &["[127, -1, 1]"]),
+        Some(int(127))
+    );
+    assert_eq!(
+        value("(v: &[i8]) -> i8", "v.iter().sum()", &["[127, 1, -1]"]),
+        None
+    );
+}
+
+#[test]
+fn an_array_parameter_keeps_its_length() {
+    let read = |argument: &str| value("(v: &[i32; 2]) -> usize", "v.len()", &[argument]);
+    assert_eq!(read("[7, 8]"), Some(int(2)));
+    assert_eq!(read("[7]"), None);
+    assert!(Version::read("fn f(v: [i32; N]) -> usize { v.len() }").is_none());
+}
+
+#[test]
+fn an_expression_with_an_attribute_is_not_read() {
+    assert!(parse_expression("&[0, 7, 8]").is_some());
+    assert!(parse_expression("&[0, #[cfg(any())] 7, 8]").is_none());
+    assert!(Version::read("fn f(n: i32) -> i32 { #[cfg(any())] { 1 } }").is_none());
 }

@@ -26,10 +26,11 @@ use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use crate::analysis::value_resolution::test_has_one_immutable_let_before;
 use ra_ap_syntax::{
-    AstNode, AstToken,
+    AstNode, AstToken, SyntaxNode,
     ast::{self, HasArgList, HasAttrs, HasGenericArgs, HasGenericParams, HasModuleItem, HasName},
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 /// Expressions and test bindings nested deeper than this are not read.
 const MAX_DEPTH: usize = 32;
@@ -45,13 +46,13 @@ const INTEGER_TYPES: [&str; 10] = [
 
 /// Whether no related test can see the change because the owner, which passes
 /// values through std methods or `format!`, returns the same value on both
-/// versions at every call the tests make. `owner_file` is the source of the
-/// file that holds the owner; it is asked for last.
+/// versions at every call the tests make. `source` gives the text of an
+/// indexed file; it is asked for last, for the owner's file and the tests'.
 pub(in crate::analysis) fn std_call_change_is_invisible<'s>(
     owner: &FunctionSummary,
     (before, after): (&str, &str),
     tests: &[&TestSummary],
-    owner_file: impl FnOnce() -> Option<&'s str>,
+    source: impl Fn(&Path) -> Option<&'s str>,
 ) -> bool {
     let current = owner.body.as_str();
     if before == after || current.matches(after).count() != 1 {
@@ -77,7 +78,9 @@ pub(in crate::analysis) fn std_call_change_is_invisible<'s>(
             value.is_some() && value == unchanged.at(arguments)
         })
         && some_input_separates(&changed, &unchanged, &[current, &baseline])
-        && owner_file().is_some_and(|source| !rebinds_a_read_name(source, current))
+        && std::iter::once((&owner.file, current))
+            .chain(tests.iter().map(|test| (&test.file, test.body.as_str())))
+            .all(|(file, body)| source(file).is_some_and(|text| !rebinds_a_read_name(text, body)))
 }
 
 /// One evaluated value. References are transparent: `&[1]` and `vec![1]` are
@@ -99,6 +102,47 @@ enum StdValue {
     Maybe(Option<Box<StdValue>>),
     /// `Ok(..)` or `Err(..)`.
     Outcome(bool, Box<StdValue>),
+}
+
+impl StdValue {
+    /// Whether two results stay different in any collection a bare `collect`
+    /// may build: a set drops repeats and order, a map keeps one value a key,
+    /// a `String` joins the items.
+    fn stays_apart_from(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Collected(these), Self::Collected(those)) => {
+                let lacks = |these: &[Self], those: &[Self]| {
+                    those
+                        .iter()
+                        .any(|item| !these.iter().any(|kept| kept.key() == item.key()))
+                };
+                let joined = methods::concatenated(these);
+                (lacks(these, those) || lacks(those, these))
+                    && (joined.is_none() || joined != methods::concatenated(those))
+            }
+            (Self::Maybe(Some(this)), Self::Maybe(Some(that))) => this.stays_apart_from(that),
+            (Self::Outcome(ok, this), Self::Outcome(also, that)) if ok == also => {
+                this.stays_apart_from(that)
+            }
+            (Self::List(these), Self::List(those)) | (Self::Tuple(these), Self::Tuple(those))
+                if these.len() == those.len() =>
+            {
+                these
+                    .iter()
+                    .zip(those)
+                    .any(|(this, that)| this.stays_apart_from(that))
+            }
+            _ => self != other,
+        }
+    }
+
+    /// What a map would file this item under.
+    fn key(&self) -> &Self {
+        match self {
+            Self::Tuple(items) if items.len() == 2 => &items[0],
+            _ => self,
+        }
+    }
 }
 
 /// An integer with its type, `None` while only unsuffixed literals are
@@ -154,7 +198,8 @@ enum Shape {
     Bool,
     Char,
     Text,
-    List(Box<Shape>),
+    /// A list, with its length when an array type fixes it.
+    List(Box<Shape>, Option<usize>),
     Maybe(Box<Shape>),
     /// `_`.
     Inferred,
@@ -168,8 +213,16 @@ impl Shape {
             ast::Type::RefType(reference) if reference.mut_token().is_none() => {
                 Self::of(&reference.ty()?)
             }
-            ast::Type::SliceType(slice) => Some(Self::List(Box::new(Self::of(&slice.ty()?)?))),
-            ast::Type::ArrayType(array) => Some(Self::List(Box::new(Self::of(&array.ty()?)?))),
+            ast::Type::SliceType(slice) => {
+                Some(Self::List(Box::new(Self::of(&slice.ty()?)?), None))
+            }
+            ast::Type::ArrayType(array) => {
+                let ast::Expr::Literal(length) = array.const_arg()?.expr()? else {
+                    return None;
+                };
+                let length = methods::count(&literal_value(&length)?)?;
+                Some(Self::List(Box::new(Self::of(&array.ty()?)?), Some(length)))
+            }
             ast::Type::PathType(path) => {
                 let path = path.path()?;
                 if path.qualifier().is_some() {
@@ -196,7 +249,7 @@ impl Shape {
                 };
                 let inner = Box::new(Self::of(&argument.ty()?)?);
                 match name.as_str() {
-                    "Vec" => Some(Self::List(inner)),
+                    "Vec" => Some(Self::List(inner, None)),
                     "Option" => Some(Self::Maybe(inner)),
                     _ => None,
                 }
@@ -217,7 +270,11 @@ impl Shape {
             (Self::Bool, value @ StdValue::Bool(_))
             | (Self::Char, value @ StdValue::Char(_))
             | (Self::Text, value @ StdValue::Text(_)) => Some(value),
-            (Self::List(inner), StdValue::List(items) | StdValue::Collected(items)) => items
+            (Self::Text, StdValue::Collected(items)) => {
+                methods::concatenated(&items).map(StdValue::Text)
+            }
+            (Self::List(_, Some(length)), StdValue::List(items)) if items.len() != *length => None,
+            (Self::List(inner, _), StdValue::List(items) | StdValue::Collected(items)) => items
                 .into_iter()
                 .map(|item| inner.hold(item))
                 .collect::<Option<Vec<_>>>()
@@ -234,6 +291,8 @@ impl Shape {
 /// One version of an owner: a plain function of values this module reads.
 struct Version {
     parameters: Vec<(String, Shape)>,
+    /// The declared return type, when it is one this module reads.
+    returned: Option<Shape>,
     body: ast::BlockExpr,
 }
 
@@ -255,7 +314,11 @@ impl Version {
             return None;
         }
         let list = function.param_list()?;
-        if list.self_param().is_some() {
+        let body = function.body()?;
+        if list.self_param().is_some()
+            || has_attribute(list.syntax())
+            || has_attribute(body.syntax())
+        {
             return None;
         }
         let parameters = list
@@ -269,7 +332,10 @@ impl Version {
             .collect::<Option<Vec<_>>>()?;
         Some(Self {
             parameters,
-            body: function.body()?,
+            returned: function
+                .ret_type()
+                .and_then(|returned| Shape::of(&returned.ty()?)),
+            body,
         })
     }
 
@@ -282,7 +348,8 @@ impl Version {
     }
 
     /// What this version returns at `arguments`, already held to the declared
-    /// parameter types.
+    /// parameter types. The return type decides what a bare `collect` builds
+    /// and how wide a bare integer is.
     fn at(&self, arguments: &[StdValue]) -> Option<StdValue> {
         let names = self
             .parameters
@@ -290,7 +357,11 @@ impl Version {
             .map(|(name, _)| name.clone())
             .zip(arguments.iter().cloned())
             .collect();
-        block_value(&self.body, &Names::Bound(names), 0)
+        let value = block_value(&self.body, &Names::Bound(names), 0)?;
+        match &self.returned {
+            Some(shape) => shape.hold(value),
+            None => Some(value),
+        }
     }
 }
 
@@ -361,14 +432,24 @@ impl Names<'_> {
     }
 }
 
-/// `text` as one expression, held to the parser's nesting budget.
+/// Whether anything under `node` carries an attribute. A `#[cfg]` can take an
+/// array element or an argument out.
+fn has_attribute(node: &SyntaxNode) -> bool {
+    node.descendants()
+        .any(|node| ast::Attr::can_cast(node.kind()))
+}
+
+/// `text` as one expression without attributes, held to the parser's nesting
+/// budget.
 fn parse_expression(text: &str) -> Option<ast::Expr> {
-    parse_clean_source_file_memoized(&format!("fn ripr_operand() {{ let _ = {text}\n; }}"))?
-        .tree()
-        .syntax()
-        .descendants()
-        .find_map(ast::LetStmt::cast)?
-        .initializer()
+    let expression =
+        parse_clean_source_file_memoized(&format!("fn ripr_operand() {{ let _ = {text}\n; }}"))?
+            .tree()
+            .syntax()
+            .descendants()
+            .find_map(ast::LetStmt::cast)?
+            .initializer()?;
+    (!has_attribute(expression.syntax())).then_some(expression)
 }
 
 /// The arguments of every call `test` makes to `owner`, held to the owner's
@@ -673,7 +754,7 @@ fn some_input_separates(changed: &Version, unchanged: &Version, texts: &[&str]) 
             })
             .collect();
         match (changed.at(&arguments), unchanged.at(&arguments)) {
-            (Some(changed), Some(unchanged)) => changed != unchanged,
+            (Some(changed), Some(unchanged)) => changed.stays_apart_from(&unchanged),
             _ => false,
         }
     })
@@ -692,12 +773,6 @@ impl Literals {
             texts: BTreeSet::new(),
         };
         for source in sources {
-            // Digits inside a format string are widths and precisions.
-            literals.integers.extend(
-                source
-                    .split(|character: char| !character.is_ascii_digit())
-                    .filter_map(|digits| digits.parse::<i128>().ok()),
-            );
             let Some(parse) = parse_clean_source_file_memoized(source) else {
                 continue;
             };
@@ -707,7 +782,20 @@ impl Literals {
                 .descendants_with_tokens()
                 .filter_map(|element| element.into_token())
             {
-                if let Some(text) = ast::String::cast(token.clone()) {
+                if let Some(number) = ast::IntNumber::cast(token.clone()) {
+                    literals.integers.extend(
+                        number
+                            .value()
+                            .ok()
+                            .and_then(|value| i128::try_from(value).ok()),
+                    );
+                } else if let Some(text) = ast::String::cast(token.clone()) {
+                    // Digits inside a format string are widths and precisions.
+                    literals.integers.extend(
+                        text.text()
+                            .split(|character: char| !character.is_ascii_digit())
+                            .filter_map(|digits| digits.parse::<i128>().ok()),
+                    );
                     literals
                         .texts
                         .extend(text.value().ok().map(|text| text.into_owned()));
@@ -721,11 +809,19 @@ impl Literals {
         literals
     }
 
+    /// Each spelled integer and its neighbours.
+    fn around_integers(&self) -> impl Iterator<Item = i128> {
+        self.integers
+            .iter()
+            .flat_map(|at| [at.checked_sub(1), Some(*at), at.checked_add(1)])
+            .flatten()
+    }
+
     fn samples(&self, shape: &Shape) -> Vec<StdValue> {
         let lengths = || {
             [0, 1, 2, 3]
                 .into_iter()
-                .chain(self.integers.iter().flat_map(|at| [at - 1, *at, at + 1]))
+                .chain(self.around_integers())
                 .filter_map(|length| usize::try_from(length).ok())
                 .filter(|length| *length <= MAX_LENGTH)
                 .collect::<BTreeSet<_>>()
@@ -733,7 +829,7 @@ impl Literals {
         match shape {
             Shape::Int(ty) => [0, 1, -1, 2, 3, 5, 7, 10, 60, 100, 255, 1000, 65536]
                 .into_iter()
-                .chain(self.integers.iter().flat_map(|at| [at - 1, *at, at + 1]))
+                .chain(self.around_integers())
                 .collect::<BTreeSet<_>>()
                 .into_iter()
                 .filter_map(|value| Integer::new(value, Some(ty)).map(StdValue::Int))
@@ -758,7 +854,7 @@ impl Literals {
                     .map(|length| ('a'..='z').cycle().take(length).collect::<String>());
                 spelled.chain(sized).map(StdValue::Text).collect()
             }
-            Shape::List(item) => {
+            Shape::List(item, length) => {
                 let items: Vec<StdValue> = match &**item {
                     Shape::Int(ty) => (1..)
                         .take(MAX_LENGTH)
@@ -770,6 +866,12 @@ impl Literals {
                     item => self.samples(item),
                 };
                 let cycled = |length: usize| items.iter().cycle().take(length).cloned().collect();
+                if let Some(length) = length {
+                    return (*length <= MAX_LENGTH)
+                        .then(|| StdValue::List(cycled(*length)))
+                        .into_iter()
+                        .collect();
+                }
                 let mut lists: Vec<StdValue> = lengths()
                     .into_iter()
                     .map(|length| StdValue::List(cycled(length)))
@@ -789,10 +891,10 @@ impl Literals {
     }
 }
 
-/// Whether the owner's file gives another meaning to something the evaluation
-/// reads by its spelling: a std type, constructor or macro declared in the file
-/// or imported from outside std, or a trait of the file that declares a method
-/// the owner's `body` calls. A file that does not parse cannot show that it
+/// Whether a file gives another meaning to something the evaluation reads by
+/// its spelling in `body`: a std type, constructor or macro declared in the
+/// file or imported from outside std, a `#[macro_use]` that may bring such a
+/// macro in, or a trait of the file that declares a method `body` calls. A file that does not parse cannot show that it
 /// does not.
 fn rebinds_a_read_name(source: &str, body: &str) -> bool {
     const READ_NAMES: [&str; 13] = [
@@ -804,6 +906,7 @@ fn rebinds_a_read_name(source: &str, body: &str) -> bool {
     };
     let read = |name: &str| READ_NAMES.contains(&name);
     source.contains("no_implicit_prelude")
+        || source.contains("macro_use")
         || parse.tree().syntax().descendants().any(|node| {
             if let Some(leaf) = ast::UseTree::cast(node.clone()) {
                 if let Some(rename) = leaf.rename() {

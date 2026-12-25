@@ -72,10 +72,16 @@ pub(super) fn with_type_argument(
     };
     let shape = super::Shape::of(&argument.ty()?);
     match (name, shape) {
-        ("collect", Some(super::Shape::Text)) => concatenated(&items).map(StdValue::Text),
-        ("collect", Some(shape @ super::Shape::List(_))) => shape.hold(StdValue::List(items)),
+        ("collect", Some(shape @ (super::Shape::Text | super::Shape::List(_, None)))) => {
+            shape.hold(StdValue::Collected(items))
+        }
         ("collect", _) => Some(StdValue::Collected(items)),
         ("sum" | "product", Some(shape @ super::Shape::Int(_))) => {
+            // Every step of the reduction is held to its type, not only the end.
+            let items = items
+                .into_iter()
+                .map(|item| shape.hold(item))
+                .collect::<Option<Vec<_>>>()?;
             shape.hold(method_value(name, StdValue::Iter(items), Vec::new())?)
         }
         _ => None,
@@ -394,7 +400,7 @@ fn text_method(name: &str, text: String, arguments: &[StdValue]) -> Option<StdVa
 }
 
 /// The items as one text: what `concat` and a collect into `String` build.
-fn concatenated(items: &[StdValue]) -> Option<String> {
+pub(super) fn concatenated(items: &[StdValue]) -> Option<String> {
     items
         .iter()
         .map(|item| match item {
@@ -524,18 +530,26 @@ fn iterator_method(name: &str, items: Vec<StdValue>, arguments: Vec<StdValue>) -
     }
 }
 
-/// The sum or the product of integers, each step inside their type.
+/// The sum or the product of integers, each step inside their type. Items of
+/// which none has a known type have no value: where a step overflows is unknown.
 fn total(sum: bool, items: &[StdValue]) -> Option<StdValue> {
+    let ty = items.iter().find_map(|item| match item {
+        StdValue::Int(item) => item.ty,
+        _ => None,
+    });
+    if ty.is_none() && !items.is_empty() {
+        return None;
+    }
     let mut total = Integer {
         value: i128::from(!sum),
-        ty: None,
+        ty,
     };
     for item in items {
         let StdValue::Int(item) = item else {
             return None;
         };
         let operation = if sum { "add" } else { "mul" };
-        total = Integer::new(exact(operation, total.value, item.value)?, item.ty)?;
+        total = Integer::new(exact(operation, total.value, item.value)?, ty)?;
     }
     Some(StdValue::Int(total))
 }
