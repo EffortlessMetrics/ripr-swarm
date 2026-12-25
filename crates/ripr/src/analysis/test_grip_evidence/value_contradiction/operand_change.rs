@@ -1046,7 +1046,6 @@ fn local_reads(expr: &ast::Expr) -> impl Iterator<Item = String> {
         .filter_map(|path| plain_name(&ast::Expr::PathExpr(path)))
 }
 
-/// The value of a plain block that only holds one expression.
 /// Whether the block is a plain or an `unsafe` one, which gives the value of
 /// its tail.
 fn runs_in_place(block: &ast::BlockExpr) -> bool {
@@ -1056,6 +1055,7 @@ fn runs_in_place(block: &ast::BlockExpr) -> bool {
     )
 }
 
+/// The value of a plain block that only holds one expression.
 fn block_tail(block: &ast::BlockExpr) -> Option<ast::Expr> {
     if !runs_in_place(block) {
         return None;
