@@ -30737,7 +30737,7 @@ fn check_gitignored_files_are_disclosed_not_silent() -> Result<(), String> {
         root.join(".gitignore"),
         "target/\ncrates/alpha/src/ignored_gen.rs\nnode_modules/\n.venv/\n\
 crates/alpha/src/proto_out.rs\ncrates/alpha/src/stray.rs\nsrc/pkg/_version.py\nsrc/pkg/mentions.py\n\
-src/pkg/go_style.ts\nsrc/pkg/hand_note.py\n",
+src/pkg/go_style.ts\nsrc/pkg/hand_note.py\ncoverage/\nhtmlcov/\n",
     )
     .map_err(|err| format!("write .gitignore: {err}"))?;
     run_git(&root, &["add", "."])?;
@@ -30749,6 +30749,11 @@ src/pkg/go_style.ts\nsrc/pkg/hand_note.py\n",
         ("node_modules/pkg/lib", "index.js", "module.exports = 1;\n"),
         ("node_modules/pkg/src", "vendored.rs", "pub fn v() {}\n"),
         (".venv/lib/site-packages/dep", "mod.py", "VALUE = 1\n"),
+        // #20706: scripts of an HTML coverage report (Jest, Vitest,
+        // coverage.py).
+        ("coverage/lcov-report", "report.js", "var x = 1;\n"),
+        ("coverage", "sorter.js", "var x = 1;\n"),
+        ("htmlcov", "coverage_html.js", "var x = 1;\n"),
     ] {
         std::fs::create_dir_all(root.join(dir))
             .map_err(|err| format!("create vendored dir {dir}: {err}"))?;
@@ -30893,7 +30898,7 @@ __version__ = version = '1.0'\n",
     }
     if ignored.iter().any(|path| {
         path.as_str()
-            .is_some_and(|p| p.contains("node_modules") || p.contains(".venv"))
+            .is_some_and(|p| p.contains("node_modules") || p.contains(".venv") || p.contains("cov"))
     }) {
         return Err(format!(
             "JSON must not name vendored dependency files; got:\n{report}"
@@ -30921,7 +30926,10 @@ __version__ = version = '1.0'\n",
                 ));
             }
         }
-        if rendered.contains("node_modules") || rendered.contains(".venv") {
+        if rendered.contains("node_modules")
+            || rendered.contains(".venv")
+            || rendered.contains("htmlcov")
+        {
             return Err(format!(
                 "{label} must not name vendored dependency files; got:\n{rendered}"
             ));

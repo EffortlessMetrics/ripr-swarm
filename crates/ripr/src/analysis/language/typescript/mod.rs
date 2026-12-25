@@ -140,6 +140,7 @@ mod passed_closure_guard;
 mod push_argument_guard;
 #[cfg(test)]
 mod signed_literal_boundary_input_tests;
+mod skipped_calls;
 mod spy_test_file_names;
 mod tap;
 pub(crate) use fact_store::TypeScriptFileFactStore;
@@ -510,6 +511,9 @@ type FanInLimitedOwners = std::collections::HashSet<(PathBuf, String, usize)>;
 struct OwnerReachLimits<'r> {
     fan_in_limited: &'r FanInLimitedOwners,
     computed_load_reach: &'r computed_module_loads::ComputedLoadReach,
+    /// The workspace's test files in path order, read to name a call that sits
+    /// only in a skipped test (#20706).
+    test_sources: &'r [(&'r PathBuf, &'r str)],
 }
 
 /// The per-owner line context every changed-line pass (added and deleted)
@@ -526,6 +530,7 @@ fn changed_owner_line_context<'a>(
     let OwnerReachLimits {
         fan_in_limited,
         computed_load_reach,
+        test_sources,
     } = reach_limits;
     let mut context = owner_line_context(
         owner,
@@ -550,6 +555,15 @@ fn changed_owner_line_context<'a>(
             .map(|(load, module)| {
                 classifier::computed_module_load_missing(owner, &load.test_file, load.line, module)
             });
+    }
+    if context.related_candidates.is_empty() {
+        context.skipped_call = skipped_calls::skipped_call_of(
+            owner,
+            test_sources,
+            reexport_index,
+            module_graph.alias_map,
+            Some(workspace_root),
+        );
     }
     // #17574: a mock of a module off the owner's path does not limit it.
     context.mock_paths = offpath_mocks::retain_owner_path_mocks(
@@ -1458,22 +1472,22 @@ impl TypeScriptAdapter {
         // #18359: a test that loads modules by a computed path may reach any
         // module under its directory, so an owner one of them imports reads
         // unknown instead of `no_static_path`. Sorted for a stable report.
-        let computed_load_reach = {
-            let mut sources: Vec<(&PathBuf, &str)> = source_cache
-                .iter()
-                .map(|(file, source)| (file, source.as_str()))
-                .collect();
-            sources.sort_by(|left, right| left.0.cmp(right.0));
-            computed_module_loads::ComputedLoadReach::build(
-                sources
-                    .iter()
-                    .copied()
-                    .filter(|(file, _)| is_test_file(file)),
-                // Fixture modules under a `test/` directory count as test
-                // files by path; a loader reaches them all the same.
-                sources.iter().copied(),
-            )
-        };
+        let mut sources: Vec<(&PathBuf, &str)> = source_cache
+            .iter()
+            .map(|(file, source)| (file, source.as_str()))
+            .collect();
+        sources.sort_by(|left, right| left.0.cmp(right.0));
+        let test_sources: Vec<(&PathBuf, &str)> = sources
+            .iter()
+            .copied()
+            .filter(|(file, _)| is_test_file(file))
+            .collect();
+        let computed_load_reach = computed_module_loads::ComputedLoadReach::build(
+            test_sources.iter().copied(),
+            // Fixture modules under a `test/` directory count as test
+            // files by path; a loader reaches them all the same.
+            sources.iter().copied(),
+        );
         // #13592: an owner of a changed file that no test calls directly is
         // also reached through exports of OTHER modules that call it by an
         // imported binding. Resolved only for changed files, through the
@@ -1972,6 +1986,7 @@ impl TypeScriptAdapter {
                                 OwnerReachLimits {
                                     fan_in_limited: &cross_module_fan_in_limited,
                                     computed_load_reach: &computed_load_reach,
+                                    test_sources: &test_sources,
                                 },
                                 &module_graph,
                             );
@@ -2240,6 +2255,7 @@ impl TypeScriptAdapter {
                             OwnerReachLimits {
                                 fan_in_limited: &cross_module_fan_in_limited,
                                 computed_load_reach: &computed_load_reach,
+                                test_sources: &test_sources,
                             },
                             &module_graph,
                         );

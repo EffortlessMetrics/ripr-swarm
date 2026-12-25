@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: when the only call of a changed function is in a skipped test (`it.skip`, `describe.skip`, `xit`), the finding names that call instead of saying that no test calls the function. A changed cleanup call such as `clearInterval(id)` that no related test names is no longer described with the text for a checked mock; the finding says that the assertion does not name it. The note about gitignored files leaves out the scripts of a coverage report (`coverage/lcov-report/`, `htmlcov/`) (#20706).
