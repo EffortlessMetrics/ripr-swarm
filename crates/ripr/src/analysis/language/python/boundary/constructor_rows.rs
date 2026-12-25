@@ -36,14 +36,16 @@ use super::{
 use crate::analysis::language::python::admission::{INERT_BUILTINS, bound_names, nested_blocks};
 use crate::analysis::language::python::call_chain::signature_runs_code;
 use crate::analysis::language::python::module_constants::{
-    visit_exprs_in_statements, visit_statements, walk_expr,
+    mentions_identifier, visit_exprs_in_statements, visit_statements, walk_expr,
 };
 use crate::analysis::language::python::related_tests::{
     import_source_module_matches_owner, python_text_hides_code,
 };
+use crate::analysis::language::python::sink_alignment::blank_quoted_strings;
 use crate::analysis::language::python::source_facts::parse_module_result;
+use crate::analysis::language::python::source_utils::text_for_range;
 use crate::analysis::language::python::{OwnerKind, PythonParameter};
-use rustpython_parser::ast::{self, Expr, Mod, Stmt};
+use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use std::collections::BTreeSet;
 
 /// Rows read from constructor calls, or None when the owner is not a
@@ -655,6 +657,13 @@ fn method_stores(
     }
     let mut stored = Vec::new();
     collect_stores(&body, &mut stored)?;
+    // `import defaults as self`, a nested `def self` or `class self`, or an
+    // `except ... as self` rebinds the receiver without an expression
+    // `self_escapes` can see: a later `self.<field>` then reads another
+    // object, not the value the call passed (#20167 item 3).
+    if stored.iter().any(|target| target == "self") {
+        return None;
+    }
     Some((body, stored))
 }
 
@@ -1385,7 +1394,7 @@ pub(in crate::analysis::language::python) fn construction_runs_owner(
                     .is_some_and(|decorator| {
                         standard_dataclass_decorator(&module, decorator.trim())
                     })
-                && post_init_body_runs(definition)
+                && post_init_body_runs(definition, owner_source)
         }
         _ => false,
     }
@@ -1396,7 +1405,15 @@ pub(in crate::analysis::language::python) fn construction_runs_owner(
 /// `yield` or `yield from` anywhere in it. An `async def` or a generator
 /// returns a coroutine or generator unrun, so its raise never happens on
 /// construction. A `yield` in a nested scope withholds too (fail-closed).
-fn post_init_body_runs(definition: &ast::StmtClassDef) -> bool {
+///
+/// The class body must not name `__post_init__` anywhere else, and the
+/// `def` carries no decorator (#20167 item 2). A later
+/// `__post_init__ = lambda self: None`, a `del __post_init__`, a second
+/// `def` under an `if`, or a decorator rebinds the name the generated
+/// `__init__` looks up, so the body read here may never run. Any other
+/// mention outside quoted text and other methods' bodies withholds
+/// (fail-closed), including one a rebinding check would let pass.
+fn post_init_body_runs(definition: &ast::StmtClassDef, owner_source: &str) -> bool {
     let mut definitions = definition.body.iter().filter(|statement| match statement {
         Stmt::FunctionDef(function) => function.name.as_str() == "__post_init__",
         Stmt::AsyncFunctionDef(function) => function.name.as_str() == "__post_init__",
@@ -1405,11 +1422,82 @@ fn post_init_body_runs(definition: &ast::StmtClassDef) -> bool {
     let (Some(Stmt::FunctionDef(function)), None) = (definitions.next(), definitions.next()) else {
         return false;
     };
+    if !function.decorator_list.is_empty() {
+        return false;
+    }
+    // A sibling method's body runs only when called, and cannot rebind the
+    // class attribute, so `self.__post_init__()` there (re-validation) keeps
+    // the credit: only its decorators and signature run in the class body.
+    let named_elsewhere = definition.body.iter().any(|statement| {
+        let range = match statement {
+            Stmt::FunctionDef(other) if std::ptr::eq(other, function) => return false,
+            Stmt::FunctionDef(other) => method_header_range(
+                &other.decorator_list,
+                statement,
+                &other.args,
+                other.returns.as_deref(),
+            ),
+            Stmt::AsyncFunctionDef(other) => method_header_range(
+                &other.decorator_list,
+                statement,
+                &other.args,
+                other.returns.as_deref(),
+            ),
+            _ => statement.range(),
+        };
+        mentions_identifier(
+            &blank_quoted_strings(&text_for_range(owner_source, range)),
+            "__post_init__",
+        )
+    });
+    if named_elsewhere {
+        return false;
+    }
     let mut yields = false;
     visit_exprs_in_statements(&function.body, &mut |expression| {
         yields |= matches!(expression, Expr::Yield(_) | Expr::YieldFrom(_));
     });
     !yields
+}
+
+/// The source of a method's decorators and signature (parameters, their
+/// defaults and annotations, and the return annotation): the part that runs
+/// when the class body runs. A comment in the body is not part of it.
+fn method_header_range(
+    decorators: &[Expr],
+    statement: &Stmt,
+    args: &ast::Arguments,
+    returns: Option<&Expr>,
+) -> rustpython_parser::text_size::TextRange {
+    let start = decorators
+        .iter()
+        .map(|decorator| decorator.range().start())
+        .fold(statement.range().start(), std::cmp::min);
+    let parameters = args
+        .posonlyargs
+        .iter()
+        .chain(&args.args)
+        .chain(&args.kwonlyargs);
+    let signature_exprs = parameters
+        .flat_map(|parameter| {
+            [
+                parameter.default.as_deref(),
+                parameter.def.annotation.as_deref(),
+            ]
+        })
+        .chain(
+            [args.vararg.as_deref(), args.kwarg.as_deref()]
+                .into_iter()
+                .flatten()
+                .map(|parameter| parameter.annotation.as_deref()),
+        )
+        .chain([returns])
+        .flatten();
+    let end = signature_exprs
+        .chain(decorators)
+        .map(|expression| expression.range().end())
+        .fold(start, std::cmp::max);
+    rustpython_parser::text_size::TextRange::new(start, end)
 }
 
 /// The line of the sole top-level `class <class>` header with no bases,

@@ -4121,6 +4121,7 @@ fn mounted_parent_by_search(
     };
     let mut own_matches: Vec<(std::path::PathBuf, Vec<ParentModule>)> = Vec::new();
     let mut other_matches: Vec<(std::path::PathBuf, Vec<ParentModule>)> = Vec::new();
+    let mut absent_matches = Vec::new();
     for (candidate_path, facts) in index.files().iter() {
         // Cheap prefilter only: the declaration name comes from the parsed
         // declaration below, not the test file's stem, so a
@@ -4194,11 +4195,25 @@ fn mounted_parent_by_search(
             children.sort();
             children.dedup();
             if children.contains(&target) {
-                if is_own {
+                if declaration.absent_from_test_build {
+                    absent_matches.push((is_own, candidate_path.clone(), declaration.scopes()));
+                } else if is_own {
                     own_matches.push((candidate_path.clone(), declaration.scopes()));
                 } else {
                     other_matches.push((candidate_path.clone(), declaration.scopes()));
                 }
+            }
+        }
+    }
+    // A declaration no test build contains, such as a `#[cfg(any())]` twin,
+    // cannot be a second parent of a test that runs. It is read only when it
+    // is the one declaration there is, so its names are never lost (#20074).
+    if own_matches.is_empty() && other_matches.is_empty() {
+        for (is_own, path, scopes) in absent_matches {
+            if is_own {
+                own_matches.push((path, scopes));
+            } else {
+                other_matches.push((path, scopes));
             }
         }
     }
