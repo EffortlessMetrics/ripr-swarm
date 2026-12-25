@@ -2709,7 +2709,9 @@ fn static_unknown_range_id_routes_to_inspection() -> Result<(), String> {
                 && !message.contains("stale"),
             "{args:?}: {message}"
         );
-        // Structured JSON refusals name the pilot listing for this gap.
+        // Structured JSON refusals route this gap to the stub, since the
+        // crate has no tests layout and `ripr agent stub` adds the inline
+        // module (#15279); the pilot listing stays an alternative.
         if args.contains(&"--json") {
             let document: serde_json::Value =
                 serde_json::from_str(&stdout_text(&refused)).map_err(|e| e.to_string())?;
@@ -2721,12 +2723,20 @@ fn static_unknown_range_id_routes_to_inspection() -> Result<(), String> {
                 .as_str()
                 .ok_or_else(|| format!("{args:?}: missing remedy command: {document}"))?;
             assert!(
-                command.starts_with("ripr pilot --root "),
+                command.starts_with("ripr agent stub --root ")
+                    && command.ends_with("--at src/lib.rs:3 --kind return_value"),
                 "{args:?}: {document}"
             );
-            assert_eq!(
-                remedy["alternatives"],
-                serde_json::json!([]),
+            assert!(
+                remedy["alternatives"]
+                    .as_array()
+                    .is_some_and(|alternatives| {
+                        alternatives.iter().any(|alternative| {
+                            alternative
+                                .as_str()
+                                .is_some_and(|text| text.starts_with("ripr pilot --root "))
+                        })
+                    }),
                 "{args:?}: {document}"
             );
         }
@@ -7956,6 +7966,8 @@ fn member_context_selector_shadowed_by_a_root_package_file_is_refused() -> Resul
 mod brief_diff_status;
 #[path = "task_first_facade/field_snapshot.rs"]
 mod field_snapshot;
+#[path = "task_first_facade/no_tests_layout_stub_route.rs"]
+mod no_tests_layout_stub_route;
 #[path = "task_first_facade/panic_marker.rs"]
 mod panic_marker;
 
