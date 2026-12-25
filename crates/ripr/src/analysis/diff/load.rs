@@ -888,7 +888,8 @@ fn no_worktree_merge_base_error(
     let stderr = String::from_utf8_lossy(&merge_base.stderr);
     if git_stderr_names_promisor_fetch_failure(&stderr) {
         return CoreError::message(format!(
-            "the working-tree diff from `{base}` cannot start: {PROMISOR_FETCH_REPAIR}"
+            "the working-tree diff from `{base}` cannot start: {}",
+            promisor_fetch_repair(&stderr)
         ));
     }
     if git_stderr_names_object_damage(&stderr) {
@@ -1301,6 +1302,28 @@ const PROMISOR_FETCH_REPAIR: &str = "This is a partial clone (for example \
     Re-run where Git can reach and authenticate to that remote, or analyze a full clone (in \
     GitHub Actions, remove `filter:` from actions/checkout).";
 
+/// [`PROMISOR_FETCH_REPAIR`] for a transport Git was not allowed to use. ripr
+/// limits on-demand fetches to HTTP and SSH (`git::LAZY_FETCH_PROTOCOLS`), and
+/// Git's own default refuses `file://` for them, so a remote that `git fetch`
+/// reaches fine is refused here (#21185).
+const PROMISOR_TRANSPORT_REPAIR: &str = "This is a partial clone (for example \
+    `--filter=blob:none`): the file contents for this range were never downloaded, and they \
+    are fetched on demand only over HTTP or SSH, not over this remote's transport (the analysis \
+    did not run). Download them once with `git fetch --refetch --no-filter origin` (name your \
+    remote if it is not `origin`), then re-run, or analyze a full clone.";
+
+/// The repair for a failed on-demand fetch, by the reason Git gave.
+fn promisor_fetch_repair(stderr: &str) -> &'static str {
+    let refused = stderr.lines().map(str::trim_start).any(|line| {
+        line.starts_with("fatal: transport '") && line.trim_end().ends_with("' not allowed")
+    });
+    if refused {
+        PROMISOR_TRANSPORT_REPAIR
+    } else {
+        PROMISOR_FETCH_REPAIR
+    }
+}
+
 /// Whether Git's stderr reports a failed on-demand fetch from a partial
 /// clone's promisor remote. Git words it `could not fetch <oid> from promisor
 /// remote`; anchored to `fatal:`/`error:` lines like the damage markers.
@@ -1472,7 +1495,7 @@ fn unreadable_repository_message_with_ref_repair(
         "Git rejected configuration from the environment (`GIT_CONFIG_*`); correct or unset \
          it, then re-run."
     } else if git_stderr_names_promisor_fetch_failure(&stderr) {
-        PROMISOR_FETCH_REPAIR
+        promisor_fetch_repair(&stderr)
     } else if git_stderr_names_object_damage(&stderr) {
         "Repair the object store: run `git fsck`, restore the missing objects (for example \
          `git fetch`), then re-run."
@@ -2875,10 +2898,26 @@ fn missing_ref_repair(
     {
         return advice;
     }
+    let plain_branch = branch_like && !missing_ref.contains('/');
+    // A clone that fetches one branch never gains another by `git fetch`
+    // alone, so the fetch advice below would repeat itself (#21185). Only a
+    // name that would come from `origin` counts: `origin/<ref>`, or a branch
+    // name when `origin` is the only remote.
+    let qualified = missing_ref.starts_with("origin/");
+    let single_branch = (qualified
+        || (branch_like && matches!(remotes.as_deref(), Some([only]) if only == "origin")))
+        && origin_tracks_a_single_branch(root, git_timeout);
+    if qualified && single_branch {
+        return single_branch_fetch_advice(missing_ref, plain_branch);
+    }
     if let Some(advice) = qualified_remote_advice(missing_ref, remotes.as_deref()) {
         return advice;
     }
-    let plain_branch = branch_like && !missing_ref.contains('/');
+    let fetch_advice = if single_branch {
+        single_branch_fetch_advice(missing_ref, plain_branch)
+    } else {
+        remote_fetch_advice(missing_ref, remotes.as_deref(), plain_branch)
+    };
     // A first run often guesses the wrong default branch name (`main` in a
     // `master` repository) or mistypes a branch. A close local name leads as
     // the did-you-mean; a remote branch stays the conditional alternative.
@@ -2892,13 +2931,27 @@ fn missing_ref_repair(
         );
         return match remotes.as_deref() {
             Some([]) => did_you_mean,
-            remotes => format!(
-                "{did_you_mean}. If `{missing_ref}` is a branch on a remote instead: {}",
-                remote_fetch_advice(missing_ref, remotes, plain_branch)
+            _ => format!(
+                "{did_you_mean}. If `{missing_ref}` is a branch on a remote instead: {fetch_advice}"
             ),
         };
     }
-    remote_fetch_advice(missing_ref, remotes.as_deref(), plain_branch)
+    fetch_advice
+}
+
+/// The fetch repair in a full clone whose `origin` fetches one branch.
+fn single_branch_fetch_advice(missing_ref: &str, plain_branch: bool) -> String {
+    let widen = format!(
+        "This clone fetches a single branch of `origin`, so `git fetch` alone does not bring in \
+         another one: widen it with `{WIDEN_ORIGIN_COMMAND}`, then run `git fetch origin`"
+    );
+    if plain_branch {
+        format!(
+            "{widen}; the fetched branch is named `origin/{missing_ref}`, not a local `{missing_ref}`"
+        )
+    } else {
+        widen
+    }
 }
 
 /// The fetch or add-remote repair for a missing ref, by the configured
@@ -3958,7 +4011,7 @@ fn run_git_diff_once(
                 crate::terminal_text::terminal_safe(range.to_string())
             )
         } else if git_stderr_names_promisor_fetch_failure(raw_stderr) {
-            format!(" {PROMISOR_FETCH_REPAIR}")
+            format!(" {}", promisor_fetch_repair(raw_stderr))
         } else if git_stderr_names_object_damage(raw_stderr) {
             format!(" {OBJECT_DAMAGE_REPAIR}")
         } else {
