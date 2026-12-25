@@ -7941,6 +7941,11 @@ fn test_calls_assoc_entry(
     entry: &AssocEntryHop<'_>,
     index: &RustIndex,
 ) -> bool {
+    // Both readings below need a call of the name; asked first, since the
+    // checks after it read syntax and run for every test of the workspace.
+    if !test.calls.iter().any(|call| call.name == entry.caller.name) {
+        return false;
+    }
     if super::call_identity::is_plain_integration_test(index, test)
         && super::call_identity::owner_is_private_to_its_crate(index, entry.caller)
     {

@@ -4913,29 +4913,44 @@ fn transparent_macro_name_rebound_for(
         .filter(|name| !names.contains(name))
         .collect();
     let bound_anywhere = std::cell::OnceCell::new();
-    index.files().iter().any(|(path, file)| {
-        if !in_scope(path)
-            || !may_bind_any(&file, &names)
-            || sites(&file, path, &names, &names).is_empty()
-        {
-            return false;
-        }
-        let bound: &BTreeSet<String> = bound_anywhere.get_or_init(|| {
-            index
-                .files()
+    // A pure function of the index, the names and the files in scope. Every hop
+    // of every chain asks, so one scan answers for all of them.
+    let scope = caller_file.filter(|_| mates.is_some());
+    let key = format!(
+        "transparent_macro_rebound:{}@{}",
+        names.join(","),
+        scope
+            .map(|file| file.display().to_string())
+            .unwrap_or_default()
+    );
+    let rebound = || {
+        index.files().iter().any(|(path, file)| {
+            if !in_scope(path)
+                || !may_bind_any(&file, &names)
+                || sites(&file, path, &names, &names).is_empty()
+            {
+                return false;
+            }
+            let bound: &BTreeSet<String> = bound_anywhere.get_or_init(|| {
+                index
+                    .files()
+                    .iter()
+                    .filter(|(other_path, other)| {
+                        in_scope(other_path) && may_bind_any(other, &extra)
+                    })
+                    .flat_map(|(other_path, other)| sites(&other, other_path, &extra, &extra))
+                    .map(|(name, _)| name)
+                    .collect()
+            });
+            let context: Vec<&str> = names
                 .iter()
-                .filter(|(other_path, other)| in_scope(other_path) && may_bind_any(other, &extra))
-                .flat_map(|(other_path, other)| sites(&other, other_path, &extra, &extra))
-                .map(|(name, _)| name)
-                .collect()
-        });
-        let context: Vec<&str> = names
-            .iter()
-            .copied()
-            .chain(extra.iter().copied().filter(|name| !bound.contains(*name)))
-            .collect();
-        !sites(&file, path, &names, &context).is_empty()
-    })
+                .copied()
+                .chain(extra.iter().copied().filter(|name| !bound.contains(*name)))
+                .collect();
+            !sites(&file, path, &names, &context).is_empty()
+        })
+    };
+    index.call_identity_memos.memo_flag(key, rebound)
 }
 
 /// Method-entry reach permits only evaluated assertion/collection macros.
