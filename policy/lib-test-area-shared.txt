@@ -21,6 +21,7 @@ analysis/workspace/path_dependencies/tests.rs | path_dependencies production tes
 analysis/witness/parity.rs | witness re-exports parity types for tests
 analysis/language/python/module_value_tests.rs | python re-exports its test fixtures
 analysis/language/python/row_miss_tests.rs | python re-exports its test fixtures
+analysis/language/perl/tests.rs | perl re-exports its packet findings to output, LSP and MCP tests
 app/kani_import/tests.rs | kani_import re-exports its test inputs
 mcp/repair/tests.rs | mcp server and tool-panic tests use its helpers
 analysis/classification_properties.rs | classify, python and typescript property tests share it
