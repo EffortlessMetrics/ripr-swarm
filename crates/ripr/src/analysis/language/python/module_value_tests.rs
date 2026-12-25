@@ -6,7 +6,7 @@ use super::classify::{PythonNoBehaviorContext, classify_change_with_context};
 use super::owners_tests::{extract_owners, extract_tests};
 use super::{PythonOwner, PythonTest};
 use crate::domain::{ExposureClass, Finding};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 type Check = Result<(), String>;
 
@@ -49,6 +49,19 @@ fn classify_edit(
                 .map(|(_, source)| *source)
         }
     });
+    // As in the workspace pass, a skip outside a test's body is read first.
+    let sources = test_files
+        .iter()
+        .map(|(file, text)| (PathBuf::from(file), (*text).to_string()))
+        .collect();
+    super::conditional_defs::mark_tests_that_may_be_skipped(
+        &mut tests,
+        &owners,
+        Path::new("hostile/settings.py"),
+        &sources,
+        &std::collections::BTreeMap::new(),
+        |_| false,
+    );
     let context = PythonNoBehaviorContext {
         sole_line_replacement: sole,
         // This unit fixture declares its one flat module and all consumers;
