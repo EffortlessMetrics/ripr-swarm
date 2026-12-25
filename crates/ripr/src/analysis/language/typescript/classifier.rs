@@ -15362,6 +15362,10 @@ fn ts_exact_assertions_miss_arm(context: &TsPostLadderContext<'_>) -> Option<TsU
         {
             return None;
         }
+        // So can a helper, a callback or a hand check inside the test.
+        if !ts_owner_is_named_only_in_assertions(test, &names) {
+            return None;
+        }
         for assertion in test
             .assertions
             .iter()
@@ -15379,6 +15383,16 @@ fn ts_exact_assertions_miss_arm(context: &TsPostLadderContext<'_>) -> Option<TsU
                     change_facts,
                 )
             {
+                // The length of a computed value moves with the text around it
+                // (`` ` v${v}` `` to `` ` vv${v}` ``).
+                if changed_return.is_none()
+                    && actual.trim_end().ends_with(".length")
+                    && context.old_line_text.is_none_or(|old| {
+                        old.trim().chars().count() != context.line_text.trim().chars().count()
+                    })
+                {
+                    return None;
+                }
                 continue;
             }
             let arguments =
@@ -15406,6 +15420,51 @@ fn ts_exact_assertions_miss_arm(context: &TsPostLadderContext<'_>) -> Option<TsU
         &owner.name,
         TsUnenteredArm::ExactAssertions,
     ))
+}
+
+/// Whether every mention of the owner in the test's body is one its assertions
+/// observe, directly or through a local bound to a whole call
+/// (`const r = f(1);`) that the assertions alone read. Any other mention, as in
+/// `const check = (v) => expect(f(v)).toBe(..)` or `if (f(1) !== 2) throw ..`,
+/// can check a call no assertion shows.
+fn ts_owner_is_named_only_in_assertions(test: &TypeScriptTest, names: &[&str]) -> bool {
+    let body = ts_mask_literals_and_comments(&test.body_text);
+    let observed: Vec<String> = test
+        .assertions
+        .iter()
+        .filter_map(|assertion| assertion.observed_expression.as_deref())
+        .map(ts_mask_literals_and_comments)
+        .collect();
+    let read = |names: &[&str]| -> usize {
+        observed
+            .iter()
+            .map(|text| ts_owner_mentions_in(text, names))
+            .sum()
+    };
+    let bound = body
+        .split([';', '\n'])
+        .filter_map(|statement| {
+            let (keyword, rest) = statement.trim().split_once(' ')?;
+            let (local, value) = rest.split_once('=')?;
+            // `const r: number = f(1)` binds `r`.
+            let local = local.split(':').next()?.trim();
+            let value = value.trim();
+            let value = value.strip_prefix("await ").map_or(value, str::trim_start);
+            let callee = value.split_once('(')?.0.trim_end();
+            let one_call = ts_is_one_argument_list(value.get(callee.len()..)?.trim_start());
+            (matches!(keyword, "const" | "let")
+                && is_bare_identifier(local)
+                && one_call
+                && callee
+                    .rsplit('.')
+                    .next()
+                    .is_some_and(|name| names.contains(&name))
+                && ts_owner_mentions_in(value, names) == 1
+                && ts_owner_mentions_in(&body, &[local]) == 1 + read(&[local]))
+            .then_some(())
+        })
+        .count();
+    ts_owner_mentions_in(&body, names) <= read(names) + bound
 }
 
 /// Whether the test's file, when it can be read, holds code outside its tests

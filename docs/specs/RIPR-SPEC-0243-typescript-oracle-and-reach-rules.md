@@ -5461,7 +5461,10 @@ keys); do not take the next number.
   some call enters is not `exposed` when every strong assertion observes a
   whole owner call that provably does not enter it, or only a collapsing
   projection; one strong assertion that cannot be tied to a literal call keeps
-  the verdict. A literal inline snapshot of a collapsing projection
+  the verdict. So does a mention of the owner outside the assertions ripr read,
+  since a helper, a callback or a hand check in the test may enter the arm, and
+  the `.length` of a computed value whose changed line has another length. A
+  literal inline snapshot of a collapsing projection
   (`f(0).length`) is judged as `toBe` on it is (#18185).
 - #8569: the same rule reads a guard on a property destructured from an
   options-object parameter (`{ preserveOrder = true } = {}`) against the
