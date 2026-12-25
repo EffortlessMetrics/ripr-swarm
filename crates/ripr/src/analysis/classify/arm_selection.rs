@@ -1166,8 +1166,9 @@ enum PatternHead {
         start: Option<i128>,
         end: Option<i128>,
     },
-    /// A `char` range with literal bounds, stored as the scalar values of
-    /// both inclusive ends (#20460); an open side is `None`.
+    /// #20460: a char range with literal bounds (`'a'..='f'`), as scalar
+    /// values, both inclusive (`'a'..'g'` is stored as `'a'..='f'`); an open
+    /// side is `None`.
     CharRange {
         start: Option<u32>,
         end: Option<u32>,
@@ -2925,16 +2926,22 @@ fn judge_alternative(alternative: &PatternHead, input: &PatternHead) -> ArmSelec
                 ArmSelection::SelectsOther
             }
         }
-        (PatternHead::CharRange { start, end }, PatternHead::Literal(LiteralValue::Char(text))) => {
-            let mut scalars = text.chars().map(u32::from);
-            match (scalars.next(), scalars.next()) {
-                (Some(value), None)
+        (
+            PatternHead::CharRange { start, end },
+            PatternHead::Literal(LiteralValue::Char(value)),
+        ) => {
+            let mut chars = value.chars();
+            match (chars.next(), chars.next()) {
+                (Some(ch), None) => {
+                    let value = u32::from(ch);
                     if start.is_none_or(|start| value >= start)
-                        && end.is_none_or(|end| value <= end) =>
-                {
-                    ArmSelection::Selects
+                        && end.is_none_or(|end| value <= end)
+                    {
+                        ArmSelection::Selects
+                    } else {
+                        ArmSelection::SelectsOther
+                    }
                 }
-                (Some(_), None) => ArmSelection::SelectsOther,
                 _ => ArmSelection::Unknown,
             }
         }
@@ -3091,7 +3098,10 @@ fn pattern_head(alternative: &str) -> PatternHead {
     if let Some(literal) = literal_value(alternative) {
         return PatternHead::Literal(literal);
     }
-    if let Some(range) = integer_range(alternative).or_else(|| char_range(alternative)) {
+    if let Some(range) = integer_range(alternative) {
+        return range;
+    }
+    if let Some(range) = char_range(alternative) {
         return range;
     }
     if let Some(binding) = catch_all_binding(alternative) {
@@ -3147,11 +3157,50 @@ fn variant_head(
     }
 }
 
+/// #20460: a char range pattern with char-literal bounds (`'a'..='f'`,
+/// `'a'..'g'`, `..='f'`, `'a'..`). Any other bound is not one.
+fn char_range(alternative: &str) -> Option<PatternHead> {
+    let text = alternative.trim();
+    let (start, end, inclusive) = match text.split_once("..=") {
+        Some((start, end)) => (start, end, true),
+        None => {
+            let (start, end) = text.split_once("..")?;
+            (start, end, false)
+        }
+    };
+    let bound = |text: &str| -> Option<u32> {
+        let inner = text.strip_prefix('\'')?.strip_suffix('\'')?;
+        decoded_char_literal_inner(inner).map(u32::from)
+    };
+    let (start, end) = (start.trim(), end.trim());
+    let start = match start {
+        "" => None,
+        start => Some(bound(start)?),
+    };
+    let end = match end {
+        "" if inclusive => return None,
+        "" => None,
+        end => {
+            let end = bound(end)?;
+            Some(if inclusive { end } else { end.checked_sub(1)? })
+        }
+    };
+    (start.is_some() || end.is_some()).then_some(PatternHead::CharRange { start, end })
+}
+
 /// An integer range pattern with literal bounds (`1..=9`, `0..10`,
-/// `..=9`, `10..`, or byte bounds `b'a'..=b'z'`). A char range
-/// ([`char_range`]), a path bound (`MIN..=MAX`) or a bare `..` is not one.
+/// `..=9`, `10..`, or byte bounds `b'a'..=b'z'`). A char range, a path
+/// bound (`MIN..=MAX`) or a bare `..` is not one.
 fn integer_range(alternative: &str) -> Option<PatternHead> {
-    let (start, end, inclusive) = range_bounds(alternative)?;
+    let text = alternative.trim();
+    let (start, end, inclusive) = match text.split_once("..=") {
+        Some((start, end)) => (start, end, true),
+        None => {
+            let (start, end) = text.split_once("..")?;
+            (start, end, false)
+        }
+    };
+    let (start, end) = (start.trim(), end.trim());
     let start = match start {
         "" => None,
         start => Some(integer_value(start).or_else(|| byte_literal_value(start))?),
@@ -3165,43 +3214,6 @@ fn integer_range(alternative: &str) -> Option<PatternHead> {
         }
     };
     (start.is_some() || end.is_some()).then_some(PatternHead::IntRange { start, end })
-}
-
-/// The trimmed texts around a range pattern's `..` or `..=`, and whether the
-/// end is inclusive.
-fn range_bounds(alternative: &str) -> Option<(&str, &str, bool)> {
-    let text = alternative.trim();
-    let (start, end, inclusive) = match text.split_once("..=") {
-        Some((start, end)) => (start, end, true),
-        None => {
-            let (start, end) = text.split_once("..")?;
-            (start, end, false)
-        }
-    };
-    Some((start.trim(), end.trim(), inclusive))
-}
-
-/// A `char` range pattern with literal bounds (`'a'..='f'`, `'0'..':'`,
-/// `'a'..`). A path bound is not one.
-fn char_range(alternative: &str) -> Option<PatternHead> {
-    let (start, end, inclusive) = range_bounds(alternative)?;
-    let scalar = |text: &str| match literal_value(text)? {
-        LiteralValue::Char(value) => value.chars().next().map(u32::from),
-        _ => None,
-    };
-    let start = match start {
-        "" => None,
-        start => Some(scalar(start)?),
-    };
-    let end = match end {
-        "" if inclusive => return None,
-        "" => None,
-        end => {
-            let end = scalar(end)?;
-            Some(if inclusive { end } else { end.checked_sub(1)? })
-        }
-    };
-    (start.is_some() || end.is_some()).then_some(PatternHead::CharRange { start, end })
 }
 
 /// An arm result that is provably one value: a literal, or a variant path

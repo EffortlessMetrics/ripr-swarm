@@ -1521,8 +1521,40 @@ fn integer_range_arms_select_by_value() -> Result<(), String> {
             end: None
         })
     );
-    // #20460: a `char` range, exclusive and half-open bounds included. A
-    // path bound, a mixed bound and an integer input are not judged.
+    // #20460: char ranges read as scalar values, inclusive.
+    assert_eq!(
+        char_range("'a'..='f'"),
+        Some(PatternHead::CharRange {
+            start: Some(u32::from('a')),
+            end: Some(u32::from('f'))
+        })
+    );
+    assert_eq!(
+        char_range("'a'..'g'"),
+        Some(PatternHead::CharRange {
+            start: Some(u32::from('a')),
+            end: Some(u32::from('f'))
+        })
+    );
+    for text in ["1..=9", "b'a'..=b'z'", "'a'..=", ".."] {
+        assert_eq!(char_range(text), None, "{text}");
+    }
+    // Not integer ranges: a char range, a path bound, a bare `..`, an
+    // inclusive range without an end.
+    for text in ["'a'..='z'", "MIN..=MAX", "..", "1..="] {
+        assert_eq!(integer_range(text), None, "{text}");
+    }
+    assert_eq!(
+        pattern_head("\"a..b\""),
+        PatternHead::Literal(LiteralValue::Str("a..b".into()))
+    );
+    Ok(())
+}
+
+// #20460: exclusive and half-open bounds included. A path bound, a mixed
+// bound and an integer input are not judged.
+#[test]
+fn char_range_arms_select_by_character() {
     for (pattern, input, expected) in [
         ("'a'..='f'", "'a'", ArmSelection::Selects),
         ("'a'..='f'", "'f'", ArmSelection::Selects),
@@ -1542,16 +1574,6 @@ fn integer_range_arms_select_by_value() -> Result<(), String> {
             "{pattern} on {input}"
         );
     }
-    // Not integer ranges: a char range, a path bound, a bare `..`, an
-    // inclusive range without an end.
-    for text in ["'a'..='z'", "MIN..=MAX", "..", "1..="] {
-        assert_eq!(integer_range(text), None, "{text}");
-    }
-    assert_eq!(
-        pattern_head("\"a..b\""),
-        PatternHead::Literal(LiteralValue::Str("a..b".into()))
-    );
-    Ok(())
 }
 
 /// RIPR-SPEC-0229 example 8: widening `1..=8` to `1..=9`. The input 9

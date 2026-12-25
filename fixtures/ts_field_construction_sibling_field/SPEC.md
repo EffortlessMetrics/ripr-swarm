@@ -54,4 +54,4 @@ missing-check line still leads with `propagation_unknown`.
 
 Re-bless this fixture on Linux when the classifier wording or the digest changes:
 `cargo xtask goldens bless ts_field_construction_sibling_field --reason "RIPR-SPEC-0243:
-<reviewed change>"`, which records the reason in this fixture's `expected/CHANGELOG.md`.
+<reviewed change>"`, which records the reason in a new file under this fixture's `expected/bless-log/`.

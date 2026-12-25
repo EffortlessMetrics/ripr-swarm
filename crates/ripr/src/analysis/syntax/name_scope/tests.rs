@@ -59,8 +59,7 @@ mod r#inner {}
 mod tests {
     use crate::b::r#render;
     use crate::r#a::{r#snap as r#draw, r#other::*};
-    #[macro_use] extern crate r#alloc;
-    extern crate r#core;
+    extern crate r#alloc;
     const r#limit: u32 = 1;
     fn r#helper() {}
     fn probe() {
@@ -68,7 +67,7 @@ mod tests {
     }
 }
 ";
-    let found = scopes(source, 9, "probe");
+    let found = scopes(source, 8, "probe");
     assert_eq!(found.scopes.len(), 3, "fn body, mod tests, file root");
     let tests = &found.scopes[1];
     assert_eq!(
@@ -80,9 +79,12 @@ mod tests {
         imports_of(tests, "draw"),
         vec![UseBinding::Renamed(strings(&["crate", "a", "snap"]))]
     );
-    assert_eq!(imports_of(tests, "alloc"), vec![UseBinding::Opaque]);
-    // #20440: a plain `extern crate` binds what the extern prelude gives.
-    assert!(imports_of(tests, "core").is_empty());
+    // #20440: a plain `extern crate` binds its crate path, as `use alloc;`
+    // does; the raw spelling is read under the plain name.
+    assert_eq!(
+        imports_of(tests, "alloc"),
+        vec![UseBinding::Path(strings(&["alloc"]))]
+    );
     assert_eq!(tests.globs, vec![Some(strings(&["crate", "a", "other"]))]);
     assert!(tests.defines.contains("limit") && tests.defines.contains("helper"));
     assert!(tests.value_items.contains("limit"));
@@ -251,7 +253,8 @@ mod tests {
 }
 
 /// Segments come from the syntax tree: spacing around `::` does not
-/// matter, and a leading `::` or `extern crate` binds opaquely.
+/// matter, and a leading `::`, a renamed `extern crate` or one with an
+/// attribute binds opaquely (#20440).
 #[test]
 fn use_paths_are_read_through_the_syntax_tree() {
     let source = "\
@@ -259,11 +262,13 @@ mod tests {
     use crate :: b :: render;
     use ::other::render as other_render;
     extern crate dep as a;
+    #[macro_use]
+    extern crate mac;
     use ::glob::*;
     fn t() {}
 }
 ";
-    let found = scopes(source, 6, "t");
+    let found = scopes(source, 8, "t");
     let tests = &found.scopes[1];
     assert_eq!(
         imports_of(tests, "render"),
@@ -271,6 +276,7 @@ mod tests {
     );
     assert_eq!(imports_of(tests, "other_render"), vec![UseBinding::Opaque]);
     assert_eq!(imports_of(tests, "a"), vec![UseBinding::Opaque]);
+    assert_eq!(imports_of(tests, "mac"), vec![UseBinding::Opaque]);
     assert_eq!(tests.globs, vec![None]);
 }
 
