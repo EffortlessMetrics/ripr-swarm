@@ -14756,6 +14756,10 @@ fn ts_apply_post_ladder_rules(
         } else {
             collapsed.limitation_among_other_changes(&context.owner.name)
         }];
+        // #20456: the missing evidence is an input that selects the removed
+        // arm, so reusing an observed call as the target shape would name a
+        // case that passes on both versions.
+        verdict.input_not_shown = true;
         return;
     }
     let Some(term) = context

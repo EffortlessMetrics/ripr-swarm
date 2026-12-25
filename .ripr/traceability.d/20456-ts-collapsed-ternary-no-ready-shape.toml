@@ -1,0 +1,7 @@
+# A collapsed conditional names no target shape and no ready packet (#20456).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_collapsed_ternary.rs::a_collapse_behind_a_guard_offers_no_ready_shape_from_an_observed_call",
+]
+code = ["crates/ripr/src/analysis/language/typescript/classifier.rs"]

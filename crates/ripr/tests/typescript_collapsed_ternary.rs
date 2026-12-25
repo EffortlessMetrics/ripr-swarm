@@ -100,6 +100,13 @@ fn check_report(label: &str, owner: &str, diff: &str, test: &str) -> Result<Valu
     let workspace = Workspace(root);
     let root = &workspace.0;
     write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
+    // A resolved Vitest runner lets the packet complete, so a ready repair
+    // can be told apart from one that is withheld (#20456).
+    write_file(
+        root,
+        "package.json",
+        r#"{"type":"module","devDependencies":{"vitest":"^3.2.4"}}"#,
+    )?;
     write_file(root, "src/lib.ts", owner)?;
     write_file(root, "tests/lib.test.ts", test)?;
     write_file(root, "change.diff", diff)?;
@@ -155,6 +162,13 @@ fn assert_rows(
         let found = owner_finding(label, owner, old, name, &test_file(name, calls))?;
         if found.class != *expected {
             misses.push(format!("{label}: expected {expected}, got {}", found.class));
+        }
+        // #20456: a withheld collapse is never a ready repair, because the
+        // case it needs is an input no observed call passes.
+        if *expected == "weakly_exposed" && found.text.contains("\"repair_packet_ready\":true") {
+            misses.push(format!(
+                "{label}: a withheld collapse has a ready repair packet"
+            ));
         }
         if found.text.contains(limitation) != (*expected == "weakly_exposed") {
             misses.push(format!(
@@ -375,5 +389,38 @@ fn a_collapse_beside_a_replacement_in_another_function_keeps_its_advice() -> Res
     if text.contains("also changes other lines in this file") {
         return Err(format!("the multi-line wording printed: {text}"));
     }
+    Ok(())
+}
+
+/// #20456 (ufo `parseURL` shape): behind a guard, the tested call that
+/// passes the guard reaches the changed line, but no call passes a truthy
+/// `proto`. The packet used to read ready with a target shaped like
+/// `expect(parse('//a'))`, a call that takes the other branch.
+#[test]
+fn a_collapse_behind_a_guard_offers_no_ready_shape_from_an_observed_call() -> Result<(), String> {
+    let owner = "export function parse(input: string, proto?: string): string {\n  if (!input.startsWith(\"//\")) {\n    return input;\n  }\n  return input.slice(2);\n}\n";
+    let found = owner_finding(
+        "guarded-parse",
+        owner,
+        (3, "    return proto ? proto + input : input;"),
+        "parse",
+        &test_file("parse", &[("parse('//a')", "'a'"), ("parse('b')", "'b'")]),
+    )?;
+    assert_eq!(found.class, "weakly_exposed", "{}", found.text);
+    assert!(
+        found.text.contains("collapses the conditional"),
+        "{}",
+        found.text
+    );
+    assert!(
+        !found.text.contains("\"repair_packet_ready\":true"),
+        "{}",
+        found.text
+    );
+    assert!(
+        !found.text.contains("shaped like `expect(parse('//a'))"),
+        "{}",
+        found.text
+    );
     Ok(())
 }
