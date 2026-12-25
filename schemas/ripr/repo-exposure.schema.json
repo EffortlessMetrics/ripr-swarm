@@ -11,6 +11,10 @@
     "artifact": {"$ref": "#/$defs/artifact"},
     "source_subject": {"$ref": "#/$defs/source_subject"},
     "analysis_inputs": {"$ref": "#/$defs/analysis_inputs"},
+    "portable_workspace_identity": {
+      "description": "Checkout-path independent identity of the in-tree analysis inputs (#10166). Absent when the tree cannot be described without machine-bound inputs.",
+      "type": "string"
+    },
     "scope": {"const": "repo"},
     "run_status": {
       "enum": [
