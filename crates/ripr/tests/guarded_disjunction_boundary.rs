@@ -725,3 +725,87 @@ fn an_enum_compared_by_hand_written_code_is_not_read() -> Result<(), String> {
     assert_ne!(class, "exposed");
     Ok(())
 }
+
+/// #21446: a condition over the elements of a list is judged at each element
+/// that the call spells.
+#[test]
+fn a_boundary_element_is_credited_and_another_is_not() -> Result<(), String> {
+    const ITEM: &str =
+        "#[derive(Clone, Debug, PartialEq)]\npub struct Item {\n    pub n: i32,\n}\n\n";
+    let count = "pub fn f(v: &[i32]) -> u32 {\n    let mut n = 0;\n    for x in v {\n        if COND {\n            n += 1;\n        }\n    }\n    n\n}\n";
+    let collect = "pub fn f(least: i32, v: Vec<i32>) -> Vec<i32> {\n    let mut out = Vec::new();\n    for &x in &v {\n        if COND {\n            out.push(x);\n        }\n    }\n    out\n}\n";
+    let search = "pub fn f(v: &[i32]) -> bool {\n    for x in v.iter() {\n        if COND {\n            return true;\n        }\n    }\n    false\n}\n";
+    let fields = format!(
+        "{ITEM}pub fn f(v: &[Item]) -> usize {{\n    v.iter().filter(|item| COND).count()\n}}\n"
+    );
+    for (owner, old, new, body, exposed) in [
+        (
+            count,
+            "*x >= 5",
+            "*x > 5",
+            "assert_eq!(app::f(&[5, 6]), 1);",
+            true,
+        ),
+        (
+            count,
+            "*x >= 5",
+            "*x > 5",
+            "assert_eq!(app::f(&[4, 6]), 1);",
+            false,
+        ),
+        (
+            count,
+            "*x >= 5",
+            "*x > 5",
+            "assert_eq!(app::f(&[]), 0);",
+            false,
+        ),
+        (
+            collect,
+            "x >= least",
+            "x > least",
+            "assert_eq!(app::f(5, vec![5, 6]), vec![6]);",
+            true,
+        ),
+        (
+            collect,
+            "x >= least",
+            "x > least",
+            "assert_eq!(app::f(4, vec![5, 6]), vec![5, 6]);",
+            false,
+        ),
+        (
+            search,
+            "*x >= 5",
+            "*x > 5",
+            "assert_eq!(app::f(&[5]), false);",
+            true,
+        ),
+        // Another element is found on both versions.
+        (
+            search,
+            "*x >= 5",
+            "*x > 5",
+            "assert_eq!(app::f(&[5, 6]), true);",
+            false,
+        ),
+        (
+            fields.as_str(),
+            "item.n >= 5",
+            "item.n > 5",
+            "assert_eq!(app::f(&[app::Item { n: 5 }, app::Item { n: 6 }]), 1);",
+            true,
+        ),
+        (
+            fields.as_str(),
+            "item.n >= 5",
+            "item.n > 5",
+            "assert_eq!(app::f(&[app::Item { n: 4 }, app::Item { n: 6 }]), 1);",
+            false,
+        ),
+    ] {
+        let class = predicate_class(owner, old, new, body)?;
+        assert_eq!(class == "exposed", exposed, "{new}, {body}: {class}");
+    }
+    Ok(())
+}

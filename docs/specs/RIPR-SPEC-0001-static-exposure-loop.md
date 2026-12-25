@@ -659,6 +659,12 @@ enum whose `PartialEq` the workspace writes by hand are not read. When the whole
 owner is read too and returns the same value on both versions, the call does not
 separate them, whichever branch it takes.
 
+A condition over the elements of a list argument is judged at each element that
+the call spells (#21446), and the answers are combined as the function does. The
+function is one `iter()` chain that ends in `any`, `all`, `position` or
+`filter(..).count()`, or one loop that adds one, pushes or returns a `bool`
+under that condition alone. Any other body is not read this way.
+
 An unguarded whole wildcard pattern (`assert!(matches!(value, _))` or
 `assert_matches!(value, _)`) accepts every value. Its oracle is
 `relational_check` / `weak`, so it cannot establish exact discrimination or
