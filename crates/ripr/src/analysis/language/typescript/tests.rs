@@ -22797,6 +22797,7 @@ mod object_row_tests;
 mod oracle_disclosure_tests;
 mod out_dir_specifier_tests;
 mod overloaded_method_factory_tests;
+mod overwritten_field_tests;
 mod overwritten_method_tests;
 mod passed_closure_tests;
 mod plain_class_entry_tests;

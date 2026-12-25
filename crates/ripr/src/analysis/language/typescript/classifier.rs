@@ -9478,24 +9478,11 @@ fn object_argument_pins_operands_equal(
         if !reads_field(left) || !reads_field(right) {
             return false;
         }
-        let Some(body) = argument
-            .trim()
-            .strip_prefix('{')
-            .and_then(|rest| rest.strip_suffix('}'))
-        else {
-            return false;
-        };
-        let Some(fields) = balanced_call_arguments(&format!("{body})")) else {
-            return false;
-        };
-        let value_of = |key: &str| {
-            fields.iter().find_map(|field| {
-                let (name, value) = field.split_once(':')?;
-                (name.trim().trim_matches(['"', '\'']) == key).then(|| value.trim().to_string())
-            })
-        };
         matches!(
-            (value_of(&left_key), value_of(&right_key)),
+            (
+                object_literal_field_value(argument, &left_key),
+                object_literal_field_value(argument, &right_key),
+            ),
             (Some(left_value), Some(right_value))
                 if !left_value.is_empty() && left_value == right_value
         )
@@ -9969,23 +9956,39 @@ fn object_argument_pins_literal(
     if key.is_empty() {
         return false;
     }
-    let Some(body) = argument
+    object_literal_field_value(argument, key)
+        .is_some_and(|value| argument_stands_alone_as_literal(&value, literal, strict_numeric_kind))
+}
+
+/// The value text an object literal leaves in `key`, or `None` when the text
+/// does not settle it. Members apply in source order: a later spread or
+/// computed key can overwrite the field, and a later member of the same name
+/// does. `{ ...defaults, total: 50 }` still pins `total`;
+/// `{ total: 50, ...overrides }` does not.
+fn object_literal_field_value(argument: &str, key: &str) -> Option<String> {
+    let body = argument
         .trim()
         .strip_prefix('{')
-        .and_then(|rest| rest.strip_suffix('}'))
-    else {
-        return false;
-    };
-    let Some(fields) = balanced_call_arguments(&format!("{body})")) else {
-        return false;
-    };
-    fields.iter().any(|field| {
-        let Some((name, value)) = field.split_once(':') else {
-            return false;
-        };
-        name.trim().trim_matches(['"', '\'']) == key
-            && argument_stands_alone_as_literal(value.trim(), literal, strict_numeric_kind)
-    })
+        .and_then(|rest| rest.strip_suffix('}'))?;
+    let mut value = None;
+    for member in balanced_call_arguments(&format!("{body})"))? {
+        let member = member.trim();
+        let (head, rest) = member.split_at(member.find([':', '(']).unwrap_or(member.len()));
+        let name = head.trim();
+        if name.trim_matches(['"', '\'']) == key
+            && let Some(text) = rest.strip_prefix(':')
+        {
+            value = Some(text.trim().to_string());
+        } else if name.contains("...")
+            || name.contains(['[', '\\'])
+            || !super::mock_payload_guard::identifier_offsets(name, key).is_empty()
+        {
+            // A spread, a computed or escaped key, a shorthand, a method, an
+            // accessor or a commented key: the text names no plain value.
+            value = None;
+        }
+    }
+    value
 }
 
 /// `true` when this assertion's own matcher argument calls the owner
