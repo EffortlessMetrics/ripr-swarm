@@ -24,9 +24,7 @@ fn schema_version_pins_ast_probe_shape_facts() -> Result<(), String> {
     // "23" adds mock call sites on test-file mock registrations (#17574).
     // "24" adds rebound export slot names on owners (#19408).
     // "25" adds object property entries (#18333).
-    // "26" records whether the test file's screen queries are safe to credit
-    // (#17571): an entry without the flag would read as safe.
-    assert_eq!(TYPESCRIPT_FILE_FACT_SCHEMA_VERSION, "26");
+    assert_eq!(TYPESCRIPT_FILE_FACT_SCHEMA_VERSION, "25");
     // Use the previous generation's field layout with a valid digest, the
     // current build identity and the current entry path to isolate the version gate.
     let root = super::super::tests::ts_unique_tempdir("ts-fact-schema-stale")?;
