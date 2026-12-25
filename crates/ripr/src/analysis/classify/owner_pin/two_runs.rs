@@ -101,7 +101,12 @@ pub(in crate::analysis) fn run_both_versions(
     };
     let changed = change.line.checked_sub(owner.start_line)?;
     let mut lines: Vec<&str> = owner.body.lines().collect();
-    *lines.get_mut(changed)? = change.old;
+    let line = lines.get_mut(changed)?;
+    // The file on disk is not the one the diff leads to.
+    if line.trim() == change.old.trim() {
+        return None;
+    }
+    *line = change.old;
     let old_text = lines.join("\n");
     // Nothing is parsed for an owner no test calls with a readable value.
     let new_function = function(&owner.body)?;
