@@ -147,6 +147,14 @@ equal in every field except identity and the probe-family seeding (`id`,
 facts, related tests, next step, static-limit and currentness state included.
 Any differing site or repair signal keeps findings separate; every probe stays
 listed in `data.raw_findings` with `group_reason` `same_site_and_repair_signal`.
+
+A diagnostic's `data` carries at most eight related tests per finding, the
+headline test first, and the per-test evidence lines of the first three
+(#21107).
+`related_tests_total` and `evidence_omitted` keep the full counts. Without the
+cap one heavily tested finding fills the document's byte budget and the other
+findings of the file are dropped.
+
 The grouping owner is `canonical_group_members`, shared by publication, counts
 and withheld disclosure; actionability is unchanged.
 

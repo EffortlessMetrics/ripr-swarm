@@ -36,6 +36,9 @@ use crate::output::next_step::reconcile_next_step;
 use crate::output::preview_actionability::{
     preview_actionability_for, preview_actionability_json_value,
 };
+use crate::output::related_test_window::{
+    MAX_RELATED_TESTS_WITH_EVIDENCE, bounded_evidence, headline_first_related_tests,
+};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -372,6 +375,14 @@ pub(super) fn add_canonical_group_data(
     let mut raw = raw_findings
         .iter()
         .map(|finding| {
+            // #21107: this data counts against the document's byte budget, so
+            // a finding with a hundred related tests would push the others out.
+            let retained = headline_first_related_tests(finding);
+            let (evidence, evidence_omitted) = bounded_evidence(
+                &finding.evidence,
+                &finding.related_tests,
+                &retained[..retained.len().min(MAX_RELATED_TESTS_WITH_EVIDENCE)],
+            );
             serde_json::json!({
                 "finding_id": finding.id,
                 "file": display_repo_path(root, &finding.probe.location.file),
@@ -385,9 +396,9 @@ pub(super) fn add_canonical_group_data(
                     .iter()
                     .map(|fact| serde_json::json!({ "value": fact.value, "reason": fact.reason }))
                     .collect::<Vec<_>>(),
-                "related_tests": finding
-                    .related_tests
-                    .iter()
+                "related_tests_total": finding.related_tests_total(),
+                "related_tests": retained
+                    .into_iter()
                     .map(|test| serde_json::json!({
                         "name": test.name,
                         "file": display_repo_path(root, &test.file),
@@ -401,7 +412,8 @@ pub(super) fn add_canonical_group_data(
                         ),
                     }))
                     .collect::<Vec<_>>(),
-                "evidence": finding.evidence,
+                "evidence": evidence,
+                "evidence_omitted": evidence_omitted,
                 "missing": finding.missing,
                 "recommended_next_step": finding.recommended_next_step,
             })
@@ -469,6 +481,18 @@ pub(super) fn add_canonical_group_data(
         }),
     );
     data.insert("raw_findings".to_string(), serde_json::Value::Array(raw));
+    // Siblings on one site mostly share their tests, so the largest count is
+    // the group's; a sum would count one test twice.
+    let related_tests_total = raw_findings
+        .iter()
+        .map(Finding::related_tests_total)
+        .max()
+        .unwrap_or_default()
+        .max(related_tests.len());
+    data.insert(
+        "related_tests_total".to_string(),
+        serde_json::json!(related_tests_total),
+    );
     data.insert(
         "related_tests".to_string(),
         serde_json::Value::Array(related_tests),
@@ -1096,8 +1120,8 @@ pub(super) fn delivery_omission_diagnostic(
         )),
         source: Some("ripr".to_string()),
         message: format!(
-            "Displayed diagnostics are a bounded subset: {} of {} current diagnostics were omitted. Narrow the diff or profile, or retrieve current details through {}. This document result is incomplete.",
-            omission.omitted_count, omission.total_count, omission.retrieval_route
+            "Displayed diagnostics are a bounded subset: {} of {} current diagnostics were omitted because the list for the editor is full. To read every finding, run `ripr check --format human-full` in a terminal. A smaller diff leaves fewer out.",
+            omission.omitted_count, omission.total_count
         ),
         data: Some(serde_json::json!({
             "kind": "delivery_limitation",
@@ -5454,6 +5478,8 @@ fn absolute_related_test_path(root: &Path, test: &RelatedTest) -> PathBuf {
 
 mod withheld_preview_wording;
 
+#[cfg(test)]
+mod bounded_group_data_tests;
 #[cfg(test)]
 mod seam_diagnostic_tests;
 
