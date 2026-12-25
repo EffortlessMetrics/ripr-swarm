@@ -1211,11 +1211,6 @@ pub(super) struct AnalysisSnapshot {
     /// and status counts agree; this count is the disclosure that the
     /// suppression happened — it is never silent.
     pub(super) out_of_scope_test_file_findings: usize,
-    /// Root-relative, `/`-separated untracked files a language adapter routes
-    /// (RIPR-SPEC-0116), as the shared probe `ripr check` uses named them.
-    /// The working-tree diff cannot contain them, so the editor says so on
-    /// the open file and in empty-scope advice (#20388).
-    pub(super) untracked_source_paths: Vec<String>,
     /// Count of findings the projection dropped because their changed owner
     /// opted out with `#[mutants::skip]` (#14136). The ids come from
     /// `CheckOutput::withheld_finding_ids`, the one set the CLI renderers
@@ -1231,6 +1226,11 @@ pub(super) struct AnalysisSnapshot {
     /// Distinct from [`Self::partial_scope`] / #5998: disabled-language
     /// files are skipped before the selector can record a budget stop.
     pub(super) unavailable_adapter: UnavailableAdapterCoverage,
+    /// Root-relative, `/`-separated untracked files a language adapter
+    /// routes (RIPR-SPEC-0116), as the probe `ripr check` uses named them.
+    /// The saved-worktree diff cannot contain them, so the editor says so on
+    /// the open file and in empty-scope advice (#20388).
+    pub(super) untracked_routed_paths: Vec<String>,
     /// Mixed-language completeness view of the run's sealed aggregate
     /// (#6475). The per-language disposition (a language the run did not
     /// select) is read from here, not re-derived from limitation text.

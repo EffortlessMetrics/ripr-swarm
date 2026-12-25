@@ -922,14 +922,14 @@ pub(super) fn untracked_source_path_for_uri<'a>(
     snapshot: &'a AnalysisSnapshot,
     uri: &Uri,
 ) -> Option<&'a str> {
-    if snapshot.untracked_source_paths.is_empty() {
+    if snapshot.untracked_routed_paths.is_empty() {
         return None;
     }
     let relative = super::uri::file_uri_relative_to_root(&snapshot.root, uri)?
         .to_string_lossy()
         .replace('\\', "/");
     snapshot
-        .untracked_source_paths
+        .untracked_routed_paths
         .iter()
         .find(|path| **path == relative)
         .map(String::as_str)
@@ -988,10 +988,10 @@ fn untracked_file_recovery(path: &str) -> String {
     } else {
         format!("'{}'", shown.replace('\'', "'\\''"))
     };
-    format!(
-        "Run `git add -N -- {argument}` (intent-to-add) in the analyzed folder, then run \
-         ripr.refresh."
-    )
+    // A code span that a backtick in the name cannot close: the hover renders
+    // this as Markdown, and a file name is repository text.
+    let command = crate::output::markdown::code_span(&format!("git add -N -- {argument}"));
+    format!("Run {command} (intent-to-add) in the analyzed folder, then run ripr.refresh.")
 }
 
 /// True when the snapshot's outcome is an empty scope (#13441) or incomplete
@@ -1094,12 +1094,12 @@ pub(super) fn empty_scope_diagnostic(snapshot: &AnalysisSnapshot) -> Diagnostic 
         snapshot.analysis_outcome.as_ref(),
         requested_base,
         false,
-        &snapshot.untracked_source_paths,
+        &snapshot.untracked_routed_paths,
     )
     .unwrap_or_else(|| super::backend::EMPTY_SCOPE_LSP_RETRY_ROUTE.to_string());
-    // #16992: a deletion-only saved diff gets no base retry. #20388: neither
-    // does a scope whose unread input is an untracked file.
-    let recovery = if !snapshot.untracked_source_paths.is_empty() {
+    // #20388: untracked files are the unread input, so the route stages them.
+    // #16992: a deletion-only saved diff gets no base retry.
+    let recovery = if !snapshot.untracked_routed_paths.is_empty() {
         super::backend::EMPTY_SCOPE_LSP_UNTRACKED_ROUTE
     } else if snapshot.analysis_outcome.as_ref().is_some_and(|outcome| {
         super::backend::deletion_only_scope_disclosure(outcome, requested_base).is_some()
@@ -1531,7 +1531,7 @@ pub(super) fn workspace_diagnostic_result_id(snapshot: &AnalysisSnapshot) -> Str
     }
     // #20388: untracked-file markers are served, not stored, so the list
     // joins the workspace identity like the scope marker above.
-    for path in &snapshot.untracked_source_paths {
+    for path in &snapshot.untracked_routed_paths {
         parts.push("untracked-file-marker".to_string());
         parts.push(path.clone());
     }
@@ -1882,7 +1882,8 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
     let root = output.root;
     let base = output.base;
     let analysis_outcome = output.analysis_outcome;
-    let untracked_source_paths = output.untracked_working_tree_source_paths;
+    // #20388: named by the producer only for an empty analysis scope.
+    let untracked_routed_paths = output.untracked_working_tree_source_paths;
     // Harness facts on the snapshot distinguish three states: no
     // registrations (repositories keep byte-identical output), facts
     // established by this run, and limited runs that disclose the run-status
@@ -2217,10 +2218,10 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
         seam_inventory_on_full_refresh: seam_inventory_enabled,
         partial_scope,
         component_outcomes,
-        untracked_source_paths,
         out_of_scope_test_file_findings,
         owner_opt_out_findings,
         unavailable_adapter,
+        untracked_routed_paths,
         language_view,
         rust_diagnostic_origins: origins,
     };
@@ -3158,10 +3159,10 @@ fn git_timeout_limited_diagnostics(
         seam_inventory_on_full_refresh: seam_inventory_enabled(config),
         partial_scope: None,
         component_outcomes,
-        untracked_source_paths: Vec::new(),
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     };
@@ -3268,10 +3269,10 @@ pub(super) fn oversized_diff_limited_diagnostics(
         seam_inventory_on_full_refresh: seam_inventory_enabled(config),
         partial_scope: None,
         component_outcomes,
-        untracked_source_paths: Vec::new(),
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     };

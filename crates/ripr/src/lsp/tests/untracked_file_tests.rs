@@ -74,7 +74,7 @@ fn only_an_untracked_file_names_it_and_never_the_base() -> Result<(), String> {
     // Intent-to-add moves the file into the diff; the next analysis drops it.
     run_lsp_scope_git(root, &["add", "-N", UNTRACKED])?;
     let added = analyze(root)?;
-    if !added.snapshot.untracked_source_paths.is_empty()
+    if !added.snapshot.untracked_routed_paths.is_empty()
         || served(&added, UNTRACKED)?
             .iter()
             .any(|item| has_code(item, DIAGNOSTIC_UNTRACKED_FILE_CODE))
@@ -112,7 +112,7 @@ fn an_untracked_file_beside_a_tracked_edit_is_marked_without_touching_rows() -> 
 fn a_clean_tree_without_untracked_files_keeps_the_base_advice() -> Result<(), String> {
     let fixture = boundary_gap_git_fixture_root("no-untracked-advice")?;
     let result = analyze(fixture.path())?;
-    if !result.snapshot.untracked_source_paths.is_empty() {
+    if !result.snapshot.untracked_routed_paths.is_empty() {
         return Err("a clean tree has no untracked source".to_string());
     }
     let items = served(&result, "src/lib.rs")?;

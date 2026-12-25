@@ -473,9 +473,9 @@ impl RefreshExecution<'_> {
         // #20388: untracked-file markers are served the same way, one per
         // listed file.
         let previous_untracked = previous
-            .map(|previous| previous.untracked_source_paths.clone())
+            .map(|previous| previous.untracked_routed_paths.clone())
             .unwrap_or_default();
-        let untracked_changed = previous_untracked != snapshot.untracked_source_paths;
+        let untracked_changed = previous_untracked != snapshot.untracked_routed_paths;
         let new_marker = empty_scope_marker_payload(&snapshot);
         let marker_state_changed = previous_marker != new_marker;
         let Some(quarantine_edges) =

@@ -66,7 +66,7 @@ impl RefreshExecution<'_> {
         let (pending_analyzed, pending_entered) = documents.pending_analyzed_digests(
             &snapshot.root,
             &snapshot.rust_consumed_sources,
-            &snapshot.untracked_source_paths,
+            &snapshot.untracked_routed_paths,
         );
         drop(documents);
         debug_assert!(snapshot.is_consistent());

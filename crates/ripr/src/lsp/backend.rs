@@ -771,7 +771,7 @@ impl Backend {
                 .and_then(|latest| {
                     latest.as_deref().map(|snapshot| {
                         snapshot_serves_empty_scope_marker(snapshot)
-                            || !snapshot.untracked_source_paths.is_empty()
+                            || !snapshot.untracked_routed_paths.is_empty()
                     })
                 })
                 .unwrap_or(false);
@@ -3815,21 +3815,16 @@ impl Backend {
                 .analysis_outcome
                 .as_ref()
                 .map(|outcome| outcome.kind);
+            // #20388: untracked routed files are the definite unread input of
+            // an empty scope, whichever empty kind the tracked diff produced.
+            if let Some(state) = kind.and_then(|kind| {
+                untracked_no_evidence_state(kind, &snapshot.untracked_routed_paths)
+            }) {
+                return state;
+            }
             // #12416: a session that analyzed nothing must not collapse into
             // the generic analyzed-advice arm; `no_changed_lines` keeps its
             // own clean-workspace arm.
-            // #20388: untracked files are the unread input of an empty scope,
-            // so the hover names them instead of a base route.
-            if let Some(kind) = kind.filter(|kind| kind.is_empty_scope())
-                && let Some(disclosure) =
-                    untracked_scope_disclosure(&snapshot.untracked_source_paths)
-            {
-                return NoEvidenceState::AnalyzedNoScope {
-                    kind,
-                    requested_base: None,
-                    disclosure: Some(disclosure),
-                };
-            }
             if let Some(
                 kind @ (crate::analysis_outcome::AnalysisOutcomeKind::NoScope
                 | crate::analysis_outcome::AnalysisOutcomeKind::NoBehavioralCandidates),
@@ -3838,13 +3833,13 @@ impl Backend {
                 let requested_base = self
                     .analysis_config()
                     .and_then(|config| config.base_ref.clone());
-                let deletion_only = snapshot.analysis_outcome.as_ref().and_then(|outcome| {
+                let definite_cause = snapshot.analysis_outcome.as_ref().and_then(|outcome| {
                     deletion_only_scope_disclosure(outcome, requested_base.as_deref())
                 });
                 return NoEvidenceState::AnalyzedNoScope {
                     kind,
                     requested_base,
-                    disclosure: deletion_only,
+                    definite_cause,
                 };
             }
             if kind == Some(crate::analysis_outcome::AnalysisOutcomeKind::NoChangedLines) {
@@ -5131,7 +5126,7 @@ impl RefreshLogSummary {
                 snapshot.diagnostic_count() != 0
                     || !snapshot.findings.is_empty()
                     || !snapshot.gap_artifacts.is_empty(),
-                &snapshot.untracked_source_paths,
+                &snapshot.untracked_routed_paths,
             ),
         }
     }
@@ -5431,14 +5426,17 @@ pub(super) fn empty_scope_disclosure(
     outcome: Option<&crate::analysis_outcome::AnalysisOutcome>,
     requested_base: Option<&str>,
     has_items: bool,
-    untracked_source_paths: &[String],
+    untracked_routed_paths: &[String],
 ) -> Option<String> {
     let outcome = outcome?;
     let kind = outcome.kind;
     if !kind.is_empty_scope() || has_items {
         return None;
     }
-    if let Some(untracked) = untracked_scope_disclosure(untracked_source_paths) {
+    // #20388: when untracked routed files exist they are the input this run
+    // did not read, so name them and their remedy instead of guessing at the
+    // base. The sentence is the `ripr check` one with the editor's last step.
+    if let Some(untracked) = untracked_scope_disclosure(untracked_routed_paths) {
         return Some(untracked);
     }
     if let Some(deletion) = deletion_only_scope_disclosure(outcome, requested_base) {
@@ -5456,20 +5454,53 @@ pub(super) fn empty_scope_disclosure(
     Some(sentence)
 }
 
-/// #20388: an empty scope beside untracked source files. Those files are not
-/// in the working-tree diff, so the sentence names them with the shared
-/// untracked wording and sends no one to change the base.
-pub(super) fn untracked_scope_disclosure(untracked_source_paths: &[String]) -> Option<String> {
-    let message = crate::output::analyzed_revisions::editor_untracked_message(
-        untracked_source_paths,
-        |path| crate::terminal_text::terminal_safe(path.to_string()),
-    )?;
-    Some(format!("{message} This is not an all-clear."))
+/// #20388: the empty-scope sentence when untracked routed files exist. The
+/// fact and the staging remedy are the `ripr check` sentence
+/// (`working_tree_untracked_message`) with the editor's own last step. Control
+/// characters in a path are dropped: the sentence is plain diagnostic and
+/// hover text, and a file name must not break its line.
+pub(super) fn untracked_scope_disclosure(untracked_routed_paths: &[String]) -> Option<String> {
+    untracked_scope_disclosure_with(untracked_routed_paths, |path| path)
 }
 
-/// The recovery for [`untracked_scope_disclosure`].
-pub(super) const EMPTY_SCOPE_LSP_UNTRACKED_ROUTE: &str =
-    "Run `git add -N <path>` for the new files and then run ripr.refresh to analyze them.";
+/// [`untracked_scope_disclosure`] for the Markdown hover. A file name is
+/// repository text, so each path is made literal: link, image, autolink and
+/// emphasis syntax in a name must not render (#17514). The sentence's own
+/// code span around the `git add -N` remedy stays as written.
+fn untracked_scope_hover_disclosure(untracked_routed_paths: &[String]) -> Option<String> {
+    untracked_scope_disclosure_with(untracked_routed_paths, |path| {
+        crate::output::markdown::inline_prose_literal(&path)
+    })
+}
+
+fn untracked_scope_disclosure_with(
+    untracked_routed_paths: &[String],
+    literal: impl Fn(String) -> String,
+) -> Option<String> {
+    let untracked = crate::output::analyzed_revisions::working_tree_untracked_message_then(
+        untracked_routed_paths,
+        |path| literal(path.chars().filter(|ch| !ch.is_control()).collect()),
+        "run ripr.refresh",
+    )?;
+    Some(format!("{untracked} This is not an all-clear."))
+}
+
+/// #20388: the hover state for an empty scope whose unread input is untracked
+/// routed files, whichever empty kind the tracked diff produced. `None` for a
+/// scope that is not empty or has no such file.
+pub(super) fn untracked_no_evidence_state(
+    kind: crate::analysis_outcome::AnalysisOutcomeKind,
+    untracked_routed_paths: &[String],
+) -> Option<NoEvidenceState> {
+    if !kind.is_empty_scope() {
+        return None;
+    }
+    Some(NoEvidenceState::AnalyzedNoScope {
+        kind,
+        requested_base: None,
+        definite_cause: Some(untracked_scope_hover_disclosure(untracked_routed_paths)?),
+    })
+}
 
 /// #17338: no base was requested and the saved diff against the default base
 /// changed no file ripr reads (`no_scope`, zero changed files). The run
@@ -5532,6 +5563,9 @@ pub(super) fn deletion_only_scope_disclosure(
     sentence.push_str(EMPTY_SCOPE_LSP_DELETION_ROUTE);
     Some(sentence)
 }
+
+/// The recovery when untracked routed files are the unread input (#20388).
+pub(super) const EMPTY_SCOPE_LSP_UNTRACKED_ROUTE: &str = "Run `git add -N <path>` for the new files (or stage them) and run ripr.refresh to analyze them.";
 
 /// The recovery for a deletion-only saved diff (#16992): nothing to retry,
 /// the next saved edit to a file ripr reads is analyzed on refresh.
@@ -6043,7 +6077,7 @@ impl Backend {
                 .as_ref()
                 .and_then(|config| config.base_ref.as_deref()),
             result.total_canonical_items != 0,
-            &snapshot.untracked_source_paths,
+            &snapshot.untracked_routed_paths,
         );
         Ok(Some(serde_json::json!({
             "kind": "actionable_items",

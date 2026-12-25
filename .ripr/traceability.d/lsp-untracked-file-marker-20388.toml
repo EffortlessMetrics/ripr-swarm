@@ -6,6 +6,7 @@ tests = [
   "crates/ripr/src/lsp/tests/untracked_file_tests.rs::a_clean_tree_without_untracked_files_keeps_the_base_advice",
   "crates/ripr/src/lsp/tests/untracked_file_tests.rs::framed_push_client_open_untracked_file_is_marked_and_hovered_until_added",
   "crates/ripr/src/analysis/pipeline/tests.rs::worktree_pipeline_excluded_sources_probe_names_untracked_without_revisions",
+  "crates/ripr/src/analysis/pipeline/tests.rs::worktree_pipeline_excluded_sources_probe_names_untracked_for_an_empty_scope",
 ]
 code = ["crates/ripr/src/lsp/diagnostics.rs", "crates/ripr/src/lsp/backend.rs", "crates/ripr/src/app/check.rs"]
 
