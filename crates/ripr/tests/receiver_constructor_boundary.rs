@@ -1120,6 +1120,16 @@ fn an_old_method_import_or_macro_that_gave_another_answer_is_not_overlooked() ->
             "impl Local for Quota {}",
             true,
         ),
+        (
+            format!("\n{literal}"),
+            "const _: () = { impl std::fmt::Display for Quota { fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, \"q\") } } };",
+            true,
+        ),
+        (
+            format!("\nuse {{std::fmt, external::Write}};\n{literal}"),
+            "impl Write for Quota {}",
+            false,
+        ),
         // Only the standard library's trait is known to have no such method.
         (
             format!("\n{literal}"),

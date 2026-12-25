@@ -301,10 +301,10 @@ impl Side {
         let (mut standard_imports, mut foreign_imports) = (Names::new(), Names::new());
         for import in file.syntax().descendants().filter_map(ast::Use::cast) {
             let names = imported(&import).into_iter().map(|(name, _)| name);
-            if identifiers(import.syntax())
-                .next()
-                .is_some_and(|root| is_standard_root(&root))
-            {
+            // `use {std::fmt, other::Write};` has no one root.
+            let one_root = import.use_tree().is_some_and(|tree| tree.path().is_some());
+            let mut roots = identifiers(import.syntax());
+            if one_root && roots.next().is_some_and(|root| is_standard_root(&root)) {
                 standard_imports.extend(names);
             } else {
                 foreign_imports.extend(names);
@@ -357,9 +357,9 @@ struct SideReader<'a> {
     local_traits: Names,
     /// The type's name and its aliases in the file.
     spellings: Names,
-    /// Names the file imports from the crates of [`STANDARD_TRAITS`], and from
-    /// anywhere else.
+    /// Names the file imports from the crates of [`STANDARD_TRAITS`].
     standard_imports: Names,
+    /// Names it imports from anywhere else.
     foreign_imports: Names,
     /// Inside a module that holds no anchor. What it re-exports and the methods
     /// it gives the type can reach a test; its other items cannot reach the
@@ -699,7 +699,7 @@ fn is_standard_root(root: &str) -> bool {
 
 /// Whether a macro called in a constant's value may add an `impl`. In a named
 /// constant only a call that stands as a statement does: `vec![..]` and
-/// `concat!(..)` are values.
+/// `concat!(..)` are values. A call in a method's body adds nothing outside it.
 fn may_expand_to_items(call: &ast::MacroCall, unnamed: bool) -> bool {
     let asserts = call
         .path()
@@ -718,7 +718,11 @@ fn may_expand_to_items(call: &ast::MacroCall, unnamed: bool) -> bool {
         .is_some_and(|around| {
             !ast::ExprStmt::can_cast(around.kind()) && !ast::StmtList::can_cast(around.kind())
         });
-    !asserts && (unnamed || !value)
+    let in_function = call
+        .syntax()
+        .ancestors()
+        .any(|node| ast::Fn::can_cast(node.kind()));
+    !asserts && !in_function && (unnamed || !value)
 }
 
 /// The last segment of the path of an implemented trait.
