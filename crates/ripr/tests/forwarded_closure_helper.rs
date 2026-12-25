@@ -350,7 +350,8 @@ fn an_oracle_bearing_test_beside_a_forwarded_limit_decides_the_finding_unchanged
         "    #[test]\n    fn c() {\n        assert_eq!(greet(\"bob\"), \"hello bob\");\n    }\n";
     // Reference: `a` calls a helper that never runs its closure, so it adds
     // no oracle either; `c` decides the finding.
-    let reference = TempRepo::create_with(NEVER_INVOKED, DIRECT_TEST)?.finding()?;
+    // Its helper is one line shorter, and the stage text names `c` by line, so
+    let reference = TempRepo::create_with(NEVER_INVOKED, &format!("\n{DIRECT_TEST}"))?.finding()?;
     let mixed = TempRepo::create_with(UNRESOLVED_FORWARD, DIRECT_TEST)?.finding()?;
 
     let reference_c = row_named(&reference, "c")?;

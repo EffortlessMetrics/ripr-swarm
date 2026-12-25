@@ -19,6 +19,8 @@
 //!    stage objects, in reach..discriminate order). The document records each
 //!    dropped alias once in `dropped_aliases`. Other fields remain verbatim even
 //!    when values match.
+//!    `evidence_stages[].tests` is left out (#13453): it adds one list per
+//!    stage and finding, and `json` and `json-compact` carry it.
 //!
 //! 3. A related-test row core (`name`, `file`, `line`, `oracle`,
 //!    `oracle_kind`, `oracle_strength`) that repeats across rows is emitted
@@ -99,6 +101,8 @@ const _: () = {
 };
 /// The `ripr` stage keys in the order `evidence_stages` rows are emitted.
 const STAGE_ORDER: [&str; 5] = ["reach", "infect", "propagate", "observe", "discriminate"];
+/// Key of the test attribution an `evidence_stages` row may carry (#13453).
+const STAGE_TESTS_KEY: &str = "tests";
 // Entry costs include a comma each. The outer comma replaces the final one,
 // leaving the field's key quotes, colon and braces as shared overhead.
 const LEGEND_FIELD_OVERHEAD: usize = LEGEND_KEY.len() + 5;
@@ -445,6 +449,13 @@ fn drop_same_value_aliases(finding: &mut serde_json::Map<String, Value>, coder: 
     if gap_id.is_some() && gap_id == owner_id {
         finding.remove("canonical_gap_id");
         coder.dropped_aliases[GAP_ID_ALIAS] = true;
+    }
+    // #13453: which test established a stage is left to the full profiles.
+    // This runs first, so rows that differed only by `tests` still drop.
+    if let Some(Value::Array(rows)) = finding.get_mut("evidence_stages") {
+        for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+            row.remove(STAGE_TESTS_KEY);
+        }
     }
     // #13673: `evidence_stages` rows restate `ripr` (stage, state, confidence).
     // A row carrying `basis` (or any extra key) is not a pure restatement, so

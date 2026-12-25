@@ -201,47 +201,50 @@ fn terse_drops_gap_id_and_stage_rows_only_when_they_restate_their_owner() -> Res
     Ok(())
 }
 
-/// #13453: `tests` on a stage row is not restorable from `ripr`, so terse
-/// keeps the whole `evidence_stages` array inline.
+/// #13453: terse leaves `tests` out of every stage row. The rows then drop
+/// as the `ripr` alias, or stay inline when one carries a `basis`.
 #[test]
-fn terse_keeps_evidence_stages_when_a_row_carries_stage_test_attribution() -> Result<(), String> {
-    let ripr = serde_json::json!({
-        "reach": {"state": "yes", "confidence": "medium", "summary": "r"},
-        "infect": {"state": "weak", "confidence": "medium", "summary": "i"},
-        "propagate": {"state": "yes", "confidence": "medium", "summary": "p"},
-        "observe": {"state": "yes", "confidence": "medium", "summary": "o"},
-        "discriminate": {"state": "yes", "confidence": "medium", "summary": "d"}
-    });
-    let rows = serde_json::json!([
-        {"stage": "reach", "state": "yes", "confidence": "medium"},
-        {"stage": "infect", "state": "weak", "confidence": "medium"},
-        {"stage": "propagate", "state": "yes", "confidence": "medium"},
-        {"stage": "observe", "state": "yes", "confidence": "medium"},
-        {
-            "stage": "discriminate",
-            "state": "yes",
-            "confidence": "medium",
-            "tests": [{"role": "establishing", "related_test_index": 0}]
+fn terse_leaves_stage_test_attribution_to_the_full_profiles() -> Result<(), String> {
+    let render = |basis: Option<Value>| -> Result<(Value, Value), String> {
+        let mut ripr = serde_json::Map::new();
+        let mut rows = Vec::new();
+        for stage in STAGE_ORDER {
+            ripr.insert(
+                stage.to_string(),
+                serde_json::json!({"state": "yes", "confidence": "medium", "summary": "s"}),
+            );
+            rows.push(serde_json::json!({
+                "stage": stage, "state": "yes", "confidence": "medium",
+            }));
         }
-    ]);
-    let full = serde_json::json!({"findings": [{"ripr": ripr, "evidence_stages": rows}]});
-    let input = serde_json::to_string(&full).map_err(|error| error.to_string())?;
-    let terse: Value =
-        serde_json::from_str(&super::render_terse(&input)?).map_err(|error| error.to_string())?;
+        if let Some(basis) = basis {
+            rows[1]["basis"] = basis;
+        }
+        let without_tests = Value::Array(rows.clone());
+        for index in [0, 4] {
+            rows[index]["tests"] =
+                serde_json::json!([{"role": "establishing", "related_test_index": 0}]);
+        }
+        let full = serde_json::json!({"findings": [{"ripr": ripr, "evidence_stages": rows}]});
+        let input = serde_json::to_string(&full).map_err(|error| error.to_string())?;
+        let terse = serde_json::from_str(&super::render_terse(&input)?)
+            .map_err(|error| error.to_string())?;
+        Ok((terse, without_tests))
+    };
+
+    let (terse, _) = render(None)?;
     assert!(
-        terse["findings"][0].get("evidence_stages").is_some(),
+        terse["findings"][0].get("evidence_stages").is_none(),
         "{terse}"
     );
     assert_eq!(
-        terse["findings"][0]["evidence_stages"],
-        full["findings"][0]["evidence_stages"]
+        terse["dropped_aliases"],
+        serde_json::json!(["evidence_stages"])
     );
-    assert!(
-        terse.get("dropped_aliases").is_none_or(|aliases| !aliases
-            .as_array()
-            .is_some_and(|items| { items.iter().any(|alias| alias == "evidence_stages") })),
-        "{terse}"
-    );
+
+    let (terse, rows) = render(Some(serde_json::json!(["value_changed"])))?;
+    assert_eq!(terse["findings"][0]["evidence_stages"], rows);
+    assert!(terse.get("dropped_aliases").is_none(), "{terse}");
     Ok(())
 }
 

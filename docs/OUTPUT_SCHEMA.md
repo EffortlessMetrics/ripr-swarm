@@ -338,7 +338,8 @@ terse document rewrites repeated content. Exactly what differs:
 | `finding_routes` | present when the CLI has navigation, the subject is not a candidate tree (#11976) and at least one finding is emitted (each finding's `explain_command`, `stub_command` and `repair` route) | not emitted; the profile keeps per-finding commands out of the token budget. Run `ripr explain <id>` or read the routes from `json` when an agent needs them. This is the one top-level member terse does not carry, and it is not listed in `dropped_aliases` because it is not an alias of another field. `canonical_next_action.stop.repair_route` is likewise absent from terse |
 | Next-action alias | both keys emitted | `suggested_next_action` is omitted only when its value equals `recommended_next_step` and is at least 24 UTF-8 bytes; the alias is listed once in `dropped_aliases` |
 | Activation aliases (#13673) | finding-level `observed_values` and `missing_discriminators` repeat `activation` | each is omitted only when it is non-empty and equal to the same-named array in that finding's `activation`; each dropped alias is listed once in `dropped_aliases` |
-| Gap id and stage-row aliases (#13673) | `canonical_gap_id` repeats `canonical_gap.id`; `evidence_stages` rows repeat the `ripr` stage states | `canonical_gap_id` is omitted when equal to `canonical_gap.id`. `evidence_stages` is omitted only when it is exactly the five `{stage, state, confidence}` rows (no `basis`) that `ripr` yields in order `reach, infect, propagate, observe, discriminate`; restore each row from `ripr.<stage>.state` and `.confidence`. Each dropped alias is listed once in `dropped_aliases` |
+| Gap id and stage-row aliases (#13673) | `canonical_gap_id` repeats `canonical_gap.id`; `evidence_stages` rows repeat the `ripr` stage states | `canonical_gap_id` is omitted when equal to `canonical_gap.id`. `evidence_stages` is omitted only when it is exactly the five `{stage, state, confidence}` rows (no `basis`, `tests` disregarded) that `ripr` yields in order `reach, infect, propagate, observe, discriminate`; restore each row from `ripr.<stage>.state` and `.confidence`. Each dropped alias is listed once in `dropped_aliases` |
+| `evidence_stages[].tests` (#13453) | a stage row may name the related tests that established the stage | not emitted, to keep the profile inside its byte budget, and not listed in `dropped_aliases` because it is not an alias. Its absence from terse says nothing about the tests; read it from `json` or `json-compact` |
 
 Guarantees and limits, stated precisely:
 
@@ -4881,10 +4882,10 @@ rows in Evidence-block order (`reach`, `infect`, `propagate`, `observe`,
   Omitted means unavailable, not a proven empty set; the general
   `related_tests` decision set is not stage provenance on its own.
 
-`json-terse` codes nothing in this field. It omits the whole array when the
+`json-terse` codes nothing in this field. It leaves `tests` out of every row,
+so read the attribution from `json` or `json-compact`. It omits the whole array when the
 rows are exactly the five basis-free `{stage, state, confidence}` rows the
-finding's `ripr` stages yield (any `basis` or `tests` entry keeps the array
-inline),
+finding's `ripr` stages yield (any `basis` entry keeps the array inline),
 and lists `evidence_stages` in `dropped_aliases`; a consumer restores the rows
 from `ripr` (see the json-terse alias table above), not from the legend. The
 `stages=` agent line (see the agent grammars above) is the compact projection

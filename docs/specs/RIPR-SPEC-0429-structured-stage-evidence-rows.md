@@ -92,7 +92,9 @@ the new field (states and tokens are short shared vocabulary; `basis` entries
 ride the document unchanged). Since #14005 it omits the whole array when the
 rows are exactly the five basis-free rows the finding's `ripr` stages yield,
 and names `evidence_stages` in `dropped_aliases`; the rows are restored from
-`ripr`, not by expanding the legend. Any other array rides inline.
+`ripr`, not by expanding the legend. Any other array rides inline. It leaves
+`tests` (#13453) out of every row before that comparison; `json` and
+`json-compact` carry it.
 
 ### `stages=` compact row on the agent surfaces
 
