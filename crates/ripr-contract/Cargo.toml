@@ -29,7 +29,8 @@ exclude = [
 default = ["lang-rust", "lang-typescript", "lang-python"]
 # Enables shared test-fixture modules (e.g. `domain::executed_control::tests`)
 # for downstream test builds; production builds do not compile them. It also
-# compiles `analysis::path_glob`'s matcher step counter, which a `ripr` test reads.
+# compiles `analysis::path_glob`'s matcher step counter and exposes
+# `analysis::router`'s unanalyzed-language table, which `ripr` tests read.
 test-fixtures = []
 # Mirror `ripr`'s language features: `domain::language` reads them with
 # `cfg!`, so the facade forwards each one to keep enablement identical.

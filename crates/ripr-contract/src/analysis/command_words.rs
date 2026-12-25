@@ -1,9 +1,11 @@
 //! POSIX-style command-word tokenizer shared by the TypeScript package
 //! reader and the first-PR output (#17146).
 //!
-//! It lives here rather than in `loop_commands` because that file is
-//! path-included into unpublished xtask, which does not tokenize commands and
-//! would see these items as dead code under its strict Clippy.
+//! It is a module of its own rather than part of `ripr`'s
+//! `agent::loop_commands` because that file is path-included into unpublished
+//! xtask, which does not tokenize commands and would see these items as dead
+//! code under its strict Clippy. It sits in this crate so the TypeScript
+//! adapter can read it without the `ripr` facade (#14199).
 
 /// A POSIX-style shell word and whether any segment was quoted.
 pub type CommandWord = (String, bool);

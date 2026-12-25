@@ -11,8 +11,9 @@
 //! It also holds the small host services those adapters share with the
 //! facade and that have no dependency above this crate: bounded file reads
 //! ([`bounded_input`]) and, under [`analysis`], the run-scoped input
-//! boundary, exact-spelling path checks, path globs and line-ending
-//! normalization. They sit here so an adapter can compile below the facade
+//! boundary, exact-spelling path checks, path globs, line-ending
+//! normalization, the language path router, the command-word tokenizer, the
+//! read-limit disclosure and the parse work counters. They sit here so an adapter can compile below the facade
 //! (#14199); the facade keeps their crate-private paths.
 //!
 //! # Depend on `ripr`, not on this crate

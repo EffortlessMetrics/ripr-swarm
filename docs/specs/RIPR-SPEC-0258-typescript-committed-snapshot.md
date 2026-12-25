@@ -590,7 +590,7 @@ existing rules and limits.
 - `crates/ripr/src/analysis/committed_source.rs`: the committed-history
   probe records snapshot inputs that differ from `HEAD`;
   `snapshot_inputs_differ_in` answers for one directory.
-- `crates/ripr/src/analysis/language/router.rs`: `snapshot_input` names
+- `crates/ripr-contract/src/analysis/router.rs`: `snapshot_input` names
   the files.
 - `crates/ripr/src/analysis/language/typescript/mod.rs`: calls the
   promotion once per extracted test file.

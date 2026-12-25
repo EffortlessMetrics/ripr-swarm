@@ -62,7 +62,7 @@ surfaces aligned without promoting broader Python static facts beyond preview.
 | --- | --- | --- |
 | Build feature | [`crates/ripr/Cargo.toml`](../../crates/ripr/Cargo.toml) | Default build enables `lang-python`; the feature pulls in optional `rustpython-parser`. |
 | Config opt-in | [`crates/ripr/src/config.rs`](../../crates/ripr/src/config.rs) | Explicit `[languages]` config is authoritative; when config is absent, Python project markers can enable the adapter by default (no-config project detection). |
-| Router | [`crates/ripr/src/analysis/language/router.rs`](../../crates/ripr/src/analysis/language/router.rs) | `.py` paths route to `LanguageId::Python`; pipeline dispatch still depends on config. |
+| Router | [`crates/ripr-contract/src/analysis/router.rs`](../../crates/ripr-contract/src/analysis/router.rs) | `.py` paths route to `LanguageId::Python`; pipeline dispatch still depends on config. |
 | Pipeline | [`crates/ripr/src/analysis/pipeline.rs`](../../crates/ripr/src/analysis/pipeline.rs) | Diff and repo pipelines can dispatch to `PythonAdapter` when the feature and resolved language configuration allow it. |
 | Adapter | [`crates/ripr/src/analysis/language/python.rs`](../../crates/ripr/src/analysis/language/python.rs) | Extracts source-fact snapshots, preview owners, tests, oracles, related tests, probe shape, static limits, and `Finding` values. |
 | Python helpers | [`crates/ripr/src/analysis/language/python/source_utils.rs`](../../crates/ripr/src/analysis/language/python/source_utils.rs) | Provides line/span/path helpers and Python test-file recognition. |
