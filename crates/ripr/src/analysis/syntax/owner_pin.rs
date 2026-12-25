@@ -18,6 +18,7 @@ use literal_json::{
     crate_namespace_rebound, json_namespace_rebound, literal_json_import_visible_among,
     literal_json_tokens, literal_json_tree, literal_json_uses,
 };
+mod ready_task;
 mod slice_table;
 pub(crate) use fallible_check::{decimal_u8, literal_check_syntax, literal_owner_syntax};
 pub(crate) use slice_table::{
@@ -10279,7 +10280,6 @@ fn has_escape_among(
     qualified: QualifiedPaths,
     operand_try: OperandTry,
 ) -> Option<AssertionContextRefusal> {
-    let qualified_matches = qualified.matches;
     body.descendants().find_map(|node| {
         if let Some(call) = ast::MacroCall::cast(node.clone()) {
             // Discarded arguments are not executed. Cross-file/import/shadow
@@ -10293,7 +10293,7 @@ fn has_escape_among(
                 .unwrap_or_default();
             let json_visible = literal_json_import_visible_among(json_uses, call.syntax());
             if (!is_trusted_macro(&path, trusted)
-                && !(qualified.drop_ins && is_polled_join(&path, &call))
+                && !(qualified.drop_ins && is_async_value_macro(&path, call.syntax()))
                 && !is_standard_qualified_macro(&path, &call, trusted)
                 && !(qualified.drop_ins && is_qualified_drop_in_macro(&path, &call, trusted)))
                 || path == "json"
@@ -10311,7 +10311,7 @@ fn has_escape_among(
                     &tree,
                     trusted.contains(&"json") && json_visible,
                     plain_nested,
-                    qualified_matches,
+                    qualified,
                     operand_try_at(call.syntax(), body, operand_try),
                 )
             }) {
@@ -10353,14 +10353,23 @@ pub(crate) fn node_has_macro_escape(node: &SyntaxNode) -> bool {
 }
 
 fn opaque_macro_operand(tree: &ast::TokenTree) -> bool {
-    opaque_macro_operand_with_json(tree, false, &[], false, OperandTry::MayLeave)
+    opaque_macro_operand_with_json(
+        tree,
+        false,
+        &[],
+        QualifiedPaths {
+            matches: false,
+            drop_ins: false,
+        },
+        OperandTry::MayLeave,
+    )
 }
 
 fn opaque_macro_operand_with_json(
     tree: &ast::TokenTree,
     literal_json: bool,
     plain_nested: &[&str],
-    qualified_matches: bool,
+    qualified: QualifiedPaths,
     operand_try: OperandTry,
 ) -> bool {
     let tokens = operand_tokens(tree);
@@ -10390,7 +10399,11 @@ fn opaque_macro_operand_with_json(
                 && (NESTED_EXPANSIONS.contains(&name)
                     || plain_nested.contains(&name)
                     || name == "json" && literal_json)
-                || qualified_matches
+                || qualified.drop_ins
+                    && name == "assert_ready"
+                    && is_async_value_macro(&nested_path(&tokens, at), tree.syntax())
+                    && ready_task::compares_ready_task(tree)
+                || qualified.matches
                     && name == "matches"
                     && qualified_matches_path(&tokens, at)
                         .is_some_and(|path| std_macro_root_is_unrebound(&path, tree.syntax())))
@@ -10482,6 +10495,16 @@ fn nested_invocation_sites(
 }
 
 fn qualified_matches_path(tokens: &[ra_ap_syntax::SyntaxToken], at: usize) -> Option<String> {
+    let path = nested_path(tokens, at);
+    matches!(
+        path.as_str(),
+        "std::matches" | "core::matches" | "::std::matches" | "::core::matches"
+    )
+    .then_some(path)
+}
+
+/// The path of the nested macro whose name is the token at `at`.
+fn nested_path(tokens: &[ra_ap_syntax::SyntaxToken], at: usize) -> String {
     let prefix: Vec<_> = tokens[..at]
         .iter()
         .rev()
@@ -10489,9 +10512,12 @@ fn qualified_matches_path(tokens: &[ra_ap_syntax::SyntaxToken], at: usize) -> Op
             token.kind() == ra_ap_syntax::SyntaxKind::IDENT || matches!(token.text(), ":" | "::")
         })
         .collect();
-    let prefix: String = prefix.into_iter().rev().map(|token| token.text()).collect();
-    matches!(prefix.as_str(), "std::" | "core::" | "::std::" | "::core::")
-        .then(|| format!("{prefix}matches"))
+    prefix
+        .into_iter()
+        .rev()
+        .chain(tokens.get(at))
+        .map(|token| token.text())
+        .collect()
 }
 
 /// Qualified nested matches! calls need the same workspace root proof as
@@ -10725,23 +10751,86 @@ fn is_standard_qualified_macro(path: &str, call: &ast::MacroCall, trusted: &[&st
         && std_macro_root_is_unrebound(&path, call.syntax())
 }
 
-/// #20595: `tokio::join!(..)` or `tokio::try_join!(..)` where `tokio` is the
-/// crate. Both expand to an expression that polls their operands and yields the
-/// outputs, so the statements after them run. An `Err` ends `try_join!` early
-/// and not the test. The operands are scanned for exits like an assertion's.
-fn is_polled_join(path: &str, call: &ast::MacroCall) -> bool {
+/// Macros of the async test crates that yield a value and cannot leave the
+/// test (#20595): `(crate, macro)`. `tokio::join!` and `try_join!` poll their
+/// operands and yield the outputs; an `Err` ends `try_join!` early and not the
+/// test. `tokio_test::assert_ready!` yields the value of a `Poll::Ready` and
+/// panics on `Pending`. Their operands are scanned for exits like an
+/// assertion's.
+const ASYNC_VALUE_MACROS: &[(&str, &str)] = &[
+    ("tokio", "join"),
+    ("tokio", "try_join"),
+    ("tokio_test", "assert_ready"),
+];
+
+/// Whether `path` at `site` names one of [`ASYNC_VALUE_MACROS`]: spelled from
+/// its crate, or, for `assert_ready!`, by a name the file imports from there.
+fn is_async_value_macro(path: &str, site: &SyntaxNode) -> bool {
     let path: String = path.split_whitespace().collect();
-    let Some(name @ ("join" | "try_join")) = path
-        .strip_prefix("::")
-        .unwrap_or(&path)
-        .strip_prefix("tokio::")
-    else {
+    let Some(file) = site.ancestors().last() else {
         return false;
     };
-    call.syntax()
-        .ancestors()
-        .last()
-        .is_some_and(|file| file_keeps_crate_path(&file, "tokio", Some(name)))
+    if path == "assert_ready" {
+        return imports_only_from(&file, "tokio_test", &path);
+    }
+    let path = path.strip_prefix("::").unwrap_or(&path);
+    path.split_once("::").is_some_and(|(root, name)| {
+        ASYNC_VALUE_MACROS.contains(&(root, name)) && file_keeps_crate_path(&file, root, None)
+    })
+}
+
+/// Whether every mention of `name` that `file` declares or imports is the
+/// plain import `use root::name;` (or `use root::{name, ..};`), and no glob can
+/// supply another `name` or `root`.
+fn imports_only_from(file: &SyntaxNode, root: &str, name: &str) -> bool {
+    if !file_keeps_crate_path(file, root, None) {
+        return false;
+    }
+    let declared = file
+        .descendants()
+        .filter_map(ast::Name::cast)
+        // A local shadows neither a module nor a macro.
+        .filter(|declared| {
+            !declared
+                .syntax()
+                .parent()
+                .is_some_and(|parent| ast::IdentPat::can_cast(parent.kind()))
+        })
+        .any(|declared| unraw(declared.text()) == name);
+    let mut imports = file
+        .descendants()
+        .filter_map(ast::NameRef::cast)
+        .filter(|name_ref| unraw(name_ref.text()) == name)
+        .filter_map(|name_ref| {
+            name_ref
+                .syntax()
+                .ancestors()
+                .find_map(ast::UseTree::cast)
+                .map(|tree| (name_ref, tree))
+        })
+        .peekable();
+    !declared
+        && imports.peek().is_some()
+        && imports.all(|(_, tree)| {
+            let leaf = tree.rename().is_none()
+                && tree.path().is_some_and(|path| {
+                    let path: String = path.syntax().text().to_string();
+                    path == name || path == format!("{root}::{name}")
+                });
+            let outer = tree
+                .syntax()
+                .ancestors()
+                .skip(1)
+                .filter_map(ast::UseTree::cast)
+                .last();
+            leaf && match (outer, tree.path().and_then(|path| path.qualifier())) {
+                (None, Some(_)) => true,
+                (Some(outer), None) => outer
+                    .path()
+                    .is_some_and(|path| path.syntax().text().to_string() == root),
+                _ => false,
+            }
+        })
 }
 
 /// `pretty_assertions::assert_eq!` (or `assert_ne!`) under a root nothing in

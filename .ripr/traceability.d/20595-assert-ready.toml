@@ -1,0 +1,7 @@
+# An assertion on the value of `tokio_test::assert_ready!` is read (#20595).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/assert_ready_20595.rs::an_assertion_on_a_ready_task_is_read",
+  "crates/ripr/tests/assert_ready_20595.rs::a_macro_that_may_not_be_tokio_tests_stays_refused",
+]

@@ -282,7 +282,12 @@ wrong credits.
    yield the outputs. The file has to keep the `tokio` path as it does for
    `tokio::spawn`. An operand that spells `return`, `break`, `continue` or
    `yield`, or a `?` in an `async` block or a closure, refuses. Which output a compared name holds is not
-   followed, so an assertion on the outputs is no pin. Its oracle kind is exact-value,
+   followed, so an assertion on the outputs is no pin.
+   `tokio_test::assert_ready!(..)`, or the name imported from there, does not
+   refuse the assertions after it either. One around it is read when the whole
+   compared operand is `assert_ready!(task.poll())`, the other is a constant,
+   and `task` is bound once, to `tokio_test::task::spawn(f(..))`. Any other
+   operand that holds the macro refuses. Its oracle kind is exact-value,
    whole-object or `exact_error_variant`, on a line
    inside the test's own body (or borrowed from a check helper under
    rule 7), in a test without `#[should_panic]`. The

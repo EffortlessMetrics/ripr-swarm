@@ -1456,14 +1456,22 @@ pub(in crate::analysis) fn invokes_opaque_macro(body: &str) -> bool {
         let name = &body[start..bang];
         !name.is_empty()
             && !TRANSPARENT_TEST_MACROS.contains(&name)
-            && !(matches!(name, "join" | "try_join") && ends_with_tokio_path(&body[..start]))
+            && !match name {
+                "join" | "try_join" => ends_with_crate_path(&body[..start], "tokio"),
+                "assert_ready" => ends_with_crate_path(&body[..start], "tokio_test"),
+                _ => false,
+            }
     })
 }
 
-/// #20595: whether `text` ends with the path of `tokio::join!`, which polls its
-/// operands and runs nothing else.
-fn ends_with_tokio_path(text: &str) -> bool {
-    text.strip_suffix("tokio::").is_some_and(|before| {
+/// #20595: whether `text` ends with `krate::` at the root of a path. A macro
+/// spelled so (`tokio::join!`, `tokio_test::assert_ready!`) polls its operands
+/// and runs nothing else.
+fn ends_with_crate_path(text: &str, krate: &str) -> bool {
+    let root = text
+        .strip_suffix("::")
+        .and_then(|path| path.strip_suffix(krate));
+    root.is_some_and(|before| {
         !before.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
             && before
                 .strip_suffix("::")
