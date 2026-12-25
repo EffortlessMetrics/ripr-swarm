@@ -2943,7 +2943,7 @@ prove its condition costs an abstention or a gap, never a credit.
    function is another scalar literal. The limits of item 6 on kept state,
    loops and imported calls hold for a negated condition. A callback inside
    the owner, a generator and a `.rejects` assertion are refused.
-8. **Text only one version writes (#NNNNN).** A line that was added or
+8. **Text only one version writes (#21141).** A line that was added or
    deleted, or replaced in an edit that items 5 to 7 do not read, writes a
    literal piece of text on every run of the line (`text += "; HttpOnly";`).
    A strict equality assertion on the owner's whole result whose expected

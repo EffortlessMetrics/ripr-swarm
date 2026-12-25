@@ -11557,7 +11557,7 @@ fn classify_resolved_owner_once(
         .then(|| {
             let source = sources?.get(&owner.file)?;
             if !context.single_line_replacement {
-                // #NNNNN: an added or deleted line, or one row of a larger edit.
+                // #21141: an added or deleted line, or one row of a larger edit.
                 let changed_text = context.changed_text.as_deref()?;
                 let (line, source, other_side) = match &context.deleted_line {
                     Some(deleted) => (deleted.line, &*deleted.source, changed_text.added()),

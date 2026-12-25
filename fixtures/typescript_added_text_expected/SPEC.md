@@ -2,7 +2,7 @@
 
 Spec: RIPR-SPEC-0243
 
-Additional contract: #NNNNN. Paired with `typescript_added_text_inlined`.
+Additional contract: #21141. Paired with `typescript_added_text_inlined`.
 
 ## Given
 

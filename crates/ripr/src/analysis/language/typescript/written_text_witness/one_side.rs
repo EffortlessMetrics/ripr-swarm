@@ -1,5 +1,5 @@
 //! Text that only one side of the diff writes, on a line that was added or
-//! deleted, or replaced in a larger edit (#NNNNN).
+//! deleted, or replaced in a larger edit (#21141).
 //!
 //! ```js
 //! if (opts.httpOnly) {

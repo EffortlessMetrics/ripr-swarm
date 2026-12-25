@@ -1,4 +1,4 @@
-//! #NNNNN / RIPR-SPEC-0243, changed-line shapes: a line that was added or
+//! #21141 / RIPR-SPEC-0243, changed-line shapes: a line that was added or
 //! deleted, or replaced in a larger edit, writes text the other version lacks.
 
 use super::*;

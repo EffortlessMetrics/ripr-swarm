@@ -1,4 +1,4 @@
-# Registers the added and deleted text tests and fixtures (#NNNNN) under RIPR-SPEC-0243 and the honesty corpus (RIPR-SPEC-0108).
+# Registers the added and deleted text tests and fixtures (#21141) under RIPR-SPEC-0243 and the honesty corpus (RIPR-SPEC-0108).
 [[extend]]
 id = "RIPR-SPEC-0243"
 tests = [
