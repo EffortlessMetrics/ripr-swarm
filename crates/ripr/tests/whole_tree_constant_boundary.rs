@@ -328,6 +328,10 @@ fn a_boundary_input_ripr_does_not_read_is_never_a_weak_gap() -> Result<(), Strin
             "direct call beside a wrapper macro",
             "\nmacro_rules! total {\n    ($i:expr) => {\n        discounted_total($i)\n    };\n}\n\n#[test]\nfn zz_at() {\n    assert_eq!(discounted_total(1), 1);\n    assert_eq!(total!(10_000), 9_500);\n}\n",
         ),
+        (
+            "helper named like its test",
+            "\nmod helpers {\n    pub fn zz_at(input: u32) -> u32 {\n        fx::discounted_total(input)\n    }\n}\n\n#[test]\nfn zz_at() {\n    assert_eq!(discounted_total(1), 1);\n    assert_eq!(helpers::zz_at(10_000), 9_500);\n}\n",
+        ),
     ];
     for (name, extra) in extras {
         let repo = Repo::new(&lib, &format!("{each_side}{extra}"))?;

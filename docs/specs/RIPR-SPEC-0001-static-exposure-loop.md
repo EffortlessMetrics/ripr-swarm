@@ -1110,8 +1110,9 @@ constant bound had no reading of its own. Infection is then `weak` ("Related
 tests pass `<parameter>` the values [...], and none is the changed boundary
 <CONSTANT> [<value>]") only when all of these hold for every related test:
 
-- the test body calls nothing but the owner and uses no macro but `assert!`,
-  `assert_eq!` and `assert_ne!`;
+- the test calls nothing but the owner (a name followed by `(` or a
+  turbofish, other than the test's own declaration) and uses no macro but
+  `assert!`, `assert_eq!` and `assert_ne!`;
 - every mention of the owner in it is a direct call that passes the guarded
   parameter an integer literal of its type, or a name the test binds once to
   one and uses nowhere else;
@@ -1127,8 +1128,9 @@ as a boundary input. Two limits are shared with the literal spelling and are
 not changed here: a test that is not a related test of the owner (one that
 reaches it only through a helper, a wrapper macro, a function value or a
 property-test macro) is not read at all, and when the inserted-guard reading
-cannot read some related test it leaves the guard to the boundary reading
-above, which may name the equality input as missing.
+meets a related test it cannot read before one that enters the guard, it
+leaves the guard to the boundary reading above, which may name the equality
+input as missing.
 
 Guarded boundary rule (#13037): a changed comparison joined by top-level
 `&&` to guards that are each a bare owner parameter or its negation
