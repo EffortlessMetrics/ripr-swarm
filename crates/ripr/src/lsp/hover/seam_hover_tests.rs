@@ -822,28 +822,19 @@ fn given_seam_hover_with_snapshot_when_rendered_then_verify_and_receipt_commands
             "- after snapshot: `ripr check --root {root} --mode ready --format repo-exposure-json > "
         ),
         format!(
-            "- verify: `ripr agent verify --root {root} --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json > "
+            "- verify: `ripr agent verify --root {root} --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json --out "
         ),
         format!(
             "ripr agent receipt --root {root} --verify-json target/ripr/agent/agent-verify.json --seam-id"
         ),
         "--json --out target/ripr/agent/agent-receipt.json".to_string(),
-        format!(
-            "--json > {}",
-            anchored("target/ripr/agent/agent-packet.json")
-        ),
-        format!(
-            "--json > {}",
-            anchored("target/ripr/agent/agent-brief.json")
-        ),
+        "--json --out target/ripr/agent/agent-packet.json`".to_string(),
+        "--json --out target/ripr/agent/agent-brief.json`".to_string(),
         format!(
             "--format repo-exposure-json > {}",
             anchored("target/ripr/pilot/after.repo-exposure.json")
         ),
-        format!(
-            "--json > {}",
-            anchored("target/ripr/agent/agent-verify.json")
-        ),
+        "--json --out target/ripr/agent/agent-verify.json`".to_string(),
     ] {
         if !md.contains(&needle) {
             return Err(format!("missing {needle:?} in:\n{md}"));

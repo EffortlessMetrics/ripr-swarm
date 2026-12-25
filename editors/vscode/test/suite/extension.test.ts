@@ -733,25 +733,26 @@ suite('Extension Smoke', () => {
     await vscode.commands.executeCommand(packetCommand.command, ...(packetCommand.arguments ?? []));
     const packetText = await waitForClipboardText((text) => text.includes('ripr agent packet'));
     assert.ok(packetText.includes(`ripr agent packet --root ${rootArg} --seam-id 67fc764ba37d77bd`), packetText);
-    assert.ok(packetText.endsWith(` > ${anchored('target/ripr/agent/agent-packet.json')}`), packetText);
+    assert.ok(packetText.endsWith(' --json --out target/ripr/agent/agent-packet.json'), packetText);
 
     await vscode.commands.executeCommand(briefCommand.command, ...(briefCommand.arguments ?? []));
     const briefText = await waitForClipboardText((text) => text.includes('ripr agent brief'));
     assert.ok(briefText.includes(`ripr agent brief --root ${rootArg} --seam-id 67fc764ba37d77bd`), briefText);
-    assert.ok(briefText.endsWith(` > ${anchored('target/ripr/agent/agent-brief.json')}`), briefText);
+    assert.ok(briefText.endsWith(' --json --out target/ripr/agent/agent-brief.json'), briefText);
 
     await vscode.commands.executeCommand(afterSnapshotCommand.command, ...(afterSnapshotCommand.arguments ?? []));
     const afterSnapshotText = await waitForClipboardText((text) =>
       text.includes('ripr check') && text.includes('target/ripr/pilot/after.repo-exposure.json')
     );
-    assert.ok(afterSnapshotText.includes(`ripr check --root ${rootArg} --base `), afterSnapshotText);
+    // #20524: the pilot's before snapshot records no base, so this one names none.
+    assert.ok(afterSnapshotText.includes(`ripr check --root ${rootArg} --mode `), afterSnapshotText);
     assert.ok(afterSnapshotText.includes('--format repo-exposure-json'), afterSnapshotText);
     assert.ok(afterSnapshotText.endsWith(` > ${anchored('target/ripr/pilot/after.repo-exposure.json')}`), afterSnapshotText);
 
     await vscode.commands.executeCommand(verifyCommand.command, ...(verifyCommand.arguments ?? []));
     const verifyText = await waitForClipboardText((text) => text.includes('ripr agent verify'));
     assert.ok(verifyText.includes(`ripr agent verify --root ${rootArg}`), verifyText);
-    assert.ok(verifyText.endsWith(` > ${anchored('target/ripr/agent/agent-verify.json')}`), verifyText);
+    assert.ok(verifyText.endsWith(' --json --out target/ripr/agent/agent-verify.json'), verifyText);
 
     await vscode.commands.executeCommand(receiptCommand.command, ...(receiptCommand.arguments ?? []));
     const receiptText = await waitForClipboardText((text) => text.includes('ripr agent receipt'));
@@ -6241,25 +6242,25 @@ suite('Extension Smoke', () => {
         ),
         agentLoopCommandTarget(
           'agent_packet',
-          `ripr agent packet --root ${rootArg} --seam-id ${seamId} --json > ${anchored('target/ripr/agent/agent-packet.json')}`,
+          `ripr agent packet --root ${rootArg} --seam-id ${seamId} --json --out target/ripr/agent/agent-packet.json`,
           'target/ripr/agent/agent-packet.json',
           { seamId }
         ),
         agentLoopCommandTarget(
           'agent_brief',
-          `ripr agent brief --root ${rootArg} --seam-id ${seamId} --json > ${anchored('target/ripr/agent/agent-brief.json')}`,
+          `ripr agent brief --root ${rootArg} --seam-id ${seamId} --json --out target/ripr/agent/agent-brief.json`,
           'target/ripr/agent/agent-brief.json',
           { seamId }
         ),
         agentLoopCommandTarget(
           'after_snapshot',
-          `ripr check --root ${rootArg} --base ${serverShellArg('origin/main with space')} --mode ready --format repo-exposure-json > ${anchored('target/ripr/pilot/after.repo-exposure.json')}`,
+          `ripr check --root ${rootArg} --mode ready --format repo-exposure-json > ${anchored('target/ripr/pilot/after.repo-exposure.json')}`,
           'target/ripr/pilot/after.repo-exposure.json',
           { base: 'origin/main with space', mode: 'ready' }
         ),
         agentLoopCommandTarget(
           'agent_verify',
-          `ripr agent verify --root ${rootArg} --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json > ${anchored('target/ripr/agent/agent-verify.json')}`,
+          `ripr agent verify --root ${rootArg} --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json --out target/ripr/agent/agent-verify.json`,
           'target/ripr/agent/agent-verify.json'
         ),
         agentLoopCommandTarget(
@@ -6303,8 +6304,8 @@ suite('Extension Smoke', () => {
   });
 
   test('copyAgentLoopCommand accepts redirects anchored at the session root (#4220)', async () => {
-    // The server binds both the root argument and redirect to the selected
-    // session workspace root.
+    // A server older than #20525 redirects the documents, and binds both the
+    // root argument and the redirect to the selected session workspace root.
     const relativePath = 'src/agent-loop-anchored.rs';
     const uri = workspaceFileUri(relativePath);
     const context = createControllerTestContext({});
@@ -6560,7 +6561,25 @@ suite('Extension Smoke', () => {
       'target/ripr/agent/agent-packet.json')));
     assert.ok(!accepts(packet(`ripr agent packet --root ${commandRoot} --seam-id ${seamId} --json`,
       serverShellArg(`${root.replace(/\\/g, '/')}/../other/target/ripr/agent/agent-packet.json`))));
-    // Bases the server single-quotes, and no `--base` when the payload has none.
+    // #20525: the documents go through `--out`, relative to `--root`. Only the
+    // payload's own artifact is accepted, once, as the last argument.
+    const packetBody = `ripr agent packet --root ${commandRoot} --seam-id ${seamId} --json`;
+    const packetOut = (tail: string) =>
+      agentLoopCommandTarget('agent_packet', `${packetBody}${tail}`, 'target/ripr/agent/agent-packet.json', { seamId });
+    assert.ok(accepts(packetOut(' --out target/ripr/agent/agent-packet.json')));
+    for (const tail of [
+      '',
+      ' --out target/ripr/agent/other.json',
+      ' --out ../target/ripr/agent/agent-packet.json',
+      ' --out /etc/passwd --out target/ripr/agent/agent-packet.json',
+      ' --out target/ripr/agent/agent-packet.json extra',
+      ' > /etc/passwd --out target/ripr/agent/agent-packet.json'
+    ]) {
+      assert.ok(!accepts(packetOut(tail)), tail);
+    }
+    // #20524: the after snapshot names no base, whatever the payload carries.
+    // The bases an older server adds, single-quoted, are still accepted.
+    assert.ok(accepts(snapshot('', 'origin/main')));
     for (const base of ['HEAD~1', 'HEAD^', '@{u}', 'origin/main with space']) {
       assert.ok(accepts(snapshot(` --base ${serverShellArg(base)}`, base)), base);
     }
