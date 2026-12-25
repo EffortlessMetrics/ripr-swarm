@@ -1,0 +1,171 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
+//! #20843: `==` swapped for `is` is observed only by a value that equals the
+//! other operand and is another object.
+
+use super::super::super::classify::classify_change_with_source;
+use super::super::super::owners_tests::{extract_owners, extract_tests};
+use crate::domain::ExposureClass;
+use std::path::Path;
+
+/// Classify the one `is` or `is not` of `source` (which was `==` or `!=`)
+/// against a test body.
+fn classify(source: &str, body: &str) -> Result<ExposureClass, String> {
+    classify_run(source, body, false)
+}
+
+fn classify_run(source: &str, body: &str, warning_may_fail: bool) -> Result<ExposureClass, String> {
+    let file = Path::new("m.py");
+    let (index, new) = source
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains(" is "))
+        .ok_or("the owner compares by identity")?;
+    let old = if new.contains(" is not ") {
+        new.replace(" is not ", " != ")
+    } else {
+        new.replace(" is ", " == ")
+    };
+    let owners = extract_owners(file, source);
+    let mut tests = extract_tests(
+        Path::new("tests/test_m.py"),
+        &format!("from m import Unit, f\n\n\ndef test_f():\n    {body}\n"),
+    );
+    for test in &mut tests {
+        test.warning_may_fail = warning_may_fail;
+    }
+    classify_change_with_source(
+        file,
+        index + 1,
+        new,
+        Some(&old),
+        &owners,
+        &tests,
+        Some(source),
+    )
+    .map(|finding| finding.class)
+    .ok_or_else(|| "the changed comparison must produce a finding".to_string())
+}
+
+fn branch(comparison: &str) -> String {
+    format!("def f(level):\n    if {comparison}:\n        return 1\n    return 2\n")
+}
+
+const ENUM: &str = "from enum import Enum\n\n\nclass Unit(Enum):\n    A = 1\n    B = 2\n\n\ndef f(u):\n    if u is Unit.A:\n        return 1\n    return 2\n";
+
+const FLAGS: &str = "A, B, C = range(3)\n\n\ndef kind(x):\n    return A if isinstance(x, int) else B\n\n\ndef f(x):\n    k = kind(x)\n    if k is A:\n        return 1\n    return 2\n";
+
+#[test]
+fn one_shared_object_does_not_tell_identity_from_equality() -> Result<(), String> {
+    for (source, body) in [
+        (branch("level is \"build\""), "assert f(\"build\") == 1"),
+        (branch("level is not \"build\""), "assert f(\"build\") == 2"),
+        (branch("level is 5"), "assert f(5) == 1"),
+        (branch("level is int"), "assert f(int) == 1"),
+        (branch("level[0] is \"#\""), "assert f(\"#x\") == 1"),
+        (branch("level[-1:] is \"\\n\""), "assert f(\"x\\n\") == 1"),
+        (ENUM.to_string(), "assert f(Unit.A) == 1"),
+        (
+            ENUM.replace("    if u is Unit.A", "    A = Unit.A\n    if u is A"),
+            "assert f(Unit.A) == 1",
+        ),
+        (FLAGS.to_string(), "assert f(3) == 1"),
+        (
+            "_M = object()\n\n\ndef f(x=_M):\n    if x is _M:\n        return 1\n    return 2\n"
+                .to_string(),
+            "assert f() == 1",
+        ),
+    ] {
+        assert_eq!(
+            classify(&source, body)?,
+            ExposureClass::WeaklyExposed,
+            "{source}{body}"
+        );
+    }
+    Ok(())
+}
+
+/// Each test passes, or may pass, an equal value that is another object, and
+/// so fails on the new code.
+#[test]
+fn an_equal_value_that_may_be_another_object_keeps_the_credit() -> Result<(), String> {
+    for (source, body) in [
+        (
+            branch("level is \"build\""),
+            "assert f(\"\".join([\"bu\", \"ild\"])) == 1",
+        ),
+        (branch("level is \"a b\""), "assert f(\"a b\") == 1"),
+        (branch("level[:2] is \"##\""), "assert f(\"##x\") == 1"),
+        (branch("level is 0"), "assert f(0.0) == 1"),
+        (branch("level is 1000"), "assert f(1000) == 1"),
+        (branch("level is not []"), "assert f([]) == 2"),
+        (ENUM.replace("Enum", "IntEnum"), "assert f(1) == 1"),
+        (
+            ENUM.replace(
+                "    B = 2\n",
+                "    B = 2\n\n    def __eq__(self, other):\n        return self.value == other\n",
+            ),
+            "assert f(1) == 1",
+        ),
+        (
+            "LIMIT = 1000\n\n\ndef f(x):\n    if x is LIMIT:\n        return 1\n    return 2\n"
+                .to_string(),
+            "assert f(1000) == 1",
+        ),
+        (
+            "def f(a, b):\n    if a is b:\n        return 1\n    return 2\n".to_string(),
+            "assert f([1], [1]) == 1",
+        ),
+        (
+            FLAGS.replace("    k = kind(x)\n    if k is", "    if x is"),
+            "assert f(0.0) == 1",
+        ),
+    ] {
+        assert_eq!(
+            classify(&source, body)?,
+            ExposureClass::Exposed,
+            "{source}{body}"
+        );
+    }
+    Ok(())
+}
+
+/// Python warns about `is` with a literal when it compiles the module.
+#[test]
+fn a_run_that_fails_on_warnings_keeps_the_credit_of_a_literal() -> Result<(), String> {
+    let literal = branch("level is \"build\"");
+    let body = "assert f(\"build\") == 1";
+    assert_eq!(classify_run(&literal, body, true)?, ExposureClass::Exposed);
+    // `is Unit.A` raises no warning.
+    assert_eq!(
+        classify_run(ENUM, "assert f(Unit.A) == 1", true)?,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
+
+#[test]
+fn another_edit_on_the_line_is_not_a_swap() {
+    for (old, new) in [
+        ("if a == 1:", "if a is 2:"),
+        ("if a == 1:", "if a is not 1:"),
+        ("if a == 1:", "if a == 1:"),
+        ("if a == 1 and b:", "if a is 1 or b:"),
+        ("    if a == 1:", "if a is 1:"),
+    ] {
+        assert!(super::swapped_comparisons(old, new).is_none(), "{new}");
+    }
+    let swaps = super::swapped_comparisons(
+        "quote = mode == \"always\" or (",
+        "quote = mode is \"always\" or (",
+    );
+    assert_eq!(
+        swaps.map(|swaps| swaps
+            .into_iter()
+            .map(|swap| (swap.left, swap.right))
+            .collect::<Vec<_>>()),
+        Some(vec![(
+            Some(super::Operand::Name("mode".to_string())),
+            Some(super::Operand::Literal("\"always\"".to_string()))
+        )])
+    );
+}

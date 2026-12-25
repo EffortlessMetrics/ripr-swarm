@@ -112,6 +112,7 @@ pub(super) fn apply_collection_config(
         {
             test.parametrize = None;
         }
+        test.warning_may_fail = chain.iter().any(|(_, rules)| rules.warning_may_fail());
         let file_reason = *file_reasons.entry(collected.clone()).or_insert_with(|| {
             chain
                 .iter()
@@ -391,6 +392,10 @@ impl DirRules {
 
     fn is_empty(&self) -> bool {
         self.configs.is_empty() && self.conftest.as_ref().is_none_or(ConftestRules::is_inert)
+    }
+
+    fn warning_may_fail(&self) -> bool {
+        self.configs.iter().any(IniRules::warning_may_fail)
     }
 
     fn may_run_xfail(&self) -> bool {
@@ -940,6 +945,8 @@ struct IniRules {
     /// `addopts` contains `--runxfail`: an `xfail` mark is ignored and the
     /// test reports like any other (#17845 review).
     runxfail: bool,
+    /// `filterwarnings` holds an `error` entry, or `addopts` a `-W`.
+    warnings_filtered: bool,
 }
 
 impl IniRules {
@@ -960,6 +967,11 @@ impl IniRules {
         self.runxfail || self.unevaluated
     }
 
+    /// Whether a warning may fail a test under this section.
+    fn warning_may_fail(&self) -> bool {
+        self.warnings_filtered || self.unevaluated
+    }
+
     fn from_options(options: BTreeMap<String, Option<Vec<String>>>) -> Self {
         let mut rules = Self::default();
         for (key, words) in options {
@@ -969,6 +981,14 @@ impl IniRules {
                 "python_functions" => &mut rules.python_functions,
                 "testpaths" => &mut rules.testpaths,
                 "norecursedirs" => &mut rules.norecursedirs,
+                "filterwarnings" => {
+                    rules.warnings_filtered = words.is_none_or(|words| {
+                        words
+                            .iter()
+                            .any(|word| word.trim_start().starts_with("error"))
+                    });
+                    continue;
+                }
                 "addopts" => {
                     match words {
                         Some(words) => rules.scan_addopts(&words),
@@ -1024,6 +1044,9 @@ impl IniRules {
         while index < words.len() {
             let word = &words[index];
             index += 1;
+            if word.starts_with("-W") || word.starts_with("--pythonwarnings") {
+                self.warnings_filtered = true;
+            }
             if let Some(long) = word.strip_prefix("--") {
                 let (name, inline) = match long.split_once('=') {
                     Some((name, value)) => (format!("--{name}"), Some(value.to_string())),
