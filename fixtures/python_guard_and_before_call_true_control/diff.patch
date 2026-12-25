@@ -1,0 +1,10 @@
+diff --git a/src/lib.py b/src/lib.py
+index cce4ee0..b9d4ab6 100644
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -1,4 +1,4 @@
+ def display_name(name, fallback):
+     if name is not None and name.strip():
+-        return "user"
++        return "member"
+     return fallback
