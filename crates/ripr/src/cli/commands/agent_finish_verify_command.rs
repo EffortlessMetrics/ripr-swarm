@@ -1,9 +1,11 @@
-//! The test command a gap-bound repair finish repeats (#17731).
+//! The test command a repair finish repeats (#17731, #21103).
 //!
 //! A Python or TypeScript finish asks the user to run the focused test, and
 //! the command that runs it was last printed by `ripr check`, screens ago.
 //! The attempt's repair packet carries that command, so the finish prints it
-//! again under its `Next:` line.
+//! again under its `Next:` line. A Rust attempt's packet carries its command
+//! too, as `suggested_test_command` in the agent packet, and no Rust output
+//! printed it.
 //!
 //! The line is display only and fail closed. It appears only when the receipt
 //! is the advisory, improved one whose next step is to run the test, when the
@@ -15,6 +17,19 @@
 
 use sha2::{Digest, Sha256};
 use std::path::Path;
+
+/// The packets an attempt can be bound to, each with its command field. The
+/// recorded digest decides which one this attempt used.
+const BOUND_PACKETS: [(&str, &str); 2] = [
+    (
+        crate::app::gap_bound_repair::GAP_BOUND_PACKET_ARTIFACT,
+        "verify_command",
+    ),
+    (
+        crate::agent::loop_commands::WORKFLOW_AGENT_PACKET_ARTIFACT,
+        "suggested_test_command",
+    ),
+];
 
 fn sha256(bytes: &[u8]) -> String {
     let mut rendered = String::from("sha256:");
@@ -44,11 +59,11 @@ fn packet_verify_command_line(root: &Path, receipt: &str) -> Option<String> {
         return None;
     }
     let bound_digest = recorded("/repair_attempt/packet_sha256")?;
-    let path = root.join(crate::app::gap_bound_repair::GAP_BOUND_PACKET_ARTIFACT);
-    let (bytes, text) = crate::bounded_input::read_artifact_bytes_and_text(path).ok()?;
-    if sha256(&bytes) != bound_digest {
-        return None;
-    }
+    let (text, command_field) = BOUND_PACKETS.iter().find_map(|(artifact, field)| {
+        let (bytes, text) =
+            crate::bounded_input::read_artifact_bytes_and_text(root.join(artifact)).ok()?;
+        (sha256(&bytes) == bound_digest).then_some((text, *field))
+    })?;
     let packet: serde_json::Value = serde_json::from_str(&text).ok()?;
     let [item] = packet.get("packets")?.as_array()?.as_slice() else {
         return None;
@@ -60,7 +75,7 @@ fn packet_verify_command_line(root: &Path, receipt: &str) -> Option<String> {
             .filter(|text| !text.is_empty())
             .map(crate::terminal_text::single_line)
     };
-    let command = field("verify_command")?;
+    let command = field(command_field)?;
     let from = match field("verify_cwd") {
         Some(cwd) => format!("`{cwd}` under the repository root"),
         None => "the repository root".to_string(),
