@@ -1910,7 +1910,9 @@ pub(super) fn dunder_protocol_helper_call(
     protocol_entry_in_body_with_factories(
         test,
         caller,
-        &same_package_factory_callees_for_dunder(test, caller, owners),
+        Some(&same_package_factory_callees_for_dunder(
+            test, caller, owners,
+        )),
     )
 }
 
@@ -1937,7 +1939,9 @@ pub(super) fn module_helper_dunder_test_gate(
     protocol_entry_in_body_with_factories(
         test,
         dunder,
-        &same_package_factory_callees_for_dunder(test, dunder, owners),
+        Some(&same_package_factory_callees_for_dunder(
+            test, dunder, owners,
+        )),
     )
 }
 
@@ -3318,13 +3322,13 @@ fn owner_protocol_entry_calls(
 /// (`assert list(reversed(Range(0))) == []`). An unasserted entry elsewhere in
 /// the body does not relate the test.
 fn protocol_entry_in_body(test: &PythonTest, owner: &PythonOwner) -> bool {
-    protocol_entry_in_body_with_factories(test, owner, &[])
+    protocol_entry_in_body_with_factories(test, owner, None)
 }
 
 fn protocol_entry_in_body_with_factories(
     test: &PythonTest,
     owner: &PythonOwner,
-    factories: &[String],
+    factories: Option<&[String]>,
 ) -> bool {
     test.assertions.iter().any(|assertion| {
         oracle_operand_protocol_entry_with_factories(&assertion.gate_text, test, owner, factories)
@@ -3339,14 +3343,14 @@ pub(super) fn oracle_operand_protocol_entry(
     test: &PythonTest,
     owner: &PythonOwner,
 ) -> bool {
-    oracle_operand_protocol_entry_with_factories(text, test, owner, &[])
+    oracle_operand_protocol_entry_with_factories(text, test, owner, None)
 }
 
 pub(super) fn oracle_operand_protocol_entry_with_factories(
     text: &str,
     test: &PythonTest,
     owner: &PythonOwner,
-    factories: &[String],
+    factories: Option<&[String]>,
 ) -> bool {
     if operator_entry_in_text_with_factories(text, test, owner, factories) {
         return true;

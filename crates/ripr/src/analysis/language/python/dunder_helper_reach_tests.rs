@@ -362,8 +362,90 @@ fn given_cross_module_factory_when_dunder_reaches_helper_then_weak_link_exists()
         &test[0].assertions[0].gate_text,
         &test[0],
         dunder,
-        std::slice::from_ref(&factory.name),
+        Some(std::slice::from_ref(&factory.name)),
     ));
+    Ok(())
+}
+
+/// Links from `fquotmod` to a one-test module that imports `Duration`.
+fn table_link_count(test_body: &str) -> Result<usize, String> {
+    factory_helper_link_count(
+        &[],
+        &format!("import pytest\nfrom isodate import Duration\n\n{test_body}"),
+    )
+}
+
+#[test]
+fn given_parametrize_table_builds_the_class_when_dunder_reaches_helper_then_weak_link_exists()
+-> Result<(), String> {
+    let cases = [
+        (
+            "inline rows",
+            "@pytest.mark.parametrize(\"a, b\", [(1, 2), (Duration(1), Duration(2))])\ndef test_add(a, b):\n    assert a + b == 3\n",
+        ),
+        (
+            "module list",
+            "CASES = [(Duration(1), Duration(2))]\n\n@pytest.mark.parametrize(\"a, b\", CASES)\ndef test_add(a, b):\n    assert a + b == 3\n",
+        ),
+        (
+            "annotated module list",
+            "CASES: list[tuple[Duration, Duration]] = [(Duration(1), Duration(2))]\n\n@pytest.mark.parametrize(\"a, b\", CASES)\ndef test_add(a: Duration, b: Duration):\n    assert a + b == 3\n",
+        ),
+        (
+            "pytest.param row",
+            "@pytest.mark.parametrize(\"a, b\", [pytest.param(Duration(1), Duration(2), id=\"x\")])\ndef test_add(a, b):\n    assert a + b == 3\n",
+        ),
+        (
+            "stacked marks",
+            "@pytest.mark.parametrize(\"a\", [Duration(1)])\n@pytest.mark.parametrize(\"b\", [Duration(2)])\ndef test_add(a, b):\n    assert a + b == 3\n",
+        ),
+    ];
+    for (label, test) in cases {
+        assert_eq!(table_link_count(test)?, 1, "{label} must reach the helper");
+    }
+    Ok(())
+}
+
+#[test]
+fn given_table_object_never_reaches_the_operator_when_dunder_calls_helper_then_no_link_exists()
+-> Result<(), String> {
+    let cases = [
+        (
+            "another class",
+            "@pytest.mark.parametrize(\"a, b\", [(date(1), date(2))])\ndef test_add(a, b):\n    assert a + b == 3\n",
+        ),
+        (
+            "rebound in the body",
+            "@pytest.mark.parametrize(\"a, b\", [(Duration(1), Duration(2))])\ndef test_add(a, b):\n    a = 1\n    b = 2\n    assert a + b == 3\n",
+        ),
+        (
+            "routed to fixtures",
+            "@pytest.mark.parametrize(\"a, b\", [(Duration(1), Duration(2))], indirect=True)\ndef test_add(a, b):\n    assert a + b == 3\n",
+        ),
+        (
+            "skipped row",
+            "@pytest.mark.parametrize(\"a, b\", [(1, 2), pytest.param(Duration(1), Duration(2), marks=pytest.mark.skip)])\ndef test_add(a, b):\n    assert a + b == 3\n",
+        ),
+        (
+            "another argname",
+            "@pytest.mark.parametrize(\"a, b, want\", [(1, 2, Duration(3))])\ndef test_add(a, b, want):\n    assert a + b == want\n",
+        ),
+        (
+            "another operator",
+            "@pytest.mark.parametrize(\"a, b\", [(Duration(1), Duration(2))])\ndef test_add(a, b):\n    assert a * b == 3\n",
+        ),
+        (
+            "class name rebound by the test module",
+            "Duration = int\n\n@pytest.mark.parametrize(\"a, b\", [(Duration(1), Duration(2))])\ndef test_add(a, b):\n    assert a + b == 3\n",
+        ),
+    ];
+    for (label, test) in cases {
+        assert_eq!(
+            table_link_count(test)?,
+            0,
+            "{label} must not reach the helper"
+        );
+    }
     Ok(())
 }
 

@@ -759,14 +759,14 @@ fn operator_at(text: &str, idx: usize) -> Option<&'static str> {
 
 /// Whether an assertion's text runs the owner dunder through an operator whose
 /// receiver is a statically bound instance of the owner class and whose result
-/// is an asserted operand. With no factories supplied this is unchanged from
-/// the original strict path; validated same-module factories are allowed only
-/// for the weak module-helper receiver proof.
+/// is an asserted operand. `None` is the strict path. `Some` is the weak
+/// module-helper receiver proof, which also accepts the validated same-package
+/// factories it names and the objects a parametrize table hands the test.
 pub(in crate::analysis::language::python) fn operator_entry_in_text_with_factories(
     text: &str,
     test: &PythonTest,
     owner: &PythonOwner,
-    factories: &[String],
+    factories: Option<&[String]>,
 ) -> bool {
     let Some(class) = dunder_method_class(owner) else {
         return false;
@@ -784,10 +784,25 @@ pub(in crate::analysis::language::python) fn operator_entry_in_text_with_factori
         return false;
     }
     let (mut class_locals, mut instances) = bound_receivers(test, owner, class);
-    if !factories.is_empty() {
+    if let Some(factories) = factories
+        && !factories.is_empty()
+    {
         class_locals.extend_from_slice(factories);
         instances.extend(bound_instances_for_callables(test, factories, true));
     }
+    // The weak module-helper relation also reads a parametrize table: some row
+    // hands the test an object of the class under this argname.
+    let table_receivers = instances.len();
+    if factories.is_some() {
+        instances.extend(
+            test.parametrized_constructions
+                .iter()
+                .filter(|(_, callee)| class_locals.contains(callee))
+                .map(|(name, _)| name.clone()),
+        );
+    }
+    let weak_receivers =
+        factories.is_some_and(|names| !names.is_empty()) || instances.len() > table_receivers;
     if class_locals.is_empty() {
         return false;
     }
@@ -797,7 +812,7 @@ pub(in crate::analysis::language::python) fn operator_entry_in_text_with_factori
         };
         if python_text_hides_code(text, at)
             || bracket_depth_at(text, at) < base
-            || !operator_runs_module_helper(operator, owner, !factories.is_empty())
+            || !operator_runs_module_helper(operator, owner, weak_receivers)
             || !grouping_chain_is_plain(text, at, base)
         {
             continue;

@@ -1,0 +1,11 @@
+diff --git a/src/isodate/duration.py b/src/isodate/duration.py
+--- a/src/isodate/duration.py
++++ b/src/isodate/duration.py
+@@ -1,6 +1,6 @@
+ def fquotmod(val, low, high):
+     div, mod = divmod(val - low, high - low)
+-    if mod > high:
++    if mod >= high:
+         return div, low
+     return div, mod + low
+ 

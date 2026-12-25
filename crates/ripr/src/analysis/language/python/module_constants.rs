@@ -345,6 +345,15 @@ pub(super) fn module_stable_names<'a>(
                 }),
                 _ => None,
             },
+            // `CASES: list[tuple[int, int]] = [...]` binds as the bare form does.
+            Stmt::AnnAssign(assign) => match (assign.target.as_ref(), assign.value.as_deref()) {
+                (Expr::Name(name), Some(value)) => Some(PythonModuleValue {
+                    name: name.id.as_str(),
+                    value,
+                    offset: usize::from(assign.range.start()),
+                }),
+                _ => None,
+            },
             _ => None,
         })
         .filter(|value| stable.holds(value.name))
