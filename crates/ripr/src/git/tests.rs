@@ -2335,6 +2335,97 @@ fn tracked_files_under_distinguishes_tracked_from_untracked() -> Result<(), Stri
     result
 }
 
+/// Write the entries Git reads as a repository into `dir`, plus one cache
+/// entry under `cache`, and commit them as ordinary files.
+fn commit_repository_layout(root: &Path, dir: &Path, cache: &Path) -> Result<(), String> {
+    for (path, body) in [
+        (dir.join("HEAD"), "ref: refs/heads/main\n"),
+        (dir.join("objects").join("keep"), ""),
+        (dir.join("refs").join("keep"), ""),
+        (cache.join("entry.json"), "{}"),
+    ] {
+        let parent = path.parent().ok_or("fixture path has a parent")?;
+        std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        std::fs::write(&path, body).map_err(|err| err.to_string())?;
+    }
+    fixture_git(root, &["add", "--force", "."])?;
+    fixture_git(
+        root,
+        &[
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "user.name=t",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--quiet",
+            "-m",
+            "fixture",
+        ],
+    )
+}
+
+fn expect_layout_refusal(dir: &Path) -> Result<(), String> {
+    match tracked_files_under(dir) {
+        Err(message)
+            if message.contains("has the layout of a Git repository")
+                && message.contains("point RIPR_CACHE_DIR outside the repository") =>
+        {
+            Ok(())
+        }
+        other => Err(format!(
+            "a directory laid out as a repository must be refused, got {other:?}"
+        )),
+    }
+}
+
+/// #17514: tracked files that give the cache directory the layout of a Git
+/// directory must not make the probe answer "nothing tracked".
+#[test]
+fn tracked_files_under_refuses_a_directory_with_repository_layout() -> Result<(), String> {
+    let root = probe_repo("layout")?;
+    let cache = root.join("cache");
+    let result = commit_repository_layout(&root, &cache, &cache)
+        .and_then(|()| expect_layout_refusal(&cache));
+    let _ = std::fs::remove_dir_all(&root);
+    result
+}
+
+/// The same layout on a directory between the cache directory and the
+/// work-tree root.
+#[test]
+fn tracked_files_under_refuses_repository_layout_above_the_directory() -> Result<(), String> {
+    let root = probe_repo("layout-above")?;
+    let parent = root.join("target").join("ripr");
+    let cache = parent.join("cache");
+    let result = commit_repository_layout(&root, &parent, &cache)
+        .and_then(|()| expect_layout_refusal(&cache));
+    let _ = std::fs::remove_dir_all(&root);
+    result
+}
+
+/// Control for the layout tests: the work-tree root is judged by its `.git`
+/// marker, so the same entries there leave the ordinary answers in place.
+#[test]
+fn tracked_files_under_judges_the_work_tree_root_by_its_marker() -> Result<(), String> {
+    let root = probe_repo("layout-root")?;
+    let cache = root.join("cache");
+    let untracked = root.join("other");
+    let result = commit_repository_layout(&root, &root, &cache).and_then(|()| {
+        if !tracked_files_under(&cache)? {
+            return Err("a tracked entry below the work-tree root must be reported".into());
+        }
+        std::fs::create_dir_all(&untracked).map_err(|err| err.to_string())?;
+        if tracked_files_under(&untracked)? {
+            return Err("an untracked directory must not read as repository-shipped".into());
+        }
+        Ok(())
+    });
+    let _ = std::fs::remove_dir_all(&root);
+    result
+}
+
 /// An unreadable (here: absent) directory cannot establish "no tracked
 /// files"; it must be an `Err`, never a silent `Ok(false)` admission.
 #[test]
