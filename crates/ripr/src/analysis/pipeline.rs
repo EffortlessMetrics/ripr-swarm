@@ -752,6 +752,23 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+thread_local! {
+    /// The `<base>...<head>` range behind the diff file of the current run, when
+    /// ripr itself wrote that file from Git (`ripr diff`, `ripr pr-evidence`).
+    /// The caller never passed `--diff`, so disclosures must not name it.
+    static GIT_RANGE_INPUT: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run `work` with its diff file described as the Git range `base...head`.
+pub(crate) fn with_git_range_input<T>(base: &str, head: &str, work: impl FnOnce() -> T) -> T {
+    let range = format!("{base}...{head}");
+    let previous = GIT_RANGE_INPUT.with(|slot| slot.borrow_mut().replace(range));
+    let result = work();
+    GIT_RANGE_INPUT.with(|slot| *slot.borrow_mut() = previous);
+    result
+}
+
 /// Print one analysis disclosure on stderr, or buffer it under
 /// [`capture_disclosures`].
 pub(crate) fn emit_disclosure(message: String) {
@@ -2538,10 +2555,11 @@ fn run_pipeline_for_diff_text_with_language_config(
         && diff_text.trim().is_empty()
         && let Some(diff_file) = options.diff_file.as_deref()
     {
-        disclose!(
-            "{}",
-            empty_diff_input_disclosure(diff_file == std::path::Path::new("-"))
-        );
+        let from_stdin = diff_file == std::path::Path::new("-");
+        match GIT_RANGE_INPUT.with(|slot| slot.borrow().clone()) {
+            Some(range) => disclose!("{}", empty_git_range_disclosure(&range)),
+            None => disclose!("{}", empty_diff_input_disclosure(from_stdin)),
+        }
     }
 
     // Disclose a truncated diff stream (#4375): at least one file section
@@ -4308,6 +4326,16 @@ fn empty_diff_input_disclosure(from_stdin: bool) -> &'static str {
          This empty result says nothing about whether changed behavior is tested; \
          check that the --diff path points to the diff you meant."
     }
+}
+
+/// Stderr note for an empty Git range that ripr loaded itself (#20513).
+fn empty_git_range_disclosure(range: &str) -> String {
+    format!(
+        "ripr: the {range} range has no changes, so nothing was analyzed. \
+         This empty result says nothing about whether changed behavior is tested; \
+         this command does not read uncommitted edits, so commit them and rerun, \
+         or run `ripr check`, which reads edits to tracked files."
+    )
 }
 
 /// Stderr note for a non-empty diff that parsed to zero changed files.
