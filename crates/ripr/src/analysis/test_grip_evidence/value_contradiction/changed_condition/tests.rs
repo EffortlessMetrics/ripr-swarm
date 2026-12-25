@@ -1,6 +1,6 @@
 use super::{
-    call_as_written, condition_agrees_at_every_call, owner_calls, sole_changed_condition,
-    with_early_returns_joined,
+    UnseenCondition, call_as_written, condition_agrees_at_every_call, owner_calls,
+    sole_changed_condition, with_early_returns_joined,
 };
 use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
 
@@ -29,13 +29,14 @@ fn agreement(
     if tests.len() != 1 {
         return Err(format!("one test: {}", tests.len()));
     }
-    Ok(condition_agrees_at_every_call(
-        function,
-        &owner(old),
-        &tests,
-        None,
-        &|name| (name == "LIMIT").then(|| "5".to_string()),
-    ))
+    Ok(
+        condition_agrees_at_every_call(function, &owner(old), &tests, None, &|name| {
+            (name == "LIMIT").then(|| "5".to_string())
+        })
+        .map(|unseen| match unseen {
+            UnseenCondition::SameAnswer(call) | UnseenCondition::SameResult(call) => call,
+        }),
+    )
 }
 
 const PAIR: &str = "a: i32, n: i32";
