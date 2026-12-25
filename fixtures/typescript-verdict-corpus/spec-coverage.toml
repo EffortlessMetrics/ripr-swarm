@@ -916,3 +916,8 @@ reason = "VS Code managed-server download proxy routing and failure hint; not an
 id = "RIPR-SPEC-0455"
 scope = "out"
 reason = "DX scoreboard generated recall rows (xtask automation over the mutation spot-check receipt); not an exposure-verdict example a corpus case labels"
+
+# TypeScript bounded render run
+[[spec]]
+id = "RIPR-SPEC-0471"
+scope = "in"
