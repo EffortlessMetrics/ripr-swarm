@@ -1936,6 +1936,7 @@ code = [
   "crates/ripr/src/output/mutation_calibration.rs",
   "crates/ripr/src/lsp",
   ".github/workflows/publish-extension.yml",
+  ".github/workflows/release-vsix.yml",
   "editors/vscode/package.json",
   "editors/vscode/src/config.ts",
   "editors/vscode/src/client.ts",

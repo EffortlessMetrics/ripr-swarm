@@ -18969,6 +18969,7 @@ const PROOF_PACK_RELEASE_REQUIRED_PATHS: &[&str] = &[
     "editors/vscode/package.json",
     "editors/vscode/package-lock.json",
     ".github/workflows/publish-extension.yml",
+    ".github/workflows/release-vsix.yml",
     ".github/workflows/release-server-binaries.yml",
     ".github/workflows/package-family-qualification.yml",
 ];
