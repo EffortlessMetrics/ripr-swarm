@@ -145,6 +145,7 @@ mod tap;
 pub(crate) use fact_store::TypeScriptFileFactStore;
 mod comment_whitespace_only;
 type MultilineRanges = (Vec<(usize, usize)>, Vec<(usize, usize)>);
+mod asserted_binding_guard;
 mod collection_member_hint;
 #[cfg(test)]
 mod comment_whitespace_only_tests;
@@ -364,6 +365,7 @@ pub(crate) use admission::{
 };
 pub(crate) use annotation_only::*;
 pub(crate) use assert_strict_equality::strict_equality_truthiness_assertion;
+pub(crate) use asserted_binding_guard::asserted_binding_demotions;
 pub(crate) use assertion_selection::{
     TypeScriptAssertionSelection, row_projection_move, select_family_relevant_assertion,
 };

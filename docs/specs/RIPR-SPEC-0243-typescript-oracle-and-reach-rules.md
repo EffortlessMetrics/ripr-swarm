@@ -1184,6 +1184,20 @@ after `^`. A class payload keeps its reading (`toThrow(RangeError)` reads
 a change that involves one is not read as class-only and keeps the
 ladder's reading.
 
+An object payload of `.rejects.toMatchObject` compares only the fields it
+lists (#20319). When one replaced line edits the arguments of a thrown
+`new X(..)` or `Promise.reject(new X(..))`, the payload credits only when it
+lists a field those arguments can move. For a built-in error class these are
+`message`, `stack` and `cause`. For a class of the same file they are the
+fields its constructor builds from the edited argument: a parameter
+property, an assignment `this.x = ..`, and the arguments of `super(..)`
+followed into the parent. `toMatchObject({ code: "E_BAD" })` with
+`code = "E_BAD"` as a class field stays the same when the message changes and
+reads `broad_error` / weak. A class of another file, a constructor this
+reading does not follow, and a payload with any other matcher keep the
+ladder's reading. When a caller of the owner is tested, a payload that
+lists no moved field reads `static_unknown` instead ("Tested callers").
+
 Every error payload, on any change, also reads `broad_error` / weak when
 the test body names the owner as a whole word but the payload's actual
 argument does not (amended 2026-12-10, #18869; a built-in error instance
@@ -1232,6 +1246,44 @@ re-reads the same one-hop local; a literal-vs-literal self-comparison
 stays strong at extraction and the observation guard refuses it credit.
 Whitespace inside a string literal is significant, so
 `expect("ab").toBe("a b")` is not self-comparing.
+
+**Rule 9c. Both sides of an assertion are read through their bindings
+(#20322, #20323).** A strong exact assertion reads `relational_check` / weak
+when the test file binds its two sides so that it passes on both versions:
+
+- *Same owner call.* After every name is replaced by the one value it is
+  bound to, the actual and the expected side are the same expression and
+  contain a call of the owner. `const first = fee(1); const second = fee(1);
+  expect(second).toBe(first)` compares a call with itself. Names are followed
+  through locals, module constants, a `let` with one write in a hook, a
+  one-line helper of the test file, `[..].map((x) => fee(x))`, and the rows
+  of `it.each(cases)` when `cases` is such a list. The owner must read
+  nothing except its arguments on both versions: two calls of an owner that
+  keeps a cache, a counter or a clock can differ, and comparing them is a
+  real check.
+- *A nearer written value.* The asserted name is declared more than once in
+  the test, and the declaration the assertion reads holds a value the test
+  wrote with literals (`const v = fee(10); for (const v of [2]) {
+  expect(v).toBe(2) }`).
+
+- *Another member of the changed object (#20426).* The owner is an object
+  literal (`export const api = { add(..) {..}, sub(..) {..} }`), the changed
+  line lies in one member, and the assertion reads the object only through
+  members that share nothing with it. Such a member uses no `this`, does not
+  name the object, and has no name of the file in common with the changed
+  member, helpers followed. `expect(api.sub(3, 2)).toBe(1)` then passes on
+  both versions of `add`. A shared variable, import or helper, a spread in
+  the object, a computed key and the object read as a whole keep the reading.
+
+A name that is written twice, changed in place, bound by an import, or handed
+to another call while it holds anything but a primitive is not followed, and
+the assertion keeps its reading. So
+does an expected side written with literals, a comparison between two
+different calls (`expect(fee(2)).toBe(fee(1) + 1)`), and a nearest
+declaration that holds the owner's result. The finding names the assertion
+and the reason. Owner: `typescript/asserted_binding_guard.rs`. When a
+caller of the owner is tested, a finding this rule or rule 2 of
+RIPR-SPEC-0247 lowers reads `static_unknown` instead ("Tested callers").
 
 **Rule 9a. Partial-value equality is not exact (#11522).** A `toBe`,
 `toEqual` or `toStrictEqual` reads `relational_check` / weak, not
@@ -1893,26 +1945,6 @@ Candidates come from the first non-empty tier:
    it reaches once, so per-line classification does not rescan them. The importer's calls ride in the per-file export facts
    (file-fact schema 8), so resolution never re-parses an importer, and run
    only for owners of changed files.
-   **Tested callers (#21048).** Tests that call the owner itself decide its
-   reading, and entry reach adds no credit beside them. It does limit what
-   may be said against them. Some rules withdraw the credit of the owner's
-   own tests because those pass on both versions of the edit: the rule for a
-   returned expression whose literal inputs give one value, the rule for a
-   returned literal that every assertion already expects (#18936), and every
-   rule that runs after the ladder. Such a rule sees only the owner's own tests.
-   When a test with an assertion also reaches the owner through an entry
-   (the owner's test asserts `f(0)`, another asserts `g(5)`, and `g` returns
-   `f(n) + 1`), the finding reads `static_unknown` instead of
-   `weakly_exposed`: observe and discriminate are unknown, the first missing
-   line names the callers and keeps the rule's own text, and no repair is
-   offered. This is the reading the owner has when the caller's test is the
-   only one. It does not stay `exposed`, because the caller's test may miss
-   the edit too. A caller no test calls changes nothing, and neither does a
-   test that mocks the owner's module or a test whose assertions name
-   nothing (`g(5); expect(1 + 1).toBe(2)`). An assertion that names a value
-   other than the call's result still counts, because the call may have
-   changed it (`g(5); expect(totals.sum).toBe(11)`). An owner past the fan-in cap reads the
-   same way, because the tests of its callers were not looked at.
    **Unmentioned collection member (#18940).** When the owner reached only
    through callers is a module-level `const` array or `Set` literal opened
    on its first row (`const reserved = new Set([`) and only closed on its
@@ -1943,6 +1975,27 @@ Candidates come from the first non-empty tier:
    read by their own pass and later ones are not named. On knitwork's
    `reservedNames` (Stryker 9.6.1) the line names a member on 43 mutants,
    all of which the tests let through, and on no mutant the tests caught.
+   **Tested callers (#21048).** Tests that call the owner itself decide its
+   reading, and entry reach adds no credit beside them. It does limit what
+   may be said against them. Some rules withdraw the credit of the owner's
+   own tests because those pass on both versions of the edit: the rule for a
+   returned expression whose literal inputs give one value, the rule for a
+   returned literal that every assertion already expects (#18936), and every
+   rule that runs after the ladder. Such a rule sees only the owner's own tests.
+   When a test with an assertion also reaches the owner through an entry
+   (the owner's test asserts `f(0)`, another asserts `g(5)`, and `g` returns
+   `f(n) + 1`), the finding reads `static_unknown` instead of
+   `weakly_exposed`: observe and discriminate are unknown, the first missing
+   line names the callers and keeps the rule's own text, and no repair is
+   offered. This is the reading the owner has when the caller's test is the
+   only one. It does not stay `exposed`, because the caller's test may miss
+   the edit too. A caller no test calls changes nothing, and neither does a
+   test that mocks the owner's module or a test whose assertions name
+   nothing (`g(5); expect(1 + 1).toBe(2)`). An assertion that names a value
+   other than the call's result still counts, because the call may have
+   changed it (`g(5); expect(totals.sum).toBe(11)`). An owner past the
+   fan-in cap reads the same way, because the tests of its callers were not
+   looked at.
    **Exported namespace functions (#18443).** A directly exported concrete
    function in a top-level runtime TypeScript namespace owns its body as
    `Namespace.member`. An ordinary named import, including a renamed import
@@ -2016,6 +2069,29 @@ Candidates come from the first non-empty tier:
    moves 296 caught mutants and 49 missed ones from `no_static_path` to
    `static_unknown` against main with #13719, and changes no other verdict.
    File-fact schema 13 carries the `closure` flag.
+   **Exported object properties (#18333).** A function value stored as a
+   property of an exported `const` object literal (`export const util = {
+   dbl: (n) => twice(n), inc(n) { return bump(n) } }`, arrow, function
+   expression or method shorthand, `as const` and `satisfies` unwrapped) is a
+   same-module entry of what it bare-calls, within `MODULE_ENTRY_MAX_HOPS`,
+   and the entry records the property name. A test reaches it only by calling
+   `local.property(...)` on the single named import of that object from the
+   owner's module, where the test file uses the local only for static member
+   calls and reads (the #18443 stability rule), no test-body or enclosing
+   binding shadows it, the module is not mocked, and the module is not
+   bound a second time. The object records no property entries when it is
+   `let`/`var`, has a spread, computed, numeric or `__proto__` key, a getter,
+   a setter, a repeated key, or mentions `this`, or when its module writes,
+   `Object.assign`s, deletes, aliases, re-exports by specifier or passes the
+   object along. A destructured property, bracket or optional call,
+   `.call`/`.apply`, `Reflect.set`, `delete`, a spy, a namespace or default
+   import, a local shadow, and a call of another property all withhold the
+   relation. Object property entries do not continue across importers. Reach
+   reads as a same-module entry (`weakly_exposed` or `static_unknown`, never
+   `exposed`). Limits: a write to the object from another production module
+   or from a test setup file is not seen, and a call-built object
+   (`Object.assign(f, {...})`, a chainable factory product) is not followed.
+   File-fact schema 25 carries `object_property`.
 3. **Heuristic relations** when tiers 1 and 2 are empty, package-filtered,
    for function, arrow and component owners, when the test body
    references the owner name and does not import that name from an
@@ -4115,8 +4191,9 @@ that function on the inputs that the related assertions write. The finding reads
   Nearby inputs draw on the literals of the changed line, then of the
   function and the file, and include longer and deeper lists, texts just past
   a written length, and objects with their members in another order (#20844,
-  #20887, #20812, #20923). A rewrite that changes no result finds no such
-  input and keeps its class.
+  #20887, #20812, #20923). Where the function reads a missing value
+  (`a ?? 7`), the call without that argument or member is such an input. A
+  rewrite that changes no result finds none and keeps its class.
 
 Under a matcher that compares content, the order in which an object got its
 members does not count; where the code reads that order, it does.

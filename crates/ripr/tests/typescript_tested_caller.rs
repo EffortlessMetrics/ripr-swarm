@@ -604,3 +604,77 @@ it("g", () => {
         "through its callers (`g`)",
     )
 }
+
+/// An assertion that a binding makes weak (#20322) hides the edit too.
+#[test]
+fn an_assertion_read_weak_steps_back_for_a_tested_caller() -> Result<(), String> {
+    assert_reads(
+        &[(
+            "a result compared with itself",
+            &DOUBLE,
+            r#"import { expect, it } from "vitest";
+import { f } from "./m";
+it("f", () => {
+  const first = f(5);
+  expect(f(5)).toBe(first);
+});
+"#,
+            &[("src/g.ts", CALLER), ("src/g.test.ts", CALLER_TEST)],
+        )],
+        "static_unknown",
+        "through its callers (`g`)",
+    )
+}
+
+/// A rejected error whose message changes.
+const REJECTED: Edit = Edit {
+    source: r#"export async function f(): Promise<number> {
+  throw new Error(@@);
+}
+"#,
+    old: r#""bad""#,
+    new: r#""worse""#,
+};
+
+/// The listed fields do not move with the edit (#20319), and a caller returns
+/// the message that does.
+#[test]
+fn a_rejected_payload_steps_back_for_a_tested_caller() -> Result<(), String> {
+    assert_reads(
+        &[(
+            "a payload without the message",
+            &REJECTED,
+            r#"import { expect, it } from "vitest";
+import { f } from "./m";
+it("rejects", async () => {
+  await expect(f()).rejects.toMatchObject({ name: "Error" });
+});
+"#,
+            &[
+                (
+                    "src/g.ts",
+                    r#"import { f } from "./m";
+export async function g() {
+  try {
+    return String(await f());
+  } catch (error) {
+    return (error as Error).message;
+  }
+}
+"#,
+                ),
+                (
+                    "src/g.test.ts",
+                    r#"import { expect, it } from "vitest";
+import { g } from "./g";
+it("reports", async () => {
+  expect(await g()).toBe("bad");
+});
+"#,
+                ),
+            ],
+        )],
+        "static_unknown",
+        "through its callers (`g`)",
+    )
+}

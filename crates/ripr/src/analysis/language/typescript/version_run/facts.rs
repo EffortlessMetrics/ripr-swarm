@@ -245,6 +245,8 @@ pub(super) struct LineLiterals {
     pub(super) numbers: Vec<f64>,
     /// Member names of the object literals the code writes.
     pub(super) names: Vec<String>,
+    /// The line or the owner reads a missing value: `??`, `undefined` or `null`.
+    pub(super) fallback: bool,
     line: Range<u32>,
     /// How many words and numbers may be held so far.
     limits: (usize, usize),
@@ -262,7 +264,12 @@ impl LineLiterals {
         ] {
             literals.line = range;
             literals.limits = (words, numbers);
+            let fallback = literals.fallback;
             literals.visit_program(program);
+            if literals.line.end == u32::MAX {
+                // A missing value read elsewhere in the file says nothing here.
+                literals.fallback = fallback;
+            }
         }
         literals
     }
@@ -310,6 +317,19 @@ impl<'a> Visit<'a> for LineLiterals {
             self.names.push(name.name.to_string());
         }
         walk::walk_object_property(self, property);
+    }
+
+    fn visit_logical_expression(&mut self, logical: &LogicalExpression<'a>) {
+        self.fallback |= logical.operator == LogicalOperator::Coalesce && self.holds(logical.span);
+        walk::walk_logical_expression(self, logical);
+    }
+
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        self.fallback |= identifier.name == "undefined" && self.holds(identifier.span);
+    }
+
+    fn visit_null_literal(&mut self, literal: &NullLiteral) {
+        self.fallback |= self.holds(literal.span);
     }
 
     fn visit_string_literal(&mut self, literal: &StringLiteral<'a>) {

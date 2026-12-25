@@ -398,6 +398,43 @@ fn an_edit_that_changes_nothing_is_not_called_unseen() {
 }
 
 #[test]
+fn a_fallback_no_input_uses_is_unseen() {
+    let read = |source: &str, old: &str, new: &str, observed: &str| {
+        let test = format!(
+            "import {{ f }} from \"./m\";\nit(\"t\", () => {{ expect({observed}).toBe(3); }});\n"
+        );
+        unseen(source, old, new, &test, &[observed])
+            .and_then(|unseen| unseen.example)
+            .map(|example| example.call)
+    };
+    let source = "export function f(a?: number) {\n  return @@;\n}\n";
+    assert_eq!(
+        read(source, "a ?? 7", "a ?? 8", "f(3)").as_deref(),
+        Some("f()")
+    );
+    assert_eq!(
+        read(source, "(a ?? 7) + 1", "(a ?? 8) + 1", "f(3)").as_deref(),
+        Some("f()")
+    );
+    assert_eq!(
+        read(
+            source,
+            "a === undefined ? 7 : a",
+            "a === undefined ? 8 : a",
+            "f(3)"
+        )
+        .as_deref(),
+        Some("f()")
+    );
+    let member = "export function f(o: { a?: number }) {\n  return @@;\n}\n";
+    assert_eq!(
+        read(member, "o.a ?? 7", "o.a ?? 8", "f({ a: 3 })").as_deref(),
+        Some("f({})")
+    );
+    assert_eq!(read(source, "a ?? 7", "a ?? 8", "f()"), None);
+}
+
+#[test]
 fn a_change_of_the_sign_of_zero_alone_has_no_example() {
     let source = "export function f(a: number, b: number) {\n  return @@;\n}\n";
     let test = "import { f } from \"./m\";\nit(\"t\", () => { expect(f(8, 2)).toBe(4); });\n";
