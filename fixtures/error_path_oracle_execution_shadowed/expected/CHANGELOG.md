@@ -615,7 +615,7 @@ Updated:
 ## Pending — error_path_oracle_execution_shadowed (47)
 
 Reason:
-RIPR-SPEC-0122: default human digest names the error-variant and adapter advice in plain words (#11619)
+RIPR-SPEC-0122: default human digest plain-words the error-path missing entry (no exact error variant assertion); JSON and human-full keep the classifier wording
 
 Command:
 `cargo xtask goldens bless error_path_oracle_execution_shadowed --reason "..."`

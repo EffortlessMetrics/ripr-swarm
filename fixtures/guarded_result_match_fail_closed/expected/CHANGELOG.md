@@ -829,7 +829,7 @@ Updated:
 ## Pending — guarded_result_match_fail_closed (63)
 
 Reason:
-RIPR-SPEC-0122: default human digest names the error-variant and adapter advice in plain words (#11619)
+RIPR-SPEC-0122: default human digest plain-words the error-path missing entry (no exact error variant assertion); JSON and human-full keep the classifier wording
 
 Command:
 `cargo xtask goldens bless guarded_result_match_fail_closed --reason "..."`
