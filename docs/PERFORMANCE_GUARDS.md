@@ -112,10 +112,11 @@ for unrelated changes on a busy one, so this guard counts text instead. The
 same one-line change is checked beside 300 and 600 tests, cold and on one
 worker, and `rust_text_bytes_read` is compared. It fails when twice the tests
 read more than 2.5 times the bytes, or when the smaller run reads its source
-fewer than 128 or more than 384 times over. Measured on 2026-12-25: 255 times
-over and 2.05 times the bytes, the same on every run. Negative experiment, red:
-with the name scopes read from the whole file once per test (the shape before
-#15185) the runs read 1,154 times over and 3.6 times the bytes.
+more than 384 times over, or fewer than 8, which means the counter stopped.
+Measured on 2026-12-25: 255 times over and 2.05 times the bytes, the same on
+every run. Negative experiment, red: with the name scopes read from the whole
+file once per test (the shape before #15185) the runs read 1,154 times over and
+3.6 times the bytes.
 
 `fuzz_inprocess::large_test_module_regression_finishes_within_the_deadline`
 still checks the answer on 1,000 tests; its five-minute limit only ends a hang.

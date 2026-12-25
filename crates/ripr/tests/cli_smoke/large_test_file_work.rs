@@ -26,9 +26,10 @@ const TESTS: usize = 300;
 const GROWTH_CEILING_PERCENT: u64 = 250;
 
 /// Bytes read per byte of source at [`TESTS`] tests, at least and at most.
-/// Measured 255. The floor notices a counter that stopped counting, the
-/// ceiling a per-test pass that is already there at both sizes.
-const PASSES: (u64, u64) = (128, 384);
+/// Measured 255. The floor only notices a counter that stopped counting, so a
+/// change that reads less text never meets it. The ceiling notices a per-test
+/// pass that is already there at both sizes.
+const PASSES: (u64, u64) = (8, 384);
 
 struct Work {
     source_bytes: u64,
