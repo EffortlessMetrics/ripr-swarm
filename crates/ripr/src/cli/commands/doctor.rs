@@ -1195,8 +1195,8 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
     if (!cache.relocated_by_env && !root.is_dir()) || output_location_refused {
         // A missing root already failed `root_directory`, and a refused
         // output location already has its `!` line; do not probe.
-    } else if let Some(reason) =
-        cache_unwritable_reason(&analysis::seam_cache::cache_base_dir(root))
+    } else if let Some(reason) = default_cache_link_reason(root, cache.relocated_by_env)
+        .or_else(|| cache_unwritable_reason(&analysis::seam_cache::cache_base_dir(root)))
     {
         lines.push(format!(
             "~ Cache not writable: {}; results stay correct but every run recomputes. \
@@ -3772,6 +3772,34 @@ fn artifact_roots_display(roots: &[String]) -> String {
 // `analysis::untrack_artifacts_command` (#12432): doctor's tracking fact,
 // the first-`check` ignore note, and the tracked-cache-base advisory spell
 // one cure through one owner.
+
+/// Why the default cache would refuse a write: a link checked in below
+/// `target/ripr/cache` moves one of its folders out of the repository. Judges
+/// every folder the probes below write in, the per-key folders of a sharded
+/// store included, before they would write through that link. A cache the user
+/// relocated is theirs to link.
+fn default_cache_link_reason(root: &Path, relocated: bool) -> Option<String> {
+    if relocated {
+        return None;
+    }
+    analysis::seam_cache::production_entry_dirs(&root.join("target/ripr/cache"))
+        .iter()
+        .find_map(|(dir, makes_subdirs)| {
+            let refused = |path: &Path| {
+                crate::atomic_file::ensure_path_within_root(root, path, "cache folder").err()
+            };
+            refused(dir).or_else(|| {
+                let key_dirs = makes_subdirs
+                    .then(|| std::fs::read_dir(dir).ok())
+                    .flatten()?;
+                key_dirs
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| path.is_dir())
+                    .find_map(|path| refused(&path))
+            })
+        })
+}
 
 /// Why a cache entry could not be created under `cache_dir`, or `None` when
 /// one could. For every directory a production cache writes entries into,
