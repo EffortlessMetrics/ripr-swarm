@@ -24,7 +24,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: this Python preview finding has no repair card (static evidence names the missing check but not enough to build a card from it), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`
+  Safe next action: this Python preview finding has no repair card (the related tests reach this code only through helper calls, and ripr does not follow those to their assertions), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, and add one only if none does, then rerun `ripr check`
   File: src/spec.py:8
   Language: python
   Language status: preview
@@ -35,8 +35,9 @@ Start here:
   Changed behavior: if text == "":
   Missing check: No related Python test calls `parse` directly; the related tests reach it only
     through helper calls (for example `test_spec`), and ripr does not grade assertions through that
-    chain (unsupported shape), so no related test is named as an observer of the changed value; add
-    a direct pytest or unittest call to `parse` with an exact-value assertion
+    chain (unsupported shape), so it cannot tell whether they notice this change; check those tests
+    first, and add a direct pytest or unittest call to `parse` with an exact-value assertion only if
+    none does
   No discriminating test identified: the retained rows do not identify an observer (1 matched before the display limit).
   Evidence: reach weak · infection yes · propagation weak · observation weak · assertion weak
     - reach weak: 1 heuristic Python test link(s) found for owner `parse`; relation is uncertain
@@ -47,10 +48,10 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_nested_class_reached_through_outer/input --diff <cwd>/fixtures/python_nested_class_reached_through_outer/diff.patch --mode fast probe:src_spec.py:python_preview:5457963d
   ripr context --root <cwd>/fixtures/python_nested_class_reached_through_outer/input --diff <cwd>/fixtures/python_nested_class_reached_through_outer/diff.patch --mode fast --at probe:src_spec.py:python_preview:5457963d
-  no repair start offered: ripr has no startable repair packet for this Python finding yet; add the missing check by hand as the steps above say, then rerun `ripr check`
+  no repair start offered: ripr has no complete repair packet for this Python finding (the related tests reach this code only through helper calls, and ripr does not follow those to their assertions); follow the Safe next action above, then rerun `ripr check`
 
 More:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

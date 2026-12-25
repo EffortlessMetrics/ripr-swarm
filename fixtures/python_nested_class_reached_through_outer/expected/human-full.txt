@@ -48,10 +48,10 @@ Evidence
   - related test tests/test_spec.py:4 test_spec uses exact value oracle, not graded against this probe: assert Spec("1,2").clauses == ["1", "2"]; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
-  - No related Python test calls `parse` directly; the related tests reach it only through helper calls (for example `test_spec`), and ripr does not grade assertions through that chain (unsupported shape), so no related test is named as an observer of the changed value; add a direct pytest or unittest call to `parse` with an exact-value assertion
+  - No related Python test calls `parse` directly; the related tests reach it only through helper calls (for example `test_spec`), and ripr does not grade assertions through that chain (unsupported shape), so it cannot tell whether they notice this change; check those tests first, and add a direct pytest or unittest call to `parse` with an exact-value assertion only if none does
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_nested_class_reached_through_outer/input --diff <cwd>/fixtures/python_nested_class_reached_through_outer/diff.patch --mode fast probe:src_spec.py:python_preview:5457963d
   ripr context --root <cwd>/fixtures/python_nested_class_reached_through_outer/input --diff <cwd>/fixtures/python_nested_class_reached_through_outer/diff.patch --mode fast --at probe:src_spec.py:python_preview:5457963d
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
