@@ -1319,6 +1319,32 @@ changing protected checks.
 Use the pinned [local command](agent-context/validation.md#workflow-policy)
 before publishing workflow changes; a successful YAML parse is not equivalent.
 
+### Repository guard for automatic workflows
+
+A fast-forward promotion makes the frozen ripr-swarm tree the public
+`EffortlessMetrics/ripr` tree byte for byte, so every workflow file here also
+lands in public ripr. `cargo xtask check-workflows` therefore refuses a workflow
+with an automatic event (a schedule, pull request, merge queue or push) unless
+one of these holds, as recorded in `policy/repository-guard.toml`:
+
+- every job opens its `if:` with `github.repository == 'EffortlessMetrics/ripr-swarm'`,
+  either alone or as `github.repository == 'EffortlessMetrics/ripr-swarm' && (...)`
+  with the parenthesis closing at the end;
+- the file is listed under `runs_in_both` with a reason (today
+  `droid-security-scan`, `source-of-truth` and `windows-advisory`, which public
+  ripr already runs on a schedule);
+- the file is a source-only workflow (`.github/workflows/source-only-*`) whose
+  jobs carry the source repository guard.
+
+The guard is matched as exact text. In ripr-swarm it is true, so
+`guard && (E)` runs exactly when `E` ran before, with the same status
+functions: a required swarm job such as Routed Rust's `result` still reports.
+A misspelled guard is refused instead of quietly skipping a required swarm job,
+which GitHub would count as passing. For the same reason a guarded job on a
+pull request or merge queue event may not produce a required context listed in
+public ripr's settings contract (`.github/source-settings.yml`, when present):
+in public ripr that job is skipped.
+
 ### Swarm Routed Rust
 
 `ripr-swarm` adds `.github/workflows/routed-rust.yml` as the development-trunk
