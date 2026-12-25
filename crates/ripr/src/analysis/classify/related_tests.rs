@@ -626,7 +626,7 @@ impl RelatedTestCandidateIndex {
             // by falling back rather than assuming a missing lexical call.
             if !owner_name
                 .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                .all(|byte| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_')
             {
                 scan_all = true;
             }
@@ -781,7 +781,7 @@ fn extend_bucket(selected: &mut BTreeSet<usize>, bucket: Option<&[usize]>) {
     }
 }
 
-/// Extract the ASCII identifier tokens that the existing raw-body fallback
+/// Extract the identifier tokens that the existing raw-body fallback
 /// would accept as call-shaped names. This is the same boundary rule as
 /// body_contains_owner_call for ordinary Rust identifiers: the whole token
 /// must be followed only by whitespace and an opening parenthesis. Comments
@@ -789,15 +789,12 @@ fn extend_bucket(selected: &mut BTreeSet<usize>, bucket: Option<&[usize]>) {
 /// body text.
 fn lexical_body_call_names(body: &str) -> BTreeSet<String> {
     let bytes = body.as_bytes();
+    let is_ident = |at: usize| crate::analysis::is_name_byte_at(bytes, at);
     let mut names = BTreeSet::new();
     let mut cursor = 0usize;
 
     while cursor < bytes.len() {
-        let byte = bytes[cursor];
-        let is_ident = byte.is_ascii_alphanumeric() || byte == b'_';
-        let starts_ident = is_ident
-            && (cursor == 0
-                || (!bytes[cursor - 1].is_ascii_alphanumeric() && bytes[cursor - 1] != b'_'));
+        let starts_ident = is_ident(cursor) && (cursor == 0 || !is_ident(cursor - 1));
         if !starts_ident {
             cursor += 1;
             continue;
@@ -805,9 +802,7 @@ fn lexical_body_call_names(body: &str) -> BTreeSet<String> {
 
         let start = cursor;
         cursor += 1;
-        while cursor < bytes.len()
-            && (bytes[cursor].is_ascii_alphanumeric() || bytes[cursor] == b'_')
-        {
+        while is_ident(cursor) {
             cursor += 1;
         }
         let end = cursor;
@@ -914,7 +909,7 @@ fn wrapper_seam_callee(probe: &Probe) -> Option<(String, Option<String>)> {
                         // Keep the `::` path so the qualifier is available to
                         // the namesake check; a `.` or `)` still ends it.
                         .take_while(|(_, ch)| {
-                            ch.is_ascii_alphanumeric() || *ch == '_' || *ch == ':'
+                            crate::analysis::is_name_letter(ch) || *ch == '_' || *ch == ':'
                         })
                         .map(|(position, _)| position)
                         .last()
@@ -926,7 +921,7 @@ fn wrapper_seam_callee(probe: &Probe) -> Option<(String, Option<String>)> {
                         if name
                             .chars()
                             .next()
-                            .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+                            .is_some_and(|ch| ch.is_alphabetic() || ch == '_')
                         {
                             best = Some(name);
                         }
@@ -992,7 +987,9 @@ fn call_qualifier_conflicts(text: &str, name: &str, wrapper_qualifier: Option<&s
     for (index, _) in text.match_indices(name) {
         let before = text[..index].chars().next_back();
         let after = text[index + name.len()..].trim_start();
-        if before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_') || !after.starts_with('(') {
+        if before.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+            || !after.starts_with('(')
+        {
             continue;
         }
         let prefix = text[..index].trim_end();
@@ -1000,7 +997,7 @@ fn call_qualifier_conflicts(text: &str, name: &str, wrapper_qualifier: Option<&s
             let qualifier = prefix
                 .char_indices()
                 .rev()
-                .take_while(|(_, ch)| ch.is_alphanumeric() || *ch == '_')
+                .take_while(|(_, ch)| crate::analysis::is_name_letter(ch) || *ch == '_')
                 .map(|(position, _)| position)
                 .last()
                 .map(|start| &prefix[start..]);
@@ -3298,7 +3295,7 @@ fn imports_type_name_from_another_crate(stripped: &str, type_name: &str) -> bool
 }
 
 fn is_ident_char(character: char) -> bool {
-    character.is_ascii_alphanumeric() || character == '_'
+    crate::analysis::is_name_letter(character) || character == '_'
 }
 
 /// The trimmed path of every `use` statement in `stripped` source, from the
@@ -3395,29 +3392,28 @@ fn file_may_bind_name(stripped: &str, name: &str) -> bool {
     const BINDERS: [&str; 11] = [
         "mod", "fn", "struct", "enum", "union", "trait", "type", "const", "static", "let", "mut",
     ];
+    let is_name_byte = |byte: u8| byte.is_ascii_alphanumeric() || !byte.is_ascii() || byte == b'_';
     let bytes = stripped.as_bytes();
     let mut previous_word = "";
     let mut index = 0usize;
     while index < bytes.len() {
-        if !is_ident_char(char::from(bytes[index])) {
+        if !is_name_byte(bytes[index]) {
             index += 1;
             continue;
         }
         let start = index;
-        while index < bytes.len() && is_ident_char(char::from(bytes[index])) {
+        while index < bytes.len() && is_name_byte(bytes[index]) {
             index += 1;
         }
         let mut word = &stripped[start..index];
         // `r#name` is the identifier `name`: read it as one word.
         if word == "r"
             && bytes.get(index) == Some(&b'#')
-            && bytes
-                .get(index + 1)
-                .is_some_and(|byte| is_ident_char(char::from(*byte)))
+            && bytes.get(index + 1).is_some_and(|byte| is_name_byte(*byte))
         {
             index += 1;
             let raw_start = index;
-            while index < bytes.len() && is_ident_char(char::from(bytes[index])) {
+            while index < bytes.len() && is_name_byte(bytes[index]) {
                 index += 1;
             }
             word = &stripped[raw_start..index];
@@ -3633,7 +3629,10 @@ pub(in crate::analysis) fn library_module_path(file: &Path) -> Option<Vec<String
     }
     (!parts.is_empty()
         && parts.iter().all(|part| {
-            !part.is_empty() && part.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         }))
     .then_some(parts)
 }
@@ -3920,8 +3919,8 @@ fn is_spaced_direct_call_site(line: &str, name: &str) -> bool {
         let at = from + relative;
         let end = at + name.len();
         let before = line[..at].chars().next_back();
-        let boundary =
-            before.is_none_or(|c| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '.' | ':'));
+        let boundary = before
+            .is_none_or(|c| !crate::analysis::is_name_letter(c) && !matches!(c, '_' | '.' | ':'));
         let after = line[end..].trim_start();
         if boundary && after.starts_with('(') {
             return true;
@@ -4598,7 +4597,7 @@ pub(in crate::analysis) fn file_level_use_text(stripped: &str) -> String {
         }
         depth_at[index + 1] = depth;
     }
-    let is_ident_char = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_ident_char = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut out = String::new();
     let mut index = 0usize;
     while index < chars.len() {
@@ -4634,10 +4633,9 @@ fn imports_owner_from_dependency(stripped: &str, dependency_name: &str, owner_na
     while let Some(rel) = stripped[search_from..].find(&use_prefix) {
         let at = search_from + rel;
         let keyword_delimited = at == 0
-            || !stripped
-                .as_bytes()
-                .get(at - 1)
-                .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_');
+            || !stripped.as_bytes().get(at - 1).is_some_and(|byte| {
+                (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || *byte == b'_'
+            });
         if keyword_delimited && use_path_names_owner(&stripped[at + use_prefix.len()..], owner_name)
         {
             return true;
@@ -4792,10 +4790,9 @@ fn body_binds_owner_name(body: &str, owner_name: &str) -> bool {
     while let Some(rel) = body[search_from..].find("let") {
         let at = search_from + rel;
         let keyword_delimited = at == 0
-            || !body
-                .as_bytes()
-                .get(at - 1)
-                .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_');
+            || !body.as_bytes().get(at - 1).is_some_and(|byte| {
+                (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || *byte == b'_'
+            });
         let after = body[at + 3..].trim_start();
         let after = match after.strip_prefix("mut") {
             Some(tail) if tail.starts_with(char::is_whitespace) => tail.trim_start(),
@@ -4805,7 +4802,9 @@ fn body_binds_owner_name(body: &str, owner_name: &str) -> bool {
             && after[owner_name.len()..]
                 .chars()
                 .next()
-                .is_none_or(|character| !(character.is_ascii_alphanumeric() || character == '_'));
+                .is_none_or(|character| {
+                    !(crate::analysis::is_name_letter(character) || character == '_')
+                });
         if keyword_delimited && binds {
             return true;
         }
@@ -5441,7 +5440,7 @@ fn mask_comments_and_literals(source: &str) -> (String, Vec<String>) {
         } else if c == 'r'
             && (next == Some('"') || next == Some('#'))
             && raw_string_hashes(&chars, i).is_some()
-            && !masked.ends_with(|prev: char| prev.is_alphanumeric() || prev == '_')
+            && !masked.ends_with(|prev: char| crate::analysis::is_name_letter(prev) || prev == '_')
         {
             let hashes = raw_string_hashes(&chars, i).unwrap_or(0);
             let start = i + 2 + hashes;
@@ -5639,7 +5638,7 @@ fn format_captures(literal: &str) -> Vec<String> {
         }
         let name: String = after
             .chars()
-            .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+            .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
             .collect();
         let tail = &after[name.len()..];
         if !name.is_empty()
@@ -5665,7 +5664,7 @@ fn is_declaration_only_token(text: &str, token: &str) -> bool {
         return false;
     }
     let bytes = text.as_bytes();
-    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+    let is_ident = |b: u8| (b.is_ascii_alphanumeric() || !b.is_ascii()) || b == b'_';
     let mut declaration_seen = false;
     let mut start = 0;
     while let Some(found) = text[start..].find(token) {
@@ -5811,12 +5810,12 @@ pub(in crate::analysis) fn package_prefix(path: &Path) -> Option<String> {
 }
 
 fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
 /// Whether `ch` continues a Rust identifier (Unicode `XID_Continue`, plus `_`).
 fn ident_continues(ch: char) -> bool {
-    ch == '_' || ch.is_ascii_alphanumeric() || unicode_ident::is_xid_continue(ch)
+    ch == '_' || crate::analysis::is_name_letter(ch) || unicode_ident::is_xid_continue(ch)
 }
 
 pub(in crate::analysis) fn ident_boundary(text: &str, start: usize, end: usize) -> bool {
@@ -6812,7 +6811,7 @@ fn attr_derives_default(attr: ast::Attr) -> bool {
     if !(text.starts_with("#[derive(") || text.starts_with("#[cfg_attr(")) {
         return false;
     }
-    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+    text.split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
         .any(|word| word == "Default")
 }
 
@@ -7548,7 +7547,7 @@ fn path_start(bytes: &[u8], end: usize) -> usize {
         // Colons only in `::` pairs: a lone `:` is a field or type
         // separator (`field:Site::new()`), not part of the path.
         loop {
-            if start > 0 && is_ident_byte(bytes[start - 1]) {
+            if start > 0 && crate::analysis::is_name_byte_at(bytes, start - 1) {
                 start -= 1;
             } else if start >= 2 && bytes[start - 1] == b':' && bytes[start - 2] == b':' {
                 start -= 2;
@@ -9519,8 +9518,8 @@ fn substitute_self_type(ty: &str, self_ty: &str) -> String {
     while let Some(at) = rest.find("Self") {
         let before = rest[..at].chars().next_back();
         let after = rest[at + "Self".len()..].chars().next();
-        if before.is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'))
-            && after.is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        if before.is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'))
+            && after.is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         {
             substituted.push_str(&rest[..at]);
             substituted.push_str(self_ty);
@@ -12099,7 +12098,7 @@ fn enclosing_modules(source: &str, line: usize) -> Option<Vec<String>> {
     };
     // Rust identifiers may be non-ASCII (`mod módulo`), so the name runs to
     // the previous non-identifier char boundary.
-    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut stack: Vec<Option<String>> = Vec::new();
     for (index, ch) in masked[..offset].char_indices() {
         match ch {
@@ -12141,7 +12140,7 @@ fn test_imports_same_name_twin(
     let Some(body_open) = body.find('{') else {
         return false;
     };
-    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     // `use` at an identifier boundary followed by any Rust whitespace: a
     // plain `use x;` and a line-wrapped import both count (#7093 review). A
     // substring of a longer identifier (`unused`) is not the keyword.
@@ -12624,7 +12623,9 @@ fn primitive_name_in_type_position(text: &str, before: usize, after: usize) -> b
             && bytes
                 .get(at + 2..)
                 .and_then(|rest| rest.iter().find(|byte| !byte.is_ascii_whitespace()))
-                .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_')
+                .is_some_and(|byte| {
+                    (byte.is_ascii_alphabetic() || !byte.is_ascii()) || *byte == b'_'
+                })
     });
     if next_at.is_some_and(|at| bytes.get(at..at + 2) == Some(b"::")) && !path_segment_follows {
         return false;
@@ -12799,7 +12800,9 @@ fn fn_keyword_before(text: &str, at: usize) -> bool {
     }
     end.checked_sub(2)
         .and_then(|i| text.as_bytes().get(i).copied())
-        .is_none_or(|before| !before.is_ascii_alphanumeric() && before != b'_')
+        .is_none_or(|before| {
+            !(before.is_ascii_alphanumeric() || !before.is_ascii()) && before != b'_'
+        })
 }
 
 /// True when `body` mentions `owner_name` immediately followed by `(`.
@@ -12834,10 +12837,9 @@ pub(in crate::analysis) fn body_contains_owner_call(body: &str, owner_name: &str
         }
         let end = start.saturating_add(owner_name.len());
         let before_ok = start == 0
-            || !body
-                .as_bytes()
-                .get(start - 1)
-                .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_');
+            || !body.as_bytes().get(start - 1).is_some_and(|byte| {
+                (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || *byte == b'_'
+            });
         let after_call = body
             .get(end..)
             .map(|tail| tail.trim_start().starts_with('('))

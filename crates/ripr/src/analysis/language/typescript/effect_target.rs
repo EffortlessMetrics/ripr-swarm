@@ -141,7 +141,7 @@ pub(super) enum ObservedRoot {
 }
 
 fn ident_char(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || ch == '_' || ch == '$'
+    crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$'
 }
 
 fn identifiers(text: &str) -> Vec<&str> {
@@ -149,7 +149,7 @@ fn identifiers(text: &str) -> Vec<&str> {
         .filter(|t| {
             t.chars()
                 .next()
-                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$')
+                .is_some_and(|c| c.is_alphabetic() || c == '_' || c == '$')
         })
         .collect()
 }
@@ -1065,7 +1065,6 @@ fn only_plain_calls(code: &str) -> bool {
         }
     }
     if depth != 0
-        || !code.is_ascii()
         || code.contains(['`', '@'])
         || code.contains("++")
         || code.contains("--")
@@ -1265,7 +1264,7 @@ pub(super) fn changed_statement_may_call_spied_method(
         .unwrap_or_default()
         .iter()
         .collect();
-    let masked_source = ts_mask_literals_and_comments(source);
+    let masked_source = super::classifier::ts_mask_keeping_byte_offsets(source);
     // A `%j` in a format string serialises its argument and can throw.
     // A call without its `;` may run on into the next line (`instanceof
     // Array;`), a template in the file may hold the changed line as text,
@@ -1467,7 +1466,7 @@ pub(super) fn receiver_is_only_spied_in_test_file(
     root: &str,
     own_local: &str,
 ) -> bool {
-    let masked = ts_mask_literals_and_comments(test_file_source);
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(test_file_source);
     if masked.len() != test_file_source.len() || root.is_empty() || own_local.is_empty() {
         return false;
     }

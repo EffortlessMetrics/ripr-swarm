@@ -590,8 +590,8 @@ pub(super) fn find_value_propagation_predicate<'a>(
             let start = search + offset;
             let before = trimmed[..start].chars().next_back();
             let after = trimmed[start + binding.len()..].chars().next();
-            if !before.is_some_and(|ch| ch == '_' || ch.is_ascii_alphanumeric())
-                && !after.is_some_and(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+            if !before.is_some_and(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
+                && !after.is_some_and(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
                 && !trimmed[..start].trim_end().ends_with('.')
             {
                 return Some(line);
@@ -623,8 +623,8 @@ fn binding_equality_predicate(line: &str, binding: &str) -> bool {
         };
         let before = side[..start].chars().next_back();
         let after = side[start + binding.len()..].chars().next();
-        !before.is_some_and(|ch| ch == '_' || ch.is_ascii_alphanumeric() || ch == '.')
-            && !after.is_some_and(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+        !before.is_some_and(|ch| ch == '_' || crate::analysis::is_name_letter(ch) || ch == '.')
+            && !after.is_some_and(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
     })
 }
 
@@ -639,7 +639,7 @@ pub(crate) fn changed_let_binding(expression: &str) -> Option<(&str, &str)> {
     if binding.is_empty()
         || !binding
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
     {
         return None;
     }
@@ -647,7 +647,7 @@ pub(crate) fn changed_let_binding(expression: &str) -> Option<(&str, &str)> {
 }
 
 fn contains_identifier_token(text: &str, ident: &str) -> bool {
-    text.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+    text.split(|ch: char| !crate::analysis::is_name_letter(ch) && ch != '_')
         .any(|token| token == ident)
 }
 

@@ -76,7 +76,7 @@ fn call_wrapper_payload_function(body: &str) -> Option<(String, String)> {
             && !segment.starts_with(|ch: char| ch.is_ascii_digit())
             && segment
                 .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
     });
     if !plain_path {
         return None;

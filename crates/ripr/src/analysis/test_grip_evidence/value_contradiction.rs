@@ -715,7 +715,7 @@ fn call_path_prefix(text: &str, owner_name: &str) -> Option<String> {
     let start = before
         .char_indices()
         .rev()
-        .take_while(|(_, ch)| ch.is_ascii_alphanumeric() || matches!(ch, '_' | ':'))
+        .take_while(|(_, ch)| crate::analysis::is_name_letter(ch) || matches!(ch, '_' | ':'))
         .last()
         .map_or(before.len(), |(index, _)| index);
     Some(before.get(start..)?.to_string())
@@ -2091,7 +2091,7 @@ pub(in crate::analysis) fn every_owner_call_separates(
 }
 
 fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
 /// An operand that names one constant no owner change can move: an integer
@@ -2506,7 +2506,7 @@ fn is_local_name(text: &str) -> bool {
         && !text.starts_with(|ch: char| ch.is_ascii_digit())
         && text
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 fn let_initializer_at(body: &str, name: &str, anchor: Option<usize>) -> Option<String> {
@@ -2518,8 +2518,8 @@ fn let_initializer_at(body: &str, name: &str, anchor: Option<usize>) -> Option<S
     let mutated = body.match_indices(name).any(|(at, _)| {
         let before = body[..at].chars().next_back();
         let after = body[at + name.len()..].trim_start();
-        let whole = !before.is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-            && !after.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_');
+        let whole = !before.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+            && !after.starts_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_');
         whole
             && (body[..at].trim_end().ends_with("&mut")
                 || (after.starts_with('=')
@@ -2669,7 +2669,7 @@ fn code_name_tokens(text: &str, name: &str) -> usize {
 
 /// How many whole-identifier occurrences of `name` the `text` holds.
 fn count_name_tokens(text: &str, name: &str) -> usize {
-    text.split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+    text.split(|character: char| !crate::analysis::is_name_letter(character) && character != '_')
         .filter(|token| *token == name)
         .count()
 }
@@ -3334,7 +3334,7 @@ fn wrapped_owner_call_arguments(operand: &str, owner_name: &str) -> Option<Vec<S
     if let Some(call) = trimmed.strip_suffix(".await") {
         return owner_call_arguments(call, owner_name);
     }
-    let name_end = trimmed.find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))?;
+    let name_end = trimmed.find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))?;
     if name_end == 0 || trimmed[..name_end] == *owner_name {
         return None;
     }
@@ -3363,7 +3363,7 @@ fn qualified_owner_call_arguments(operand: &str, owner_name: &str) -> Option<Vec
             && !segment.starts_with(|ch: char| ch.is_ascii_digit())
             && segment
                 .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
     };
     if !path.split("::").all(plain_segment) {
         return None;
@@ -3834,11 +3834,11 @@ fn plain_operand(node: &impl AstNode) -> Option<String> {
     let literal = digits.starts_with(|ch: char| ch.is_ascii_digit())
         && digits
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
-    let name = trimmed.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
+    let name = trimmed.starts_with(|ch: char| ch.is_alphabetic() || ch == '_')
         && trimmed
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
     (literal || name).then_some(text)
 }
 
@@ -3897,7 +3897,7 @@ impl TailRange {
         let mut inferred = None;
         for endpoint in self.start.iter().chain(&self.end) {
             let text = endpoint.trim();
-            let width = if text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+            let width = if text.starts_with(|c: char| c.is_alphabetic() || c == '_') {
                 *widths.get(text)?
             } else if let Some(suffix) = INTEGER_SUFFIXES
                 .iter()
@@ -4309,7 +4309,10 @@ fn tokenize(text: &str) -> Option<Vec<Token>> {
         {
             let start = index + 2;
             let mut end = start;
-            while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+            while end < bytes.len()
+                && ((bytes[end].is_ascii_alphanumeric() || !bytes[end].is_ascii())
+                    || bytes[end] == b'_')
+            {
                 end += 1;
             }
             let digits = text[start..end].replace('_', "");
@@ -4324,10 +4327,14 @@ fn tokenize(text: &str) -> Option<Vec<Token>> {
                 index += 1;
             }
             let digits_end = index;
-            if index < bytes.len() && (bytes[index].is_ascii_alphabetic() || bytes[index] == b'_') {
+            if index < bytes.len()
+                && ((bytes[index].is_ascii_alphabetic() || !bytes[index].is_ascii())
+                    || bytes[index] == b'_')
+            {
                 let suffix_start = index;
                 while index < bytes.len()
-                    && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_')
+                    && ((bytes[index].is_ascii_alphanumeric() || !bytes[index].is_ascii())
+                        || bytes[index] == b'_')
                 {
                     index += 1;
                 }
@@ -4340,10 +4347,11 @@ fn tokenize(text: &str) -> Option<Vec<Token>> {
             tokens.push(Token::Int(value));
             continue;
         }
-        if byte.is_ascii_alphabetic() || byte == b'_' {
+        if (byte.is_ascii_alphabetic() || !byte.is_ascii()) || byte == b'_' {
             let start = index;
             while index < bytes.len()
-                && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_')
+                && ((bytes[index].is_ascii_alphanumeric() || !bytes[index].is_ascii())
+                    || bytes[index] == b'_')
             {
                 index += 1;
             }
@@ -5853,7 +5861,7 @@ pub(in crate::analysis) fn reached_tail_pin_operands(
 /// strings are masked. Conservative: any such binder counts.
 fn binding_may_be_rebound(body: &str, name: &str) -> bool {
     let masked = crate::analysis::mask_comments_and_strings(body);
-    let ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let keyword_at = |word: &'static str| -> Vec<&str> {
         masked
             .match_indices(word)
@@ -5885,7 +5893,7 @@ fn binding_may_be_rebound(body: &str, name: &str) -> bool {
 /// of a longer one such as `other::pkg::owner`, nor the head of another item
 /// such as `pkg::owner_v2`) replaced by `name`. `None` when there is none.
 fn spell_path_bare(text: &str, path: &str, name: &str) -> Option<String> {
-    let continues_a_path = |ch: char| ch == ':' || ch == '_' || ch.is_alphanumeric();
+    let continues_a_path = |ch: char| ch == ':' || ch == '_' || crate::analysis::is_name_letter(ch);
     let mut bare = String::with_capacity(text.len());
     let mut rest = text;
     let mut rewrote = false;
@@ -6218,7 +6226,7 @@ fn bind_constants(
     mut range: Option<(i128, i128)>,
 ) -> Option<Option<(i128, i128)>> {
     let masked = crate::analysis::extract::mask_comments_and_strings(text);
-    for word in masked.split(|ch: char| !(ch.is_alphanumeric() || ch == '_')) {
+    for word in masked.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_')) {
         let screaming = word
             .chars()
             .next()
@@ -6250,7 +6258,7 @@ fn named_integer_range(function_text: &str) -> Option<(i128, i128)> {
     ];
     let masked = crate::analysis::extract::mask_comments_and_strings(function_text);
     let mut range = (i128::from(i32::MIN), i128::from(i32::MAX));
-    for word in masked.split(|ch: char| !(ch.is_alphanumeric() || ch == '_')) {
+    for word in masked.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_')) {
         for width in WIDTHS {
             let names_width = word == width
                 || (word.starts_with(|ch: char| ch.is_ascii_digit()) && word.ends_with(width));

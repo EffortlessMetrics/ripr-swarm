@@ -338,7 +338,8 @@ fn passes_name_as_bare_argument(masked_arguments: &str, name: &str) -> bool {
             _ => {}
         }
     }
-    let word_edge = |c: Option<char>| c.is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+    let word_edge =
+        |c: Option<char>| c.is_none_or(|c| !(crate::analysis::is_name_letter(c) || c == '_'));
     top_level.match_indices(name).any(|(at, _)| {
         let end = at + name.len();
         let before = top_level[..at].trim_end();
@@ -367,7 +368,7 @@ fn follows_item_keyword(before: &str) -> bool {
     let ends_on_word = before
         .chars()
         .next_back()
-        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_');
+        .is_some_and(|c| crate::analysis::is_name_letter(c) || c == '_');
     ends_on_word
         && tokens.last().is_some_and(|last| {
             ITEM_KEYWORDS.contains(last)
@@ -449,7 +450,8 @@ fn declares_item_named(masked: &str, name: &str) -> bool {
 /// (`use other::name;`, `use other::{a, name};`). A rename (`name as x`) binds
 /// the new name and a mid-path segment (`use name::x;`) binds `x`.
 fn imports_name(masked: &str, name: &str) -> bool {
-    let word_edge = |c: Option<char>| c.is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+    let word_edge =
+        |c: Option<char>| c.is_none_or(|c| !(crate::analysis::is_name_letter(c) || c == '_'));
     masked.match_indices("use").any(|(at, _)| {
         if !word_edge(masked[..at].chars().next_back())
             || !word_edge(masked[at + 3..].chars().next())
@@ -482,17 +484,16 @@ fn declares_item_through_binder(masked: &str) -> bool {
         .any(|needle| {
             squeezed.match_indices(&needle).any(|(at, _)| {
                 needle.starts_with(' ')
-                    || squeezed[..at]
-                        .chars()
-                        .next_back()
-                        .is_none_or(|before| !(before.is_ascii_alphanumeric() || before == '_'))
+                    || squeezed[..at].chars().next_back().is_none_or(|before| {
+                        !(crate::analysis::is_name_letter(before) || before == '_')
+                    })
             })
         })
 }
 
 fn identifier_tokens(masked: &str) -> Vec<&str> {
     masked
-        .split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+        .split(|character: char| !(crate::analysis::is_name_letter(character) || character == '_'))
         .filter(|token| !token.is_empty())
         .collect()
 }
