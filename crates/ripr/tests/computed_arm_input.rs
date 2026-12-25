@@ -203,7 +203,7 @@ fn assert_computed_arm_limit(output: &CheckOutput) -> Result<(), String> {
         "{human}"
     );
     assert!(
-        !flat.contains("No discriminating test identified"),
+        !flat.contains("ripr found no test that checks this change"),
         "{human}"
     );
 
