@@ -417,7 +417,7 @@ fn function_with(params: &str, body: &str) -> String {
 /// #19466: shapes the #18189 reading let through. Each is a guard nothing
 /// in the test sets before it runs, so the test alone does not credit the
 /// edit.
-const MISSED_GUARDS: [(&str, &str, &str, &str); 34] = [
+const MISSED_GUARDS: [(&str, &str, &str, &str); 36] = [
     // 1. A write after the guard does not set what the guard reads.
     (
         "monkeypatch",
@@ -645,6 +645,20 @@ const MISSED_GUARDS: [(&str, &str, &str, &str); 34] = [
     (
         "",
         "    try:\n        is_adult(None)\n        return\n        pytest.fail(\"no raise\")\n    except Exception:\n        pass\n    if sys.platform == \"plan9\":\n        assert is_adult(17) is False",
+        GUARDED_ASSERTIONS,
+        "sys.platform == \"plan9\"",
+    ),
+    // Exact-head review: a raised skip fails nothing, and an unknown context
+    // manager may swallow `pytest.fail`.
+    (
+        "",
+        "    try:\n        is_adult(None)\n    except Exception:\n        pass\n    else:\n        raise pytest.skip.Exception(\"no raise\")\n    if sys.platform == \"plan9\":\n        assert is_adult(18) is True",
+        GUARDED_ASSERTIONS,
+        "sys.platform == \"plan9\"",
+    ),
+    (
+        "",
+        "    if sys.platform == \"plan9\":\n        assert is_adult(18) is True\n    else:\n        with tolerant():\n            pytest.fail(\"plan9 only\")",
         GUARDED_ASSERTIONS,
         "sys.platform == \"plan9\"",
     ),

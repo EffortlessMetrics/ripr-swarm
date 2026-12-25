@@ -244,7 +244,11 @@ impl Scan<'_> {
     fn count_failure(&mut self, statement: &Stmt, guarded: bool) {
         let stands = match statement {
             Stmt::Raise(raise) => {
-                self.swallowed == 0 && raise.exc.is_some() && !exits_quietly(statement)
+                self.swallowed == 0
+                    && raise
+                        .exc
+                        .as_deref()
+                        .is_some_and(|raised| !raises_a_skip(raised))
             }
             Stmt::Expr(expr) => match expr.value.as_ref() {
                 Expr::Call(call) if is_pytest_fail(call, self.imports) => {
@@ -679,7 +683,13 @@ impl Scan<'_> {
                             call_set_names(call, self.imports, &mut set);
                         }
                     }
-                    self.arm_asserts(body, &set)
+                    // A block that may swallow its failure needs an assertion
+                    // to show, not a `pytest.fail(..)` alone.
+                    if items.iter().all(|item| cannot_swallow(&item.context_expr)) {
+                        self.arm_asserts(body, &set)
+                    } else {
+                        self.block_asserts(body, &set)
+                    }
                 })
     }
 }
@@ -864,6 +874,16 @@ fn handlers_catch_failed(handlers: &[ast::ExceptHandler]) -> bool {
             Some(Expr::Tuple(tuple)) => tuple.elts.iter().any(catches_everything),
             Some(other) => catches_everything(other),
         }
+    })
+}
+
+/// `raise SkipTest(..)`, `raise pytest.skip.Exception(..)` or `raise
+/// pytest.skip(..)`: the raise leaves the test without failing it.
+fn raises_a_skip(raised: &Expr) -> bool {
+    expr_full_name(raised).is_some_and(|name| {
+        name.rsplit('.').next() == Some("SkipTest")
+            || name.starts_with("pytest.skip")
+            || name.starts_with("pytest.xfail")
     })
 }
 

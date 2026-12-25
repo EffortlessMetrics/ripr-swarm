@@ -202,19 +202,20 @@ plain name, or in a `try` whose first handler that catches an `AssertionError`
 returns, skips, prints or warns, outside the guard does not keep the test
 active. When such a block swallows an assertion or a call that may assert (by
 bare name or on `self`, a statement of its own), a `pytest.fail` or a `raise`
-of an exception that the test reaches later outside it does, as in a
+of anything but a skip that the test reaches later outside it does, as in a
 hand-written `pytest.raises`; so does a `pytest.fail` later in the block unless
-it catches `BaseException`. In an `if`/`else` arm only the `try` form with the
-failure in its body or `else` is read. An arm of an `if`/`else` chain asserts
+it catches `BaseException`. In an `if`/`else` arm only the `try` form with a
+`pytest.fail` in its body, or a `pytest.fail`, `self.fail` or `raise
+AssertionError` in its `else`, is read. An arm of an `if`/`else` chain asserts
 when an assertion, a `raise AssertionError` or a `pytest.fail` stands in it:
 one nested under another outside condition counts only when that `if` asserts
 on every branch too, and none after a nested statement that may return or skip
 before it asserts counts. In a loop, a handler or a branch on something the
 test supplies, an assertion counts as if it ran, and `pytest.fail` alone there,
-or in a `try` with handlers whose body holds no such call, does not. A
-condition that calls a bare name (`if is_adult(18):`) runs code the test
-imports and is not a guard. The finding reads `test_activation_unresolved` with
-the guard's line and condition.
+or in a `try` with handlers or a `with` that may swallow it whose body holds no
+such call, does not. A condition that calls a bare name (`if is_adult(18):`)
+runs code the test imports and is not a guard. The finding reads
+`test_activation_unresolved` with the guard's line and condition.
 
 Oracle admission does not prove the absence of side effects. Expected-failure
 bodies may execute, conditional skips may be inactive, and a pytest-skipped
