@@ -1308,7 +1308,8 @@ impl CarriedValue<'_> {
     }
 
     /// Whether `expr` is the same on both versions by its own text: a literal,
-    /// a constant, a plain local bound to such a value, or arithmetic on them.
+    /// a constant, a plain local bound to such a value, arithmetic on them, or
+    /// anything times a literal zero.
     /// A call or a written local may hold the owner's value too, and
     /// `owner(1) - total` is then zero on both.
     fn is_steady(&self, expr: &ast::Expr, depth: usize) -> bool {
@@ -1321,7 +1322,12 @@ impl CarriedValue<'_> {
             ast::Expr::PrefixExpr(inner) => steady(inner.expr()),
             ast::Expr::RefExpr(inner) => steady(inner.expr()),
             ast::Expr::CastExpr(inner) => steady(inner.expr()),
-            ast::Expr::BinExpr(binary) => steady(binary.lhs()) && steady(binary.rhs()),
+            ast::Expr::BinExpr(binary) => {
+                let zero = |side: Option<ast::Expr>| side.is_some_and(zero_integer_literal);
+                (steady(binary.lhs()) && steady(binary.rhs()))
+                    || binary.op_kind() == Some(ast::BinaryOp::ArithOp(ast::ArithOp::Mul))
+                        && (zero(binary.lhs()) || zero(binary.rhs()))
+            }
             ast::Expr::PathExpr(path) => {
                 let name = path.syntax().text().to_string();
                 let last = name.rsplit("::").next().unwrap_or_default().trim();
