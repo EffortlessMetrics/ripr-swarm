@@ -1193,7 +1193,7 @@ fn classify_change_for_owner_inner<'a>(
             &built_prep
         }
     };
-    let (alignment, row_alignments) = sink_alignment_and_rows(
+    let (alignment, row_alignments, other_member_asserted) = sink_alignment_and_rows(
         owner,
         line_text,
         old_line_text,
@@ -3073,7 +3073,7 @@ fn classify_change_for_owner_inner<'a>(
                     "A strong Python oracle reaches `{}`, but the changed value is replaced before `{}` reads it, so no assertion on its output can tell the two versions apart. Check whether the changed line still does anything, and remove it if not.",
                     owner.name, owner.name
                 )
-            } else if let Some(member) = &other_member {
+            } else if other_member_asserted && let Some(member) = &other_member {
                 format!(
                     "A strong Python oracle reaches `{}`, but its assertion does not read `{}`, the part of the result the changed line stores. Add an assertion on `{}` of the result.",
                     owner.name, member.spelled, member.spelled

@@ -1532,6 +1532,8 @@ pub(super) fn classify_sink_alignment_prepared(
     .0
 }
 
+/// The last value says whether an assertion was refused because it reads only
+/// members of the result the changed line does not store (#17865).
 pub(super) fn sink_alignment_and_rows(
     owner: &PythonOwner,
     line_text: &str,
@@ -1540,7 +1542,7 @@ pub(super) fn sink_alignment_and_rows(
     prep: &AlignmentPrep<'_>,
     line_facts: ChangedLineFacts,
     site: AlignmentSite<'_>,
-) -> (SinkAlignment, Vec<PythonRowSinkAlignment>) {
+) -> (SinkAlignment, Vec<PythonRowSinkAlignment>, bool) {
     let ChangedLineFacts {
         guard_entered,
         result_unread_effect,
@@ -1603,6 +1605,7 @@ pub(super) fn sink_alignment_and_rows(
         return (
             SinkAlignment::unknown(changed_sink),
             not_applicable_row_sink_alignments(related),
+            false,
         );
     }
     let observed_sink = strong_tests
@@ -1651,11 +1654,12 @@ pub(super) fn sink_alignment_and_rows(
             &|_| true,
         );
         if strong_tests.is_empty() {
-            return (SinkAlignment::unknown(changed_sink), row_alignments);
+            return (SinkAlignment::unknown(changed_sink), row_alignments, false);
         }
         return (
             finding_sink_alignment_from_units(&units, &[], changed_sink, observed_sink),
             row_alignments,
+            false,
         );
     }
 
@@ -2426,6 +2430,7 @@ pub(super) fn sink_alignment_and_rows(
     (
         finding_sink_alignment_from_units(&units, &branches, changed_sink, observed_sink),
         row_alignments,
+        units.iter().any(reads_only_other_members),
     )
 }
 /// Receivers of `.attr` reads in an assertion text: the trailing
