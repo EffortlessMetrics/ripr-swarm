@@ -99,6 +99,7 @@ mod targeted_calls;
 mod text;
 mod transitive_reach;
 mod unary_tail;
+mod uncalled_chain;
 mod unpolled_future;
 mod value_transfer;
 mod variant_field_pattern;
@@ -326,6 +327,7 @@ pub(in crate::analysis) use removed_owner_lines::{
 #[cfg(feature = "lang-rust")]
 pub(in crate::analysis) use reveal::RELATED_TESTS_RENDER_CAP;
 pub(in crate::analysis) use reveal::assertion_comparison_operands;
+pub(in crate::analysis) use uncalled_chain::UncalledChain;
 // #13037: the row-miss wording reads the same self-comparison rule that caps
 // the strength, so the two cannot disagree.
 pub(in crate::analysis) use macro_item_names::macro_may_define_item_named;
