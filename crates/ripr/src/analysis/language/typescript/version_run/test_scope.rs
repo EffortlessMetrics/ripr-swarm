@@ -5,6 +5,7 @@ use super::*;
 pub(super) struct TestFile<'a> {
     program: &'a Program<'a>,
     path: PathBuf,
+    source: String,
     facts: facts::FileFacts,
     /// Names bound to the owner, and names bound to its whole module.
     owners: Vec<&'a str>,
@@ -65,6 +66,7 @@ impl<'a> TestFile<'a> {
         (!replaced).then(|| Self {
             program,
             path: file.path.clone(),
+            source: file.source.clone(),
             facts,
             owners,
             modules,
@@ -118,6 +120,22 @@ impl<'a> TestFile<'a> {
             frame = Some(version.run.frame(frame, true, names));
         }
         version.run.value(&expression.expression, frame?)
+    }
+
+    pub(super) fn statements(&self) -> &'a [Statement<'a>] {
+        &self.program.body
+    }
+
+    /// Where the code of a one-based line starts.
+    pub(super) fn line_start(&self, line: usize) -> Option<u32> {
+        let mut start = 0;
+        for (at, text) in self.source.split_inclusive('\n').enumerate() {
+            if at + 1 == line {
+                return u32::try_from(start + (text.len() - text.trim_start().len())).ok();
+            }
+            start += text.len();
+        }
+        None
     }
 
     /// Whether the file only reads the arrays and objects a run took from it.
@@ -257,7 +275,7 @@ impl<'a> TestFile<'a> {
     }
 }
 
-fn holds(span: oxc_span::Span, at: u32) -> bool {
+pub(super) fn holds(span: oxc_span::Span, at: u32) -> bool {
     span.start <= at && at < span.end
 }
 

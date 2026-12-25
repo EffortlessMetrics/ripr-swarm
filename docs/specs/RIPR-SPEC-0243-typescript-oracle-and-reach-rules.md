@@ -4217,6 +4217,33 @@ the step limit allows. The rule only withdraws credit. Owners:
 `typescript/version_run.rs`, `typescript/classifier/unseen_change.rs` and
 `typescript/classifier/owner_mentions.rs`.
 
+The converse grants credit in one case (#21049). A changed line that reads a
+value the owner computes itself (`const text = value.trim();` and then
+`text.length <= 3`) stands next to no argument of the call, so no textual rule
+can tie an assertion to it. For a one-line replacement whose class would be
+`weakly_exposed`, `static_unknown` or `infection_unknown` with a strong
+assertion and no static limit, the finding is `exposed` when one assertion
+passes on exactly one of the two versions:
+
+- a strong exact matcher compares a call of the owner, imported from the
+  owner's own module, with an expected side that reads no name: a literal,
+  `undefined`, or an expression of literals;
+- both versions can be read on the call, and no loop runs;
+- the two results differ in a way every equality matcher sees. Zeros of either
+  sign, a missing member beside an `undefined` one and member order do not
+  count;
+- the expected side equals one of the two results. An expected side that
+  equals neither means the reading and the test disagree, and grants nothing;
+- the assertion runs whenever its test runs: it is a statement of a `test` or
+  `it` callback, inside suites that are not skipped, with no branch, `try`,
+  other callback or earlier `return` around it. `skip`, `fails` and options
+  that are not written down grant nothing.
+
+`expect(f(" abc ")).toBe("short")` is such an assertion for `text.length <= 3`
+made `text.length < 3`; `expect(f(" ab ")).toBe("short")` is not. The finding
+names the assertion and both results. Owners: `typescript/version_run/witness.rs`
+and `typescript/classifier/computed_value_witness.rs`.
+
 **Rule 25. A read of an unchanged child of a changed field is not witnessed
 (#14858).** When a changed field's new value is an object literal of simple
 `key: value` members whose values are plain literals (a number, a string,

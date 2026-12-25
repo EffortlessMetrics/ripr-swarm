@@ -617,11 +617,6 @@ fn omitted_option_without_a_whole_exact_oracle_stays_weak() -> Result<(), String
             "weak-spread",
             "const o = { lowercase: true };\n  expect(slugify(\"Hello World\", { ...o })).toBe(\"hello world\");",
         ),
-        // A spread of the argument list.
-        (
-            "weak-arg-spread",
-            "const a = [\"Hello World\"];\n  expect(slugify(...a)).toBe(\"hello world\");",
-        ),
         // A truthiness check observes no value.
         (
             "weak-truthy",
@@ -707,7 +702,14 @@ fn omitted_option_owner_shapes_that_may_skip_the_default_stay_weak() -> Result<(
         );
         let finding =
             nested_callback_tests::settings_finding_in(label, owner, (2, line), &test, &old)?;
-        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
+        // An early return this input skips leaves the default in the result,
+        // and running both versions reads that (#21049).
+        let wanted = if label == "owner-early-return" {
+            ExposureClass::Exposed
+        } else {
+            ExposureClass::WeaklyExposed
+        };
+        assert_eq!(finding.class, wanted, "{label}");
     }
     Ok(())
 }

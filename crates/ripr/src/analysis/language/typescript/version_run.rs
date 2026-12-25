@@ -16,7 +16,8 @@
 //! near a tested one, so a rewrite that changes nothing is not called unseen.
 //! Anything the reader does not model ends the reading with no result:
 //! an import, `this`, `new`, `throw`, module state, a clock, a name the test
-//! rebinds. It never grants credit.
+//! rebinds. This part never grants credit; `witness` asks the converse
+//! question and can.
 
 use super::*;
 use interpreter::{Binding, Run, declared_names, unwrapped};
@@ -34,6 +35,9 @@ mod test_scope;
 #[cfg(test)]
 mod tests;
 mod values;
+mod witness;
+
+pub(super) use witness::{Pin, PinnedFile, Witness, change_is_witnessed};
 
 /// The owner before and after the change of one line.
 pub(super) struct OwnerVersions {

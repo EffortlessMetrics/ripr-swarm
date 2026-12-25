@@ -23,7 +23,7 @@ use std::{collections::HashMap, ops::Range};
 
 /// Matchers that compare arrays and objects by content, so equal content on
 /// both versions is the same outcome.
-const CONTENT_MATCHERS: [&str; 8] = [
+pub(super) const CONTENT_MATCHERS: [&str; 8] = [
     "toEqual",
     "toStrictEqual",
     "toMatchObject",
@@ -183,7 +183,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
 }
 
 /// The text the analysis read `file` as.
-fn analyzed_source(root: &Path, file: &Path) -> Option<String> {
+pub(super) fn analyzed_source(root: &Path, file: &Path) -> Option<String> {
     crate::analysis::committed_source::read_source_bytes(root, file)
         .ok()
         .flatten()
@@ -192,7 +192,7 @@ fn analyzed_source(root: &Path, file: &Path) -> Option<String> {
 
 /// The owner's file with the changed line, and with the old line in its
 /// place.
-fn owner_versions(
+pub(super) fn owner_versions(
     line: usize,
     line_text: &str,
     old_line_text: &str,

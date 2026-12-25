@@ -436,7 +436,9 @@ fn a_constant_replaced_by_the_expected_literal_keeps_exposed() -> Result<(), Str
     Ok(())
 }
 
-/// A string literal reads the same way as a boolean one.
+/// A string literal reads the same way as a boolean one. The old expression
+/// returns `script` for this input too; for `x:` it returns `x:`, and running
+/// both versions credits that test (#21049).
 #[test]
 fn a_string_literal_every_assertion_expects_is_not_exposed() -> Result<(), String> {
     let source = "const SCRIPT_RE = /^x/;\n\n\nexport function isScript(protocol: string): string {\n  return 'script';\n}\n";
@@ -444,7 +446,7 @@ fn a_string_literal_every_assertion_expects_is_not_exposed() -> Result<(), Strin
     let pinned = finding_for(
         "pin-string",
         source,
-        &vitest("    expect(isScript('x:')).toBe('script');\n"),
+        &vitest("    expect(isScript('script:a')).toBe('script');\n"),
         vec![one_line(5, old, "  return 'script';")],
     )?;
     assert_eq!(pinned.class, ExposureClass::WeaklyExposed);
