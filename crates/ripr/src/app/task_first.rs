@@ -1547,7 +1547,11 @@ pub(crate) fn resolve_repair_start_with_progress(
                                 None,
                                 format!("{}: {CHECK_NOTICED_REASON}", seam_label(entry)),
                             ))
-                        } else if super::gap_bound_repair::finding_is_static_limited(finding) {
+                        } else if super::gap_bound_repair::finding_is_static_limited(finding)
+                            && !super::repair_card_handoff::workspace_reads_uncalled_value(
+                                finding, entry,
+                            )
+                        {
                             // #15926: check's top gap (the finding its human
                             // triage selects), when it is a changed candidate
                             // check closes, leads the open rows so the cap
@@ -3859,11 +3863,14 @@ pub(crate) fn selected_gap_bound_route(
 /// (`seams_a_finding_join_reads`, #18343), with test-grip evidence from
 /// the finding's own related-test files
 /// ([`classify_seams_in_file_with_shared_index_where`](crate::analysis::classify_seams_in_file_with_shared_index_where)).
-/// A fresh workspace inventory — full or diff-scoped — is never built
-/// here: on a large workspace either one builds a workspace-wide index
-/// and evidence context, and the full inventory additionally classified
-/// every seam in the repo, spinning human `ripr check` indefinitely
-/// (#8320). Scoping to the finding's file is sound for the binding
+/// A fresh workspace inventory — full or diff-scoped — is not built to
+/// find a route: on a large workspace either one builds a workspace-wide
+/// index and evidence context, and the full inventory additionally
+/// classified every seam in the repo, spinning human `ripr check`
+/// indefinitely (#8320). The one exception (#20755) is a changed return
+/// value of a function nothing calls that is about to be offered a start:
+/// that one seam is read over the workspace index, inside the time budget
+/// of the lookup. Scoping to the finding's file is sound for the binding
 /// because both binding branches require the seam's file to equal the
 /// finding's gap file, so no seam outside that file could claim this
 /// finding. Fail-closed throughout: a seam-limit-truncated candidate
@@ -4164,13 +4171,14 @@ fn repair_route_lookup(
     if bound.next().is_some() {
         return CheckRepairRoute::Refused(RepairRouteRefusal::SeveralBindingSeams);
     }
-    // #20755: a start for a function nothing calls rests on what no test in
-    // the workspace does, and the bounded index above read only the finding's
-    // file and its listed tests. A test it did not read can still leave the
-    // spot undecided for `ripr repair`, which reads the whole workspace, so
-    // read this one spot the same way before offering the start.
+    // #20755: the value start for a function nothing calls rests on what no
+    // test in the workspace does, and the bounded index above read only the
+    // finding's file and its listed tests. A test it did not read can still
+    // leave the spot undecided for `ripr repair`, which reads the whole
+    // workspace, so read this one spot the same way before offering that
+    // start. Every other start keeps the bounded lookup alone.
     let workspace_entry;
-    let entry = if finding.is_unreferenced_no_static_path()
+    let entry = if entry.evidence.owner_is_uncalled_value()
         && repair_refusal(entry, policy, RefusalRoot::named(root)).is_none()
     {
         let seam_id = entry.seam.id().as_str();

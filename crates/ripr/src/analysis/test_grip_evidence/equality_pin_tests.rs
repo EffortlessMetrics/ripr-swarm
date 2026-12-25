@@ -173,3 +173,41 @@ fn other_owner_calls_and_non_equalities_do_not_pin() {
     assert!(!pins([PLAIN], "other", Some("")));
     assert!(!pins(["assert!(weight(4) > 0);"], "weight", Some("")));
 }
+
+/// #20755: a start for an uncalled function needs a tail that hands back a
+/// value; a tail that may end without one, or builds an `Err`, has none.
+#[test]
+fn a_pinnable_tail_names_no_exit_and_no_err() {
+    use super::returns_a_pinnable_value as pinnable;
+    for tail in [
+        "x * 2",
+        "return x + 7",
+        "!self.pre.is_empty()",
+        "Ok(panicked)",
+        "ErrCode::new()",
+        "Errors(3)",
+        "existing.exit_code",
+    ] {
+        assert!(pinnable(tail), "{tail}");
+    }
+    for tail in [
+        "",
+        "return",
+        "todo!()",
+        "panic !()",
+        "{ todo!() }",
+        "return\n        panic!(\"no\")",
+        "core::unreachable!()",
+        "std::panic::panic_any(x)",
+        "unsafe { std::hint::unreachable_unchecked() }",
+        "if c { unimplemented!() } else { x }",
+        "std::process::exit(1)",
+        "exit(1)",
+        "std::process::abort()",
+        "Err(x)",
+        "return Err::<u32, String>(x)",
+        "{ Result::Err(x) }",
+    ] {
+        assert!(!pinnable(tail), "{tail}");
+    }
+}

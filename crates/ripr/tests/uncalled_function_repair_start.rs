@@ -247,12 +247,51 @@ fn unpinnable_returns_get_no_start() -> Result<(), String> {
     Ok(())
 }
 
+/// `ripr check` leaves a workspace member that does not depend on the changed
+/// one out of its default run, so it cannot say nothing calls the function.
+/// `ripr pilot` reads the whole workspace and prints a start: that command must
+/// prepare the repair, not refuse on check's narrower reading.
+#[test]
+fn pilot_start_beside_an_unrelated_member_is_accepted() -> Result<(), String> {
+    const MEMBERS: &str = "[package]\nname = \"dd\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\nmembers = [\"other\"]\n";
+    const OTHER: &str = "[package]\nname = \"other\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let repo = Repo::create_with(
+        ADDED,
+        TESTS,
+        &[
+            ("Cargo.toml", MEMBERS),
+            ("other/Cargo.toml", OTHER),
+            ("other/src/lib.rs", "pub fn two() -> u32 {\n    2\n}\n"),
+        ],
+    )?;
+    let pilot = repo.ripr(&["pilot"])?;
+    let command = pilot
+        .lines()
+        .map(str::trim)
+        .find_map(|line| line.strip_prefix("repair this gap: ripr "))
+        .ok_or_else(|| format!("no repair command printed\n{pilot}"))?;
+    let args: Vec<&str> = command.split_whitespace().collect();
+    let repair = repo.ripr(&args)?;
+    assert!(!repair.contains("refusal code="), "{repair}");
+    let bare = repo.ripr(&["repair"])?;
+    assert!(!bare.contains("offers no repair start"), "{bare}");
+    Ok(())
+}
+
 /// No test can name a function nested in another function's body.
 #[test]
 fn nested_function_gets_no_start() -> Result<(), String> {
     const OLD: &str = "    pub fn outer(&self) -> u32 {\n        fn inner(n: u32) -> u32 {\n            n * 2\n        }\n        3\n    }\n\n";
-    let repo = Repo::create_from(OLD, &OLD.replace("n * 2", "n * 5"), TESTS, &[])?;
-    assert_no_start(&repo, "nested")
+    for old in [OLD, &OLD.replace("fn inner(n: u32) -> u32 {\n            n * 2\n        }", "struct S;\n        impl S {\n            fn inner(n: u32) -> u32 {\n                n * 2\n            }\n        }")] {
+        let repo = Repo::create_from(old, &old.replace("n * 2", "n * 5"), TESTS, &[])?;
+        let check = repo.check()?;
+        assert!(
+            check.contains("(unreferenced in workspace)"),
+            "precondition: the nested function is the finding\n{check}"
+        );
+        assert_no_start(&repo, "nested")?;
+    }
+    Ok(())
 }
 
 fn assert_no_start(repo: &Repo, case: &str) -> Result<(), String> {

@@ -900,19 +900,29 @@ its value fact with no test call, while a return-value seam got one only from
 an existing direct test call, which an unreferenced function cannot have. A
 changed plain return value of an owner that
 `owner_unreferenced_in_workspace` admits now carries the fact too (reach
-`no`, no other fact), so the same start applies. The fact is withheld for a
-struct literal, a generic or opaque return type, a non-plain `Drop` type, a
-tail that panics or exits, an `Err(..)` tail, and a function nested in another
-function's body. A match arm or error variant of such an owner stays no-start
-for its own reasons. A `fn r#name` is named by `name` as well as `r#name`.
+`no`, no other fact), so the same start applies. The fact is withheld for:
+
+- a struct literal, a generic or opaque return type, or a non-plain `Drop` type;
+- a function that declares no returned value (`()`, `!` or none);
+- a tail that names a panic, an exit or an abort, or an `Err`, by a whole word;
+- a function written inside another function's body, also through an `impl`.
+
+A match arm or error variant of such an owner stays no-start for its own
+reasons. A `fn r#name` is named by `name` as well as `r#name`.
 
 The reading is workspace-wide, so an index built from a few files never offers
 this start by itself. The route lookup inside `ripr check` passes the finding's
 own `is_unreferenced_no_static_path` reading, and withholds the fact without
-it. Before it offers a start for such a finding, it also reads that one seam
-over the whole workspace, as `ripr repair` does: a test the bounded lookup did
-not read can leave the seam undecided, and then `check` names that refusal
-instead of printing a command that refuses.
+it. Before it offers a start that rests on the fact, it also reads that one
+seam over the whole workspace, as `ripr repair` does: a test the bounded lookup
+did not read can leave the seam undecided, and then `check` names that refusal
+instead of printing a command that refuses. That read spends the check time
+budget; when it runs out, `check` says so and offers no start.
+
+The default check leaves a workspace member that does not depend on the changed
+one out of its index, and then does not say nothing calls the function. That
+narrower reading does not refuse a start whose seam carries the fact from the
+whole-workspace inventory, so the command `ripr pilot` prints is accepted.
 
 ## Amendment (#12867): no start whose handoff card cannot be produced
 

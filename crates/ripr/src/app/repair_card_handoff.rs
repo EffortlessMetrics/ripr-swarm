@@ -1161,8 +1161,22 @@ pub(crate) fn bound_no_path_start_refusal<'a>(
         || partial_index_abstention(finding))
         && finding.is_candidate_actionable()
         && super::gap_bound_repair::finding_is_static_limited(finding)
+        && !workspace_reads_uncalled_value(finding, entry)
         && finding_names_seam_by_location(finding, entry, candidate_seams))
     .then_some(finding)
+}
+
+/// Whether the seam inventory, which reads the whole workspace, found that
+/// nothing calls the changed function whose return value this is (#20755),
+/// while `check` read too few files to say so: its default run leaves out a
+/// workspace member that does not depend on the changed one. The narrower
+/// reading is no reason to refuse the start `ripr pilot` prints for the same
+/// seam. A finding that names its own static limit keeps its veto.
+pub(crate) fn workspace_reads_uncalled_value(
+    finding: &crate::domain::Finding,
+    entry: &ClassifiedSeam,
+) -> bool {
+    finding.static_limit_kind.is_none() && entry.evidence.owner_is_uncalled_value()
 }
 
 /// A `static_unknown` finding that abstains from a definite no-path only

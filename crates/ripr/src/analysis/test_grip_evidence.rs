@@ -1720,25 +1720,57 @@ pub(crate) const MATCH_ARM_START_REASON: &str =
 const UNCALLED_OWNER_START_REASON: &str =
     "nothing in the workspace calls the changed function, so no test asserts this changed value";
 
+/// Words that end the function without a value wherever they stand in a tail.
+/// Matched as whole words, whatever path, macro spelling or block they sit in,
+/// so a tail that only names one (a field called `exit`) loses its start
+/// rather than an unpinnable tail gaining one.
+const NO_VALUE_WORDS: &[&str] = &[
+    "panic",
+    "todo",
+    "unimplemented",
+    "unreachable",
+    "unreachable_unchecked",
+    "panic_any",
+    "exit",
+    "abort",
+];
+
 /// Whether the changed return expression hands back a value a new test can
-/// pin. A tail that panics or exits returns none, and an `Err(..)` tail is an
-/// error-variant change, which `check` refuses for an uncalled function.
+/// pin. A bare `return`, or a tail that can panic or exit on purpose, may
+/// return none, and a tail that builds an `Err` is an error-variant change,
+/// which `check` refuses for an uncalled function. An enum's own `Err` variant
+/// (`Reply::Err(..)`) is read the same way and withheld too.
 fn returns_a_pinnable_value(expression: &str) -> bool {
-    let expression = expression.trim_start();
-    let expression = expression
-        .strip_prefix("return ")
-        .map_or(expression, str::trim_start);
-    let head: String = expression
-        .chars()
-        .take_while(|ch| !matches!(ch, '(' | '[' | '{') && !ch.is_whitespace())
-        .collect();
-    let last = head.rsplit("::").next().unwrap_or_default();
-    !matches!(
-        last,
-        "panic!" | "todo!" | "unimplemented!" | "unreachable!" | "Err"
-    ) && !["process::exit", "process::abort"]
-        .iter()
-        .any(|call| head == *call || head.ends_with(&format!("::{call}")))
+    let mut words = expression
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .filter(|word| !word.is_empty())
+        .peekable();
+    if words.peek() == Some(&"return") {
+        words.next();
+    }
+    words.peek().is_some() && words.all(|word| word != "Err" && !NO_VALUE_WORDS.contains(&word))
+}
+
+/// Whether the owner's signature declares a returned value: not a function
+/// with no return type, `-> ()` or `-> !`.
+fn declares_a_returned_value(owner: &FunctionSummary) -> bool {
+    let signature = owner.body.split('{').next().unwrap_or_default();
+    signature.rsplit_once("->").is_some_and(|(_, returned)| {
+        let returned = returned.split(" where ").next().unwrap_or_default().trim();
+        let compact: String = returned.chars().filter(|ch| !ch.is_whitespace()).collect();
+        !matches!(compact.as_str(), "" | "()" | "!")
+    })
+}
+
+/// Whether `owner` sits inside another function's body, directly or through
+/// an `impl` or module there: no test outside that body can name it.
+fn is_inside_another_function(owner: &FunctionSummary, index: &RustIndex) -> bool {
+    owner.item.container == crate::analysis::facts::FunctionContainer::Local
+        || index.functions().iter().any(|outer| {
+            outer.file == owner.file
+                && outer.start_line < owner.start_line
+                && outer.end_line >= owner.end_line
+        })
 }
 
 /// The value fact for a changed return value of a function nothing in the
@@ -1765,8 +1797,9 @@ fn uncalled_owner_value_discriminator(
     };
     if seam.kind() != SeamKind::ReturnValue
         || description.trim().is_empty()
-        || owner_fn.item.container == crate::analysis::facts::FunctionContainer::Local
+        || !declares_a_returned_value(owner_fn)
         || !returns_a_pinnable_value(seam.expression())
+        || is_inside_another_function(owner_fn, index)
         || is_struct_literal_expression(seam.expression())
         || names_non_plain_drop_type(owner_fn, seam.expression(), index)
         // A few-file index cannot rule out a caller elsewhere: its caller's
@@ -1783,6 +1816,16 @@ fn uncalled_owner_value_discriminator(
         shape: DiscriminatorShape::Other,
         drafted_boundary: None,
     })
+}
+
+impl TestGripEvidence {
+    /// Whether this seam carries the fact above: over the index it was read
+    /// from, nothing calls the changed function.
+    pub(crate) fn owner_is_uncalled_value(&self) -> bool {
+        self.missing_discriminators
+            .iter()
+            .any(|fact| fact.reason == UNCALLED_OWNER_START_REASON)
+    }
 }
 
 /// The related tests of one seam, aligned by position: each test's grip, its
