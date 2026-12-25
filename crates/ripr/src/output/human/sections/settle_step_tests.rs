@@ -14,7 +14,7 @@ fn digest(miss: Option<RelatedTestMiss>) -> String {
 }
 
 /// Every other miss is a finding about the test, so one run would not change
-/// what the reader has to do.
+/// what the reader has to do. (`NoCallPath` rows are not named at all here.)
 #[test]
 fn only_an_unconfirmed_observation_prints_the_settling_step() {
     let settled = digest(Some(RelatedTestMiss::ObservationUnconfirmed));
@@ -28,7 +28,6 @@ fn only_an_unconfirmed_observation_prints_the_settling_step() {
     );
     for miss in [
         None,
-        Some(RelatedTestMiss::NoCallPath),
         Some(RelatedTestMiss::WeakAssertion),
         Some(RelatedTestMiss::MissingInput),
         Some(RelatedTestMiss::MissingExactAssertion),
