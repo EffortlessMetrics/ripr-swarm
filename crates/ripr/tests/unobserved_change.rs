@@ -4,6 +4,7 @@
 //!
 //! - a brace inside a string is text, not a struct literal (#20707)
 //! - a `{:?}` rendering of an object the write never touches (#20713)
+//! - one owner value on both sides (#20712)
 
 use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, ProbeFamily, check_workspace};
 use std::path::PathBuf;
@@ -187,4 +188,62 @@ fn the_whole_receiver_still_observes_the_write() -> Result<(), String> {
         )?;
     }
     Ok(())
+}
+
+const MIB: &str = "\
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub struct Size(pub u64);
+impl Size {
+    pub fn as_mb(self) -> u64 { self.0 / 1_000_000 }
+    pub fn get(self) -> u64 { self.0 }
+    pub fn scaled(self, by: u64) -> u64 { self.0 / by }
+}
+impl Size {
+    pub fn mib(n: u64) -> Self {
+        Size(n «/||*» 1_048_576)
+    }
+}
+";
+/// The same constructor of a type with two fields: one side can pin the other.
+const PAIR: &str = "\
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub struct Pair { left: u64, right: u64 }
+impl Pair {
+    pub fn left(self) -> u64 { self.left }
+    pub fn right(self) -> u64 { self.right }
+}
+impl Pair {
+    pub fn even(n: u64) -> Self {
+        Pair { left: n, right: «n + 1||n» }
+    }
+}
+";
+
+#[test]
+fn one_owner_value_on_both_sides_pins_nothing() -> Result<(), String> {
+    assert_rows(
+        MIB,
+        ProbeFamily::ReturnValue,
+        ExposureClass::WeaklyExposed,
+        &[
+            "assert_eq!(\n            Size::mib(4).scaled(1_000_000),\n            Size::mib(4).as_mb()\n        );",
+            "assert_eq!(Size::mib(4).get(), Size::mib(4).0);",
+        ],
+    )
+}
+
+#[test]
+fn a_written_value_or_a_second_field_still_pins_the_owner() -> Result<(), String> {
+    assert_rows(
+        MIB,
+        ProbeFamily::ReturnValue,
+        ExposureClass::Exposed,
+        &["assert_eq!(Size::mib(4).as_mb(), 4);"],
+    )?;
+    assert_rows(
+        PAIR,
+        ProbeFamily::FieldConstruction,
+        ExposureClass::Exposed,
+        &["assert_eq!(Pair::even(4).left(), Pair::even(4).right());"],
+    )
 }

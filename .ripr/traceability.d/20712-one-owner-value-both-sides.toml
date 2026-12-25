@@ -1,0 +1,7 @@
+# One owner value on both sides of an equality (#20712).
+[[extend]]
+id = "RIPR-SPEC-0094"
+tests = [
+  "crates/ripr/tests/unobserved_change.rs::one_owner_value_on_both_sides_pins_nothing",
+  "crates/ripr/tests/unobserved_change.rs::a_written_value_or_a_second_field_still_pins_the_owner",
+]

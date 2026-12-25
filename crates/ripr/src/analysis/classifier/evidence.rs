@@ -2205,8 +2205,15 @@ impl ClassifiedProbeEvidence {
                     })
                 },
                 asserted_operand_collapses_change: &|test, assertion| {
-                    context
+                    context.owner_fn.is_some_and(|owner| {
+                        crate::analysis::classify::both_sides_read_one_owner_value(
+                            &assertion.text,
+                            owner,
+                            context.index,
+                        )
+                    }) || context
                         .owner_fn
+                        .filter(|_| matches!(context.probe.family, ProbeFamily::Predicate))
                         .zip(context.probe.before.as_deref())
                         .is_some_and(|(owner, before)| {
                             crate::analysis::test_grip_evidence::asserted_operand_collapses_change(

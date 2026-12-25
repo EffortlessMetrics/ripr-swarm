@@ -951,6 +951,26 @@ and the `rust_float_neither_version_pin_not_credited` fixture,
 `checkout-tax-self-computed-expected` and `ledger-sku-variant-unsafe`
 verdict-corpus rows.
 
+### One owner value on both sides (#20712)
+
+`assert_eq!(Size::mib(4).scaled(1_000_000), Size::mib(4).as_mb())` writes no
+expected value: both sides start from the same call of the changed owner, so
+a wrong value reaches both. The assertion is weak and unconfirmed when each
+side is a chain of fields and method calls on the same owner call with the
+same arguments, the owner is named once in each side, and the owner is an
+associated function without a receiver that returns its own type, declared
+once in the workspace with exactly one field of a primitive number type.
+
+A type with two fields keeps its reading: `Pair::even(4).left()` against
+`Pair::even(4).right()` pins one field against the other. So do different
+arguments, an operator beside the chain, and a value written on one side.
+The reading withholds credit only. Two methods that round differently could
+tell some wrong values apart, which this relation does not show.
+
+Proof: `one_owner_value_on_both_sides_pins_nothing` and
+`a_written_value_or_a_second_field_still_pins_the_owner` in
+`crates/ripr/tests/unobserved_change.rs`.
+
 ## File-backed snapshot with no committed expected file (#12189)
 
 A file-backed `insta` assertion compares a value with a committed `.snap`
