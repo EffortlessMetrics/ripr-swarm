@@ -27,6 +27,7 @@ mod custom_eq;
 mod decision;
 mod diff_touched;
 mod discarded_owner_value;
+mod disjunction_boundary;
 pub(in crate::analysis) mod drafted_boundary;
 mod effect_carrier;
 mod element_field_pin;
@@ -79,6 +80,7 @@ mod reach;
 mod receiver_unestablished;
 mod refusal_miss;
 mod related_tests;
+mod removed_owner_lines;
 mod reveal;
 mod self_copy_comparison;
 mod tolerance_macro;
@@ -305,6 +307,9 @@ pub(in crate::analysis) use related_tests::{
     owner_call_is_direct, owner_call_selects_generic_sibling, owner_call_text,
     owner_dispatch_trait, owner_impl_identity_shadowed, owner_trait_name, package_prefix,
     requires_inherent_receiver_identity, resolves_method_in_prefix, test_calls_free_function,
+};
+pub(in crate::analysis) use removed_owner_lines::{
+    one_line_tail_change, whole_body_tail_lost_its_old_return,
 };
 #[cfg(feature = "lang-rust")]
 pub(in crate::analysis) use reveal::RELATED_TESTS_RENDER_CAP;

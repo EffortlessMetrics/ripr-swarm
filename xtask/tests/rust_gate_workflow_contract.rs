@@ -2639,13 +2639,17 @@ fn failed_merge_group_stop_only_shortens_a_confirmed_failure() {
     assert!(!failed_group_stop_violations(&removed).is_empty());
 }
 
-/// #17438: only the H-only admission job may defer the `covered_by`
-/// enumeration. The queue's gates run, the shards and every other routed job
-/// keep the full `ci-policy`.
-#[test]
-fn covered_by_deferral_is_confined_to_the_h_admission_job() -> Result<(), String> {
+/// #17709/#20113: H accepts a formatted preview and product-independent
+/// source policy. Every G route retains its native inventory policy.
+fn h_admission_policy_contract(routed: &str) -> Result<(), String> {
     const SWITCH: &str = "RIPR_CI_POLICY_COVERAGE";
-    let workflow = yaml_rust2::YamlLoader::load_from_str(ROUTED).map_err(|e| e.to_string())?;
+    if [routed, WORKFLOW, SHARDS]
+        .iter()
+        .any(|source| source.contains(SWITCH))
+    {
+        return Err("routed jobs must never defer native inventory".into());
+    }
+    let workflow = yaml_rust2::YamlLoader::load_from_str(routed).map_err(|e| e.to_string())?;
     let [document] = workflow.as_slice() else {
         return Err("expected one routed workflow".to_owned());
     };
@@ -2653,39 +2657,102 @@ fn covered_by_deferral_is_confined_to_the_h_admission_job() -> Result<(), String
     let condition = admission["if"]
         .as_str()
         .ok_or("admission-policy condition")?;
+    if !condition.contains("github.event_name == 'pull_request' &&")
+        || !condition.contains("needs.admission.outputs.proof_phase == 'admission'")
+        || !admission["continue-on-error"].is_badvalue()
+    {
+        return Err("source policy is required only on H".into());
+    }
     let steps = admission["steps"]
         .as_vec()
         .ok_or("admission-policy steps")?;
-    let mut policy_steps = steps.iter().filter(|step| {
-        step["run"].as_str().map(str::trim) == Some("cargo run --locked -p xtask -- ci-policy")
-    });
-    let policy_step = policy_steps.next().ok_or("H ci-policy step missing")?;
-    let checks = [
-        (
-            !WORKFLOW.contains(SWITCH),
-            "rust-gates.yml must never defer",
-        ),
-        (
-            !SHARDS.contains(SWITCH),
-            "rust-test-shards.yml must never defer",
-        ),
-        (
-            ROUTED.matches(SWITCH).count() == 1,
-            "exactly one routed binding",
-        ),
-        (
-            policy_steps.next().is_none()
-                && policy_step["env"][SWITCH].as_str() == Some("deferred-to-merge-queue"),
-            "the unique H ci-policy step must receive the deferral",
-        ),
-        (
-            condition.contains("github.event_name == 'pull_request' &&")
-                && condition.contains("needs.admission.outputs.proof_phase == 'admission'"),
-            "the job runs only for an H admission request",
-        ),
-    ];
-    match checks.iter().find(|(ok, _)| !ok) {
-        Some((_, why)) => Err((*why).to_string()),
-        None => Ok(()),
+    let checkout = &steps.first().ok_or("missing preview checkout")?["with"];
+    if checkout["fetch-depth"].as_i64() != Some(2)
+        || checkout["ref"].as_str() != Some("${{ github.sha }}")
+        || checkout["persist-credentials"].as_bool() != Some(false)
+    {
+        return Err("checkout must bind the preview and its parents without credentials".into());
     }
+    if !steps.iter().any(|step| {
+        step["uses"]
+            .as_str()
+            .is_some_and(|action| action.starts_with("dtolnay/rust-toolchain@"))
+            && step["with"]["components"].as_str() == Some("rustfmt")
+    }) {
+        return Err("H toolchain must install rustfmt".into());
+    }
+    let cargo: Vec<_> = steps
+        .iter()
+        .filter_map(|step| {
+            let run = step["run"].as_str()?.trim();
+            run.contains("cargo ").then_some((run, step))
+        })
+        .collect();
+    let expected = [
+        "cargo fmt --check",
+        "cargo run --locked -p repo-policy -- preflight",
+    ];
+    if !cargo.iter().map(|(run, _)| *run).eq(expected)
+        || cargo
+            .iter()
+            .any(|(_, step)| !step["if"].is_badvalue() || !step["continue-on-error"].is_badvalue())
+    {
+        return Err("expected unconditional formatting followed by source policy only".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn h_admission_refuses_unformatted_previews_before_the_queue() -> Result<(), String> {
+    h_admission_policy_contract(ROUTED)?;
+    let (_, tail) = ROUTED
+        .split_once("\n  admission-policy:\n")
+        .ok_or("admission-policy job")?;
+    let (job, _) = tail
+        .split_once("\n  rust-github:\n")
+        .ok_or("end of admission-policy job")?;
+    let step = "      - name: Formatting preflight\n        run: cargo fmt --check\n";
+    let policy = "        run: cargo run --locked -p repo-policy -- preflight\n";
+    assert_eq!(job.matches(step).count(), 1);
+    assert_eq!(job.matches(policy).count(), 1);
+    let moved = job
+        .replace(step, "")
+        .replace(policy, &format!("{policy}\n{step}"));
+    for (from, to) in [
+        (step, ""),
+        ("cargo fmt --check", "true"),
+        ("cargo fmt --check", "cargo fmt --check || true"),
+        (
+            "run: cargo fmt --check",
+            "if: false\n        run: cargo fmt --check",
+        ),
+        (
+            "run: cargo fmt --check",
+            "continue-on-error: true\n        run: cargo fmt --check",
+        ),
+        ("components: rustfmt", "components: llvm-tools-preview"),
+        (job, moved.as_str()),
+        ("fetch-depth: 2", "fetch-depth: 1"),
+        (
+            policy,
+            "        run: cargo run --locked -p xtask -- ci-policy\n",
+        ),
+        (
+            policy,
+            "        if: false\n        run: cargo run --locked -p repo-policy -- preflight\n",
+        ),
+        (
+            policy,
+            "        run: cargo run --locked -p repo-policy -- preflight\n        env:\n          RIPR_CI_POLICY_COVERAGE: deferred-to-merge-queue\n",
+        ),
+    ] {
+        assert_eq!(job.matches(from).count(), 1, "mutation subject {from:?}");
+        let mutated = ROUTED.replacen(job, &job.replace(from, to), 1);
+        assert_ne!(mutated, ROUTED, "control must engage: {from}");
+        assert!(
+            h_admission_policy_contract(&mutated).is_err(),
+            "accepted mutation of {from} to {to}"
+        );
+    }
+    Ok(())
 }

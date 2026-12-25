@@ -249,6 +249,16 @@ fn classify_with_owner(
         read_trace.finish();
         return (test_input_generator::finding(probe), None);
     }
+    // #20644: a one-line tail that replaces its old tail and lines that could
+    // not decide the old return is read as the one-line change it is, so the
+    // readers below compare the old tail with the new one.
+    let one_line_change = owner_fn
+        .zip(changed_file)
+        .and_then(|(owner, changed)| super::classify::one_line_tail_change(probe, owner, changed));
+    let (probe, changed_file) = match &one_line_change {
+        Some((probe, changed)) => (probe, Some(changed)),
+        None => (probe, changed_file),
+    };
     // #3296: one chain resolution per probe, shared by the relation
     // stage and the activation rows (single authority, single scan).
     // Empty-hop chains stay off the relation/activation path (fail closed)
@@ -303,6 +313,24 @@ fn classify_with_owner(
         related: mut related_tests,
         chain: helper_chain,
     } = polled;
+    // #20220: a removed line of a function the diff removed has no owner in
+    // the current tree, but it was function-bodied. An assertion that names
+    // one of its tokens is how a module-level item is observed, not a path
+    // to that function, so the affinity relation is dropped.
+    if owner_fn.is_none()
+        && related_tests
+            .iter()
+            .any(|(_, reason)| *reason == RelationReason::AssertionTargetAffinity)
+    {
+        let old_source = changed_file.and_then(|changed| {
+            crate::analysis::rust_index::find_file_facts(index, &changed.path).and_then(|facts| {
+                crate::analysis::diff::reconstruct_old_source(&facts.source, changed)
+            })
+        });
+        if self::owner::removed_function_body_line(probe, changed_file, old_source.as_deref()) {
+            related_tests.retain(|(_, reason)| *reason != RelationReason::AssertionTargetAffinity);
+        }
+    }
     // #16041: an owner no relation reaches may still run under a test that
     // calls a generic entry with a typed argument, through the trait method
     // the entry's body calls on it. Those tests reach the owner; nothing
@@ -733,6 +761,11 @@ fn classify_with_owner(
                 .any(|removed| (owner.start_line..=owner.end_line).contains(&removed.new_side_line))
         });
     context.bare_name_tail_unpaired = bare_name_tail && context.owner_removes_unpaired;
+    context.whole_body_tail_unpaired = !bare_name_tail
+        && context.owner_removes_unpaired
+        && changed_file.zip(owner_fn).is_some_and(|(changed, owner)| {
+            super::classify::whole_body_tail_lost_its_old_return(probe, owner, changed)
+        });
     let reveal_expression = parser_expression_for_probe(
         index,
         &probe.location.file,
