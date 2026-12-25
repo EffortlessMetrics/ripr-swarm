@@ -233,11 +233,39 @@ pub(crate) fn first_pr_with_options(mut options: FirstPrOptions) -> Result<(), S
     if options.check {
         check_first_pr(&repo, &options)
     } else {
+        ensure_default_outputs_contained(&repo, &options)?;
         if options.run_chain {
             run_missing_artifact_chain(&repo, &options)?;
         }
         write_first_pr(&repo, &options)
     }
+}
+
+/// Refuse before the first write when a link in the checkout would move one of
+/// this run's outputs out of it. Only paths this run writes are judged, so an
+/// unrelated `target` link does not block an independent `--output-dir`.
+fn ensure_default_outputs_contained(repo: &Path, options: &FirstPrOptions) -> Result<(), String> {
+    let root = resolve_path(repo, &options.root);
+    let output_root = if root_preflight_recovery(&root, options).is_some() {
+        repo
+    } else {
+        &root
+    };
+    let contained = crate::atomic_file::ensure_output_tree_contained;
+    contained(output_root, Path::new(&options.out_dir))?;
+    if options.run_chain || options.check_output.is_some() {
+        contained(&root, Path::new(&options.gap_ledger))?;
+    }
+    if options.run_chain {
+        for output in [
+            DEFAULT_REPO_EXPOSURE,
+            DEFAULT_CHECK_OUTPUT,
+            &options.review_comments,
+        ] {
+            contained(&root, Path::new(output))?;
+        }
+    }
+    Ok(())
 }
 
 /// `--run-chain` (#11720): execute the missing-artifact chain before the

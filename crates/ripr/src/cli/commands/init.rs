@@ -372,6 +372,7 @@ fn init_plan(options: &InitOptions) -> Result<Vec<InitTarget>, String> {
         .chain(agent_paths.iter())
     {
         ensure_creatable_parent(path)?;
+        ensure_parent_inside_root(&options.root, path)?;
     }
 
     // A directory squatting on a target can never be overwritten, so
@@ -765,6 +766,20 @@ fn ensure_creatable_parent(path: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Refuse a target whose existing parent directory resolves outside `root`.
+/// The workflow and agent configuration directories are repository content: a
+/// link checked in there would make init write a workflow, or merge a server entry into an
+/// agent configuration, somewhere else. The target itself is not judged, since
+/// the write replaces a link at that name instead of following it.
+fn ensure_parent_inside_root(root: &Path, path: &Path) -> Result<(), String> {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() && parent != root => {
+            crate::atomic_file::ensure_path_within_root(root, parent, "ripr init output")
+        }
+        _ => Ok(()),
+    }
 }
 
 fn apply_init_plan(plan: &[InitTarget], root: &Path) -> Result<(), String> {
