@@ -149,11 +149,16 @@ fn collect_rust_files(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), String
     Ok(())
 }
 
-/// Every gated file under `root`'s `crates/ripr/src` with its area, and the
-/// source bytes of each area.
-pub(crate) fn gated_files(
-    root: &Path,
-) -> Result<(BTreeMap<String, String>, BTreeMap<String, u64>), String> {
+/// The gated files of a tree.
+pub(crate) struct GatedFiles {
+    /// Every gated file, as a path from the repository root, with its area.
+    pub(crate) gates: BTreeMap<String, String>,
+    /// The source bytes of each area.
+    pub(crate) sizes: BTreeMap<String, u64>,
+}
+
+/// Every gated file under `root`'s `crates/ripr/src`.
+pub(crate) fn gated_files(root: &Path) -> Result<GatedFiles, String> {
     let mut files = Vec::new();
     collect_rust_files(&root.join(SOURCE_ROOT), &mut files)?;
     let mut gates = BTreeMap::new();
@@ -171,7 +176,7 @@ pub(crate) fn gated_files(
             gates.insert(name, area.to_string());
         }
     }
-    Ok((gates, sizes))
+    Ok(GatedFiles { gates, sizes })
 }
 
 /// Split the areas into `count` groups of similar source size: largest area
@@ -876,7 +881,7 @@ pub(crate) fn host_plan(root: &Path) -> Option<Plan> {
         return decline("the ripr package has a target staging does not cover".to_string());
     }
     let (gates, groups) = match gated_files(root) {
-        Ok((gates, sizes)) => (gates, group_areas(&sizes, LIB_TEST_GROUPS)),
+        Ok(GatedFiles { gates, sizes }) => (gates, group_areas(&sizes, LIB_TEST_GROUPS)),
         Err(error) => return decline(error),
     };
     if groups.len() < 2 {
