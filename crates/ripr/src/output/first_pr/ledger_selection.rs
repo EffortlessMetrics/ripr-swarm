@@ -355,13 +355,12 @@ pub(super) fn unbound_no_action_limit(
     .unwrap_or_else(|| "source_corpus_provenance_unavailable".to_string());
     let source_label = source_root.as_deref().unwrap_or("unavailable");
     let root_boundary = if matches!(root_identity, CheckOutputRoot::Unknown) {
-        "The check-output producer root cannot be established; the supplied input must not be overwritten."
+        "It is also not established which directory the check ran in, so the supplied input must not be overwritten."
+            .to_string()
     } else {
-        "Complete source-corpus currentness is unavailable (preview/mixed corpus provenance: #7452)."
+        format!("The check ran in `{source_label}`.")
     };
-    let mut message = format!(
-        "The check evidence cannot be bound to the current workspace: source root `{source_label}`; source subject `{subject}`. {root_boundary} {inspection_boundary} If a fresh check still has no repairable gap, this limitation remains until the producer can establish corpus currentness. Do not treat the fresh check alone as proof of no action."
-    );
+    let mut message = "The check has no finding that comes with a ready repair.".to_string();
     if let Some(note) = gap_records(ledger)
         .iter()
         .find_map(|record| static_limitation_note(record))
@@ -369,6 +368,9 @@ pub(super) fn unbound_no_action_limit(
         message.push(' ');
         message.push_str(&note);
     }
+    message.push_str(&format!(
+        " That is not the same as nothing left to do: the check does not record every source and test file it read (`{subject}`), so first-pr cannot say whether it is still current. {root_boundary} {inspection_boundary} If a fresh check still has no repairable gap, this limitation remains. Do not treat the fresh check alone as proof of no action."
+    ));
     Some(Selection::blocked_with_reason(
         "blocked_artifact",
         "source_currentness_unavailable",
