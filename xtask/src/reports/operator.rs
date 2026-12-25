@@ -196,6 +196,7 @@ fn build_operator_cockpit_report_at(report_dir: &Path) -> OperatorCockpitReport 
 }
 
 fn keep_shared_loop_templates_reachable() {
+    let editor = loop_commands::editor_agent_commands(".", "seam-id", "draft");
     drop((
         loop_commands::WORKFLOW_BEFORE_SNAPSHOT_ARTIFACT,
         loop_commands::WORKFLOW_AFTER_SNAPSHOT_ARTIFACT,
@@ -234,7 +235,11 @@ fn keep_shared_loop_templates_reachable() {
             loop_commands::WORKFLOW_AGENT_BRIEF_ARTIFACT,
         ),
         loop_commands::agent_start_command(".", "seam-id", "target/ripr/workflow"),
-        loop_commands::editor_agent_commands(".", "seam-id", "draft").packet,
+        editor.packet,
+        editor.brief,
+        editor.after_snapshot,
+        editor.verify,
+        editor.receipt,
         loop_commands::portable_agent_brief_command(
             ".",
             "seam-id",
