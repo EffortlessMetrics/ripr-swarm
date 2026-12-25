@@ -29,9 +29,22 @@ const EVERY_REWRITE: [(&str, Rewrite); 3] = [
     ("unindexed tests", unindexed_tests),
 ];
 
+/// An index over a workspace on disk, which goes when this does: a manifest is
+/// read again at every question.
+struct Workspace {
+    index: RustIndex,
+    root: PathBuf,
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
 /// A `no_static_path` finding in the library of a proc-macro package, as the
 /// classifier gives it, with its index.
-fn unreached() -> Result<(Finding, RustIndex), String> {
+fn unreached() -> Result<(Finding, Workspace), String> {
     let root = crate::analysis::facts::drop_in::temp_workspace(
         "withheld-claims",
         &[("Cargo.toml", PROC_MACRO_MANIFEST)],
@@ -40,18 +53,17 @@ fn unreached() -> Result<(Finding, RustIndex), String> {
     index.member_crates = crate::analysis::facts::member_crates::MemberCrates::new(&root);
     let probe = fragile_fee_probe(ProbeFamily::Predicate, "fragile_fee");
     let mut finding = classify_probe(&probe, &index, true, None);
-    // The manifest is read once, on the first question.
     let library = index
         .member_crates
         .is_proc_macro_library_file(&probe.location.file);
-    let _ = std::fs::remove_dir_all(&root);
+    let workspace = Workspace { index, root };
     if finding.class != ExposureClass::NoStaticPath || !library {
         return Err(format!("premise: {:?}, {library}", finding.class));
     }
     // No limit is named yet, and no test supplies an oracle.
     finding.static_limit_kind = None;
     finding.related_tests.clear();
-    Ok((finding, index))
+    Ok((finding, workspace))
 }
 
 fn stage(state: StageState, summary: &str) -> StageEvidence {
@@ -65,11 +77,11 @@ fn with_reveal(
     state: StageState,
     (observe, discriminate): (&str, &str),
 ) -> Result<Finding, String> {
-    let (mut finding, index) = unreached()?;
+    let (mut finding, workspace) = unreached()?;
     finding.ripr.reveal.observe = stage(state.clone(), observe);
     finding.ripr.reveal.discriminate = stage(state, discriminate);
     finding.evidence = vec![observe.to_string(), discriminate.to_string()];
-    rewrite(&mut finding, &index);
+    rewrite(&mut finding, &workspace.index);
     Ok(finding)
 }
 
@@ -113,10 +125,10 @@ fn only_a_stage_that_rests_on_missing_reach_becomes_unknown() -> Result<(), Stri
 #[test]
 fn an_activation_that_rests_on_missing_reach_becomes_unknown() -> Result<(), String> {
     let infected = |rewrite: Rewrite, state: StageState, summary: &str| {
-        let (mut finding, index) = unreached()?;
+        let (mut finding, workspace) = unreached()?;
         finding.ripr.infect = stage(state, summary);
         finding.evidence = vec![summary.to_string()];
-        rewrite(&mut finding, &index);
+        rewrite(&mut finding, &workspace.index);
         Ok::<_, String>(finding)
     };
     for (name, rewrite) in [EVERY_REWRITE[0], EVERY_REWRITE[2]] {
@@ -146,14 +158,14 @@ fn an_activation_that_rests_on_missing_reach_becomes_unknown() -> Result<(), Str
 #[test]
 fn the_absent_test_wording_goes_and_other_evidence_stays() -> Result<(), String> {
     for (name, rewrite) in EVERY_REWRITE {
-        let (mut finding, index) = unreached()?;
+        let (mut finding, workspace) = unreached()?;
         let unreferenced = format!("fragile_fee: {}", crate::domain::UNREFERENCED_IN_WORKSPACE);
         finding.evidence = vec![
             NO_PATH_LINE.to_string(),
             unreferenced.clone(),
             "a line of its own".to_string(),
         ];
-        rewrite(&mut finding, &index);
+        rewrite(&mut finding, &workspace.index);
         let has = |text: &str| finding.evidence.iter().any(|line| line == text);
         assert!(!has(NO_PATH_LINE), "{name}: {:?}", finding.evidence);
         assert!(has("a line of its own"), "{name}: {:?}", finding.evidence);
@@ -198,13 +210,13 @@ fn each_rewrite_leaves_one_reason_and_keeps_unrelated_ones() -> Result<(), Strin
         ),
     ] {
         for already_named in [false, true] {
-            let (mut finding, index) = unreached()?;
+            let (mut finding, workspace) = unreached()?;
             finding.stop_reasons = vec![StopReason::HelperIdentityUnresolved];
             finding.stop_reasons.extend(dropped.clone());
             if already_named {
                 finding.stop_reasons.push(own.clone());
             }
-            rewrite(&mut finding, &index);
+            rewrite(&mut finding, &workspace.index);
             assert_eq!(
                 finding.stop_reasons,
                 [StopReason::HelperIdentityUnresolved, own.clone()],
@@ -229,13 +241,13 @@ fn a_listed_test_loses_only_the_missing_call_note() -> Result<(), String> {
             let probe = fragile_fee_probe(ProbeFamily::Predicate, "fragile_fee");
             let listed = classify_probe(&probe, &index, true, None).related_tests;
             assert!(!listed.is_empty(), "premise: a test is listed");
-            let (mut finding, index) = unreached()?;
+            let (mut finding, workspace) = unreached()?;
             finding.related_tests = listed;
             for test in &mut finding.related_tests {
-                test.miss = miss.clone();
+                test.miss = miss;
                 test.role = RelatedTestRole::ExaminedOnly;
             }
-            rewrite(&mut finding, &index);
+            rewrite(&mut finding, &workspace.index);
             assert_ne!(finding.class, ExposureClass::NoStaticPath, "{name}");
             assert!(
                 finding.related_tests.iter().all(|test| test.miss == kept),
@@ -253,9 +265,9 @@ fn a_proc_macro_limit_is_described_once() -> Result<(), String> {
         (None, true),
         (Some(StaticLimitKind::RustTransitiveReachUnresolved), false),
     ] {
-        let (mut finding, index) = unreached()?;
-        finding.static_limit_kind = named.clone();
-        proc_macro(&mut finding, &index);
+        let (mut finding, workspace) = unreached()?;
+        finding.static_limit_kind = named;
+        proc_macro(&mut finding, &workspace.index);
         assert_eq!(finding.class, ExposureClass::StaticUnknown);
         assert_eq!(
             finding
