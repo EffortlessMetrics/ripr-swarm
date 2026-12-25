@@ -12881,14 +12881,15 @@ fn scope_invocation(closure: &ast::ClosureExpr, function: &ast::Fn) -> Option<as
 
 /// Where a spawned thread's panic reaches the test thread, for a plain
 /// closure that is the only argument of a spawn:
-/// - `std::thread::spawn(..).join().unwrap()` (or `.expect(..)`);
+/// - `std::thread::spawn(..).join().unwrap()` (or `.expect(..)`), also when
+///   one `let` binds the handle first ([`bound_handle_use`]);
 /// - `s.spawn(..)` as a statement directly in the closure of a
 ///   `std::thread::scope(|s| ..)`, which re-raises an unjoined thread's
 ///   panic, or with the same `.join().unwrap()` chain.
 ///
 /// Returns the expression from which the test thread continues. A detached
-/// thread, a handle kept in a binding, and `.join()` whose result is dropped
-/// or matched lose the panic and stay refused.
+/// thread, a handle nothing joins, and `.join()` whose result is dropped or
+/// matched lose the panic and stay refused.
 fn spawned_thread_reaching_test(
     closure: &ast::ClosureExpr,
     function: &ast::Fn,
@@ -12909,7 +12910,8 @@ fn spawned_thread_reaching_test(
         if std_thread_item(&path, function).as_deref() != Some("spawn") {
             return None;
         }
-        return joined_and_unwrapped(call.syntax());
+        return joined_and_unwrapped(call.syntax())
+            .or_else(|| joined_and_unwrapped(&bound_handle_use(call.syntax(), function)?));
     }
     let spawn = ast::MethodCallExpr::cast(owner)?;
     if spawn.name_ref()?.text() != "spawn" || spawn.generic_arg_list().is_some() {
@@ -12961,14 +12963,15 @@ fn spawned_thread_reaching_test(
 
 /// Where a spawned task's panic reaches the test task, for an `async` block
 /// that is the only argument of `tokio::spawn(..)` chained directly into
-/// `.await.unwrap()` or `.await.expect(..)` (RIPR-SPEC-0197): the awaited
+/// `.await.unwrap()` or `.await.expect(..)`, or whose handle one `let` binds
+/// and a later statement joins that way (RIPR-SPEC-0197): the awaited
 /// `JoinHandle` yields the task's panic as a `JoinError`, which `unwrap`
 /// re-raises. The test must be a `#[tokio::test]` that
 /// [`tokio_test_runs_body`] admits, and nothing in the file may be named
 /// `tokio` or `spawn`, so the path names the real crate's function.
 ///
 /// Returns the expression from which the test task continues. A detached
-/// task, a handle kept in a binding, and an `.await` whose result is dropped,
+/// task, a handle nothing awaits, and an `.await` whose result is dropped,
 /// matched or converted lose the panic and stay refused.
 fn spawned_task_reaching_test(block: &ast::BlockExpr, function: &ast::Fn) -> Option<SyntaxNode> {
     if block.const_token().is_some()
@@ -13014,8 +13017,15 @@ fn spawned_task_reaching_test(block: &ast::BlockExpr, function: &ast::Fn) -> Opt
     if !file_keeps_crate_path(&file, "tokio", Some("spawn")) {
         return None;
     }
-    let awaited = call.syntax().parent().and_then(ast::AwaitExpr::cast)?;
-    if awaited.expr()?.syntax() != call.syntax() {
+    awaited_and_unwrapped(call.syntax())
+        .or_else(|| awaited_and_unwrapped(&bound_handle_use(call.syntax(), function)?))
+}
+
+/// `<handle>.await.unwrap()` or `<handle>.await.expect("..")`: the outer call,
+/// which panics on the test task when the spawned task panicked.
+fn awaited_and_unwrapped(handle: &SyntaxNode) -> Option<SyntaxNode> {
+    let awaited = handle.parent().and_then(ast::AwaitExpr::cast)?;
+    if awaited.expr()?.syntax() != handle {
         return None;
     }
     let parent = awaited.syntax().parent()?;
@@ -13035,6 +13045,52 @@ fn spawned_task_reaching_test(block: &ast::BlockExpr, function: &ast::Fn) -> Opt
         && ((name.text() == "unwrap" && arguments == 0)
             || (name.text() == "expect" && arguments == 1)))
         .then(|| outer.syntax().clone())
+}
+
+/// The one use of the handle that `let NAME = <spawned>;` binds, when nothing
+/// else in the test names it: `h` in a later `h.join().unwrap();`. The caller
+/// asks what that use does and whether it always runs. A second mention
+/// (`h.abort()`, a shadowing `let`, a macro argument) may lose the panic.
+fn bound_handle_use(spawned: &SyntaxNode, function: &ast::Fn) -> Option<SyntaxNode> {
+    let binding = ast::LetStmt::cast(spawned.parent()?)?;
+    let ast::Pat::IdentPat(pattern) = binding.pat()? else {
+        return None;
+    };
+    if binding.attrs().next().is_some()
+        || binding.let_else().is_some()
+        || pattern.ref_token().is_some()
+        || pattern.mut_token().is_some()
+        || pattern.pat().is_some()
+    {
+        return None;
+    }
+    let bound = pattern.name()?;
+    let name = unraw(bound.text()).to_string();
+    // `task` in `tokio::task::yield_now()` names a module, never the local.
+    let in_longer_path = |token: &ra_ap_syntax::SyntaxToken| {
+        token
+            .parent_ancestors()
+            .skip_while(|node| !ast::Path::can_cast(node.kind()))
+            .map_while(ast::Path::cast)
+            .any(|path| path.qualifier().is_some())
+    };
+    let mut uses = function
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| {
+            token.kind() == SyntaxKind::IDENT
+                && unraw(token.text()) == name
+                && token.parent().as_ref() != Some(bound.syntax())
+                && !in_longer_path(token)
+        });
+    let (Some(token), None) = (uses.next(), uses.next()) else {
+        return None;
+    };
+    let handle = token.parent_ancestors().find_map(ast::PathExpr::cast)?;
+    (unraw(&handle.syntax().text().to_string()) == name
+        && handle.syntax().text_range().start() >= binding.syntax().text_range().end())
+    .then(|| handle.syntax().clone())
 }
 
 /// Whether `block` itself owns a `return` or `?`, including inside macro

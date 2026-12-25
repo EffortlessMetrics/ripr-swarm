@@ -374,7 +374,11 @@ wrong credits.
    `tokio` or `spawn` path other than the crate's own `tokio::..` (a `use super::*;` inside an inline `mod` is fine), an
    `expect` message must be a literal (it runs before `expect` does), and
    the block itself holds no `return` or `?` (they would skip the assertion,
-   and the closure escape gate does not read `async` blocks); a detached task, a handle kept in a binding, an
+   and the closure escape gate does not read `async` blocks). One
+   `let handle = tokio::spawn(..);` may bind the handle first, when a later
+   `handle.await.unwrap()` or `.expect("..")` that every run of the test
+   reaches is the only other mention of that name in the test (#20595); a
+   detached task, a handle nothing awaits, an
    `.await` whose result is dropped or converted (`.ok()`, `let _ =`), and
    any other spawn function stay refused. In a synchronous test, the one
    `async` block that is the only argument of a crate-qualified `block_on`
@@ -491,6 +495,9 @@ wrong credits.
    the nearest enclosing closure, that closure is the only argument of
    `std::thread::scope(..)`, and the spawn is either a bare statement (the
    scope re-raises an unjoined thread's panic) or carries the same join chain.
+   As for a task, `let handle = std::thread::spawn(..);` may bind the handle
+   first when the joining statement is the only other mention of its name
+   (#20595).
    The closure `std::thread::scope` runs is itself on an ordinary path: it is
    called once on the test thread and its panic propagates. A `::thread::`
    path names an extern crate, so it never matches. A bare `scope(..)` or
