@@ -2972,6 +2972,36 @@ fn given_tracked_cache_base_when_reason_runs_then_it_names_the_bound_untrack_com
     Ok(())
 }
 
+/// #17514: a cache base shipped with the layout of a Git repository is
+/// refused as one Git cannot confirm, not admitted as untracked.
+#[test]
+fn cache_base_with_repository_layout_is_refused() -> Result<(), String> {
+    let (root, cache_dir) = work_tree_with_cache_dir("layout-base")?;
+    for (rel, body) in [
+        ("HEAD", "ref: refs/heads/main\n"),
+        ("objects/keep", ""),
+        ("refs/keep", ""),
+        ("repo-file-facts/v1/entry.json", "{}"),
+    ] {
+        let path = cache_dir.join(rel);
+        let parent = path.parent().ok_or("fixture path has a parent")?;
+        std::fs::create_dir_all(parent).map_err(|err| format!("mkdir {rel}: {err}"))?;
+        std::fs::write(&path, body).map_err(|err| format!("plant {rel}: {err}"))?;
+    }
+    track_cache_dir(&root, &cache_dir)?;
+    let reason = cache_base_untrusted_reason(&cache_dir);
+    ignore_remove_dir_all(&root);
+    match reason {
+        Some(reason)
+            if reason.contains(UNCONFIRMABLE_CACHE_BASE_MARKER)
+                && reason.contains("has the layout of a Git repository") =>
+        {
+            Ok(())
+        }
+        other => Err(format!("the base must be refused, got {other:?}")),
+    }
+}
+
 /// PR #12582 review control: a relocated cache base that shares its
 /// directory with the project's own tracked files keeps the refusal but
 /// names NO command — a base-wide `git rm --cached -r` would untrack
