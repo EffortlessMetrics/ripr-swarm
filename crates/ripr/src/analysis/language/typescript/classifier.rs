@@ -4887,6 +4887,48 @@ fn ts_unwitnessed_input_class_change(
         .then_some(change)
 }
 
+/// The limitation of a changed destructuring default that a related test does
+/// let apply, through a call no strong assertion was matched to
+/// (`renderHook(() => useLabel("a"))`, #20706). Saying that no test omits the
+/// field would be false there.
+fn ts_unasserted_field_omission(
+    change: &TsInputClassChange,
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Option<String> {
+    let TsInputClassKind::OmittedDestructuredField { field } = &change.kind else {
+        return None;
+    };
+    let index = change.target.index?;
+    let omits = |arguments: &Vec<String>| match arguments.get(index).map(|text| text.trim()) {
+        None => !arguments.iter().any(|text| text.trim().starts_with("...")),
+        Some("undefined" | "{}") => true,
+        Some(_) => false,
+    };
+    candidates
+        .iter()
+        .any(|candidate| {
+            let test = candidate.test;
+            candidate.relation.uses_oracle()
+                && !local_identifier_declared_in_test_body(&test.body_text, &owner.name)
+                && ts_owner_call_names(candidate, owner, alias_map, workspace_root)
+                    .iter()
+                    .any(|name| {
+                        owner_call_arguments(test.execution_body(), name, &[])
+                            .iter()
+                            .any(omits)
+                    })
+        })
+        .then(|| {
+            format!(
+                "The change to `{name}` only differs when the destructured field `{field}` is omitted. A related test calls `{name}` without `{field}`, but ripr did not match an exact assertion to that call. Check by hand that the test asserts what the default changes.",
+                name = owner.name
+            )
+        })
+}
+
 /// Whether the line opens a method-shaped block (`name(args) {`) that is not
 /// a control-flow head.
 fn nested_method_head(line: &str) -> bool {
@@ -11879,6 +11921,15 @@ fn classify_resolved_owner_once(
                     workspace_root,
                 )
             });
+    // #20703: the tests reach the owner only by rendering its component.
+    let reach_only_by_rendering = reach_only_through_module_entry
+        && entries_are_all_components(&called_module_entries(
+            owner,
+            related_candidates,
+            reexport_index,
+            alias_map,
+            workspace_root,
+        ));
     // Mixed entry reach: some related test reaches the owner through another
     // module's export, but not every one does, so neither "same-module" nor
     // "cross-module" alone describes it.
@@ -12645,6 +12696,11 @@ fn classify_resolved_owner_once(
                     "Only heuristic TypeScript test links were found for the component `{}`; verify the suggested test location or render `<{} .../>` in a Jest/Vitest test with an exact-value assertion on the rendered output.",
                     owner.name, owner.name
                 )
+            } else if owner.constructor_callback {
+                format!(
+                    "Only heuristic TypeScript test links were found for `{}`: a related test uses the value, but ripr does not follow what the test builds from it. The changed code may run only then (a component when it is mounted, a schema when it parses), so check by hand whether an assertion there observes it.",
+                    owner.name
+                )
             } else {
                 format!(
                     "Only heuristic TypeScript test links were found for `{}`; verify the suggested test location or add a direct Jest/Vitest owner call with an exact-value assertion.",
@@ -12740,7 +12796,14 @@ fn classify_resolved_owner_once(
         // WeaklyExposed with a named limitation (RIPR-SPEC-0098), or the
         // predicate boundary is not witnessed (RIPR-SPEC-0027).
         let named_limitation = if let Some(change) = &unwitnessed_input_class {
-            change.limitation(&owner.name)
+            let omitted = ts_unasserted_field_omission(
+                change,
+                owner,
+                related_candidates,
+                alias_map,
+                workspace_root,
+            );
+            omitted.unwrap_or_else(|| change.limitation(&owner.name))
         } else if let Some(change) = lookup_change.as_ref().filter(|_| !lookup_witnessed) {
             format!(
                 "The change to `{}` only moves the lookup-table value for {}, and no strong assertion calls `{}` with a changed key; an exact assertion on another key passes on both versions. Add a case that looks up a changed key.",
@@ -13734,6 +13797,8 @@ fn classify_resolved_owner_once(
         "TypeScript preview adapter: every exposing test file mocks a module the changed line calls; discriminate unknown (RIPR-SPEC-0243 rule 8).".to_string()
     } else if loop_count_unknown {
         "TypeScript preview adapter: the changed counted-loop header is observed only through a mock call count; the iteration count is not modeled, so discriminate unknown (RIPR-SPEC-0246 rule 8).".to_string()
+    } else if ladder_entry_unknown && reach_only_by_rendering {
+        "TypeScript preview adapter: the related tests reach the changed method only by rendering its component; when React calls it is not modeled, so discriminate unknown (RIPR-SPEC-0243).".to_string()
     } else if ladder_entry_unknown && reach_through_closure_entry {
         // #13592: the path to the owner passes a function or constant used
         // as a value (a callback, a reviver, a combinator-built rule).
@@ -13889,6 +13954,11 @@ fn classify_resolved_owner_once(
         ExposureClass::InfectionUnknown if infection.is_some() => {
             "TypeScript preview advisory: infection is not established for this edit shape, so no assertion is requested and no repair packet is emitted; show a test input that changes the behavior first.".to_string()
         }
+        ExposureClass::StaticUnknown
+            if ladder_entry_unknown && reach_only_by_rendering =>
+        {
+            "TypeScript preview advisory: the related test renders the component and does not call the changed method itself, so that evidence cannot show whether a new assertion is needed; check by hand that the render reaches the changed line and an assertion reads what it changes. No repair packet is emitted.".to_string()
+        }
         ExposureClass::ReachableUnrevealed
             if infection
                 .as_ref()
@@ -14000,6 +14070,12 @@ fn classify_resolved_owner_once(
         }
         _ if !has_oracle_eligible_relation && owner.owner_kind == OwnerKind::Component => {
             "TypeScript preview advisory: related-test proximity is heuristic only; render the component in a test with an input at the changed boundary before treating this as an actionable repair target.".to_string()
+        }
+        _ if !has_oracle_eligible_relation && owner.constructor_callback => {
+            format!(
+                "TypeScript preview advisory: related-test proximity is heuristic only; check that a test builds a value from `{}` and exercises it (mount a component, parse a value with a schema) with an input that reaches the changed line, and asserts the exact result.",
+                owner.name
+            )
         }
         _ if !has_oracle_eligible_relation => {
             "TypeScript preview advisory: related-test proximity is heuristic only; add a direct owner call before treating this as an actionable repair target.".to_string()
@@ -14575,13 +14651,8 @@ fn ts_apply_post_ladder_rules(
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![format!(
-            "The change to `{}` sits inside {} that `{}` hands to `{}`, and ripr did not establish that `{}` calls it under the related tests. The assertion can pass without the changed line running. Add a test in which `{}` runs it, and assert on what it produces.",
-            context.owner.name,
-            passed.closure,
-            context.owner.name,
-            passed.callee,
-            passed.callee,
-            passed.callee
+            "The change to `{}` sits inside {} that `{}` hands to `{}`, and ripr did not establish that `{}` calls it under the related tests. The assertion can pass without the changed line running. Check that a test makes the function run (when a hook returns it, by calling the returned function) and asserts on what it does.",
+            context.owner.name, passed.closure, context.owner.name, passed.callee, passed.callee
         )];
         return;
     }
@@ -19156,7 +19227,7 @@ pub(crate) fn no_static_path_recommendation(owner: &TypeScriptOwner) -> String {
         }
         OwnerKind::ModuleFunction if owner.constructor_callback => {
             format!(
-                "TypeScript preview advisory: the changed code may run only when a value built from `{}` is used, not at module load; if so, call it through a test that builds a value from `{}` and exercises it (for a schema, parse a value), then assert the result. Keep the finding advisory until a test reaches it.",
+                "TypeScript preview advisory: the changed code may run only when a value built from `{}` is used, not at module load; if so, call it through a test that builds a value from `{}` and exercises it (for a schema, parse a value; for a component, mount it), then assert the result. Keep the finding advisory until a test reaches it.",
                 owner.name, owner.name
             )
         }
@@ -19211,6 +19282,38 @@ fn ts_entry_result_is_asserted(candidates: &[TypeScriptRelatedCandidate<'_>]) ->
         })
 }
 
+/// The entries the related tests of an entry-only relation call, sorted and
+/// deduplicated. Each candidate's reached entries were recorded when it was
+/// related (#13592), so naming them costs no further relation scan.
+fn called_module_entries<'e>(
+    owner: &'e TypeScriptOwner,
+    candidates: &'e [TypeScriptRelatedCandidate<'_>],
+    reexport_index: &ReExportIndex,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Vec<&'e TypeScriptModuleEntry> {
+    let mut called: Vec<&TypeScriptModuleEntry> = candidates
+        .iter()
+        .filter(|candidate| candidate.relation == TypeScriptRelationKind::ModuleEntryCall)
+        .flat_map(|candidate| {
+            candidate_reached_entries(candidate, owner, reexport_index, alias_map, workspace_root)
+        })
+        .filter(|entry| !entry.instance_factory)
+        .collect();
+    called.sort();
+    called.dedup();
+    called
+}
+
+/// The tests reach the owner only by rendering its component class, or a
+/// component built from it (#20703).
+fn entries_are_all_components(called: &[&TypeScriptModuleEntry]) -> bool {
+    !called.is_empty()
+        && called
+            .iter()
+            .all(|entry| entry.instance_kind == TypeScriptInstanceKind::Component)
+}
+
 /// Missing-evidence line for an owner reached only through same-module
 /// entries: names the entries the related tests call.
 /// An entry is named when a related test passes the same relation gate for
@@ -19224,18 +19327,8 @@ fn module_entry_reach_summary(
     discriminator_unknown: bool,
     unmentioned_members: &[String],
 ) -> String {
-    // Each candidate's reached entries were recorded when it was related
-    // (#13592), so naming them costs no further relation scan.
-    let mut called_entries: Vec<&TypeScriptModuleEntry> = candidates
-        .iter()
-        .filter(|candidate| candidate.relation == TypeScriptRelationKind::ModuleEntryCall)
-        .flat_map(|candidate| {
-            candidate_reached_entries(candidate, owner, reexport_index, alias_map, workspace_root)
-        })
-        .filter(|entry| !entry.instance_factory)
-        .collect();
-    called_entries.sort();
-    called_entries.dedup();
+    let called_entries =
+        called_module_entries(owner, candidates, reexport_index, alias_map, workspace_root);
     let called: Vec<String> = called_entries
         .iter()
         .map(|entry| format!("`{}`", entry.display_name()))
@@ -19253,7 +19346,11 @@ fn module_entry_reach_summary(
     let opaque_only = called_entries
         .iter()
         .all(|entry| entry.closure || entry.cross_module.is_some());
-    let scope = if owner.class_name.is_some() {
+    // #20703: every entry is the class component or is built from it.
+    let rendered = entries_are_all_components(&called_entries);
+    let scope = if rendered {
+        "a rendered"
+    } else if owner.class_name.is_some() {
         "same-class"
     } else if closure_called && opaque_only {
         // #13592: every path passes the owner, or a function on the way to
@@ -19281,7 +19378,9 @@ fn module_entry_reach_summary(
         .filter(|entry| entry.beyond_call_bound())
         .count();
     let max_hops = super::module_entries::MODULE_ENTRY_MAX_HOPS;
-    let (callers, entries) = if deep_called > 0 && deep_called == called_entries.len() {
+    let (callers, entries) = if rendered {
+        ("component".to_string(), entries)
+    } else if deep_called > 0 && deep_called == called_entries.len() {
         (format!("callers more than {max_hops} calls away"), entries)
     } else if deep_called > 0 {
         (
