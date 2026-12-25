@@ -361,7 +361,7 @@ all match is a pure re-wrap.
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/probes/diff.rs`:
+- `crates/ripr/src/analysis/probes/diff/tests.rs`:
   `a_pure_reformat_rewrap_seeds_no_probe_but_a_changed_token_does`
   (examples 1-4 at block level),
   `a_function_body_split_at_its_braces_seeds_no_probe` (example 1),

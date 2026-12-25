@@ -611,6 +611,15 @@ fn main() {
     // the job too. On Windows a force-terminated xtask then ends its whole tree
     // (cargo test, drivers); best effort and a no-op elsewhere.
     let _ = ripr::process_owner::bind_process_lifetime();
+    if std::env::var_os("RIPR_NATIVE_COMPILER_PROBE").is_some() {
+        if let Err(error) =
+            policy::native_compiler_probe(&std::env::args().skip(1).collect::<Vec<_>>())
+        {
+            eprintln!("xtask: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     driver::bootstrap();
     let command = XtaskCommand::parse(std::env::args().skip(1));
     let result = dispatch::execute(command);
@@ -1738,6 +1747,16 @@ fn run_check_pr_gates(
 }
 
 fn compare_failure_with_origin_main(gate_name: &str) -> BaselineFailureComparison {
+    // Refuse before any git command or directory: a gate with no origin/main
+    // command cannot be compared, and its refusal used to arrive only after a
+    // full comparison worktree existed and was then reported as INHERITED
+    // (#20292).
+    if origin_gate_args(gate_name).is_none() {
+        return BaselineFailureComparison {
+            status: "NOT_PROVEN",
+            detail: format!("no origin/main comparison is defined for gate `{gate_name}`"),
+        };
+    }
     let divergence = match run_output(
         "git",
         &["rev-list", "--left-right", "--count", "origin/main...HEAD"],
@@ -1836,19 +1855,27 @@ fn compare_failure_with_origin_main(gate_name: &str) -> BaselineFailureCompariso
     }
 }
 
-fn run_origin_gate(gate_name: &str, worktree: &Path) -> Result<(), String> {
-    let args: &[&str] = match gate_name {
-        "ci-fast" => &["xtask", "ci-fast"],
-        "clippy" => &[
+/// The cargo arguments that rerun one check-pr gate on origin/main, or `None`
+/// for a gate that has no such command.
+fn origin_gate_args(gate_name: &str) -> Option<&'static [&'static str]> {
+    match gate_name {
+        "ci-fast" => Some(&["xtask", "ci-fast"]),
+        "clippy" => Some(&[
             "clippy",
             "--workspace",
             "--all-targets",
             "--",
             "-D",
             "warnings",
-        ],
-        "doc" => &["doc", "--workspace", "--no-deps"],
-        _ => return Err(format!("unsupported check-pr gate: {gate_name}")),
+        ]),
+        "doc" => Some(&["doc", "--workspace", "--no-deps"]),
+        _ => None,
+    }
+}
+
+fn run_origin_gate(gate_name: &str, worktree: &Path) -> Result<(), String> {
+    let Some(args) = origin_gate_args(gate_name) else {
+        return Err(format!("unsupported check-pr gate: {gate_name}"));
     };
     run_in_dir(Path::new("cargo"), args, worktree).map(|_| ())
 }
@@ -3264,6 +3291,14 @@ fn workflow_run_xtask_invocation(line: &str) -> Option<WorkflowXtaskInvocation> 
     if line == "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy" {
         return Some(("ci-policy".to_string(), String::new()));
     }
+    if line
+        == "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy-native gate"
+    {
+        return Some(("ci-policy-native".to_string(), "gate".to_string()));
+    }
+    if line == "target/debug/xtask ci-policy-native ripr" {
+        return Some(("ci-policy-native".to_string(), "ripr".to_string()));
+    }
     if line.contains("|| true") {
         return None;
     }
@@ -3275,7 +3310,7 @@ fn workflow_run_xtask_invocation(line: &str) -> Option<WorkflowXtaskInvocation> 
         .or_else(|| line.strip_prefix("\"$xtask\" "))?;
     let mut tokens = rest.split_whitespace();
     let root = tokens.next()?.trim_matches('"');
-    if root.is_empty() || root.starts_with('$') {
+    if root.is_empty() || root.starts_with('$') || root == "ci-policy-native" {
         return None;
     }
     let subcommand = tokens
@@ -3346,9 +3381,13 @@ fn command_catalog_ci_drift_violations_for_repo(
 /// through precommit still count as CI-enforced. Advisory precommit
 /// invocations never reach the enforced set, so they expand nothing.
 fn expand_precommit_ci_invocations(enforced: &mut BTreeSet<WorkflowXtaskInvocation>) {
-    if !["precommit", "ci-policy"]
+    let native_pair = ["gate", "ripr"]
         .iter()
-        .any(|command| enforced.contains(&(command.to_string(), String::new())))
+        .all(|side| enforced.contains(&("ci-policy-native".to_string(), side.to_string())));
+    if !native_pair
+        && !["precommit", "ci-policy"]
+            .iter()
+            .any(|command| enforced.contains(&(command.to_string(), String::new())))
     {
         return;
     }
@@ -11817,13 +11856,7 @@ pub(crate) fn repo_exposure_latency_report_impl() -> Result<(), String> {
     // `RIPR_REPO_EXPOSURE_LATENCY_BINARY` names an already built `ripr` (for
     // example to run the report against a small fixture root); otherwise the
     // workspace debug binary is built and used.
-    let binary = match std::env::var_os("RIPR_REPO_EXPOSURE_LATENCY_BINARY") {
-        Some(path) => PathBuf::from(path),
-        None => {
-            run("cargo", &["build", "-p", "ripr"])?;
-            ripr_debug_binary()
-        }
-    };
+    let binary = prepare_report_binary(std::env::var_os("RIPR_REPO_EXPOSURE_LATENCY_BINARY"))?;
     write_repo_exposure_latency_report(
         &binary,
         timeout_ms,
@@ -11917,6 +11950,32 @@ fn repo_exposure_latency_timeout_ms() -> u64 {
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|value| *value > 0)
         .unwrap_or(REPO_EXPOSURE_LATENCY_DEFAULT_TIMEOUT_MS)
+}
+
+fn prepare_report_binary(selected: Option<std::ffi::OsString>) -> Result<PathBuf, String> {
+    #[cfg(test)]
+    if let Some(binary) = test_binary::packed_ripr_binary()? {
+        return Ok(binary.into());
+    }
+    if let Some(path) = selected {
+        return Ok(path.into());
+    }
+    run("cargo", &["build", "-p", "ripr"])?;
+    Ok(ripr_debug_binary())
+}
+
+fn run_report_ripr(args: &[String]) -> Result<String, String> {
+    #[cfg(test)]
+    if let Some(binary) = test_binary::packed_ripr_binary()? {
+        let (cargo, cli) = args.split_at_checked(5).ok_or("missing report command")?;
+        if cargo != ["run", "-p", "ripr", "--quiet", "--"]
+            && cargo != ["run", "--quiet", "-p", "ripr", "--"]
+        {
+            return Err("unexpected report command".into());
+        }
+        return run_output_owned(&binary, cli);
+    }
+    run_output_owned("cargo", args)
 }
 
 fn ripr_debug_binary() -> PathBuf {
@@ -13036,7 +13095,7 @@ fn latency_markdown_cell(value: &str) -> String {
 pub(crate) fn agent_seam_packets_report_impl(root: Option<&String>) -> Result<(), String> {
     let root = root.map_or(".", String::as_str);
     let json_args = repo_seam_inventory_command_args_for_root("agent-seam-packets-json", root);
-    let json_output = run_output_owned("cargo", &json_args)?;
+    let json_output = run_report_ripr(&json_args)?;
     write_report("agent-seam-packets.json", &json_output)
 }
 
@@ -15521,10 +15580,15 @@ fn check_rust_source_role_authority() -> Result<(), String> {
     /// authority may be consumed only by this inventoried set; new consumers
     /// extend the inventory here with a reason so role consumers stay
     /// reviewable.
-    const IS_TEST_FILE_CONSUMERS: [&str; 15] = [
+    const IS_TEST_FILE_CONSUMERS: [&str; 16] = [
         "crates/ripr/src/analysis/classify/owner_shape.rs",
         "crates/ripr/src/analysis/test_grip_evidence.rs",
         "crates/ripr/src/analysis/test_grip_evidence/related_tests/context.rs",
+        // #14508: a crate-relative direct-owner alias in an integration-test
+        // file names the test crate's own modules, never the library's; the
+        // layout authority stays `is_test_file` and the module decides no
+        // role of its own.
+        "crates/ripr/src/analysis/test_grip_evidence/related_tests.rs",
         "crates/ripr/src/analysis/source_role_corpus.rs",
         "crates/ripr/src/analysis/mod.rs",
         "crates/ripr/src/analysis/language/rust/mod.rs",
@@ -24231,5 +24295,26 @@ mod inherited_failure_tests {
         }));
         assert!(report.contains("Inherited-failure comparison"));
         assert!(report.contains("Status: NOT_PROVEN"));
+    }
+
+    #[test]
+    fn gate_without_an_origin_command_is_refused_before_any_git_work() {
+        // On a checkout behind origin/main this used to check out a full
+        // comparison worktree under the working directory and then report
+        // the "unsupported gate" refusal as INHERITED. The detail below is
+        // produced only by the early refusal, whatever the checkout's
+        // relation to origin/main, so no later branch can satisfy it.
+        for gate in ["gate-a", "", "fmt"] {
+            let baseline = compare_failure_with_origin_main(gate);
+            assert_eq!(baseline.status, "NOT_PROVEN", "{gate}: {}", baseline.detail);
+            assert_eq!(
+                baseline.detail,
+                format!("no origin/main comparison is defined for gate `{gate}`")
+            );
+        }
+        // Every gate check-pr runs keeps its origin/main command.
+        for gate in ["ci-fast", "clippy", "doc"] {
+            assert!(origin_gate_args(gate).is_some(), "{gate}");
+        }
     }
 }

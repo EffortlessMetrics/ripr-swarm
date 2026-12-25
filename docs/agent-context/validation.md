@@ -205,6 +205,10 @@ build: it is focused proof of the named areas, not the whole lib suite, which
 still runs unset in hosted CI and the merge queue. Changing the variable
 rebuilds only `ripr`, not its dependencies.
 
+A new lib test file that uses another gated test module needs its own area gate
+line, or these builds do not compile. `cargo xtask check-architecture` refuses
+that file and prints the line to add (#20172).
+
 **Whole suite, with swap.** For the full lib suite, or a step that builds it
 (`cargo xtask check-file-policy`, full `precommit`), add an 8 GB swap file
 first. It uses 8 GB of the session's disk allowance, and it does not survive a
@@ -242,7 +246,8 @@ PR-native continuation record's `Validation:` line (see
 
 | Hosted step | Local command | Notes |
 | --- | --- | --- |
-| fmt, policy, dependency/process/network, selected Clippy | `cargo xtask precommit` | Selects Clippy packages from the diff. `check-file-policy` builds test binaries to list `covered_by` tests only when the diff touches Rust source, a manifest, a workspace-wide Rust control file or `policy/`; otherwise the reports say the listing was not run (#13705). When it does build, a library unit-test selector (`cargo test -p <package> --lib <module path>`) is checked against source instead of building the library test target, and its row says `not_listed`. A selector for a package the diff cannot reach (nothing changed in its directory or in a file it compiles through `#[path]`/`include!`) is not built either; its row says `package_unreached_by_local_change` (#14201). Hosted `ci-policy` and `cargo xtask check-file-policy` always build and list. |
+| fmt, policy, dependency/process/network, selected Clippy | `cargo xtask precommit` | Selects Clippy packages from the diff. `check-file-policy` builds test binaries to list `covered_by` tests only when the diff touches Rust source, a manifest, a workspace-wide Rust control file or `policy/`; otherwise the reports say the listing was not run (#13705). When it does build, a library unit-test selector (`cargo test -p <package> --lib <module path>`) is checked against source instead of building the library test target, and its row says `not_listed`. A selector for a package the diff cannot reach (nothing changed in its directory or in a file it compiles through `#[path]`/`include!`) is not built either; its row says `package_unreached_by_local_change` (#14201). Standalone `ci-policy` and `cargo xtask check-file-policy` always build and list. |
+| Staged hosted Linux qualification inventory (#13705) | `ci-policy-native gate` and `ci-policy-native ripr` | The gate leaves packed RIPR selectors pending. The packed job runs `target/debug/xtask` after producer verification. Both summaries, the native job results and the exact plan must agree. Use `cargo xtask ci-policy` for full standalone policy. |
 | Evidence promotion honesty | `cargo xtask check-evidence-promotion-honesty` | Before push, `cargo xtask proof preflight` checks committed evidence against the selected target. Run the full gate when evidence promotion changes. Before requesting `merge-ready` for a corpus or analyzer schema change, run the [composed-PR currentness check](../MERGE_FLOW.md#installed-label-request-procedure). |
 | Strict all-features RIPR Clippy | `cargo clippy -p ripr --all-targets --all-features -- -D warnings` | Lints optional-feature code as well as type-checking it. The default workspace pass below retains disabled-feature branches. The hosted run has no separate `cargo check --workspace --all-targets` step; Strict Clippy builds the same units (#10341). |
 | Strict workspace Clippy | `cargo clippy --workspace --all-targets -- -D warnings` | Hosted always runs the full workspace. |

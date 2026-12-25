@@ -298,12 +298,12 @@ available.
   assurance corpus consumed by the future schema/runner implementation.
 - The existing `cargo xtask fixtures assurance_vocabulary` path proves the
   regular fixture remains a zero-finding control.
-- `crates/ripr-contract/src/domain/command_spec.rs::tests::same_route_ignores_only_the_display`
+- `crates/ripr-contract/src/domain/command_spec/tests.rs::same_route_ignores_only_the_display`
   proves route identity compares every typed field except the display.
-- `crates/ripr/src/agent/command_specs.rs::tests::anchored_gap_ledger_displays_recover_root_relative_argv`
+- `crates/ripr/src/agent/command_specs/tests.rs::anchored_gap_ledger_displays_recover_root_relative_argv`
   proves root-anchored regeneration displays recover portable argv and fail
   closed outside the selected root.
-- `crates/ripr/src/agent/command_specs.rs::tests::backslash_root_display_recovers_its_typed_route`
+- `crates/ripr/src/agent/command_specs/tests.rs::backslash_root_display_recovers_its_typed_route`
   proves a Unix root with a literal backslash keeps its typed route.
 
 - `.ripr/traceability.d/10689-kani-native-import.toml` maps native parsing, source
