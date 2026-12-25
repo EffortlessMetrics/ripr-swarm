@@ -795,11 +795,9 @@ fn pass_through_guard<'a>(
         return None;
     };
     let parameter = value.name.as_str();
-    let Some((parameter_index, _)) = params.items.iter().enumerate().find(|(_, param)| {
+    let (parameter_index, _) = params.items.iter().enumerate().find(|(_, param)| {
         param.initializer.is_none() && binding_identifier_name(&param.pattern) == Some(parameter)
-    }) else {
-        return None;
-    };
+    })?;
     (tested.name.as_str() == parameter).then(|| PassThroughGuard {
         parameter,
         parameter_index,
