@@ -4,9 +4,10 @@ on:
     branches: [claude/windows-proof-scratch-urbx95]
 permissions:
   contents: read
+  actions: read
 jobs:
   windows:
-    runs-on: windows-latest
+    runs-on: windows-2022
     timeout-minutes: 90
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -14,20 +15,22 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - name: focused tests
-        id: tests
+      - name: style tests
         shell: pwsh
-        run: cargo test -p ripr --no-fail-fast --test typescript_nested_package_verify_cwd --test crlf_checkout_parity
-      - name: printed form in each shell
-        if: always()
-        continue-on-error: true
+        run: cargo build -p ripr --bin ripr
+      - name: classic console before and after
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir web/packages/a -Force | Out-Null
-          Set-Content web/packages/a/here.txt found
-          $line = '(cd -- web/packages/a && cat here.txt)'
-          "== git bash"; & "C:\Program Files\Git\bin\bash.exe" -c $line; "exit $LASTEXITCODE"
-          "== pwsh"; pwsh -NoProfile -Command $line; "exit $LASTEXITCODE"
-          "== powershell 5.1"; powershell -NoProfile -Command $line; "exit $LASTEXITCODE"
-          "== cmd"; cmd /d /s /c "(cd -- web/packages/a && type here.txt)"; "exit $LASTEXITCODE"
-          exit 0
+          gh run download 51667511269 --repo $env:GITHUB_REPOSITORY --name ripr-server-qualification-x86_64-pc-windows-msvc --dir before
+          Expand-Archive (Get-ChildItem before -Recurse -Filter *.zip).FullName before/x
+          $old = (Resolve-Path before/x/ripr.exe).Path; $new = (Resolve-Path target/debug/ripr.exe).Path
+          $repo = Join-Path $env:RUNNER_TEMP demo; mkdir "$repo/src" | Out-Null; Push-Location $repo
+          git init -q -b main; git config user.email a@example.invalid; git config user.name a
+          Set-Content Cargo.toml "[package]`nname=`"i`"`nversion=`"0.1.0`"`nedition=`"2021`""
+          Set-Content src/lib.rs "pub fn fee(t: u32) -> u32 {`n    if t > 100 { 0 } else { 5 }`n}"
+          git add -A; git commit -qm i
+          Set-Content src/lib.rs "pub fn fee(t: u32) -> u32 {`n    if t >= 100 { 0 } else { 5 }`n}"
+          Pop-Location
+          python scratch/console_probe.py $repo $old $new
