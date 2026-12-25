@@ -250,3 +250,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_negated_identity_pin (22)
+
+Reason:
+RIPR-SPEC-0243: no repair packet from a call that cannot show the change (#20858)
+
+Command:
+`cargo xtask goldens bless typescript_negated_identity_pin --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

@@ -6,6 +6,8 @@
 
 use super::*;
 
+mod unshown_input;
+
 const PRICE: &str = "export function price(qty: number, coupon?: string): number {\n  let total = qty * 10;\n  if (coupon === 'HALF') {\n    total = total * 3;\n  }\n  return total;\n}\n";
 
 fn finding_for(

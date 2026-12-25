@@ -45,33 +45,23 @@
         {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 2 related test(s) found for owner `inRange`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator weak: TypeScript preview adapter: strong oracle found but its literal inputs give the old and the changed code the same value; the assertion does not discriminate the change.", "local flow reaches returned value: return minimum <= value && value <= maximum; (line 6)", "related test test/inRange.test.ts:4 accepts values inside uses strong exact value oracle: expect(...).toBe(...)", "related test test/inRange.test.ts:8 rejects values above uses strong exact value oracle: expect(...).toBe(...)", "missing discriminator return value == (minimum <= value && value <= maximum): changed TypeScript returned-value at line 6 lacks a concrete preview discriminator"],
+      "evidence_path": ["reach yes: 2 related test(s) found for owner `inRange`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator weak: TypeScript preview adapter: strong oracle found but its literal inputs give the old and the changed code the same value; the assertion does not discriminate the change.", "local flow reaches returned value: return minimum <= value && value <= maximum; (line 6)", "related test test/inRange.test.ts:4 accepts values inside uses strong exact value oracle: expect(...).toBe(...)", "related test test/inRange.test.ts:8 rejects values above uses strong exact value oracle: expect(...).toBe(...)"],
       "flow_sinks": [
         {"kind":"return_value","text":"return minimum <= value && value <= maximum;","line":6}
       ],
-      "evidence": ["owner: inRange", "missing_discriminator: return value == (minimum <= value && value <= maximum)", "typescript_oracle_observed: inRange(7, 0, 5)", "typescript_oracle_expected: false", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: test/inRange.test.ts:9", "gap_state: actionable", "actionability_category: complete_repair_packet", "why_actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)", "repair_action: add a focused assertion for the missing check `return value == (minimum <= value && value <= maximum)` in the related test, shaped like `expect(inRange(7, 0, 5)).toBe(expected)`", "raw_evidence_ref: file=src/inRange.ts;line=6;kind=typescript_preview_probe;source_id=probe:src_inRange.ts:typescript_preview:efee0f60;owner=inRange", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run test/inRange.test.ts"],
-      "missing": ["Every related assertion calls `inRange` with literal inputs on which the old and the changed returned expression evaluate to the same value; the changed arm or bound is not exercised, so an exact assertion on those inputs passes on both versions. Add an input that reaches the changed arm."],
+      "evidence": ["owner: inRange", "typescript_oracle_observed: inRange(7, 0, 5)", "typescript_oracle_expected: false", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: test/inRange.test.ts:9", "gap_state: unknown", "actionability_category: missing_target_shape", "why_not_actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape", "repair_route: add probe-specific discriminator extraction for this expression before repair packet projection", "missing_actionability_fields: repair_kind, target_test_shape, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/inRange.ts;line=6;kind=typescript_preview_probe;source_id=probe:src_inRange.ts:typescript_preview:efee0f60;owner=inRange", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run test/inRange.test.ts"],
+      "missing": ["Every related assertion calls `inRange` with literal inputs on which the old and the changed returned expression evaluate to the same value; the changed arm or bound is not exercised, so an exact assertion on those inputs passes on both versions. Add an input that reaches the changed arm.", "TypeScript preview actionability `unknown` / `missing_target_shape`: TypeScript preview found related test evidence but cannot name a safe target check or observer shape. Repair route: add probe-specific discriminator extraction for this expression before repair packet projection"],
       "assertion_texts": {
       },
       "activation": {
         "observed_values": [
         ],
         "missing_discriminators": [
-          {
-            "value": "return value == (minimum <= value && value <= maximum)",
-            "reason": "changed TypeScript returned-value at line 6 lacks a concrete preview discriminator",
-            "flow_sink": {"kind":"return_value","text":"return minimum <= value && value <= maximum;","line":6}
-          }
         ]
       },
       "observed_values": [
       ],
       "missing_discriminators": [
-        {
-          "value": "return value == (minimum <= value && value <= maximum)",
-          "reason": "changed TypeScript returned-value at line 6 lacks a concrete preview discriminator",
-          "flow_sink": {"kind":"return_value","text":"return minimum <= value && value <= maximum;","line":6}
-        }
       ],
       "related_tests_total": 2,
       "related_tests": [
@@ -106,9 +96,9 @@
         "limits": [
           "Syntax-first TypeScript/JavaScript preview evidence only.",
           "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
-          "This card is an advisory summary; the complete repair packet is projected separately and is also advisory."
+          "This card is advisory and is not a repair packet."
         ],
-        "missing_discriminator": "return value == (minimum <= value && value <= maximum)",
+        "missing_discriminator": null,
         "oracle_kind": "exact_value",
         "oracle_strength": "strong",
         "owner": "inRange",
@@ -119,53 +109,29 @@
           "line": 4,
           "name": "accepts values inside"
         },
-        "repair_packet_ready": true,
-        "repair_route": "add a focused assertion for the missing check `return value == (minimum <= value && value <= maximum)` in the related test, shaped like `expect(inRange(7, 0, 5)).toBe(expected)`",
+        "repair_packet_ready": false,
+        "repair_route": "add probe-specific discriminator extraction for this expression before repair packet projection",
         "source": "check_typescript_preview",
         "static_limits": [],
-        "suggested_assertion_shape": "Exact-value evidence is present; verify it targets the changed discriminator.",
+        "suggested_assertion_shape": "The related test's check is already strong, but ripr cannot tie it to the changed line. Exercise the changed branch with an input that flips it.",
         "verify": {
           "command": "npx --no-install vitest run test/inRange.test.ts"
         },
-        "why_not_actionable": "complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)"
-      },
-      "typescript_repair_packet": {
-        "allowed_edit_surface": [
-          "test/inRange.test.ts"
-        ],
-        "assertion_shape": "expect(inRange(7, 0, 5)).toBe(expected)",
-        "authority_boundary": "preview_advisory_only",
-        "canonical_gap_id": "gap:typescript:typescript_preview:efee0f60",
-        "file": "src/inRange.ts",
-        "forbidden_files": [
-          "src/inRange.ts"
-        ],
-        "gap_id": "probe:src_inRange.ts:typescript_preview:efee0f60",
-        "language": "typescript",
-        "language_status": "preview",
-        "line": 6,
-        "missing_discriminator": "return value == (minimum <= value && value <= maximum)",
-        "must_not_change": [
-          "Do not edit production code unless the focused proof exposes a real product defect.",
-          "Do not broaden the change beyond this GapRecord and its repair route.",
-          "Do not treat static evidence as runtime mutation, coverage, or correctness proof.",
-          "Do not generate tests or call external providers from this packet.",
-          "Do not treat preview-language evidence as gate authority."
-        ],
-        "owner": "inRange",
-        "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:efee0f60 --verify-command 'npx --no-install vitest run test/inRange.test.ts' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3Aefee0f60.json'",
-        "repair_kind": "AddValueAssertion",
-        "schema_version": "0.5",
-        "source": "typescript_preview_projection",
-        "target_test": "test/inRange.test.ts::accepts values inside",
-        "verify_command": "npx --no-install vitest run test/inRange.test.ts"
+        "why_not_actionable": "TypeScript preview found related test evidence but cannot name a safe target check or observer shape"
       },
       "preview_actionability": {
-        "actionability_category": "complete_repair_packet",
+        "actionability_category": "missing_target_shape",
         "authority_boundary": "preview_advisory_only",
-        "evidence_needed_to_promote": "",
-        "gap_state": "actionable",
-        "missing_actionability_fields": [],
+        "evidence_needed_to_promote": "safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries",
+        "gap_state": "unknown",
+        "missing_actionability_fields": [
+          "repair_kind",
+          "target_test_shape",
+          "receipt_command",
+          "must_not_change",
+          "allowed_edit_surface",
+          "raw_evidence_refs"
+        ],
         "missing_graph_legs": [],
         "raw_evidence_refs": [
           {
@@ -179,16 +145,16 @@
             "source_id": "probe:src_inRange.ts:typescript_preview:efee0f60"
           }
         ],
-        "repair_packet_ready": true,
-        "repair_route": "add a focused assertion for the missing check `return value == (minimum <= value && value <= maximum)` in the related test, shaped like `expect(inRange(7, 0, 5)).toBe(expected)`",
+        "repair_packet_ready": false,
+        "repair_route": "add probe-specific discriminator extraction for this expression before repair packet projection",
         "unlock_condition": null,
-        "why_not_actionable": "complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)"
+        "why_not_actionable": "TypeScript preview found related test evidence but cannot name a safe target check or observer shape"
       },
       "stop_reasons": [],
       "oracle_kind": "exact_value",
       "oracle_strength": "strong",
-      "recommended_next_step": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == (minimum <= value && value <= maximum)`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only).",
-      "suggested_next_action": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == (minimum <= value && value <= maximum)`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only).",
+      "recommended_next_step": "TypeScript preview advisory: the related test's check is already strong, but ripr cannot tie it to the changed line; exercise the changed branch with an input that flips it. No actionable repair packet is emitted until the target shape is explicit.",
+      "suggested_next_action": "TypeScript preview advisory: the related test's check is already strong, but ripr cannot tie it to the changed line; exercise the changed branch with an input that flips it. No actionable repair packet is emitted until the target shape is explicit.",
       "language": "typescript",
       "language_status": "preview",
       "owner_kind": "function",
@@ -206,5 +172,5 @@
       "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
     }
   ],
-  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/inRange.ts","digest":"sha256:05d20e883257d137fba061ce0eaa61d83e36f8eb68d08d90b93163435c1122a5"},{"path":"test/inRange.test.ts","digest":"sha256:8ec9ea726c050d4f12689429336533fe163b9336ea6ca6ba2d27e2866aa3613a"}]}
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/inRange.ts","digest":"sha256:05d20e883257d137fba061ce0eaa61d83e36f8eb68d08d90b93163435c1122a5"}]}
 }

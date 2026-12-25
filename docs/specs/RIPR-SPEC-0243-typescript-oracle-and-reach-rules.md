@@ -6311,6 +6311,12 @@ keys); do not take the next number.
   `classifier.rs` withdraws the credit and marks the verdict
   `input_not_shown`, which leaves `missing_discriminators` empty so the
   repair packet stays withheld.
+- #20858: `classifier.rs` also marks `input_not_shown` after any other
+  post-ladder rule lowers a finding, and for a ladder reading that asks for
+  another input, because a target shape copied from a tested call would pass
+  on both versions. A rule whose remedy is a stronger assertion on the same
+  call sets `observed_call_suffices` and keeps its shape, and a changed
+  predicate comparison keeps its boundary input (`n == 100`).
 - `crates/ripr/src/analysis/language/typescript/actionability.rs`:
   unchanged.
 

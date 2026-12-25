@@ -4245,6 +4245,8 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/infection_shape_tests.rs::a_predicate_seam_has_no_fallback_shape",
   "crates/ripr/src/analysis/language/typescript/infection_shape_tests.rs::a_call_argument_assignment_is_not_a_default_parameter",
   "crates/ripr/src/analysis/language/typescript/infection_shape_tests.rs::dropping_a_semicolon_before_a_comment_is_not_comment_only",
+  "crates/ripr/src/analysis/language/typescript/tests/infection_tests/unshown_input.rs::an_edit_no_tested_input_shows_offers_no_target_shape",
+  "crates/ripr/src/analysis/language/typescript/tests/infection_tests/unshown_input.rs::a_shape_that_does_show_the_change_is_still_offered",
   "crates/ripr/src/analysis/language/typescript/tests/infection_tests.rs::an_arm_no_test_input_enters_reads_infection_no_and_is_not_weakly_exposed",
   "crates/ripr/src/analysis/language/typescript/tests/infection_tests.rs::an_arm_some_test_input_enters_stays_weakly_exposed",
   "crates/ripr/src/analysis/language/typescript/tests/infection_tests.rs::unmodeled_shapes_read_infection_unknown_and_never_a_packet",

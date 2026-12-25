@@ -35,11 +35,13 @@ Language
 
 Preview actionability
   authority: preview_advisory_only
-  gap state: actionable
-  category: complete_repair_packet
-  repair packet ready: true
-  why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
-  repair action: add a focused assertion for the missing check `result == null` in the related test, shaped like `assert.strictEqual(safeParse('{"a":1}'), expected)`
+  gap state: unknown
+  category: missing_target_shape
+  repair packet ready: false
+  why not actionable: JavaScript preview found related test evidence but cannot name a safe target check or observer shape
+  repair route: add probe-specific discriminator extraction for this expression before repair packet projection
+  missing fields: repair_kind, target_test_shape, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
+  evidence needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
   raw evidence: src/safe.js:6 (typescript_preview_probe) source=probe:src_safe.js:typescript_preview:5e30c851 owner=safeParse
 
 Static exposure
@@ -57,7 +59,6 @@ Evidence
 
 Weakness
   - The change to `safeParse` sits inside a `catch` arm that runs only when `JSON.parse(text)` throws, and every related test call passes valid JSON for `text`, so the catch arm is never exercised by the related tests. The changed line never runs under the tests, so no assertion can observe it. Add a test that passes text that is not JSON
-  - missing discriminator result == null: changed JavaScript field/object value at line 6 lacks a concrete preview discriminator
 
 JavaScript preview card (advisory)
   card version: typescript_preview_card.v1
@@ -67,36 +68,23 @@ JavaScript preview card (advisory)
   changed behavior: field_construction changed at src/safe.js:6: `result = null`
   related test: tests/safe.test.js:5 parses valid json
   oracle: exact_value (strong)
-  missing discriminator: result == null
-  suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
+  suggested assertion shape: The related test's check is already strong, but ripr cannot tie it to the changed line. Exercise the changed branch with an input that flips it.
   verify: node --test tests/safe.test.js
-  repair packet ready: true
-  why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
-  repair action: add a focused assertion for the missing check `result == null` in the related test, shaped like `assert.strictEqual(safeParse('{"a":1}'), expected)`
+  repair packet ready: false
+  why not actionable: JavaScript preview found related test evidence but cannot name a safe target check or observer shape
+  repair route: add probe-specific discriminator extraction for this expression before repair packet projection
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
     - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
-    - This card is an advisory summary; the complete repair packet is projected separately and is also advisory.
+    - This card is advisory and is not a repair packet.
 
 JavaScript repair packet (advisory)
-  canonical gap: gap:typescript:typescript_preview:5e30c851
-  source: safeParse at src/safe.js:6
-  related test: tests/safe.test.js::parses valid json
-  oracle: assert.strictEqual(safeParse('{"a":1}'), expected)
-  edit surface: tests/safe.test.js
-  verify: node --test tests/safe.test.js
-  receipt: ripr receipt write --gap gap:typescript:typescript_preview:5e30c851 --verify-command 'node --test tests/safe.test.js' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3A5e30c851.json'
-  must not change:
-    - Do not edit production code unless the focused proof exposes a real product defect.
-    - Do not broaden the change beyond this GapRecord and its repair route.
-    - Do not treat static evidence as runtime mutation, coverage, or correctness proof.
-    - Do not generate tests or call external providers from this packet.
-    - Do not treat preview-language evidence as gate authority.
-  why actionable: complete-contract JavaScript finding — package root, runner, owner, oracle all resolved; no blocking limitation
-  authority: preview_advisory_only
+  status: not actionable
+  limitation: JavaScript preview found related test evidence but cannot name a safe target check or observer shape
+  next capability needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
 
 Next step
-  JavaScript preview advisory: add or strengthen a focused assertion for the missing check `result == null`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only)
+  JavaScript preview advisory: the related test's check is already strong, but ripr cannot tie it to the changed line; exercise the changed branch with an input that flips it. No actionable repair packet is emitted until the target shape is explicit
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/javascript_catch_json_parse_valid_input/input --diff <cwd>/fixtures/javascript_catch_json_parse_valid_input/diff.patch --mode fast probe:src_safe.js:typescript_preview:5e30c851
