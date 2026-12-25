@@ -2205,28 +2205,20 @@ fn hosted_build_metrics_keep_commands_and_the_existing_artifact_root() -> Result
         "GNU time's exit field is not native status"
     );
     assert!(!script.contains("$RUNNER_TEMP"));
-    let diagnostics = SHARDS
+    let expected = r#"Retain failed test build metrics
+        if: ${{ failure() && !cancelled() && steps.dependency-build.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact-name }}-failed-build-metrics-${{ github.run_attempt }}
+          path: target/nextest/ci/build-metrics/
+          if-no-files-found: warn
+          retention-days: 5"#;
+    let diagnostics: Vec<_> = SHARDS
         .split("\n      - name: ")
-        .find(|step| step.starts_with("Retain failed test build metrics\n"))
-        .ok_or("missing failure-only build metrics upload")?;
-    let fields: Vec<_> = diagnostics
-        .lines()
-        .skip(1)
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
+        .filter(|step| step.starts_with("Retain failed test build metrics\n"))
+        .map(str::trim_end)
         .collect();
-    assert_eq!(
-        fields,
-        [
-            "if: ${{ failure() && !cancelled() && steps.dependency-build.outcome == 'failure' }}",
-            "uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2",
-            "with:",
-            "name: ${{ inputs.artifact-name }}-failed-build-metrics-${{ github.run_attempt }}",
-            "path: target/nextest/ci/build-metrics/",
-            "if-no-files-found: warn",
-            "retention-days: 5",
-        ]
-    );
+    assert_eq!(diagnostics, [expected]);
 
     assert!(
         PACKED_SCRIPT.contains("cp -R -- target/nextest/ci/build-metrics \"$stage/nextest/ci/\"")

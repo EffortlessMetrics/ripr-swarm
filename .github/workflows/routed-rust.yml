@@ -1495,6 +1495,173 @@ jobs:
           path: .admission-trusted
           sparse-checkout: .github/actions/pr-candidate-admission
           persist-credentials: false
+      - name: Read the admission plan by immutable artifact ID
+        if: always() && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && needs.admission.outputs.plan_artifact != ''
+        id: read-plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.admission.outputs.plan_artifact }}
+          path: ${{ runner.temp }}/issued
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Read both native policy inventories
+        id: policy-download
+        if: >-
+          always() && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' &&
+          needs.admission.outputs.docs_only == 'false' && needs.rust-github.result == 'success' &&
+          needs.rust-github-tests.result == 'success' && needs.rust-github.outputs.native-artifact != '' &&
+          needs.rust-github-tests.outputs.native-artifact != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.rust-github.outputs.native-artifact }},${{ needs.rust-github-tests.outputs.native-artifact }}
+          path: ${{ runner.temp }}/policy
+          merge-multiple: true
+          digest-mismatch: error
+      - name: Read the workspace listing used for shard verification
+        id: policy-list
+        if: always() && steps.policy-download.outcome == 'success' && needs.rust-github-tests.outputs.shard-1-id != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.rust-github-tests.outputs.shard-1-id }}
+          path: ${{ runner.temp }}/policy-list
+          digest-mismatch: error
+      - name: Collect the current attempt job listing
+        id: native
+        if: always() && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          url="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100"
+          for attempt in 1 2 3; do
+            if gh api --method GET "$url" > "$RUNNER_TEMP/jobs.json" &&
+              jq -e '(.total_count == (.jobs | length)) and (.total_count > 0)' "$RUNNER_TEMP/jobs.json" > /dev/null; then exit 0; fi
+            sleep "$attempt"
+          done
+          echo "::error::complete native job inventory is unavailable"
+          exit 1
+      - name: Match qualified jobs to the issued plan
+        if: always() && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification'
+        id: verified-plan
+        shell: bash
+        env:
+          PR_HEAD: ${{ needs.admission.outputs.head }}
+          NATIVE_FRAME: ${{ steps.native.outcome }}
+          NATIVE_DOWNLOAD: ${{ steps.policy-download.outcome == steps.policy-list.outcome && steps.policy-download.outcome || 'failure' }}
+          GATE_RECEIPT: ${{ needs.rust-github.outputs.native-inventory }}
+          RIPR_RECEIPT: ${{ needs.rust-github-tests.outputs.native-inventory }}
+          CLI_BINDING: ${{ needs.rust-github.outputs.cli-binding }}
+          GATE_UPLOAD: ${{ needs.rust-github.outputs.native-artifact }}
+          RIPR_UPLOAD: ${{ needs.rust-github-tests.outputs.native-artifact }}
+          LEDGER_SHA: ${{ needs.admission.outputs.ledger_sha }}
+          LOCK_SHA: ${{ needs.admission.outputs.lock_sha }}
+          PRODUCER: ${{ needs.rust-github-tests.outputs.producer }}
+          ONE: ${{ needs.rust-github-tests.outputs.shard-1-id }}
+          TWO: ${{ needs.rust-github-tests.outputs.shard-2-id }}
+          VERIFIED: ${{ needs.rust-github-tests.outputs.verified }}
+          EVIDENCE: ${{ needs.rust-github.outputs.pr_evidence }}
+          DOWNLOAD: ${{ steps.read-plan.outcome }}
+          ARTIFACT_ID: ${{ needs.admission.outputs.plan_artifact }}
+          PLAN_SHA: ${{ needs.admission.outputs.plan_sha256 }}
+          PLAN_TREE: ${{ needs.admission.outputs.plan_tree }}
+          PLAN_ID: ${{ needs.admission.outputs.plan_identity }}
+          PROTECTED_MAIN: ${{ needs.admission.outputs.trusted_sha }}
+          ADMISSION_REASON: ${{ needs.admission.outputs.reason }}
+          GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          MEMBERS: ${{ needs.admission.outputs.constituents }}
+          DOCS_ONLY: ${{ needs.admission.outputs.docs_only }}
+          DOCS_MARKDOWN: ${{ needs.admission.outputs.docs_markdown }}
+          DOCS_CAPABILITY: ${{ needs.admission.outputs.docs_capability }}
+          VSCODE: ${{ needs.admission.outputs.vscode }}
+          GATES: ${{ needs.rust-github.result }}
+          TESTS: ${{ needs.rust-github-tests.result }}
+          DOCS: ${{ needs.docs-gate.result }}
+          EDITOR: ${{ needs.vscode-e2e.result }}
+        run: |
+          set -euo pipefail
+          plan="$RUNNER_TEMP/issued/qualification.json"
+          [[ "$DOWNLOAD" = success && "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && -f "$plan" && ! -L "$plan" ]]
+          [[ "$PLAN_SHA" =~ ^[0-9a-f]{64}$ && "$PLAN_TREE" =~ ^[0-9a-f]{40}$ && "$PROTECTED_MAIN" =~ ^[0-9a-f]{40}$ ]]
+          test "$(sha256sum "$plan" | cut -d ' ' -f 1)" = "$PLAN_SHA"
+          test "$PLAN_ID" = "plan-v1:$GITHUB_REPOSITORY:$PROTECTED_MAIN:$GITHUB_SHA:$PLAN_TREE:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$PLAN_SHA"
+          jq -se --argjson members "$MEMBERS" '
+            length == 1 and (.[0] |
+              .version == "plan-v1" and .repository == env.GITHUB_REPOSITORY and
+              .event_name == env.GITHUB_EVENT_NAME and .reason == env.ADMISSION_REASON and
+              .run_id == env.GITHUB_RUN_ID and .run_attempt == env.GITHUB_RUN_ATTEMPT and
+              .scope.head == env.GITHUB_SHA and .tree == env.PLAN_TREE and
+              .scope.protected_main == env.PROTECTED_MAIN and .constituents == $members and
+              .scope.event_base == (if env.GITHUB_EVENT_NAME == "merge_group" then env.GROUP_BASE else env.PROTECTED_MAIN end) and
+              .selection.docs_only == (env.DOCS_ONLY | fromjson) and
+              .selection.rust == (.selection.docs_only | not) and
+              .selection.vscode == (env.VSCODE | fromjson) and
+              .selection.docs_markdown == (env.DOCS_MARKDOWN | fromjson) and
+              .selection.docs_capability == (env.DOCS_CAPABILITY | fromjson) and
+              .expected_results == {"rust-github":env.GATES,"rust-github-tests":env.TESTS,"docs-gate":env.DOCS,"vscode-e2e":env.EDITOR} and
+              (.expected_results | all(. == "success" or . == "skipped")) and
+              (.obligations | type == "array" and length > 0) and
+              ([.obligations[].id] | length == (unique | length)) and
+              ([.obligations[].result_key] | length == (unique | length)) and
+              ([.obligations[] | select(.disposition == "execute") | .producer] | unique) ==
+                ([.expected_results | to_entries[] | select(.value == "success") | .key] | sort))
+          ' "$plan" > /dev/null || { echo "::error::qualification does not match the exact admission plan"; exit 1; }
+          test "$NATIVE_FRAME" = success
+          path=.github/actions/pr-candidate-admission/qualification_result.py
+          trusted="$GITHUB_WORKSPACE/.admission-trusted"
+          test "$(git -C "$trusted" rev-parse HEAD)" = "$PROTECTED_MAIN"
+          [[ -f "$trusted/$path" && ! -L "$trusted/$path" ]]
+          test "$(git -C "$trusted" rev-parse "HEAD:$path")" = "$(git hash-object --no-filters "$trusted/$path")"
+          python3 -I "$trusted/$path" "$plan" "$RUNNER_TEMP/jobs.json"
+          jq -e 'all(.jobs[].name; startswith("Ripr Rust Small tests on GitHub Hosted / Rust tests shard ") | not)' "$RUNNER_TEMP/jobs.json" > /dev/null ||
+            { echo "::error::mixed_packed_and_parallel_layout"; exit 1; }
+          if [[ "$DOCS_ONLY" = false ]]; then
+            [[ "$PRODUCER" =~ ^[0-9a-f]{64}$ ]]
+            combined="${VERIFIED##*:}"
+            test "$VERIFIED" = "verified-v1:$GITHUB_REPOSITORY:$GITHUB_SHA:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$PLAN_SHA:$PRODUCER:$ONE:$TWO:$combined"
+            if [[ "$ADMISSION_REASON" = candidate_current_unique_bounded ]]; then test "$EVIDENCE" = produced; fi
+            test "$NATIVE_DOWNLOAD" = success
+            inventory=.github/actions/pr-candidate-admission/qualification_inventory.py
+            [[ -f "$trusted/$inventory" && ! -L "$trusted/$inventory" ]]
+            test "$(git -C "$trusted" rev-parse "HEAD:$inventory")" = "$(git hash-object --no-filters "$trusted/$inventory")"
+            python3 -I "$trusted/$inventory" "$RUNNER_TEMP/issued/ledger.toml" "$RUNNER_TEMP/policy"
+            # Require the transfer itself in the same complete Jobs API frame.
+            python3 -I - "$trusted/$path" "$RUNNER_TEMP/jobs.json" "$combined" <<'PY'
+          import hashlib, json, os, re, runpy, sys
+          from pathlib import Path
+          reader = runpy.run_path(sys.argv[1])
+          jobs = {j["name"]: j for j in json.loads(Path(sys.argv[2]).read_bytes())["jobs"]}
+          for role, steps in {
+              "GATES": ["Prepare the locked package CLI", "Publish the package CLI for this attempt",
+                        "Retain native gate policy inventory"],
+              "PACKED": ["Find the concurrent gate's package upload", "Download the locked package CLI",
+                         "Bind the gate CLI to the workspace products", "Retain native ripr policy inventory"],
+          }.items():
+              for step in steps:
+                  reader["require_step"](jobs[reader[role]], step)
+          # Rebuild the gate receipt from the worker's exact product and linked libraries.
+          worker = json.loads((Path(os.environ["RUNNER_TEMP"]) / "policy/producer.json").read_bytes())
+          cli = worker["package_cli"]
+          transfer, paths = cli.pop("transfer"), cli.pop("library_paths", None)
+          require = reader["require"]
+          require(worker["subject"]["job"] == "rust-test-shard" and type(paths) is list and paths == sorted(set(paths))
+                  and set(paths) <= set(worker["native_libraries"]), "wrong package inputs")
+          gate = dict(subject=dict(worker["subject"], job="rust-gates"), product=cli,
+                      libraries={p: worker["files"][p] for p in paths})
+          digest = hashlib.sha256(json.dumps(gate, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+          cli_id, receipt, image = os.environ["CLI_BINDING"].split(":")
+          ids = [os.environ[k] for k in ("ARTIFACT_ID", "ONE", "TWO", "GATE_UPLOAD", "RIPR_UPLOAD")] + [cli_id, sys.argv[3]]
+          require(len(set(ids)) == 7 and all(re.fullmatch("[1-9][0-9]{0,15}", i) and int(i) < 2**53 for i in ids),
+                  "invalid or overlapping qualification artifacts")
+          require(transfer == cli_id + ":" + digest and digest == receipt and re.fullmatch("[0-9a-f]{64}", image)
+                  and image == cli["sha256"], "package claims differ from the gate receipt")
+          PY
+          else
+            test "$DOCS_ONLY" = true
+            [[ -z "$PRODUCER$ONE$TWO$VERIFIED$EVIDENCE" ]]
+            [[ "$NATIVE_DOWNLOAD" = skipped && -z "$CLI_BINDING$GATE_RECEIPT$RIPR_RECEIPT$GATE_UPLOAD$RIPR_UPLOAD" ]]
+          fi
+          printf 'Verified qualification plan %s\n' "$PLAN_ID" >> "$GITHUB_STEP_SUMMARY"
       - name: Recheck source review disposition for the admitted head
         id: source-review
         if: needs.admission.result == 'success' && needs.admission.outputs.status == 'admitted' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.label.name == 'merge-ready'))
@@ -1729,171 +1896,6 @@ jobs:
             [ "$(git -C "$trusted" rev-parse "HEAD:$path")" = "$(git hash-object --no-filters "$trusted/$path")" ]
           done
           python3 "$trusted/.github/actions/pr-candidate-admission/history_sync_live.py" --repository "$REPOSITORY" --pr "$PR_NUMBER" --head "$EXPECTED_HEAD" --base "$EXPECTED_BASE" --integration "$EXPECTED_G" --source "$SYNC_SOURCE" --destination-base "$SYNC_BASE" --expect-digest "$EXPECTED_DIGEST"
-      - name: Read the admission plan by immutable artifact ID
-        if: always() && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && needs.admission.outputs.plan_artifact != ''
-        id: read-plan
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          artifact-ids: ${{ needs.admission.outputs.plan_artifact }}
-          path: ${{ runner.temp }}/issued
-          merge-multiple: true
-          digest-mismatch: error
-      - name: Read both native policy inventories
-        id: policy-download
-        if: >-
-          always() && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' &&
-          needs.admission.outputs.docs_only == 'false' && needs.rust-github.result == 'success' &&
-          needs.rust-github-tests.result == 'success' && needs.rust-github.outputs.native-artifact != '' &&
-          needs.rust-github-tests.outputs.native-artifact != ''
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          artifact-ids: ${{ needs.rust-github.outputs.native-artifact }},${{ needs.rust-github-tests.outputs.native-artifact }}
-          path: ${{ runner.temp }}/policy
-          merge-multiple: true
-          digest-mismatch: error
-      - name: Read the workspace listing used for shard verification
-        id: policy-list
-        if: always() && steps.policy-download.outcome == 'success' && needs.rust-github-tests.outputs.shard-1-id != ''
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          artifact-ids: ${{ needs.rust-github-tests.outputs.shard-1-id }}
-          path: ${{ runner.temp }}/policy-list
-          digest-mismatch: error
-      - name: Collect the current attempt job listing
-        id: native
-        if: always() && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          url="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100"
-          for attempt in 1 2 3; do
-            if gh api --method GET "$url" > "$RUNNER_TEMP/jobs.json" &&
-              jq -e '(.total_count == (.jobs | length)) and (.total_count > 0)' "$RUNNER_TEMP/jobs.json" > /dev/null; then exit 0; fi
-            sleep "$attempt"
-          done
-          echo "::error::complete native job inventory is unavailable"
-          exit 1
-      - name: Match qualified jobs to the issued plan
-        if: always() && needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification'
-        id: verified-plan
-        shell: bash
-        env:
-          PR_HEAD: ${{ needs.admission.outputs.head }}
-          NATIVE_FRAME: ${{ steps.native.outcome }}
-          NATIVE_DOWNLOAD: ${{ steps.policy-download.outcome == steps.policy-list.outcome && steps.policy-download.outcome || 'failure' }}
-          GATE_RECEIPT: ${{ needs.rust-github.outputs.native-inventory }}
-          RIPR_RECEIPT: ${{ needs.rust-github-tests.outputs.native-inventory }}
-          CLI_BINDING: ${{ needs.rust-github.outputs.cli-binding }}
-          GATE_UPLOAD: ${{ needs.rust-github.outputs.native-artifact }}
-          RIPR_UPLOAD: ${{ needs.rust-github-tests.outputs.native-artifact }}
-          LEDGER_SHA: ${{ needs.admission.outputs.ledger_sha }}
-          LOCK_SHA: ${{ needs.admission.outputs.lock_sha }}
-          PRODUCER: ${{ needs.rust-github-tests.outputs.producer }}
-          ONE: ${{ needs.rust-github-tests.outputs.shard-1-id }}
-          TWO: ${{ needs.rust-github-tests.outputs.shard-2-id }}
-          VERIFIED: ${{ needs.rust-github-tests.outputs.verified }}
-          EVIDENCE: ${{ needs.rust-github.outputs.pr_evidence }}
-          DOWNLOAD: ${{ steps.read-plan.outcome }}
-          ARTIFACT_ID: ${{ needs.admission.outputs.plan_artifact }}
-          PLAN_SHA: ${{ needs.admission.outputs.plan_sha256 }}
-          PLAN_TREE: ${{ needs.admission.outputs.plan_tree }}
-          PLAN_ID: ${{ needs.admission.outputs.plan_identity }}
-          PROTECTED_MAIN: ${{ needs.admission.outputs.trusted_sha }}
-          ADMISSION_REASON: ${{ needs.admission.outputs.reason }}
-          GROUP_BASE: ${{ github.event.merge_group.base_sha }}
-          MEMBERS: ${{ needs.admission.outputs.constituents }}
-          DOCS_ONLY: ${{ needs.admission.outputs.docs_only }}
-          DOCS_MARKDOWN: ${{ needs.admission.outputs.docs_markdown }}
-          DOCS_CAPABILITY: ${{ needs.admission.outputs.docs_capability }}
-          VSCODE: ${{ needs.admission.outputs.vscode }}
-          GATES: ${{ needs.rust-github.result }}
-          TESTS: ${{ needs.rust-github-tests.result }}
-          DOCS: ${{ needs.docs-gate.result }}
-          EDITOR: ${{ needs.vscode-e2e.result }}
-        run: |
-          set -euo pipefail
-          plan="$RUNNER_TEMP/issued/qualification.json"
-          [[ "$DOWNLOAD" = success && "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && -f "$plan" && ! -L "$plan" ]]
-          [[ "$PLAN_SHA" =~ ^[0-9a-f]{64}$ && "$PLAN_TREE" =~ ^[0-9a-f]{40}$ && "$PROTECTED_MAIN" =~ ^[0-9a-f]{40}$ ]]
-          test "$(sha256sum "$plan" | cut -d ' ' -f 1)" = "$PLAN_SHA"
-          test "$PLAN_ID" = "plan-v1:$GITHUB_REPOSITORY:$PROTECTED_MAIN:$GITHUB_SHA:$PLAN_TREE:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$PLAN_SHA"
-          jq -se --argjson members "$MEMBERS" '
-            length == 1 and (.[0] |
-              .version == "plan-v1" and .repository == env.GITHUB_REPOSITORY and
-              .event_name == env.GITHUB_EVENT_NAME and .reason == env.ADMISSION_REASON and
-              .run_id == env.GITHUB_RUN_ID and .run_attempt == env.GITHUB_RUN_ATTEMPT and
-              .scope.head == env.GITHUB_SHA and .tree == env.PLAN_TREE and
-              .scope.protected_main == env.PROTECTED_MAIN and .constituents == $members and
-              .scope.event_base == (if env.GITHUB_EVENT_NAME == "merge_group" then env.GROUP_BASE else env.PROTECTED_MAIN end) and
-              .selection.docs_only == (env.DOCS_ONLY | fromjson) and
-              .selection.rust == (.selection.docs_only | not) and
-              .selection.vscode == (env.VSCODE | fromjson) and
-              .selection.docs_markdown == (env.DOCS_MARKDOWN | fromjson) and
-              .selection.docs_capability == (env.DOCS_CAPABILITY | fromjson) and
-              .expected_results == {"rust-github":env.GATES,"rust-github-tests":env.TESTS,"docs-gate":env.DOCS,"vscode-e2e":env.EDITOR} and
-              (.expected_results | all(. == "success" or . == "skipped")) and
-              (.obligations | type == "array" and length > 0) and
-              ([.obligations[].id] | length == (unique | length)) and
-              ([.obligations[].result_key] | length == (unique | length)) and
-              ([.obligations[] | select(.disposition == "execute") | .producer] | unique) ==
-                ([.expected_results | to_entries[] | select(.value == "success") | .key] | sort))
-          ' "$plan" > /dev/null || { echo "::error::qualification does not match the exact admission plan"; exit 1; }
-          test "$NATIVE_FRAME" = success
-          path=.github/actions/pr-candidate-admission/qualification_result.py
-          trusted="$GITHUB_WORKSPACE/.admission-trusted"
-          test "$(git -C "$trusted" rev-parse HEAD)" = "$PROTECTED_MAIN"
-          [[ -f "$trusted/$path" && ! -L "$trusted/$path" ]]
-          test "$(git -C "$trusted" rev-parse "HEAD:$path")" = "$(git hash-object --no-filters "$trusted/$path")"
-          python3 -I "$trusted/$path" "$plan" "$RUNNER_TEMP/jobs.json"
-          if [[ "$DOCS_ONLY" = false ]]; then
-            [[ "$PRODUCER" =~ ^[0-9a-f]{64}$ ]]
-            combined="${VERIFIED##*:}"
-            test "$VERIFIED" = "verified-v1:$GITHUB_REPOSITORY:$GITHUB_SHA:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$PLAN_SHA:$PRODUCER:$ONE:$TWO:$combined"
-            if [[ "$ADMISSION_REASON" = candidate_current_unique_bounded ]]; then test "$EVIDENCE" = produced; fi
-            test "$NATIVE_DOWNLOAD" = success
-            inventory=.github/actions/pr-candidate-admission/qualification_inventory.py
-            [[ -f "$trusted/$inventory" && ! -L "$trusted/$inventory" ]]
-            test "$(git -C "$trusted" rev-parse "HEAD:$inventory")" = "$(git hash-object --no-filters "$trusted/$inventory")"
-            python3 -I "$trusted/$inventory" "$RUNNER_TEMP/issued/ledger.toml" "$RUNNER_TEMP/policy"
-            # Require the transfer itself in the same complete Jobs API frame.
-            python3 -I - "$trusted/$path" "$RUNNER_TEMP/jobs.json" "$combined" <<'PY'
-          import hashlib, json, os, re, runpy, sys
-          from pathlib import Path
-          reader = runpy.run_path(sys.argv[1])
-          jobs = {j["name"]: j for j in json.loads(Path(sys.argv[2]).read_bytes())["jobs"]}
-          for role, steps in {
-              "GATES": ["Prepare the locked package CLI", "Publish the package CLI for this attempt",
-                        "Retain native gate policy inventory"],
-              "PACKED": ["Find the concurrent gate's package upload", "Download the locked package CLI",
-                         "Bind the gate CLI to the workspace products", "Retain native ripr policy inventory"],
-          }.items():
-              for step in steps:
-                  reader["require_step"](jobs[reader[role]], step)
-          # Rebuild the gate receipt from the worker's exact product and linked libraries.
-          worker = json.loads((Path(os.environ["RUNNER_TEMP"]) / "policy/producer.json").read_bytes())
-          cli = worker["package_cli"]
-          transfer, paths = cli.pop("transfer"), cli.pop("library_paths", None)
-          require = reader["require"]
-          require(worker["subject"]["job"] == "rust-test-shard" and type(paths) is list and paths == sorted(set(paths))
-                  and set(paths) <= set(worker["native_libraries"]), "wrong package inputs")
-          gate = dict(subject=dict(worker["subject"], job="rust-gates"), product=cli,
-                      libraries={p: worker["files"][p] for p in paths})
-          digest = hashlib.sha256(json.dumps(gate, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-          cli_id, receipt, image = os.environ["CLI_BINDING"].split(":")
-          ids = [os.environ[k] for k in ("ARTIFACT_ID", "ONE", "TWO", "GATE_UPLOAD", "RIPR_UPLOAD")] + [cli_id, sys.argv[3]]
-          require(len(set(ids)) == 7 and all(re.fullmatch("[1-9][0-9]{0,15}", i) and int(i) < 2**53 for i in ids),
-                  "invalid or overlapping qualification artifacts")
-          require(transfer == cli_id + ":" + digest and digest == receipt and re.fullmatch("[0-9a-f]{64}", image)
-                  and image == cli["sha256"], "package claims differ from the gate receipt")
-          PY
-          else
-            test "$DOCS_ONLY" = true
-            [[ -z "$PRODUCER$ONE$TWO$VERIFIED$EVIDENCE" ]]
-            [[ "$NATIVE_DOWNLOAD" = skipped && -z "$CLI_BINDING$GATE_RECEIPT$RIPR_RECEIPT$GATE_UPLOAD$RIPR_UPLOAD" ]]
-          fi
-          printf 'Verified qualification plan %s\n' "$PLAN_ID" >> "$GITHUB_STEP_SUMMARY"
       # The optional observer reads the resolved step name from this attempt's
       # Result job. Missing telemetry must never change the protected decision.
       - name: Hosted group receipt ${{ needs.rust-github.outputs.group_digest }}
@@ -2049,13 +2051,16 @@ jobs:
           elif [ "$GITHUB_TESTS_RESULT" != "success" ]; then status=fail; message="GitHub-hosted sharded tests result was $GITHUB_TESTS_RESULT"
           elif [ -n "$superseded_detail" ]; then status=fail; message="$superseded_detail"
           fi
-          if [ "$status:$PROOF_PHASE:$result_nonrequest" = pass:qualification:false ] && [ "$PLAN_RESULT" != success ]; then
+          if [ "$PROOF_PHASE:$result_nonrequest" = qualification:false ] && [ "$PLAN_RESULT" != success ] &&
+            { [ "$status" = pass ] || [ "$PLAN_RESULT:$SOURCE_REVIEW_RESULT" = failure:skipped ]; }; then
             status=fail; message="qualification plan or selected result is missing, stale or invalid"
           fi
           if [ "$superseded_guard_only" = true ] && [ -n "$superseded_detail" ] &&
             { [[ "$message" == "GitHub-hosted job result was "* ]] || [[ "$message" == "GitHub-hosted sharded tests result was "* ]]; }; then message="$superseded_detail"
           elif [ -n "$superseded_detail" ] && [ "$message" != "$superseded_detail" ]; then message="$message; $superseded_detail"; fi
-          # #12437, #15217: only the two exact-head exceptions below may omit PR evidence.
+          # #12437: this PR evidence exception requires history-sync
+          # admission of this exact pull_request head. Every succeeded implementation
+          # job must then carry exactly that record, and no other run may carry any.
           sync_record=""
           if [ "$ADMISSION_REASON" = history_sync_admitted ] || [ "$ADMISSION_HISTORY_SYNC" = validated ]; then
             if [ "$PROOF_PHASE:$EVENT_NAME:$ADMISSION_STATUS:$ADMISSION_REASON:$ADMISSION_HISTORY_SYNC" != qualification:pull_request:admitted:history_sync_admitted:validated ] || ! [[ "$ADMISSION_HEAD" =~ ^[0-9a-f]{40}$ ]] || [ "$DOCS_ONLY" != false ]; then
@@ -2068,7 +2073,9 @@ jobs:
               sync_record="not_applicable:history_sync:$ADMISSION_HEAD"
             fi
           fi
-          # Verified test-only relocation applies to the PR or its singleton group.
+          # #15217: a verified mechanical relocation of this exact head moves test
+          # bodies without changing a token, so diff-scoped PR evidence is recorded
+          # not_applicable for it, on its pull_request run or its singleton group.
           if [ "$ADMISSION_REASON" = mechanical_relocation_admitted ]; then
             if [ "$ADMISSION_STATUS" != admitted ] || [ -n "$sync_record" ] || ! [[ "$ADMISSION_HEAD" =~ ^[0-9a-f]{40}$ ]] || [ "$DOCS_ONLY" != false ]; then
               status=fail; message="mechanical relocation requires consistent exact-head admission and full product scope"

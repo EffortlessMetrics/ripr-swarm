@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Preserve absolute paths embedded by Cargo, including CARGO_MANIFEST_DIR.
-# Mount a private copy-on-write checkout (including target and .git) per reader.
-# Only staged receipts cross the boundary. An unavailable mount fails the job.
+# Mount private copies at Cargo's original absolute paths. Only receipts cross back.
 if [[ "${1:-}" == parallel || "${1:-}" == probe ]]; then
   [[ $PWD == "$GITHUB_WORKSPACE" && $PWD != / && -d target && ! -L target && $EUID != 0 ]]
   [[ $(realpath "$PWD") == "$PWD" && -O "$PWD" ]]
@@ -38,10 +36,8 @@ if [[ "${1:-}" == parallel || "${1:-}" == probe ]]; then
   trap 'exit 130' INT
   trap 'exit 143' TERM
 
-  # Hosted Ubuntu restricts user namespaces. Grant only the mount setup its
-  # runner's sudo access. Restore the reader environment after dropping uid,
-  # groups and all capabilities. A private PID namespace reaps descendants
-  # even when a test detached from its process group before cancellation.
+  # Hosted Ubuntu restricts user namespaces. Use sudo only for setup, then
+  # drop uid, groups and capabilities. The PID namespace reaps detached tests.
   launch=(/usr/bin/unshare --map-current-user --keep-caps)
   groups=--keep-groups
   if [[ "${GITHUB_ACTIONS:-}" == true ]]; then

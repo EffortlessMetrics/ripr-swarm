@@ -235,6 +235,9 @@ class HistorySyncScopeTests(WorkflowFixture):
             with self.subTest(outcome=outcome):
                 self.assert_result(self.results(PLAN_RESULT=outcome), False, 'qualification plan')
 
+        self.assert_result(self.results(PLAN_RESULT='failure', SOURCE_REVIEW_RESULT='skipped'),
+                           False, 'qualification plan')
+
     def test_ordinary_hosted_product_still_passes(self) -> None:
         self.assert_result(self.results(), True, 'selected implementation job succeeded')
 
@@ -256,6 +259,8 @@ class HistorySyncScopeTests(WorkflowFixture):
             self.assertNotIn(retired, summary)
 
     def test_live_eligibility_failure_still_refuses(self) -> None:
+        order = [self.source.index(f'        id: {step}\n') for step in ('verified-plan', 'source-review', 'eligibility')]
+        self.assertEqual(order, sorted(order), 'verify downloads before the last review and live queue checks')
         self.assert_result(self.synced(ELIGIBILITY_RESULT='failure'), False,
                            'live eligibility no longer established')
 
@@ -703,6 +708,15 @@ class IssuedPlanTests(WorkflowFixture):
         script, env = self.qualification()
         path = Path(env["RUNNER_TEMP"]) / "jobs.json"
         raw = path.read_bytes()
+        for verdict in ("success", "skipped"):
+            mixed = json.loads(raw)
+            mixed["jobs"].append(dict(mixed["jobs"][0], id=9471, conclusion=verdict,
+                                      name="Ripr Rust Small tests on GitHub Hosted / Rust tests shard 1 of 2"))
+            mixed["total_count"] += 1
+            path.write_text(json.dumps(mixed))
+            status, _, log = execute(script, env)
+            self.assertNotEqual(status, 0)
+            self.assertIn("mixed_packed_and_parallel_layout", log)
         for why in ("missing", "duplicate", "skipped", "neutral", "cancelled", "failure", "timed_out", "running"):
             for name in TRANSFERS["GATE"] + TRANSFERS["PACKED"]:
                 jobs = json.loads(raw)

@@ -58,7 +58,9 @@ def condition_allows(step, outcomes, shard=2, cancelled=False, prior_failure=Fal
     terms = matches[0].split(" && ")
     values = []
     for term in terms:
-        if term == "matrix.shard == 2":
+        if term == "(github.event_name != 'merge_group' || steps.rust-test-shard.outcome == 'success' || steps.rust-test-shard.outcome == 'failure')":
+            values.append(outcomes.get("event", "merge_group") != "merge_group" or outcomes.get("rust-test-shard") in ("success", "failure"))
+        elif term == "matrix.shard == 2":
             values.append(shard == 2)
         elif term == "!cancelled()":
             values.append(not cancelled)
@@ -721,7 +723,7 @@ class QueueGroupCurrent(unittest.TestCase):
     def run_post_test_clippy(self, fixture, outcomes, shard=2, cancelled=False, prior_failure=True):
         guard = named_step(SHARDS, "Check native queue group before Rust-only Clippy")
         lint = named_step(SHARDS, CLIPPY)
-        states = dict(outcomes)
+        states = {"rust-test-shard": "failure" if prior_failure else "success", **outcomes}
         fixture.marker.unlink(missing_ok=True)
         fixture.calls.unlink(missing_ok=True)
         if condition_allows(guard, states, shard, cancelled, prior_failure):
@@ -738,6 +740,14 @@ class QueueGroupCurrent(unittest.TestCase):
             result = fixture.run(code=": # Retained post-test Clippy producer")
             self.assertEqual(result.returncode, 0, result.stderr)
         return states
+
+    def test_queue_avoids_lint_after_a_failed_transfer_but_keeps_manual_diagnostics(self):
+        for event in ("merge_group", "workflow_dispatch"):
+            f = Fixture()
+            f.respond([f.row()])
+            states = self.run_post_test_clippy(f, {"rust-test-shard": "skipped", "event": event})
+            self.assertEqual(states["queue-clippy-current"], "skipped" if event == "merge_group" else "success")
+            self.assertEqual(f.marker.exists(), event == "workflow_dispatch")
 
     def test_post_test_clippy_preserves_ordinary_failures_current_and_unknown(self):
         for status in ("current", "unknown"):

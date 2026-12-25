@@ -62,13 +62,21 @@ jobs:
       shard-2-id: ${{ steps.partition-two-upload.outputs.artifact-id }}
     name: Rust tests packed workspace
     runs-on: ubuntu-latest
-    # Include Perl and Rust-only lint after both readers. Keep the separate step limits.
+    # 154 merge-group runs on 2026-12-17: a green shard took a median 48 and at
+    # most 59.2 minutes, so the former 60 minute limit sat on the slowest green
+    # run. 90 covers the build step's 45 plus the slowest observed test step
+    # (24.5) and the remaining steps (at most 10.8) with margin, and stays
+    # under the hosted gates job's 120 (#19632).
+    # Recheck this margin on the packed worker including Perl and Clippy.
     timeout-minutes: 90
     permissions:
       contents: read
       actions: read
       checks: read
-    # Keep the producer and both readers in the same Cargo profile.
+    # Job-level so every Cargo call in the shard (the prepare build, nextest, the
+    # lists and the builds the policy tests spawn) sees one profile and none
+    # rebuilds another's output. Panic locations remain available without
+    # debug info. Only backtrace frames lose their file:line here (#11566).
     env:
       RIPR_PLAN_DIGEST: ${{ inputs.plan-digest }}
       RIPR_LIB_TEST_AREAS: ''
@@ -311,7 +319,9 @@ jobs:
           PACKAGE_ID: ${{ steps.locate.outputs.id }}
         run: python3 -I tools/ci/packed-nextest.py join-package
 
-      # Use the prepared workspace for the ledger and file-policy listings.
+      # Workspace test preparation builds normal xtask for its integration
+      # tests (CARGO_BIN_EXE_xtask). Reuse that exact-checkout binary for this
+      # static inventory check instead of compiling a separate dev graph first.
       - name: Check covered-by with the prepared workspace binary
         id: native-policy
         timeout-minutes: 20
@@ -378,6 +388,13 @@ jobs:
           NEXTEST_LIST_CONFIG
           bash tools/ci/run-packed-partitions.sh prepare
 
+      # Queue runs stop the sibling shard as soon as one shard fails. A failed
+      # shard already makes the group's Result red, and the hosted stop job in
+      # routed-rust.yml can cancel the gates only once this whole workflow has
+      # failed. Without fail-fast that waited a median 8.3 and up to 24.6
+      # minutes after the first failed test step (33 merge-group runs on
+      # 2026-12-07/08), holding every queue entry behind the doomed one.
+      # PR and manual runs keep both shards for complete diagnostics.
       - name: Required Rust tests (concurrent native partitions)
         id: rust-test-shard
         env:
@@ -415,8 +432,11 @@ jobs:
           if-no-files-found: error
           retention-days: 5
 
-      # Test Perl separately after retaining both partitions (#17207). Queue
-      # runs require both readers to pass. Other events retain failure diagnostics.
+      # #17207: the Perl adapter is behind the non-default `lang-perl` feature,
+      # which no required test command enables, so its library tests went
+      # unexecuted until a full-feature Coverage run found four digest controls
+      # failing. Preserve both reports first. Queue runs require both readers
+      # to pass before Perl. Manual runs retain diagnostics on test failure.
       - name: Check native queue group before Perl library tests
         id: queue-perl-current
         if: ${{ !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && (github.event_name != 'merge_group' || steps.rust-test-shard.outcome == 'success') }}
@@ -429,13 +449,13 @@ jobs:
         run: cargo test -p ripr --lib --locked --features lang-perl -- perl
 
       # #14263: the Rust-only library lint that rust-gates.yml runs itself when
-      # it owns the tests. Keep its feature domain separate and run it only
-      # after both readers have retained their results.
+      # it owns the tests. Run separately after both uploads, so failure never
+      # costs test evidence, and still fails this job and the caller's result.
       # Ordinary test failures still reach lint; a verified obsolete composition
       # cannot be re-enabled by a later unavailable currentness read (#16731).
       - name: Check native queue group before Rust-only Clippy
         id: queue-clippy-current
-        if: ${{ !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && steps.queue-perl-current.outcome != 'failure' }}
+        if: ${{ !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && steps.queue-perl-current.outcome != 'failure' && (github.event_name != 'merge_group' || steps.rust-test-shard.outcome == 'success' || steps.rust-test-shard.outcome == 'failure') }}
         uses: ./.github/actions/queue-group-current
 
       - name: Strict Rust-only ripr library Clippy

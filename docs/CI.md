@@ -883,17 +883,15 @@ and single-platform CI was the root cause enabling both.
 - **`Rust Test Shards`** (`rust-test-shards.yml`) runs beside `rust-gates.yml` when
   [the plan](ci/PRODUCT_GATE_PLAN.md#hosted-qualification-plan) selects `test-shards: 2`.
   One worker prepares the workspace without xtask, then with it. Two isolated readers run three threads each.
-  Reader one also lists the full suite. The [producer checks](../tools/ci/README.md#required-linux-test-partitions)
-  require a matching gate CLI. Result verifies both native policy inventories and the RIPR binary and producer manifests.
-  A separate runner verifies both partitions with the stripped producer xtask. It checks native commands,
-  compiler outputs, the graph and Git blobs for `Cargo.lock`, `.config/nextest.toml`, `rust-gates.yml` and `rust-test-shards.yml`.
-  The `verified-v1` receipt binds both uploads and the combined upload to checkout, run, attempt, plan and producer.
-  A failed reader or verifier blocks `Ripr Rust Small Result`. Perl and Rust-only Clippy run separately.
+  Reader one lists the full suite. [Both readers](../tools/ci/README.md#required-linux-test-partitions) require the gate CLI.
+  Result checks both native policy inventories and the RIPR binary and producer manifests. A separate runner uses stripped producer xtask
+  to verify both partitions, native commands, compiler outputs, the graph and Git blobs for `Cargo.lock`, `.config/nextest.toml`, `rust-gates.yml` and `rust-test-shards.yml`.
+  Its `verified-v1` receipt binds both uploads and the combined upload to checkout, run, attempt, plan and producer.
+  Either reader or verifier failure blocks `Ripr Rust Small Result`. Perl and Rust-only Clippy run separately.
   Build, shared test and job limits are 45, 40 and 90 minutes (#19632). Self-hosted gates retain one command.
   The worker sets `CARGO_PROFILE_DEV_DEBUG=0` and clears `RIPR_LIB_TEST_AREAS`. Only selected manual main runs save `ripr-swarm-rust-shards`.
-  On x86-64 GNU/Linux `RIPR_PACKED_TESTS_ROOT` strips symbols only in RIPR integration tests.
-  The manifest and native listing checks bind this root. Panic text and source locations remain.
-  Rerun without the opt-in for named backtrace frames.
+  On x86-64 GNU/Linux the manifest and native listings bind `RIPR_PACKED_TESTS_ROOT`. It strips symbols only in RIPR integration tests,
+  preserving panic text and source locations. Rerun without the opt-in for named backtrace frames.
   The verifier limits each uncompressed partition or workspace list to 16 MiB and each shard JUnit report to 32 MiB. In [queue run 46728540485, attempt 1](https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/46728540485), the full list was 3,438,007 bytes and the two JUnit reports totaled 6,816,564 bytes. Both limits allow over four times those whole-workspace observations, including when one shard carries the full suite. Run context has an 8 KiB limit (803 bytes observed), including during singleton discovery. Status allows four bytes for a decimal shell exit code and newline. Native argv retains its 32 KiB limit and the tool configuration allows exactly the canonical content. The verifier refuses oversized receipts before parsing them.
   #8194 removes two private workspace builds, preserving complete coverage,
   profile, retries and doctests. Measure total occupancy and the complete critical
