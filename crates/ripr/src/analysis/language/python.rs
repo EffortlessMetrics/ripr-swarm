@@ -360,6 +360,7 @@ mod test_local_literal;
 mod type_checking_block;
 mod type_guard;
 mod uncredited_bool_boundary;
+mod uncredited_membership;
 mod verify_interpreter;
 mod wrapped_call;
 use classify::{PythonNoBehaviorContext, classify_change_with_value_origins};
@@ -1175,10 +1176,11 @@ struct PythonAssertion {
     /// other owner; `owner_exact.rs` re-reads it as an exact pin per finding
     /// whose owner is `f` (#9814).
     owner_exact_callee: Option<String>,
-    /// Set for `self.assertTrue/assertFalse/assertIs(..)` whose class visibly
-    /// keeps unittest's own methods (`oracles/stock_receivers.rs`). A class
-    /// that may have its asserts replaced leaves it false, so the #17344
-    /// on-boundary read never trusts such a call (#17880).
+    /// Set for `self.assertTrue/assertFalse/assertIs/assertIn/assertNotIn(..)`
+    /// whose class visibly keeps unittest's own methods
+    /// (`oracles/stock_receivers.rs`). A class that may have its asserts
+    /// replaced leaves it false, so the #17344 on-boundary read and the
+    /// #17435 membership read only trust a stock call (#17880).
     #[serde(default)]
     stock_unittest_receiver: bool,
 }

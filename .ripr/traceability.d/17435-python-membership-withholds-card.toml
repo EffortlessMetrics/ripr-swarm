@@ -1,0 +1,12 @@
+# A membership check on the owner's result withholds the Python repair card (#17435).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/cli_smoke/python_related_miss.rs::python_membership_check_on_the_owner_result_withholds_the_repair_card",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/uncredited_membership.rs",
+  "crates/ripr/src/analysis/language/python/classify.rs",
+  "crates/ripr/src/analysis/language/python/oracles.rs",
+  "crates/ripr/src/output/human/triage.rs",
+]

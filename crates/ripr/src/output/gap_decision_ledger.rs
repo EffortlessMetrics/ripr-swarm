@@ -2990,10 +2990,12 @@ fn gap_record_from_python_no_repair_card_finding(
         .filter(|_| first_missing_discriminator_value(finding).is_none());
     // #17344: an existing test already calls the owner on the changed
     // boundary; ask to run it first, through the same wording as human triage.
-    let uncredited =
-        crate::output::human::uncredited_boundary_test(&string_array_at(finding, &["evidence"]))
-            .filter(|_| repo_reason.is_none())
-            .map(|test| crate::output::human::uncredited_boundary_reason_and_step(&test));
+    // #17435: an uncredited membership check on the owner's result reads the same.
+    let uncredited = crate::output::human::uncredited_assertion_reason_and_step(&string_array_at(
+        finding,
+        &["evidence"],
+    ))
+    .filter(|_| repo_reason.is_none());
     let mut manual_step = if unplaced_operand {
         crate::output::gap_vocabulary::INSPECT_BOUNDARY_INPUTS
     } else {

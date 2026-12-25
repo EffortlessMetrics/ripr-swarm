@@ -188,13 +188,46 @@ pub(crate) fn unresolved_boundary_operand(missing: &[String]) -> Option<String> 
 /// (<test>)` and withholds the repair card; the Safe next action then asks to
 /// run that test first instead of prescribing a new one, so it agrees with the
 /// Missing check. Shared with the gap ledger so the two wordings cannot drift.
+///
+/// #17435: a withheld card for an uncredited membership assertion on the
+/// owner's result (`uncredited_membership_assertion: ..`) counts the same, so
+/// every route that refuses a boundary-withheld card refuses this one too.
 pub(crate) fn uncredited_boundary_test(evidence: &[String]) -> Option<String> {
+    uncredited_test_after(evidence, "uncredited_boundary_assertion: ")
+        .or_else(|| uncredited_membership_test(evidence))
+}
+
+/// The related test whose membership assertion already checks the owner's
+/// result against a collection (#17435).
+pub(crate) fn uncredited_membership_test(evidence: &[String]) -> Option<String> {
+    uncredited_test_after(evidence, "uncredited_membership_assertion: ")
+}
+
+fn uncredited_test_after(evidence: &[String], prefix: &str) -> Option<String> {
     evidence.iter().find_map(|line| {
-        let rest = line.strip_prefix("uncredited_boundary_assertion: ")?;
+        let rest = line.strip_prefix(prefix)?;
         let (_, test) = rest.rsplit_once(" (")?;
         let test = test.strip_suffix(')')?.trim();
         (!test.is_empty()).then(|| test.to_string())
     })
+}
+
+/// The reason and manual step for a card withheld by an existing uncredited
+/// assertion: the membership wording for #17435, the boundary wording
+/// otherwise.
+pub(crate) fn uncredited_assertion_reason_and_step(
+    evidence: &[String],
+) -> Option<(String, &'static str)> {
+    if let Some(test) = uncredited_membership_test(evidence) {
+        return Some((
+            format!(
+                "`{test}` already checks the changed code's result against a collection, but static evidence cannot read that membership check as an exact check"
+            ),
+            "run that test against the change first, and strengthen it by hand only if it still passes",
+        ));
+    }
+    uncredited_test_after(evidence, "uncredited_boundary_assertion: ")
+        .map(|test| uncredited_boundary_reason_and_step(&test))
 }
 
 /// Reason and manual step for a Python finding whose card is withheld because
@@ -2605,8 +2638,8 @@ fn python_no_repair_card_reason_and_step(finding: &Finding) -> (String, &'static
     } else if let Some(scope_reason) = repo_scope_no_repair_reason(finding) {
         // #5531: the typed repo scope, not placement, is why no card exists.
         (scope_reason, "add or strengthen a test by hand")
-    } else if let Some(test) = uncredited_boundary_test(&finding.evidence) {
-        uncredited_boundary_reason_and_step(&test)
+    } else if let Some(reason_and_step) = uncredited_assertion_reason_and_step(&finding.evidence) {
+        reason_and_step
     } else if finding.activation.missing_discriminators.is_empty() {
         // #11103: the boundary decline already names the equality in the
         // Missing check but cannot bind one operand to a test input, so no
