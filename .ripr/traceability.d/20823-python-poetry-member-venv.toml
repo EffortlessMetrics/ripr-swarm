@@ -1,0 +1,10 @@
+# A Poetry path dependency runs in the root venv like a uv member (#20823).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_nested_project_verify_cwd.rs::poetry_path_dependency_runs_from_the_root_in_the_root_venv",
+  "crates/ripr/src/analysis/language/python/verify_interpreter/root_venv.rs::a_poetry_path_dependency_is_installed_in_the_root_venv",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/verify_interpreter/root_venv.rs",
+]

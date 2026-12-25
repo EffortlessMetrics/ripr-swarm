@@ -649,3 +649,46 @@ fn uv_workspace_route_needs_the_project_to_be_a_member() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// #20823: `poetry install` puts the root's path dependencies into the root
+/// venv, so such a project gets the uv member's route. An optional path
+/// dependency is not installed and keeps the nested route.
+#[cfg(not(windows))]
+#[test]
+fn poetry_path_dependency_runs_from_the_root_in_the_root_venv() -> Result<(), String> {
+    for (optional, command, cwd, confidence) in [
+        (
+            false,
+            ".venv/bin/python -m pytest py/tests/test_price.py::test_discount",
+            None,
+            "high",
+        ),
+        (
+            true,
+            "python -m pytest tests/test_price.py::test_discount",
+            Some("py"),
+            "medium",
+        ),
+    ] {
+        let manifest = format!(
+            "[tool.poetry]\nname = \"root\"\npackage-mode = false\n\n[tool.poetry.dependencies]\npkg = {{path = \"py\", develop = true, optional = {optional}}}\n"
+        );
+        let mut extra = venv_files("", true);
+        extra.push(("pyproject.toml".to_string(), manifest));
+        let (_guard, root) = materialize_with("py", &extra)?;
+        let json = check(&root, "json")?;
+        let finding = weak_python_finding(&json)?;
+        assert_eq!(
+            evidence_line(&finding, "suggested_verify_command: "),
+            Some(command),
+            "{json}"
+        );
+        assert_eq!(evidence_line(&finding, "suggested_verify_cwd: "), cwd);
+        assert_eq!(
+            evidence_line(&finding, "suggested_verify_command_confidence: "),
+            Some(confidence),
+            "{json}"
+        );
+    }
+    Ok(())
+}
