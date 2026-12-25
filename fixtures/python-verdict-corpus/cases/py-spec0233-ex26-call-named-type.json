@@ -33,7 +33,7 @@
       "silent"
     ]
   },
-  "reasoning": "RIPR-SPEC-0238 example 26: the edit changes `content_kind(x)` to `content_type(x)`, a call whose name ends in `type`, and test_label_call asserts the result is 'b', so 'a' fails it. The spec says no static limit and exposed; ripr reports static_unknown with metaprogramming, an acceptable limit with a misread call name.",
+  "reasoning": "RIPR-SPEC-0238 example 26 credits the assertion in `test_label_call`. The edit replaces `content_kind(x)` with `content_type(x)` and returns `\"a\"` where the test expects `\"b\"`. The suffix of the function name does not invoke the `type` builtin.",
   "labeling_observation": {
     "ripr_commit": "127309619",
     "full_checkout_verdict": "limited",
@@ -44,5 +44,6 @@
   },
   "spec_examples": [
     "RIPR-SPEC-0238#26"
-  ]
+  ],
+  "record_evidence": true
 }
