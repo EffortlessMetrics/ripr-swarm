@@ -1214,6 +1214,15 @@ when the test file binds its two sides so that it passes on both versions:
   wrote with literals (`const v = fee(10); for (const v of [2]) {
   expect(v).toBe(2) }`).
 
+- *Another member of the changed object (#20426).* The owner is an object
+  literal (`export const api = { add(..) {..}, sub(..) {..} }`), the changed
+  line lies in one member, and the assertion reads the object only through
+  members that share nothing with it. Such a member uses no `this`, does not
+  name the object, and has no name of the file in common with the changed
+  member, helpers followed. `expect(api.sub(3, 2)).toBe(1)` then passes on
+  both versions of `add`. A shared variable, import or helper, a spread in
+  the object, a computed key and the object read as a whole keep the reading.
+
 A name that is written twice, changed in place, bound by an import, or handed
 to another call while it holds anything but a primitive is not followed, and
 the assertion keeps its reading. So

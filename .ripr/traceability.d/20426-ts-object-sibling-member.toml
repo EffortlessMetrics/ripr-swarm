@@ -1,0 +1,21 @@
+# Registers the other-member reading of an object owner (#20426) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_object_sibling_member.rs::a_member_the_change_does_not_reach_earns_no_exact_credit",
+  "crates/ripr/tests/typescript_object_sibling_member.rs::a_member_the_change_can_reach_keeps_its_credit",
+]
+fixtures = [
+  "fixtures/typescript_object_sibling_member",
+  "fixtures/typescript_object_changed_member_control",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/asserted_binding_guard/sibling_member.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_object_sibling_member",
+  "fixtures/typescript_object_changed_member_control",
+]

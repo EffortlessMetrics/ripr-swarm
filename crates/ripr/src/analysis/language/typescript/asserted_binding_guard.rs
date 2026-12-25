@@ -21,6 +21,8 @@
 //! an owner can return different values, so comparing them is a real check
 //! (a cache, a counter, a clock).
 
+mod sibling_member;
+
 use super::*;
 use oxc_ast::ast::{
     Argument, ArrayExpressionElement, AssignmentExpression, AssignmentTarget, CallExpression,
@@ -30,6 +32,7 @@ use oxc_ast::ast::{
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_syntax::scope::{ScopeFlags, ScopeId};
+use sibling_member::SiblingMembers;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -280,6 +283,62 @@ impl Canonical<'_> {
                     && self.owner.names.iter().any(|owner| owner == property)
             }
             _ => false,
+        }
+    }
+
+    /// Whether the assertion reads the owner object only through members the
+    /// edit cannot reach, and nothing else ripr cannot follow. `None` means
+    /// that something else is read; `Some(false)` that no member is.
+    fn reads_siblings(&self, read: &Read, siblings: &SiblingMembers, depth: usize) -> Option<bool> {
+        if depth > DEPTH_LIMIT {
+            return None;
+        }
+        let next = depth + 1;
+        let all = |reads: &mut dyn Iterator<Item = &Read>| {
+            let mut found = false;
+            for read in reads {
+                found |= self.reads_siblings(read, siblings, next)?;
+            }
+            Some(found)
+        };
+        if let Some(path) = self.owner_path(read) {
+            return siblings.holds(&path).then_some(true);
+        }
+        match read {
+            Read::Literal(_) => Some(false),
+            Read::Name(name, scope) => {
+                self.reads_siblings(self.file.single_value(name, *scope)?, siblings, next)
+            }
+            Read::Built(_, operands) => all(&mut operands.iter()),
+            Read::Array(items) => all(&mut items.iter()),
+            Read::Object(properties) => all(&mut properties.iter().map(|(_, value)| value)),
+            Read::Member(object, _) => self.reads_siblings(object, siblings, next),
+            Read::Call(callee, arguments) => {
+                // A call of a sibling, or of a method on what one returned.
+                let Read::Member(..) = callee.as_ref() else {
+                    return None;
+                };
+                let called = self.reads_siblings(callee, siblings, next)?;
+                Some(called | all(&mut arguments.iter())?)
+            }
+            Read::Function(..) | Read::Opaque => None,
+        }
+    }
+
+    /// `["x", "sub"]` for `api.x.sub` or `module.api.x.sub`.
+    fn owner_path(&self, read: &Read) -> Option<Vec<String>> {
+        let mut path = Vec::new();
+        let mut read = read;
+        loop {
+            if self.is_owner(read, &Vec::new()) {
+                path.reverse();
+                return Some(path);
+            }
+            let Read::Member(object, property) = read else {
+                return None;
+            };
+            path.push(property.clone());
+            read = object;
         }
     }
 
@@ -613,6 +672,15 @@ fn read_expression(expression: &Expression<'_>, scope: usize, depth: usize) -> R
             Box::new(read(&member.object)),
             member.property.name.to_string(),
         ),
+        // `api["sub"]` is `api.sub`.
+        Expression::ComputedMemberExpression(member) if !member.optional => {
+            match unwrapped(&member.expression) {
+                Expression::StringLiteral(name) => {
+                    Read::Member(Box::new(read(&member.object)), name.value.to_string())
+                }
+                _ => Read::Opaque,
+            }
+        }
         Expression::CallExpression(call) if !call.optional => {
             let mut arguments = Vec::with_capacity(call.arguments.len());
             for argument in &call.arguments {
@@ -1169,6 +1237,8 @@ enum Reason {
     SameCall,
     /// The asserted name holds a value the test wrote.
     WrittenValue,
+    /// The assertion reads another member of the changed object.
+    OtherMember,
 }
 
 /// Per-change copies of the related tests that hold an assertion no version
@@ -1176,6 +1246,8 @@ enum Reason {
 #[derive(Default)]
 pub(crate) struct AssertedBindingDemotions {
     pub(crate) tests: Vec<(usize, TypeScriptTest)>,
+    /// The changed member of an object owner, for the message.
+    changed_member: Option<String>,
     first: Option<(Reason, String, String)>,
 }
 
@@ -1184,6 +1256,10 @@ impl AssertedBindingDemotions {
     pub(crate) fn missing(&self, owner_name: &str) -> Option<String> {
         let (reason, observed, expected) = self.first.as_ref()?;
         Some(match reason {
+            Reason::OtherMember => format!(
+                "`{observed}` reads another member of `{owner_name}`, and the change is in `{owner_name}.{}`, which that member does not use. The assertion passes on both versions. Assert a result of the changed member.",
+                self.changed_member.as_deref().unwrap_or_default()
+            ),
             Reason::SameCall => format!(
                 "The expected side `{expected}` comes from the same `{owner_name}(...)` call as `{observed}`, so both sides move with the change and the assertion passes on both versions. Compare the result with a written value."
             ),
@@ -1218,6 +1294,7 @@ pub(crate) fn asserted_binding_demotions(
         owner.owner_kind,
         OwnerKind::Function | OwnerKind::ArrowFunction
     );
+    let siblings = sibling_members(owner, line, line_text, root);
     let mut steady = None;
     for (index, candidate) in candidates.iter().enumerate() {
         if !candidate.relation.uses_oracle() {
@@ -1247,7 +1324,8 @@ pub(crate) fn asserted_binding_demotions(
                 .is_some_and(|name| declared_more_than_once(&test.body_text, name))
         };
         if !test.assertions.iter().any(|assertion| {
-            strong(assertion) && (compares_dynamic(assertion) || redeclared(assertion))
+            strong(assertion)
+                && (siblings.is_some() || compares_dynamic(assertion) || redeclared(assertion))
         }) {
             continue;
         }
@@ -1286,6 +1364,14 @@ pub(crate) fn asserted_binding_demotions(
             let compared = file.comparisons.get(&start)?;
             if redeclared(assertion) && file.is_written_by_test(&compared.observed, 0) {
                 return Some(Reason::WrittenValue);
+            }
+            if let Some(siblings) = &siblings
+                && canonical.reads_siblings(&compared.observed, siblings, 0) == Some(true)
+                && compared.expected.as_ref().is_none_or(|expected| {
+                    canonical.reads_siblings(expected, siblings, 0).is_some()
+                })
+            {
+                return Some(Reason::OtherMember);
             }
             if !compares_dynamic(assertion) {
                 return None;
@@ -1326,7 +1412,43 @@ pub(crate) fn asserted_binding_demotions(
         }
         demotions.tests.push((index, copy));
     }
+    demotions.changed_member = siblings.map(|siblings| siblings.changed.join("."));
     demotions
+}
+
+/// The members of an object owner that the changed line cannot reach.
+fn sibling_members(
+    owner: &TypeScriptOwner,
+    line: usize,
+    line_text: &str,
+    root: &Path,
+) -> Option<SiblingMembers> {
+    // Cheap test first: a constant that holds something other than a function.
+    if owner.owner_kind != OwnerKind::ModuleFunction || owner.source_text.is_some() {
+        return None;
+    }
+    let source = crate::analysis::committed_source::read_source_bytes(root, &owner.file)
+        .ok()
+        .flatten()
+        .and_then(super::decode_source_bytes)?;
+    let start: usize = source
+        .split_inclusive('\n')
+        .take(line.checked_sub(1)?)
+        .map(str::len)
+        .sum();
+    let text = source.get(start..)?.lines().next()?;
+    if text.trim() != line_text.trim() || text.trim().is_empty() {
+        return None;
+    }
+    let indent = text.len() - text.trim_start().len();
+    let siblings = SiblingMembers::read(
+        &owner.file,
+        &source,
+        &owner.name,
+        start + indent,
+        start + text.trim_end().len(),
+    )?;
+    (!siblings.changed.is_empty()).then_some(siblings)
 }
 
 /// The identifier an expression starts with, unless it is called.
