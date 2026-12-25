@@ -1,0 +1,21 @@
+{
+  "id": "ts_added_alternative_active_control",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_added_alternative_active_control",
+  "vector": "an_input_that_is_the_new_list_element_keeps_its_credit",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

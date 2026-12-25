@@ -1,0 +1,581 @@
+//! The string, array, regular-expression and global functions the version
+//! reader knows. Each follows JavaScript on the inputs it accepts and gives
+//! `None` for the rest.
+
+use super::interpreter::Run;
+use super::values::{Value, text};
+use std::rc::Rc;
+
+/// The longest array the reader builds.
+const ITEM_LIMIT: usize = 2_000;
+
+fn argument<'a>(args: &[Value<'a>], at: usize) -> Value<'a> {
+    args.get(at).cloned().unwrap_or(Value::Undefined)
+}
+
+fn number_at(args: &[Value<'_>], at: usize) -> Option<f64> {
+    match args.get(at)? {
+        Value::Num(number) if !number.is_nan() => Some(*number),
+        _ => None,
+    }
+}
+
+/// A `slice`-style position: negative counts from the end, then clamped.
+fn relative(args: &[Value<'_>], at: usize, length: usize, missing: usize) -> Option<usize> {
+    if matches!(args.get(at), None | Some(Value::Undefined)) {
+        return Some(missing);
+    }
+    let position = number_at(args, at)?.trunc();
+    let position = if position < 0.0 {
+        (length as f64 + position).max(0.0)
+    } else {
+        position.min(length as f64)
+    };
+    Some(position as usize)
+}
+
+/// A `substring`-style position: a negative one is zero.
+fn clamped(args: &[Value<'_>], at: usize, length: usize, missing: usize) -> Option<usize> {
+    if matches!(args.get(at), None | Some(Value::Undefined)) {
+        return Some(missing);
+    }
+    Some(number_at(args, at)?.trunc().clamp(0.0, length as f64) as usize)
+}
+
+fn found<'a>(at: Option<usize>) -> Value<'a> {
+    Value::Num(at.map_or(-1.0, |at| at as f64))
+}
+
+pub(super) fn string_member<'a>(value: &str, name: &str) -> Option<Value<'a>> {
+    (name == "length").then_some(Value::Num(value.len() as f64))
+}
+
+pub(super) fn string_method<'a>(
+    run: &mut Run<'a>,
+    value: &str,
+    name: &str,
+    args: &[Value<'a>],
+) -> Option<Value<'a>> {
+    let length = value.len();
+    let needle = |at: usize| match args.get(at) {
+        Some(Value::Str(needle)) => Some(needle.clone()),
+        _ => None,
+    };
+    // A second argument moves where the search starts.
+    let one = args.len() == 1;
+    match name {
+        "toLowerCase" => text(value.to_ascii_lowercase()),
+        "toUpperCase" => text(value.to_ascii_uppercase()),
+        "trim" => text(value.trim_matches(is_space)),
+        "trimStart" => text(value.trim_start_matches(is_space)),
+        "trimEnd" => text(value.trim_end_matches(is_space)),
+        "toString" | "valueOf" if args.is_empty() => text(value),
+        "includes" if one => Some(Value::Bool(value.contains(&*needle(0)?))),
+        "startsWith" if one => Some(Value::Bool(value.starts_with(&*needle(0)?))),
+        "endsWith" if one => Some(Value::Bool(value.ends_with(&*needle(0)?))),
+        "indexOf" if one => Some(found(value.find(&*needle(0)?))),
+        "lastIndexOf" if one => Some(found(value.rfind(&*needle(0)?))),
+        "slice" => {
+            let from = relative(args, 0, length, 0)?;
+            let to = relative(args, 1, length, length)?;
+            text(value.get(from..to.max(from))?)
+        }
+        "substring" => {
+            let from = clamped(args, 0, length, 0)?;
+            let to = clamped(args, 1, length, length)?;
+            text(value.get(from.min(to)..from.max(to))?)
+        }
+        "charAt" => {
+            let at = clamped_index(args)?;
+            text(at.and_then(|at| value.get(at..at + 1)).unwrap_or(""))
+        }
+        "charCodeAt" => {
+            let at = clamped_index(args)?;
+            Some(Value::Num(
+                at.and_then(|at| value.as_bytes().get(at))
+                    .map_or(f64::NAN, |byte| f64::from(*byte)),
+            ))
+        }
+        "at" => {
+            let at = number_at(args, 0)?.trunc();
+            let at = if at < 0.0 { at + length as f64 } else { at };
+            if at < 0.0 {
+                return Some(Value::Undefined);
+            }
+            value
+                .get(at as usize..at as usize + 1)
+                .map_or(Some(Value::Undefined), text)
+        }
+        "concat" => {
+            let mut whole = value.to_string();
+            for argument in args {
+                whole.push_str(&argument.to_text()?);
+            }
+            text(whole)
+        }
+        "repeat" if one => {
+            let times = number_at(args, 0)?;
+            if times < 0.0 || times * length as f64 > ITEM_LIMIT as f64 {
+                return None;
+            }
+            text(value.repeat(times as usize))
+        }
+        "padStart" | "padEnd" => {
+            let wanted = number_at(args, 0)?;
+            if wanted > ITEM_LIMIT as f64 {
+                return None;
+            }
+            let wanted = wanted.max(0.0) as usize;
+            let filler = match args.get(1) {
+                None | Some(Value::Undefined) => Rc::from(" "),
+                _ => needle(1)?,
+            };
+            if wanted <= length || filler.is_empty() {
+                return text(value);
+            }
+            let padding: String = filler.chars().cycle().take(wanted - length).collect();
+            text(if name == "padStart" {
+                padding + value
+            } else {
+                value.to_string() + &padding
+            })
+        }
+        "split" => {
+            if args.len() > 1 {
+                return None;
+            }
+            let parts: Vec<String> = match args.first() {
+                None | Some(Value::Undefined) => vec![value.to_string()],
+                Some(Value::Str(separator)) if separator.is_empty() => {
+                    value.chars().map(String::from).collect()
+                }
+                Some(Value::Str(separator)) => {
+                    value.split(&**separator).map(String::from).collect()
+                }
+                Some(Value::Regex(pattern)) => {
+                    // A captured group is put into the result; an empty
+                    // match follows its own rules.
+                    if pattern.captures || value.is_empty() {
+                        return None;
+                    }
+                    let mut parts = Vec::new();
+                    let mut from = 0;
+                    for (start, end) in pattern.matches(value, true)? {
+                        if start == end {
+                            return None;
+                        }
+                        parts.push(value.get(from..start)?.to_string());
+                        from = end;
+                    }
+                    parts.push(value.get(from..)?.to_string());
+                    parts
+                }
+                Some(_) => return None,
+            };
+            if parts.len() > ITEM_LIMIT {
+                return None;
+            }
+            let parts: Option<Vec<Value<'a>>> = parts.into_iter().map(text).collect();
+            Some(Value::array(parts?))
+        }
+        "replace" | "replaceAll" if args.len() == 2 => {
+            let matches = match args.first()? {
+                Value::Str(needle) if needle.is_empty() => return None,
+                Value::Str(needle) if name == "replace" => value
+                    .find(&**needle)
+                    .map(|at| (at, at + needle.len()))
+                    .into_iter()
+                    .collect(),
+                Value::Str(needle) => value
+                    .match_indices(&**needle)
+                    .map(|(at, _)| (at, at + needle.len()))
+                    .collect(),
+                Value::Regex(pattern) => {
+                    if name == "replaceAll" && !pattern.global {
+                        return None;
+                    }
+                    if pattern.captures && !matches!(args.get(1), Some(Value::Str(_))) {
+                        return None;
+                    }
+                    pattern.matches(value, pattern.global)?
+                }
+                _ => return None,
+            };
+            let mut whole = String::new();
+            let mut from = 0;
+            for (start, end) in matches {
+                let matched = value.get(start..end)?;
+                whole.push_str(value.get(from..start)?);
+                match args.get(1)? {
+                    Value::Str(template) => whole.push_str(&expanded(template, matched)?),
+                    by @ Value::Func(_) => {
+                        let given = [text(matched)?, Value::Num(start as f64), text(value)?];
+                        whole.push_str(&run.call(by, given.to_vec())?.to_text()?);
+                    }
+                    _ => return None,
+                }
+                from = end;
+            }
+            whole.push_str(value.get(from..)?);
+            text(whole)
+        }
+        _ => None,
+    }
+}
+
+/// A replacement text with `$$` and `$&` read; a group reference is not.
+fn expanded(template: &str, matched: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(at) = rest.find('$') {
+        out.push_str(rest.get(..at)?);
+        match rest.as_bytes().get(at + 1) {
+            Some(b'$') => out.push('$'),
+            Some(b'&') => out.push_str(matched),
+            _ => return None,
+        }
+        rest = rest.get(at + 2..)?;
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+fn is_space(ch: char) -> bool {
+    matches!(ch, ' ' | '\t'..='\r')
+}
+
+fn clamped_index(args: &[Value<'_>]) -> Option<Option<usize>> {
+    if args.is_empty() {
+        return Some(Some(0));
+    }
+    let at = number_at(args, 0)?.trunc();
+    Some((0.0..=1e9).contains(&at).then_some(at as usize))
+}
+
+pub(super) fn array_method<'a>(
+    run: &mut Run<'a>,
+    items: &Rc<Vec<Value<'a>>>,
+    name: &str,
+    args: &[Value<'a>],
+) -> Option<Value<'a>> {
+    let one = args.len() == 1;
+    let mut test = |item: &Value<'a>, at: usize| {
+        let given = vec![
+            item.clone(),
+            Value::Num(at as f64),
+            Value::Arr(items.clone()),
+        ];
+        run.call(args.first()?, given)
+    };
+    match name {
+        "some" | "every" if one => {
+            for (at, item) in items.iter().enumerate() {
+                if test(item, at)?.truthy() == (name == "some") {
+                    return Some(Value::Bool(name == "some"));
+                }
+            }
+            Some(Value::Bool(name == "every"))
+        }
+        "find" | "findIndex" if one => {
+            for (at, item) in items.iter().enumerate() {
+                if test(item, at)?.truthy() {
+                    return Some(if name == "find" {
+                        item.clone()
+                    } else {
+                        Value::Num(at as f64)
+                    });
+                }
+            }
+            Some(if name == "find" {
+                Value::Undefined
+            } else {
+                Value::Num(-1.0)
+            })
+        }
+        "filter" if one => {
+            let mut kept = Vec::new();
+            for (at, item) in items.iter().enumerate() {
+                if test(item, at)?.truthy() {
+                    kept.push(item.clone());
+                }
+            }
+            Some(Value::array(kept))
+        }
+        "map" | "flatMap" if one => {
+            let mut mapped = Vec::new();
+            for (at, item) in items.iter().enumerate() {
+                match test(item, at)? {
+                    Value::Arr(inner) if name == "flatMap" => mapped.extend(inner.iter().cloned()),
+                    value => mapped.push(value),
+                }
+            }
+            (mapped.len() <= ITEM_LIMIT).then(|| Value::array(mapped))
+        }
+        "reduce" => {
+            let mut rest = items.iter().enumerate();
+            let mut total = match args.get(1) {
+                Some(start) => start.clone(),
+                None => rest.next()?.1.clone(),
+            };
+            for (at, item) in rest {
+                total = run.call(
+                    args.first()?,
+                    vec![
+                        total,
+                        item.clone(),
+                        Value::Num(at as f64),
+                        Value::Arr(items.clone()),
+                    ],
+                )?;
+            }
+            Some(total)
+        }
+        "includes" | "indexOf" if one => {
+            let mut at = None;
+            for (index, item) in items.iter().enumerate() {
+                let wanted = args.first()?;
+                let same = (name == "includes" && item.kind() == "number" && item.same(wanted))
+                    || item.strictly_equals(wanted)?;
+                if same {
+                    at = Some(index);
+                    break;
+                }
+            }
+            Some(if name == "includes" {
+                Value::Bool(at.is_some())
+            } else {
+                found(at)
+            })
+        }
+        "join" => {
+            let separator = match args.first() {
+                None | Some(Value::Undefined) => Rc::from(","),
+                Some(Value::Str(separator)) => separator.clone(),
+                Some(_) => return None,
+            };
+            let mut parts = Vec::new();
+            for item in items.iter() {
+                parts.push(if item.nullish() {
+                    String::new()
+                } else {
+                    item.to_text()?
+                });
+            }
+            text(parts.join(&separator))
+        }
+        "slice" => {
+            let from = relative(args, 0, items.len(), 0)?;
+            let to = relative(args, 1, items.len(), items.len())?;
+            Some(Value::array(items.get(from..to.max(from))?.to_vec()))
+        }
+        "at" if one => {
+            let at = number_at(args, 0)?.trunc();
+            let at = if at < 0.0 {
+                at + items.len() as f64
+            } else {
+                at
+            };
+            Some(if at < 0.0 {
+                Value::Undefined
+            } else {
+                items.get(at as usize).cloned().unwrap_or(Value::Undefined)
+            })
+        }
+        "concat" => {
+            let mut joined = items.to_vec();
+            for argument in args {
+                match argument {
+                    Value::Arr(more) => joined.extend(more.iter().cloned()),
+                    other => joined.push(other.clone()),
+                }
+            }
+            (joined.len() <= ITEM_LIMIT).then(|| Value::array(joined))
+        }
+        "toReversed" => Some(Value::array(items.iter().rev().cloned().collect())),
+        "toSorted" => sorted(run, items, args),
+        _ => None,
+    }
+}
+
+/// `sort` on a copy; stable, as JavaScript's is.
+pub(super) fn sorted<'a>(
+    run: &mut Run<'a>,
+    items: &[Value<'a>],
+    args: &[Value<'a>],
+) -> Option<Value<'a>> {
+    if items.len() > 64 || items.iter().any(|item| matches!(item, Value::Undefined)) {
+        return None;
+    }
+    let mut ordered: Vec<Value<'a>> = Vec::new();
+    for item in items {
+        let mut at = ordered.len();
+        while at > 0 {
+            let before = ordered.get(at - 1)?;
+            let after = match args.first() {
+                None | Some(Value::Undefined) => before.to_text()? > item.to_text()?,
+                Some(by) => match run.call(by, vec![before.clone(), item.clone()])? {
+                    Value::Num(order) if !order.is_nan() => order > 0.0,
+                    _ => return None,
+                },
+            };
+            if !after {
+                break;
+            }
+            at -= 1;
+        }
+        ordered.insert(at, item.clone());
+    }
+    Some(Value::array(ordered))
+}
+
+pub(super) fn number_method<'a>(number: f64, name: &str, args: &[Value<'a>]) -> Option<Value<'a>> {
+    match name {
+        "toString" if args.is_empty() => text(Value::Num(number).to_text()?),
+        "toFixed" => {
+            let digits = if args.is_empty() {
+                0.0
+            } else {
+                number_at(args, 0)?
+            };
+            if !(0.0..=10.0).contains(&digits) || !number.is_finite() || number.abs() >= 1e12 {
+                return None;
+            }
+            // The two languages break an exact tie differently.
+            let scaled = number.abs() * 10f64.powi(digits as i32);
+            if (scaled.fract() - 0.5).abs() < 1e-6 {
+                return None;
+            }
+            let shown = format!("{number:.*}", digits as usize);
+            // `-0.001.toFixed(1)` is `-0.0` in both, `(-0).toFixed()` is not.
+            if number == 0.0 && number.is_sign_negative() {
+                return None;
+            }
+            text(shown)
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn builtin_member<'a>(object: &str, name: &str) -> Option<Value<'a>> {
+    let path = super::values::builtin(&format!("{object}.{name}"))?;
+    Some(if path == "Number.MAX_SAFE_INTEGER" {
+        Value::Num(9_007_199_254_740_991.0)
+    } else {
+        Value::Builtin(path)
+    })
+}
+
+pub(super) fn call_builtin<'a>(path: &str, args: &[Value<'a>]) -> Option<Value<'a>> {
+    let first = argument(args, 0);
+    let number = |by: fn(f64) -> f64| Some(Value::Num(by(first.to_number()?)));
+    match path {
+        "Math.min" | "Math.max" => {
+            let mut best: Option<f64> = None;
+            for argument in args {
+                let Value::Num(next) = argument else {
+                    return None;
+                };
+                if next.is_nan() || *next == 0.0 && best == Some(0.0) {
+                    return None;
+                }
+                best = Some(match best {
+                    Some(best) if (path == "Math.min") == (best < *next) => best,
+                    _ => *next,
+                });
+            }
+            best.map(Value::Num)
+        }
+        "Math.abs" => number(f64::abs),
+        "Math.floor" => number(f64::floor),
+        "Math.ceil" => number(f64::ceil),
+        "Math.trunc" => number(f64::trunc),
+        "Math.sign" => number(|value| {
+            if value == 0.0 || value.is_nan() {
+                value
+            } else {
+                value.signum()
+            }
+        }),
+        // Halves go up, and what lands on zero from below is `-0`.
+        "Math.round" => number(|value| {
+            let floor = value.floor();
+            if value - floor >= 0.5 {
+                if floor == -1.0 { -0.0 } else { floor + 1.0 }
+            } else {
+                floor
+            }
+        }),
+        "Number" => Some(Value::Num(if args.is_empty() {
+            0.0
+        } else {
+            first.to_number()?
+        })),
+        "Number.isInteger" => Some(Value::Bool(
+            matches!(first, Value::Num(value) if value.is_finite() && value.fract() == 0.0),
+        )),
+        "Number.isFinite" => Some(Value::Bool(
+            matches!(first, Value::Num(value) if value.is_finite()),
+        )),
+        "Number.isNaN" => Some(Value::Bool(
+            matches!(first, Value::Num(value) if value.is_nan()),
+        )),
+        "isNaN" => Some(Value::Bool(first.to_number()?.is_nan())),
+        "isFinite" => Some(Value::Bool(first.to_number()?.is_finite())),
+        "parseInt" | "Number.parseInt" => {
+            let radix = match args.get(1) {
+                None | Some(Value::Undefined) => None,
+                Some(Value::Num(radix)) if *radix == 10.0 => Some(10),
+                Some(_) => return None,
+            };
+            let shown = first.to_text()?;
+            let shown = shown.trim();
+            let (sign, digits) = match shown.strip_prefix('-') {
+                Some(rest) => (-1.0, rest),
+                None => (1.0, shown.strip_prefix('+').unwrap_or(shown)),
+            };
+            if radix.is_none() && (digits.starts_with("0x") || digits.starts_with("0X")) {
+                return None;
+            }
+            let end = digits
+                .bytes()
+                .position(|byte| !byte.is_ascii_digit())
+                .unwrap_or(digits.len());
+            if end == 0 {
+                return Some(Value::Num(f64::NAN));
+            }
+            Some(Value::Num(sign * digits.get(..end)?.parse::<f64>().ok()?))
+        }
+        "String" => {
+            if args.is_empty() {
+                text("")
+            } else {
+                text(first.to_text()?)
+            }
+        }
+        "Boolean" => Some(Value::Bool(first.truthy())),
+        "Array.isArray" => Some(Value::Bool(matches!(first, Value::Arr(_)))),
+        "Object.keys" | "Object.values" | "Object.entries" => {
+            let Value::Obj(members) = &first else {
+                return None;
+            };
+            // JavaScript moves whole-number names to the front.
+            if members
+                .iter()
+                .any(|(name, _)| name.bytes().all(|byte| byte.is_ascii_digit()))
+            {
+                return None;
+            }
+            let mut listed = Vec::new();
+            for (name, value) in members.iter() {
+                listed.push(match path {
+                    "Object.keys" => text(name)?,
+                    "Object.values" => value.clone(),
+                    _ => Value::array(vec![text(name)?, value.clone()]),
+                });
+            }
+            Some(Value::array(listed))
+        }
+        "Object.freeze" => Some(first),
+        _ => None,
+    }
+}

@@ -1,0 +1,10 @@
+diff --git a/src/m.ts b/src/m.ts
+index 0000000..1111111 100644
+--- a/src/m.ts
++++ b/src/m.ts
+@@ -1,4 +1,4 @@
+ export function f(input: string) {
+   const [s0, ...s] = input.split("?");
+-  return (s0 || "/") + (s.length > 0 ? `?${s.join("?")}` : "");
++  return (s0 || "/") + (s.length > 0 ? `?${s.join("")}` : "");
+ }

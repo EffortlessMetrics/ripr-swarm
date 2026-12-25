@@ -1,0 +1,237 @@
+//! The values the version reader computes with, and the plain conversions
+//! JavaScript applies to them. A conversion that would need more than a
+//! primitive gives `None`, and the reader stops there.
+
+use super::pattern::Pattern;
+use std::rc::Rc;
+
+/// A function of the owner's file or of the test file.
+#[derive(Clone)]
+pub(super) struct Func<'a> {
+    pub(super) params: &'a oxc_ast::ast::FormalParameters<'a>,
+    pub(super) body: &'a oxc_ast::ast::FunctionBody<'a>,
+    /// `(x) => x + 1`: the body is the returned expression.
+    pub(super) expression: bool,
+    pub(super) is_async: bool,
+    /// The frame the function was written in.
+    pub(super) frame: usize,
+}
+
+#[derive(Clone)]
+pub(super) enum Value<'a> {
+    Undefined,
+    Null,
+    Bool(bool),
+    Num(f64),
+    /// ASCII only, so a byte is a UTF-16 unit.
+    Str(Rc<str>),
+    Arr(Rc<Vec<Value<'a>>>),
+    Obj(Rc<Vec<(String, Value<'a>)>>),
+    Regex(Rc<Pattern>),
+    Func(Rc<Func<'a>>),
+    /// A built-in named by its global path: `Math`, `Math.max`, `String`.
+    Builtin(&'static str),
+    /// What an `async` function returned; only `await` reads inside.
+    Promise(Rc<Value<'a>>),
+}
+
+/// The built-ins read by name; anything else unbound is not read.
+const BUILTINS: [&str; 27] = [
+    "Math",
+    "Math.min",
+    "Math.max",
+    "Math.abs",
+    "Math.floor",
+    "Math.ceil",
+    "Math.trunc",
+    "Math.round",
+    "Math.sign",
+    "Number",
+    "Number.isInteger",
+    "Number.isFinite",
+    "Number.isNaN",
+    "Number.parseInt",
+    "Number.MAX_SAFE_INTEGER",
+    "String",
+    "Boolean",
+    "Array",
+    "Array.isArray",
+    "Object",
+    "Object.keys",
+    "Object.values",
+    "Object.entries",
+    "Object.freeze",
+    "isNaN",
+    "isFinite",
+    "parseInt",
+];
+
+pub(super) fn builtin(path: &str) -> Option<&'static str> {
+    BUILTINS.into_iter().find(|name| *name == path)
+}
+
+/// The longest string the reader builds.
+const TEXT_LIMIT: usize = 10_000;
+
+pub(super) fn text<'a>(value: impl AsRef<str>) -> Option<Value<'a>> {
+    let value = value.as_ref();
+    (value.is_ascii() && value.len() <= TEXT_LIMIT).then(|| Value::Str(Rc::from(value)))
+}
+
+impl<'a> Value<'a> {
+    pub(super) fn array(items: Vec<Value<'a>>) -> Self {
+        Value::Arr(Rc::new(items))
+    }
+
+    pub(super) fn truthy(&self) -> bool {
+        match self {
+            Value::Undefined | Value::Null => false,
+            Value::Bool(flag) => *flag,
+            Value::Num(number) => *number != 0.0 && !number.is_nan(),
+            Value::Str(text) => !text.is_empty(),
+            _ => true,
+        }
+    }
+
+    pub(super) fn nullish(&self) -> bool {
+        matches!(self, Value::Undefined | Value::Null)
+    }
+
+    /// Whether the value has an identity a matcher or `===` can see.
+    pub(super) fn has_identity(&self) -> bool {
+        !matches!(
+            self,
+            Value::Undefined | Value::Null | Value::Bool(_) | Value::Num(_) | Value::Str(_)
+        )
+    }
+
+    pub(super) fn kind(&self) -> &'static str {
+        match self {
+            Value::Undefined => "undefined",
+            Value::Bool(_) => "boolean",
+            Value::Num(_) => "number",
+            Value::Str(_) => "string",
+            Value::Func(_) => "function",
+            Value::Builtin(name) if *name != "Math" => "function",
+            _ => "object",
+        }
+    }
+
+    /// `String(value)` of a primitive.
+    pub(super) fn to_text(&self) -> Option<String> {
+        Some(match self {
+            Value::Undefined => "undefined".to_string(),
+            Value::Null => "null".to_string(),
+            Value::Bool(flag) => flag.to_string(),
+            Value::Num(number) => number_text(*number)?,
+            Value::Str(text) => text.to_string(),
+            _ => return None,
+        })
+    }
+
+    /// `Number(value)` of a primitive.
+    pub(super) fn to_number(&self) -> Option<f64> {
+        Some(match self {
+            Value::Undefined => f64::NAN,
+            Value::Null => 0.0,
+            Value::Bool(flag) => f64::from(u8::from(*flag)),
+            Value::Num(number) => *number,
+            Value::Str(text) => {
+                let text = text.trim();
+                let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
+                if text.is_empty() {
+                    0.0
+                } else if digits
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || byte == b'.')
+                    && digits.bytes().any(|byte| byte.is_ascii_digit())
+                    && digits.matches('.').count() <= 1
+                {
+                    text.parse().ok()?
+                } else if digits
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphabetic() || byte == b' ')
+                    && digits != "Infinity"
+                {
+                    f64::NAN
+                } else {
+                    return None;
+                }
+            }
+            _ => return None,
+        })
+    }
+
+    /// The same value for an equality matcher: `Object.is` on primitives and
+    /// member by member below that.
+    pub(super) fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Value::Undefined, Value::Undefined) | (Value::Null, Value::Null) => true,
+            (Value::Bool(a), Value::Bool(b)) => a == b,
+            (Value::Num(a), Value::Num(b)) => {
+                (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits()
+            }
+            (Value::Str(a), Value::Str(b)) => a == b,
+            (Value::Arr(a), Value::Arr(b)) => {
+                a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| a.same(b))
+            }
+            (Value::Obj(a), Value::Obj(b)) => {
+                a.len() == b.len()
+                    && a.iter()
+                        .zip(b.iter())
+                        .all(|((name, a), (other, b))| name == other && a.same(b))
+            }
+            (Value::Promise(a), Value::Promise(b)) => a.same(b),
+            (Value::Builtin(a), Value::Builtin(b)) => a == b,
+            _ => false,
+        }
+    }
+
+    /// `a === b`; `None` when it would compare two identities.
+    pub(super) fn strictly_equals(&self, other: &Self) -> Option<bool> {
+        Some(match (self, other) {
+            (Value::Num(a), Value::Num(b)) => a == b,
+            (a, b) if a.has_identity() && b.has_identity() => return None,
+            (a, b) => a.same(b),
+        })
+    }
+
+    /// The value as the test author would write it, when it is short.
+    pub(super) fn written(&self) -> Option<String> {
+        Some(match self {
+            Value::Str(text)
+                if text.len() <= 40 && !text.contains(['\\', '\n', '\r', '\t', '`']) =>
+            {
+                format!("\"{}\"", text.replace('"', "\\\""))
+            }
+            Value::Arr(items) if items.len() <= 6 => {
+                let items: Option<Vec<String>> = items.iter().map(Value::written).collect();
+                format!("[{}]", items?.join(", "))
+            }
+            Value::Obj(members) if members.is_empty() => "{}".to_string(),
+            Value::Obj(members) if members.len() <= 4 => {
+                let members: Option<Vec<String>> = members
+                    .iter()
+                    .map(|(name, value)| Some(format!("{name}: {}", value.written()?)))
+                    .collect();
+                format!("{{ {} }}", members?.join(", "))
+            }
+            Value::Undefined | Value::Null | Value::Bool(_) | Value::Num(_) => self.to_text()?,
+            _ => return None,
+        })
+    }
+}
+
+/// `String(number)` where Rust and JavaScript print the same digits.
+fn number_text(number: f64) -> Option<String> {
+    let size = number.abs();
+    if number.is_nan() {
+        Some("NaN".to_string())
+    } else if size == 0.0 {
+        Some("0".to_string())
+    } else if (1e-6..1e21).contains(&size) {
+        Some(number.to_string())
+    } else {
+        None
+    }
+}

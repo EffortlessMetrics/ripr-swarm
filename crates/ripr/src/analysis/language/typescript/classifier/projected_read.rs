@@ -171,7 +171,7 @@ fn test_file_only_reads_global(
     source_only_reads_global(&text, name)
 }
 
-fn source_only_reads_global(text: &str, name: &str) -> bool {
+pub(super) fn source_only_reads_global(text: &str, name: &str) -> bool {
     if ['"', '\'', '`']
         .iter()
         .any(|quote| text.contains(&format!("{quote}{name}{quote}")))
@@ -211,7 +211,7 @@ fn source_only_reads_global(text: &str, name: &str) -> bool {
 }
 
 /// The byte offsets of `name` in `code` as a whole identifier.
-fn identifier_offsets(code: &str, name: &str) -> Vec<usize> {
+pub(super) fn identifier_offsets(code: &str, name: &str) -> Vec<usize> {
     let bytes = code.as_bytes();
     code.match_indices(name)
         .map(|(start, _)| start)

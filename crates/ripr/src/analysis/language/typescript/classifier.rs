@@ -14,6 +14,7 @@ use changed_constant::{
 
 mod nullish_param_guard;
 mod projected_read;
+mod unseen_change;
 
 // ── Observation guard (RIPR-SPEC-0098) ───────────────────────────────────────
 
@@ -12357,6 +12358,28 @@ fn classify_resolved_owner_once(
                     key_change: key_change.as_ref(),
                 },
             ));
+    // #18936, #20427, #20428, #20429: the last question before credit. Both
+    // versions of a small function are run on the inputs the strong
+    // assertions write; the same value everywhere is a change none sees.
+    let unseen_by_tested_inputs = || {
+        (context.single_line_replacement && pin_facts.is_empty() && lookup_change.is_none())
+            .then(|| {
+                unseen_change::ts_change_unseen_by_tested_inputs(
+                    line,
+                    line_text,
+                    old_line_text,
+                    owner,
+                    related_candidates,
+                    alias_map,
+                    workspace_root,
+                )
+            })
+            .flatten()
+    };
+    let change_unseen = observation_confirmed
+        .then(unseen_by_tested_inputs)
+        .flatten();
+    let observation_confirmed = observation_confirmed && change_unseen.is_none();
 
     let spread_limitation = if !boundary_witnessed
         && let TsPredicateBoundary::Parsed { left, right, .. } = &predicate_boundary
@@ -12665,6 +12688,8 @@ fn classify_resolved_owner_once(
                 "The changed field is part of an argument passed to a call outside the project, not part of what `{}` returns; an exact assertion on its result passes on both versions when that call is stubbed. Assert the argument the call receives, for example with `toHaveBeenCalledWith`.",
                 owner.name
             )
+        } else if let Some(unseen) = &change_unseen {
+            unseen.clone()
         } else if projected_read_hides_change {
             format!(
                 "Every related assertion reads the result of `{}` through a part read, a rounding or a clamp that gives the same value for the old and the changed code on its literal inputs, so it passes on both versions. Assert the whole returned value, or use an input on which the read part differs.",
@@ -12893,10 +12918,16 @@ fn classify_resolved_owner_once(
             workspace_root,
         )
     {
-        verdict.class = ExposureClass::Exposed;
-        verdict.observe_state = StageState::Yes;
-        verdict.discriminate_state = StageState::Yes;
-        verdict.missing = vec![witness];
+        // #20429: the default applies, and the result can still be the same
+        // for both defaults (`slugify("abc")` for a `lower` flag).
+        if let Some(unseen) = unseen_by_tested_inputs() {
+            verdict.missing = vec![unseen];
+        } else {
+            verdict.class = ExposureClass::Exposed;
+            verdict.observe_state = StageState::Yes;
+            verdict.discriminate_state = StageState::Yes;
+            verdict.missing = vec![witness];
+        }
     }
     // RIPR-SPEC-0246 rule 8: a counted-loop header change that a related test
     // reads only through a mock call count. The ladder's predicate-boundary
@@ -13600,6 +13631,8 @@ fn classify_resolved_owner_once(
         "TypeScript preview adapter: strong oracle found but its literal inputs give the old and the changed code the same value; the assertion does not discriminate the change.".to_string()
     } else if call_argument_field_unobserved {
         "TypeScript preview adapter: strong oracle found but the changed field is passed to a call outside the project; no assertion observes that argument.".to_string()
+    } else if change_unseen.is_some() {
+        "TypeScript preview adapter: strong oracle found but its inputs give the old and the changed code the same value; the assertion does not discriminate the change.".to_string()
     } else if projected_read_hides_change {
         "TypeScript preview adapter: strong oracle found but what it reads of the result is the same for the old and the changed code; the assertion does not discriminate the change.".to_string()
     } else if strongest_strength >= OracleStrength::Strong.rank() {

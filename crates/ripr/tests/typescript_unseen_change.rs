@@ -1,0 +1,860 @@
+//! An exact assertion on an input for which the old and the changed function
+//! return the same value (#18936, #20427, #20428, #20429,
+//! #21000).
+//!
+//! `expect(f("abc")).toBe(false)` runs the changed `["a", "b", "c"].includes(s)`
+//! and still gets the value the old code gave. Such an assertion passes on both
+//! versions and earns no exact credit. An input on which the versions differ
+//! keeps its credit. Every case runs `ripr check`, the production path.
+
+#![cfg(feature = "lang-typescript")]
+
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Workspace(PathBuf);
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String> {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
+    }
+    std::fs::write(&path, contents).map_err(|error| format!("write {}: {error}", path.display()))
+}
+
+/// One edit of `src/m.ts`: `@@` in `source` stands for `old`, then `new`.
+struct Edit {
+    source: &'static str,
+    old: &'static str,
+    new: &'static str,
+}
+
+/// The class of the one finding on the edited line when `src/m.test.ts` is
+/// `test`.
+fn class_of(edit: &Edit, test: &str) -> Result<String, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-ts-unseen-change-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&root).map_err(|error| format!("mkdir {}: {error}", root.display()))?;
+    let workspace = Workspace(root);
+    let root = &workspace.0;
+    let line = edit
+        .source
+        .lines()
+        .position(|line| line.contains("@@"))
+        .ok_or("the source has no edited line")?;
+    let text = edit.source.lines().nth(line).ok_or("no edited line")?;
+    write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
+    write_file(root, "src/m.ts", &edit.source.replace("@@", edit.new))?;
+    write_file(root, "src/m.test.ts", test)?;
+    write_file(
+        root,
+        "change.diff",
+        &format!(
+            "diff --git a/src/m.ts b/src/m.ts\n--- a/src/m.ts\n+++ b/src/m.ts\n@@ -{at} +{at} @@\n-{}\n+{}\n",
+            text.replace("@@", edit.old),
+            text.replace("@@", edit.new),
+            at = line + 1,
+        ),
+    )?;
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args(["check", "--quiet", "--format", "json", "--root"])
+        .arg(root)
+        .arg("--diff")
+        .arg(root.join("change.diff"))
+        .output()
+        .map_err(|error| format!("run ripr: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "ripr check exited with {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let report: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("check output is not JSON ({error})"))?;
+    // Fixture construction: one finding, on the edited line, related to the
+    // test file.
+    let Some([finding]) = report["findings"].as_array().map(Vec::as_slice) else {
+        return Err(format!("expected one finding: {report}"));
+    };
+    if finding["probe"]["line"] != line + 1 || !finding.to_string().contains("src/m.test.ts") {
+        return Err(format!("unexpected finding: {finding}"));
+    }
+    finding["classification"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| format!("no class: {finding}"))
+}
+
+/// Every named case reads `expected`.
+fn assert_class(cases: &[(&str, &Edit, String)], expected: &str) -> Result<(), String> {
+    let misses: Vec<String> = cases
+        .iter()
+        .filter_map(|(name, edit, test)| match class_of(edit, test) {
+            Ok(class) if class == expected => None,
+            Ok(class) => Some(format!("{name}: expected {expected}, got {class}")),
+            Err(error) => Some(format!("{name}: {error}")),
+        })
+        .collect();
+    if misses.is_empty() {
+        Ok(())
+    } else {
+        Err(misses.join("\n"))
+    }
+}
+
+/// A list gains an element.
+const LIST: Edit = Edit {
+    source: r#"export function f(s: string) {
+  return @@;
+}
+"#,
+    old: r#"["a", "b"].includes(s)"#,
+    new: r#"["a", "b", "c"].includes(s)"#,
+};
+
+/// A list of prefixes gains one.
+const PREFIXES: Edit = Edit {
+    source: r#"export function f(s: string) {
+  return @@;
+}
+"#,
+    old: r#"["./", "../"].some((p) => s.startsWith(p))"#,
+    new: r#"["./", "../", ".../"].some((p) => s.startsWith(p))"#,
+};
+
+/// A `replace` after a read of the second argument.
+const OTHER_ARGUMENT: Edit = Edit {
+    source: r#"export function f(s: string, t: string) {
+  return @@;
+}
+"#,
+    old: "t.trim()",
+    new: r#"t.trim().replace(/~/g, "X")"#,
+};
+
+/// A `replace` of spaces after `trim`.
+const TRIMMED: Edit = Edit {
+    source: r#"export function f(s: string) {
+  return @@;
+}
+"#,
+    old: "s.trim()",
+    new: r#"s.trim().replace(/ /g, "_")"#,
+};
+
+/// A `replace` after a one-letter slice.
+const SLICED: Edit = Edit {
+    source: r#"export function f(s: string) {
+  return @@;
+}
+"#,
+    old: "s.slice(0, 1)",
+    new: r#"s.slice(0, 1).replace(/~/g, "X")"#,
+};
+
+/// The list stands behind another operand.
+const GUARDED: Edit = Edit {
+    source: r#"export function f(s: string, t: string) {
+  return @@;
+}
+"#,
+    old: r#"t === "on" && ["a"].includes(s)"#,
+    new: r#"t === "on" && ["a", "c"].includes(s)"#,
+};
+
+/// A bound of one `&&` operand, in a one-line arrow function.
+const ARROW: Edit = Edit {
+    source: r#"export const pick = (x: number, enabled: boolean) => @@;
+"#,
+    old: "x > 5 && enabled",
+    new: "x >= 5 && enabled",
+};
+
+/// The same with a return type.
+const TYPED_ARROW: Edit = Edit {
+    source: r#"export const pick = (x: number, enabled: boolean): boolean => @@;
+"#,
+    old: "x > 5 && enabled",
+    new: "x >= 5 && enabled",
+};
+
+/// The same with the body on the next line.
+const NEXT_LINE: Edit = Edit {
+    source: r#"export const pick = (x: number, enabled: boolean) =>
+  @@;
+"#,
+    old: "x > 5 && enabled",
+    new: "x >= 5 && enabled",
+};
+
+/// The `||` twin.
+const OR: Edit = Edit {
+    source: r#"export const pick = (x: number, enabled: boolean) => @@;
+"#,
+    old: "x > 5 || enabled",
+    new: "x >= 5 || enabled",
+};
+
+/// A function on one line.
+const ONE_LINE: Edit = Edit {
+    source: r#"export function pick(x: number, enabled: boolean) { return @@; }
+"#,
+    old: "x > 5 && enabled",
+    new: "x >= 5 && enabled",
+};
+
+/// An option default read with `??`.
+const NULLISH: Edit = Edit {
+    source: r#"export function slugify(s: string, opts: { sep?: string; lower?: boolean } = {}) {
+  const lower = opts.lower ?? @@;
+  return lower ? s.toLowerCase() : s;
+}
+"#,
+    old: "true",
+    new: "false",
+};
+
+/// A default in a destructured parameter.
+const DESTRUCTURED: Edit = Edit {
+    source: r#"export function slugify(s: string, { lower = @@ }: { lower?: boolean } = {}) {
+  return lower ? s.toLowerCase() : s;
+}
+"#,
+    old: "true",
+    new: "false",
+};
+
+/// A parameter default.
+const PARAMETER: Edit = Edit {
+    source: r#"export function slugify(s: string, lower = @@) {
+  return lower ? s.toLowerCase() : s;
+}
+"#,
+    old: "true",
+    new: "false",
+};
+
+/// A test of two conditions replaced by `true`.
+const ALWAYS_TRUE: Edit = Edit {
+    source: r#"export function f(s: string) {
+  return @@;
+}
+"#,
+    old: "/^x/.test(s) && s.length > 1",
+    new: "true",
+};
+
+/// A separator that only a second `?` shows.
+const JOIN: Edit = Edit {
+    source: r#"export function f(input: string) {
+  const [s0, ...s] = input.split("?");
+  return (s0 || "/") + (s.length > 0 ? `?${@@}` : "");
+}
+"#,
+    old: r#"s.join("?")"#,
+    new: r#"s.join("")"#,
+};
+
+/// `*` replaced by `**`.
+const POWER: Edit = Edit {
+    source: r#"export function f(n: number) {
+  return @@;
+}
+"#,
+    old: "n * 2",
+    new: "n ** 2",
+};
+
+/// A bound in a loop that builds a list.
+const LOOP: Edit = Edit {
+    source: r#"export function f(xs: number[]) {
+  const out: number[] = [];
+  for (const x of xs) {
+    if (@@) out.push(x);
+  }
+  return out;
+}
+"#,
+    old: "x > 1",
+    new: "x > 2",
+};
+
+/// A rewrite with the same result.
+const REWRITE: Edit = Edit {
+    source: r#"export function f(n: number) {
+  return @@;
+}
+"#,
+    old: "n + n",
+    new: "n * 2",
+};
+
+/// A bound inside a callback of `replace`.
+const CALLBACK: Edit = Edit {
+    source: r#"export function f(s: string): string {
+  return s.replace(/[a-z]+/g, (m, offset, all) => {
+    const last = m.length + offset @@ all.length;
+    return last ? m.toUpperCase() : m;
+  });
+}
+"#,
+    old: ">=",
+    new: ">",
+};
+
+/// A bound inside a callback of `filter`.
+const FILTER: Edit = Edit {
+    source: r#"export function f(xs: number[]) {
+  return xs.filter((x) => {
+    const big = x @@ 10;
+    return big;
+  });
+}
+"#,
+    old: ">=",
+    new: ">",
+};
+
+/// A Vitest file with `rest` below its imports.
+fn file(rest: &str) -> String {
+    format!("import {{ expect, it }} from \"vitest\";\n{rest}")
+}
+
+/// #20427: the new text stands in the test, not in an input that activates it.
+#[test]
+fn a_new_alternative_no_input_activates_earns_no_exact_credit() -> Result<(), String> {
+    assert_class(
+        &[
+            (
+                "an input that only contains the element",
+                &LIST,
+                file(
+                    r#"import { f } from "./m";
+it("c", () => { expect(f('abc')).toBe(false); });
+"#,
+                ),
+            ),
+            (
+                "an input with the prefix inside",
+                &PREFIXES,
+                file(
+                    r#"import { f } from "./m";
+it("c", () => { expect(f('a.../x')).toBe(false); });
+"#,
+                ),
+            ),
+            (
+                "the needle in another argument",
+                &OTHER_ARGUMENT,
+                file(
+                    r#"import { f } from "./m";
+it("c", () => { expect(f('a~b', 'c')).toBe('c'); });
+"#,
+                ),
+            ),
+            (
+                "the needle trimmed away",
+                &TRIMMED,
+                file(
+                    r#"import { f } from "./m";
+it("c", () => { expect(f(' a ')).toBe('a'); });
+"#,
+                ),
+            ),
+            (
+                "the needle sliced away",
+                &SLICED,
+                file(
+                    r#"import { f } from "./m";
+it("c", () => { expect(f('a~b')).toBe('a'); });
+"#,
+                ),
+            ),
+            (
+                "the text in an unrelated literal",
+                &PREFIXES,
+                file(
+                    r#"import { f } from "./m";
+it("c", () => { const other = '.../x'; expect(other.length).toBe(5); expect(f('./a')).toBe(true); });
+"#,
+                ),
+            ),
+            (
+                "a false operand",
+                &GUARDED,
+                file(
+                    r#"import { f } from "./m";
+it("c", () => { expect(f('c', 'off')).toBe(false); });
+"#,
+                ),
+            ),
+            (
+                "an input and a result in locals",
+                &LIST,
+                file(
+                    r#"import { f } from "./m";
+it("c", () => { const input = 'abc'; const got = f(input); expect(got).toBe(false); });
+"#,
+                ),
+            ),
+            (
+                "a table",
+                &LIST,
+                file(
+                    r#"import { f } from "./m";
+it.each([["abc", false], ["a", true]])("%s", (input, want) => {
+  expect(f(input)).toBe(want);
+});
+"#,
+                ),
+            ),
+            (
+                "a weaker check of the same call",
+                &LIST,
+                file(
+                    r#"import { f } from "./m";
+it("c", () => { expect(f('abc')).toBe(false); expect(f('abc')).toBeDefined(); });
+"#,
+                ),
+            ),
+        ],
+        "weakly_exposed",
+    )
+}
+
+/// Controls of #20427.
+#[test]
+fn a_new_alternative_an_input_activates_keeps_its_credit() -> Result<(), String> {
+    assert_class(
+        &[
+            (
+                "the element",
+                &LIST,
+                file(
+                    r#"import { f } from "./m";
+it("c", () => { expect(f('c')).toBe(true); });
+"#,
+                ),
+            ),
+            (
+                "the prefix",
+                &PREFIXES,
+                file(
+                    r#"import { f } from "./m";
+it("c", () => { expect(f('.../x')).toBe(true); });
+"#,
+                ),
+            ),
+            (
+                "the needle in the argument",
+                &OTHER_ARGUMENT,
+                file(
+                    r#"import { f } from "./m";
+it("c", () => { expect(f('c', 'a~b')).toBe('aXb'); });
+"#,
+                ),
+            ),
+            (
+                "an inner space",
+                &TRIMMED,
+                file(
+                    r#"import { f } from "./m";
+it("c", () => { expect(f(' a b ')).toBe('a_b'); });
+"#,
+                ),
+            ),
+            (
+                "the needle first",
+                &SLICED,
+                file(
+                    r#"import { f } from "./m";
+it("c", () => { expect(f('~b')).toBe('X'); });
+"#,
+                ),
+            ),
+            (
+                "the literal as the input",
+                &PREFIXES,
+                file(
+                    r#"import { f } from "./m";
+it("c", () => { const other = '.../x'; expect(other.length).toBe(5); expect(f(other)).toBe(true); });
+"#,
+                ),
+            ),
+            (
+                "a true operand",
+                &GUARDED,
+                file(
+                    r#"import { f } from "./m";
+it("c", () => { expect(f('c', 'on')).toBe(true); });
+"#,
+                ),
+            ),
+            (
+                "a local that holds the element",
+                &LIST,
+                file(
+                    r#"import { f } from "./m";
+it("c", () => { const input = 'c'; const got = f(input); expect(got).toBe(true); });
+"#,
+                ),
+            ),
+            (
+                "a table with the element",
+                &LIST,
+                file(
+                    r#"import { f } from "./m";
+it.each([["abc", false], ["c", true]])("%s", (input, want) => {
+  expect(f(input)).toBe(want);
+});
+"#,
+                ),
+            ),
+            (
+                "a weaker check that sees the change",
+                &LIST,
+                file(
+                    r#"import { f } from "./m";
+it("c", () => { expect(f('abc')).toBe(false); expect(f('c')).toBeTruthy(); });
+"#,
+                ),
+            ),
+        ],
+        "exposed",
+    )
+}
+
+/// #20428: the input is the bound and the other operand decides.
+#[test]
+fn a_boundary_another_clause_decides_earns_no_exact_credit() -> Result<(), String> {
+    assert_class(
+        &[
+            (
+                "an arrow function",
+                &ARROW,
+                file(
+                    r#"import { pick } from "./m";
+it("c", () => { expect(pick(5, false)).toBe(false); });
+"#,
+                ),
+            ),
+            (
+                "a return type",
+                &TYPED_ARROW,
+                file(
+                    r#"import { pick } from "./m";
+it("c", () => { expect(pick(5, false)).toBe(false); });
+"#,
+                ),
+            ),
+            (
+                "the body on the next line",
+                &NEXT_LINE,
+                file(
+                    r#"import { pick } from "./m";
+it("c", () => { expect(pick(5, false)).toBe(false); });
+"#,
+                ),
+            ),
+            (
+                "an or",
+                &OR,
+                file(
+                    r#"import { pick } from "./m";
+it("c", () => { expect(pick(5, true)).toBe(true); });
+"#,
+                ),
+            ),
+            (
+                "a one-line function",
+                &ONE_LINE,
+                file(
+                    r#"import { pick } from "./m";
+it("c", () => { expect(pick(5, false)).toBe(false); });
+"#,
+                ),
+            ),
+        ],
+        "weakly_exposed",
+    )
+}
+
+/// Controls of #20428.
+#[test]
+fn a_boundary_that_decides_keeps_its_credit() -> Result<(), String> {
+    assert_class(
+        &[
+            (
+                "an arrow function",
+                &ARROW,
+                file(
+                    r#"import { pick } from "./m";
+it("c", () => { expect(pick(5, true)).toBe(true); });
+"#,
+                ),
+            ),
+            (
+                "a return type",
+                &TYPED_ARROW,
+                file(
+                    r#"import { pick } from "./m";
+it("c", () => { expect(pick(5, true)).toBe(true); });
+"#,
+                ),
+            ),
+            (
+                "the body on the next line",
+                &NEXT_LINE,
+                file(
+                    r#"import { pick } from "./m";
+it("c", () => { expect(pick(5, true)).toBe(true); });
+"#,
+                ),
+            ),
+            (
+                "an or",
+                &OR,
+                file(
+                    r#"import { pick } from "./m";
+it("c", () => { expect(pick(5, false)).toBe(true); });
+"#,
+                ),
+            ),
+            (
+                "a one-line function",
+                &ONE_LINE,
+                file(
+                    r#"import { pick } from "./m";
+it("c", () => { expect(pick(5, true)).toBe(true); });
+"#,
+                ),
+            ),
+            (
+                "both inputs",
+                &ARROW,
+                file(
+                    r#"import { pick } from "./m";
+it("c", () => { expect(pick(5, false)).toBe(false); expect(pick(5, true)).toBe(true); });
+"#,
+                ),
+            ),
+        ],
+        "exposed",
+    )
+}
+
+/// #20429: the omitted option applies and both branches return the input.
+#[test]
+fn a_default_whose_branches_agree_earns_no_exact_credit() -> Result<(), String> {
+    assert_class(
+        &[
+            (
+                "an option",
+                &NULLISH,
+                file(
+                    r#"import { slugify } from "./m";
+it("c", () => { expect(slugify("abc")).toBe("abc"); });
+"#,
+                ),
+            ),
+            (
+                "a destructured option",
+                &DESTRUCTURED,
+                file(
+                    r#"import { slugify } from "./m";
+it("c", () => { expect(slugify("abc")).toBe("abc"); });
+"#,
+                ),
+            ),
+            (
+                "a parameter",
+                &PARAMETER,
+                file(
+                    r#"import { slugify } from "./m";
+it("c", () => { expect(slugify("abc")).toBe("abc"); });
+"#,
+                ),
+            ),
+        ],
+        "weakly_exposed",
+    )
+}
+
+/// Controls of #20429.
+#[test]
+fn a_default_whose_branches_differ_keeps_its_credit() -> Result<(), String> {
+    assert_class(
+        &[
+            (
+                "an option",
+                &NULLISH,
+                file(
+                    r#"import { slugify } from "./m";
+it("c", () => { expect(slugify("Abc")).toBe("abc"); });
+"#,
+                ),
+            ),
+            (
+                "a parameter",
+                &PARAMETER,
+                file(
+                    r#"import { slugify } from "./m";
+it("c", () => { expect(slugify("Abc")).toBe("abc"); });
+"#,
+                ),
+            ),
+        ],
+        "exposed",
+    )
+}
+
+/// #18936: no tested input makes the edit matter.
+#[test]
+fn inputs_that_cannot_tell_the_versions_apart_earn_no_exact_credit() -> Result<(), String> {
+    assert_class(
+        &[
+            (
+                "every row expects true",
+                &ALWAYS_TRUE,
+                file(
+                    r#"import { f } from "./m";
+it("c", () => { expect(f('xa')).toBe(true); });
+"#,
+                ),
+            ),
+            (
+                "one question mark",
+                &JOIN,
+                file(
+                    r#"import { f } from "./m";
+it("c", () => { expect(f('/a?b=1')).toBe('/a?b=1'); });
+"#,
+                ),
+            ),
+            (
+                "two times two",
+                &POWER,
+                file(
+                    r#"import { f } from "./m";
+it("c", () => { expect(f(2)).toBe(4); });
+"#,
+                ),
+            ),
+            (
+                "no item between the bounds",
+                &LOOP,
+                file(
+                    r#"import { f } from "./m";
+it("c", () => { expect(f([1, 3])).toEqual([3]); });
+"#,
+                ),
+            ),
+        ],
+        "weakly_exposed",
+    )
+}
+
+/// Controls of #18936.
+#[test]
+fn an_edit_the_tests_can_tell_or_that_changes_nothing_keeps_its_class() -> Result<(), String> {
+    assert_class(
+        &[
+            (
+                "a row that expects false",
+                &ALWAYS_TRUE,
+                file(
+                    r#"import { f } from "./m";
+it("c", () => { expect(f('xa')).toBe(true);expect(f('a')).toBe(false); });
+"#,
+                ),
+            ),
+            (
+                "two question marks",
+                &JOIN,
+                file(
+                    r#"import { f } from "./m";
+it("c", () => { expect(f('/a?b=1?c')).toBe('/a?b=1?c'); });
+"#,
+                ),
+            ),
+            (
+                "three times three",
+                &POWER,
+                file(
+                    r#"import { f } from "./m";
+it("c", () => { expect(f(3)).toBe(9); });
+"#,
+                ),
+            ),
+            (
+                "a rewrite",
+                &REWRITE,
+                file(
+                    r#"import { f } from "./m";
+it("c", () => { expect(f(3)).toBe(6); });
+"#,
+                ),
+            ),
+        ],
+        "exposed",
+    )
+}
+
+/// #21000: no match reaches the boundary.
+#[test]
+fn a_boundary_in_a_callback_away_from_the_input_earns_no_exact_credit() -> Result<(), String> {
+    assert_class(
+        &[
+            (
+                "a callback of replace",
+                &CALLBACK,
+                file(
+                    r#"import { f } from "./m";
+it("t", () => { expect(f("a1")).toBe("a1") });
+"#,
+                ),
+            ),
+            (
+                "a callback of filter",
+                &FILTER,
+                file(
+                    r#"import { f } from "./m";
+it("t", () => { expect(f([1, 20])).toEqual([20]) });
+"#,
+                ),
+            ),
+        ],
+        "weakly_exposed",
+    )
+}
+
+/// Control of #21000.
+#[test]
+fn a_boundary_in_a_callback_the_input_reaches_keeps_its_credit() -> Result<(), String> {
+    assert_class(
+        &[(
+            "a callback of replace",
+            &CALLBACK,
+            file(
+                r#"import { f } from "./m";
+it("t", () => { expect(f("1a")).toBe("1A") });
+"#,
+            ),
+        )],
+        "exposed",
+    )
+}

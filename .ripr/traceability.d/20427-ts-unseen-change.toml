@@ -1,0 +1,47 @@
+# Registers the two-version reading (#18936, #20427, #20428, #20429, #21000) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_unseen_change.rs::a_new_alternative_no_input_activates_earns_no_exact_credit",
+  "crates/ripr/tests/typescript_unseen_change.rs::a_new_alternative_an_input_activates_keeps_its_credit",
+  "crates/ripr/tests/typescript_unseen_change.rs::a_boundary_another_clause_decides_earns_no_exact_credit",
+  "crates/ripr/tests/typescript_unseen_change.rs::a_boundary_that_decides_keeps_its_credit",
+  "crates/ripr/tests/typescript_unseen_change.rs::a_default_whose_branches_agree_earns_no_exact_credit",
+  "crates/ripr/tests/typescript_unseen_change.rs::a_default_whose_branches_differ_keeps_its_credit",
+  "crates/ripr/tests/typescript_unseen_change.rs::inputs_that_cannot_tell_the_versions_apart_earn_no_exact_credit",
+  "crates/ripr/tests/typescript_unseen_change.rs::an_edit_the_tests_can_tell_or_that_changes_nothing_keeps_its_class",
+  "crates/ripr/tests/typescript_unseen_change.rs::a_boundary_in_a_callback_away_from_the_input_earns_no_exact_credit",
+  "crates/ripr/tests/typescript_unseen_change.rs::a_boundary_in_a_callback_the_input_reaches_keeps_its_credit",
+]
+fixtures = [
+  "fixtures/typescript_added_alternative_inactive_input",
+  "fixtures/typescript_added_alternative_active_control",
+  "fixtures/typescript_one_line_boundary_other_clause",
+  "fixtures/typescript_one_line_boundary_decides_control",
+  "fixtures/typescript_omitted_default_branches_agree",
+  "fixtures/typescript_omitted_default_branches_differ_control",
+  "fixtures/typescript_unseen_separator_change",
+  "fixtures/typescript_seen_separator_change_control",
+  "fixtures/typescript_callback_boundary_not_reached",
+  "fixtures/typescript_callback_boundary_reached_control",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier/unseen_change.rs",
+  "crates/ripr/src/analysis/language/typescript/version_run.rs",
+  "crates/ripr/src/analysis/language/typescript/version_run/interpreter.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_added_alternative_inactive_input",
+  "fixtures/typescript_added_alternative_active_control",
+  "fixtures/typescript_one_line_boundary_other_clause",
+  "fixtures/typescript_one_line_boundary_decides_control",
+  "fixtures/typescript_omitted_default_branches_agree",
+  "fixtures/typescript_omitted_default_branches_differ_control",
+  "fixtures/typescript_unseen_separator_change",
+  "fixtures/typescript_seen_separator_change_control",
+  "fixtures/typescript_callback_boundary_not_reached",
+  "fixtures/typescript_callback_boundary_reached_control",
+]

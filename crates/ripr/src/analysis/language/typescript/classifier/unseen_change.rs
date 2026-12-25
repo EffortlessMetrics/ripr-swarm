@@ -1,0 +1,172 @@
+//! Hands a credited finding to `version_run`: does any assertion give
+//! another result on the old owner than on the new one?
+//!
+//! The reading only withdraws credit. It needs one replaced line inside a
+//! plain function, every assertion of every oracle-eligible related test, and test files that leave the built-ins the reading used alone.
+
+use super::{
+    OracleKind, OracleStrength, OwnerKind, Path, TsAliasMap, TypeScriptOwner,
+    TypeScriptRelatedCandidate,
+    projected_read::{identifier_offsets, source_only_reads_global},
+    ts_mask_literals_and_comments, unshadowed_owner_namespace_receivers,
+};
+use crate::analysis::language::typescript::version_run::{
+    Observed, ObservingFile, OwnerVersions, change_is_unseen,
+};
+use std::ops::Range;
+
+/// Matchers that compare arrays and objects by content, so equal content on
+/// both versions is the same outcome.
+const CONTENT_MATCHERS: [&str; 8] = [
+    "toEqual",
+    "toStrictEqual",
+    "toMatchObject",
+    "toHaveLength",
+    "toHaveProperty",
+    "deepEqual",
+    "deepStrictEqual",
+    "toMatchInlineSnapshot",
+];
+
+/// The sentence for a change that no related assertion can see.
+pub(super) fn ts_change_unseen_by_tested_inputs(
+    line: usize,
+    line_text: &str,
+    old_line_text: Option<&str>,
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Option<String> {
+    let root = workspace_root?;
+    if !matches!(
+        owner.owner_kind,
+        OwnerKind::Function | OwnerKind::ArrowFunction
+    ) {
+        return None;
+    }
+    let versions = owner_versions(line, line_text, old_line_text?, owner, root)?;
+    let mut files: Vec<ObservingFile> = Vec::new();
+    for candidate in candidates {
+        if !candidate.relation.uses_oracle() {
+            continue;
+        }
+        let test = candidate.test;
+        for assertion in &test.assertions {
+            // Any other strong kind (a mock call, an error) is not a returned
+            // value. A weaker assertion can still fail on one version alone,
+            // so it is read as well.
+            if assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+                && !matches!(
+                    assertion.oracle_kind,
+                    OracleKind::ExactValue | OracleKind::WholeObjectEquality
+                )
+            {
+                return None;
+            }
+            // An expected side that is not written down can move with the
+            // edit.
+            let moves = |text: &Option<String>| {
+                text.as_deref()
+                    .map(ts_mask_literals_and_comments)
+                    .is_some_and(|text| !identifier_offsets(&text, &owner.name).is_empty())
+            };
+            if assertion.has_dynamic_matcher_arg
+                || moves(&assertion.expected_value_or_variant)
+                || moves(&assertion.dynamic_expected_text)
+            {
+                return None;
+            }
+            let observed = Observed {
+                text: assertion.observed_expression.clone()?,
+                start: assertion.observed_start,
+                by_content: CONTENT_MATCHERS.contains(&assertion.matcher.as_str()),
+            };
+            match files.iter_mut().find(|file| file.path == test.file) {
+                Some(file) => file.observed.push(observed),
+                None => files.push(ObservingFile {
+                    path: test.file.clone(),
+                    source: analyzed_source(root, &test.file)?,
+                    receivers: unshadowed_owner_namespace_receivers(
+                        test,
+                        owner,
+                        alias_map,
+                        workspace_root,
+                    ),
+                    observed: vec![observed],
+                }),
+            }
+        }
+    }
+    let test_sources: Vec<String> = files.iter().map(|file| file.source.clone()).collect();
+    let unseen = change_is_unseen(versions, files)?;
+    if unseen.globals.iter().any(|global| {
+        test_sources
+            .iter()
+            .any(|source| !source_only_reads_global(source, global))
+    }) {
+        return None;
+    }
+    let example = match unseen.example {
+        Some(example) => format!(
+            " For example, `{}` gives `{}` before the change and `{}` after it.",
+            example.call, example.before, example.after
+        ),
+        None => String::new(),
+    };
+    Some(format!(
+        "Every related assertion calls `{}` with inputs on which the old and the changed code return the same value, so it passes on both versions. Add an input on which the two versions differ.{example}",
+        owner.name
+    ))
+}
+
+/// The text the analysis read `file` as.
+fn analyzed_source(root: &Path, file: &Path) -> Option<String> {
+    crate::analysis::committed_source::read_source_bytes(root, file)
+        .ok()
+        .flatten()
+        .and_then(super::super::decode_source_bytes)
+}
+
+/// The owner's file with the changed line, and with the old line in its
+/// place.
+fn owner_versions(
+    line: usize,
+    line_text: &str,
+    old_line_text: &str,
+    owner: &TypeScriptOwner,
+    root: &Path,
+) -> Option<OwnerVersions> {
+    let new_source = analyzed_source(root, &owner.file)?;
+    let mut start = 0;
+    let mut current = None;
+    for (at, text) in new_source.split_inclusive('\n').enumerate() {
+        if at + 1 == line {
+            current = Some(text.trim_end_matches(['\r', '\n']));
+            break;
+        }
+        start += text.len();
+    }
+    let current = current?;
+    if current.trim() != line_text.trim() {
+        return None;
+    }
+    let end = start + current.len();
+    let old = old_line_text.trim_end_matches(['\r', '\n']);
+    let old_source = format!(
+        "{}{old}{}",
+        new_source.get(..start)?,
+        new_source.get(end..)?
+    );
+    let span = |length: usize| -> Option<Range<u32>> {
+        Some(u32::try_from(start).ok()?..u32::try_from(start + length).ok()?)
+    };
+    Some(OwnerVersions {
+        file: owner.file.clone(),
+        name: owner.name.clone(),
+        old_line: span(old.len())?,
+        new_line: span(current.len())?,
+        old_source,
+        new_source,
+    })
+}
