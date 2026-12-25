@@ -1790,13 +1790,22 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
             // so it never grants credit here.
             let trimmed = operand.trim();
             let called = trimmed.strip_suffix(".await").unwrap_or(trimmed);
+            let mut path_qualified = false;
             let (receiver, arguments) = match self_type.filter(|_| current_fold.has_receiver()) {
                 Some(self_type) => {
                     let (receiver, arguments) =
                         receiver_call(called, self_type, &owner.name, constructors)?;
                     (Some(receiver), arguments)
                 }
-                None => (None, owner_call_arguments(called, &owner.name)?),
+                // #20204: `app::owner(100)` agrees where `owner(100)` does. The
+                // path is not resolved here, so it is only read as agreeing.
+                None => match owner_call_arguments(called, &owner.name) {
+                    Some(arguments) => (None, arguments),
+                    None => {
+                        path_qualified = true;
+                        (None, qualified_owner_call_arguments(called, &owner.name)?)
+                    }
+                },
             };
             let changed =
                 current_fold.at(receiver.as_ref(), &current_fold.call_values(&arguments)?)?;
@@ -1807,11 +1816,13 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
                 CallReading::Agrees(call)
             } else {
                 // Only a bare call's scalar is read as separating. A
-                // receiver call, a record argument (#14840) or a tuple that
-                // differs stays unread, so the #15272 readings grant nothing.
+                // receiver call, a path-qualified call (#20204), a record
+                // argument (#14840) or a tuple that differs stays unread, so
+                // the #15272 readings grant nothing.
                 match (changed, &receiver) {
                     (Folded::Scalar(changed), None)
-                        if !current_fold.has_record_parameters()
+                        if !path_qualified
+                            && !current_fold.has_record_parameters()
                             && !baseline_fold.has_record_parameters() =>
                     {
                         CallReading::Separates(call, changed)
