@@ -219,7 +219,7 @@ function simpleRecoveryHarness(): {
   };
 }
 
-function recoveryHarness(): {
+function recoveryHarness(isWorkspaceTrusted: () => boolean = () => true): {
   controller: RiprClientController;
   client: FakeClient;
   resolveCalls: number;
@@ -296,7 +296,7 @@ function recoveryHarness(): {
     readFile: async () => undefined,
     runRipr: async () => '',
     writeClipboard: async () => undefined,
-    isWorkspaceTrusted: () => true,
+    isWorkspaceTrusted,
     showInformationMessage: async () => undefined,
     showWarningMessage: async () => undefined,
     showErrorMessage: async () => undefined
@@ -367,6 +367,22 @@ suite('RiprClientController crash recovery (#1744)', () => {
     assert.strictEqual(h.requests.length, 1, 'a stopped server must get no request');
     assert.strictEqual(h.warnings.length, 1);
     assert.ok(h.warnings[0].includes('Run ripr: Restart Server'), h.warnings[0]);
+  });
+
+  test('a crash retry starts no server once the workspace is not trusted (#4001)', async () => {
+    let trusted = true;
+    const h = recoveryHarness(() => trusted);
+    await h.controller.start();
+    assert.strictEqual(h.resolveCalls, 1);
+    const crashed = h.client;
+
+    h.closed();
+    trusted = false;
+    h.pendingRetries.shift()?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.strictEqual(h.resolveCalls, 1, 'an untrusted retry must not resolve a server');
+    assert.strictEqual(h.client, crashed, 'an untrusted retry must not create a client');
+    assert.strictEqual(h.pendingRetries.length, 0, 'an untrusted retry must not schedule another');
   });
 
   test('explicit restart resets the circuit and cancels a stale retry timer', async () => {
