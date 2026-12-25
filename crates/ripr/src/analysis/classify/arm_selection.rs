@@ -846,6 +846,8 @@ mod constant_name;
 mod let_bound_input;
 mod parent_scope;
 use parent_scope::{ParentModule, ParentQuery, TestFileScopes};
+mod workspace_names;
+pub(super) use workspace_names::WorkspaceNameMemos;
 mod literal_payload;
 mod tuple_return;
 pub(in crate::analysis) use guard_entry::{GuardEntry, GuardEntryEvidence, named_integer_bound};
@@ -1066,6 +1068,9 @@ pub(in crate::analysis) struct ArmSelector {
     /// #19659: each related test file's scoped imports and the `use` items of
     /// the module its `use super::*` provably names.
     test_scopes: std::collections::BTreeMap<std::path::PathBuf, TestFileScopes>,
+    /// #20056: every CamelCase name the workspace gives a module, so that
+    /// `use Consts::*` is not read as a glob of an enum's variants.
+    module_names: std::sync::Arc<std::collections::BTreeSet<String>>,
     /// The source of each test file, for the skip list a table loop opens
     /// with (`syntax::skipping_table_column`).
     test_sources: std::collections::BTreeMap<std::path::PathBuf, std::sync::Arc<str>>,
@@ -1174,10 +1179,14 @@ enum PatternHead {
     /// unreadable when it may resolve to a constant (#18857). `literals`
     /// holds a refutable tuple payload of literals and bindings (`Some(0)`),
     /// or an input's all-literal payload, read by `literal_payload` (#17419).
+    /// `path` is the path of a payload-free pattern (`ns::Consts` in
+    /// `ns::Consts::Zed`), which `in_workspace` reads as unreadable when the
+    /// path may lead to a constant (#20056).
     Variant {
         name: String,
         irrefutable: bool,
         bare: bool,
+        path: Option<String>,
         literals: Option<literal_payload::LiteralPayload>,
     },
     /// A tuple pattern or input of two or more components (#17419).
@@ -1600,6 +1609,7 @@ impl ArmSelector {
             owner_file: owner.file.clone(),
             test_imports: None,
             test_scopes: std::collections::BTreeMap::new(),
+            module_names: std::sync::Arc::default(),
             test_sources: std::collections::BTreeMap::new(),
             tuple_namespace_verified: std::collections::BTreeSet::new(),
             tuple_variants: vec![None; tuple_types.len()],
@@ -1637,6 +1647,7 @@ impl ArmSelector {
         test_files: impl IntoIterator<Item = &'a std::path::Path>,
     ) -> Self {
         self = self.with_workspace_packages(&index.package_names);
+        self.module_names = workspace_names::uppercase_modules(index);
         let owner_source = index
             .files()
             .get(&self.owner_file)
@@ -1707,12 +1718,15 @@ impl ArmSelector {
                 }
                 imports
                     .entry(file.to_path_buf())
-                    .or_insert_with(|| flattened_use_paths(&facts.source));
+                    .or_insert_with(|| parent_scope::plain_use_paths(&facts.source));
                 if self.bare_scrutinee_type.is_some() && !self.test_scopes.contains_key(file) {
                     let is_owner_file = file == self.owner_file;
-                    let scopes = TestFileScopes::read(&facts.source, is_owner_file, |depth| {
-                        mounted_modules(index, file, depth, &mut parent_cache)
-                    });
+                    let macro_binds =
+                        |name: &str| workspace_names::macro_may_bind_constant(index, name);
+                    let scopes =
+                        TestFileScopes::read(&facts.source, is_owner_file, &macro_binds, |depth| {
+                            mounted_modules(index, file, depth, &mut parent_cache)
+                        });
                     self.test_scopes.insert(file.to_path_buf(), scopes);
                 }
                 if facts.source.contains("const") || facts.source.contains("static") {
@@ -1757,13 +1771,21 @@ impl ArmSelector {
         // every bare binding as unreadable.
         let macro_may_declare = owner_source
             .is_some_and(|source| may_declare_items_in_owner_scope(source, &self.owner));
+        let module_names = std::sync::Arc::clone(&self.module_names);
         let resolves = |name: &str| {
-            macro_may_declare || owner_source.is_none_or(|source| may_name_constant(source, name))
+            macro_may_declare
+                || owner_source
+                    .is_none_or(|source| may_name_constant_among(source, name, &module_names))
         };
         // #18857: a bare CamelCase name (`Zero =>`) is a constant pattern,
         // compared by value, when a constant of that name is in scope.
         let bare_resolves = |name: &str| {
-            constant_name::bare_name_may_be_constant(owner_source, name, macro_may_declare)
+            constant_name::bare_name_may_be_constant(
+                owner_source,
+                name,
+                macro_may_declare,
+                &module_names,
+            )
         };
         let demote = |heads: &mut Vec<PatternHead>| {
             for head in heads.iter_mut() {
@@ -1838,8 +1860,14 @@ impl ArmSelector {
     /// An uncased pattern name becomes a `Variant` when its qualifier names
     /// the scrutinee's type (by name, or `Self` in that type's own impl) and
     /// the owner's file declares that enum with the name, and `Opaque`
-    /// otherwise. Every other head passes through unchanged.
+    /// otherwise. A CamelCase pattern whose path may lead to a constant is
+    /// `Opaque` too. Every other head passes through unchanged.
     fn resolve_head(&self, head: PatternHead) -> PatternHead {
+        let head = self.without_constant_path(
+            head,
+            self.bare_scrutinee_type.as_deref(),
+            self.declared_variants.as_ref(),
+        );
         let PatternHead::UncasedVariant {
             qualifier,
             name,
@@ -1863,10 +1891,43 @@ impl ArmSelector {
                 name,
                 irrefutable,
                 bare: false,
+                path: None,
                 literals: None,
             }
         } else {
             PatternHead::Opaque
+        }
+    }
+
+    /// `Opaque` for a payload-free pattern that may name a constant, which
+    /// Rust compares by value (#20056): the scrutinee's enum is known to have
+    /// no such variant (`ns::Consts::Zed`, or an associated `Kind::Zed`), or
+    /// the path goes through a module (`consts::Beta`). Any other head is
+    /// returned as it is.
+    fn without_constant_path(
+        &self,
+        head: PatternHead,
+        scrutinee_type: Option<&str>,
+        declared: Option<&std::collections::BTreeSet<String>>,
+    ) -> PatternHead {
+        let PatternHead::Variant {
+            name,
+            path: Some(path),
+            ..
+        } = &head
+        else {
+            return head;
+        };
+        let owner = path.rsplit("::").next().unwrap_or(path);
+        let through_module = self.names_module(owner)
+            || owner.starts_with(|ch: char| ch.is_ascii_lowercase())
+                && Some(owner) != scrutinee_type;
+        if through_module
+            || Self::bare_is_variant_for(scrutinee_type, declared, name) == Some(false)
+        {
+            PatternHead::Opaque
+        } else {
+            head
         }
     }
 
@@ -1881,6 +1942,13 @@ impl ArmSelector {
                     .collect(),
             );
         }
+        let head = self.without_constant_path(
+            head,
+            self.tuple_types.get(index).and_then(|ty| ty.as_deref()),
+            self.tuple_variants
+                .get(index)
+                .and_then(|variants| variants.as_ref()),
+        );
         let PatternHead::UncasedVariant {
             qualifier,
             name,
@@ -1902,6 +1970,7 @@ impl ArmSelector {
                 name,
                 irrefutable,
                 bare: false,
+                path: None,
                 literals: None,
             }
         } else {
@@ -2004,6 +2073,7 @@ impl ArmSelector {
                                 name,
                                 irrefutable,
                                 bare: false,
+                                path: None,
                                 literals: None,
                             },
                             head => head,
@@ -2038,6 +2108,13 @@ impl ArmSelector {
         self.input_import_ambiguous_one(test, input, None)
     }
 
+    /// Whether the workspace gives this path segment to a module, whatever
+    /// its spelling suggests (#20056).
+    fn names_module(&self, segment: &str) -> bool {
+        self.module_names
+            .contains(segment.strip_prefix("r#").unwrap_or(segment))
+    }
+
     fn input_import_ambiguous_one(
         &self,
         test: &TestSummary,
@@ -2052,6 +2129,11 @@ impl ArmSelector {
         else {
             return false;
         };
+        // `Kind::Beta` where the workspace has a module named `Kind` may be
+        // that module's constant (#20056).
+        if input_qualifier(input).is_some_and(|segment| self.names_module(segment)) {
+            return true;
+        }
         // #19656: a bare input named by a `const`/`static` in the test's
         // file (or the owner's, which a `use super::*` brings in) is that
         // constant, compared by value, even when a variant shares its name:
@@ -2066,6 +2148,7 @@ impl ArmSelector {
             return true;
         }
         let bare = input_qualifier(input).is_none();
+        let mut imported_as_variant = false;
         if bare && let Some(paths) = test_imports.get(&test.file) {
             // The file imports the name as a variant of the scrutinee's type
             // (`use demo::Kind::*`, `use demo::Kind::Beta`): a module glob
@@ -2079,7 +2162,10 @@ impl ArmSelector {
                 import.alias.is_none()
                     && (last == "*" || last == name)
                     && scrutinee_type.is_some()
-                    && segments.next() == scrutinee_type
+                    && segments
+                        .next()
+                        .filter(|segment| !self.names_module(segment))
+                        == scrutinee_type
             };
             // #19659: only an import whose scope holds the test counts.
             let scopes = self.test_scopes.get(&test.file);
@@ -2089,13 +2175,16 @@ impl ArmSelector {
                 Some(mut scoped) => scoped.any(imports_as_variant),
                 None => paths.iter().any(imports_as_variant),
             };
+            imported_as_variant = as_variant;
             let module_glob = |with_super: bool| {
                 paths.iter().any(|import| {
                     let mut segments = import.path.rsplit("::");
                     segments.next() == Some("*")
                         && import.alias.is_none()
                         && (with_super || import.path != "super::*")
-                        && !segments.next().is_some_and(is_variant_name)
+                        && !segments.next().is_some_and(|segment| {
+                            is_variant_name(segment) && !self.names_module(segment)
+                        })
                 })
             };
             let bare_is_variant = tuple_index.map_or_else(
@@ -2141,6 +2230,7 @@ impl ArmSelector {
                                     name: &name,
                                     scrutinee_type,
                                     module_glob_counts: declared_is_some && PARENT_MODULE_GLOB,
+                                    module_names: &self.module_names,
                                 },
                             )
                         })
@@ -2170,6 +2260,19 @@ impl ArmSelector {
             let mut segments = import.path.rsplit("::");
             let last = segments.next().unwrap_or("");
             let parent = segments.next();
+            // `use demo::ns::Kind::Beta` through a module named like the enum
+            // imports whatever that module calls `Beta` (#20056). A glob of
+            // the module does not override the enum's own import.
+            if bare
+                && import.alias.is_none()
+                && parent.is_some_and(|segment| self.names_module(segment))
+            {
+                return if last == "*" {
+                    !imported_as_variant
+                } else {
+                    last == lead
+                };
+            }
             match &import.alias {
                 Some(alias) => *alias == lead,
                 None if last == "*" => {
@@ -3073,13 +3176,19 @@ fn pattern_head(alternative: &str) -> PatternHead {
             let literals = payload
                 .filter(|_| !irrefutable)
                 .and_then(|payload| literal_payload::pattern_literal_payload(alternative, payload));
-            variant_head(
+            let mut head = variant_head(
                 qualifier,
                 name,
                 irrefutable,
                 qualifier.is_none() && payload.is_none(),
                 literals,
-            )
+            );
+            if payload.is_none()
+                && let PatternHead::Variant { path, .. } = &mut head
+            {
+                *path = qualifier.map(str::to_string);
+            }
+            head
         }
         None => PatternHead::Opaque,
     }
@@ -3104,6 +3213,7 @@ fn variant_head(
             name: name.to_string(),
             irrefutable,
             bare,
+            path: None,
             literals,
         },
     }
@@ -3249,6 +3359,16 @@ fn catch_all_binding(alternative: &str) -> Option<&str> {
 /// bring in any name. A glob of an enum's variants (`use Rule::*`) does
 /// not count: Rust variants are CamelCase.
 pub(in crate::analysis) fn may_name_constant(source: &str, name: &str) -> bool {
+    may_name_constant_among(source, name, &std::collections::BTreeSet::new())
+}
+
+/// [`may_name_constant`], with the CamelCase names the workspace gives a
+/// module: a glob of one is a module glob (#20056).
+fn may_name_constant_among(
+    source: &str,
+    name: &str,
+    module_names: &std::collections::BTreeSet<String>,
+) -> bool {
     if declares_constant(source, name) {
         return true;
     }
@@ -3259,7 +3379,10 @@ pub(in crate::analysis) fn may_name_constant(source: &str, name: &str) -> bool {
             Some(alias) => alias == name,
             // `super::*` is judged on the parse below.
             None if last == "*" => {
-                import.path != "super::*" && !segments.next().is_some_and(is_variant_name)
+                import.path != "super::*"
+                    && !segments.next().is_some_and(|segment| {
+                        is_variant_name(segment) && !module_names.contains(segment)
+                    })
             }
             None => last == name,
         }
@@ -4062,11 +4185,20 @@ struct ParentCache {
 type FileDeclarations = std::rc::Rc<Option<(ParentModule, Vec<parent_scope::MountedDeclaration>)>>;
 
 impl ParentCache {
-    fn declarations(&mut self, path: &std::path::Path, source: &str) -> FileDeclarations {
+    fn declarations(
+        &mut self,
+        index: &crate::analysis::rust_index::RustIndex,
+        path: &std::path::Path,
+        source: &str,
+    ) -> FileDeclarations {
         std::rc::Rc::clone(
             self.declarations
                 .entry(path.to_path_buf())
-                .or_insert_with(|| std::rc::Rc::new(ParentModule::file_declarations(source))),
+                .or_insert_with(|| {
+                    std::rc::Rc::new(ParentModule::file_declarations(source, &|name| {
+                        workspace_names::macro_may_bind_constant(index, name)
+                    }))
+                }),
         )
     }
 }
@@ -4129,7 +4261,7 @@ fn mounted_parent_by_search(
         if candidate_path == file || !facts.source.contains("mod ") {
             continue;
         }
-        let declarations = cache.declarations(candidate_path, &facts.source);
+        let declarations = cache.declarations(index, candidate_path, &facts.source);
         let Some((_, declarations)) = declarations.as_ref() else {
             continue;
         };
@@ -4277,7 +4409,7 @@ fn mounted_parent_from_provenance(
         Some(cached) => cached.clone(),
         None => {
             let found = index.files().get(&edge.parent).and_then(|facts| {
-                let declarations = cache.declarations(&edge.parent, &facts.source);
+                let declarations = cache.declarations(index, &edge.parent, &facts.source);
                 let (root, declarations) = declarations.as_ref().as_ref()?;
                 let scopes =
                     ParentModule::declaring_scopes(declarations, &edge.declaration, edge.line)
