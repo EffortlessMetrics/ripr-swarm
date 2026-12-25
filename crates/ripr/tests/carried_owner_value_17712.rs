@@ -763,3 +763,350 @@ fn an_operator_keeps_the_reading_of_its_own_observer() -> Result<(), String> {
     }
     Ok(())
 }
+
+const WRAPPED: Change = Change {
+    lib: "pub fn over(q: u32) -> u32 {\n    if q >= 100 { q - 10 } else { q }\n}\n",
+    old: "if q > 100",
+    new: "if q >= 100",
+    family: "predicate",
+};
+
+const WRAPPER: &str = "pub fn w(q: u32) -> u32 {\n    over(q)\n}\n";
+
+/// `w` returns the changed function's result untouched, so an operand that
+/// holds `w`'s value holds the change.
+#[test]
+fn an_operand_that_holds_a_forwarding_wrappers_value_is_credited() -> Result<(), String> {
+    let rows: &[Row] = &[
+        (
+            "some",
+            WRAPPER,
+            SUPER,
+            "assert_eq!(Some(w(100)), Some(90));",
+        ),
+        (
+            "ok",
+            WRAPPER,
+            SUPER,
+            "assert_eq!(Ok::<u32, ()>(w(100)), Ok(90));",
+        ),
+        ("tuple", WRAPPER, SUPER, "assert_eq!((w(100), 7), (90, 7));"),
+        (
+            "tuple_pos",
+            WRAPPER,
+            SUPER,
+            "assert_eq!((w(100), 7).0, 90);",
+        ),
+        ("arr", WRAPPER, SUPER, "assert_eq!([w(100), 7][0], 90);"),
+        ("cast", WRAPPER, SUPER, "assert_eq!(w(100) as u64, 90);"),
+        (
+            "u64from",
+            WRAPPER,
+            SUPER,
+            "assert_eq!(u64::from(w(100)), 90);",
+        ),
+        (
+            "strg",
+            WRAPPER,
+            SUPER,
+            "assert_eq!(w(100).to_string(), \"90\");",
+        ),
+        (
+            "fmt",
+            WRAPPER,
+            SUPER,
+            "assert_eq!(format!(\"{}\", w(100)), \"90\");",
+        ),
+        (
+            "two_hops",
+            "fn i(q: u32) -> u32 {\n    over(q)\n}\npub fn w(q: u32) -> u32 {\n    i(q)\n}\n",
+            SUPER,
+            "assert_eq!(Some(w(100)), Some(90));",
+        ),
+        (
+            "mid_hop",
+            "pub fn i(q: u32) -> u32 {\n    over(q)\n}\npub fn w(q: u32) -> u32 {\n    i(q)\n}\n",
+            SUPER,
+            "assert_eq!(Some(i(100)), Some(90));",
+        ),
+        (
+            "method",
+            "pub struct M;\nimpl M {\n    pub fn w(&self, q: u32) -> u32 {\n        over(q)\n    }\n}\n",
+            SUPER,
+            "let m = M;\n        assert_eq!(Some(m.w(100)), Some(90));",
+        ),
+        (
+            "p_shift_arg",
+            "pub fn w(q: u32) -> u32 {\n    over(q + 1)\n}\n",
+            SUPER,
+            "assert_eq!(Some(w(99)), Some(90));",
+        ),
+        ("plus1", WRAPPER, SUPER, "assert_eq!(w(100) + 1, 91);"),
+        (
+            "plus_letlet",
+            WRAPPER,
+            SUPER,
+            "let z = 1;\n        let y = z + 1;\n        assert_eq!(w(100) + y, 92);",
+        ),
+        (
+            "plus_const",
+            WRAPPER,
+            SUPER,
+            "const Z: u32 = 1;\n        assert_eq!(w(100) + Z, 91);",
+        ),
+        (
+            "minus_paren",
+            WRAPPER,
+            SUPER,
+            "assert_eq!(w(100) - (2 + 3), 85);",
+        ),
+        (
+            "mut_ok",
+            WRAPPER,
+            SUPER,
+            "let mut a = 0;\n        a += 90;\n        assert_eq!(Some(w(100)), Some(a));",
+        ),
+        (
+            "mut_loop",
+            WRAPPER,
+            SUPER,
+            "let mut a = 0;\n        for _ in 0..90 {\n            a = a + 1;\n        }\n        assert_eq!((w(100), 1), (a, 1));",
+        ),
+    ];
+    assert_rows(&WRAPPED, true, rows)
+}
+
+/// A hidden difference (`m_`), the value on both sides (`let_`, `mut_`,
+/// `lpush`), a same-named rival of the wrapper (`r_`) and a
+/// wrapper that does not hand the result back (`n_`).
+#[test]
+fn a_wrapper_call_that_does_not_show_the_change_is_refused() -> Result<(), String> {
+    let rows: &[Row] = &[
+        (
+            "m_some_is",
+            WRAPPER,
+            SUPER,
+            "assert_eq!(Some(w(100)).is_some(), true);",
+        ),
+        ("m_tuple1", WRAPPER, SUPER, "assert_eq!((w(100), 7).1, 7);"),
+        ("m_arr1", WRAPPER, SUPER, "assert_eq!([w(100), 7][1], 7);"),
+        (
+            "m_mul",
+            WRAPPER,
+            SUPER,
+            "assert_eq!(Some(w(100) * 0), Some(0));",
+        ),
+        (
+            "m_if",
+            WRAPPER,
+            SUPER,
+            "assert_eq!(Some(if w(100) > 1 { 1 } else { 2 }), Some(1));",
+        ),
+        (
+            "m_other_input",
+            WRAPPER,
+            SUPER,
+            "assert_eq!(Some(w(50)), Some(50));",
+        ),
+        (
+            "m_beside",
+            WRAPPER,
+            SUPER,
+            "let _ = w(100);\n        assert_eq!(Some(w(50)), Some(50));",
+        ),
+        (
+            "m_beside2",
+            WRAPPER,
+            SUPER,
+            "assert_eq!((w(50), 100), (50, 100));",
+        ),
+        (
+            "m_self",
+            WRAPPER,
+            SUPER,
+            "assert_eq!(Some(w(100)), Some(w(100)));",
+        ),
+        (
+            "m_owner_side",
+            WRAPPER,
+            SUPER,
+            "assert_eq!(Some(w(100)), Some(over(100)));",
+        ),
+        (
+            "m_unwrap_or",
+            WRAPPER,
+            SUPER,
+            "assert_eq!(Some(w(100)).map(|_| 1), Some(1));",
+        ),
+        (
+            "r_local_fn",
+            WRAPPER,
+            SUPER,
+            "fn w(q: u32) -> u32 {\n            q - 10\n        }\n        let _ = super::w(100);\n        assert_eq!(Some(w(100)), Some(90));",
+        ),
+        (
+            "r_closure",
+            WRAPPER,
+            SUPER,
+            "let _ = w(100);\n        let w = |q: u32| q - 10;\n        assert_eq!(Some(w(100)), Some(90));",
+        ),
+        (
+            "r_import",
+            "pub fn w(q: u32) -> u32 {\n    over(q)\n}\npub mod other {\n    pub fn w(q: u32) -> u32 {\n        q - 10\n    }\n}\n",
+            "use crate::other::w;",
+            "let _ = crate::w(100);\n        assert_eq!(Some(w(100)), Some(90));",
+        ),
+        (
+            "r_import_as",
+            "pub fn w(q: u32) -> u32 {\n    over(q)\n}\npub mod other {\n    pub fn z(q: u32) -> u32 {\n        q - 10\n    }\n}\n",
+            "use crate::other::z as w;",
+            "let _ = crate::w(100);\n        assert_eq!(Some(w(100)), Some(90));",
+        ),
+        (
+            "r_block_import",
+            "pub fn w(q: u32) -> u32 {\n    over(q)\n}\npub mod other {\n    pub fn z(q: u32) -> u32 {\n        q - 10\n    }\n}\n",
+            SUPER,
+            "let _ = w(100);\n        {\n            use crate::other::z as w;\n            assert_eq!(Some(w(100)), Some(90));\n        }",
+        ),
+        (
+            "r_method_other",
+            "pub struct M;\nimpl M {\n    pub fn w(&self, q: u32) -> u32 {\n        over(q)\n    }\n}\npub struct N;\nimpl N {\n    pub fn w(&self, q: u32) -> u32 {\n        q - 10\n    }\n}\n",
+            SUPER,
+            "let _ = M.w(100);\n        let n = N;\n        assert_eq!(Some(n.w(100)), Some(90));",
+        ),
+        (
+            "r_assoc_other",
+            "pub struct M;\nimpl M {\n    pub fn w(q: u32) -> u32 {\n        over(q)\n    }\n}\npub struct N;\nimpl N {\n    pub fn w(q: u32) -> u32 {\n        q - 10\n    }\n}\n",
+            SUPER,
+            "let _ = M::w(100);\n        assert_eq!(Some(N::w(100)), Some(90));",
+        ),
+        (
+            "r_cfg",
+            "#[cfg(not(test))]\npub fn w(q: u32) -> u32 {\n    over(q)\n}\n#[cfg(test)]\npub fn w(q: u32) -> u32 {\n    q - 10\n}\n",
+            SUPER,
+            "assert_eq!(Some(w(100)), Some(90));",
+        ),
+        (
+            "r_macro",
+            WRAPPER,
+            SUPER,
+            "macro_rules! w {\n            ($q:expr) => { $q - 10 };\n        }\n        let _ = w(100);\n        assert_eq!(Some(w!(100)), Some(90));",
+        ),
+        (
+            "n_drop",
+            "pub fn w(q: u32) -> u32 {\n    let _ = over(q);\n    90\n}\n",
+            SUPER,
+            "assert_eq!(Some(w(100)), Some(90));",
+        ),
+        (
+            "n_const_arm",
+            "pub fn w(q: u32) -> u32 {\n    if q == 100 { return 90; }\n    over(q)\n}\n",
+            SUPER,
+            "assert_eq!(Some(w(100)), Some(90));",
+        ),
+        (
+            "n_mask",
+            "pub fn w(q: u32) -> u32 {\n    over(q).min(1)\n}\n",
+            SUPER,
+            "assert_eq!(Some(w(100)), Some(1));",
+        ),
+        (
+            "n_const_arg",
+            "pub fn w(q: u32) -> u32 {\n    over(50)\n}\n",
+            SUPER,
+            "assert_eq!(Some(w(100)), Some(50));",
+        ),
+        (
+            "n_shift_arg",
+            "pub fn w(q: u32) -> u32 {\n    over(q + 1)\n}\n",
+            SUPER,
+            "assert_eq!(Some(w(100)), Some(91));",
+        ),
+        (
+            "n_rebind",
+            "pub fn w(q: u32) -> u32 {\n    let q = q / 2;\n    over(q)\n}\n",
+            SUPER,
+            "assert_eq!(Some(w(100)), Some(50));",
+        ),
+        (
+            "let_sub",
+            WRAPPER,
+            SUPER,
+            "let a = w(100);\n        assert_eq!(a - w(100), 0);",
+        ),
+        (
+            "let_sub3",
+            WRAPPER,
+            SUPER,
+            "let a = w(100) - 1;\n        assert_eq!(w(100) - a, 1);",
+        ),
+        (
+            "let_div",
+            WRAPPER,
+            SUPER,
+            "let a = w(100);\n        assert_eq!(w(100) / a, 1);",
+        ),
+        (
+            "let_eqside_some",
+            WRAPPER,
+            SUPER,
+            "let a = w(100);\n        assert_eq!(Some(w(100)), Some(a));",
+        ),
+        (
+            "tuple_let",
+            WRAPPER,
+            SUPER,
+            "let a = w(100);\n        assert_eq!((w(100), 1), (a, 1));",
+        ),
+        (
+            "chain_let",
+            WRAPPER,
+            SUPER,
+            "let a = w(100);\n        let b = a;\n        assert_eq!(w(100) - b, 0);",
+        ),
+        (
+            "mut_let",
+            WRAPPER,
+            SUPER,
+            "let mut a = 0;\n        a += w(100);\n        assert_eq!(w(100) - a, 0);",
+        ),
+        (
+            "mut_eq",
+            WRAPPER,
+            SUPER,
+            "let mut a = 0;\n        a += w(100);\n        assert_eq!(Some(w(100)), Some(a));",
+        ),
+        (
+            "fnlet",
+            WRAPPER,
+            SUPER,
+            "let g = |q| w(q);\n        let a = g(100);\n        assert_eq!(w(100) - a, 0);",
+        ),
+        (
+            "fnother",
+            WRAPPER,
+            SUPER,
+            "fn o() -> u32 {\n            super::w(100)\n        }\n        assert_eq!(w(100) - o(), 0);",
+        ),
+        (
+            "lpush",
+            WRAPPER,
+            SUPER,
+            "let mut v = Vec::new();\n        v.push(w(100));\n        assert_eq!(w(100) - v[0], 0);",
+        ),
+        (
+            "lpush_eq",
+            WRAPPER,
+            SUPER,
+            "let mut v = Vec::new();\n        v.push(w(100));\n        assert_eq!(Some(w(100)), Some(v[0]));",
+        ),
+        (
+            "mul0var",
+            WRAPPER,
+            SUPER,
+            "let z = 0;\n        assert_eq!(w(100) * z, 0);",
+        ),
+        ("shr", WRAPPER, SUPER, "assert_eq!(w(100) >> 7, 0);"),
+    ];
+    assert_rows(&WRAPPED, false, rows)
+}

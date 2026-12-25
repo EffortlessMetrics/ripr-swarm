@@ -14,6 +14,7 @@ fn entry<'a>(
         chain,
         test_activation: rows,
         entry_admitted: &|_, _| true,
+        entry_carried: &|_, _| false,
         entry_loan: &|_, _| None,
     })
 }

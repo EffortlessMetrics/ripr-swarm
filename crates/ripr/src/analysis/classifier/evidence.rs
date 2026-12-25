@@ -2206,6 +2206,33 @@ impl ClassifiedProbeEvidence {
                 crate::analysis::classify::ArmFloatChange::read(context.probe, owner, old_line)
             });
         let default_receivers = std::cell::OnceCell::new();
+        // #17712: the wrappers whose result is the owner's own. The test must
+        // call one by a name that is settled the way the owner's would be.
+        let forwarding_callers = context
+            .owner_fn
+            .zip(context.helper_chain.as_ref())
+            .map(|(owner, chain)| wrapper_operand::forwarding_callers(owner, chain))
+            .unwrap_or_default();
+        let wrapper_carries_owner_value =
+            |test: &TestSummary,
+             assertion: &OracleFact,
+             read_as: crate::analysis::classify::CarriedRead<'_>| {
+                forwarding_callers.iter().any(|wrapper| {
+                    !crate::analysis::classify::test_body_shadows_owner(test, &wrapper.name)
+                        && !cross_package_defeats(test, &wrapper.name)
+                        && crate::analysis::classify::assertion_carries_owner_value(
+                            test,
+                            assertion,
+                            wrapper,
+                            crate::analysis::classify::CarriedRead {
+                                import_is_open: glob_import_defeats(test, &wrapper.name),
+                                ..read_as
+                            },
+                            &std::cell::OnceCell::new(),
+                            context.index,
+                        )
+                })
+            };
         let helper_ignores_argument = |test: &TestSummary, name: &str| {
             context.index.files().get(&test.file).is_some_and(|facts| {
                 crate::analysis::classify::helper_ignores_its_argument(
@@ -2494,6 +2521,7 @@ impl ClassifiedProbeEvidence {
                         )
                     })
                 },
+                wrapper_carries_owner_value: &wrapper_carries_owner_value,
                 value_observer_identity: &|test, assertion| {
                     context.workspace_complete
                         && pin_syntax.admits(test, assertion, context.index)
@@ -3123,6 +3151,13 @@ impl ClassifiedProbeEvidence {
                     )
                 })
         };
+        let entry_carried = |test: &TestSummary, assertion: &OracleFact| {
+            wrapper_carries_owner_value(
+                test,
+                assertion,
+                crate::analysis::classify::CarriedRead::default(),
+            )
+        };
         let returned_boundary_input = returned_comparison.as_ref().map(|probe| {
             activation_and_boundary_input(
                 probe,
@@ -3422,6 +3457,7 @@ impl ClassifiedProbeEvidence {
                         chain,
                         test_activation: &one_test_activation,
                         entry_admitted: &entry_admitted,
+                        entry_carried: &entry_carried,
                         entry_loan: &entry_loan,
                     }),
                 context.index,

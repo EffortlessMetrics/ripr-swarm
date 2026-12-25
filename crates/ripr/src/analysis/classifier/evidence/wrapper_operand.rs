@@ -15,7 +15,7 @@
 
 use crate::analysis::classify::{HelperChain, chain_forwards_owner_result};
 use crate::analysis::extract::mask_comments_and_strings;
-use crate::analysis::facts::{FunctionSummary, OracleFact, TestSummary};
+use crate::analysis::facts::{FunctionContainer, FunctionSummary, OracleFact, TestSummary};
 use crate::analysis::test_grip_evidence::{OperandFiles, asserted_operand_hides_change};
 
 /// Whether `assertion` compares the result of a wrapper on `chain` only after
@@ -37,4 +37,28 @@ pub(super) fn wrapper_result_is_masked(
     }
     let wrappers: Vec<&FunctionSummary> = chain.hops.iter().map(|hop| &hop.caller).collect();
     asserted_operand_hides_change(owner, &wrappers, change, test, &assertion.text, files)
+}
+
+/// #17712: the callers on `chain` whose own result is the owner's, handed back
+/// by every hop below them. Only a free function or an inherent method is
+/// named: a trait method's call is settled by an impl this chain does not
+/// read.
+pub(super) fn forwarding_callers<'a>(
+    owner: &FunctionSummary,
+    chain: &'a HelperChain,
+) -> Vec<&'a FunctionSummary> {
+    if !chain_forwards_owner_result(&owner.name, chain) {
+        return Vec::new();
+    }
+    chain
+        .hops
+        .iter()
+        .map(|hop| &hop.caller)
+        .filter(|caller| {
+            matches!(
+                caller.item.container,
+                FunctionContainer::Free | FunctionContainer::Inherent { .. }
+            )
+        })
+        .collect()
 }

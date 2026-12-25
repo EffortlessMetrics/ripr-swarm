@@ -337,6 +337,9 @@ pub(in crate::analysis) struct WrapperEntryPairing<'a> {
     pub(in crate::analysis) test_activation: TestActivation<'a>,
     /// Independently establish the entry result and expected operand.
     pub(in crate::analysis) entry_admitted: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// Whether a compared operand holds the value of a forwarding entry's
+    /// call without being that call (`Some(entry(10))`, #17712).
+    pub(in crate::analysis) entry_carried: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// The check helper an admitted assertion is borrowed from, without the
     /// owner-call identity gate of `helper_loan`: a method-hop chain's
     /// asserting entry (#9329) reaches the owner through the method, so the
@@ -667,11 +670,20 @@ fn test_pairs_boundary_input_with_oracle(
             // a wrapper's.
             || (assertion_is_discriminating(assertion)
                 && forwarding_entry.is_some_and(|(name, entry)| {
-                    ((chain_forwards_owner_result(&owner.name, entry.chain)
+                    let admitted = ((chain_forwards_owner_result(&owner.name, entry.chain)
                         && ((entry.entry_admitted)(test, assertion)
                             || mapped_literal_entry_admitted(owner, entry.chain, assertion)))
                         || mapped_enum_entry_admitted(owner, entry.chain, test, assertion, index))
                         && assertion_names_one_entry_call(owner, name, assertion, Some((test, scope)))
+                        || (chain_forwards_owner_result(&owner.name, entry.chain)
+                            && assertion_holds_one_entry_call(
+                                owner,
+                                name,
+                                assertion,
+                                Some((test, scope)),
+                            )
+                            && (entry.entry_carried)(test, assertion));
+                    admitted
                         && assertion_observes_boundary_entry_call(
                             owner,
                             name,
@@ -889,14 +901,25 @@ fn assertion_names_one_entry_call_at_path(
             }
         })
     });
+    whole_entry && assertion_holds_one_entry_call(owner, entry, assertion, test)
+}
+
+/// The assertion holds one call of the chain's entry, with whole arguments,
+/// anywhere in its subject. What the subject does with the call is another
+/// reader's question.
+fn assertion_holds_one_entry_call(
+    owner: &FunctionSummary,
+    entry: &str,
+    assertion: &OracleFact,
+    test: Option<(&TestSummary, super::argument_fold::FoldScope<'_>)>,
+) -> bool {
     let subject = assertion_subject(&assertion.text);
     let entry_calls = owner_call_argument_lists(&subject, entry);
     // #6780 review round 2: activation binds the first scalar buried in a
     // compound argument (`order_discount(std::cmp::max(10, 50))`,
     // `order_discount(10 * 2)`), so every entry argument must be a whole
     // literal, identifier or path, as on the owner-call path.
-    whole_entry
-        && entry_calls.len() == 1
+    entry_calls.len() == 1
         && entry_calls[0].1.iter().all(|argument| {
             let argument = argument.trim();
             argument_is_activation_fallback_shape(argument)

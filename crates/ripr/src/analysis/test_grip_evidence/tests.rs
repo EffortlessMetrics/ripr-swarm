@@ -27269,6 +27269,7 @@ fn wrapper_only_pairing_rejects_message_and_longer_identifier() -> Result<(), St
                     chain: &chain,
                     test_activation: &rows,
                     entry_admitted: &|_, _| true,
+                    entry_carried: &|_, _| false,
                     entry_loan: &|_, _| None
                 },
                 &|_, _| true,

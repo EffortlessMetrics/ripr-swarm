@@ -8575,16 +8575,53 @@ fn operand_may_carry_method_value(
     words.any(|word| {
         word == method
             || instantiation_sibling::visible_let(word, anchor).is_some_and(|binding| {
+                let carries = |value: &str, scope: &SyntaxNode| {
+                    operand_may_carry_method_value(value, method, scope, depth + 1)
+                };
                 binding.initializer().is_none_or(|value| {
-                    operand_may_carry_method_value(
-                        &value.syntax().text().to_string(),
-                        method,
-                        binding.syntax(),
-                        depth + 1,
-                    )
+                    carries(&value.syntax().text().to_string(), binding.syntax())
                 })
+                    // `let mut total = 0; total += owner(1);`
+                    // or `seen.push(owner(1));`
+                    || values_assigned_to(word, anchor)
+                        .iter()
+                        .any(|value| {
+                            // The local's own earlier value is asked above.
+                            let text = mask_comments_and_strings(&value.text().to_string());
+                            let others = text
+                                .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                                .filter(|other| *other != word)
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            carries(&others, value)
+                        })
             })
     })
+}
+
+/// What the test writes into the local `name`: the right side of every
+/// assignment to it, and the arguments of every method called on it
+/// (`seen.push(owner(1))`).
+fn values_assigned_to(name: &str, anchor: &SyntaxNode) -> Vec<SyntaxNode> {
+    let Some(root) = anchor.ancestors().last() else {
+        return Vec::new();
+    };
+    let is_name =
+        |target: Option<ast::Expr>| target.is_some_and(|target| target.syntax().text() == name);
+    let assigned = root
+        .descendants()
+        .filter_map(ast::BinExpr::cast)
+        .filter(|binary| matches!(binary.op_kind(), Some(ast::BinaryOp::Assignment { .. })))
+        .filter(|binary| is_name(binary.lhs()))
+        .filter_map(|binary| binary.rhs())
+        .map(|value| value.syntax().clone());
+    let handed_in = root
+        .descendants()
+        .filter_map(ast::MethodCallExpr::cast)
+        .filter(|call| is_name(call.receiver()))
+        .filter_map(|call| call.arg_list())
+        .map(|arguments| arguments.syntax().clone());
+    assigned.chain(handed_in).collect()
 }
 
 /// All calls of `method` in this exact assertion must bind the candidate.

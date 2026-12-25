@@ -1307,6 +1307,43 @@ impl CarriedValue<'_> {
         None
     }
 
+    /// Whether `expr` is the same on both versions by its own text: a literal,
+    /// a constant, a plain local bound to such a value, or arithmetic on them.
+    /// A call or a written local may hold the owner's value too, and
+    /// `owner(1) - total` is then zero on both.
+    fn is_steady(&self, expr: &ast::Expr, depth: usize) -> bool {
+        let steady = |inner: Option<ast::Expr>| {
+            depth < 8 && inner.is_some_and(|inner| self.is_steady(&inner, depth + 1))
+        };
+        match expr {
+            ast::Expr::Literal(_) => true,
+            ast::Expr::ParenExpr(inner) => steady(inner.expr()),
+            ast::Expr::PrefixExpr(inner) => steady(inner.expr()),
+            ast::Expr::RefExpr(inner) => steady(inner.expr()),
+            ast::Expr::CastExpr(inner) => steady(inner.expr()),
+            ast::Expr::BinExpr(binary) => steady(binary.lhs()) && steady(binary.rhs()),
+            ast::Expr::PathExpr(path) => {
+                let name = path.syntax().text().to_string();
+                let last = name.rsplit("::").next().unwrap_or_default().trim();
+                if last.starts_with(|first: char| first.is_ascii_uppercase()) {
+                    return true;
+                }
+                match self.visible(&name, path.syntax()) {
+                    Some(VisibleBinding::Let(binding)) => {
+                        let outer = self.scope.replace(binding.syntax().clone());
+                        let limit = self.limit.replace(None);
+                        let held = steady(binding.initializer());
+                        self.scope.replace(outer);
+                        self.limit.replace(limit);
+                        held
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
     /// Whether `expr` may read the same for two different owner values: a
     /// branch on the value, a comparison (`owner(1) == 7` is false for both),
     /// a denied pattern, a narrowing or renamed cast.
@@ -1780,7 +1817,12 @@ impl Reader<'_> {
                 Some(BinaryOp::ArithOp(arith))
                     if !(match arith {
                         ast::ArithOp::Add | ast::ArithOp::Sub | ast::ArithOp::BitXor => {
-                            reach(&lhs) != reach(&rhs)
+                            let steady = |side: &Option<ast::Expr>| {
+                                side.as_ref()
+                                    .zip(self.carried)
+                                    .is_some_and(|(side, carried)| carried.is_steady(side, 0))
+                            };
+                            (reach(&lhs) && steady(&rhs)) || (reach(&rhs) && steady(&lhs))
                         }
                         ast::ArithOp::Mul => {
                             rhs.as_ref().is_some_and(nonzero_integer_literal)
