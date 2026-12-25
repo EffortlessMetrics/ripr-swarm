@@ -148,12 +148,12 @@
 use super::{FunctionFact, FunctionSourceRole, OracleFact, RustIndex, TestFact};
 use crate::analysis::syntax::{
     ForwardedCallbackParam, InvokedCallbackParam, LendableNames, ModuleItemScopes,
-    awaited_wherever_named, call_making_closure_positions, cfg_gated_statement_lines,
-    closure_argument_positions, closure_argument_positions_many, forwarded_callback_params,
-    invoked_callback_params, invoked_callback_params_many, lendable_names, macro_call_columns,
-    module_item_scopes, opaque_callable_param_names, param_never_mentioned,
-    parser_oracles_for_function, parser_oracles_for_functions_many, passes_call_making_closure,
-    passes_call_making_closure_many, visible_module_static_names,
+    ModuleStaticsByFn, awaited_wherever_named, call_making_closure_positions,
+    cfg_gated_statement_lines, closure_argument_positions, closure_argument_positions_many,
+    forwarded_callback_params, invoked_callback_params, invoked_callback_params_many,
+    lendable_names, macro_call_columns, module_item_scopes, module_statics_by_fn,
+    opaque_callable_param_names, param_never_mentioned, parser_oracles_for_function,
+    parser_oracles_for_functions_many, passes_call_making_closure, passes_call_making_closure_many,
 };
 use crate::analysis::workspace::{CargoHarnessVerdict, ManifestInventory};
 use rayon::prelude::*;
@@ -252,6 +252,9 @@ pub(super) fn credit_same_file_assertion_helpers(index: &mut RustIndex) {
         (PathBuf, usize, String),
         Option<Vec<ForwardedCallbackParam>>,
     > = BTreeMap::new();
+    // Per file, the statics each of its functions sees: one parse serves every
+    // test that asks, and the run memo serves the run's later index builds.
+    let mut module_statics: BTreeMap<PathBuf, Option<ModuleStaticsByFn>> = BTreeMap::new();
     let mut forwarded_limits: BTreeMap<(PathBuf, usize, String), ForwardedCallbackLimit> =
         BTreeMap::new();
     prefetch_helper_products(
@@ -460,13 +463,17 @@ pub(super) fn credit_same_file_assertion_helpers(index: &mut RustIndex) {
                     .filter(|call| !callback_names.contains(&call.name))
                     .map(|call| call.name.clone())
                     .collect();
-                let module_statics = index.files().get(&test.file).and_then(|facts| {
-                    visible_module_static_names(&facts.source, helper.start_line, &helper.name)
+                let visible_statics = index.files().get(&test.file).and_then(|facts| {
+                    module_statics
+                        .entry(test.file.clone())
+                        .or_insert_with(|| module_statics_by_fn(&facts.source))
+                        .as_ref()?
+                        .visible_to(helper.start_line, &helper.name)
                 });
                 assertions
                     .into_iter()
                     .filter(|assertion| {
-                        let Some(statics) = module_statics.as_ref() else {
+                        let Some(statics) = visible_statics else {
                             return false;
                         };
                         reads_only_lendable(&assertion.text, &names)
