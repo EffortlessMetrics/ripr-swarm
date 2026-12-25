@@ -168,20 +168,28 @@ pub(super) fn macro_may_bind_constant(index: &RustIndex, name: &str) -> bool {
         .constant_macros
         .get_or_init(|| {
             let mut definitions = BTreeMap::new();
+            let mut renames = Vec::new();
             for facts in index.files().values() {
                 collect_macros(&facts.source, &mut definitions);
+                collect_renames(&facts.source, &mut renames);
             }
             let mut binding: BTreeSet<String> = definitions
                 .iter()
                 .filter(|(_, body)| body.binds)
                 .map(|(name, _)| name.clone())
                 .collect();
-            // A macro that invokes a binding macro binds as well.
+            // A macro that invokes a binding macro binds as well, and so does
+            // a new name for one (`use crate::d as define;`).
             loop {
                 let before = binding.len();
                 for (name, body) in &definitions {
                     if body.invokes.iter().any(|inner| binding.contains(inner)) {
                         binding.insert(name.clone());
+                    }
+                }
+                for (target, alias) in &renames {
+                    if binding.contains(target) {
+                        binding.insert(alias.clone());
                     }
                 }
                 if binding.len() == before {
@@ -191,6 +199,20 @@ pub(super) fn macro_may_bind_constant(index: &RustIndex, name: &str) -> bool {
             binding
         })
         .contains(name)
+}
+
+/// Every `use <path> as <name>` of `source`, as the item's own name and the
+/// new one.
+fn collect_renames(source: &str, renames: &mut Vec<(String, String)>) {
+    if names_after(source, "as").next().is_none() {
+        return;
+    }
+    for import in super::flattened_use_paths(source) {
+        if let Some(alias) = &import.alias {
+            let target = import.path.rsplit("::").next().unwrap_or("");
+            renames.push((plain(target).to_string(), plain(alias).to_string()));
+        }
+    }
 }
 
 /// What the rules of every `macro_rules!` of one name write or accept.

@@ -1531,6 +1531,7 @@ fn a_module_spelled_like_the_enum_in_the_test_is_not_read_as_it() -> Result<(), 
     for (import, input) in [
         ("use demo::ns::Kind::*;", "Beta"),
         ("use demo::ns::Kind::Beta;", "Beta"),
+        ("use demo::ns::Kind::r#Beta;", "Beta"),
         ("use demo::ns::Kind;", "Kind::Beta"),
         ("", "demo::ns::Kind::Beta"),
     ] {
@@ -1589,6 +1590,57 @@ fn an_inline_test_module_in_another_file_sees_its_parents_constant() -> Result<(
     }
     for items in ["use crate::Kind::*;", "use crate::Kind::Beta;\nhelper!();"] {
         assert_exposed(items, &classes(items, 7)?)?;
+    }
+    Ok(())
+}
+
+/// #20056: an arm above the changed one is written as a path to a constant
+/// equal to `Kind::Beta`: through a module, or as an associated constant of
+/// the enum. It takes the test's input, so the changed arm never runs.
+#[test]
+fn an_arm_written_as_a_path_to_a_constant_is_not_ruled_out() -> Result<(), String> {
+    let test = |input: &str, value: u32| {
+        format!(
+            "use demo::*;\n\n#[test]\nfn picks() {{\n    assert_eq!(pick(demo::Kind::{input}), {value});\n}}\n"
+        )
+    };
+    let ns = "pub mod Consts {\n    pub const Zed: crate::Kind = crate::Kind::Beta;\n}\npub const Alpha: crate::Kind = crate::Kind::Beta;\n";
+    for (head, arm) in [
+        ("pub mod ns;\n", "ns::Consts::Zed"),
+        // The constant is spelled like a variant.
+        ("pub mod ns;\n", "ns::Alpha"),
+        (
+            "impl Kind {\n    pub const Zed: Kind = Kind::Beta;\n}\n",
+            "Kind::Zed",
+        ),
+    ] {
+        let classes = module_named_classes(head, arm, "", &test("Beta", 1), ns)?;
+        assert_not_exposed(arm, &classes)?;
+    }
+    for (head, arm) in [
+        ("pub mod ns;\n", "crate::Kind::Alpha"),
+        ("use Kind as K;\n", "K::Alpha"),
+    ] {
+        let classes = module_named_classes(head, arm, "", &test("Beta", 7), ns)?;
+        assert_exposed(arm, &classes)?;
+    }
+    Ok(())
+}
+
+/// #20056: an explicit import of the variant wins over a glob of a module
+/// spelled like a type, whatever that module holds.
+#[test]
+fn an_explicit_variant_import_beside_a_module_glob_keeps_its_reading() -> Result<(), String> {
+    for module in ["CFG", "Cfg"] {
+        let head = format!("pub mod ns;\npub mod {module} {{\n    pub const N: u8 = 1;\n}}\n");
+        let classes = |import: &str| {
+            let outside = format!(
+                "use demo::pick;\nuse demo::{module}::*;\n{import}\n\n#[test]\nfn picks() {{\n    assert_eq!(pick(Beta), 7);\n}}\n"
+            );
+            module_named_classes(&head, "Kind::Alpha", "", &outside, "")
+        };
+        assert_exposed(module, &classes("use demo::Kind::Beta;")?)?;
+        assert_not_exposed(module, &classes("")?)?;
     }
     Ok(())
 }
@@ -1670,6 +1722,7 @@ fn a_macro_from_another_file_may_bind_the_constant_in_the_parent() -> Result<(),
         "crate::d!();",
         "d!();",
         "crate::outer!();",
+        "use crate::d as define;\ndefine!();",
         "crate::pass! { const Beta: Kind = Kind::Alpha; }",
     ] {
         assert_not_exposed(invocation, &classes("", invocation, 1)?)?;

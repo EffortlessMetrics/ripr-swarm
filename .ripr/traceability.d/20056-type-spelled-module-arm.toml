@@ -8,6 +8,8 @@ tests = [
   "crates/ripr/tests/match_arm_bare_input_constant.rs::the_enum_keeps_its_reading_beside_a_module_spelled_like_a_type",
   "crates/ripr/tests/match_arm_bare_input_constant.rs::an_inline_test_module_in_another_file_sees_its_parents_constant",
   "crates/ripr/tests/match_arm_bare_input_constant.rs::a_longer_module_name_or_a_renamed_enum_keeps_the_enum_reading",
+  "crates/ripr/tests/match_arm_bare_input_constant.rs::an_arm_written_as_a_path_to_a_constant_is_not_ruled_out",
+  "crates/ripr/tests/match_arm_bare_input_constant.rs::an_explicit_variant_import_beside_a_module_glob_keeps_its_reading",
   "crates/ripr/tests/match_arm_bare_input_constant.rs::a_macro_from_another_file_may_bind_the_constant_in_the_parent",
 ]
 fixtures = ["fixtures/match_arm_type_spelled_module_constant_not_credited"]

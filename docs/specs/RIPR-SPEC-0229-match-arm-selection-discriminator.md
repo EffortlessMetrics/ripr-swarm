@@ -584,7 +584,17 @@ implies but does not spell out:
   owner's file that may make an arm's name a constant. The answer is by name
   alone: a workspace with both `enum Kind` and `mod Kind` reads neither as the
   enum here, which withholds credit from tests that do pass the variant. A
-  module declared outside the indexed files is still read as a type;
+  module declared outside the indexed files is still read as a type. An
+  explicit import of the variant wins over a glob of such a module;
+- a payload-free pattern written as a path may name a constant too
+  (`ns::Consts::Zed =>`, or an associated `Kind::Zed =>`), which Rust compares
+  by value (#20056). It is not read as a variant when the scrutinee's enum is
+  known and has no variant of that name, or when the segment before the name is
+  a module: a name the workspace gives one, or any lowercase segment other than
+  the scrutinee's type. The constant's value is not resolved, so an arm above
+  the changed one that is written this way withholds credit from a test that
+  does reach the changed arm. A module that re-exports the variants
+  (`kinds::Alpha` with `pub use Kind::*`) loses credit the same way;
 - the module `super` names can bind the input's name too (#19659). A test
   file whose file-root `use super::*` provably names a parent module reads that
   module's own `use` items and `const`/`static` items; a test module inline in
@@ -637,7 +647,8 @@ implies but does not spell out:
   macro and keeps the reading (#20056). The same holds for a parent that
   invokes a macro another workspace file defines (`crate::d!();`), when that
   macro's rules hold a `const`, `static` or `use`, accept an `item` or `tt`
-  fragment, or invoke another macro that does. The module-glob refusal is
+  fragment, or invoke another macro that does. A rename of such a macro
+  (`use crate::d as define;`) counts as the macro. The module-glob refusal is
   conservative:
   `use prelude::*` where `prelude` re-exports the variants, or a glob of a
   workspace module that brings nothing of that name, loses credit for a

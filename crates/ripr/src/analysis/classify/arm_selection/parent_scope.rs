@@ -103,6 +103,17 @@ fn plain(name: &str) -> String {
     name.replace("r#", "")
 }
 
+/// The `use` paths of `source` with every name as it binds.
+pub(super) fn plain_use_paths(source: &str) -> Vec<UsePath> {
+    flattened_use_paths(source)
+        .into_iter()
+        .map(|import| UsePath {
+            path: plain(&import.path),
+            alias: import.alias.as_deref().map(plain),
+        })
+        .collect()
+}
+
 impl ParentModule {
     /// The scopes that declare the out-of-line `mod <name>;` a provenance
     /// edge records, immediate parent first and the file root last. The
@@ -251,14 +262,9 @@ impl ParentModule {
         let mut invoked_macros: Vec<String> = Vec::new();
         for child in scope.children() {
             if let Some(item) = ast::Use::cast(child.clone()) {
-                module.uses.extend(
-                    flattened_use_paths(&item.syntax().text().to_string())
-                        .into_iter()
-                        .map(|import| UsePath {
-                            path: plain(&import.path),
-                            alias: import.alias.as_deref().map(plain),
-                        }),
-                );
+                module
+                    .uses
+                    .extend(plain_use_paths(&item.syntax().text().to_string()));
             } else if let Some(item) = ast::Const::cast(child.clone()) {
                 module
                     .consts
@@ -359,10 +365,7 @@ impl TestFileScopes {
             if let Some(item) = ast::Use::cast(node)
                 && let Some(holder) = item.syntax().parent()
             {
-                items.push((
-                    holder,
-                    flattened_use_paths(&item.syntax().text().to_string()),
-                ));
+                items.push((holder, plain_use_paths(&item.syntax().text().to_string())));
             }
         }
         let is_root = |holder: &SyntaxNode| ast::SourceFile::can_cast(holder.kind());

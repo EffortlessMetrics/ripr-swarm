@@ -9,4 +9,7 @@
   written `ns::Kind::Beta`, and for an arm of the owner that such a module's
   constant names. A parent module that invokes a macro another workspace file
   defines is also not read as binding the variant when that macro may expand to
-  a `const`, a `static` or a `use` (#20056).
+  a `const`, a `static` or a `use`, under its own name or a new one
+  (`use crate::d as define;`). An arm written as a path to a constant
+  (`ns::Zed =>`, or an associated `Kind::Zed =>`) is no longer ruled out as
+  another variant (#20056).

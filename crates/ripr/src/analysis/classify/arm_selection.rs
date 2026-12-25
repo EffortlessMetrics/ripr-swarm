@@ -1179,10 +1179,14 @@ enum PatternHead {
     /// unreadable when it may resolve to a constant (#18857). `literals`
     /// holds a refutable tuple payload of literals and bindings (`Some(0)`),
     /// or an input's all-literal payload, read by `literal_payload` (#17419).
+    /// `path` is the path of a payload-free pattern (`ns::Consts` in
+    /// `ns::Consts::Zed`), which `in_workspace` reads as unreadable when the
+    /// path may lead to a constant (#20056).
     Variant {
         name: String,
         irrefutable: bool,
         bare: bool,
+        path: Option<String>,
         literals: Option<literal_payload::LiteralPayload>,
     },
     /// A tuple pattern or input of two or more components (#17419).
@@ -1714,7 +1718,7 @@ impl ArmSelector {
                 }
                 imports
                     .entry(file.to_path_buf())
-                    .or_insert_with(|| flattened_use_paths(&facts.source));
+                    .or_insert_with(|| parent_scope::plain_use_paths(&facts.source));
                 if self.bare_scrutinee_type.is_some() && !self.test_scopes.contains_key(file) {
                     let is_owner_file = file == self.owner_file;
                     let macro_binds =
@@ -1856,8 +1860,14 @@ impl ArmSelector {
     /// An uncased pattern name becomes a `Variant` when its qualifier names
     /// the scrutinee's type (by name, or `Self` in that type's own impl) and
     /// the owner's file declares that enum with the name, and `Opaque`
-    /// otherwise. Every other head passes through unchanged.
+    /// otherwise. A CamelCase pattern whose path may lead to a constant is
+    /// `Opaque` too. Every other head passes through unchanged.
     fn resolve_head(&self, head: PatternHead) -> PatternHead {
+        let head = self.without_constant_path(
+            head,
+            self.bare_scrutinee_type.as_deref(),
+            self.declared_variants.as_ref(),
+        );
         let PatternHead::UncasedVariant {
             qualifier,
             name,
@@ -1881,10 +1891,43 @@ impl ArmSelector {
                 name,
                 irrefutable,
                 bare: false,
+                path: None,
                 literals: None,
             }
         } else {
             PatternHead::Opaque
+        }
+    }
+
+    /// `Opaque` for a payload-free pattern that may name a constant, which
+    /// Rust compares by value (#20056): the scrutinee's enum is known to have
+    /// no such variant (`ns::Consts::Zed`, or an associated `Kind::Zed`), or
+    /// the path goes through a module (`consts::Beta`). Any other head is
+    /// returned as it is.
+    fn without_constant_path(
+        &self,
+        head: PatternHead,
+        scrutinee_type: Option<&str>,
+        declared: Option<&std::collections::BTreeSet<String>>,
+    ) -> PatternHead {
+        let PatternHead::Variant {
+            name,
+            path: Some(path),
+            ..
+        } = &head
+        else {
+            return head;
+        };
+        let owner = path.rsplit("::").next().unwrap_or(path);
+        let through_module = self.names_module(owner)
+            || owner.starts_with(|ch: char| ch.is_ascii_lowercase())
+                && Some(owner) != scrutinee_type;
+        if through_module
+            || Self::bare_is_variant_for(scrutinee_type, declared, name) == Some(false)
+        {
+            PatternHead::Opaque
+        } else {
+            head
         }
     }
 
@@ -1899,6 +1942,13 @@ impl ArmSelector {
                     .collect(),
             );
         }
+        let head = self.without_constant_path(
+            head,
+            self.tuple_types.get(index).and_then(|ty| ty.as_deref()),
+            self.tuple_variants
+                .get(index)
+                .and_then(|variants| variants.as_ref()),
+        );
         let PatternHead::UncasedVariant {
             qualifier,
             name,
@@ -1920,6 +1970,7 @@ impl ArmSelector {
                 name,
                 irrefutable,
                 bare: false,
+                path: None,
                 literals: None,
             }
         } else {
@@ -2022,6 +2073,7 @@ impl ArmSelector {
                                 name,
                                 irrefutable,
                                 bare: false,
+                                path: None,
                                 literals: None,
                             },
                             head => head,
@@ -2096,6 +2148,7 @@ impl ArmSelector {
             return true;
         }
         let bare = input_qualifier(input).is_none();
+        let mut imported_as_variant = false;
         if bare && let Some(paths) = test_imports.get(&test.file) {
             // The file imports the name as a variant of the scrutinee's type
             // (`use demo::Kind::*`, `use demo::Kind::Beta`): a module glob
@@ -2122,6 +2175,7 @@ impl ArmSelector {
                 Some(mut scoped) => scoped.any(imports_as_variant),
                 None => paths.iter().any(imports_as_variant),
             };
+            imported_as_variant = as_variant;
             let module_glob = |with_super: bool| {
                 paths.iter().any(|import| {
                     let mut segments = import.path.rsplit("::");
@@ -2207,13 +2261,17 @@ impl ArmSelector {
             let last = segments.next().unwrap_or("");
             let parent = segments.next();
             // `use demo::ns::Kind::Beta` through a module named like the enum
-            // imports whatever that module calls `Beta` (#20056).
+            // imports whatever that module calls `Beta` (#20056). A glob of
+            // the module does not override the enum's own import.
             if bare
                 && import.alias.is_none()
-                && (last == "*" || last == lead)
                 && parent.is_some_and(|segment| self.names_module(segment))
             {
-                return true;
+                return if last == "*" {
+                    !imported_as_variant
+                } else {
+                    last == lead
+                };
             }
             match &import.alias {
                 Some(alias) => *alias == lead,
@@ -3118,13 +3176,19 @@ fn pattern_head(alternative: &str) -> PatternHead {
             let literals = payload
                 .filter(|_| !irrefutable)
                 .and_then(|payload| literal_payload::pattern_literal_payload(alternative, payload));
-            variant_head(
+            let mut head = variant_head(
                 qualifier,
                 name,
                 irrefutable,
                 qualifier.is_none() && payload.is_none(),
                 literals,
-            )
+            );
+            if payload.is_none()
+                && let PatternHead::Variant { path, .. } = &mut head
+            {
+                *path = qualifier.map(str::to_string);
+            }
+            head
         }
         None => PatternHead::Opaque,
     }
@@ -3149,6 +3213,7 @@ fn variant_head(
             name: name.to_string(),
             irrefutable,
             bare,
+            path: None,
             literals,
         },
     }
