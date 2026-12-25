@@ -20420,6 +20420,30 @@ omitted when the scope producer is complete, when the mode does not use
 package expansion, or when the change names no Rust files, so healthy schema
 `0.4` documents stay byte-identical.
 
+When Rust is enabled and the inventory analyzed no production Rust file and
+classified no seam (for example a stray `.rs` file with no `Cargo.toml`, only
+tests, examples, build scripts or `xtask/`, or only generated source), the run
+is not a clean result (#20253). `status` stays `complete` (the run finished),
+and `pilot-summary.json` adds `analysis_status: "incomplete"` and an
+`analysis_scope` with `selected_root`, `executed_root`, `limited_scope:
+"no_source_analyzed"`, `rust_file_count` (Rust files found),
+`generated_file_count` and `generated_files` (up to three of the Rust files
+skipped as generated or vendored, leaving out files pilot would not rank anyway,
+such as tests, examples, benches, build scripts and `xtask/`),
+`skipped_by_name_only` (every one of those was skipped for its name alone) and
+an empty `limitations[]`.
+`actionable_seams_total_is_lower_bound` is `true`, and
+`next.after_snapshot_command` and `next.outcome_command` are `null`. The marker
+is omitted when a declined or unreadable Rust file, an incomplete change scope
+or a Python repair card already explains the ranking, and when there is no Rust
+source and another language does. The terminal and Markdown summaries give the
+reason (the generated files, or that none of the Rust files is library or
+program source) and do not say Rust code was checked, including beside another
+language's route. The exit code stays `0`. A source file that was read but has
+no behavior to check is an analyzed scope and keeps the ordinary no-gap close.
+`ripr agent status` reports `pilot_found_no_code_to_analyze` with the same
+reason and offers no next command.
+
 When the inventory's own seam-evidence pass fails (#13340), `pilot-summary.json`
 carries an optional top-level `inventory_evidence_limitations` array, the same
 entries `repo-exposure.json` lists in `limitations[]` (`category`
