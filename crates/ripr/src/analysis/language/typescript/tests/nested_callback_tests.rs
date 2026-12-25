@@ -354,17 +354,18 @@ fn spread_override_needs_an_input_that_lacks_the_field() -> Result<(), String> {
             "const cfg = load();\n  expect(ready(cfg)).toEqual(cfg);",
             ExposureClass::WeaklyExposed,
         ),
-        // With no observed whole-result call the ladder stands (decision 6),
-        // and so it does when the only whole-result assertion is weak.
+        // With no observed whole-result call this rule stands aside
+        // (decision 6), and so it does when the only whole-result assertion is
+        // weak. Running both versions gives `true` twice.
         (
             "spread-member-only",
             "expect(ready({ ok: true }).ok).toBe(true);",
-            ExposureClass::Exposed,
+            ExposureClass::WeaklyExposed,
         ),
         (
             "spread-weak-matcher",
             "expect(ready({ ok: true })).toBeTruthy();\n  expect(ready({ ok: true }).ok).toBe(true);",
-            ExposureClass::Exposed,
+            ExposureClass::WeaklyExposed,
         ),
         (
             "spread-input-spread",
