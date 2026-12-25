@@ -214,8 +214,8 @@ remainder that does not exist:
   finding(s) are base-side evidence, not candidate edit targets.`). Pure
   lower-priority omitted sets keep the single count clause.
 - Byte-identical hidden rows (same location, class, kind, reason,
-  test note and any stub sub-block) collapse into one bullet ending ` (xN)`, where `N` is the
-  number of findings it stands for (#8389), and same-owner rows group as
+  test note and any stub sub-block) collapse into one bullet ending ` (xN)`,
+  where `N` is the number of findings it stands for (#8389), and same-owner rows group as
   described below (#14299). The count line and the `… and N more`
   continuation keep counting findings, not bullets, so no finding disappears
   from the totals; the twenty-row listing cap counts rows.
@@ -234,8 +234,11 @@ with no trailing note keeps its final blank line (#14318).
 with one blank line, and a trailing `Note:` opens directly after it.
 
 A `Hidden:` row prints its reason whole, on one line, with whitespace
-collapsed: it is never cut with `…`, and it has no length limit beyond the
-producer's own text (#20248). The reason is the one the row
+collapsed (#20248). One exception keeps the report bounded: a reason longer
+than 900 characters, which only a very long quoted source expression produces,
+prints its first and last 400 characters around
+`… (<N> characters left out) …`, so the claim and the hedge at its end still
+print. The reason is the one the row
 already named (the static limitation, else the first missing entry, else the
 class's stage summary); the row writes no reason of its own.
 

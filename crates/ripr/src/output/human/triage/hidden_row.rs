@@ -1,6 +1,7 @@
 //! RIPR-SPEC-0122 / #20248: what one `Hidden:` row says after its kind.
 //!
-//! The row prints the producer's reason whole. A test-gap row may add the test
+//! The row prints the producer's reason whole, unless it quotes so much source
+//! that the middle is left out. A test-gap row may add the test
 //! file, when the selected finding does not already name it. The row writes no
 //! reason of its own.
 
@@ -32,6 +33,26 @@ impl std::fmt::Display for HiddenTail {
         };
         write!(f, "reason: {reason}{}", self.note)
     }
+}
+
+/// A reason longer than this quotes a very long source expression: no
+/// producer's own wording comes near it.
+const REASON_LIMIT: usize = 900;
+/// How much of an oversized reason prints from each end.
+const REASON_END: usize = 400;
+
+/// A reason that fits prints as it is. An oversized one keeps its start and
+/// its end, where the producers put the claim and the hedge, and says how much
+/// of the middle it leaves out.
+pub(super) fn without_oversized_middle(reason: String) -> String {
+    let length = reason.chars().count();
+    if length <= REASON_LIMIT {
+        return reason;
+    }
+    let start: String = reason.chars().take(REASON_END).collect();
+    let end: String = reason.chars().skip(length - REASON_END).collect();
+    let left_out = length - 2 * REASON_END;
+    format!("{start} … ({left_out} characters left out) … {end}")
 }
 
 /// `selected` is the finding shown in full above the `Hidden:` list.

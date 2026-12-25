@@ -1809,10 +1809,11 @@ fn hidden_finding_reason(finding: &Finding) -> String {
             ExposureClass::StaticUnknown => &finding.ripr.infect.summary,
         });
     // #20248: whole, on one line. A cut row lost the hedge at its end.
-    super::evidence_lines::plain_default_missing_for(finding, reason)
+    let reason = super::evidence_lines::plain_default_missing_for(finding, reason)
         .split_whitespace()
         .collect::<Vec<_>>()
-        .join(" ")
+        .join(" ");
+    self::hidden_row::without_oversized_middle(reason)
 }
 
 /// The currentness mix of the omitted set. `unresolved_subject` is the

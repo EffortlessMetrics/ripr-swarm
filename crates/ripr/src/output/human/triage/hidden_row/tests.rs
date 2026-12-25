@@ -90,6 +90,32 @@ fn gap_row_beside_the_same_suggested_file_adds_nothing() {
     assert!(row.ends_with("; reason: missing strong oracle"), "{row}");
 }
 
+/// A reason can quote a generated expression of any length. The row keeps the
+/// claim and the hedge around it, and stays bounded.
+#[test]
+fn a_reason_quoting_a_huge_expression_keeps_both_ends() {
+    let start = "The changed boundary compares with `";
+    let end = "`, so whether these tests would notice it is not established.";
+    let row_for = |operand: &str| {
+        let mut finding = sample_finding();
+        finding.missing = vec![format!("{start}{operand}{end}")];
+        row_of(finding)
+    };
+    let row = row_for(&"é".repeat(9_000));
+    let length = 9_000 + start.len() + end.len();
+    assert!(row.contains(&format!("reason: {start}éé")), "{row}");
+    assert!(row.ends_with(&format!("éé{end}")), "{row}");
+    assert!(
+        row.contains(&format!("… ({} characters left out) …", length - 800)),
+        "{row}"
+    );
+    assert!(row.chars().count() < 1_000, "{row}");
+
+    let fits = "x".repeat(900 - start.len() - end.len());
+    assert!(row_for(&fits).ends_with(&format!("reason: {start}{fits}{end}")));
+    assert!(row_for(&format!("{fits}x")).contains("(101 characters left out)"));
+}
+
 /// The digest prints its related test beside its suggested file, so a row on
 /// that related test repeats nothing.
 #[test]
