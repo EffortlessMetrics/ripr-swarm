@@ -4131,9 +4131,13 @@ file and of the files it imports by a relative path, common string, array,
 without look-behind, named groups or back-references, over ASCII text.
 In the test it follows locals, module constants and tables: `for..of`,
 `for..in`, `forEach` and `it.each` run the assertion once for each row, and
-every row must give the same value on both versions. Everything
+every row must give the same value on both versions. A helper that the test
+imports by a relative path runs with the version under test. An assertion
+under an `if`, or below `if (..) return`, counts as run unless the condition
+can be read and keeps it from running on that version. Everything
 else ends the reading and the class stays as it was: an import from a
-package, an imported binding that its module writes to, a row that the test
+package or from another file of the change, an imported binding that its
+module writes to, a row that the test
 writes to, `this`, `new`, `throw`, a clock or random number, module state that is
 written or exported, a test file that mocks the module, rebinds the function
 or replaces a built-in the reading used, an expected side that is not

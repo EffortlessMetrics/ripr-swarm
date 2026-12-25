@@ -46,6 +46,7 @@ export let state = "x-";
 export function change(to: string) {
   state = to;
 }
+export const second = (_first: number, value: number) => value;
 "#;
 
 /// The class of the one finding on the edited line when `src/m.test.ts` is
@@ -435,6 +436,16 @@ export function f(s: string): string {
 "#,
     old: "s",
     new: "s.slice(0, N)",
+};
+
+/// Two numbers joined another way.
+const SUM: Edit = Edit {
+    source: r#"export function f(a: number, b: number) {
+  return @@;
+}
+"#,
+    old: "a + b",
+    new: "a - b",
 };
 
 /// A constant of another module decides.
@@ -1181,6 +1192,21 @@ fn inputs_that_hide_an_edit_in_modules_and_tables_earn_no_exact_credit() -> Resu
                 &CAPTURED,
                 file(&captured("a=1", "a:1")),
             ),
+            (
+                "an assertion no result reaches",
+                &SUM,
+                file(&body("if (r === 99) expect(r).toBe(3);")),
+            ),
+            (
+                "an assertion below a return",
+                &SUM,
+                file(&body("if (r) return;\n  expect(r).toBe(3);")),
+            ),
+            (
+                "a helper that ignores the result",
+                &SUM,
+                file(&body("expect(second(r, 3)).toBe(3);")),
+            ),
         ],
         "weakly_exposed",
     )
@@ -1215,6 +1241,21 @@ fn inputs_that_show_an_edit_in_modules_and_tables_keep_their_credit() -> Result<
                 &CAPTURED,
                 file(&captured("ab", ":")),
             ),
+            (
+                "an assertion the result reaches",
+                &SUM,
+                file(&body("if (r === 3) expect(r).toBe(3);")),
+            ),
+            (
+                "an assertion below a return not taken",
+                &SUM,
+                file(&body("if (!r) return;\n  expect(r).toBe(3);")),
+            ),
+            (
+                "a helper that hands the result on",
+                &SUM,
+                file(&body("expect(second(3, r)).toBe(3);")),
+            ),
         ],
         "exposed",
     )
@@ -1237,6 +1278,13 @@ fn rows(last: &str) -> String {
 fn each(last: &str) -> String {
     format!(
         "import {{ f }} from \"./m\";\nit.each([[\"a\", \"a\"], [\"{last}\", \"b\"]])(\"%s\", (text, want) => {{ expect(f(text)).toBe(want); }});\n"
+    )
+}
+
+/// A test that calls `f(1, 2)` and goes on with `rest`.
+fn body(rest: &str) -> String {
+    format!(
+        "import {{ f }} from \"./m\";\nimport {{ second }} from \"./names\";\nit(\"t\", () => {{\n  const r = f(1, 2);\n  {rest}\n}});\n"
     )
 }
 

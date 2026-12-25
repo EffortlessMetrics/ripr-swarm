@@ -39,6 +39,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     candidates: &[TypeScriptRelatedCandidate<'_>],
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
+    changed_paths: &[PathBuf],
 ) -> Option<String> {
     let root = workspace_root?;
     if !matches!(
@@ -47,7 +48,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     ) {
         return None;
     }
-    let versions = owner_versions(line, line_text, old_line_text?, owner, root)?;
+    let versions = owner_versions(line, line_text, old_line_text?, owner, root, changed_paths)?;
     let mut files: Vec<ObservingFile> = Vec::new();
     for candidate in candidates {
         if !candidate.relation.uses_oracle() {
@@ -138,6 +139,7 @@ fn owner_versions(
     old_line_text: &str,
     owner: &TypeScriptOwner,
     root: &Path,
+    changed_paths: &[PathBuf],
 ) -> Option<OwnerVersions> {
     let new_source = analyzed_source(root, &owner.file)?;
     let mut start = 0;
@@ -170,13 +172,21 @@ fn owner_versions(
         new_line: span(current.len())?,
         old_source,
         new_source,
-        load: imported_file(root.to_path_buf()),
+        load: imported_file(root.to_path_buf(), &owner.file, changed_paths),
     })
 }
 
 /// Finds the project file a relative import names, as the resolver of the
 /// workspace does: the written file, its TypeScript twin, or an index file.
-fn imported_file(root: PathBuf) -> Load {
+/// The old text of another file of the change is not known here, so an import
+/// of one is not followed.
+fn imported_file(root: PathBuf, owner: &Path, changed_paths: &[PathBuf]) -> Load {
+    let known = !changed_paths.is_empty();
+    let changed: Vec<String> = changed_paths
+        .iter()
+        .filter(|path| path.as_path() != owner)
+        .map(|path| normalized_path(path))
+        .collect();
     Box::new(move |importer, specifier| {
         let parts = resolve_relative_specifier(importer, specifier)?;
         let named: PathBuf = parts.iter().collect();
@@ -192,7 +202,9 @@ fn imported_file(root: PathBuf) -> Load {
                 // The TypeScript source stands before its build output.
                 candidates.splice(
                     0..0,
-                    sources.iter().map(|ending| PathBuf::from(format!("{stem}{ending}"))),
+                    sources
+                        .iter()
+                        .map(|ending| PathBuf::from(format!("{stem}{ending}"))),
                 );
             }
         }
@@ -207,6 +219,9 @@ fn imported_file(root: PathBuf) -> Load {
                 file.extension()?.to_str()?,
                 "ts" | "tsx" | "js" | "jsx" | "mts" | "mjs" | "cts" | "cjs"
             ) {
+                return None;
+            }
+            if !known || changed.contains(&normalized_path(&file)) {
                 return None;
             }
             let source = analyzed_source(&root, &file)?;
