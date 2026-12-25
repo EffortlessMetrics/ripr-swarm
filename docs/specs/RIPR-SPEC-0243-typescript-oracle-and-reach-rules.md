@@ -1950,8 +1950,8 @@ Candidates come from the first non-empty tier:
    `toBeDefined`, `toBeInstanceOf`, `toBeTruthy`, `toBeTypeOf` or
    `toEqual(expect.any(..))`, or bound to a `const` used only so. A returned
    generator function gives no edge. `export const name = local as T` makes
-   `local` an entry here too, imported directly or through a re-export. This covers a function passed as
-   a value (`JSON.parse(text, reviver)`, `setTimeout(tick)`; a synchronous
+   `local` an entry here too, imported directly or through a re-export.
+   This covers a function passed as a value (`JSON.parse(text, reviver)`, `setTimeout(tick)`; a synchronous
    array callback such as `keys.sort(compare)` is a call edge above, so
    it is no closure edge), a call-built
    constant passed or referenced as a value (`parse(input, Grammar)`), the
