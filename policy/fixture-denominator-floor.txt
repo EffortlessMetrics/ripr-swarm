@@ -980,6 +980,7 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_effect_ow
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_empty_each_registers_no_test_evidence
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_enum_canonical_alias
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_enum_wrong_export
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_factory_passes_instance_through
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_floating_promise_propagation_static_unknown
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_jest_only_literal_timeout_push_argument_length
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#typescript_jest_only_push_argument_length
@@ -2376,6 +2377,7 @@ golden fixtures/typescript_empty_each/expected human-full.txt human.txt
 golden fixtures/typescript_enum_canonical_alias/expected human-full.txt human.txt
 golden fixtures/typescript_enum_wrong_export/expected human-full.txt human.txt
 golden fixtures/typescript_exported_expect_lookalike/expected human-full.txt human.txt
+golden fixtures/typescript_factory_passes_instance_through/expected human-full.txt human.txt
 golden fixtures/typescript_field_comparison_far_input/expected human-full.txt human.txt
 golden fixtures/typescript_finally_completion/expected human-full.txt human.txt
 golden fixtures/typescript_floating_promise_static_unknown/expected human-full.txt human.txt

@@ -4355,6 +4355,20 @@ the masker.
     `delete` or `Reflect.deleteProperty` (including an owner-side
     `delete (Cached as any).prototype.value`), and rebinds spelled through
     `eval`.
+    A leading pass-through also qualifies (2026-12-25, #20623): a top-level
+    `if (p instanceof Class) return p;`, braced or not and with no `else`,
+    ahead of the `new Class(...)` returns, where `p` is a plain parameter with
+    no default value that the function never assigns. Both paths then yield an
+    instance of the class. The class name may also appear inside a parameter's
+    type annotation (`input: number | Colord`), which is erased; a parameter,
+    destructured name or default value spelled like the class still refuses. A
+    negated or compound guard, a guard on anything but a parameter, a guard
+    that names another class or returns another value, and a guard body with
+    anything beside the `return` refuse as before. The value passed through
+    may be an instance of a subclass that overrides the member, so a factory
+    with a guard refuses when its file writes `extends Class` anywhere, or
+    mentions `hasInstance`. Known limit: a subclass declared in another file
+    (the test file included) and passed to the factory is not detected.
     A bodiless class method (a TypeScript overload signature, an `abstract`
     method, or a `declare class` member) defines nothing at runtime and is
     not an owner (#18442). The overloaded implementation is then the only

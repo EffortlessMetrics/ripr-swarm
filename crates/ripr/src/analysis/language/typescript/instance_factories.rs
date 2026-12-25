@@ -39,9 +39,12 @@
 //! - every `return` the function itself runs (nested functions and classes
 //!   are not entered) is `new Class(...)` of the owner's class, and the last
 //!   top-level statement is a `return` or `throw`, so no path yields
-//!   something else;
-//! - its parameters never mention the class name and its body mentions the
-//!   class name only as `new Class`, so nothing shadows or aliases the class.
+//!   something else. A leading pass-through `if (p instanceof Class) return
+//!   p;` of a plain parameter also qualifies (see [`pass_through_guard`],
+//!   #20623), unless the file declares a class that extends `Class`;
+//! - its parameters mention the class name only inside a type annotation, and
+//!   its body mentions it only as `new Class` (or in that guard), so nothing
+//!   shadows or aliases the class.
 //!
 //! The owner's class must be declared once in the file and never reassigned,
 //! declare the getter once, carry no instance field, `this.<getter> =`
@@ -635,16 +638,7 @@ fn function_factory_class(
         return None;
     }
     let body = func.body.as_ref()?;
-    let mut returned = Vec::new();
-    collect_returns(&body.statements, &mut returned);
-    let class_name = single_class(&returned, wanted)?;
-    if !ends_in_return_or_throw(&body.statements)
-        || span_mentions_word(text, func.params.span, &class_name)
-        || !only_new_mentions(text, body.span, &class_name)
-    {
-        return None;
-    }
-    Some(class_name)
+    block_factory_class(&func.params, body, text, wanted)
 }
 
 fn arrow_factory_class(
@@ -655,25 +649,163 @@ fn arrow_factory_class(
     if arrow.r#async {
         return None;
     }
+    if !arrow.expression {
+        return block_factory_class(&arrow.params, &arrow.body, text, wanted);
+    }
+    let Some(Statement::ExpressionStatement(statement)) = arrow.body.statements.first() else {
+        return None;
+    };
+    let class_name = single_class(&[new_class_name(&statement.expression)], wanted)?;
+    (!params_mention_class(&arrow.params, text, &class_name)
+        && only_new_mentions(span_text(text, arrow.body.span), &class_name))
+    .then_some(class_name)
+}
+
+/// The class a function with a block body builds on every path, or `None`.
+fn block_factory_class(
+    params: &FormalParameters<'_>,
+    body: &oxc_ast::ast::FunctionBody<'_>,
+    text: &str,
+    wanted: &BTreeSet<&str>,
+) -> Option<String> {
     let mut returned = Vec::new();
-    if arrow.expression {
-        let Some(Statement::ExpressionStatement(statement)) = arrow.body.statements.first() else {
-            return None;
-        };
-        returned.push(new_class_name(&statement.expression));
-    } else {
-        collect_returns(&arrow.body.statements, &mut returned);
-        if !ends_in_return_or_throw(&arrow.body.statements) {
-            return None;
+    let mut guards = Vec::new();
+    for statement in &body.statements {
+        match pass_through_guard(statement, params) {
+            Some(guard) => guards.push(guard),
+            None => collect_statement_returns(statement, &mut returned),
         }
     }
     let class_name = single_class(&returned, wanted)?;
-    if span_mentions_word(text, arrow.params.span, &class_name)
-        || !only_new_mentions(text, arrow.body.span, &class_name)
+    let body_text = span_text(text, body.span);
+    if !ends_in_return_or_throw(&body.statements) || params_mention_class(params, text, &class_name)
     {
         return None;
     }
-    Some(class_name)
+    if guards.is_empty() {
+        return only_new_mentions(body_text, &class_name).then_some(class_name);
+    }
+    // The parameter may hold an instance of a subclass, whose own member
+    // could run instead, and `Symbol.hasInstance` can admit any value.
+    if guards.iter().any(|guard| {
+        guard.class_name != class_name
+            || super::tests_extract::identifier_written_strictly(body_text, guard.parameter)
+    }) || declares_subclass_of(text, &class_name)
+        || text.contains("hasInstance")
+    {
+        return None;
+    }
+    // Every mention outside the guards' tests must still be a `new`.
+    let mut rest = String::with_capacity(body_text.len());
+    let mut copied = body.span.start;
+    for guard in &guards {
+        rest.push_str(span_text(
+            text,
+            oxc_span::Span::new(copied, guard.test.start),
+        ));
+        copied = guard.test.end;
+    }
+    rest.push_str(span_text(text, oxc_span::Span::new(copied, body.span.end)));
+    only_new_mentions(&rest, &class_name).then_some(class_name)
+}
+
+/// `if (p instanceof Class) return p;`: a call handed an existing instance
+/// gives that instance back.
+struct PassThroughGuard<'a> {
+    parameter: &'a str,
+    class_name: &'a str,
+    test: oxc_span::Span,
+}
+
+/// Reads `statement` as a pass-through guard: no `else`, a lone `return p`
+/// (braced or not) of the very parameter tested, and `p` a plain parameter
+/// with no default value. Anything else is judged like any other statement,
+/// so its `return p` refuses the factory.
+fn pass_through_guard<'a>(
+    statement: &'a Statement<'a>,
+    params: &'a FormalParameters<'a>,
+) -> Option<PassThroughGuard<'a>> {
+    let Statement::IfStatement(branch) = statement else {
+        return None;
+    };
+    if branch.alternate.is_some() {
+        return None;
+    }
+    let Expression::BinaryExpression(test) = unwrap_type_wrappers(&branch.test) else {
+        return None;
+    };
+    if test.operator != oxc_syntax::operator::BinaryOperator::Instanceof {
+        return None;
+    }
+    let (Expression::Identifier(tested), Expression::Identifier(class)) = (&test.left, &test.right)
+    else {
+        return None;
+    };
+    let returned = match &branch.consequent {
+        Statement::BlockStatement(block) => match block.body.as_slice() {
+            [only] => only,
+            _ => return None,
+        },
+        other => other,
+    };
+    let Statement::ReturnStatement(returned) = returned else {
+        return None;
+    };
+    let Some(Expression::Identifier(value)) = returned.argument.as_ref() else {
+        return None;
+    };
+    let parameter = value.name.as_str();
+    let is_plain_parameter = params.items.iter().any(|param| {
+        param.initializer.is_none() && binding_identifier_name(&param.pattern) == Some(parameter)
+    });
+    (tested.name.as_str() == parameter && is_plain_parameter).then(|| PassThroughGuard {
+        parameter,
+        class_name: class.name.as_str(),
+        test: test.span,
+    })
+}
+
+/// `true` when a parameter list names the class anywhere but in a parameter's
+/// own type annotation: a parameter, a destructured name or a default value
+/// spelled like the class shadows or aliases it, while a type
+/// (`input: number | Colord`) is erased.
+fn params_mention_class(params: &FormalParameters<'_>, text: &str, class_name: &str) -> bool {
+    let annotations = params
+        .items
+        .iter()
+        .map(|param| param.type_annotation.as_ref())
+        .chain([params
+            .rest
+            .as_ref()
+            .and_then(|rest| rest.type_annotation.as_ref())])
+        .flatten()
+        .map(|annotation| annotation.span);
+    let mut start = params.span.start;
+    for annotation in annotations {
+        if span_mentions_word(
+            text,
+            oxc_span::Span::new(start, annotation.start),
+            class_name,
+        ) {
+            return true;
+        }
+        start = annotation.end;
+    }
+    span_mentions_word(
+        text,
+        oxc_span::Span::new(start, params.span.end),
+        class_name,
+    )
+}
+
+/// `true` when the file writes `extends Class` anywhere. A generic bound or a
+/// comment spelled that way also counts, which only withholds a factory.
+fn declares_subclass_of(text: &str, class_name: &str) -> bool {
+    word_offsets(text, class_name).any(|at| {
+        text[..at]
+            .trim_end_matches(|ch: char| ch.is_whitespace() || ch == '(')
+            .ends_with("extends")
+    })
 }
 
 /// The one class every returned value constructs, when it is a wanted class.
@@ -766,9 +898,8 @@ fn span_mentions_word(text: &str, span: oxc_span::Span, word: &str) -> bool {
     word_offsets(span_text(text, span), word).next().is_some()
 }
 
-/// `true` when every mention of `word` in the span is the operand of a `new`.
-fn only_new_mentions(text: &str, span: oxc_span::Span, word: &str) -> bool {
-    let body = span_text(text, span);
+/// `true` when every mention of `word` in `body` is the operand of a `new`.
+fn only_new_mentions(body: &str, word: &str) -> bool {
     word_offsets(body, word).all(|idx| {
         body[..idx]
             .trim_end()
