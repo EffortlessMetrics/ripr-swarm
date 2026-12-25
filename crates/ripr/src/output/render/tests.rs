@@ -1653,6 +1653,76 @@ fn repo_badge_refuses_a_failed_evidence_warm() -> Result<(), String> {
     Ok(())
 }
 
+/// #20747: a file edited while the evidence pass runs withdraws every seam's
+/// evidence, so the badge refuses and repo-exposure reads limited instead of a
+/// clean zero; an unrelated file created meanwhile changes neither.
+#[test]
+fn a_file_changed_during_the_evidence_pass_is_never_a_clean_result() -> Result<(), String> {
+    use crate::analysis::test_grip_evidence::on_next_recapture;
+    fn render_with_write(
+        format: &OutputFormat,
+        write: Option<(&str, &'static str)>,
+    ) -> Result<Result<String, String>, String> {
+        let output = TempRootGuard(check_output_with_temp_seam_workspace(Vec::new())?);
+        // A related test, so the pass reads files it must check again.
+        let tests = output.0.root.join("tests");
+        std::fs::create_dir_all(&tests).map_err(|err| err.to_string())?;
+        std::fs::write(
+            tests.join("threshold.rs"),
+            "#[test]\nfn over() {\n    let _ = ripr_render_seams::over_threshold(5, 3);\n}\n",
+        )
+        .map_err(|err| err.to_string())?;
+        let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+        if let Some((path, contents)) = write {
+            let path = output.0.root.join(path);
+            let ran = ran.clone();
+            on_next_recapture(move || ran.set(std::fs::write(&path, contents).is_ok()));
+        }
+        let rendered = render_check_with_config(&output.0, format, &RiprConfig::default());
+        if write.is_some() && !ran.get() {
+            return Err("the write must land during the evidence pass".into());
+        }
+        Ok(rendered)
+    }
+    let scratch = Some(("scratch.txt", "x"));
+    let edit = Some(("src/lib.rs", "pub fn edited_during_the_run() {}\n"));
+
+    let badge = OutputFormat::RepoBadgeJson;
+    let counts = |rendered: String| -> Result<serde_json::Value, String> {
+        let badge: serde_json::Value =
+            serde_json::from_str(&rendered).map_err(|err| format!("parse repo badge: {err}"))?;
+        Ok(badge["counts"].clone())
+    };
+    let control = counts(render_with_write(&badge, None)??)?;
+    assert!(control["analyzed_seams"].as_u64() > Some(0), "{control}");
+    assert_eq!(counts(render_with_write(&badge, scratch)??)?, control);
+    match render_with_write(&badge, edit)? {
+        Ok(rendered) => return Err(format!("badge rendered: {rendered}")),
+        Err(error) => {
+            assert!(error.contains("repo badge refused"), "{error}");
+            assert!(!error.contains("no single file"), "{error}");
+            assert!(
+                error.contains("changed before the pass finished"),
+                "{error}"
+            );
+            assert!(error.contains("src/lib.rs"), "{error}");
+        }
+    }
+
+    let exposure = OutputFormat::RepoExposureJson;
+    for (write, status) in [(scratch, "complete"), (edit, "limited_seam_evidence")] {
+        let rendered = render_with_write(&exposure, write)??;
+        let document: serde_json::Value =
+            serde_json::from_str(&rendered).map_err(|err| format!("parse repo exposure: {err}"))?;
+        assert_eq!(document["run_status"], status, "{document}");
+        if status != "complete" {
+            assert_eq!(document["limitations"][0]["category"], "producer_failure");
+            assert_eq!(document["limitations"][0]["scope"], "pass_wide");
+        }
+    }
+    Ok(())
+}
+
 /// Removes the temp workspace root on drop so an early return or failed
 /// assertion does not leak the directory.
 struct TempRootGuard(CheckOutput);
