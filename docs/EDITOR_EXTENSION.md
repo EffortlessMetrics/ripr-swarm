@@ -489,6 +489,11 @@ server can provide seam-aware code actions:
   for the selected seam.
 - `Agent handoff: copy brief command`: copies the `ripr agent brief --seam-id`
   command for the selected seam.
+- `Before adding the test: copy before-snapshot command`: copies the
+  `ripr pilot` command that writes `target/ripr/pilot/repo-exposure.json`, the
+  before snapshot the verify command reads. Run it before editing the test. On
+  a workspace past pilot's size limits, verify refuses the cut snapshot and
+  names how to regenerate it.
 - `Verify after test: copy after-snapshot command`: copies the
   `ripr check --format repo-exposure-json` after-snapshot command for the
   current mode.
@@ -817,6 +822,7 @@ Weak / missing evidence:
 ## Handoff, verify, and receipt commands
 - packet: `ripr agent packet --root . --seam-id <seam-id> --json --out target/ripr/agent/agent-packet.json`
 - brief: `ripr agent brief --root . --seam-id <seam-id> --json --out target/ripr/agent/agent-brief.json`
+- before snapshot (run before adding the test): `ripr pilot --root . --mode <mode>`
 - after snapshot: `ripr check --root . --mode <mode> --format repo-exposure-json > target/ripr/pilot/after.repo-exposure.json`
 - verify: `ripr agent verify --root . --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json --out target/ripr/agent/agent-verify.json`
 - receipt: `ripr agent receipt --root . --verify-json target/ripr/agent/agent-verify.json --seam-id <seam-id> --json --out target/ripr/agent/agent-receipt.json`

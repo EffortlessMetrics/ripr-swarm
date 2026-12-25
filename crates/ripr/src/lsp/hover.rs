@@ -1674,6 +1674,10 @@ fn push_editor_commands(
         lines.push(format!("- brief: {}", code_span(&commands.brief)));
     }
     lines.push(format!(
+        "- before snapshot (run before adding the test): {}",
+        code_span(&commands.before_snapshot)
+    ));
+    lines.push(format!(
         "- after snapshot: {}",
         code_span(&commands.after_snapshot)
     ));

@@ -1013,6 +1013,10 @@ fn editor_agent_commands_write_through_out_and_compare_with_the_pilot_snapshot()
         )
     );
     assert_eq!(
+        commands.before_snapshot,
+        format!("ripr pilot --root {root} --mode ready")
+    );
+    assert_eq!(
         commands.after_snapshot,
         format!("ripr check --root {root} --mode ready --format repo-exposure-json > {after}")
     );

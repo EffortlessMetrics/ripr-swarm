@@ -81,6 +81,7 @@ suite('Extension Smoke', () => {
     assert.ok(commands.includes('ripr.copyAgentRepairCommand'));
     assert.ok(commands.includes('ripr.copyAgentPacketCommand'));
     assert.ok(commands.includes('ripr.copyAgentBriefCommand'));
+    assert.ok(commands.includes('ripr.copyBeforeSnapshotCommand'));
     assert.ok(commands.includes('ripr.copyAfterSnapshotCommand'));
     assert.ok(commands.includes('ripr.copyAgentVerifyCommand'));
     assert.ok(commands.includes('ripr.copyAgentReceiptCommand'));

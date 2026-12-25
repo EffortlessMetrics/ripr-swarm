@@ -819,6 +819,9 @@ fn given_seam_hover_with_snapshot_when_rendered_then_verify_and_receipt_commands
         format!("- packet: `ripr agent packet --root {root} --seam-id"),
         format!("- brief: `ripr agent brief --root {root} --seam-id"),
         format!(
+            "- before snapshot (run before adding the test): `ripr pilot --root {root} --mode ready`"
+        ),
+        format!(
             "- after snapshot: `ripr check --root {root} --mode ready --format repo-exposure-json > "
         ),
         format!(

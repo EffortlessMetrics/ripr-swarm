@@ -906,6 +906,80 @@ fn editor_commands_run_without_an_agent_directory() -> Result<(), String> {
     result
 }
 
+/// The editor's copied commands replay, in the order offered, from a checkout
+/// where nothing has run yet. The strings come from the committed code-action
+/// golden the server is checked against, so a command the editor does not
+/// offer is not run here: without a before-snapshot command, verify has no
+/// input. The focused test is added, uncommitted, after the before snapshot.
+#[test]
+fn editor_copied_commands_replay_from_a_clean_checkout() -> Result<(), String> {
+    let Some(bash) = shell_prerequisite()? else {
+        return Ok(());
+    };
+    let base = unique_temp_workspace("editor-replay");
+    let root = base.join("workspace");
+    let result = (|| -> Result<(), String> {
+        init_producer_fixture_repo(&root)?;
+        let golden = read_json(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/editor_lsp_workflow/expected/lsp-code-actions.json"),
+        )?;
+        let journey = Journey {
+            root: root.clone(),
+            root_arg: root_arg_of(&root),
+            launch_dir: foreign_launch_dir(&base)?,
+            path_env: shell_path_env()?,
+            bash,
+            seam_id: String::new(),
+        };
+        let targets: Vec<&Value> = golden["actions"]
+            .as_array()
+            .ok_or("code-action golden has no actions")?
+            .iter()
+            .filter_map(|action| action.pointer("/arguments/0"))
+            .filter(|target| target["command"].is_string() && target["label"] != "agent_repair")
+            .collect();
+        let labels: Vec<&str> = targets
+            .iter()
+            .filter_map(|target| target["label"].as_str())
+            .collect();
+        if !labels.ends_with(&["after_snapshot", "agent_verify", "agent_receipt"]) {
+            return Err(format!("unexpected editor command order: {labels:?}"));
+        }
+        for target in &targets {
+            let label = target["label"].as_str().unwrap_or_default();
+            // The developer writes the focused test before the after snapshot.
+            if label == "after_snapshot" {
+                let tests = root.join("tests/pricing.rs");
+                let mut source =
+                    std::fs::read_to_string(&tests).map_err(|error| error.to_string())?;
+                source.push_str(
+                    "\n#[test]\nfn threshold_is_discounted() {\n    assert_eq!(discounted_total(100, 100), 90);\n}\n",
+                );
+                std::fs::write(&tests, source).map_err(|error| error.to_string())?;
+            }
+            let command = target["command"]
+                .as_str()
+                .unwrap_or_default()
+                .replace("<root>", &shell_display_path(&root));
+            let output = run_in_shell(&journey, &command)?;
+            assert_success(&output, &format!("{label}: {command}"))?;
+        }
+        let verify = read_json(&root.join("target/ripr/agent/agent-verify.json"))?;
+        if verify
+            .pointer("/changed_seams/0/change")
+            .and_then(Value::as_str)
+            != Some("improved")
+        {
+            return Err(format!("verify did not see the added test: {verify}"));
+        }
+        read_json(&root.join("target/ripr/agent/agent-receipt.json"))?;
+        Ok(())
+    })();
+    cleanup(&base);
+    result
+}
+
 /// #7289: each artifact command in a brief must prepare its own redirect,
 /// even when pasted before the before-snapshot command from a foreign cwd.
 /// `--out` on `agent brief` and `agent packet` refuses to replace the file the

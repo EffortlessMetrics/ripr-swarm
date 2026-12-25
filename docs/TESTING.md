@@ -457,7 +457,8 @@ The test suite:
   `ripr.showOutput`,
   `ripr.copyContext`, `ripr.copySuggestedAssertion`,
   `ripr.copyTargetedTestBrief`, `ripr.copyAgentPacketCommand`,
-  `ripr.copyAgentBriefCommand`, `ripr.copyAfterSnapshotCommand`,
+  `ripr.copyAgentBriefCommand`, `ripr.copyBeforeSnapshotCommand`,
+  `ripr.copyAfterSnapshotCommand`,
   `ripr.copyAgentVerifyCommand`, `ripr.copyAgentReceiptCommand`,
   `ripr.openRelatedTest`, `ripr.openSettings`)
 - verifies the defaults-first editor check mode is `draft`

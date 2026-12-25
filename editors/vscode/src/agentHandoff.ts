@@ -329,6 +329,11 @@ const AGENT_LOOP_COMMAND_CONTRACTS: Record<string, AgentLoopCommandContract> = {
     expectedBody: withSeamId((seamId, commandRoot) => `ripr agent brief --root ${commandRoot} --seam-id ${seamId} --json`),
     delivery: 'out'
   },
+  // `ripr pilot` writes the before snapshot the verify command reads.
+  before_snapshot: {
+    targetArtifact: 'target/ripr/pilot/repo-exposure.json',
+    expectedBody: beforeSnapshotBody
+  },
   after_snapshot: {
     targetArtifact: 'target/ripr/pilot/after.repo-exposure.json',
     expectedBody: afterSnapshotBody,
@@ -363,6 +368,17 @@ function withSeamId(
     boundedPayloadString(target.seam_id) ? render(serverShellArg(target.seam_id), commandRoot) : undefined;
 }
 
+function beforeSnapshotBody(target: RiprAgentLoopCommandTarget, commandRoot: string): string | undefined {
+  return snapshotMode(target) === undefined
+    ? undefined
+    : `ripr pilot --root ${commandRoot} --mode ${target.mode}`;
+}
+
+function snapshotMode(target: RiprAgentLoopCommandTarget): string | undefined {
+  const mode = target.mode;
+  return typeof mode === 'string' && ['instant', 'draft', 'fast', 'deep', 'ready'].includes(mode) ? mode : undefined;
+}
+
 // `editor_agent_commands`: the snapshot names no `--base`, because the before
 // snapshot it is compared with records none (#20524).
 function afterSnapshotBody(target: RiprAgentLoopCommandTarget, commandRoot: string): string | undefined {
@@ -382,8 +398,8 @@ function afterSnapshotBodyWithBase(
   commandRoot: string,
   base: string
 ): string | undefined {
-  const mode = target.mode;
-  if (typeof mode !== 'string' || !['instant', 'draft', 'fast', 'deep', 'ready'].includes(mode)) {
+  const mode = snapshotMode(target);
+  if (mode === undefined) {
     return undefined;
   }
   return `ripr check --root ${commandRoot}${base} --mode ${mode} --format repo-exposure-json`;

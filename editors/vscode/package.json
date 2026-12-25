@@ -405,6 +405,10 @@
         "title": "ripr: Agent Handoff - Copy Brief Command"
       },
       {
+        "command": "ripr.copyBeforeSnapshotCommand",
+        "title": "ripr: Verify After Test - Copy Before Snapshot Command"
+      },
+      {
         "command": "ripr.copyAfterSnapshotCommand",
         "title": "ripr: Verify After Test - Copy After Snapshot Command"
       },
@@ -515,6 +519,10 @@
         },
         {
           "command": "ripr.copyAgentBriefCommand",
+          "when": "false"
+        },
+        {
+          "command": "ripr.copyBeforeSnapshotCommand",
           "when": "false"
         },
         {

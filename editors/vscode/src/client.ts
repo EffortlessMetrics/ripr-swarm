@@ -287,6 +287,7 @@ const RIPR_CLIENT_COMMANDS: readonly string[] = [
   'ripr.copyAgentReceiptCommand',
   'ripr.copyAgentRepairCommand',
   'ripr.copyAgentVerifyCommand',
+  'ripr.copyBeforeSnapshotCommand',
   'ripr.copyContext',
   'ripr.copyCurrentRepairPacket',
   'ripr.copyFirstPrReceiptCommand',

@@ -20908,6 +20908,8 @@ Seam diagnostics also drive editor code actions:
   from the same seam packet guidance.
 - `Agent handoff: copy packet command` and `Agent handoff: copy brief command`
   copy the selected seam's agent packet and brief commands.
+- `Before adding the test: copy before-snapshot command` copies the
+  `ripr pilot` command that writes the before snapshot verify reads.
 - `Verify after test: copy after-snapshot command` and
   `Verify after test: copy verify command` copy the static after-snapshot and
   verify commands.
@@ -21018,6 +21020,7 @@ JSON shape:
   },
   "agent_packet_command": "ripr agent packet --root . --seam-id 67fc764ba37d77bd --json --out target/ripr/agent/agent-packet.json",
   "agent_brief_command": "ripr agent brief --root . --seam-id 67fc764ba37d77bd --json --out target/ripr/agent/agent-brief.json",
+  "before_snapshot_command": "ripr pilot --root . --mode draft",
   "after_snapshot_command": "ripr check --root . --mode draft --format repo-exposure-json > target/ripr/pilot/after.repo-exposure.json",
   "verify_command": "ripr agent verify --root . --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json --out target/ripr/agent/agent-verify.json",
   "receipt_command": "ripr agent receipt --root . --verify-json target/ripr/agent/agent-verify.json --seam-id 67fc764ba37d77bd --json --out target/ripr/agent/agent-receipt.json",
@@ -21766,6 +21769,7 @@ JSON shape:
           "Start repair: copy repair command",
           "Agent handoff: copy packet command",
           "Agent handoff: copy brief command",
+          "Before adding the test: copy before-snapshot command",
           "Verify after test: copy after-snapshot command",
           "Verify after test: copy verify command",
           "Review result: copy receipt command",
@@ -21779,6 +21783,7 @@ JSON shape:
           "ripr.copyAgentRepairCommand",
           "ripr.copyAgentPacketCommand",
           "ripr.copyAgentBriefCommand",
+          "ripr.copyBeforeSnapshotCommand",
           "ripr.copyAfterSnapshotCommand",
           "ripr.copyAgentVerifyCommand",
           "ripr.copyAgentReceiptCommand",

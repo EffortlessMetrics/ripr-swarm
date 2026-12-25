@@ -15,9 +15,9 @@ use super::{
     COLLECT_REPAIR_PACKET_COMMAND, COLLECT_TOP_LIMITATION_COMMAND,
     COLLECT_WORKSPACE_STATUS_COMMAND, COPY_AFTER_SNAPSHOT_COMMAND, COPY_AGENT_BRIEF_COMMAND,
     COPY_AGENT_PACKET_COMMAND, COPY_AGENT_RECEIPT_COMMAND, COPY_AGENT_REPAIR_COMMAND,
-    COPY_AGENT_VERIFY_COMMAND, COPY_CONTEXT_COMMAND, COPY_SUGGESTED_ASSERTION_COMMAND,
-    COPY_TARGETED_TEST_BRIEF_COMMAND, OPEN_RELATED_TEST_COMMAND, REFRESH_COMMAND,
-    SHOW_RELATED_TEST_COMMAND,
+    COPY_AGENT_VERIFY_COMMAND, COPY_BEFORE_SNAPSHOT_COMMAND, COPY_CONTEXT_COMMAND,
+    COPY_SUGGESTED_ASSERTION_COMMAND, COPY_TARGETED_TEST_BRIEF_COMMAND, OPEN_RELATED_TEST_COMMAND,
+    REFRESH_COMMAND, SHOW_RELATED_TEST_COMMAND,
 };
 use crate::agent::loop_commands;
 use crate::analysis::ClassifiedSeam;
@@ -1182,6 +1182,21 @@ fn push_seam_actions(
         ));
     }
     actions.push(copy_agent_loop_command_action(
+        BEFORE_SNAPSHOT_COMMAND_TITLE,
+        COPY_BEFORE_SNAPSHOT_COMMAND,
+        "copy_before_snapshot_command",
+        agent_loop_command_target(
+            context.snapshot,
+            context.diagnostic,
+            context.seam,
+            "before_snapshot",
+            loop_commands::PILOT_BEFORE_SNAPSHOT_ARTIFACT,
+            commands.before_snapshot,
+        ),
+        context.diagnostic,
+        Some(context.snapshot),
+    ));
+    actions.push(copy_agent_loop_command_action(
         AFTER_SNAPSHOT_COMMAND_TITLE,
         COPY_AFTER_SNAPSHOT_COMMAND,
         "copy_after_snapshot_command",
@@ -1642,6 +1657,7 @@ const OPEN_RELATED_TEST_TITLE: &str = "Write targeted test: open best related te
 const AGENT_REPAIR_COMMAND_TITLE: &str = "Start repair: copy repair command";
 const AGENT_PACKET_COMMAND_TITLE: &str = "Agent handoff: copy packet command";
 const AGENT_BRIEF_COMMAND_TITLE: &str = "Agent handoff: copy brief command";
+const BEFORE_SNAPSHOT_COMMAND_TITLE: &str = "Before adding the test: copy before-snapshot command";
 const AFTER_SNAPSHOT_COMMAND_TITLE: &str = "Verify after test: copy after-snapshot command";
 const AGENT_VERIFY_COMMAND_TITLE: &str = "Verify after test: copy verify command";
 const AGENT_RECEIPT_COMMAND_TITLE: &str = "Review result: copy receipt command";

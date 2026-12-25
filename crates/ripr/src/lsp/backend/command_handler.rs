@@ -912,6 +912,7 @@ pub(super) fn evidence_context_packet(
             }),
         "agent_packet_command": commands.packet,
         "agent_brief_command": commands.brief,
+        "before_snapshot_command": commands.before_snapshot,
         "after_snapshot_command": commands.after_snapshot,
         "verify_command": commands.verify,
         "receipt_command": commands.receipt,

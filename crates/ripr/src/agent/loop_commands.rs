@@ -382,6 +382,7 @@ pub(crate) fn portable_agent_verify_command(
 pub(crate) struct EditorAgentCommands {
     pub(crate) packet: String,
     pub(crate) brief: String,
+    pub(crate) before_snapshot: String,
     pub(crate) after_snapshot: String,
     pub(crate) verify: String,
     pub(crate) receipt: String,
@@ -393,6 +394,10 @@ pub(crate) struct EditorAgentCommands {
 /// - The packet, brief and verify documents go through `--out`, which creates
 ///   `target/ripr/agent/`. A shell redirect fails before ripr starts when that
 ///   directory is missing (#20525).
+/// - The before snapshot is `ripr pilot`, which writes
+///   [`PILOT_BEFORE_SNAPSHOT_ARTIFACT`] under the root and creates
+///   `target/ripr/pilot/` for the after snapshot's redirect. Without it the
+///   verify step reads a file no offered command writes.
 /// - The after snapshot names no `--base`. `ripr pilot` writes the before
 ///   snapshot without one, the format is repo-scoped, and `agent verify`
 ///   refuses a pair whose recorded bases differ (#20524).
@@ -408,6 +413,11 @@ pub(crate) fn editor_agent_commands(root: &str, seam_id: &str, mode: &str) -> Ed
     EditorAgentCommands {
         packet: with_out(seam_document("packet"), EDITOR_AGENT_PACKET_ARTIFACT),
         brief: with_out(seam_document("brief"), EDITOR_AGENT_BRIEF_ARTIFACT),
+        before_snapshot: format!(
+            "ripr pilot --root {} --mode {}",
+            shell_arg(&root_display(root)),
+            shell_arg(mode)
+        ),
         after_snapshot: check_repo_exposure_command(root, mode, PILOT_AFTER_SNAPSHOT_ARTIFACT),
         verify: with_out(
             verify_command_head(

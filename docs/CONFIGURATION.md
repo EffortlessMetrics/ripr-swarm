@@ -909,6 +909,7 @@ from the command palette; see the note after the table):
 | `ripr.copyAgentRepairCommand` | ripr: Start Repair - Copy Repair Command |
 | `ripr.copyAgentPacketCommand` | ripr: Agent Handoff - Copy Packet Command |
 | `ripr.copyAgentBriefCommand` | ripr: Agent Handoff - Copy Brief Command |
+| `ripr.copyBeforeSnapshotCommand` | ripr: Verify After Test - Copy Before Snapshot Command |
 | `ripr.copyAfterSnapshotCommand` | ripr: Verify After Test - Copy After Snapshot Command |
 | `ripr.copyAgentVerifyCommand` | ripr: Verify After Test - Copy Verify Command |
 | `ripr.copyAgentReceiptCommand` | ripr: Review Result - Copy Result Record Command |

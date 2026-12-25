@@ -116,6 +116,16 @@ Stop.
 
 ## 6. Write One Focused Test
 
+Before you edit the test, use the editor action:
+
+```text
+Before adding the test: copy before-snapshot command
+```
+
+It copies a `ripr pilot` command that writes
+`target/ripr/pilot/repo-exposure.json`, the snapshot the verify step compares
+against. Run it first; the after-snapshot and verify commands depend on it.
+
 Write the test outside RIPR. Target the missing observation named by the hover
 or packet, and imitate the related test's style when one is available.
 
