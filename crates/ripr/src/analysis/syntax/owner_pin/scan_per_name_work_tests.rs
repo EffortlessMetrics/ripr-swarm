@@ -148,7 +148,7 @@ fn a_file_is_scanned_once_for_all_names() {
     assert_eq!(scans(&format!("use foreign::*;\n{test}")), (4, 4, 1));
     // Where one name's binding makes another's, each name is still read.
     let (union, singletons, done) = scans(&format!(
-        "macro_rules! vec {{ () => {{}}; }}\nfn f() {{ vec!(assert_eq!(1, 1)); }}\n{test}"
+        "macro_rules! vec {{ () => {{}}; }}\nvec!(#[macro_use] mod x;);\n{test}"
     ));
     assert!(union > 1 && singletons > 1, "{union} {singletons}");
     assert!(done > 1, "{done}");

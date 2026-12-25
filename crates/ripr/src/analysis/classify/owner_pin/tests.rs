@@ -16812,3 +16812,64 @@ fn a_guard_return_literal_beside_a_parameter_tail_reads_through_the_closed_subse
         Some("return 10")
     ));
 }
+
+/// #11613: a method name can be defined on hundreds of types, and each asks
+/// whether its type's name is aliased. One pass over the files answers for a
+/// name that follows no `type` or `as`; the rest read each file as before.
+#[test]
+fn an_unaliased_type_name_is_settled_without_reading_every_file_for_it() -> Result<(), String> {
+    let index_of = |rival: &str| -> Result<RustIndex, String> {
+        let mut files = BTreeMap::new();
+        for (path, source) in [("src/lib.rs", "pub struct Square;\n"), ("src/r.rs", rival)] {
+            let path = std::path::Path::new(path);
+            let facts = crate::analysis::syntax::ra::summarize_file_with_parser(path, source)?;
+            files.insert(path.to_path_buf(), facts);
+        }
+        Ok(RustIndex::from_owned(
+            crate::analysis::facts::OwnedRustIndex {
+                files,
+                ..Default::default()
+            },
+        ))
+    };
+    let answer = |name: &str, index: &RustIndex| {
+        let before = REBOUND_TYPE_NAME_SCANS.with(std::cell::Cell::get);
+        let answer = workspace_rebinds_type_name(name, index);
+        let scans = REBOUND_TYPE_NAME_SCANS.with(std::cell::Cell::get) - before;
+        (answer, scans)
+    };
+    for (rival, expected) in [
+        (
+            "pub struct Line;\nfn f(x: u8) -> u32 { x as u32 }\n",
+            (false, 0),
+        ),
+        ("pub struct SquareType;\n", (false, 0)),
+        ("type Square = u8;\n", (true, 1)),
+        ("type r#Square = u8;\n", (true, 1)),
+        ("type/* the */Square = u8;\n", (true, 1)),
+        ("type // the\n    Square = u8;\n", (true, 1)),
+        ("use crate::Line as Square;\n", (true, 1)),
+        ("use crate::Line as\n    r#Square;\n", (true, 1)),
+        ("use crate::Line as /* the */ Square;\n", (true, 1)),
+        ("make!(Line as Square);\n", (true, 1)),
+        // Only a mention, or a cast: the files are read and answer no.
+        ("// a type Square is elsewhere\n", (false, 1)),
+        ("fn f(x: Square) -> u32 { x as Square }\n", (false, 1)),
+    ] {
+        let index = index_of(rival)?;
+        assert_eq!(answer("Square", &index), expected, "{rival}");
+        // The same name again is answered from the run's memo.
+        assert_eq!(answer("Square", &index), (expected.0, 0), "{rival}");
+        let name = "Square";
+        let raw = "r#Square";
+        let read_each_file = index.files().values().any(|facts| {
+            let source = facts.source.as_ref();
+            file_aliases_type(source, name)
+                || file_aliases_type(source, raw)
+                || file_renames_to(source, name)
+                || file_renames_to(source, raw)
+        });
+        assert_eq!(expected.0, read_each_file, "{rival}");
+    }
+    Ok(())
+}
