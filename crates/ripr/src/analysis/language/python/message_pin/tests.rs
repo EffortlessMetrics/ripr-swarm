@@ -456,6 +456,95 @@ fn raised_through_local_resolves_only_a_single_raise_of_the_name() {
 }
 
 #[test]
+fn same_message_sibling_reads_version_conditional_owner_body() {
+    let source = "import sys
+
+if sys.version_info >= (3, 0):
+    def check(x):
+        if x < 0:
+            raise ValueError(\"negative value: must be at most zero\")
+        if x > 9:
+            raise ValueError(\"negative value: must be at least zero\")
+";
+    let owner = owner_from(source);
+    assert!(owner_has_same_message_sibling(
+        &owner,
+        Some(source),
+        6,
+        "ValueError",
+        "negative value: must be at least zero"
+    ));
+}
+
+#[test]
+fn same_message_sibling_reads_a_chained_sibling_raise() {
+    // `from None` / `from err` leave the raised type and message unchanged, so
+    // a chained sibling still satisfies a stale `match=` pattern.
+    for sibling in [
+        "raise ValueError(\"negative value: must be at least zero\") from None",
+        "raise ValueError(\"negative value: must be at least zero\") from err",
+    ] {
+        let source = format!(
+            "def check(x, err=None):\n    if x < 0:\n        raise ValueError(\"negative value: must be at most zero\")\n    if x > 9:\n        {sibling}\n"
+        );
+        let owner = owner_from(&source);
+        assert!(
+            owner_has_same_message_sibling(
+                &owner,
+                Some(&source),
+                3,
+                "ValueError",
+                "negative value: must be at least zero"
+            ),
+            "{source}"
+        );
+    }
+    // A chained sibling with a different message is still no sibling.
+    let source = "def check(x):\n    if x < 0:\n        raise ValueError(\"negative value: must be at most zero\")\n    if x > 9:\n        raise ValueError(\"too large\") from None\n";
+    let owner = owner_from(source);
+    assert!(!owner_has_same_message_sibling(
+        &owner,
+        Some(source),
+        3,
+        "ValueError",
+        "negative value: must be at least zero"
+    ));
+}
+
+#[test]
+fn changed_raise_start_is_the_opening_line_of_a_multiline_raise() {
+    let owner = owner_from(MULTILINE_RAISE_SUBJECT_COMMA);
+    let old = "            \"negative value: must be at least zero\",";
+    let new = "            \"negative value: must be at most zero\",";
+    assert_eq!(
+        changed_raise_start(new, old, &owner, Some(MULTILINE_RAISE_SUBJECT_COMMA), 4),
+        Some(3)
+    );
+    let source = "def check(x):\n    raise ValueError(\"new\")\n";
+    assert_eq!(
+        changed_raise_start(
+            "    raise ValueError(\"new\")",
+            "    raise ValueError(\"old\")",
+            &owner_from(source),
+            Some(source),
+            2
+        ),
+        Some(2)
+    );
+}
+
+#[test]
+fn owner_bound_to_local_reads_plain_owner_object_assignment() {
+    let owner = owner_from("def check(x):\n    return x\n");
+    assert!(owner_bound_to_local(
+        &owner,
+        "    helper = check\n    helper(10)\n"
+    ));
+    assert!(!owner_bound_to_local(&owner, "    check(10)\n"));
+    assert!(!owner_bound_to_local(&owner, "    helper = check()\n"));
+}
+
+#[test]
 fn literal_message_pattern_reads_both_assertion_forms() {
     assert_eq!(
         literal_message_pattern("pytest.raises(ValueError, match=\"bad\")"),
