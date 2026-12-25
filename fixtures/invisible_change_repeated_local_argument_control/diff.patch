@@ -1,0 +1,7 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,3 +1,3 @@
+ pub fn price(q: u32, r: u32) -> u32 {
+-    q * r + 1
++    q + r + 1
+ }
