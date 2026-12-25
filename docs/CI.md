@@ -2654,8 +2654,9 @@ Selection and placement must stay conservative:
   limitation) annotates as a `::notice` reading "RIPR has no test to suggest
   here: ...", not a `::warning`; a card with no `gap_state` keeps the
   `::warning`;
-- include the missing discriminator, suggested assertion shape, recommended
-  test file, related test to imitate, and the repair start
+- in an inline review comment, include the missing discriminator, the function,
+  the recommended test file, the related test to imitate, the suggested
+  assertion shape, and the repair start
   (`ripr agent repair --root . --seam-id <seam-id> --phase before`) when the
   seam is repair-ready. Check annotations carry only the reason and that
   repair start, so they never name a path inside the CI runner's checkout.

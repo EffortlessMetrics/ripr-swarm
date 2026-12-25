@@ -425,6 +425,32 @@ fn a_displaced_card_names_its_gap_line_in_the_visible_lead() {
     );
 }
 
+/// #20324: the visible part names the function, test file, related test and
+/// assertion shape, between the lead and the command.
+#[test]
+fn the_visible_lead_carries_the_cards_test_facts() {
+    let facts = "- Function: `discount`\n- Test file: `tests/t.rs`";
+    let full = |section: &str| {
+        format!("### ripr gap: G\n\nChanged behavior:\n`x`\n\nRepair:\nR{section}\n\nVerify:\n`v`")
+    };
+    let lead = |full: String| {
+        compact_body(&json!({"body": full, "dedupe_key": "k"}))
+            .split("<details>")
+            .next()
+            .unwrap_or_default()
+            .to_string()
+    };
+    assert_eq!(
+        lead(full(&format!("\n\nTest to add:\n{facts}"))),
+        format!("**ripr: G** — R\n\n{facts}\n\nVerify: `v`\n\n")
+    );
+    // Control: a card without the section, or one whose text only looks like
+    // it, adds nothing to the lead.
+    let plain = "**ripr: G** — R\n\nVerify: `v`\n\n";
+    assert_eq!(lead(full("")), plain);
+    assert_eq!(lead(full("\n\nTest to add:\nsome prose")), plain);
+}
+
 #[test]
 fn compact_review_preserves_the_withheld_verification_fallback() {
     let fallback = crate::output::pr_inline_comment_publish_plan::VERIFY_IN_ARTIFACT;

@@ -985,8 +985,8 @@ fn existing_comment_at_same_line<'a>(
 /// Upper bound, in UTF-8 bytes, of the body the generated workflow publishes
 /// for `body`. `output::pr_inline_comment_github::compact_body` (once the
 /// workflow's jq, #5409) wraps the full plan body with a bold line
-/// built from the gap title, the first Repair line, and the start or verify
-/// line (disjoint parts of `body`, so at most `body` again), plus fixed text
+/// built from the gap title, the first Repair line, the test facts, and the
+/// start or verify line (disjoint parts of `body`, so at most `body` again), plus fixed text
 /// and the dedupe key.
 fn projected_published_body_bytes(body: &str, dedupe_key: &str) -> usize {
     body.len()
@@ -1187,6 +1187,7 @@ fn card_body(item: &Value, include_verify: bool) -> String {
             why,
             repair_route.as_deref(),
             repair,
+            &gap_card_test_facts(item, repair),
             if include_verify {
                 NextStep::Verify(verify)
             } else {
@@ -1239,7 +1240,15 @@ fn card_body(item: &Value, include_verify: bool) -> String {
             .map(str::trim)
             .filter(|command| !command.is_empty())
             .map_or(NextStep::Verify("ripr agent verify"), NextStep::StartRepair);
-        return repair_card_body(title, changed, why, Some(route), &repair, next);
+        return repair_card_body(
+            title,
+            changed,
+            why,
+            Some(route),
+            &repair,
+            &seam_card_test_facts(item),
+            next,
+        );
     }
     let reason = string_field(item, "reason")
         .unwrap_or_else(|| "This changed-line guidance needs a bounded repair route.".to_string());
@@ -1249,8 +1258,92 @@ fn card_body(item: &Value, include_verify: bool) -> String {
         &reason,
         None,
         "Regenerate PR guidance from a gap ledger so this comment has a repair route.",
+        &[],
         NextStep::Verify("ripr review-comments --root . --base <base> --head <head>"),
     )
+}
+
+/// Heading of the card section naming where the new test goes (#20324).
+/// `pr_inline_comment_github::compact_body` copies its lines into the visible
+/// part of the comment.
+pub(super) const TEST_TO_ADD: &str = "Test to add";
+
+/// What a seam card's `comments.json` item says about the test to write: the
+/// function, the test file, a related test to follow and the assertion shape
+/// (#20324). A reviewer without ripr installed has only the comment to act
+/// on. Absent facts add no line; nothing is inferred here.
+fn seam_card_test_facts(item: &Value) -> Vec<String> {
+    let text = |pointer: &str| non_blank_at(item, pointer);
+    let mut facts = Vec::new();
+    if let Some(owner) = text("/owner") {
+        // The owner key starts with the seam's file, which the comment
+        // already sits on.
+        let name = text("/seam/file")
+            .and_then(|file| owner.strip_prefix(file))
+            .and_then(|rest| rest.strip_prefix("::"))
+            .filter(|name| !name.is_empty())
+            .unwrap_or(owner);
+        push_fact(&mut facts, "Function", name);
+    }
+    if let Some(file) =
+        text("/suggested_test/recommended_file").filter(|file| *file != "not_applicable")
+    {
+        push_fact(&mut facts, "Test file", file);
+    }
+    push_related_test(&mut facts, item);
+    if let Some(shape) = text("/suggested_test/assertion_shape") {
+        push_fact(&mut facts, "Assertion shape", shape);
+    }
+    facts
+}
+
+/// [`seam_card_test_facts`] for a gap-ledger card. The file comes from the
+/// repair route: `recommended_file` falls back to a test's name there. The
+/// assertion shape is added only when the Repair line does not already say it.
+fn gap_card_test_facts(item: &Value, repair: &str) -> Vec<String> {
+    let mut facts = Vec::new();
+    if let Some(file) = non_blank_at(item, "/repair_card/repair_route/target_file") {
+        push_fact(&mut facts, "Test file", file);
+    }
+    push_related_test(&mut facts, item);
+    if let Some(shape) = non_blank_at(item, "/suggested_test/assertion_shape")
+        .filter(|shape| *shape != repair.trim())
+    {
+        push_fact(&mut facts, "Assertion shape", shape);
+    }
+    facts
+}
+
+fn push_related_test(facts: &mut Vec<String>, item: &Value) {
+    let Some(name) = non_blank_at(item, "/suggested_test/related_test/name") else {
+        return;
+    };
+    let mut fact = format!("- Related test to follow: {}", fact_span(name));
+    if let Some(file) = non_blank_at(item, "/suggested_test/related_test/file") {
+        let line = item
+            .pointer("/suggested_test/related_test/line")
+            .and_then(Value::as_u64)
+            .filter(|line| *line > 0);
+        let place = line.map_or_else(|| file.to_string(), |line| format!("{file}:{line}"));
+        fact.push_str(&format!(" at {}", fact_span(&place)));
+    }
+    facts.push(fact);
+}
+
+fn push_fact(facts: &mut Vec<String>, label: &str, value: &str) {
+    facts.push(format!("- {label}: {}", fact_span(value)));
+}
+
+/// Repository text as one bounded, literal code span on one line.
+fn fact_span(value: &str) -> String {
+    code_span(&bounded_field(value, CODE_FIELD_CHAR_BUDGET))
+}
+
+fn non_blank_at<'a>(item: &'a Value, pointer: &str) -> Option<&'a str> {
+    item.pointer(pointer)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
 }
 
 /// The command a repair card closes with.
@@ -1269,6 +1362,7 @@ fn repair_card_body(
     why: &str,
     repair_route: Option<&str>,
     repair: &str,
+    test_facts: &[String],
     next: NextStep<'_>,
 ) -> String {
     // Every field may carry text from user source; each is bounded before it
@@ -1294,6 +1388,9 @@ fn repair_card_body(
     }
     body.push_str("\n\nRepair:\n");
     body.push_str(&bounded_field(repair.trim(), PROSE_FIELD_CHAR_BUDGET));
+    if !test_facts.is_empty() {
+        body.push_str(&format!("\n\n{TEST_TO_ADD}:\n{}", test_facts.join("\n")));
+    }
     match next {
         NextStep::Verify(verify) => {
             body.push_str("\n\nVerify:\n");

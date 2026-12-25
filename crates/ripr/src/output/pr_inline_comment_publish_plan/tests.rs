@@ -1663,6 +1663,7 @@ fn inline_comment_publish_plan_helper_edges_remain_explicit() {
         "A related test reaches this path.",
         Some("add boundary assertion"),
         "Add an exact assertion.",
+        &[],
         NextStep::Verify("cargo xtask fixtures boundary_gap"),
     );
     assert_eq!(
@@ -1847,4 +1848,114 @@ fn the_default_off_line_is_printed_only_outside_inline_mode() {
         markdown.contains("- blocked: 0\n- default: inline comments are off\n\nSkipped:\n"),
         "{markdown}"
     );
+}
+
+fn planned_body(item: Value) -> String {
+    let guidance = serde_json::json!({
+        "comments": [item], "summary_only": [], "suppressed": []
+    });
+    plan_for_guidance(&guidance.to_string(), None)
+        .operations
+        .first()
+        .and_then(|operation| operation.body.clone())
+        .unwrap_or_default()
+}
+
+fn seam_item(suggested_test: Value) -> Value {
+    serde_json::json!({
+        "id": "a", "gap_state": "actionable", "dedupe_key": "ripr:a:src/lib.rs:2",
+        "kind": "predicate_boundary", "owner": "src/lib.rs::Cart::discount",
+        "seam": {"file": "src/lib.rs", "line": 2, "expression": "total >= 200"},
+        "placement": {"path": "src/lib.rs", "line": 2},
+        "missing_discriminator": "200 (equality boundary)",
+        "suggested_test": suggested_test,
+        "llm_guidance": {"repair_command": "ripr agent repair --root . --seam-id a --phase before"}
+    })
+}
+
+#[test]
+fn a_seam_card_names_the_function_test_file_related_test_and_assertion() {
+    // #20324: comments.json carried all four; the comment printed none.
+    let body = planned_body(seam_item(serde_json::json!({
+        "recommended_file": "tests/t.rs",
+        "related_test": {"name": "discount_big", "file": "tests/t.rs", "line": 3},
+        "assertion_shape": "assert_eq!(discount(/* total == 200 */), /* expected */)"
+    })));
+    assert!(
+        body.contains(
+            "\n\nTest to add:\n- Function: `Cart::discount`\n- Test file: `tests/t.rs`\n- Related test to follow: `discount_big` at `tests/t.rs:3`\n- Assertion shape: `assert_eq!(discount(/* total == 200 */), /* expected */)`\n\nStart the repair:\n"
+        ),
+        "{body}"
+    );
+    // The facts do not disturb the sections the plan summary reads back.
+    assert_eq!(
+        repair_from_body(Some(&body)).as_deref(),
+        Some("Add one focused boundary assertion for `200 (equality boundary)`.")
+    );
+    assert!(start_repair_from_body(Some(&body)).is_some());
+}
+
+#[test]
+fn a_seam_card_prints_only_the_test_facts_it_has() {
+    // Control: a fact comments.json does not state is left out, not guessed.
+    let body = planned_body(seam_item(serde_json::json!({
+        "recommended_file": "not_applicable", "related_test": null, "assertion_shape": null
+    })));
+    assert!(
+        body.contains("\n\nTest to add:\n- Function: `Cart::discount`\n\n"),
+        "{body}"
+    );
+    let mut bare = seam_item(serde_json::json!({}));
+    bare["owner"] = serde_json::json!(" ");
+    let body = planned_body(bare);
+    assert!(body.starts_with("### ripr gap: "), "{body}");
+    assert!(!body.contains("Test to add"), "{body}");
+}
+
+#[test]
+fn repository_text_in_the_test_facts_stays_one_literal_line_each() {
+    let body = planned_body(seam_item(serde_json::json!({
+        "recommended_file": "tests/@team`<b>.rs",
+        "related_test": {"name": "a\n\n# b @me", "file": null, "line": null},
+        "assertion_shape": format!("assert!({})", "x".repeat(5_000))
+    })));
+    assert!(
+        body.contains("\n- Test file: ``tests/@team`<b>.rs``\n- Related test to follow: `a  # b @me`\n- Assertion shape: `assert!(xxx"),
+        "{body}"
+    );
+    assert!(body.contains("[ripr elided "), "{}", body.len());
+    assert!(body.len() < 3_000, "{}", body.len());
+}
+
+#[test]
+fn a_gap_ledger_card_takes_its_test_file_from_the_repair_route() {
+    let item = |route: Value| {
+        serde_json::json!({
+            "id": "g", "gap_state": "actionable", "dedupe_key": "g",
+            "placement": {"path": "src/calc.py", "line": 2},
+            "suggested_test": {
+                "recommended_file": "test_discount",
+                "related_test": {"name": "test_discount", "file": null, "line": null},
+                "assertion_shape": "assert discount(100) == 90"
+            },
+            "repair_card": {
+                "gap_kind": "MissingBoundaryAssertion",
+                "repair": "assert discount(100) == 90",
+                "repair_route": route, "verify_command": "pytest"
+            }
+        })
+    };
+    let body = planned_body(item(
+        serde_json::json!({"target_file": "tests/test_calc.py"}),
+    ));
+    assert!(
+        body.contains(
+            "\n\nTest to add:\n- Test file: `tests/test_calc.py`\n- Related test to follow: `test_discount`\n\nVerify:"
+        ),
+        "{body}"
+    );
+    // `recommended_file` holds a test's name here, so it is never printed as
+    // a file.
+    let body = planned_body(item(serde_json::json!({})));
+    assert!(!body.contains("Test file"), "{body}");
 }
