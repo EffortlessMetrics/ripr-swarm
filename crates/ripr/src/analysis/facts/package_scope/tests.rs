@@ -1,0 +1,51 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::facts"))]
+use super::*;
+
+fn declared(source: &str) -> Option<Vec<String>> {
+    let mut names = BTreeSet::new();
+    collect_declared(source, &mut names).then(|| names.into_iter().collect())
+}
+
+#[test]
+fn declared_names_are_read_from_the_text() {
+    let names = |list: &[&str]| Some(list.iter().map(|name| name.to_string()).collect::<Vec<_>>());
+    assert_eq!(
+        declared("pub(crate) const fn run() {}"),
+        names(&["fn", "run"])
+    );
+    assert_eq!(declared("fn r#type() { call(); }"), names(&["r", "type"]));
+    assert_eq!(
+        declared("use a::b as c; macro_rules! d {}"),
+        names(&["c", "d"])
+    );
+    assert_eq!(declared("struct S<T>(T); enum E { A }"), names(&["E", "S"]));
+}
+
+#[test]
+fn a_macro_under_a_standard_name_refuses_the_file() {
+    assert_eq!(declared("macro_rules! vec { () => {} }"), None);
+}
+
+#[test]
+fn a_package_is_held_only_without_a_file_left_out() {
+    let scope = PackageScope::new(
+        Path::new("."),
+        vec![
+            PathBuf::from("crates/b/src/lib.rs"),
+            PathBuf::from("examples/x.rs"),
+        ],
+    );
+    assert!(scope.holds_package_of(Path::new("crates/a/src/lib.rs")));
+    assert!(!scope.holds_package_of(Path::new("crates/b/tests/it.rs")));
+    assert!(!scope.holds_package_of(Path::new("src/lib.rs")));
+    assert!(!scope.holds_package_of(Path::new("build.rs")));
+}
+
+#[test]
+fn a_file_that_cannot_be_read_may_declare_anything() {
+    let scope = PackageScope::new(
+        Path::new(env!("CARGO_MANIFEST_DIR")),
+        vec![PathBuf::from("no/such/src/lib.rs")],
+    );
+    assert!(scope.may_declare("anything"));
+}

@@ -360,6 +360,30 @@ exercised boundary from a missing one.
   for reach alone: its hop binds no argument and forwards no result, and the
   finding reads `weakly_exposed` at most. The binding is per chain, not per
   test, so values through a second reached caller are a deliberate limit.
+- Associated functions by type name (#21301). A production caller that spells
+  every call of the changed function as `Self::name(..)` in an `impl` of its
+  type, or as `Type::name(..)`, is its caller when the function is the one
+  inherent associated function of that name on the type and no trait function
+  shares the name. So is one whose every call of a changed inherent method is
+  a receiver call, one of them on a value the caller builds as the method's
+  type (`let mut parser = Self::new(text); parser.run()`), read as a test's
+  receiver is. These hops carry reach only. A test enters a chain at an
+  associated function by calling `Type::name(..)`, through any import that
+  takes the type from the workspace: a path or a glob from `crate`, `super`,
+  `self` or a workspace library, or the file that declares it. In both places
+  the workspace must declare exactly one type of the name, and no package left
+  out of the index may declare it. An import from another crate, a renamed
+  import, a type parameter or a local item of the name, a type hidden by a
+  test module, and a glob from another crate with no other source for the
+  name all refuse.
+- What does not cut a chain: an import `use crate::m::other;` in the test's
+  library file that does not bind the entry's name (#21285); an entry call
+  written in the body of a macro-generated test, when that body declares no
+  item of its own (#21286); and, in a mode that indexes only the changed
+  package and its dependents, a workspace package left out of the index
+  whose Rust sources spell none of the chain's names (#21287). A package
+  whose sources cannot be listed or read may declare any name, so it still
+  cuts the chain.
 - Asserting entry (#9329): a method hop does not forward the owner's result
   by the tail rule, but its top hop may be a `#[cfg(test)]` helper whose
   whole body is one `assert_eq!`/`assert_ne!` with one operand exactly the

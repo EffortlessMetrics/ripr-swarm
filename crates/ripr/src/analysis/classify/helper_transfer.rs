@@ -47,6 +47,7 @@ mod macro_argument;
 mod own_crate_test_hop;
 mod qualified_hop;
 mod returned_ledger;
+mod typed_call_hop;
 pub(crate) use returned_ledger::{ReturnedLedger, returned_ledger};
 #[cfg(test)]
 mod asserting_entry_tests;
@@ -1440,6 +1441,24 @@ pub(crate) fn resolve_chain(
     resolve_chain_typed(callee_name, None, index, workspace_complete, visited)
 }
 
+/// #21287: whether an index narrowed to packages answers for a callee the way
+/// a whole one does: it holds the package of every function of the name, and
+/// no file it left out declares the name or the type.
+fn package_scope_settles(callee_name: &str, callee_type: Option<&str>, index: &RustIndex) -> bool {
+    let Some(scope) = index.package_scope.as_deref() else {
+        return false;
+    };
+    let mut named = index
+        .functions()
+        .iter()
+        .filter(|function| unraw_identifier(&function.name) == unraw_identifier(callee_name))
+        .peekable();
+    named.peek().is_some()
+        && named.all(|function| scope.holds_package_of(&function.file))
+        && !scope.may_declare(callee_name)
+        && !callee_type.is_some_and(|ty| scope.may_declare(ty))
+}
+
 /// [`resolve_chain`] for a callee that may be one of several same-named
 /// functions (#19010). `callee_type` is the impl type of the inherent method
 /// the chain resolved to; with it, a name shared by other types' methods is
@@ -1456,7 +1475,7 @@ fn resolve_chain_typed(
         hops: Vec::new(),
         stop_above: Some(edge),
     };
-    if !workspace_complete {
+    if !workspace_complete && !package_scope_settles(callee_name, callee_type, index) {
         return stopped(
             "helper chain requires a workspace-complete index (the analysis mode indexed a subset)"
                 .to_string(),
@@ -1867,6 +1886,7 @@ fn chain_through_caller(
         if let Some(hop) = method_hop(caller, callee_name, callee_type, index)
             .or_else(|| assoc_hop::assoc_path_hop(caller, callee_name, callee_type, index))
             .or_else(|| assoc_hop::assoc_helper_hop(caller, callee_name, callee_type, index))
+            .or_else(|| typed_call_hop::typed_call_hop(caller, callee_name, callee_type, index))
         {
             return extend_chain(hop, callee_name, index, workspace_complete, visited);
         }
@@ -1882,6 +1902,7 @@ fn chain_through_caller(
         if let Some(hop) = method_hop(caller, callee_name, callee_type, index)
             .or_else(|| assoc_hop::assoc_path_hop(caller, callee_name, callee_type, index))
             .or_else(|| assoc_hop::assoc_helper_hop(caller, callee_name, callee_type, index))
+            .or_else(|| typed_call_hop::typed_call_hop(caller, callee_name, callee_type, index))
         {
             return extend_chain(hop, callee_name, index, workspace_complete, visited);
         }
@@ -3006,7 +3027,12 @@ fn test_call_is_shadowed_with(
     call_line: usize,
     own_package_crates: &BTreeSet<String>,
 ) -> bool {
-    if !callee_is_unique_cached(callee, index) {
+    if !callee_is_unique_cached(callee, index)
+        || index
+            .package_scope
+            .as_deref()
+            .is_some_and(|scope| scope.may_declare(callee))
+    {
         return true;
     }
     test_call_is_shadowed_ignoring_uniqueness(index, test, callee, call_line, own_package_crates)

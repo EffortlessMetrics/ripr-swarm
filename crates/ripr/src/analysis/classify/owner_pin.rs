@@ -59,6 +59,7 @@ mod fixture_receiver;
 pub(super) mod float_tail;
 mod helper_arguments;
 pub(in crate::analysis::classify) mod path_value;
+mod parent_declared_type;
 mod persisted_macro_scan;
 mod refusal_memo;
 pub(super) mod result_map;
@@ -22495,6 +22496,17 @@ pub(super) fn workspace_type_name_count(name: &str, index: &RustIndex) -> usize 
         .unwrap_or(0)
 }
 
+/// Whether `name` can only be one type of the workspace: the index holds one
+/// type declaration of it, and no package a narrowed index left out may
+/// declare it (#21301).
+pub(super) fn type_name_is_the_workspaces_one(name: &str, index: &RustIndex) -> bool {
+    workspace_type_name_count(name, index) == 1
+        && !index
+            .package_scope
+            .as_deref()
+            .is_some_and(|scope| scope.may_declare(name))
+}
+
 /// Whether some `type NAME` item of the workspace (a type alias, or an
 /// associated type) or some `.. as NAME` rename declares `name` (#5334).
 /// Built once per index.
@@ -22910,7 +22922,10 @@ fn parent_root_shadows_item(
     {
         return false;
     }
-    true
+    // #21297: an owner whose `impl` takes its self type from this very root
+    // implements the declared type, so the declaration hides nothing.
+    kind == ShadowKind::Trait
+        || !parent_declared_type::owner_impl_takes_type_from(index, owner, parent_file, base)
 }
 
 /// The root of a parent file's clean parse: the snapshot's shared green tree

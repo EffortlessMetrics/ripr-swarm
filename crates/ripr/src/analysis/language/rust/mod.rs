@@ -3671,6 +3671,25 @@ impl RustAdapter {
         // #13703: keep raw bytes only for files whose indexed text differs;
         // origin capture borrows the rest from the index.
         let loaded_files = origin_sources(loaded_files, &index);
+        // #21287: a helper chain inside a package that is indexed whole does
+        // not need the rest of the workspace, only its declared names.
+        if index_files.len() != analyzable_rust_files.len()
+            && unreadable_unchanged_paths.is_empty()
+            && options.include_unchanged_tests
+            && !matches!(options.mode, AnalysisMode::Instant)
+        {
+            let indexed: BTreeSet<&PathBuf> = index_files.iter().collect();
+            index.package_scope = Some(std::sync::Arc::new(
+                crate::analysis::facts::PackageScope::new(
+                    &options.root,
+                    analyzable_rust_files
+                        .iter()
+                        .filter(|file| !indexed.contains(file))
+                        .cloned()
+                        .collect(),
+                ),
+            ));
+        }
         let property_macro_mentions =
             oracles::PropertyMacroMentionIndex::new(&index, &options.root);
         // #8387: tests this diff adds or changes lead their relation tier.

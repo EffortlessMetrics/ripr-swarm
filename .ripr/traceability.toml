@@ -13959,6 +13959,20 @@ id = "RIPR-SPEC-0158"
 name = "Bounded value transfer from exact test inputs"
 spec = "docs/specs/RIPR-SPEC-0158-bounded-value-transfer.md"
 tests = [
+  "crates/ripr/tests/chain_through_type_name.rs::a_unit_test_reaches_through_an_associated_function",
+  "crates/ripr/tests/chain_through_type_name.rs::a_method_behind_a_value_the_caller_builds_is_reached",
+  "crates/ripr/tests/chain_through_type_name.rs::a_method_on_a_value_of_unread_type_is_not_reached",
+  "crates/ripr/tests/chain_through_type_name.rs::a_test_in_another_file_reaches_through_the_types_module",
+  "crates/ripr/tests/chain_through_type_name.rs::a_type_of_the_same_name_from_elsewhere_does_not_carry_the_chain",
+  "crates/ripr/tests/chain_through_caller.rs::an_unrelated_crate_import_keeps_the_chain",
+  "crates/ripr/tests/chain_through_caller.rs::a_crate_import_that_binds_the_entry_name_cuts_the_chain",
+  "crates/ripr/tests/chain_through_caller.rs::a_macro_written_test_reaches_through_the_caller",
+  "crates/ripr/tests/chain_through_caller.rs::a_package_left_out_of_the_index_keeps_the_chain",
+  "crates/ripr/tests/chain_through_caller.rs::a_package_that_declares_a_name_of_the_chain_cuts_it",
+  "crates/ripr/src/analysis/facts/package_scope/tests.rs::declared_names_are_read_from_the_text",
+  "crates/ripr/src/analysis/facts/package_scope/tests.rs::a_macro_under_a_standard_name_refuses_the_file",
+  "crates/ripr/src/analysis/facts/package_scope/tests.rs::a_package_is_held_only_without_a_file_left_out",
+  "crates/ripr/src/analysis/facts/package_scope/tests.rs::a_file_that_cannot_be_read_may_declare_anything",
   "crates/ripr/src/analysis/classify/helper_transfer/multi_caller_tests.rs::tests_reaching_two_callers_carry_reach_and_no_value",
   "crates/ripr/tests/local_value_transfer_semantics.rs",
   "crates/ripr/src/analysis/syntax/fn_signature/tests.rs::intrinsic_type_bindings_keep_generic_test_and_root_chain_controls",
@@ -16198,6 +16212,10 @@ id = "RIPR-SPEC-0197"
 name = "Owner-return pins through calls that name the owner"
 spec = "docs/specs/RIPR-SPEC-0197-owner-return-pins.md"
 tests = [
+  "crates/ripr/tests/type_declared_in_parent.rs::a_child_module_tests_the_type_its_parent_declares",
+  "crates/ripr/tests/type_declared_in_parent.rs::a_grandchild_module_climbs_to_the_declaring_file",
+  "crates/ripr/tests/type_declared_in_parent.rs::a_test_that_names_another_type_gets_no_credit",
+  "crates/ripr/tests/type_declared_in_parent.rs::an_owner_of_another_type_keeps_the_parents_type_apart",
   "crates/ripr/tests/predicate_assert_run_context.rs::a_bare_assert_behind_an_earlier_conditional_return_is_not_credited",
   "crates/ripr/tests/predicate_assert_run_context.rs::a_bare_assert_reads_like_assert_eq_behind_the_same_guard",
   "crates/ripr/tests/predicate_assert_run_context.rs::an_unguarded_bare_assert_keeps_its_credit",

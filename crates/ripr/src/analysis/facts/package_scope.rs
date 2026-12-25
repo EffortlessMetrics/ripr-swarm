@@ -1,0 +1,151 @@
+//! #21287: what a package-narrowed index leaves out.
+//!
+//! The default mode indexes the changed packages and their dependents, not the
+//! whole workspace. A helper chain needs two things of the index: every file of
+//! the callee's own package, and proof that no file left out declares the name.
+//! This scope answers both. The names are read from the left-out files on first
+//! use, as text: a word after `fn`, `struct` and the like is taken as declared
+//! wherever it stands, which can only refuse a chain.
+
+use crate::analysis::committed_source::{CommittedSourceOverlay, current_overlay, with_overlay};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+
+/// Past these limits the left-out files stay unread and every chain stops, as
+/// it did before.
+const MAX_FILES: usize = 4_000;
+const MAX_BYTES: usize = 32 * 1024 * 1024;
+
+/// Words that declare the identifier after them.
+const DECLARING_WORDS: [&str; 10] = [
+    "fn", "struct", "enum", "union", "trait", "type", "const", "static", "mod", "as",
+];
+
+/// Macros a chain reads as the standard ones.
+const STANDARD_MACROS: [&str; 22] = [
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "cfg",
+    "concat",
+    "dbg",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "eprintln",
+    "format",
+    "matches",
+    "panic",
+    "print",
+    "println",
+    "todo",
+    "unimplemented",
+    "unreachable",
+    "vec",
+    "write",
+    "writeln",
+    "try",
+];
+
+/// The files a narrowed index did not take in.
+pub(crate) struct PackageScope {
+    root: PathBuf,
+    overlay: Option<Arc<CommittedSourceOverlay>>,
+    left_out: Vec<PathBuf>,
+    /// Package roots with at least one file left out.
+    partial_packages: BTreeSet<Option<String>>,
+    declared: OnceLock<Option<BTreeSet<String>>>,
+}
+
+impl std::fmt::Debug for PackageScope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PackageScope")
+            .field("left_out", &self.left_out.len())
+            .field("partial_packages", &self.partial_packages)
+            .finish()
+    }
+}
+
+impl PackageScope {
+    pub(crate) fn new(root: &Path, left_out: Vec<PathBuf>) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            overlay: current_overlay(),
+            partial_packages: left_out
+                .iter()
+                .map(|file| crate::analysis::workspace::package_root(file))
+                .collect(),
+            left_out,
+            declared: OnceLock::new(),
+        }
+    }
+
+    /// Whether the index holds every file of the package `file` belongs to.
+    pub(crate) fn holds_package_of(&self, file: &Path) -> bool {
+        let package = crate::analysis::workspace::package_root(file);
+        package.is_some() && !self.partial_packages.contains(&package)
+    }
+
+    /// Whether a left-out file declares `name`, or may.
+    pub(crate) fn may_declare(&self, name: &str) -> bool {
+        self.declared
+            .get_or_init(|| with_overlay(self.overlay.clone(), || self.read_declared()))
+            .as_ref()
+            .is_none_or(|declared| declared.contains(name.trim_start_matches("r#")))
+    }
+
+    /// `None` when a file cannot be read, when there is too much to read, or
+    /// when one defines a macro under a standard name.
+    fn read_declared(&self) -> Option<BTreeSet<String>> {
+        if self.left_out.len() > MAX_FILES {
+            return None;
+        }
+        let mut declared = BTreeSet::new();
+        let mut bytes_read = 0;
+        for file in &self.left_out {
+            let bytes =
+                crate::analysis::committed_source::read_source_bytes(&self.root, file).ok()??;
+            bytes_read += bytes.len();
+            if bytes_read > MAX_BYTES {
+                return None;
+            }
+            if !collect_declared(&String::from_utf8(bytes).ok()?, &mut declared) {
+                return None;
+            }
+        }
+        Some(declared)
+    }
+}
+
+/// Adds the names `source` declares; `false` when it defines a macro under a
+/// standard name.
+fn collect_declared(source: &str, declared: &mut BTreeSet<String>) -> bool {
+    let mut previous = "";
+    let mut before_previous = "";
+    for word in source
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .filter(|word| !word.is_empty())
+    {
+        // `r#name` splits into `r` and `name`.
+        let keyword = if previous == "r" {
+            before_previous
+        } else {
+            previous
+        };
+        if keyword == "macro_rules" && STANDARD_MACROS.contains(&word) {
+            return false;
+        }
+        if (DECLARING_WORDS.contains(&keyword) || keyword == "macro_rules")
+            && !declared.contains(word)
+        {
+            declared.insert(word.to_string());
+        }
+        before_previous = previous;
+        previous = word;
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests;
