@@ -486,7 +486,7 @@ server can provide seam-aware code actions:
 - `Write targeted test: copy brief`: copies a plain-language work order for
   adding one focused test from the same seam packet guidance.
 - `Start repair: copy repair command`: copies
-  `ripr agent repair --root . --seam-id <id> --phase before` through
+  `ripr agent repair --root <workspace-root> --seam-id <id> --phase before` through
   `ripr.copyAgentRepairCommand`, the start of a retained repair attempt for
   the selected seam. It leads the agent-loop actions.
 - `Agent handoff: copy packet command`: copies the `ripr agent packet` command
@@ -527,12 +527,14 @@ a concrete assertion suggestion, and `Write targeted test: open best related
 test` is shown only when the current analysis snapshot can resolve a related
 test location. Refresh remains available even when no diagnostic is selected.
 
-The agent-loop copy commands are workspace-relative by contract. They use
-`--root .` and the same `target/ripr/pilot` plus `target/ripr/agent` artifact
-paths used by the operator cockpit and generated CI workflow, so paste them in a
-terminal rooted at the open workspace. This keeps command text stable across
-Windows and Unix workspace path separators, including workspace roots with
-spaces, without needing shell-specific quoting for absolute workspace paths. If
+The agent-loop copy commands name the selected workspace root. They use
+`--root <workspace-root>` (the absolute path, shell-quoted when it needs it)
+instead of the portable `--root .`, and a stdout redirect is anchored under
+that root, so a pasted command reads and writes the open workspace from any
+terminal directory. The server process directory is never used as the root.
+Relative `--before`, `--after` and `--verify-json` paths are resolved
+under `--root`; they are the same `target/ripr/pilot` and `target/ripr/agent`
+artifact paths the operator cockpit and generated CI workflow use. If
 a diagnostic is stale and its `seam_id` no longer maps to the current analysis
 snapshot, the LSP does not emit agent-loop copy actions; refresh analysis first.
 
