@@ -306,6 +306,7 @@ const FACT_EXTRACTION_BATCH_FILES: usize = 256;
 mod approx_band;
 mod approx_behind_name;
 mod arm_activation;
+mod body_guard;
 mod bool_oracle;
 mod boundary;
 mod call_chain;
@@ -544,6 +545,26 @@ use workspace::{line_is_in_ranges, owner_for_changed_line, visit_workspace_with_
 /// Stateless: routing, parsing, and per-file extraction only.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PythonAdapter;
+
+/// Normalize extracted assertions against the same owners and source bytes in both
+/// Python producers. A helper can compare a result to itself, so check derived
+/// expectations after recognizing library equality and boolean calls.
+fn credit_extracted_oracles<'a, 'b, 'o>(
+    root: &Path,
+    tests: &mut [PythonTest],
+    owners: impl IntoIterator<Item = &'o PythonOwner, IntoIter: Clone>,
+    read_source: impl Fn(&Path) -> Option<&'a str> + Sync,
+    stored_bindings: impl Fn(&Path) -> Option<&'b derived_expectation::FileBindings> + Sync,
+) {
+    let owners = owners.into_iter();
+    bool_oracle::credit_bare_bool_asserts(tests, owners.clone(), &read_source);
+    known_equality_helpers::credit_known_equality_helpers(
+        tests,
+        &read_source,
+        known_equality_helpers::workspace_libraries(root),
+    );
+    derived_expectation::demote_derived_expectations(tests, owners, read_source, stored_bindings);
+}
 
 /// Publish one production Python finding after the shared witness retain hook
 /// (#4790 / #6426 parity with the Rust adapter).
@@ -2142,22 +2163,17 @@ impl PythonAdapter {
             inventory_complete.then_some(&project_names),
             &workspace_files,
         );
-        bool_oracle::credit_bare_bool_asserts(&mut all_tests, &all_owners, |file| {
-            workspace_read.sources.get(file).map(String::as_str)
-        });
-        bool_oracle::mark_replaced_method_owners(
-            &mut all_owners,
-            |file| changed_paths.contains(&normalized_path(file)),
-            |file| workspace_read.sources.get(file).map(String::as_str),
-        );
-        known_equality_helpers::credit_known_equality_helpers(&mut all_tests, |file| {
-            workspace_read.sources.get(file).map(String::as_str)
-        });
-        derived_expectation::demote_derived_expectations(
+        credit_extracted_oracles(
+            &options.root,
             &mut all_tests,
             &all_owners,
             |file| workspace_read.sources.get(file).map(String::as_str),
             |file| derived_bindings_by_file.get(file),
+        );
+        bool_oracle::mark_replaced_method_owners(
+            &mut all_owners,
+            |file| changed_paths.contains(&normalized_path(file)),
+            |file| workspace_read.sources.get(file).map(String::as_str),
         );
         // Rival src-layout modules are found by path, so an over-cap run still
         // sees every discovered module, read or not.
@@ -3246,6 +3262,8 @@ mod receiver_attribute_call_tests;
 #[cfg(test)]
 mod same_class_caller_reach_tests;
 
+#[cfg(test)]
+mod body_guard_tests;
 #[cfg(test)]
 mod computed_argument_tests;
 #[cfg(test)]
