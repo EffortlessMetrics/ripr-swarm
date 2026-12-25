@@ -5752,6 +5752,19 @@ fold that fails, overflows the declared width or meets a float, an unsupported
 method or a `let` is not evaluable and changes nothing. It asks nothing of
 the oracle's strength and is not a runtime claim.
 
+#### A bare `bool` result (#21148)
+
+An owner that returns `bool` without a wrapping constructor is folded at each
+asserted input the same way as a wrapped boolean payload (#16400): only when
+every parameter declares one shared integer width, which every intermediate
+of the comparison must fit. `n % 10 == 0` changed to `n % 5 == 0` with
+`for (input, want) in [(9, false), (10, true)] { assert_eq!(f(input), want); }`
+passes on both versions and reads `weakly_exposed`; so do `for input in
+[11, 6]`, `assert!(f(11) == false)` and `||` changed to `&&` tested at inputs
+where both agree. One row at which the versions differ (`f(15)`) keeps
+`exposed`. Parameters of two widths, a `bool` parameter, or no parameter
+leave the result unread as before.
+
 #### A two-factor product pinned only at a zero factor (#19699)
 
 Condition 4 leaves an equivalent rewrite alone, so `unit * qty` rewritten as

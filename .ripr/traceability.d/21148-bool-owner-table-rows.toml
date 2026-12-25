@@ -1,0 +1,7 @@
+# A bare `bool` owner is folded at each asserted row under one shared width (#21148).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/invisible_change.rs::a_bool_owner_whose_table_rows_agree_on_both_versions_does_not_expose_the_change",
+  "crates/ripr/tests/invisible_change.rs::a_bool_owner_row_that_separates_the_versions_keeps_the_credit",
+]
