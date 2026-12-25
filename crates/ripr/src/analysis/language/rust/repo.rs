@@ -174,6 +174,7 @@ impl RustAdapter {
                         &transitive_reach,
                         None,
                         Some(&value_origins),
+                        None,
                         classifier::OwnerInput::Repo(source.as_ref()),
                     );
                 finding.language = Some(LanguageId::Rust);

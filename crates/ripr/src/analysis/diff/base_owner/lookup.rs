@@ -16,6 +16,14 @@ use ra_ap_syntax::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
+// Count the work at the reconstruction and syntax walks, independently of
+// scheduler load and of the parser's own per-thread cache.
+#[cfg(test)]
+thread_local! {
+    pub(super) static RECONSTRUCTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static FUNCTIONS_VISITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 type Span = (usize, usize);
 
 /// A function's full item span, including its outer attributes.
@@ -44,7 +52,7 @@ impl Functions {
             .filter_map(ast::Fn::cast)
         {
             #[cfg(test)]
-            super::tests::FUNCTIONS_VISITED.update(|n| n + 1);
+            FUNCTIONS_VISITED.update(|n| n + 1);
             let ptr = SyntaxNodePtr::new(function.syntax());
             let range = ptr.text_range();
             let span = (lines.line(range.start()), lines.line(range.end()));
@@ -149,7 +157,7 @@ pub(super) struct OldOwners {
 impl OldOwners {
     fn read(text: &str, changed: &ChangedFile) -> Option<Self> {
         #[cfg(test)]
-        super::tests::RECONSTRUCTIONS.update(|n| n + 1);
+        RECONSTRUCTIONS.update(|n| n + 1);
         let old = reconstruct_old_lines_with_origins(text, changed)?;
         let origins = old
             .iter()

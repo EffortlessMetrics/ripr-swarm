@@ -1,2 +1,4 @@
 <!-- section: Fixed -->
-- Rust diffs that change a constant return in many functions reuse the file's line pairs and function indexes. This lets a 1,000-function edit finish within the default analysis budget without changing the line limits or the checks for matching the original function (#17226).
+- Rust diffs that change a return value in many functions of one file rebuild
+  the old file once instead of once per function. The checks that match each
+  function to its original are unchanged (#17226).

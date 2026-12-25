@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 #[test]
 fn gate_mode_is_configured_unless_empty() {
     assert!(!super::gate_configured(""));
