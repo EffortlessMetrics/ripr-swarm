@@ -2680,22 +2680,20 @@ fn apply_rust_proximity_reach_limit(
         .owner
         .as_ref()
         .and_then(|id| index.functions().iter().find(|function| function.id == *id));
-    let admits = |test_file: &Path, entry_symbol: &str| {
-        !cross_package_only
-            || owner.zip(dependency_edges).is_some_and(|(owner, context)| {
-                classify::declared_dependent_package_calls_owner(
-                    context,
-                    owner,
-                    test_file,
-                    entry_symbol,
-                )
-            })
+    let admission = owner
+        .zip(dependency_edges)
+        .map(|(owner, context)| classify::DependentPackageAdmission::new(context, owner));
+    // Without an owner or its dependency context, nothing is admitted.
+    let admitted_witness = |past_bound: bool| {
+        admission.as_ref().and_then(|admission| {
+            transitive_reach.witness_from_dependents(&owner_name, admission, past_bound)
+        })
     };
     // With an admission rule, rank only admitted witnesses: filtering the
     // single best one would let a nearer ineligible witness hide an
     // eligible one and drop the limit (#14970).
     let transitive = if cross_package_only {
-        transitive_reach.transitive_witness_admitted(&owner_name, &admits)
+        admitted_witness(false)
     } else {
         transitive_reach.transitive_witness(&owner_name)
     };
@@ -2707,9 +2705,15 @@ fn apply_rust_proximity_reach_limit(
             &witness.entry_symbol,
             &owner_name,
         );
-    } else if let Some(witness) = transitive_reach
-        .macro_reach_witness(&owner_name)
-        .filter(|witness| admits(&witness.test_file, &witness.entry_symbol))
+    } else if let Some(witness) =
+        transitive_reach
+            .macro_reach_witness(&owner_name)
+            .filter(|witness| {
+                !cross_package_only
+                    || admission.as_ref().is_some_and(|admission| {
+                        admission.admits(&witness.test_file, &witness.entry_symbol)
+                    })
+            })
     {
         apply_rust_macro_reach_limit(finding, &owner_name, &witness);
         unresolved_reach_next_step(
@@ -2719,7 +2723,7 @@ fn apply_rust_proximity_reach_limit(
             &owner_name,
         );
     } else if let Some(witness) = if cross_package_only {
-        transitive_reach.deep_transitive_witness_admitted(&owner_name, &admits)
+        admitted_witness(true)
     } else {
         transitive_reach.deep_transitive_witness(&owner_name)
     } {
