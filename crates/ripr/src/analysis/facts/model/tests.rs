@@ -955,11 +955,26 @@ fn pass_terminal_generation_rejects_mid_pass_manifest_insert()
     let source = Path::new("pkg/src/lib.rs");
     let digest = source_digest(sources[1].1.as_bytes());
     assert!(authority.validates_target_digest_with_pass(test, source, &digest, Some(&pass)));
+    // #20747: entries the pass never read, beside a source and at the root,
+    // move directory timestamps but change no input.
+    std::fs::write(root.join("pkg/tests/scratch.txt"), "x")?;
+    std::fs::write(root.join("out.json"), "{}")?;
+    assert_eq!(pass.verify_terminal_generation(&authority), Ok(()));
     std::fs::write(
         root.join("pkg/tests/Cargo.toml"),
         "[package]\nname = \"nested-tests\"\n",
     )?;
-    assert!(!pass.terminal_generation_matches(&authority));
+    assert_eq!(
+        pass.verify_terminal_generation(&authority),
+        Err(Some(test.to_path_buf()))
+    );
+    std::fs::remove_file(root.join("pkg/tests/Cargo.toml"))?;
+    assert_eq!(pass.verify_terminal_generation(&authority), Ok(()));
+    std::fs::write(root.join(source), "pub fn source() -> i32 { 22 }\n")?;
+    assert_eq!(
+        pass.verify_terminal_generation(&authority),
+        Err(Some(source.to_path_buf()))
+    );
     Ok(())
 }
 

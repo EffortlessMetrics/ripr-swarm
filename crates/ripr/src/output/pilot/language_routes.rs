@@ -125,6 +125,12 @@ pub(crate) struct PilotLanguageRoutes {
     /// so their seams are under-credited and the run is not a complete
     /// result. Empty renders nothing anywhere.
     pub(crate) declined_rust_files: Vec<crate::analysis::DeclinedRustFile>,
+    /// Production Rust files whose source does not parse (#20773). No gap in
+    /// them can be found, so the run is not a complete result.
+    pub(crate) unparsed_rust_files: Vec<PathBuf>,
+    /// The recovery for Rust files skipped only for their file name (#20773).
+    /// `None` when every skip has a stronger signal, or none happened.
+    pub(crate) naming_skip_recovery: Option<String>,
     rust_seams_present: bool,
     /// True only when `with_unanalyzed` was told the repository has no Rust
     /// source and pilot found no Rust seam. Default false keeps Rust wording.
@@ -188,6 +194,8 @@ impl PilotLanguageRoutes {
             unanalyzed: Vec::new(),
             rust_excluded_file_count: None,
             declined_rust_files: Vec::new(),
+            unparsed_rust_files: Vec::new(),
+            naming_skip_recovery: None,
             rust_seams_present,
             no_rust_source: false,
         }
@@ -284,6 +292,18 @@ impl PilotLanguageRoutes {
         declined: Vec<crate::analysis::DeclinedRustFile>,
     ) -> Self {
         self.declined_rust_files = declined;
+        self
+    }
+
+    /// Record production Rust files that do not parse, and the recovery for
+    /// files skipped only for their name (#20773).
+    pub(crate) fn with_unchecked_rust_files(
+        mut self,
+        unparsed: Vec<PathBuf>,
+        naming_skip_recovery: Option<String>,
+    ) -> Self {
+        self.unparsed_rust_files = unparsed;
+        self.naming_skip_recovery = naming_skip_recovery;
         self
     }
 
