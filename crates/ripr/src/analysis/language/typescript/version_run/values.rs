@@ -171,6 +171,7 @@ impl<'a> Value<'a> {
             Value::Bool(flag) => f64::from(u8::from(*flag)),
             Value::Num(number) => *number,
             Value::Str(text) => {
+                budget::spend_letters(text.len())?;
                 let text = text.trim();
                 let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
                 if text.is_empty() {

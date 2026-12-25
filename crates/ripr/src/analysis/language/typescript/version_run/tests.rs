@@ -387,7 +387,7 @@ fn state_that_a_returned_closure_keeps_ends_the_reading() {
 
 /// Loops that never end, or whose values grow without end, over the tested
 /// input or one near it. Each reading must stop by itself, with no answer.
-const RUNAWAY: [(&str, &str); 24] = [
+const RUNAWAY: [(&str, &str); 27] = [
     ("while (true) {}", "nothing"),
     ("for (;;) {}", "an empty loop"),
     (
@@ -472,11 +472,24 @@ const RUNAWAY: [(&str, &str); 24] = [
         "const a = 'a'.repeat(500).split(''); for (;;) a.map((x) => a.filter((y) => x === y));",
         "searches a list for each item",
     ),
+    (
+        "const t = '1'.repeat(8000); for (;;) Number(t);",
+        "reads a long number",
+    ),
+    (
+        "for (;;) /(?:LONG)/.test('');",
+        "reads a long pattern again",
+    ),
+    (
+        "const t = 'a'.repeat(1900); for (;;) /[LONG]z/.test(t);",
+        "searches with a long class",
+    ),
 ];
 
 #[test]
 fn a_runaway_loop_ends_the_reading() {
     for (body, name) in RUNAWAY {
+        let body = body.replace("LONG", &"bcdefghijklmn".repeat(600));
         let source = format!(
             "export function f(x: number, on = true): any {{\n  {body}\n  return @@ && on;\n}}\n"
         );
