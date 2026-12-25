@@ -5,8 +5,10 @@ code = [
   "crates/ripr/src/analysis/language/python/version_run/equal_answers.rs",
   "crates/ripr/src/analysis/language/python/version_run/formats.rs",
   "crates/ripr/src/analysis/language/python/version_run/telling_input.rs",
+  "crates/ripr/src/analysis/language/python/version_run/growing.rs",
 ]
 tests = [
+  "crates/ripr/src/analysis/language/python/version_run/tests.rs::a_body_returns_what_python_returns",
   "crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs::an_edit_every_call_answers_alike_earns_no_credit",
   "crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs::one_call_with_two_answers_keeps_the_credit",
   "crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs::a_test_it_cannot_read_whole_keeps_the_credit",

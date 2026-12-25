@@ -22,6 +22,24 @@ struct Row {
 
 const CREDITED: &[Row] = &[
     Row {
+        name: "counted in a loop",
+        module: r#"def f(value):
+    count = 0
+    for letter in value:
+        if letter == "a":
+            count += 1
+    return 1 if @@ else 0
+"#,
+        old: r#"count > 1"#,
+        new: r#"count >= 1"#,
+        test: r#"from MODULE import f
+
+
+def test_case():
+    assert f("a") == 0
+"#,
+    },
+    Row {
         name: "trim old",
         module: r#"def f(value):
     text = value.strip()
@@ -431,24 +449,6 @@ from MODULE import f
 def test_case(monkeypatch):
     monkeypatch.setattr(MODULE, "LIMIT", 9)
     assert f("a:bcd") is None
-"#,
-    },
-    Row {
-        name: "loop",
-        module: r#"def f(value):
-    count = 0
-    for letter in value:
-        if letter == "a":
-            count += 1
-    return 1 if @@ else 0
-"#,
-        old: r#"count > 1"#,
-        new: r#"count >= 1"#,
-        test: r#"from MODULE import f
-
-
-def test_case():
-    assert f("a") == 0
 "#,
     },
     Row {

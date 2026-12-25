@@ -3265,8 +3265,11 @@ mutant calibrates the rule; ripr reports only the static shape.
     test's statements are read in order, through literal locals,
     parametrize rows and `for` over a literal table, up to the first one
     that may leave the test; a name the test binds to something unread has
-    no value. A loop, a method, an imported call and
-    everything else the evaluation does not read keep the class as it was.
+    no value. The function's `for` and `while` loops run, within a limit of
+    steps, and a list or dict it builds changes in place under the one local
+    that owns it. A second name for the same list, a parameter changed in
+    place, a method, an imported call and everything else the evaluation does
+    not read keep the class as it was.
     The finding names the assertion and both results. The tests are
     `crates/ripr/tests/python_computed_value_21049.rs`.
 
