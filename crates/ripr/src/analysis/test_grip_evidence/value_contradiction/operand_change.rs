@@ -10,7 +10,8 @@
 //!
 //! This module evaluates the operand's syntax tree instead, once per version,
 //! with every integer held to its own type. The call it starts from is one
-//! bare call of the owner or of a function that forwards the owner's result.
+//! call of the owner or of a function that forwards the owner's result, by its
+//! name or by a path (#20208).
 //! When some expression around that call has one value on both versions while
 //! the call itself has two, nothing outside that expression can tell the
 //! versions apart. A call whose value is not evaluated still counts as two
@@ -471,8 +472,17 @@ impl Reading<'_> {
             .map(ast::Expr::CallExpr)
             .collect();
         // A name outside a parsed call (a macro's tokens, a path, a function
-        // passed by value) may be another call.
-        if calls.len() != self.call_tokens(&operand.syntax().text().to_string()) {
+        // passed by value) may be another call. A module may share the
+        // function's name (`discount::discount(100)`).
+        let read: usize = calls
+            .iter()
+            .filter_map(|call| match call {
+                ast::Expr::CallExpr(call) => call.expr(),
+                _ => None,
+            })
+            .map(|callee| self.call_tokens(&callee.syntax().text().to_string()))
+            .sum();
+        if read != self.call_tokens(&operand.syntax().text().to_string()) {
             return None;
         }
         let mut sources = calls;
@@ -527,9 +537,12 @@ impl Reading<'_> {
             .zip(self.eval(expr, Version::Baseline, Scope::Test, 0))
     }
 
-    /// The position in `names` of a bare call's callee.
+    /// The position in `names` of the callee of a bare or a path call.
+    ///
+    /// The path (`app::owner(100)`, #20208) is not resolved: it is read as
+    /// this function because the reading can only withhold credit.
     fn callee(&self, call: &ast::CallExpr) -> Option<usize> {
-        let name = plain_name(&call.expr()?)?;
+        let name = plain_path_segment(&call.expr()?)?;
         self.names.iter().position(|known| *known == name)
     }
 
@@ -786,6 +799,22 @@ fn declared_return(function_text: &str) -> Option<Scalar> {
     let returned = Scalar::named(&function.ret_type()?.ty()?.syntax().text().to_string())?;
     // The owner fold holds its arithmetic to no pointer-sized width.
     (!matches!(returned, Scalar::Int("usize" | "isize"))).then_some(returned)
+}
+
+/// The last name of a path of plain segments (`owner`, `app::fees::owner`).
+/// A generic argument or a qualified type (`<Price as Discount>::owner`) names
+/// something this module does not evaluate.
+fn plain_path_segment(callee: &ast::Expr) -> Option<String> {
+    let ast::Expr::PathExpr(path) = callee else {
+        return None;
+    };
+    std::iter::successors(path.path(), ast::Path::qualifier)
+        .all(|path| {
+            path.segment().is_some_and(|segment| {
+                segment.name_ref().is_some() && segment.generic_arg_list().is_none()
+            })
+        })
+        .then(|| last_segment(callee))?
 }
 
 fn last_segment(callee: &ast::Expr) -> Option<String> {

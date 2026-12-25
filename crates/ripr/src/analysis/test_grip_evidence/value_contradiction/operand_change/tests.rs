@@ -103,6 +103,33 @@ fn an_expression_that_keeps_the_versions_apart_hides_nothing() -> Result<(), Str
 }
 
 #[test]
+fn a_path_call_is_read_like_the_bare_call() -> Result<(), String> {
+    // #20208. The path is not resolved. An assertion on another function of
+    // that name earns no credit, so there is none to take from it.
+    for path in ["shop", "crate", "super", "shop::fees", "Shop", "discount"] {
+        for (operand, expected) in [
+            ("CALL.min(1)", true),
+            ("CALL / 1000", true),
+            ("(CALL as i32).signum()", true),
+            ("(CALL, 7).1", true),
+            ("CALL", false),
+            ("CALL.min(95)", false),
+            ("CALL.min(1) + CALL", false),
+            ("CALL.min(1) + discount(100)", false),
+        ] {
+            let operand = operand.replace("CALL", &format!("{path}::discount(100)"));
+            let body = format!("assert_eq!({operand}, expected());");
+            assert_eq!(hides(&[], &body)?, expected, "{body}");
+        }
+    }
+    assert!(hides(
+        &["inner", "checkout"],
+        "assert_eq!(shop::checkout(50).min(1), 1);"
+    )?);
+    Ok(())
+}
+
+#[test]
 fn a_local_the_operand_names_is_read_where_it_is_bound() -> Result<(), String> {
     for (body, expected) in [
         ("let got = discount(100).min(1); assert_eq!(got, 1);", true),
@@ -182,8 +209,9 @@ fn what_is_not_read_hides_nothing() -> Result<(), String> {
         "assert_eq!({ let _ = 95 - discount(100); 7 }, 7);",
         "assert_eq!(konst(95 - discount(100)), 7);",
         "assert_eq!(match 95 - discount(100) { _ => 7 }, 7);",
-        // Another function's path, a shadowed name and a rebound local.
-        "assert_eq!(rival::discount(100).min(1), 1);",
+        // A generic or a qualified type, a shadowed name and a rebound local.
+        "assert_eq!(shop::discount::<u32>(100).min(1), 1);",
+        "assert_eq!(<Shop as Deal>::discount(100).min(1), 1);",
         "fn discount(price: u32) -> u32 { price } assert_eq!(discount(100).min(1), 1);",
         "let mut got = discount(100).min(1); got += 1; assert_eq!(got, 2);",
         // A loop variable and a `cfg`ed binding may hold another value.
