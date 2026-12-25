@@ -12685,6 +12685,8 @@ pub(in crate::analysis) fn returned_comparison_view(probe: &Probe) -> Option<Pro
         return None;
     }
     let (expression, _) = strip_explicit_return(&probe.expression);
+    // #19481: `10 < input` is read as `input > 10`, before and after alike.
+    let expression = mirrored_comparison::literal_on_the_right(&expression);
     // A genuine returned comparison only: the operator must sit at the top
     // level of both texts, explicit `return` or implicit tail alike. A
     // turbofish `sum::<u64>() + 25 * 2`, a call/index-nested comparison or
@@ -12695,7 +12697,10 @@ pub(in crate::analysis) fn returned_comparison_view(probe: &Probe) -> Option<Pro
     }
     let before = probe.before.as_deref().map(|before| {
         let (before, before_explicit) = strip_explicit_return(before);
-        (before, before_explicit)
+        (
+            mirrored_comparison::literal_on_the_right(&before),
+            before_explicit,
+        )
     });
     if let Some((before, _)) = &before
         && !is_top_level_comparison(before)
@@ -14873,6 +14878,8 @@ mod method_hop_rows;
 mod receiver_boundary;
 
 mod moved_threshold;
+
+mod mirrored_comparison;
 
 #[cfg(test)]
 mod moved_threshold_tests;

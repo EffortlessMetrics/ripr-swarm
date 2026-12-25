@@ -9,7 +9,7 @@
   "edit_kind": "behavior_preserving_rewrite",
   "behavior_family": "predicate_boundary",
   "test_shape": "split_boundary_call_and_far_assert",
-  "hard_case": "RIPR-SPEC-0226 expects the predicate weakly_exposed and the return value exposed, both relating {boundary, far}. ripr relates the same set to both findings and reads return_value exposed, but reads the predicate propagation_unknown, not weakly_exposed. Its discriminate text names same_test_pairing_missing, which is the right reason.",
+  "hard_case": "RIPR-SPEC-0226 example 1 (corrected 2026-12-25, #19481) expects the predicate and the return value both weakly_exposed, relating {boundary, far}: gate(100) is true under both input >= 10 and 10 <= input, so the far pin confirms neither. The mirrored spelling used to skip the returned-comparison view and read return_value exposed.",
   "truth": {
     "state": "partially_discriminated",
     "method": "runtime_mutant_kill",

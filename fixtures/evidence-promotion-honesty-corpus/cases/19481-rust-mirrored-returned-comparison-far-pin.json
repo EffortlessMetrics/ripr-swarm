@@ -1,0 +1,21 @@
+{
+  "id": "19481-rust-mirrored-returned-comparison-far-pin",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_mirrored_returned_comparison_far_pin",
+  "vector": "a_mirrored_returned_comparison_does_not_let_a_far_pin_credit_the_return_value",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "maximum_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

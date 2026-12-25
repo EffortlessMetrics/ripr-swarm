@@ -8,17 +8,16 @@
   "hard_case": false,
   "truth": "discriminated",
   "ideal_verdict": "credited",
-  "observed_verdict": "credited",
+  "observed_verdict": "limited",
   "followed_retarget": false,
   "changed_since_labeling": true,
   "observed_classifications": [
-    "exposed",
     "infection_unknown"
   ],
   "stop_reasons": [
     "infection_evidence_unknown"
   ],
-  "outcome": "ideal",
+  "outcome": "abstained",
   "contradictions": [],
   "findings_scored": 2,
   "findings_contradicted": 0,
