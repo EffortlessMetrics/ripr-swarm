@@ -688,7 +688,7 @@ jobs:
           predecessors: 'true'
 
       # #8198: reject formatting before any product job can be allocated.
-      # The controller shares this isolated toolchain. H checks its preview separately.
+      # H checks its preview separately. Only G/full qualification emits this receipt.
       - name: Isolate formatting toolchain
         if: steps.phase.outputs.proof_phase == 'qualification'
         run: |
@@ -732,8 +732,7 @@ jobs:
               base="$GITHUB_SHA" ;;
             *) exit 1 ;;
           esac
-          # Keep Cargo configuration, source, target and working directory
-          # outside the candidate. Git supplies the integration objects only.
+          # Isolate Cargo settings, source, target and working directory from the candidate.
           root=$(mktemp -d "$RUNNER_TEMP/ripr-plan.XXXXXXXX")
           git worktree add --quiet --detach "$root/control" "$PROTECTED_MAIN"
           cd "$root/control"
@@ -1316,8 +1315,7 @@ jobs:
           # The event base may be provisional. Fetch the protected branch into
           # FETCH_HEAD only; never rebind origin/main to that speculative base.
           git fetch --no-tags --refmap= origin refs/heads/main
-          # Confirm C is still protected. A landing after planning must never
-          # shrink the pending history the controller selected.
+          # Keep the protected plan's entire pending history even if main advanced.
           protected_main="$CONTROLLER"
           [[ "$protected_main" =~ ^[0-9a-f]{40}$ ]]
           git merge-base --is-ancestor "$protected_main" FETCH_HEAD
@@ -2058,9 +2056,7 @@ jobs:
           if [ "$superseded_guard_only" = true ] && [ -n "$superseded_detail" ] &&
             { [[ "$message" == "GitHub-hosted job result was "* ]] || [[ "$message" == "GitHub-hosted sharded tests result was "* ]]; }; then message="$superseded_detail"
           elif [ -n "$superseded_detail" ] && [ "$message" != "$superseded_detail" ]; then message="$message; $superseded_detail"; fi
-          # #12437: this PR evidence exception requires history-sync
-          # admission of this exact pull_request head. Every succeeded implementation
-          # job must then carry exactly that record, and no other run may carry any.
+          # Only exact-head history sync (#12437) or mechanical relocation (#15217) can omit PR evidence.
           sync_record=""
           if [ "$ADMISSION_REASON" = history_sync_admitted ] || [ "$ADMISSION_HISTORY_SYNC" = validated ]; then
             if [ "$PROOF_PHASE:$EVENT_NAME:$ADMISSION_STATUS:$ADMISSION_REASON:$ADMISSION_HISTORY_SYNC" != qualification:pull_request:admitted:history_sync_admitted:validated ] || ! [[ "$ADMISSION_HEAD" =~ ^[0-9a-f]{40}$ ]] || [ "$DOCS_ONLY" != false ]; then
@@ -2073,9 +2069,6 @@ jobs:
               sync_record="not_applicable:history_sync:$ADMISSION_HEAD"
             fi
           fi
-          # #15217: a verified mechanical relocation of this exact head moves test
-          # bodies without changing a token, so diff-scoped PR evidence is recorded
-          # not_applicable for it, on its pull_request run or its singleton group.
           if [ "$ADMISSION_REASON" = mechanical_relocation_admitted ]; then
             if [ "$ADMISSION_STATUS" != admitted ] || [ -n "$sync_record" ] || ! [[ "$ADMISSION_HEAD" =~ ^[0-9a-f]{40}$ ]] || [ "$DOCS_ONLY" != false ]; then
               status=fail; message="mechanical relocation requires consistent exact-head admission and full product scope"
