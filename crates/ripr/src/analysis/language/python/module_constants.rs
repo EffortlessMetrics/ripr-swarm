@@ -871,9 +871,25 @@ pub(super) struct PythonTestRebinding {
     /// module-scope `match`), so any imported name may have been replaced.
     #[serde(default)]
     pub(super) unenumerable_bindings: bool,
+    /// The text of each `conftest.py` on the test's directory chain. Filled by
+    /// the workspace pass and never cached.
+    #[serde(skip)]
+    pub(super) conftests: Vec<Arc<str>>,
 }
 
 impl PythonTestRebinding {
+    /// Whether code around the test may change the object `name` holds: the
+    /// test's file outside its tests, or a `conftest.py`, spells the name.
+    pub(super) fn setup_may_change(&self, name: &str) -> bool {
+        self.outside_test_names
+            .as_ref()
+            .is_none_or(|names| names.iter().any(|known| known == name))
+            || self
+                .conftests
+                .iter()
+                .any(|text| identifier_offsets(text, name).next().is_some())
+    }
+
     /// Whether the test may see `name` at a value other than its import.
     pub(super) fn rebinds(&self, name: &str) -> bool {
         self.opaque
@@ -956,6 +972,7 @@ pub(super) fn python_test_rebinding(
         helpers_wired: false,
         rewritten_names: Arc::default(),
         unenumerable_bindings: false,
+        conftests: Vec::new(),
     }
 }
 
@@ -1071,6 +1088,23 @@ pub(super) fn with_module_rebinding(
         rebinding.plain_test_module = plain_test_module;
         rebinding.module_bound = Arc::clone(&module_bound);
         rebinding.attributes = Arc::clone(&attributes);
+    }
+}
+
+/// Attach to each test the text of the `conftest.py` files on its chain.
+pub(super) fn attach_conftests(tests: &mut [PythonTest], sources: &HashMap<PathBuf, String>) {
+    let mut shared: HashMap<PathBuf, Option<Arc<str>>> = HashMap::new();
+    for test in tests {
+        test.constant_rebinding.conftests = super::fixtures::conftest_chain(&test.file)
+            .filter_map(|path| {
+                shared
+                    .entry(path)
+                    .or_insert_with_key(|path| {
+                        sources.get(path).map(|text| Arc::from(text.as_str()))
+                    })
+                    .clone()
+            })
+            .collect();
     }
 }
 

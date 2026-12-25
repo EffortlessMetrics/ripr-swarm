@@ -56,6 +56,7 @@ pub(in super::super) fn equal_answers(
             old,
             new,
             read: BTreeSet::new(),
+            changeable: BTreeSet::new(),
             seen: Vec::new(),
             given: Vec::new(),
         };
@@ -64,7 +65,16 @@ pub(in super::super) fn equal_answers(
         }
         // Another test may give a name the runs read another value.
         let replaced = |name: &String| tests.iter().any(|test| may_replace(test, name));
-        if reader.seen.is_empty() || reader.read.iter().any(replaced) {
+        // Or change the list or dict it holds in place.
+        let changed = |name: &String| {
+            tests.iter().any(|test| {
+                test.constant_rebinding.setup_may_change(name) || test.body_text.contains(name)
+            })
+        };
+        if reader.seen.is_empty()
+            || reader.read.iter().any(replaced)
+            || reader.changeable.iter().any(changed)
+        {
             return None;
         }
         let telling = telling_input(
@@ -107,6 +117,8 @@ struct Reader<'r, 'a> {
     new: &'r Module<'a>,
     /// The names of either module, and of the tests, the runs read.
     read: BTreeSet<String>,
+    /// The ones of these that hold a list or dict.
+    changeable: BTreeSet<String>,
     seen: Vec<ValueFact>,
     /// The arguments of each call.
     given: Vec<Arguments>,
@@ -372,8 +384,9 @@ impl Reader<'_, '_> {
             })
             .collect::<Option<Vec<_>>>()?;
         let mut answer = |subject: Subject<'_, '_>| {
-            let (value, read) = subject.answer(positional.clone(), keywords.clone())?;
+            let (value, read, changeable) = subject.answer(positional.clone(), keywords.clone())?;
             self.read.extend(read);
+            self.changeable.extend(changeable);
             Some(value)
         };
         let (old, new) = (answer(old)?, answer(new)?);

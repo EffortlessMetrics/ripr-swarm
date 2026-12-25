@@ -3267,9 +3267,12 @@ mutant calibrates the rule; ripr reports only the static shape.
     that may leave the test; a name the test binds to something unread has
     no value. The function's `for` and `while` loops run, within a limit of
     steps, and a list or dict it builds changes in place under the one local
-    that owns it. A second name for the same list, a parameter changed in
-    place, a method, an imported call and everything else the evaluation does
-    not read keep the class as it was.
+    that owns it. A module's list or dict is read only when each other mention
+    of its name there reads it (`X[i]`, `len(X)`, `a in X`, `for a in X`)
+    and neither the test file nor a `conftest.py` on its path names it;
+    one inside another list, tuple or dict is not read. A second name for the
+    same list, a parameter changed in place, a method, an imported call and
+    everything else the evaluation does not read keep the class as it was.
     The finding names the assertion and both results. The tests are
     `crates/ripr/tests/python_computed_value_21049.rs`.
 

@@ -331,3 +331,37 @@ fn an_edit_that_changes_no_result_asks_for_no_test() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn a_table_the_module_or_a_test_changes_is_not_read() -> Result<(), String> {
+    // The edit reads the table, so its value decides whether both agree.
+    let kept = "D = {\"a\": 1, \"b\": 1}\n\n\ndef f(n):\n    return D[EDIT]\n";
+    let old = "\"a\"";
+    let new = "\"b\"";
+    let rows = [(kept, old, new, "assert f(5) == 1")];
+    assert_eq!(
+        other_than(ExposureClass::WeaklyExposed, &rows)?,
+        Vec::<String>::new()
+    );
+    let deleted = "D = {\"a\": 1, \"b\": 1}\ndel D[\"a\"]\n\n\ndef f(n):\n    return D[EDIT]\n";
+    let stored = "D = {\"a\": 1, \"b\": 1}\nD[\"a\"] = 2\n\n\ndef f(n):\n    return D[EDIT]\n";
+    let handed = "D = {\"a\": 1, \"b\": 1}\nD.update(a=2)\n\n\ndef f(n):\n    return D[EDIT]\n";
+    let listed = "L = [1, 1]\nL.reverse()\n\n\ndef f(n):\n    return L[EDIT]\n";
+    let rows = [
+        (deleted, old, new, "assert f(5) == 1"),
+        (stored, old, new, "assert f(5) == 1"),
+        (handed, old, new, "assert f(5) == 1"),
+        (listed, "0", "1", "assert f(5) == 1"),
+        (
+            kept,
+            old,
+            new,
+            "import src.m\nsrc.m.D[\"b\"] = 3\nassert f(5) == 1",
+        ),
+    ];
+    assert_eq!(
+        other_than(ExposureClass::Exposed, &rows)?,
+        Vec::<String>::new()
+    );
+    Ok(())
+}

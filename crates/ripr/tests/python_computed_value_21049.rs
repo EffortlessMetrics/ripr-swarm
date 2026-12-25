@@ -356,6 +356,51 @@ def test_case():
     assert result is None
 "#,
     },
+    Row {
+        name: "list only read",
+        module: r#"LIMITS = [3, 9]
+NAMES = ", ".join(str(limit) for limit in LIMITS)
+
+
+def f(value):
+    text = value.strip()
+    if @@:
+        return "short"
+    return "long"
+"#,
+        old: r#"len(text) < LIMITS[0]"#,
+        new: r#"len(text) <= LIMITS[0]"#,
+        test: r#"from MODULE import f
+
+
+def test_case():
+    assert f(" abc ") == "short"
+"#,
+    },
+    Row {
+        name: "dict only read",
+        module: r#"LIMITS = {"a": 3}
+
+
+def known(name):
+    return name in LIMITS and LIMITS.get(name)
+
+
+def f(value):
+    text = value.strip()
+    if @@:
+        return "short"
+    return "long"
+"#,
+        old: r#"len(text) < LIMITS["a"]"#,
+        new: r#"len(text) <= LIMITS["a"]"#,
+        test: r#"from MODULE import f
+
+
+def test_case():
+    assert f(" abc ") == "short"
+"#,
+    },
 ];
 
 const KEPT: &[Row] = &[
@@ -784,6 +829,269 @@ def test_case():
     assert f(str(" abc ")) == "short"
 "#,
     },
+    Row {
+        name: "list item assigned",
+        module: r#"LIMITS = [3]
+LIMITS[0] = 9
+
+
+def f(value):
+    text = value.strip()
+    if @@:
+        return "short"
+    return "long"
+"#,
+        old: r#"len(text) < LIMITS[0]"#,
+        new: r#"len(text) <= LIMITS[0]"#,
+        test: r#"from MODULE import f
+
+
+def test_case():
+    assert f(" abc ") == "short"
+"#,
+    },
+    Row {
+        name: "list inserted into",
+        module: r#"LIMITS = [3]
+LIMITS.insert(0, 9)
+
+
+def f(value):
+    text = value.strip()
+    if @@:
+        return "short"
+    return "long"
+"#,
+        old: r#"len(text) < LIMITS[0]"#,
+        new: r#"len(text) <= LIMITS[0]"#,
+        test: r#"from MODULE import f
+
+
+def test_case():
+    assert f(" abc ") == "short"
+"#,
+    },
+    Row {
+        name: "list changed under another name",
+        module: r#"LIMITS = [3]
+other = LIMITS
+other[0] = 9
+
+
+def f(value):
+    text = value.strip()
+    if @@:
+        return "short"
+    return "long"
+"#,
+        old: r#"len(text) < LIMITS[0]"#,
+        new: r#"len(text) <= LIMITS[0]"#,
+        test: r#"from MODULE import f
+
+
+def test_case():
+    assert f(" abc ") == "short"
+"#,
+    },
+    Row {
+        name: "list changed by a function",
+        module: r#"LIMITS = [3]
+
+
+def fill(limits):
+    limits[0] = 9
+
+
+fill(LIMITS)
+
+
+def f(value):
+    text = value.strip()
+    if @@:
+        return "short"
+    return "long"
+"#,
+        old: r#"len(text) < LIMITS[0]"#,
+        new: r#"len(text) <= LIMITS[0]"#,
+        test: r#"from MODULE import f
+
+
+def test_case():
+    assert f(" abc ") == "short"
+"#,
+    },
+    Row {
+        name: "list changed in a branch",
+        module: r#"LIMITS = [3]
+if True:
+    LIMITS[0] = 9
+
+
+def f(value):
+    text = value.strip()
+    if @@:
+        return "short"
+    return "long"
+"#,
+        old: r#"len(text) < LIMITS[0]"#,
+        new: r#"len(text) <= LIMITS[0]"#,
+        test: r#"from MODULE import f
+
+
+def test_case():
+    assert f(" abc ") == "short"
+"#,
+    },
+    Row {
+        name: "list changed in a loop",
+        module: r#"LIMITS = [3]
+for at in range(1):
+    LIMITS[at] = 9
+
+
+def f(value):
+    text = value.strip()
+    if @@:
+        return "short"
+    return "long"
+"#,
+        old: r#"len(text) < LIMITS[0]"#,
+        new: r#"len(text) <= LIMITS[0]"#,
+        test: r#"from MODULE import f
+
+
+def test_case():
+    assert f(" abc ") == "short"
+"#,
+    },
+    Row {
+        name: "list grown and cut",
+        module: r#"LIMITS = [3]
+LIMITS.append(9)
+del LIMITS[0]
+
+
+def f(value):
+    text = value.strip()
+    if @@:
+        return "short"
+    return "long"
+"#,
+        old: r#"len(text) < LIMITS[0]"#,
+        new: r#"len(text) <= LIMITS[0]"#,
+        test: r#"from MODULE import f
+
+
+def test_case():
+    assert f(" abc ") == "short"
+"#,
+    },
+    Row {
+        name: "list inside a tuple",
+        module: r#"PAIR = ([3],)
+PAIR[0][0] = 9
+
+
+def f(value):
+    text = value.strip()
+    if @@:
+        return "short"
+    return "long"
+"#,
+        old: r#"len(text) < PAIR[0][0]"#,
+        new: r#"len(text) <= PAIR[0][0]"#,
+        test: r#"from MODULE import f
+
+
+def test_case():
+    assert f(" abc ") == "short"
+"#,
+    },
+    Row {
+        name: "dict item assigned",
+        module: r#"LIMITS = {"a": 3}
+LIMITS["a"] = 9
+
+
+def f(value):
+    text = value.strip()
+    if @@:
+        return "short"
+    return "long"
+"#,
+        old: r#"len(text) < LIMITS["a"]"#,
+        new: r#"len(text) <= LIMITS["a"]"#,
+        test: r#"from MODULE import f
+
+
+def test_case():
+    assert f(" abc ") == "short"
+"#,
+    },
+    Row {
+        name: "dict updated",
+        module: r#"LIMITS = {"a": 3}
+LIMITS.update(a=9)
+
+
+def f(value):
+    text = value.strip()
+    if @@:
+        return "short"
+    return "long"
+"#,
+        old: r#"len(text) < LIMITS["a"]"#,
+        new: r#"len(text) <= LIMITS["a"]"#,
+        test: r#"from MODULE import f
+
+
+def test_case():
+    assert f(" abc ") == "short"
+"#,
+    },
+    Row {
+        name: "list changed by the test file",
+        module: r#"LIMITS = [3]
+
+
+def f(value):
+    text = value.strip()
+    if @@:
+        return "short"
+    return "long"
+"#,
+        old: r#"len(text) < LIMITS[0]"#,
+        new: r#"len(text) <= LIMITS[0]"#,
+        test: r#"import MODULE
+from MODULE import f
+
+MODULE.LIMITS[0] = 9
+
+
+def test_case():
+    assert f(" abc ") == "short"
+"#,
+    },
+    Row {
+        name: "list changed by a conftest",
+        module: r#"FROM_SETUP = [3]
+
+
+def f(value):
+    text = value.strip()
+    if @@:
+        return "short"
+    return "long"
+"#,
+        old: r#"len(text) < FROM_SETUP[0]"#,
+        new: r#"len(text) <= FROM_SETUP[0]"#,
+        test: r#"from MODULE import f
+
+
+def test_case():
+    assert f(" abc ") == "short"
+"#,
+    },
 ];
 
 fn write(root: &Path, relative: &str, contents: &str) -> Result<(), String> {
@@ -830,6 +1138,13 @@ fn check(rows: &[Row]) -> Result<Vec<Value>, String> {
             &format!("tests/test_{module}.py"),
             &row.test.replace("MODULE", &module),
         )?;
+        if row.module.contains("FROM_SETUP") {
+            write(
+                root,
+                "conftest.py",
+                &format!("import {module}\n\n{module}.FROM_SETUP[0] = 9\n"),
+            )?;
+        }
     }
     write(root, "change.diff", &diff)?;
     let output = Command::new(env!("CARGO_BIN_EXE_ripr"))

@@ -60,15 +60,16 @@ impl<'m, 'a> Subject<'m, 'a> {
         }
     }
 
-    /// The result, and the module's names the call read.
+    /// The result, the module's names the call read, and the ones of these
+    /// that hold a list or dict.
     pub(super) fn answer(
         &self,
         positional: Vec<Value>,
         keywords: Vec<(String, Value)>,
-    ) -> Option<(Value, BTreeSet<String>)> {
+    ) -> Option<(Value, BTreeSet<String>, BTreeSet<String>)> {
         let mut run = Run::new(self.module, None);
         let value = run.call(self.owner, positional, keywords)?;
-        Some((value, run.read))
+        Some((value, run.read, run.changeable))
     }
 }
 
@@ -285,6 +286,16 @@ fn in_test(
             .read
             .union(&after.run.read)
             .any(|name| may_replace(test, name))
+        {
+            return None;
+        }
+        // A list or dict can also be changed in place, by code of the test's
+        // file or of a `conftest.py`.
+        if before
+            .run
+            .changeable
+            .union(&after.run.changeable)
+            .any(|name| rebinding.setup_may_change(name) || test.body_text.contains(name))
         {
             return None;
         }
