@@ -1209,14 +1209,6 @@ fn an_old_method_import_or_macro_that_gave_another_answer_is_not_overlooked() ->
             "impl Write for Quota {}",
             false,
         ),
-        // The file's own `assert!` writes the `impl`.
-        (
-            format!(
-                "\nmacro_rules! assert {{ ($ty:ty) => {{ impl external::Cmp for $ty {{}} }}; }}\n{literal}"
-            ),
-            "const _: () = { assert!(Quota); };",
-            false,
-        ),
         // The file's own `Cmp` is not the one the `impl` spells.
         (
             format!("\npub trait Cmp {{}}\npub mod spare {{ pub use external::Cmp; }}\n{literal}"),
@@ -1606,9 +1598,15 @@ fn another_crates_trait_in_scope_may_answer_the_call() -> Result<(), String> {
         ),
         (
             format!("{owner}pub mod ext;\n"),
+            ("src/ext.rs", "pub use external::Cmp\n    as Shown;\n"),
+            Some(shown.as_str()),
+            false,
+        ),
+        (
+            format!("{owner}pub mod ext;\n"),
             (
                 "src/ext.rs",
-                "pub use external::Cmp /* the gauge */\n    as Shown;\n",
+                "pub use external::Cmp /* the gauge */ as Shown;\n",
             ),
             Some(shown.as_str()),
             false,
@@ -1640,6 +1638,55 @@ fn another_crates_trait_in_scope_may_answer_the_call() -> Result<(), String> {
             finding["classification"] == "exposed",
             exposed,
             "{source}: {finding}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_removed_macro_call_may_have_written_an_impl() -> Result<(), String> {
+    // `gauge` is an `assert!` of the file's own, which gave `Quota` the trait.
+    let gauge = "macro_rules! assert { ($ty:ty) => { impl external::Cmp for $ty {} }; }";
+    let quota = "pub struct Quota {\n    pub limit: u64,\n}\nimpl Quota {\n    pub fn over(&self) -> bool {\n        self.limit >= 10\n    }\n}\n";
+    let test = "use external::Cmp;\nuse receiver_boundary::Quota;\n\n#[test]\nfn t() {\n    assert!(Quota { limit: 10 }.over());\n}\n";
+    for (first, removed, exposed) in [
+        (gauge, "const _: () = { assert!(Quota); };", false),
+        ("", "const SPARE: u64 = 1;", true),
+    ] {
+        let source = format!("{first}\n\n{quota}");
+        let diff = format!(
+            "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2 +2 @@\n-{removed}\n+\n@@ -8 +8 @@\n-        self.limit > 10\n+        self.limit >= 10\n"
+        );
+        let files = [("src/lib.rs", source.as_str()), ("tests/t.rs", test)];
+        let finding = predicate_finding_in(&files, &diff)?;
+        assert_eq!(
+            finding["classification"] == "exposed",
+            exposed,
+            "{removed}: {finding}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_file_that_is_not_the_one_in_the_diff_leaves_the_old_answer_unknown() -> Result<(), String> {
+    let source = "mod spare;\npub struct Quota {\n    pub limit: u64,\n}\nimpl Quota {\n    pub fn over(&self) -> bool {\n        self.limit >= 10\n    }\n}\n";
+    let test = "use receiver_boundary::*;\n\n#[test]\nfn t() {\n    assert!(Quota { limit: 10 }.over());\n}\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -7 +7 @@\n-        self.limit > 10\n+        self.limit >= 10\ndiff --git a/src/spare.rs b/src/spare.rs\n--- a/src/spare.rs\n+++ b/src/spare.rs\n@@ -1 +1 @@\n-const SPARE: u64 = 1;\n+const SPARE: u64 = 2;\n";
+    for (spare, exposed) in [
+        ("const SPARE: u64 = 2;\n", true),
+        ("const SPARE: u64 = 3;\n", false),
+    ] {
+        let files = [
+            ("src/lib.rs", source),
+            ("src/spare.rs", spare),
+            ("tests/t.rs", test),
+        ];
+        let finding = predicate_finding_in(&files, diff)?;
+        assert_eq!(
+            finding["classification"] == "exposed",
+            exposed,
+            "{spare}: {finding}"
         );
     }
     Ok(())

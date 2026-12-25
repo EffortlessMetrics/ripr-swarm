@@ -97,14 +97,13 @@ impl ChangedRustFiles {
     }
 
     /// The old text of the files, other than the owner's, that may have given a
-    /// type another trait.
-    fn old_sources(&self, index: &RustIndex, owner: &FunctionSummary) -> Vec<String> {
+    /// type another trait. `None` when a file on disk is not the one in the diff.
+    fn old_sources(&self, index: &RustIndex, owner: &FunctionSummary) -> Option<Vec<String>> {
         self.losing_lines
             .iter()
             .filter(|changed| changed.path != owner.file)
-            .filter_map(|changed| {
-                reconstruct_old_source(&index.files().get(&changed.path)?.source, changed)
-            })
+            .filter_map(|changed| Some((index.files().get(&changed.path)?, changed)))
+            .map(|(facts, changed)| reconstruct_old_source(&facts.source, changed))
             .collect()
     }
 
@@ -198,7 +197,7 @@ impl ReceiverSides {
         if changed_files.removes_a_rival_of(owner) {
             return None;
         }
-        let mut old_sources = changed_files.old_sources(index, owner);
+        let mut old_sources = changed_files.old_sources(index, owner)?;
         old_sources.push(old_source);
         let files: Vec<_> = index.files().values().collect();
         let sources: Vec<&str> = files.iter().map(|facts| &*facts.source).collect();

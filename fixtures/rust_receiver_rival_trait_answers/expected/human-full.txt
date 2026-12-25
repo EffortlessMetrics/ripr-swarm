@@ -76,4 +76,3 @@ Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/rust_receiver_rival_trait_answers/input --diff <cwd>/fixtures/rust_receiver_rival_trait_answers/diff.patch --mode fast probe:src_lib.rs:return_value:2d275f66
   ripr context --root <cwd>/fixtures/rust_receiver_rival_trait_answers/input --diff <cwd>/fixtures/rust_receiver_rival_trait_answers/diff.patch --mode fast --at probe:src_lib.rs:return_value:2d275f66
-
