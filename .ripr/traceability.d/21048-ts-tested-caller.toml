@@ -12,6 +12,7 @@ tests = [
   "crates/ripr/tests/typescript_tested_caller.rs::a_direct_test_that_notices_keeps_its_credit",
   "crates/ripr/tests/typescript_tested_caller.rs::an_assertion_read_weak_steps_back_for_a_tested_caller",
   "crates/ripr/tests/typescript_tested_caller.rs::a_rejected_payload_steps_back_for_a_tested_caller",
+  "crates/ripr/tests/typescript_tested_caller.rs::an_expected_literal_steps_back_for_a_tested_caller",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/related_tests.rs::tested_callers",
