@@ -1244,7 +1244,7 @@ Point RIPR_CACHE_DIR at a writable directory.",
             ));
         } else {
             let first = output::doctor::DoctorFirstCommand::resolve_for_report(report, || {
-                analysis::working_tree_has_tracked_changes_within(
+                analysis::working_tree_has_tracked_changes(
                     root,
                     crate::app::working_tree_probe_deadline(std::env::var("RIPR_GIT_TIMEOUT")),
                 )
@@ -1475,7 +1475,7 @@ fn doctor_start_here_lines(
     // changes, and a git binary that cannot run still wins over the
     // repository state (#4735).
     let first = output::doctor::DoctorFirstCommand::resolve_for_report(report, || {
-        analysis::working_tree_has_tracked_changes_within(
+        analysis::working_tree_has_tracked_changes(
             root,
             crate::app::working_tree_probe_deadline(std::env::var("RIPR_GIT_TIMEOUT")),
         )

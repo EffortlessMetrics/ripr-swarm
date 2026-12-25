@@ -407,7 +407,7 @@ pub(crate) fn no_finding_matched_fresh_run(
         if !worktree
             && committed_history
             && selector.contains(':')
-            && crate::analysis::working_tree_has_tracked_changes_within(
+            && crate::analysis::working_tree_has_tracked_changes(
                 root,
                 crate::app::working_tree_probe_deadline(std::env::var("RIPR_GIT_TIMEOUT")),
             )
