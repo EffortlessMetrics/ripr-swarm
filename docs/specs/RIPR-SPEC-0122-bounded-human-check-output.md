@@ -130,6 +130,10 @@ statement on one line with its range (`Changed behavior (lines 87-91): if (
 isinstance(src, Set) and chain ):`). The text holds only lines ripr analyzed;
 a statement whose next line has no finding ends with `…` (#21212).
 
+When the action line says ripr cannot tell whether the test at one location
+covers the change, `Related test` shows the row holding that location, so both
+lines name one test (#21212).
+
 The `Counts:` line gives the size of the diff ripr read: `Counts: 1 changed
 file, 2 changed lines`. It adds `, N candidate lines` when no behavior was
 checked or when there are more candidate lines than behaviors. The behavior
