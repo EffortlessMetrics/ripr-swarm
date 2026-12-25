@@ -1,0 +1,17 @@
+# One of several collected results is compared (#21131).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/collected_results_21131.rs::one_of_several_collected_results_is_judged_on_its_own",
+]
+fixtures = [
+  "fixtures/collected_result_agreeing",
+  "fixtures/collected_result_separating",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/collected_result_agreeing",
+  "fixtures/collected_result_separating",
+]

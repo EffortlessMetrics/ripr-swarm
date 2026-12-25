@@ -167,11 +167,12 @@ fn checks_by_hand(body: &str, names: &[&str], writes: bool) -> bool {
             }
             if let Some(call) = ast::MacroCall::cast(node.clone()) {
                 let name = call.path()?.segment()?.name_ref()?;
-                return Some(if name.text().contains("assert") {
-                    Place::Asserted
-                } else {
-                    Place::Checked
-                });
+                return match name.text() {
+                    // They build a value, and what takes it decides.
+                    "vec" | "format" => None,
+                    name if name.contains("assert") => Some(Place::Asserted),
+                    _ => Some(Place::Checked),
+                };
             }
             // A block's last expression has no `;`.
             if ast::Expr::can_cast(node.kind())

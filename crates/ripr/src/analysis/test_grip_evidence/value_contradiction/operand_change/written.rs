@@ -43,7 +43,7 @@ impl Reading<'_> {
     /// not run on one of them before.
     fn names_at(&self, at: usize, version: Version) -> Option<Names> {
         let body = self.body_owner.as_ref()?.of(version);
-        if self.test_body.contains("#[cfg") {
+        if super::names_a_cfg(self.test_body) {
             return None;
         }
         let parse = parse_clean_source_file_memoized(self.test_body)?;

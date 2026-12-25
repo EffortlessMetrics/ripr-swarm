@@ -1095,7 +1095,9 @@ pub(super) fn container_method(
         }
         ("copied" | "cloned", Operand::Maybe(_) | Operand::Empty(_), [])
         | ("copied" | "cloned" | "collect", Operand::Vector(_), []) => Some(receiver.clone()),
-        ("len" | "count", Operand::Vector(values), []) => count(values.len()),
+        ("len" | "count", Operand::Vector(values), []) | ("len", Operand::List(values), []) => {
+            count(values.len())
+        }
         ("is_empty", Operand::Vector(values), []) => Some(Operand::Bool(values.is_empty())),
         ("iter" | "into_iter" | "to_vec" | "as_slice", Operand::Vector(_), []) => {
             Some(receiver.clone())

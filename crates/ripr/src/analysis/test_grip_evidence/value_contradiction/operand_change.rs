@@ -575,7 +575,7 @@ impl Reading<'_> {
         }
         let read = || {
             let at = self.assertion_at?;
-            (!self.test_body.contains("#[cfg")
+            (!names_a_cfg(self.test_body)
                 && test_has_one_immutable_let_before(self.test_body, name, at))
             .then(|| let_initializer_at(self.test_body, name, Some(at)))?
         };
@@ -1071,6 +1071,12 @@ fn binary_value(op: BinaryOp, left: Operand, right: Operand) -> Option<Operand> 
             integer(right, ty)?;
             Some(Operand::Bool(compare(op, &left, &right)))
         }
+        (BinaryOp::ArithOp(op), Operand::Bool(left), Operand::Bool(right)) => match op {
+            ArithOp::BitAnd => Some(Operand::Bool(left & right)),
+            ArithOp::BitOr => Some(Operand::Bool(left | right)),
+            ArithOp::BitXor => Some(Operand::Bool(left ^ right)),
+            _ => None,
+        },
         (
             BinaryOp::ArithOp(op),
             Operand::Int { value: left, ty },
@@ -1269,6 +1275,13 @@ fn method_value(name: &str, receiver: Operand, arguments: &[Operand]) -> Option<
         }
         _ => None,
     }
+}
+
+/// Whether an attribute in `body` may compile a statement out. `#[r#cfg(..)]`
+/// and `# [cfg(..)]` are the same attribute.
+fn names_a_cfg(body: &str) -> bool {
+    let body: String = body.split_whitespace().collect();
+    body.contains("#[cfg") || body.contains("#[r#cfg")
 }
 
 #[cfg(test)]

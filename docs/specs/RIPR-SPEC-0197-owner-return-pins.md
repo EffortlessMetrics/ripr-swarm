@@ -6468,6 +6468,16 @@ and so is a guarded `match` arm (`x if x > 5 => ..`).
 
 The tests are `crates/ripr/tests/constant_inputs_21014.rs`.
 
+### One of several collected results (#21131)
+
+`let both = vec![f(10), f(11)]; assert_eq!(both[1], true)` compares the result
+at 11 only. Beside `n > 10` changed to `n >= 10` both versions give `true`
+there, so the assertion reads `weakly_exposed`; `both[0]` keeps its credit. The
+calls of `vec!` and `format!` are followed to the assertion that reads them, and
+`&`, `|` and `^` between booleans and `len()` of a list are evaluated.
+
+The tests are `crates/ripr/tests/collected_results_21131.rs`.
+
 ### An asserted operand that reads the owner's value through other code (#17872)
 
 For a changed comparison, an equality whose operand holds the owner call
