@@ -749,7 +749,7 @@ fn computed_python_boundary_guidance_preserves_missing_and_witnessed_controls() 
     for (name, operand, call, class) in [
         (
             "computed",
-            "len(value)",
+            "len(set(value))",
             r#"budget("abc", 3)"#,
             "weakly_exposed",
         ),

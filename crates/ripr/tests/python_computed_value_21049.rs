@@ -748,6 +748,24 @@ def test_case():
 "#,
     },
     Row {
+        name: "rebound by another module of the name",
+        module: r#"def f(value):
+    text = value.strip()
+    if @@:
+        return "short"
+    return text
+"#,
+        old: r#"len(text) <= 3"#,
+        new: r#"len(text) < 3"#,
+        test: r#"from MODULE import f
+
+
+def test_case():
+    from other.MODULE import f
+    assert f(" abc ") == "short"
+"#,
+    },
+    Row {
         name: "unread argument name",
         module: r#"def f(value):
     text = value.strip()

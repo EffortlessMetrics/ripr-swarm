@@ -11,9 +11,13 @@
 
 use super::super::module_parse::parse_module_shared;
 use super::super::owner_result_field::dedent;
-use super::super::related_tests::{PythonRelatedCandidate, PythonRelationKind};
+use super::super::owners_tests::import_source_module;
+use super::super::related_tests::{
+    PythonRelatedCandidate, PythonRelationKind, import_source_module_matches_owner,
+    module_name_identifies_owner_for, owner_import_modules_for,
+};
 use super::super::test_activation::has_activation_control;
-use super::super::{PythonFramework, PythonOwner, PythonTest};
+use super::super::{PythonFramework, PythonImport, PythonOwner, PythonTest};
 use super::{BTreeSet, Module, Names, Run, Value, bind, builtins};
 use crate::analysis::stable_path_text;
 use crate::domain::OwnerKind;
@@ -138,8 +142,6 @@ pub(super) struct Spellings {
     pub(super) names: Vec<String>,
     /// The names it gives the function's module.
     pub(super) modules: Vec<String>,
-    /// The last part of the module's name.
-    stem: String,
 }
 
 impl Spellings {
@@ -179,26 +181,27 @@ pub(super) fn spellings(owner: &PythonOwner, test: &PythonTest) -> Option<Spelli
     {
         return None;
     }
-    let names: Vec<String> = test
-        .imports
-        .iter()
-        .filter(|import| import.imported == owner.name && !import.source_module.is_empty())
-        .map(|import| import.alias.clone())
-        .filter(|name| !rebinding.module_rebinds(name))
-        .collect();
-    let stem = module_name(&owner.file)?;
-    let modules: Vec<String> = test
-        .imports
-        .iter()
-        .filter(|import| import.imported.rsplit('.').next() == Some(stem.as_str()))
-        .map(|import| import.alias.clone())
-        .filter(|name| !name.contains('.') && !rebinding.module_rebinds(name))
-        .collect();
-    (!names.is_empty() || !modules.is_empty()).then_some(Spellings {
-        names,
-        modules,
-        stem,
-    })
+    // Another file may answer to the module's name, so an import has to be
+    // the owner's own, and so has every other import of the alias.
+    let aliases = |wanted: Binds| -> Vec<String> {
+        test.imports
+            .iter()
+            .filter(|import| binds(import, owner, &test.file) == Some(wanted))
+            .map(|import| import.alias.clone())
+            .filter(|name| {
+                !name.contains('.')
+                    && !rebinding.module_rebinds(name)
+                    && test
+                        .imports
+                        .iter()
+                        .filter(|import| import.alias == *name)
+                        .all(|import| binds(import, owner, &test.file) == Some(wanted))
+            })
+            .collect()
+    };
+    let names = aliases(Binds::Function);
+    let modules = aliases(Binds::Module);
+    (!names.is_empty() || !modules.is_empty()).then_some(Spellings { names, modules })
 }
 
 /// The literal values of each parametrize row, one empty row without any, and
@@ -267,8 +270,8 @@ fn in_test(
                 run: Run::new(&nothing, Some(spelled.subject(owner, module))),
                 unittest: test.framework == PythonFramework::Unittest,
                 body_text: &body_text,
-                owner: &owner.name,
-                stem: &spelled.stem,
+                owner,
+                file: &test.file,
                 unread: BTreeSet::new(),
                 seen: Vec::new(),
             };
@@ -313,13 +316,27 @@ fn in_test(
     })
 }
 
-/// The import name of the module in `file`.
-fn module_name(file: &Path) -> Option<String> {
-    let stem = file.file_stem()?.to_str()?;
-    if stem == "__init__" {
-        return Some(file.parent()?.file_name()?.to_str()?.to_string());
+/// What an import of the owner gives its alias.
+#[derive(Clone, Copy, PartialEq)]
+enum Binds {
+    Function,
+    Module,
+}
+
+/// `None` for an import that is not known to load the owner's file.
+fn binds(import: &PythonImport, owner: &PythonOwner, file: &Path) -> Option<Binds> {
+    if import.imported == owner.name && import_source_module_matches_owner(import, owner, file) {
+        return Some(Binds::Function);
     }
-    Some(stem.to_string())
+    let module = if import.source_module.is_empty() {
+        import.imported.clone()
+    } else {
+        format!("{}.{}", import.source_module, import.imported)
+    };
+    ((owner_import_modules_for(owner, file).contains(&module)
+        || owner.reexport_modules.contains(&module))
+        && module_name_identifies_owner_for(owner, &module, file))
+    .then_some(Binds::Module)
 }
 
 /// `source` with the text of its 1-based `line` replaced.
@@ -369,9 +386,9 @@ struct Watcher<'m, 'a, 't> {
     run: Run<'m, 'a>,
     unittest: bool,
     body_text: &'t str,
-    owner: &'t str,
-    /// The last part of its module's name.
-    stem: &'t str,
+    owner: &'t PythonOwner,
+    /// The test's file.
+    file: &'t Path,
     /// Names the test bound to something that is not read.
     unread: BTreeSet<String>,
     /// One entry per assertion that ran; `None` for one that is not read.
@@ -396,11 +413,17 @@ impl Watcher<'_, '_, '_> {
         }
     }
 
-    /// An import in the test binds `bound` to `name`, which has to be `known`
-    /// for calls through it to be read.
-    fn imported(&mut self, bound: &str, name: &str, known: &str) {
-        if last_part(name) != known {
-            self.unread.insert(bound.to_string());
+    /// An import in the test, which has to load the owner for calls through
+    /// it to be read.
+    fn imported(&mut self, alias: &ast::Alias, source_module: String) {
+        let bound = alias.asname.as_ref().unwrap_or(&alias.name).to_string();
+        let import = PythonImport {
+            imported: alias.name.to_string(),
+            alias: bound.clone(),
+            source_module,
+        };
+        if binds(&import, self.owner, self.file).is_none() {
+            self.unread.insert(bound);
         }
     }
 
@@ -466,20 +489,13 @@ impl Watcher<'_, '_, '_> {
                 }
                 Stmt::Import(import) => {
                     for alias in &import.names {
-                        let bound = alias.asname.as_ref().unwrap_or(&alias.name);
-                        self.imported(bound, &alias.name, self.stem);
+                        self.imported(alias, String::new());
                     }
                 }
                 Stmt::ImportFrom(import) => {
-                    let module = import.module.as_ref().map_or("", |module| module.as_str());
+                    let module = import_source_module(self.file, import);
                     for alias in &import.names {
-                        let bound = alias.asname.as_ref().unwrap_or(&alias.name);
-                        let known = if last_part(module) == self.stem {
-                            self.owner
-                        } else {
-                            self.stem
-                        };
-                        self.imported(bound, &alias.name, known);
+                        self.imported(alias, module.clone());
                     }
                 }
                 Stmt::Pass(_) => {}
@@ -587,11 +603,6 @@ impl Watcher<'_, '_, '_> {
         };
         Some(read())
     }
-}
-
-/// `c` of `a.b.c`.
-fn last_part(dotted: &str) -> &str {
-    dotted.rsplit('.').next().unwrap_or(dotted)
 }
 
 type Shown = (usize, Option<String>, Option<String>);
