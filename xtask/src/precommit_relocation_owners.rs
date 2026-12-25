@@ -69,7 +69,10 @@ mod tests {
 
     #[test]
     fn a_missing_interpreter_is_disclosed_locally_and_refused_when_hosted() {
-        assert!(verdict(true, None).is_err());
+        assert_eq!(
+            verdict(true, None),
+            Err("relocation indirect owners: python3 is not available".to_string())
+        );
         let local = verdict(false, None);
         assert!(
             local.as_ref().is_ok_and(|line| line.contains("NOT RUN")),
