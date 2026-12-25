@@ -194,7 +194,10 @@ No universal install-time or warm-analysis speed is promised by this guide.
 
 In VS Code, check the installed extension and the server version/path shown in
 RIPR's status/output. Updating the CLI does not update the extension, and an
-explicit `ripr.server.path` can keep selecting an older server. The 0.11
+explicit `ripr.server.path` or `ripr.server.version` keeps selecting the server
+it names. The 0.11 extension refuses a 0.10.0 server, so ripr's editor features
+stop until you update that binary or version, or clear the setting. The same
+happens when a 0.10.0 `ripr` on `PATH` is the one it finds. The 0.11
 extension forwards `ripr.seamDiagnostics` and `ripr.diagnosticProfile` to the
 server only when a VS Code settings layer sets them, so `ripr.toml`
 `[lsp] seam_diagnostics = false` applies again. Check explicit
