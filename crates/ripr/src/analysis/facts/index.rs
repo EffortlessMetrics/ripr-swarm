@@ -209,6 +209,13 @@ pub struct RustIndex {
     /// indexed sources (unseen-reach) must read this text too. Transient:
     /// rebuilt by role composition, never serialized.
     pub(crate) unindexed_fragment_sources: BTreeMap<PathBuf, String>,
+    /// `None` for an index that spans the workspace, which may decide from
+    /// its own sources that nothing names a function. `Some(..)` for an
+    /// index built from a few files (`FileSeamIndex`): its sources cannot
+    /// rule out a caller in another file, so the value is what the caller's
+    /// workspace-wide reading says about the one owner it asks about
+    /// (#20755). Transient, never serialized.
+    pub(crate) uncalled_owner_vouch: Option<bool>,
     pub include_parents: BTreeMap<PathBuf, ResolvedIncludeParent>,
     pub include_limitations: Vec<RustIncludeLimitation>,
     pub non_utf8_sources: BTreeSet<PathBuf>,
