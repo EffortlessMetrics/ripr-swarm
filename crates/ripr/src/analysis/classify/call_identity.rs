@@ -137,6 +137,12 @@ pub(super) type ReboundIntegerUseByOwner =
 /// the work is identical across probes.
 #[derive(Default)]
 pub(crate) struct CallIdentityMemos {
+    /// #19968: per owner name, the positions in `index.tests()` of the
+    /// asserting, not ignored tests whose raw body spells that name. The
+    /// answer reads the index alone, so every finding on one owner shares one
+    /// pass over the workspace's tests.
+    pub(super) asserting_tests_spelling:
+        crate::analysis::sync_memo::SyncMemo<BTreeMap<String, Arc<Vec<usize>>>>,
     /// One workspace shape pass per index, shared by every
     /// [`OwnerCallIdentity`] construction and the `#[path]` remap check.
     shapes: std::sync::OnceLock<BTreeMap<Option<String>, std::sync::Arc<PackageCallIdentityShape>>>,
@@ -2551,7 +2557,7 @@ fn custom_lib_root_reading(index: &RustIndex, file: &Path) -> CustomRootReading 
 /// `core/Cargo.toml`'s `[lib] path = "source/entry.rs"` is package `core/`,
 /// which the path shape cannot tell without a `src/` or `tests/` component
 /// (#14495).
-fn package_key_in(index: &RustIndex, file: &Path) -> Option<String> {
+pub(super) fn package_key_in(index: &RustIndex, file: &Path) -> Option<String> {
     match custom_lib_root_placement(index, file) {
         Some(placement) => placement.package,
         None => package_key(file),
