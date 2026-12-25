@@ -383,8 +383,9 @@ fn discount_class(tests: &str) -> Result<ExposureClass, String> {
 
 #[test]
 fn a_leading_zero_spelling_of_the_boundary_is_not_away_from_it() -> Result<(), String> {
+    // `0100` is 100, where the two versions differ.
     let on = test_fn("pins", "assert_eq!(discount(0100, true), 100);");
-    assert_eq!(discount_class(&on)?, ExposureClass::InfectionUnknown);
+    assert_eq!(discount_class(&on)?, ExposureClass::Exposed);
     let away = test_fn("pins", "assert_eq!(discount(0200, true), 180);");
     assert_eq!(discount_class(&away)?, ExposureClass::WeaklyExposed);
     Ok(())
@@ -415,10 +416,10 @@ fn an_owner_call_with_no_readable_argument_keeps_the_boundary_unknown() -> Resul
     Ok(())
 }
 
-/// An associated owner reads one call per line, so the second call on a
-/// shared line is not read and may sit on the boundary.
+/// The second call on a shared line sits on the boundary, where the two
+/// versions differ, so it is read as well as the first.
 #[test]
-fn a_second_associated_call_on_the_line_keeps_the_boundary_unknown() -> Result<(), String> {
+fn a_second_associated_call_on_the_line_reaches_the_boundary() -> Result<(), String> {
     let class = |body: &str| -> Result<ExposureClass, String> {
         let owner = "pub struct Pricing;\n\nimpl Pricing {\n    pub fn discount(total: i32, is_member: bool) -> i32 {\n        if is_member && total > 100 {\n            total - 20\n        } else {\n            total\n        }\n    }\n}\n";
         let patch = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -4,3 +4,3 @@ impl Pricing {\n     pub fn discount(total: i32, is_member: bool) -> i32 {\n-        if is_member && total >= 100 {\n+        if is_member && total > 100 {\n             total - 20\n";
@@ -436,7 +437,7 @@ fn a_second_associated_call_on_the_line_keeps_the_boundary_unknown() -> Result<(
         class(
             "assert_eq!((Pricing::discount(200, true), Pricing::discount(100, true)), (180, 100));"
         )?,
-        ExposureClass::InfectionUnknown
+        ExposureClass::Exposed
     );
     Ok(())
 }
