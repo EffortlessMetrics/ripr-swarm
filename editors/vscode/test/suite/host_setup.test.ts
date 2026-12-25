@@ -3,7 +3,9 @@ import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { runTests } from '@vscode/test-electron';
 import { runFixtureProducer } from '../actionableQueueFixture';
+import { observeEditorLaunch, recordEditorSuitePhase } from '../hostDiagnostics';
 import { editorDownloadFailure } from '../hostPrerequisites';
 import { main, runGit, type TestHostRuntime } from '../runTest';
 import { assertResolvedRepairStartServer, inspectRepairStartCard, REPAIR_START_ADMISSION, REPAIR_START_EVIDENCE,
@@ -76,14 +78,17 @@ suite('VS Code test host setup', () => {
         return queueRoot;
       },
       runTests: async (options) => {
+        recordEditorSuitePhase('suite-passed', options.extensionTestsEnv);
         events.push('host');
         hostCalls.push({ executable: options.vscodeExecutablePath,
           queue: process.env.RIPR_TEST_ACTIONABLE_QUEUE_ROOT });
         return 0;
       },
-      runUntrustedTests: async (executable) => {
+      runUntrustedTests: async (executable, _extension, _suite, _args, env) => {
+        recordEditorSuitePhase('suite-passed', env);
         events.push('untrusted-host');
         hostCalls.push({ executable, queue: process.env.RIPR_TEST_ACTIONABLE_QUEUE_ROOT });
+        return 0;
       },
       exit: (code) => { exits.push(code); },
     };
@@ -240,6 +245,7 @@ suite('VS Code test host setup', () => {
       const { fixture } = configureRepairStartRun();
       runtime.downloadVSCode = async () => vscodeExecutablePath;
       runtime.runTests = async (options) => {
+        recordEditorSuitePhase('suite-passed', options.extensionTestsEnv);
         events.push('host');
         const rawRun = options.extensionTestsEnv?.RIPR_TEST_REPAIR_START_RUN;
         assert.ok(rawRun);
@@ -313,6 +319,7 @@ suite('VS Code test host setup', () => {
       return vscodeExecutablePath;
     };
     runtime.runTests = async (options) => {
+      recordEditorSuitePhase('suite-passed', options.extensionTestsEnv);
       events.push('host');
       assert.strictEqual(options.extensionDevelopmentPath, fs.realpathSync(extension));
       assert.strictEqual(options.launchArgs?.[1], fs.realpathSync(fixture));
@@ -561,6 +568,72 @@ suite('VS Code test host setup', () => {
     assert.strictEqual(hostCalls.length, 0);
     assert.strictEqual(process.env.RIPR_TEST_ACTIONABLE_QUEUE_ROOT, undefined);
     assertFailure('genuine producer failed its receipt validation');
+  });
+
+  test('a trusted launcher exiting zero before the suite runs fails and prevents the matrix launch', async () => {
+    const empty = path.join(root, 'early-exit.cjs');
+    fs.writeFileSync(empty, 'process.exitCode = 0;');
+    runtime.runTests = async options => {
+      events.push('empty-host');
+      return runTests({ ...options, vscodeExecutablePath: process.execPath,
+        launchArgs: [process.platform === 'win32' ? `"${empty}"` : empty],
+        extensionTestsEnv: { ...options.extensionTestsEnv, ELECTRON_RUN_AS_NODE: '1' } });
+    };
+    await main(runtime);
+    assert.deepStrictEqual(exits, [1], 'a native zero alone cannot establish that Mocha completed');
+    assert.deepStrictEqual(events, ['download', 'producer', 'empty-host']);
+    const logDir = path.join(artifactRoot, 'vscode-test-user-data', 'logs');
+    const filename = fs.readdirSync(logDir).find(file => file.startsWith('0000-ripr-trusted-'));
+    assert.ok(filename);
+    const log = fs.readFileSync(path.join(logDir, filename), 'utf8');
+    assert.match(log, /launch-requested/);
+    assert.match(log, /launcher-exit code=0 signal=null/);
+    assert.match(log, /launcher-returned code=0/);
+    assert.doesNotMatch(log, /suite-entered|suite-passed/);
+  });
+
+  test('the real launcher preserves suite phases and a nonzero child outcome across launches', async function () {
+    this.timeout(30_000);
+    // Node stands in for the editor executable, while test-electron launches
+    // it normally and the copied canonical suite driver runs a real Mocha case.
+    const suiteDir = path.join(root, 'suite');
+    fs.mkdirSync(suiteDir);
+    fs.copyFileSync(require.resolve('./index'), path.join(suiteDir, 'index.js'));
+    for (const name of ['hostDiagnostics', 'requiredJourneys']) {
+      fs.copyFileSync(require.resolve(`../${name}`), path.join(root, `${name}.js`));
+    }
+    fs.writeFileSync(path.join(suiteDir, 'witness.test.js'),
+      "suite('witness', () => test('observed', () => {}));");
+    const driver = path.join(root, 'launcher.cjs');
+    fs.writeFileSync(driver, [
+      "require('./suite/index').run().then(",
+      "  () => { process.exitCode = Number(process.env.CONTROL_EXIT); },",
+      "  () => { process.exitCode = 8; });",
+    ].join('\n'));
+    const profile = path.join(root, 'profile');
+    const launch = (exitCode: number, required: string) => observeEditorLaunch(profile, 'trusted', env => runTests({
+      vscodeExecutablePath: process.execPath,
+      extensionDevelopmentPath: '.', extensionTestsPath: '.', reuseMachineInstall: true,
+      launchArgs: [process.platform === 'win32' ? `"${driver}"` : driver],
+      extensionTestsEnv: { ...env, ELECTRON_RUN_AS_NODE: '1', CONTROL_EXIT: String(exitCode),
+        NODE_PATH: path.resolve(path.dirname(require.resolve('mocha/package.json')), '..'),
+        RIPR_TEST_GREP: '', RIPR_TEST_REQUIRE_RAN: required },
+    }));
+    await launch(0, 'witness observed');
+    await assert.rejects(launch(7, 'witness observed'), { code: 7 });
+    await assert.rejects(launch(0, 'missing witness'), { code: 8 });
+
+    const logDir = path.join(profile, 'logs');
+    const logs = fs.readdirSync(logDir).map(name => fs.readFileSync(path.join(logDir, name), 'utf8'));
+    assert.strictEqual(logs.length, 3);
+    for (const log of logs) {
+      assert.match(log, /launch-requested[\s\S]+launcher-spawned pid=\d+[\s\S]+suite-entered[\s\S]+mocha-started/);
+      assert.ok(Buffer.byteLength(log) < 4096);
+    }
+    assert.ok(logs.some(log => /suite-passed[\s\S]+launcher-exit code=0[\s\S]+launcher-returned code=0/.test(log)));
+    assert.ok(logs.some(log => /launcher-close code=0 signal=null/.test(log)));
+    assert.ok(logs.some(log => /suite-passed[\s\S]+launcher-exit code=7[\s\S]+launcher-rejected code=7/.test(log)));
+    assert.ok(logs.some(log => /suite-failed[\s\S]+launcher-exit code=8[\s\S]+launcher-rejected code=8/.test(log)));
   });
 
   test('the untrusted path acquires its host without invoking the producer', async () => {
