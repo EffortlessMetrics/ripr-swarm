@@ -1,0 +1,28 @@
+# Registers the two-version reading (#18936, #20428, #20429, #21048) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_unseen_change.rs::a_boundary_another_clause_decides_earns_no_exact_credit",
+  "crates/ripr/tests/typescript_unseen_change.rs::a_boundary_that_decides_keeps_its_credit",
+  "crates/ripr/tests/typescript_unseen_change.rs::an_omitted_default_earns_credit_only_where_it_decides",
+  "crates/ripr/tests/typescript_unseen_change.rs::inputs_that_cannot_tell_the_versions_apart_earn_no_exact_credit",
+  "crates/ripr/tests/typescript_unseen_change.rs::an_edit_the_tests_can_tell_or_that_changes_nothing_keeps_its_class",
+  "crates/ripr/tests/typescript_unseen_change.rs::a_call_the_reader_cannot_finish_keeps_the_class",
+]
+fixtures = [
+  "fixtures/typescript_one_line_boundary_other_clause",
+  "fixtures/typescript_one_line_boundary_decides_control",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier/owner_mentions.rs",
+  "crates/ripr/src/analysis/language/typescript/classifier/unseen_change.rs",
+  "crates/ripr/src/analysis/language/typescript/version_run.rs",
+  "crates/ripr/src/analysis/language/typescript/version_run/interpreter.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_one_line_boundary_other_clause",
+  "fixtures/typescript_one_line_boundary_decides_control",
+]
