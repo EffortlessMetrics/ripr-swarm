@@ -2,6 +2,10 @@
 use super::*;
 #[cfg(feature = "lang-typescript")]
 use crate::domain::OracleStrength;
+// Submodule setup clones a local fixture repository, which the production git
+// environment refuses (`GIT_ALLOW_PROTOCOL`).
+#[cfg(feature = "lang-typescript")]
+use crate::testing::fixture_git::fixture_git_ok;
 
 const DEADLINE: Option<Duration> = Some(Duration::from_mins(1));
 
@@ -535,7 +539,7 @@ fn submodule_snapshot_requires_clean_ancestor_configs_and_a_matching_gitlink() -
     commit_all(&source.0, "child")?;
     let repo = fixture_root("snapshot-superproject")?;
     let source_path = source.0.to_str().ok_or("non-UTF-8 fixture path")?;
-    git(
+    fixture_git_ok(
         &repo.0,
         &[
             "-c",
@@ -617,7 +621,7 @@ fn submodule_snapshot_credit_requires_a_verified_superproject() -> Result<(), St
     commit_all(&source.0, "child")?;
     let repo = fixture_root("snapshot-credit-superproject")?;
     let source_path = source.0.to_str().ok_or("non-UTF-8 fixture path")?;
-    git(
+    fixture_git_ok(
         &repo.0,
         &[
             "-c",
@@ -721,7 +725,7 @@ fn nested_submodule_snapshot_is_checked_up_to_the_outermost_superproject() -> Re
     commit_all(&child_source.0, "child")?;
     let add = |repo: &Path, source: &Path, path: &str| -> Result<(), String> {
         let source = source.to_str().ok_or("non-UTF-8 fixture path")?;
-        git(
+        fixture_git_ok(
             repo,
             &[
                 "-c",
@@ -732,15 +736,14 @@ fn nested_submodule_snapshot_is_checked_up_to_the_outermost_superproject() -> Re
                 source,
                 path,
             ],
-        )?;
-        Ok(())
+        )
     };
     let mid_source = fixture_root("snapshot-nested-mid-source")?;
     add(&mid_source.0, &child_source.0, "child")?;
     commit_all(&mid_source.0, "mid")?;
     let repo = fixture_root("snapshot-nested-outer")?;
     add(&repo.0, &mid_source.0, "mid")?;
-    git(
+    fixture_git_ok(
         &repo.0,
         &[
             "-c",
