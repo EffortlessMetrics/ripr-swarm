@@ -476,11 +476,7 @@ fn deeply_nested_predicates_fail_closed_instead_of_overflowing() {
 fn chained_not_predicates_classify_in_linear_work() {
     // Each `not` used to classify its operand twice, so the work doubled per
     // level: 34 levels ran for minutes and this depth would never return.
-    let chained = format!(
-        "#[cfg({}unix{})]",
-        "not(".repeat(60),
-        ")".repeat(60)
-    );
+    let chained = format!("#[cfg({}unix{})]", "not(".repeat(60), ")".repeat(60));
     assert_eq!(
         super::classify_attribute(&chained),
         CfgTestRequirement::IndependentOfTest,
