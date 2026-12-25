@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a test that carries `#[cfg_attr(target_family = "wasm", wasm_bindgen_test)]` beside `#[test]` no longer has every assertion read "not credited" on a plain host `cargo test`. rustc drops a `cfg_attr` whose predicate only a WebAssembly build satisfies, so the test runs as written. `cfg_attr(unix, ..)`, feature predicates, a bare `#[wasm_bindgen_test]` and a checkout whose Cargo configuration may select another target still refuse (#20686).
