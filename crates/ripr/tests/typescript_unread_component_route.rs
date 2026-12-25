@@ -111,7 +111,7 @@ fn assert_unknown_through(report: &Value, component: &str) {
     );
     let outcome = &report["analysis_outcome"];
     assert_eq!(outcome["analysis_complete"], false, "{outcome}");
-    let limitations = outcome["limitations"].to_string();
+    let limitations = outcome["outcome"]["limitations"].to_string();
     assert!(
         limitations.contains("typescript_unread_component_route")
             && limitations.contains(component),
