@@ -1,0 +1,9 @@
+diff --git a/src/label.py b/src/label.py
+--- a/src/label.py
++++ b/src/label.py
+@@ -1,4 +1,4 @@
+ def label(n):
+-    if n > 5:
++    if n >= 5:
+         return "big"
+     return None

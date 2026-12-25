@@ -1,0 +1,20 @@
+{
+  "id": "python_branch_returned_lists_differing_index_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_branch_returned_lists_differing_index_control",
+  "vector": "changed_condition_chooses_between_returned_lists_differing_index_read_keeps_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

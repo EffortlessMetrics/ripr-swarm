@@ -1144,6 +1144,11 @@ fn classify_change_for_owner_inner<'a>(
             )
         })
     });
+    // #20316: a condition that only chooses between same-length returned
+    // list literals leaves their length and shared elements as they were.
+    let chosen_lists = owner_source.and_then(|source| {
+        super::chosen_return_lists::chosen_lists(source, owner, line_text, old_line_text)
+    });
     let module_globals = owner_source
         .map(|source| owner_global_names(source, owner))
         .unwrap_or_default();
@@ -1174,6 +1179,7 @@ fn classify_change_for_owner_inner<'a>(
         guard_entered,
         result_unread_effect,
         changed_local_unread,
+        chosen_lists,
     };
     let result_selectors = super::method_result_local::changed_result_selectors(
         owner_source,
@@ -1858,6 +1864,20 @@ fn classify_change_for_owner_inner<'a>(
         .and_then(|old| super::connective_swap::swapped_connective(old, line_text))
         .is_some();
     let property_gap_note = property_member_gap.clone();
+    // #20843: `==` and `is` agree on every value the strong calls show.
+    let identity_gap = (static_limit.is_none() && no_behavior.sole_line_replacement)
+        .then_some(old_line_text.zip(owner_source))
+        .flatten()
+        .and_then(|(old, source)| {
+            super::boundary::identity_swap::same_object_gap(
+                (line, line_text, old),
+                owner,
+                source,
+                &related_candidates,
+                &focus,
+            )
+        });
+    let property_member_gap = property_member_gap.or(identity_gap);
     let boundary = membership_gap.or(property_member_gap).or_else(|| {
         (static_limit.is_none()
             && !connective_swap_only
