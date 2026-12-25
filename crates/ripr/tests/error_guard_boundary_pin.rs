@@ -123,6 +123,72 @@ pub fn check(n: u32) -> Result<u32, E> {
 }",
         test: "assert_eq!(check(30), Err(E::HeavyF));",
     },
+    // The other exit is a call, and nothing it may call leads back.
+    Row {
+        name: "helper_beside",
+        owner: "#[derive(Debug, PartialEq)] pub enum E { HeavyI }
+pub fn check(n: u32) -> Result<u32, E> {
+    if n >= 30 {
+        return Err(E::HeavyI);
+    }
+    total(n)
+}
+fn total(n: u32) -> Result<u32, E> {
+    Ok(rate(n) + 1)
+}
+fn rate(n: u32) -> u32 {
+    n * 2
+}",
+        test: "assert_eq!(check(30), Err(E::HeavyI));",
+    },
+    // `T` has a method of the same name; the receiver is an `S`.
+    Row {
+        name: "own_method",
+        owner: "#[derive(Debug, PartialEq)] pub enum E { HeavyJ }
+pub struct S { pub k: u32 }
+pub struct T { pub k: u32 }
+impl S {
+    pub fn check(&self, n: u32) -> Result<u32, E> {
+        if n >= 30 {
+            return Err(E::HeavyJ);
+        }
+        Ok(5)
+    }
+}
+impl T {
+    pub fn check(&self, n: u32) -> Result<u32, E> {
+        if n > 20 {
+            return Err(E::HeavyJ);
+        }
+        Ok(5)
+    }
+}",
+        test: "let s = S { k: 5 };
+    assert_eq!(s.check(30), Err(E::HeavyJ));",
+    },
+    Row {
+        name: "own_associated",
+        owner: "#[derive(Debug, PartialEq)] pub enum E { HeavyK }
+pub struct S { pub k: u32 }
+pub struct T { pub k: u32 }
+impl S {
+    pub fn check(n: u32) -> Result<u32, E> {
+        if n >= 30 {
+            return Err(E::HeavyK);
+        }
+        Ok(5)
+    }
+}
+impl T {
+    pub fn check(n: u32) -> Result<u32, E> {
+        if n > 20 {
+            return Err(E::HeavyK);
+        }
+        Ok(5)
+    }
+}",
+        test: "assert_eq!(S::check(30), Err(E::HeavyK));",
+    },
 ];
 
 const REFUSED: &[Row] = &[
@@ -253,6 +319,211 @@ pub fn check(n: u32) -> Result<u32, E> {
 }",
         test: "let _ = check(30);
         assert_eq!(check(99), Err(E::HeavyH));",
+    },
+    // The owner is entered again, further away than one call.
+    Row {
+        name: "two_calls_back",
+        owner: "#[derive(Debug, PartialEq)] pub enum E { SameG }
+pub fn check(n: u32) -> Result<u32, E> {
+    if n >= 30 {
+        return Err(E::SameG);
+    }
+    if n < 25 {
+        return Ok(n);
+    }
+    next(n)
+}
+fn next(n: u32) -> Result<u32, E> {
+    step(n)
+}
+fn step(n: u32) -> Result<u32, E> {
+    check(n + 1)
+}",
+        test: "assert_eq!(check(30), Err(E::SameG));",
+    },
+    Row {
+        name: "function_value",
+        owner: "#[derive(Debug, PartialEq)] pub enum E { SameH }
+pub fn check(n: u32) -> Result<u32, E> {
+    if n >= 30 {
+        return Err(E::SameH);
+    }
+    if n < 25 {
+        return Ok(n);
+    }
+    let again: fn(u32) -> Result<u32, E> = check;
+    again(n + 1)
+}",
+        test: "assert_eq!(check(30), Err(E::SameH));",
+    },
+    Row {
+        name: "mapped_value",
+        owner: "#[derive(Debug, PartialEq)] pub enum E { SameI }
+pub fn check(n: u32) -> Result<u32, E> {
+    if n >= 30 {
+        return Err(E::SameI);
+    }
+    (n..40).map(next).next().unwrap_or(Ok(5))
+}
+fn next(n: u32) -> Result<u32, E> {
+    if n < 25 {
+        Ok(n)
+    } else {
+        check(n + 1)
+    }
+}",
+        test: "assert_eq!(check(30), Err(E::SameI));",
+    },
+    Row {
+        name: "through_a_macro",
+        owner: "macro_rules! again {
+    ($n:expr) => {
+        check($n + 1)
+    };
+}
+#[derive(Debug, PartialEq)] pub enum E { SameJ }
+pub fn check(n: u32) -> Result<u32, E> {
+    if n >= 30 {
+        return Err(E::SameJ);
+    }
+    if n < 25 {
+        return Ok(n);
+    }
+    again!(n)
+}",
+        test: "assert_eq!(check(30), Err(E::SameJ));",
+    },
+    Row {
+        name: "through_a_trait",
+        owner: "#[derive(Debug, PartialEq)] pub enum E { SameK }
+pub struct S;
+pub trait Go {
+    fn go(&self, n: u32) -> Result<u32, E>;
+}
+impl Go for S {
+    fn go(&self, n: u32) -> Result<u32, E> {
+        self.next(n)
+    }
+}
+impl S {
+    fn next(&self, n: u32) -> Result<u32, E> {
+        self.check(n + 1)
+    }
+    pub fn check(&self, n: u32) -> Result<u32, E> {
+        if n >= 30 {
+            return Err(E::SameK);
+        }
+        if n < 25 {
+            return Ok(n);
+        }
+        self.go(n)
+    }
+}",
+        test: "let s = S;
+    assert_eq!(s.check(30), Err(E::SameK));",
+    },
+    // The pinned call is another type's method of the same name.
+    Row {
+        name: "other_method",
+        owner: "#[derive(Debug, PartialEq)] pub enum E { SameL }
+pub struct S { pub k: u32 }
+pub struct T { pub k: u32 }
+impl S {
+    pub fn check(&self, n: u32) -> Result<u32, E> {
+        if n >= 30 {
+            return Err(E::SameL);
+        }
+        Ok(5)
+    }
+}
+impl T {
+    pub fn check(&self, n: u32) -> Result<u32, E> {
+        if n > 20 {
+            return Err(E::SameL);
+        }
+        Ok(5)
+    }
+}",
+        test: "let t = T { k: 5 };
+    assert_eq!(t.check(30), Err(E::SameL));",
+    },
+    Row {
+        name: "other_associated",
+        owner: "#[derive(Debug, PartialEq)] pub enum E { SameM }
+pub struct S { pub k: u32 }
+pub struct T { pub k: u32 }
+impl S {
+    pub fn check(n: u32) -> Result<u32, E> {
+        if n >= 30 {
+            return Err(E::SameM);
+        }
+        Ok(5)
+    }
+}
+impl T {
+    pub fn check(n: u32) -> Result<u32, E> {
+        if n > 20 {
+            return Err(E::SameM);
+        }
+        Ok(5)
+    }
+}",
+        test: "assert_eq!(T::check(30), Err(E::SameM));",
+    },
+    Row {
+        name: "both_methods",
+        owner: "#[derive(Debug, PartialEq)] pub enum E { SameN }
+pub struct S { pub k: u32 }
+pub struct T { pub k: u32 }
+impl S {
+    pub fn check(&self, n: u32) -> Result<u32, E> {
+        if n >= 30 {
+            return Err(E::SameN);
+        }
+        Ok(5)
+    }
+}
+impl T {
+    pub fn check(&self, n: u32) -> Result<u32, E> {
+        if n > 20 {
+            return Err(E::SameN);
+        }
+        Ok(5)
+    }
+}",
+        test: "let s = S { k: 5 };
+    let t = T { k: 5 };
+    assert_eq!(s.check(3), Ok(5));
+    assert_eq!(t.check(30), Err(E::SameN));",
+    },
+    // The test hands the owner a way to return the same error.
+    Row {
+        name: "callers_error",
+        owner: "#[derive(Debug, PartialEq)] pub enum E { SameO }
+pub fn check(n: u32, rest: impl Fn(u32) -> Result<u32, E>) -> Result<u32, E> {
+    if n >= 30 {
+        return Err(E::SameO);
+    }
+    rest(n)
+}",
+        test: "let rest = |_| Err(E::SameO);
+    assert_eq!(check(30, rest), Err(E::SameO));",
+    },
+    // A derive may build the variant from outside data. ripr reads the source
+    // without building it, so the crate needs no dependency for the derive.
+    Row {
+        name: "parsed_error",
+        owner: "#[derive(Debug, PartialEq, Deserialize)] pub enum E { SameP }
+pub fn check(n: u32) -> Result<u32, E> {
+    if n >= 30 {
+        return Err(E::SameP);
+    }
+    parse(n)
+}
+fn parse(_: u32) -> Result<u32, E> {
+    Ok(5)
+}",
+        test: "assert_eq!(check(30), Err(E::SameP));",
     },
 ];
 

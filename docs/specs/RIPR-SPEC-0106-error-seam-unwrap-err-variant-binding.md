@@ -444,11 +444,19 @@ returned value, when all of these hold:
 - the owner cannot return the same error without the guard: every other exit is
   a written-out `Ok(..)` or an `Err` of another variant or message, with no `?`
   and no macro; or the variant is declared once in the workspace, the guard is
-  its only construction outside test code, and the owner is not re-entered.
+  its only construction outside a test's own body, and nothing the owner may
+  call leads back to it. Names are followed through every workspace function and
+  macro that carries them, whatever the number of calls, so a trait method or a
+  function passed as a value counts;
+- when another type has a method of the owner's name, every call of that name in
+  the test is on a value the test built as the owner's type, or is spelled
+  `Type::name(..)` with that type.
 
 FAIL-CLOSED rule: a constant or a constructor function in place of the variant,
 a macro that names it, a renamed import, a `#[from]` or other generating
-attribute on it, or a production file that does not parse refuses the pin. The
+attribute on it, a derive on its enum that may build it (`Deserialize`,
+`EnumString`), a closure or a fake in test code that builds it, or a file naming
+it that does not parse refuses the pin. The
 seam's kind rule is unchanged, and the asserted call must still use the boundary
 input (the same-test pairing). Diff mode is unchanged.
 

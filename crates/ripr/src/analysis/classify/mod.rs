@@ -141,11 +141,11 @@ pub(in crate::analysis) use builder_override::{
 pub(in crate::analysis) use call_identity::{
     CallIdentityMemos, CallTarget, OwnerCallIdentity, SpelledPathIdentities, TestFileRootBinding,
     bare_owner_call_settles_on_owner, bound_free_owner_calls, calls_only_a_module_function,
-    integration_test_root, owner_or_solo_call_identity, prime_call_identity_shapes,
-    qualified_owner_calls_resolve, shared_owner_call_identity, test_call_settles_on_owner,
-    test_calls_only_a_local_binding, test_calls_only_a_local_value_item,
-    test_calls_only_a_renamed_other_function, test_calls_only_through_local_rival_module,
-    text_calls_owner,
+    integration_test_root, owner_or_solo_call_identity, path_qualified_call_types,
+    prime_call_identity_shapes, qualified_owner_calls_resolve, shared_owner_call_identity,
+    test_call_settles_on_owner, test_calls_only_a_local_binding,
+    test_calls_only_a_local_value_item, test_calls_only_a_renamed_other_function,
+    test_calls_only_through_local_rival_module, text_calls_owner,
 };
 pub(in crate::analysis) use caller_loop_selector::withhold_caller_loop_selector_gap;
 pub(in crate::analysis) use compile_time_guard::constrained_by_compile_time_assertion;
@@ -194,8 +194,6 @@ pub(in crate::analysis) use gap_admission::{
     withhold_read_limited_workspace_gap, withhold_truncated_discovery_gap,
 };
 pub(in crate::analysis) use gated_doctest::withhold_gated_doctest_gap;
-#[cfg(test)]
-pub(in crate::analysis) use helper_transfer::resolve_chain;
 pub(in crate::analysis) use helper_transfer::{FieldProjectionReceipt, field_projection_receipt};
 pub(in crate::analysis) use helper_transfer::{
     HELPER_RESULT_NOT_FORWARDED, HelperChain, ReturnedLedger,
@@ -206,6 +204,8 @@ pub(in crate::analysis) use helper_transfer::{
     resolve_chain_without_private_rule, returned_ledger, returned_ledger_caller_is_observed,
     selected_inherent_calls, single_tuple_field_type,
 };
+#[cfg(test)]
+pub(in crate::analysis) use helper_transfer::{receivers_are_entry_type, resolve_chain};
 pub(in crate::analysis) use hop_polling::{PolledHops, related_through_polled_hops};
 pub(in crate::analysis) use implicit_call::{
     pre_cap_syntax_only, withhold_destructor_credit, withhold_implicit_call_gap,

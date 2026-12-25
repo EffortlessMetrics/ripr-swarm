@@ -161,6 +161,10 @@ pub(crate) struct CallIdentityMemos {
     pub(in crate::analysis) error_variant_sites: crate::analysis::sync_memo::SyncMemo<
         BTreeMap<String, std::sync::Arc<crate::analysis::test_grip_evidence::VariantSites>>,
     >,
+    /// #20645: whether anything a function may call leads back to it, by
+    /// function id. Asked only for the guard of an exactly pinned error.
+    pub(in crate::analysis) owner_reentry:
+        crate::analysis::sync_memo::SyncMemo<BTreeMap<String, std::sync::Arc<bool>>>,
     pub(super) bound_integer_names_by_file:
         crate::analysis::sync_memo::SyncMemo<BTreeMap<PathBuf, Vec<&'static str>>>,
     /// #13577: [`super::owner_uses_rebound_integer_name`] per owner, keyed by
@@ -4646,7 +4650,10 @@ pub(in crate::analysis) fn calls_only_a_module_function(text: &str, name: &str) 
 /// since then the call may name any same-named function, and when the name
 /// is mentioned anywhere else (a path not called in place, a nested `fn
 /// name`). Comments and strings are masked.
-pub(super) fn path_qualified_call_types(body: &str, name: &str) -> Option<Vec<String>> {
+pub(in crate::analysis) fn path_qualified_call_types(
+    body: &str,
+    name: &str,
+) -> Option<Vec<String>> {
     let sites = call_sites(body, name, true);
     // Every mention must be such a call: a path not called in place
     // (`let f = Size::add;`, `.map(Size::add)`) or a nested `fn name` may

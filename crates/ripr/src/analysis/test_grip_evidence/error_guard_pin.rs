@@ -13,8 +13,12 @@
 //!
 //! - every other exit of the owner is written out as `Ok(..)` or as an `Err`
 //!   of another variant (or another message), with no `?` and no macro; or
-//! - the variant belongs to an enum of this workspace, and the guard is the
-//!   only place outside test code that constructs it.
+//! - the variant belongs to an enum of this workspace, the guard is the only
+//!   place that constructs it for the owner, and nothing the owner may call
+//!   leads back to the owner.
+//!
+//! The asserted call must also be the owner's: a method of the same name on
+//! another type is another function.
 //!
 //! Whether the asserted call uses the boundary input stays with the same-test
 //! pairing in `boundary_oracle_paired`.
@@ -23,7 +27,9 @@ use super::{
     FunctionSummary, OracleFact, OracleKind, RepoSeam, RustIndex, SeamKind, TestSummary,
     error_variant_payload_matches, oracle_names_error_variant, oracle_string_payload_literal_sets,
 };
+use crate::analysis::classify::{path_qualified_call_types, receivers_are_entry_type};
 use crate::analysis::extract::mask_comments_and_strings;
+use crate::analysis::facts::FunctionImplContext;
 use crate::analysis::rust_index::is_test_file;
 use crate::analysis::syntax::{
     module_attributes_require_test, parse_clean_source_file, parse_clean_source_file_memoized,
@@ -32,6 +38,7 @@ use ra_ap_syntax::{
     AstNode, SyntaxKind, SyntaxNode,
     ast::{self, HasArgList, HasAttrs, HasName},
 };
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The error one exit of the owner returns, as written there.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -72,7 +79,7 @@ pub(super) fn admits(
     else {
         return false;
     };
-    if !test.body_calls().any(|call| call.name == owner.name)
+    if !test_calls_are_the_owners(test, owner, index)
         // `Ok(_) | Err(E::V)` also passes when the guard is not taken.
         || mask_comments_and_strings(&oracle.text).contains('|')
     {
@@ -204,15 +211,11 @@ impl Guard {
             })
     }
 
-    /// Nothing outside test code but this guard constructs the variant, so an
-    /// `Err` that comes back without the guard cannot be the pinned one.
+    /// Only this guard constructs the variant for the owner, so an `Err` that
+    /// comes back without the guard cannot be the pinned one.
     fn is_only_source_of(&self, name: &str, owner: &FunctionSummary, index: &RustIndex) -> bool {
-        // A second pass through the owner takes the guard at another input.
-        if reenters_owner(&self.item, owner, index) {
-            return false;
-        }
-        let sites = index
-            .call_identity_memos
+        let memos = &index.call_identity_memos;
+        let sites = memos
             .error_variant_sites
             .get_or_build(&name.to_string(), || variant_sites(name, index));
         *sites
@@ -221,6 +224,10 @@ impl Guard {
                 declarations: 1,
                 opaque: false,
             }
+            // A second pass through the owner takes the guard at another input.
+            && !*memos
+                .owner_reentry
+                .get_or_build(&owner.id.0, || reenters_owner(owner, index))
     }
 }
 
@@ -418,27 +425,161 @@ fn plain_message(payload: &ast::Expr) -> Option<String> {
     }
 }
 
-/// Whether the owner calls itself, or calls a function that names it.
-fn reenters_owner(item: &ast::Fn, owner: &FunctionSummary, index: &RustIndex) -> bool {
-    let called = item
-        .syntax()
-        .descendants()
-        .filter_map(|node| {
-            if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
-                return call.name_ref().map(|name| name.text().to_string());
+/// Whether every call of the owner's name in the test runs the owner, as far
+/// as a method name goes: `t.check(30)` on another type is another function.
+fn test_calls_are_the_owners(
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> bool {
+    let mut calls = test
+        .body_calls()
+        .filter(|call| call.name == owner.name)
+        .peekable();
+    if calls.peek().is_none() {
+        return false;
+    }
+    let mut rivals = index
+        .functions()
+        .iter()
+        .filter(|other| {
+            other.name == owner.name
+                && other.id != owner.id
+                && other.impl_context != FunctionImplContext::Free
+                // A trait's bodiless declaration runs nothing.
+                && other.body.contains('{')
+        })
+        .peekable();
+    if rivals.peek().is_none() {
+        return true;
+    }
+    match &owner.impl_context {
+        FunctionImplContext::Free => !calls_an_associated_function(&test.body, &owner.name),
+        FunctionImplContext::Unknown => false,
+        FunctionImplContext::Impl { self_type } => {
+            rivals.all(|rival| !rival.impl_context.may_be_target_of_type_path(self_type))
+                && (path_qualified_call_types(&test.body, &owner.name)
+                    .is_some_and(|types| types.iter().all(|spelled| spelled == self_type))
+                    || calls.all(|call| receivers_are_entry_type(index, test, owner, &call.text)))
+        }
+    }
+}
+
+/// Whether `body` calls `name` on a value or a type: `x.name(` or `T::name(`.
+fn calls_an_associated_function(body: &str, name: &str) -> bool {
+    let masked = mask_comments_and_strings(body);
+    words(&masked).any(|(at, word)| {
+        if word != name {
+            return false;
+        }
+        let before = masked[..at].trim_end();
+        before.ends_with('.')
+            || before.strip_suffix("::").is_some_and(|path| {
+                let start = path
+                    .rfind(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+                    .map_or(0, |at| at + 1);
+                !path[start..].starts_with(|ch: char| ch.is_ascii_lowercase() || ch == '_')
+            })
+    })
+}
+
+/// The identifiers of `text`, with their offsets.
+fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    text.split(move |ch: char| !is_word(ch))
+        .filter(|word| !word.is_empty())
+        .map(|word| (word.as_ptr() as usize - text.as_ptr() as usize, word))
+        .filter(|(_, word)| !word.starts_with(|ch: char| ch.is_ascii_digit()))
+}
+
+/// How many functions a re-entry search reads before it gives up and refuses.
+const REENTRY_SEARCH_LIMIT: usize = 4_096;
+
+/// Whether anything the owner may call leads back to it. Names are followed
+/// through every workspace function and macro that carries them, so a trait
+/// method, a function handed on as a value (`map(next)`) and any number of
+/// calls in between count. A shared name can only refuse the pin.
+fn reenters_owner(owner: &FunctionSummary, index: &RustIndex) -> bool {
+    let mut by_name = BTreeMap::<&str, Vec<&FunctionSummary>>::new();
+    for function in index.functions() {
+        if function.id != owner.id {
+            by_name.entry(&function.name).or_default().push(function);
+        }
+    }
+    let mut seen = BTreeSet::new();
+    let mut pending = names_used(owner);
+    let mut read = 0;
+    while let Some(name) = pending.pop_first() {
+        if name == owner.name {
+            return true;
+        }
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        if let Some(macro_name) = name.strip_suffix('!') {
+            pending.extend(names_in_macro(macro_name, index));
+            continue;
+        }
+        for function in by_name.get(name.as_str()).into_iter().flatten() {
+            read += 1;
+            if read > REENTRY_SEARCH_LIMIT {
+                return true;
             }
-            let ast::Expr::PathExpr(path) = ast::CallExpr::cast(node)?.expr()? else {
-                return None;
-            };
-            Some(path.path()?.segment()?.name_ref()?.text().to_string())
+            pending.extend(names_used(function));
+        }
+    }
+    false
+}
+
+/// The names a function's body calls or uses as a value; a macro's name ends
+/// in `!`. Fields, field labels and the function's own bindings are not
+/// functions unless they are called.
+fn names_used(function: &FunctionSummary) -> BTreeSet<String> {
+    let masked = mask_comments_and_strings(&function.body);
+    let Some((signature, body)) = masked.find('{').map(|open| masked.split_at(open)) else {
+        return BTreeSet::new();
+    };
+    let bound = words(signature)
+        .map(|(_, word)| word)
+        .chain(function.let_bindings.iter().map(|binding| &*binding.name))
+        .collect::<BTreeSet<_>>();
+    words(body)
+        .filter_map(|(at, word)| {
+            let before = body[..at].trim_end();
+            let after = body[at + word.len()..].trim_start();
+            if after.starts_with('!') && !after.starts_with("!=") {
+                return Some(format!("{word}!"));
+            }
+            let is_field = before.ends_with('.') && !before.ends_with("..")
+                || after.starts_with(':') && !after.starts_with("::");
+            let is_called = after.starts_with('(') || after.starts_with("::<");
+            (is_called || !is_field && !bound.contains(word)).then(|| word.to_string())
         })
-        .collect::<std::collections::BTreeSet<_>>();
-    called.contains(&owner.name)
-        || index.functions().iter().any(|function| {
-            function.id != owner.id
-                && called.contains(&function.name)
-                && function.calls.iter().any(|call| call.name == owner.name)
-        })
+        .collect()
+}
+
+/// Every name in the workspace's `macro_rules! name`.
+fn names_in_macro(name: &str, index: &RustIndex) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for (_, facts) in index.files().iter() {
+        if !facts.source.contains("macro_rules!") || !facts.source.contains(name) {
+            continue;
+        }
+        let Some(parse) = parse_clean_source_file(&facts.source) else {
+            continue;
+        };
+        for rules in parse
+            .tree()
+            .syntax()
+            .descendants()
+            .filter_map(ast::MacroRules::cast)
+            .filter(|rules| rules.name().is_some_and(|own| own.text() == name))
+        {
+            let text = rules.syntax().text().to_string();
+            names.extend(words(&text).map(|(_, word)| word.to_string()));
+        }
+    }
+    names
 }
 
 fn variant_sites(name: &str, index: &RustIndex) -> VariantSites {
@@ -449,10 +590,13 @@ fn variant_sites(name: &str, index: &RustIndex) -> VariantSites {
             .edges
             .iter()
             .any(|edge| edge.requires_test);
-        if test_module || is_test_file(path) || !facts.source.contains(name) {
+        if !facts.source.contains(name) {
             continue;
         }
         match parse_clean_source_file(&facts.source) {
+            Some(parse) if test_module || is_test_file(path) => {
+                sites.opaque |= test_double_builds(name, parse.tree().syntax());
+            }
             Some(parse) => count_sites(name, parse.tree().syntax(), &mut sites),
             None => sites.opaque = true,
         }
@@ -463,35 +607,108 @@ fn variant_sites(name: &str, index: &RustIndex) -> VariantSites {
     sites
 }
 
-fn count_sites(name: &str, root: &SyntaxNode, sites: &mut VariantSites) {
-    let named = |path: Option<ast::Path>| {
-        path.and_then(|path| path.segment())
-            .and_then(|segment| segment.name_ref())
-            .is_some_and(|last| last.text().trim_start_matches("r#") == name)
+fn path_ends_in(path: Option<ast::Path>, name: &str) -> bool {
+    path.and_then(|path| path.segment())
+        .and_then(|segment| segment.name_ref())
+        .is_some_and(|last| last.text().trim_start_matches("r#") == name)
+}
+
+/// Whether `node` is an expression that builds the variant `name`.
+fn constructs(name: &str, node: &SyntaxNode) -> bool {
+    match node.kind() {
+        SyntaxKind::PATH_EXPR => path_ends_in(
+            ast::PathExpr::cast(node.clone()).and_then(|path| path.path()),
+            name,
+        ),
+        SyntaxKind::RECORD_EXPR => path_ends_in(
+            ast::RecordExpr::cast(node.clone()).and_then(|record| record.path()),
+            name,
+        ),
+        _ => false,
+    }
+}
+
+/// Whether test code builds the variant where the owner may call it: in a
+/// closure, or in a function that is not itself a test (a fake's method). The
+/// expected value a test writes in its own body is no such place.
+fn test_double_builds(name: &str, root: &SyntaxNode) -> bool {
+    root.descendants()
+        .filter(|node| constructs(name, node))
+        .any(|node| {
+            node.ancestors()
+                .find(|outer| {
+                    ast::Fn::can_cast(outer.kind()) || ast::ClosureExpr::can_cast(outer.kind())
+                })
+                .is_some_and(|outer| {
+                    ast::Fn::cast(outer).is_none_or(|function| {
+                        !function
+                            .attrs()
+                            .any(|attribute| attribute.syntax().text().to_string().contains("test"))
+                    })
+                })
+        })
+}
+
+/// Derives that never build a variant from outside data. `Default` builds
+/// only the variant marked `#[default]`, which is refused on the variant.
+const PLAIN_DERIVES: &[&str] = &[
+    "Clone",
+    "Copy",
+    "Debug",
+    "Default",
+    "Diagnostic",
+    "Display",
+    "Eq",
+    "Error",
+    "Hash",
+    "Ord",
+    "PartialEq",
+    "PartialOrd",
+    "Serialize",
+];
+
+/// Whether the enum of `variant` derives code that may build it, such as
+/// `Deserialize` or `EnumString`.
+fn derive_may_build(variant: &ast::Variant) -> bool {
+    let Some(declaration) = variant.syntax().ancestors().find_map(ast::Enum::cast) else {
+        return true;
     };
+    declaration
+        .attrs()
+        .filter(|attribute| {
+            let text = attribute.syntax().text().to_string();
+            words(&text).any(|(_, word)| word == "derive")
+        })
+        .any(|attribute| {
+            let text = attribute.syntax().text().to_string();
+            let Some((_, listed)) = text.split_once("derive") else {
+                return true;
+            };
+            listed
+                .split([',', '(', ')', ']'])
+                .map(|item| item.rsplit("::").next().unwrap_or(item).trim())
+                .any(|item| !item.is_empty() && !PLAIN_DERIVES.contains(&item))
+        })
+}
+
+fn count_sites(name: &str, root: &SyntaxNode, sites: &mut VariantSites) {
     let mut walk = root.preorder();
     while let Some(event) = walk.next() {
         let ra_ap_syntax::WalkEvent::Enter(node) = event else {
             continue;
         };
         if is_test_only(&node) {
+            sites.opaque |= test_double_builds(name, &node);
             walk.skip_subtree();
             continue;
         }
         match node.kind() {
-            SyntaxKind::PATH_EXPR
-                if named(ast::PathExpr::cast(node.clone()).and_then(|path| path.path())) =>
-            {
-                sites.constructions += 1;
-            }
-            SyntaxKind::RECORD_EXPR
-                if named(ast::RecordExpr::cast(node.clone()).and_then(|record| record.path())) =>
-            {
-                sites.constructions += 1;
+            SyntaxKind::PATH_EXPR | SyntaxKind::RECORD_EXPR => {
+                sites.constructions += usize::from(constructs(name, &node));
             }
             SyntaxKind::USE_TREE => {
                 sites.opaque |= ast::UseTree::cast(node)
-                    .is_some_and(|tree| tree.rename().is_some() && named(tree.path()));
+                    .is_some_and(|tree| tree.rename().is_some() && path_ends_in(tree.path(), name));
             }
             SyntaxKind::VARIANT => {
                 let Some(variant) = ast::Variant::cast(node.clone()).filter(|variant| {
@@ -502,6 +719,7 @@ fn count_sites(name: &str, root: &SyntaxNode, sites: &mut VariantSites) {
                     continue;
                 };
                 sites.declarations += 1;
+                sites.opaque |= derive_may_build(&variant);
                 // `#[from]` and `#[default]` generate code that builds it.
                 sites.opaque |= variant
                     .syntax()
