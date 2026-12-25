@@ -11,6 +11,9 @@
 //! together. The finding then reads `infection_unknown` and names that test.
 //! Nothing is credited.
 //!
+//! Lines of the signature do not count as changed lines: reflowing the
+//! parameters rewrites nothing.
+//!
 //! These keep the gap, because the finding knows something concrete:
 //! - a boundary on a parameter (`if (total > 100)`), where the missing input
 //!   can be written down. The comparison may be the value of a local
@@ -45,7 +48,8 @@ pub(super) fn whole_result_check(
     let source = owner.source_text.as_deref()?;
     let masked = super::classifier::mask_comments_and_strings(source);
     let offset = line.checked_sub(owner.start_line)?;
-    if !boundary_is_out_of_reach(owner, boundary)
+    if offset < signature_lines(&masked)
+        || !boundary_is_out_of_reach(owner, boundary)
         || reads_a_parameter_boundary(owner, &masked, offset)
         || guards_a_throw(&masked, offset)
     {
@@ -84,6 +88,38 @@ pub(super) fn whole_result_check(
                 line: assertion.line,
             })
     })
+}
+
+/// Whether more than one of the changed `lines` is in the body of `owner`.
+pub(super) fn rewritten_body(owner: &TypeScriptOwner, lines: impl Iterator<Item = usize>) -> bool {
+    let signature = owner.source_text.as_deref().map_or(0, |source| {
+        signature_lines(&super::classifier::mask_comments_and_strings(source))
+    });
+    lines
+        .filter(|line| (owner.start_line + signature..=owner.end_line).contains(line))
+        .nth(1)
+        .is_some()
+}
+
+/// How many lines the owner's signature takes: up to the `)` that closes the
+/// parameters, or the first line alone when that one opens none.
+fn signature_lines(masked: &str) -> usize {
+    let first = masked.find('\n').unwrap_or(masked.len());
+    let Some(open) = masked.get(..first).and_then(|line| line.find('(')) else {
+        return 1;
+    };
+    let mut depth = 0usize;
+    for (at, ch) in masked.char_indices().skip_while(|(at, _)| *at < open) {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ => continue,
+        }
+        if depth == 0 {
+            return masked.get(..at).unwrap_or_default().matches('\n').count() + 1;
+        }
+    }
+    1
 }
 
 /// Whether the changed line names no boundary input a test could be given:

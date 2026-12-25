@@ -1987,16 +1987,17 @@ impl TypeScriptAdapter {
                                     .take(2)
                                     .count()
                                     == 1;
-                            context.several_owner_lines_changed = changed
-                                .added_lines
-                                .iter()
-                                .filter(|added| {
-                                    (owner.start_line..=owner.end_line).contains(&added.line)
-                                        && !added.text.trim().is_empty()
-                                        && !added_without_code.contains(&added.line)
-                                })
-                                .nth(1)
-                                .is_some();
+                            context.several_owner_lines_changed = rewritten_owner::rewritten_body(
+                                owner,
+                                changed
+                                    .added_lines
+                                    .iter()
+                                    .filter(|added| {
+                                        !added.text.trim().is_empty()
+                                            && !added_without_code.contains(&added.line)
+                                    })
+                                    .map(|added| added.line),
+                            );
                             context.named_object_sites = named_object_calls::sites_for(
                                 &named_object_sites,
                                 owner,

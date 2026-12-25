@@ -4933,7 +4933,7 @@ keys); do not take the next number.
 ## Test Mapping
 
 - #21212 (one of several changed lines): when more than one code line of the
-  owner changed and the only thing the finding could say is that no assertion
+  owner's body changed (lines of the signature do not count) and the only thing the finding could say is that no assertion
   ties to this line, a strong exact assertion (`toBe`, `toEqual`,
   `toStrictEqual`, `node:assert` strict equality) on the whole result of an
   owner call makes the line `infection_unknown` instead of `weakly_exposed`.

@@ -246,6 +246,32 @@ fn a_new_branch_no_test_enters_stays_a_gap() -> Result<(), String> {
     }
 }
 
+/// A signature spread over several lines beside one edited line of the body.
+#[test]
+fn a_reflowed_signature_does_not_rewrite_the_function() -> Result<(), String> {
+    let old = "export function runs(values: number[], limit: number): number[] {
+  const last = values.length;
+  return values.slice(0, limit);
+}
+";
+    let new = "export function runs(
+  values: number[],
+  limit: number,
+): number[] {
+  const last = Math.min(values.length, 9);
+  return values.slice(0, limit);
+}
+";
+    let assertion = "expect(runs([1, 1, 2], 5)).toEqual([1, 1, 2]);";
+    for at in ["): number[]", "const last"] {
+        let class = class_of(old, new, assertion, at)?;
+        if class != "weakly_exposed" {
+            return Err(format!("`{at}` reads {class}"));
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn a_new_case_label_is_unknown_only_when_a_test_names_it() -> Result<(), String> {
     let old = "export function runs(kind: string): number {
