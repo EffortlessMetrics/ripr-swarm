@@ -672,8 +672,8 @@ Add a language you start using later. Marker-based detection applies
 whenever no `enabled` list is set, so a `ripr.toml` that only tunes other
 settings keeps the detected languages.
 
-On a PR, start with the job summary. The full list of changed-line
-findings is in `ripr/pr/check.json` in the `ripr-reports` artifact.
+On a PR, start with the job summary. The diff check's findings are in
+`ripr/pr/check.json` in the `ripr-reports` artifact.
 For eligible findings, the workflow adds changed-line annotations and, by
 default, updates one summary comment on the conversation. Fork and
 Dependabot PRs skip the comment.
