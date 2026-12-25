@@ -2470,6 +2470,8 @@ ripr init --ci gitlab
 That writes `.gitlab-ci.yml` with `allow_failure: true`, runs `ripr check` and
 `ripr review-comments` on merge-request pipelines, and uploads `target/ripr/**`
 artifacts. It does not publish MR comments, render SARIF, or configure gate modes.
+If your ripr is a development build, read the
+[GitLab caveat](ADOPTING_IN_CI.md#gitlab-merge-requests) first.
 
 The generated GitHub workflow uploads `target/ripr` (pilot, workflow, agent, report and review artifacts) and `target/ci` as the `ripr-reports` artifact. The official GitHub
 SARIF upload documentation uses `github/codeql-action/upload-sarif@v4`; keep
@@ -3098,10 +3100,9 @@ The generated workflow always uploads `target/ripr` and `target/ci` as a
 - `target/ripr/reports/ripr-zero-status.json`;
 - `target/ripr/reports/ripr-zero-status.md`.
 
-The baseline debt delta is advisory debt-movement evidence. It is summarized in
-the job summary and feeds the RIPR Zero status summary, but `ripr gate
-evaluate` remains the only generated-workflow pass/fail authority. The RIPR
-Zero section reports visible unresolved debt, new policy-eligible debt,
+The baseline debt delta is advisory debt-movement evidence. It feeds the RIPR
+Zero status report, but `ripr gate evaluate` remains the only
+generated-workflow pass/fail authority. The RIPR Zero report lists visible unresolved debt, new policy-eligible debt,
 acknowledgements, suppressions, baseline metadata health, top debt area, top
 repair route, and trend availability as advisory progress evidence. Use
 [RIPR Zero reporting workflow](RIPR_ZERO_REPORTING_WORKFLOW.md) for how to read
@@ -3149,15 +3150,14 @@ RIPR_GATE_MODE=visible-only
 RIPR_GATE_BASELINE=
 ```
 
-`visible-only` writes `target/ripr/reports/gate-decision.{json,md}` and appends
-an at-a-glance gate section plus the Markdown decision report to the job summary
-without making a RIPR finding block the PR. If `RIPR_GATE_BASELINE` is also
-set and the gate decision exists, the workflow writes
+`visible-only` writes `target/ripr/reports/gate-decision.{json,md}` and shows
+the gate mode and status in the job summary without making a RIPR finding block
+the PR. Decision counts and reasons are in `gate-decision.md`, and the labels
+and calibration inputs are in `gate-decision.json`, both in the `ripr-reports`
+artifact. If `RIPR_GATE_BASELINE` is
+also set and the gate decision exists, the workflow writes
 `target/ripr/reports/baseline-debt-delta.{json,md}` as a non-blocking debt
-movement report. The first-screen summary names the mode, status, decision
-counts, active and acknowledgement labels, applied waiver label, baseline
-input, calibration inputs/effects, blocking reason, baseline debt movement, and
-gate and delta artifact paths.
+movement report.
 
 On pull requests where `ripr review-comments` writes
 `target/ripr/review/comments.json`, generated CI also writes and uploads
@@ -3165,8 +3165,8 @@ On pull requests where `ripr review-comments` writes
 `target/ripr/reports/pr-evidence-ledger.md`. The ledger joins PR guidance,
 optional gate decision, baseline debt delta, RIPR Zero status, recommendation
 calibration, agent receipt, optional coverage summary, labels, and optional
-history into one advisory PR movement card. The job summary shows new
-policy-eligible gaps, baseline debt still present, baseline debt resolved,
+history into one advisory PR movement card, `pr-evidence-ledger.md` in the
+`ripr-reports` artifact. It shows new policy-eligible gaps, baseline debt still present, baseline debt resolved,
 acknowledged and suppressed counts, blocking candidates, visible unresolved
 gaps, the top repair route, verify command, agent command, coverage/grip
 frontier status, and history trend when available. The ledger is evidence only;
@@ -3184,8 +3184,8 @@ failure and not an automatic durable exception.
 Generated CI also writes and uploads
 `target/ripr/reports/suppression-health.{json,md}` and
 `target/ripr/reports/policy-readiness.{json,md}` as advisory readiness
-projection artifacts. The job summary names suppression-health metadata gaps
-directly, and policy readiness composes existing gate, baseline, calibration,
+projection artifacts. The suppression-health report names metadata gaps, and
+policy readiness composes existing gate, baseline, calibration,
 waiver-aging, and suppression-health reports when present, then summarizes the
 safest current policy mode. It does not run a gate, change baseline state, post
 comments, create required checks, or add pass/fail authority beyond an
@@ -3243,6 +3243,12 @@ absolute paths for `--root` and `--baseline`, including UNC and verbatim paths.
 It rejects partially qualified paths such as `C:repo` or `\repo`, whose Windows
 join semantics can replace the selected root. This restriction applies only
 on Windows; colon-containing relative filenames remain valid on other systems.
+
+The at-a-glance job-summary sections described for these packets appear when
+guidance is missing, on non-PR runs, or in
+`ripr reports ci-summary --root . --full`. The Markdown reports are named there,
+not inlined; read them in the `ripr-reports` artifact. On a pull request with
+readable guidance, the default summary lists the report paths instead.
 
 Generated CI also projects the first useful action when at least one explicit
 input artifact is already present. It runs `ripr first-action --root .` with
@@ -3308,7 +3314,11 @@ See [Report packet index workflow](REPORT_PACKET_INDEX_WORKFLOW.md) for how to
 read the grouped packet map, regenerate missing surfaces, and preserve gate
 authority.
 
-For every configured gate mode, the generated workflow behavior is:
+For every configured gate mode, the generated workflow behavior is as follows.
+On a pull request with readable guidance, the sections these steps render are
+not in the default job summary; `ripr reports ci-summary --full` shows the
+at-a-glance sections. Where a step says `append`, the current summary only names
+the report file in the `ripr-reports` artifact.
 
 1. capture active PR labels into `target/ci/labels.json`;
 2. render `target/ripr/review/comments.json` before gate evaluation;
@@ -3382,14 +3392,15 @@ RIPR_GATE_BASELINE=.ripr/gate-baseline.json
 after reviewing the baseline file; missing baseline input is reported as a
 configuration problem instead of being treated as clean evidence. When the
 baseline is readable and the gate decision is produced, generated CI also
-uploads `baseline-debt-delta.json` and `baseline-debt-delta.md` and summarizes
+uploads `baseline-debt-delta.json` and `baseline-debt-delta.md`, with
 still-present, resolved, new policy-eligible, acknowledged, suppressed, stale,
-invalid, and missing-input counts in the job summary. The delta report remains
+invalid, and missing-input counts. The delta report remains
 advisory movement evidence; `ripr gate evaluate` is still the pass/fail owner.
 When the baseline delta exists, generated CI also writes and uploads
-`ripr-zero-status.json` and `ripr-zero-status.md`, then summarizes RIPR 0 state,
-visible unresolved debt, metadata health, top debt area, and top repair route
-as advisory adoption progress.
+`ripr-zero-status.json` and `ripr-zero-status.md`. Read the counts, RIPR 0
+state, visible unresolved debt, metadata health, top debt area, and top repair
+route from those files in the `ripr-reports` artifact; the default job summary
+does not include them.
 
 Calibrated gate:
 
@@ -3493,7 +3504,7 @@ Reviewers should be able to audit an acknowledgement from artifacts alone:
 - `target/ripr/reports/gate-decision.json` records the matching label and
   candidate decision.
 - `target/ripr/reports/gate-decision.md` keeps the acknowledged finding in the
-  job summary.
+  `ripr-reports` artifact.
 - `target/ripr/review/comments.json` keeps the underlying recommendation
   packet when PR guidance was produced.
 
