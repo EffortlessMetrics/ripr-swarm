@@ -2160,10 +2160,22 @@ or through a barrel; `export { Other as Cart }` does not. A shadowed local, a
 replaced method or a property such as `other.Basket` does not establish the
 imported receiver. A spread operand (`...Basket.items()`) is a use of
 `Basket`, so a declaration in the test body shadows it as in any other call. An
-object or array pattern in the test body that binds the local shadows it too,
-wherever the value comes from. A pattern that only mentions the name, as a
-property key (`{ Basket: copy }`) or a default value (`{ other = Basket }`),
-does not.
+object or array pattern in the test body that binds the local shadows it too.
+A pattern that only mentions the name, as a property key (`{ Basket: copy }`)
+or a default value (`{ other = Basket }`), does not.
+
+The same pattern rule covers every way a test names the class or its instance
+(#20127): `new Basket()`, `new shop.Basket()`, a getter read, a subclass that
+inherits the method, a constructor call, and a factory function whose result
+holds the instance. A pattern whose whole initializer loads the owner's module
+again (`const { Cart } = await import("../src/cart")`, `require(...)`, an awaited
+`vi.importActual(...)` or `jest.requireActual(...)`) binds the class itself and
+shadows nothing; a load of any other module does. Type arguments, comments,
+parentheses, an `as` cast and a type on the pattern do not change what is
+loaded. A module held in a local first, or loaded through a helper, is not
+followed and withholds credit. A
+constructor call on a class name the test never imports is credited by name
+alone, so there a module load keeps that credit whichever module it names.
 
 Amended 2026-11-11 (#14241): a class declared first and exported as the default
 by a later statement (`class Cart {}` then `export default Cart;` or
@@ -5377,7 +5389,7 @@ keys); do not take the next number.
   must supply numeric literals at all parameter positions and a nonzero
   value at the position for `b`. The condition still runs. Changing the
   condition itself withdraws this inference.
-  The `guard_entry_guard.rs` unit tests (`reads_then_else_if_and_else_arms`,
+  The `crates/ripr/src/analysis/language/typescript/guard_entry_guard/tests.rs` unit tests (`reads_then_else_if_and_else_arms`,
   `comments_before_if_do_not_shift_the_condition_text`,
   `mock_module_loaders_and_call_result_chains_are_unreadable`,
   `indexed_and_parenthesized_receivers_are_not_readable`,
