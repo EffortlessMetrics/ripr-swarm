@@ -15049,7 +15049,7 @@ const STD_ROOTS: &[&str] = &["std", "core", "alloc"];
 /// standard name's own type, and only while no workspace `use` re-exports
 /// the name or a glob from elsewhere. Lexical and file-wide: a `use` in any
 /// module of the file counts. Anything else fails closed.
-fn declaring_file_rebinds(
+pub(super) fn declaring_file_rebinds(
     declaring: &str,
     base: &str,
     workspace_type: bool,
@@ -15072,6 +15072,14 @@ fn declaring_file_rebinds(
             }
             _ => true,
         }
+    })
+}
+
+/// Whether a `use` in `source` globs anything but the standard library.
+pub(super) fn globs_outside_std(source: &str) -> bool {
+    file_use_statements(source).iter().any(|statement| {
+        statement.contains('*')
+            && use_statement_first_segment(statement).is_none_or(|root| !STD_ROOTS.contains(&root))
     })
 }
 
@@ -17040,7 +17048,7 @@ fn helper_item_is_plain_integer_fn(source: &str, name: &str, owner_type: &str) -
 }
 
 /// Whether the file declares a type alias `type name`.
-fn file_aliases_type(source: &str, name: &str) -> bool {
+pub(super) fn file_aliases_type(source: &str, name: &str) -> bool {
     if !source.contains(name) {
         return false;
     }
@@ -18194,7 +18202,7 @@ fn strip_leading_generics(header: &str) -> &str {
     header
 }
 
-fn type_declared_in_workspace(name: &str, index: &RustIndex) -> bool {
+pub(super) fn type_declared_in_workspace(name: &str, index: &RustIndex) -> bool {
     let declares = |text: &str| {
         ["struct", "enum", "union"].iter().any(|keyword| {
             whole_word_offsets(text, keyword)
