@@ -766,12 +766,6 @@ at top level the name must be listed in it; any other binding of `__all__`
 (an import, `del`, a loop target, a binding inside a conditional block, or a
 value other than a literal list or tuple of strings or a `+=` of one) fails
 closed, and a mention of `__all__` in a comment or docstring is not a binding.
-When the initializer also binds the name to something else (a second import
-under that name, a star import from another module that defines it, its own
-definition, an assignment, `del`, a loop or `with` target, or any binding
-inside a conditional block), the re-export is not followed, because the
-reader does not order bindings. An unreadable or unparsable initializer
-re-exports nothing.
 In diff mode a plain module that imports the function or class by name at its
 top level is an import path of it too (#21329): `from .writer import Writer` in
 `app/http.py` lets `from app import http` + `http.Writer(...)`,
@@ -787,6 +781,12 @@ beside `setattr`). Test
 files are never followed. For packages and modules alike, a `:=`, a `case`
 capture or a `global` declaration of the name counts as another binding, and
 an alias that two imports of the test bind to different things names neither.
+When the initializer also binds the name to something else (a second import
+under that name, a star import from another module that defines it, its own
+definition, an assignment, `del`, a loop or `with` target, or any binding
+inside a conditional block), the re-export is not followed, because the
+reader does not order bindings. An unreadable or unparsable initializer
+re-exports nothing.
 A re-exported package name is shadowed like an src-layout short name: when a plain
 module of the same project (beside `src/` or at the repo root) resolves under the
 package's name, `from core import price` cannot be told apart from it, so the
