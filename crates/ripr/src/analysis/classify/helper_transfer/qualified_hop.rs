@@ -236,11 +236,12 @@ pub(super) fn namespace_may_rebind(source: &str, name: &str, caller_line: usize)
     let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
         return true;
     };
+    let caller = line_range(source, caller_line);
     parse.tree().syntax().descendants().any(|item| {
         if (ast::Use::can_cast(item.kind())
             || ast::ExternCrate::can_cast(item.kind())
             || ast::AnyHasName::can_cast(item.kind()))
-            && in_module_without_line(source, &item, caller_line)
+            && in_module_without(&item, &caller)
         {
             return false;
         }
@@ -273,23 +274,29 @@ pub(super) fn namespace_may_rebind(source: &str, name: &str, caller_line: usize)
     })
 }
 
+/// The bytes of the 1-based `line` with its line break. The range of a line
+/// past the end starts and ends after the source.
+fn line_range(source: &str, line: usize) -> std::ops::Range<usize> {
+    let mut start = 0;
+    for (at, text) in source.split_inclusive('\n').enumerate() {
+        if at + 1 == line {
+            return start..start + text.len();
+        }
+        start += text.len();
+    }
+    source.len() + 1..source.len() + 1
+}
+
 /// Whether an inline module around `item` ends before `line` or starts after
-/// it (1-based).
-fn in_module_without_line(source: &str, item: &ra_ap_syntax::SyntaxNode, line: usize) -> bool {
+/// it. Offsets alone, since this runs for every name in the file.
+fn in_module_without(item: &ra_ap_syntax::SyntaxNode, line: &std::ops::Range<usize>) -> bool {
     use ra_ap_syntax::{AstNode, ast};
-    let line_at = |offset: ra_ap_syntax::TextSize| {
-        source.as_bytes()[..usize::from(offset)]
-            .iter()
-            .filter(|byte| **byte == b'\n')
-            .count()
-            + 1
-    };
     item.ancestors()
         .skip(1)
         .filter(|node| ast::Module::can_cast(node.kind()))
         .any(|module| {
             let range = module.text_range();
-            !(line_at(range.start())..=line_at(range.end())).contains(&line)
+            usize::from(range.start()) >= line.end || usize::from(range.end()) < line.start
         })
 }
 
