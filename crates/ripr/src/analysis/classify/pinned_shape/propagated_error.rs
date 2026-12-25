@@ -71,7 +71,7 @@ fn another_call_may_build_it(
             return call
                 .path()
                 .and_then(|path| path.segment()?.name_ref())
-                .is_none_or(|name| !PLAIN_MACROS.contains(&&*name.text()));
+                .is_none_or(|name| !PLAIN_MACROS.contains(&name.text()));
         }
         let called = ast::CallExpr::cast(node.clone())
             .and_then(|call| called_name(&call))
