@@ -1,0 +1,11 @@
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/item_receiver_pin.rs::a_pin_on_a_constant_or_static_receiver_reads_exposed",
+  "crates/ripr/tests/item_receiver_pin.rs::an_item_receiver_that_hides_the_change_is_not_credited",
+  "crates/ripr/tests/item_receiver_pin.rs::a_name_that_may_hold_another_type_is_not_credited",
+]
+code = [
+  "crates/ripr/src/analysis/classify/related_tests/item_receiver.rs",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/item_receiver_change.rs",
+]
