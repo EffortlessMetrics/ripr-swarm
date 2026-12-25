@@ -15,6 +15,7 @@ mod heads;
 use heads::{OutcomeHeadIdentity, ReportedHead};
 mod markdown;
 mod path;
+mod release_change;
 mod render_json;
 mod review;
 
@@ -166,6 +167,8 @@ pub(crate) struct TargetedTestOutcomeReport {
     /// one (#6031). A head-carrying pair that disagrees renders the
     /// mismatch in the receipt itself instead of leaving it on stderr only.
     heads: OutcomeHeadIdentity,
+    /// Set when the snapshots show they came from different ripr releases.
+    release_change: Option<String>,
     before_counts: BTreeMap<String, usize>,
     after_counts: BTreeMap<String, usize>,
     moved: Vec<TargetedTestOutcomeMovement>,
@@ -277,13 +280,23 @@ pub(crate) fn targeted_test_outcome_report_from_json(
     before_path: String,
     after_path: String,
 ) -> Result<TargetedTestOutcomeReport, String> {
-    let (before, before_head) = read_outcome_snapshot(before_json, "before", &before_path)?;
-    let (after, after_head) = read_outcome_snapshot(after_json, "after", &after_path)?;
+    let before = parse_snapshot_json(before_json, "before", &before_path)?;
+    let before_snapshot = parse_static_snapshot(&before)?;
+    let after = parse_snapshot_json(after_json, "after", &after_path)?;
+    let after_snapshot = parse_static_snapshot(&after)?;
     let heads = OutcomeHeadIdentity {
-        before: before_head,
-        after: after_head,
+        before: ReportedHead::read(&before),
+        after: ReportedHead::read(&after),
     };
-    build_targeted_test_outcome_report_from_snapshots(before, after, before_path, after_path, heads)
+    let mut report = build_targeted_test_outcome_report_from_snapshots(
+        before_snapshot,
+        after_snapshot,
+        before_path,
+        after_path,
+        heads,
+    )?;
+    report.release_change = release_change::release_change(&before, &after);
+    Ok(report)
 }
 
 /// Agent verification supplies the heads validated by its artifact contract.
@@ -522,15 +535,6 @@ fn repo_exposure_seam_owners(seams: &[Value]) -> BTreeMap<String, String> {
             Some((id.to_owned(), owner.to_owned()))
         })
         .collect()
-}
-
-fn read_outcome_snapshot(
-    json: &str,
-    role: &str,
-    path: &str,
-) -> Result<(StaticSnapshot, ReportedHead), String> {
-    let value = parse_snapshot_json(json, role, path)?;
-    Ok((parse_static_snapshot(&value)?, ReportedHead::read(&value)))
 }
 
 fn parse_repo_exposure_static_snapshot(
@@ -902,6 +906,7 @@ fn build_targeted_test_outcome_report_from_snapshots(
         before_path,
         after_path,
         heads,
+        release_change: None,
         before_counts: targeted_outcome_class_counts(before),
         after_counts: targeted_outcome_class_counts(after),
         moved,
@@ -1772,10 +1777,15 @@ fn collect_snapshot_heads(value: &Value, heads: &mut BTreeSet<String>) {
 
 impl TargetedTestOutcomeReport {
     pub(crate) fn head_provenance_disclosure(&self) -> String {
-        format!(
+        let mut line = format!(
             "ripr outcome: comparison matches seams/findings by id. {}",
             self.heads.disclosure()
-        )
+        );
+        if let Some(change) = &self.release_change {
+            line.push(' ');
+            line.push_str(change);
+        }
+        line
     }
 }
 
