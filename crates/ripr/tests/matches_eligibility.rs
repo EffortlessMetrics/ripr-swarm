@@ -64,6 +64,23 @@ const CASES: &[Case] = &[
         attributes: "#[cfg_attr(not(test), ignore)]",
         body: r#"assert!(matches!(parse("bad"), Err(Fault::Bad)));"#,
         matches: [Exposed, Exposed],
+        // #17332: the attribute is not active in a test build, so the test runs.
+        equality: [Exposed, Exposed],
+    },
+    // A `cfg` on the test itself: one that every test build meets changes
+    // nothing, and one that ripr cannot settle may leave the test out (#17332).
+    Case {
+        name: "met_cfg",
+        attributes: "#[cfg(not(miri))]",
+        body: r#"assert!(matches!(parse("bad"), Err(Fault::Bad)));"#,
+        matches: [Exposed, Exposed],
+        equality: [Exposed, Exposed],
+    },
+    Case {
+        name: "unsettled_cfg",
+        attributes: r#"#[cfg(any(miri, feature = "slow"))]"#,
+        body: r#"assert!(matches!(parse("bad"), Err(Fault::Bad)));"#,
+        matches: [StaticUnknown, StaticUnknown],
         equality: [StaticUnknown, StaticUnknown],
     },
     Case {
