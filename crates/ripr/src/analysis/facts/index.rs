@@ -208,7 +208,14 @@ pub struct RustIndex {
     /// part of its includer's compilation unit, so name scans that read the
     /// indexed sources (unseen-reach) must read this text too. Transient:
     /// rebuilt by role composition, never serialized.
+    ///
+    /// It also holds each file that [`Self::external_docs_read`] stands for.
     pub(crate) unindexed_fragment_sources: BTreeMap<PathBuf, String>,
+    /// Files whose external docs are all literal `include_str!` files whose
+    /// text is in [`Self::unindexed_fragment_sources`] (#21271), so the
+    /// unseen-reach scan reads that text instead of assuming that the docs
+    /// call every function. Transient, like the map it describes.
+    pub(crate) external_docs_read: BTreeSet<PathBuf>,
     pub include_parents: BTreeMap<PathBuf, ResolvedIncludeParent>,
     pub include_limitations: Vec<RustIncludeLimitation>,
     pub non_utf8_sources: BTreeSet<PathBuf>,
