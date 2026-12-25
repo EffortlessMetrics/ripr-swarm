@@ -4202,16 +4202,6 @@ pub(in crate::analysis) fn operator_edit_rows_at_equality(
         }
         digits.parse().ok()
     }
-    fn holds(operator: &str, left: i128, right: i128) -> bool {
-        match operator {
-            ">=" => left >= right,
-            "<=" => left <= right,
-            "==" => left == right,
-            "!=" => left != right,
-            ">" => left > right,
-            _ => left < right,
-        }
-    }
     let (old_operator, old_left, old_right) = single_comparison(view.before.as_deref()?)?;
     let (new_operator, new_left, new_right) = single_comparison(&view.expression)?;
     if old_operator == new_operator || old_left != new_left || old_right != new_right {
@@ -4275,12 +4265,142 @@ pub(in crate::analysis) fn operator_edit_rows_at_equality(
         readable_rows
             .into_iter()
             .find(|&(left, right)| {
-                holds(old_operator, left, right) != holds(new_operator, left, right)
+                comparison_holds(old_operator, left, right)
+                    != comparison_holds(new_operator, left, right)
             })
             .map_or(OperatorEditRows::Unseparated, |(left, right)| {
                 OperatorEditRows::Separates(format!("{new_left} = {left}, {new_right} = {right}"))
             }),
     )
+}
+
+/// #20541: the constant one side of a changed comparison names, whose own
+/// declaration the same diff moves to another integer (`CAP` from 10 to 11
+/// beside `n > CAP` to `n >= CAP`). The source on hand holds only the new
+/// value, so a reading that takes it for both versions misreads the old side.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::analysis) struct MovedConstant {
+    /// The operand as the comparison spells it (`CAP`, `Self::CAP`).
+    operand: String,
+    before: i128,
+    after: i128,
+}
+
+impl MovedConstant {
+    pub(in crate::analysis) fn of_comparison(
+        probe: &Probe,
+        owner: &FunctionSummary,
+        changed: &super::ChangedConsts,
+    ) -> Option<Self> {
+        if !matches!(
+            probe.family,
+            ProbeFamily::Predicate | ProbeFamily::ReturnValue
+        ) {
+            return None;
+        }
+        let (_, left, right) = single_comparison(&probe.expression)?;
+        let parameters = function_parameters(owner);
+        [left, right].into_iter().find_map(|operand| {
+            let name = crate::analysis::value_resolution::constant_operand_name(&operand)?;
+            if parameters.iter().any(|parameter| parameter == name) {
+                return None;
+            }
+            let (before, after) = changed.moved_integer(&owner.file, name)?;
+            Some(Self {
+                operand: operand.clone(),
+                before,
+                after,
+            })
+        })
+    }
+
+    /// Whether every owner call of the related tests is read and none of
+    /// them evaluates the old comparison at the old value and the new one at
+    /// the new value differently. A test that names the constant may feed the
+    /// moved value to the owner, so it leaves the reading unchanged.
+    pub(in crate::analysis) fn no_row_separates(
+        &self,
+        view: &Probe,
+        owner: &FunctionSummary,
+        related_tests: &[&TestSummary],
+    ) -> bool {
+        let name = self.operand.rsplit("::").next().unwrap_or(&self.operand);
+        let comparisons = || {
+            Some((
+                single_comparison(view.before.as_deref()?)?,
+                single_comparison(&view.expression)?,
+            ))
+        };
+        let Some(((old_operator, old_left, old_right), (new_operator, new_left, new_right))) =
+            comparisons()
+        else {
+            return false;
+        };
+        if old_left != new_left
+            || old_right != new_right
+            || related_tests
+                .iter()
+                .any(|test| super::contains_as_whole_word(&test.body, name))
+        {
+            return false;
+        }
+        let parameters = function_parameters(owner);
+        let tested = if new_left == self.operand {
+            &new_right
+        } else {
+            &new_left
+        };
+        if !parameters.iter().any(|parameter| parameter == tested)
+            || parameter_may_be_rebound(owner, tested, view.location.line)
+        {
+            return false;
+        }
+        let holds = |operator: &str, tested: i128, constant: i128| {
+            if new_left == self.operand {
+                comparison_holds(operator, constant, tested)
+            } else {
+                comparison_holds(operator, tested, constant)
+            }
+        };
+        // Call by call, so a call the row reader leaves out (`over(7 + 8)`)
+        // counts as unread instead of vanishing.
+        let mut calls = related_tests
+            .iter()
+            .flat_map(|test| test.calls.iter())
+            .filter(|call| call.name == owner.name)
+            .peekable();
+        calls.peek().is_some()
+            && calls.all(|call| {
+                let rows = owner_call_parameter_values_where(
+                    related_tests,
+                    &owner.name,
+                    is_free(owner),
+                    &parameters,
+                    |_, seen| std::ptr::eq(seen, call),
+                    &ReceiverParameters::none(),
+                );
+                !rows.is_empty()
+                    && rows.iter().all(|row| {
+                        parameter_value(row, tested)
+                            .and_then(|cell| plain_integer(&cell.value))
+                            .is_some_and(|value| {
+                                holds(old_operator, value, self.before)
+                                    == holds(new_operator, value, self.after)
+                            })
+                    })
+            })
+    }
+}
+
+fn comparison_holds(operator: &str, left: i128, right: i128) -> bool {
+    match operator {
+        ">=" => left >= right,
+        "<=" => left <= right,
+        "==" => left == right,
+        "!=" => left != right,
+        ">" => left > right,
+        _ => left < right,
+    }
 }
 
 fn plain_integer(text: &str) -> Option<i128> {

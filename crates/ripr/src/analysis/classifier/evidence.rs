@@ -837,6 +837,28 @@ impl ClassifiedProbeEvidence {
             }
             _ => infect,
         };
+        // #20541: the diff moves the constant the comparison names as well as
+        // the comparison, and at every tested input the old pair and the new
+        // pair give the same answer.
+        let infect = if infect.state == StageState::Yes
+            && !owner_has_other_callers
+            && let Some(owner) = context.owner_fn
+            && context
+                .moved_constant
+                .as_ref()
+                .is_some_and(|moved| moved.no_row_separates(context.probe, owner, &test_summaries))
+        {
+            StageEvidence::new(
+                StageState::Unknown,
+                Confidence::Low,
+                format!(
+                    "The change also moves the constant that `{}` compares with, and at every related test input the old comparison with the old value and the new comparison with the new value give the same result; activation/infection is unknown",
+                    context.probe.expression.trim()
+                ),
+            )
+        } else {
+            infect
+        };
         // Pure additions and deletions retain their independent push-presence
         // witness. A paired replacement needs both old and new payloads. An
         // unplaced old side keeps the new contents endorsement unavailable.

@@ -1,0 +1,7 @@
+# A comparison with a constant the same diff moves (#20541).
+[[extend]]
+id = "RIPR-SPEC-0186"
+tests = [
+  "crates/ripr/tests/moved_constant_boundary_20541.rs::a_boundary_input_that_passes_on_both_versions_is_not_exposed",
+  "crates/ripr/tests/moved_constant_boundary_20541.rs::an_input_that_separates_the_versions_keeps_its_credit",
+]

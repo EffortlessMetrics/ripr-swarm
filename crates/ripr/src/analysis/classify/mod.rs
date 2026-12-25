@@ -102,7 +102,7 @@ pub(in crate::analysis) use absorbing_tail::absorbing_tail_sink;
 #[cfg(feature = "lang-python")]
 pub(in crate::analysis) use activation::sort_value_facts;
 pub(in crate::analysis) use activation::{
-    LocalBoundary, TestValueFacts, UnselectedArm, activation_and_boundary_input,
+    LocalBoundary, MovedConstant, TestValueFacts, UnselectedArm, activation_and_boundary_input,
     assigned_field_gap_is_placed, assigned_field_is_unread, assigned_field_of,
     assigned_field_read_confirms, assigned_field_seed_is_visible, assigned_field_weak_read_start,
     call_parameter_names, case_table_budget_exhausted, case_table_budget_reason,

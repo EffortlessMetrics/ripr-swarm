@@ -594,6 +594,13 @@ fn classify_with_owner(
             });
     context.unmounted_build_script =
         candidate_index.probe_in_unmounted_build_script(probe, owner_fn, index);
+    context.moved_constant = owner_fn.and_then(|owner| {
+        super::classify::MovedConstant::of_comparison(
+            probe,
+            owner,
+            candidate_index.changed_consts(),
+        )
+    });
     // #14815: a prefix `-`/`!` added to or removed from the owner's whole
     // one-line tail, read from the diff so the base-side owner is established.
     context.unary_tail = owner_fn.zip(changed_file).and_then(|(owner, changed)| {

@@ -1,0 +1,114 @@
+//! A diff that moves a constant and changes the comparison with it (#20541):
+//! `n > CAP` to `n >= CAP` while `CAP` goes from 10 to 11. The old
+//! comparison is read with the old value, so a test that passes on both
+//! versions earns no `exposed`, and one that separates them keeps it.
+
+use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, ProbeFamily, check_workspace};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Fixture(PathBuf);
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The class of the changed comparison when `CAP` goes from `old` to `new`
+/// and the one test's body is `body`.
+fn class_with(old: u64, new: u64, body: &str) -> Result<ExposureClass, String> {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let fixture = Fixture(std::env::temp_dir().join(format!(
+        "ripr-moved-constant-{}-{}",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    )));
+    let constant = if old == new {
+        format!(" pub const CAP: u64 = {new};\n")
+    } else {
+        format!("-pub const CAP: u64 = {old};\n+pub const CAP: u64 = {new};\n")
+    };
+    let diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,4 +1,4 @@\n{constant} pub fn over(n: u64) -> bool {{\n-    n > CAP\n+    n >= CAP\n }}\n"
+    );
+    let lib =
+        format!("pub const CAP: u64 = {new};\npub fn over(n: u64) -> bool {{\n    n >= CAP\n}}\n");
+    let test = format!("use app::*;\n#[test]\nfn pins() {{\n    {body}\n}}\n");
+    for (relative, text) in [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"app\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
+        ),
+        ("src/lib.rs", lib.as_str()),
+        ("tests/over.rs", test.as_str()),
+        ("diff.patch", diff.as_str()),
+    ] {
+        let path = fixture.0.join(relative);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        std::fs::write(&path, text).map_err(|error| error.to_string())?;
+    }
+    let output = check_workspace(CheckInput {
+        root: fixture.0.clone(),
+        diff_file: Some(fixture.0.join("diff.patch")),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    let finding = output
+        .findings
+        .iter()
+        .find(|finding| finding.probe.family == ProbeFamily::Predicate)
+        .ok_or("missing changed comparison probe")?;
+    assert!(
+        finding
+            .related_tests
+            .iter()
+            .any(|related| related.name == "pins"),
+        "the test must be related: {finding:?}"
+    );
+    Ok(finding.class.clone())
+}
+
+#[test]
+fn a_boundary_input_that_passes_on_both_versions_is_not_exposed() -> Result<(), String> {
+    for (old, new, body) in [
+        (10, 11, "assert!(over(11));"),
+        (10, 11, "assert!(!over(10));\n    assert!(over(11));"),
+        (10, 20, "assert!(over(20));"),
+        (10, 20, "assert!(!over(10));\n    assert!(over(20));"),
+    ] {
+        assert_ne!(
+            class_with(old, new, body)?,
+            ExposureClass::Exposed,
+            "CAP {old} to {new}: {body}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_input_that_separates_the_versions_keeps_its_credit() -> Result<(), String> {
+    for (old, new, body) in [
+        // Only the operator changes.
+        (11, 11, "assert!(over(11));"),
+        // 15 is over 10 and under 20.
+        (10, 20, "assert!(!over(15));\n    assert!(over(20));"),
+        // The limit goes down past the tested value.
+        (20, 10, "assert!(over(10));"),
+        // One call is not read.
+        (10, 20, "assert!(!over(7 + 8));\n    assert!(over(20));"),
+        // The test feeds the moved value itself, which the old code refuses.
+        (10, 11, "assert!(over(CAP));"),
+    ] {
+        assert_eq!(
+            class_with(old, new, body)?,
+            ExposureClass::Exposed,
+            "CAP {old} to {new}: {body}"
+        );
+    }
+    Ok(())
+}
