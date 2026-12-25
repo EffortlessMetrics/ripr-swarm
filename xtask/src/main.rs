@@ -21485,10 +21485,10 @@ fn critic_findings(
         findings.push(CriticFinding {
             id: "golden_changed_without_blessing_reason",
             severity: "warn",
-            message: "Fixture expected output changed without a matching blessing reason changelog.",
+            message: "Fixture expected output changed without a matching bless-log entry.",
             evidence: missing_blessings,
             recommended_action:
-                "Record the intentional output change in the fixture expected-output changelog.",
+                "Run `cargo xtask goldens bless <fixture> --reason \"RIPR-SPEC-NNNN: <reviewed change>\"`; it records the reason under the fixture's `expected/bless-log/`.",
         });
     }
 
@@ -21569,10 +21569,6 @@ fn format_report_status(reports: &[ReportIndexEntry], file: &str) -> String {
 }
 
 fn golden_changes_without_blessing(changes: &[ChangedPath]) -> Vec<String> {
-    let changed_paths = changes
-        .iter()
-        .map(|change| change.path.as_str())
-        .collect::<BTreeSet<_>>();
     let mut missing = Vec::new();
     for change in changes.iter().filter(|change| is_golden_path(&change.path)) {
         let Some(fixture) = fixture_name_from_expected_output(&change.path) else {
@@ -21581,9 +21577,16 @@ fn golden_changes_without_blessing(changes: &[ChangedPath]) -> Vec<String> {
         // A bless records its reason in its own `expected/bless-log/` file
         // (#20594); a change to the legacy `expected/CHANGELOG.md` still
         // counts, for a branch blessed before that layout.
-        let recorded = changed_paths
-            .iter()
-            .any(|path| reports::bless_record_fixture(path) == Some(fixture.as_str()));
+        // A bless-log entry records a reason only when this change adds it:
+        // deleting or editing an older entry explains nothing.
+        let recorded = changes.iter().any(|record| {
+            reports::bless_record_fixture(&record.path) == Some(fixture.as_str())
+                && (record.path.ends_with("/expected/CHANGELOG.md")
+                    || record
+                        .statuses
+                        .iter()
+                        .any(|status| status.contains('A') || status.contains('?')))
+        });
         if !recorded {
             missing.push(format!(
                 "{} changed without a new `fixtures/{fixture}/expected/{}/` entry",

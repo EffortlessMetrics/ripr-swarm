@@ -378,9 +378,9 @@ pub(crate) fn goldens_check_failure_message(
     ));
     for entry in entries {
         let blessing = if entry.blessing_reason_present {
-            "bless-log entry present"
+            "bless record present"
         } else {
-            "no bless-log entry — re-bless if the flip is intended"
+            "no bless record — re-bless if the flip is intended"
         };
         message.push_str(&format!(
             "  drift: fixture `{}` [{}]: {} ({})\n",
@@ -794,15 +794,16 @@ fn no_change_outcome() -> String {
 pub(crate) const BLESS_LOG_DIR: &str = "bless-log";
 
 /// True for a repository path that records why a fixture's goldens changed:
-/// a per-bless entry under `expected/bless-log/` or the legacy
-/// `expected/CHANGELOG.md`.
+/// a per-bless entry under `expected/bless-log/`, that directory itself, or
+/// the legacy `expected/CHANGELOG.md`.
 pub(crate) fn is_bless_record_path(path: &str) -> bool {
     bless_record_fixture(path).is_some()
 }
 
 /// The fixture a bless record belongs to, for a path of the shape
-/// `fixtures/<fixture>/expected/CHANGELOG.md` or
-/// `fixtures/<fixture>/expected/bless-log/<entry>.md`.
+/// `fixtures/<fixture>/expected/CHANGELOG.md`,
+/// `fixtures/<fixture>/expected/bless-log/<entry>.md` or
+/// `fixtures/<fixture>/expected/bless-log/`.
 pub(crate) fn bless_record_fixture(path: &str) -> Option<&str> {
     let rest = path.strip_prefix("fixtures/")?;
     let (fixture, after_fixture) = rest.split_once('/')?;
@@ -810,10 +811,13 @@ pub(crate) fn bless_record_fixture(path: &str) -> Option<&str> {
     if record == "CHANGELOG.md" {
         return Some(fixture);
     }
-    let entry = record
-        .strip_prefix(BLESS_LOG_DIR)?
-        .strip_prefix('/')?
-        .strip_suffix(".md")?;
+    let entry = record.strip_prefix(BLESS_LOG_DIR)?.strip_prefix('/')?;
+    // `git status` names an untracked directory, not its files: a fixture's
+    // first entry shows up as `expected/bless-log/` until it is staged.
+    if entry.is_empty() {
+        return Some(fixture);
+    }
+    let entry = entry.strip_suffix(".md")?;
     (!entry.is_empty() && !entry.contains('/')).then_some(fixture)
 }
 
@@ -4802,6 +4806,8 @@ mod tests {
         for (path, fixture) in [
             ("fixtures/a/expected/CHANGELOG.md", Some("a")),
             ("fixtures/a/expected/bless-log/0123abcd.md", Some("a")),
+            ("fixtures/a/expected/bless-log/", Some("a")),
+            ("fixtures/a/expected/bless-log", None),
             ("fixtures/a/expected/bless-log/.md", None),
             ("fixtures/a/expected/bless-log/x/y.md", None),
             ("fixtures/a/expected/bless-log/entry.txt", None),
@@ -4916,7 +4922,20 @@ mod tests {
         ]
         .iter()
         .map(|surface| fs::read(expected.join(surface)).map_err(|error| error.to_string()))
+        .chain(std::iter::once(bless_log_listing(expected)))
         .collect()
+    }
+
+    /// The names of a fixture's bless-log entries, one per line, as the last
+    /// element of [`parity_expected_bytes`]: a refused or failed bless that
+    /// still wrote an entry changes it.
+    fn bless_log_listing(expected: &Path) -> Result<Vec<u8>, String> {
+        let mut listing = Vec::new();
+        for entry in bless_log_entries(expected)? {
+            listing.extend_from_slice(normalize_path(&entry).as_bytes());
+            listing.push(b'\n');
+        }
+        Ok(listing)
     }
 
     #[test]

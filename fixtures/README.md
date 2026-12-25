@@ -98,8 +98,10 @@ digest of the reason and the blessed bytes, so two pull requests that re-bless
 the same fixture add two different files and do not conflict on the log. Do
 not edit `expected/CHANGELOG.md`: where a fixture has one, it is the frozen
 log of blesses made before this layout (#20594). When a merge of `main`
-conflicts in a legacy `expected/CHANGELOG.md`, take `main`'s side and re-run
-the bless. For wording changes to default human output, see the
+conflicts in a legacy `expected/CHANGELOG.md`, restore that fixture's goldens
+to `main` (`git checkout origin/main -- fixtures/<name>/expected`) and re-run
+the bless: a bless whose goldens already match writes no entry, so taking
+`main`'s side of the log alone would leave the change with no recorded reason. For wording changes to default human output, see the
 bless path in [`docs/USER_TEXT_GLOSSARY.md`](../docs/USER_TEXT_GLOSSARY.md).
 
 The current fixture baseline covers:

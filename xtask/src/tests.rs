@@ -11864,6 +11864,33 @@ fn critic_accepts_a_bless_log_entry_or_the_legacy_log_as_the_reason() {
         record("fixtures/weak_error_oracle/expected/bless-log/0123456789abcdef.md"),
     ];
     assert_eq!(golden_changes_without_blessing(&changes).len(), 1);
+    // A deleted or edited older entry explains nothing; an untracked
+    // `bless-log/` directory (a fresh, unstaged bless) does.
+    for status in ["D", "M"] {
+        let changes = vec![
+            golden("boundary_gap"),
+            ChangedPath {
+                path: "fixtures/boundary_gap/expected/bless-log/0123456789abcdef.md".to_string(),
+                statuses: BTreeSet::from([status.to_string()]),
+            },
+        ];
+        assert_eq!(
+            golden_changes_without_blessing(&changes).len(),
+            1,
+            "{status}"
+        );
+    }
+    let changes = vec![
+        golden("boundary_gap"),
+        ChangedPath {
+            path: "fixtures/boundary_gap/expected/bless-log/".to_string(),
+            statuses: BTreeSet::from(["??".to_string()]),
+        },
+    ];
+    assert_eq!(
+        golden_changes_without_blessing(&changes),
+        Vec::<String>::new()
+    );
     let changes = vec![record(
         "fixtures/boundary_gap/expected/bless-log/0123456789abcdef.md",
     )];

@@ -412,12 +412,12 @@ jobs:
             fi
             exit 1
           fi
-          if git apply --summary /tmp/rebless/bless.patch | grep -E 'rename|copy|mode 120000|mode 100755|mode change'; then
+          if git apply --summary /tmp/rebless/bless.patch | grep -E '^ (rename|copy) |^ mode change |mode 120000|mode 100755'; then
             echo "::error::patch contains renames, copies, symlinks or mode changes"
             exit 1
           fi
           while read -r added removed path; do
-            [[ "$path" =~ ^fixtures/[A-Za-z0-9_][A-Za-z0-9_-]*/expected/[A-Za-z0-9_.-]+$ ]] || { echo "::error::patch touches a path outside fixtures/<name>/expected/: $path"; exit 1; }
+            [[ "$path" =~ ^fixtures/[A-Za-z0-9_][A-Za-z0-9_-]*/expected/([A-Za-z0-9_.-]+|bless-log/[0-9a-f]{16}\.md)$ ]] || { echo "::error::patch touches a path that is neither fixtures/<name>/expected/<file> nor a fixtures/<name>/expected/bless-log/ entry: $path"; exit 1; }
             fixture="${path#fixtures/}"; fixture="${fixture%%/*}"
             grep -qx "$fixture" /tmp/rebless/fixtures.txt || { echo "::error::patch touches unjudged fixture $fixture"; exit 1; }
           done < <(git apply --numstat /tmp/rebless/bless.patch)

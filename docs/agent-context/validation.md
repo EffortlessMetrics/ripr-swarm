@@ -429,7 +429,8 @@ refuse a different candidate input.
 
 The Windows job executes the production comparison and bless write functions
 with a controlled Python-verify output fixture, including all five golden
-surfaces and CHANGELOG. Two equivalent blesses must preserve bytes; a changed
+surfaces and the legacy CHANGELOG (a bless no longer writes it; its bytes
+show that nothing was recorded). Two equivalent blesses must preserve bytes; a changed
 mixed plan and a missing destination must refuse before writes. The job exports
 those preserved files and a candidate-bound SHA-256 receipt. The dependent Linux
 job downloads that run's artifact, independently checks canonical bytes, then
