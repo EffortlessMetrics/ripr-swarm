@@ -87,6 +87,8 @@ struct Supplied {
     depth: usize,
     /// `Known = ..`.
     names: BTreeSet<String>,
+    /// A class has a member whose name is a variable: `[key]() {}`.
+    any: bool,
 }
 
 /// One top-level declaration and the names its code uses.
@@ -110,6 +112,8 @@ struct Uses {
     bound: BTreeSet<String>,
     /// Members read on `this`.
     this: BTreeSet<String>,
+    /// Members read on `super`.
+    inherited: BTreeSet<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -354,7 +358,12 @@ impl<'a> CallerReachIndex<'a> {
                 .map(|file| file.as_path());
             files.extend(file);
             if let Some(member) = &step.member {
-                members.insert((member, file));
+                // An inherited member has no declaration here to leave out.
+                let declared = step.owner
+                    || file
+                        .and_then(|file| self.module(file))
+                        .is_some_and(|module| module.declares(&step.name, member));
+                members.insert((member, file.filter(|_| declared)));
                 names.insert(&step.name);
             }
             at = seen.get(step).and_then(Option::as_ref);
@@ -368,7 +377,8 @@ impl<'a> CallerReachIndex<'a> {
                 } else {
                     &supplied.of_classes
                 };
-                names.iter().any(|name| supplied.names.contains(*name))
+                supplied.any
+                    || names.iter().any(|name| supplied.names.contains(*name))
                     || members.iter().any(|(member, _)| {
                         let own = members.contains(&(*member, Some(*file)));
                         *member != CONSTRUCTOR
@@ -561,11 +571,16 @@ fn declarations_using(
         if uses(&declared.uses) {
             users.push(place(None));
         }
-        if member.is_some()
+        // A subclass with a member of its own leads here only through
+        // `super.member`.
+        if let Some(member) = member
             && let Some(parent) = &declared.extends
             && locals.contains(parent)
+            && declared
+                .own(member)
+                .is_none_or(|own| own.inherited.contains(member))
         {
-            users.push(place(member.map(str::to_string)));
+            users.push(place(Some(member.to_string())));
         }
         users.extend(
             declared
@@ -595,7 +610,21 @@ fn module_names(file: &Path, source: &str) -> Option<ModuleNames> {
     .flatten()
 }
 
+impl Declared {
+    /// What the member of that name declared here uses.
+    fn own(&self, member: &str) -> Option<&Uses> {
+        let mut members = self.members.iter();
+        members.find(|(key, _)| key == member).map(|(_, own)| own)
+    }
+}
+
 impl ModuleNames {
+    fn declares(&self, name: &str, member: &str) -> bool {
+        self.declarations
+            .iter()
+            .any(|declared| declared.name == name && declared.own(member).is_some())
+    }
+
     fn read(&mut self, statement: &Statement<'_>) {
         match statement {
             Statement::ImportDeclaration(import) if !import.import_kind.is_type() => {
@@ -947,7 +976,35 @@ impl<'a> Visit<'a> for Supplied {
         if let Some(key) = key {
             self.supply(&key);
         }
+        self.any |= element
+            .property_key()
+            .is_some_and(|key| element.computed() && matches!(key, PropertyKey::Identifier(_)));
         walk::walk_class_element(self, element);
+    }
+
+    /// `constructor(public member = ..)`.
+    fn visit_formal_parameter(&mut self, parameter: &FormalParameter<'a>) {
+        if parameter.has_modifier()
+            && let Some(name) = parameter.pattern.get_identifier_name()
+        {
+            self.supply(&name);
+        }
+        walk::walk_formal_parameter(self, parameter);
+    }
+
+    /// `delete Known.prototype.member`; deleting from an instance leaves the
+    /// method of its class.
+    fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
+        if unary.operator.is_delete()
+            && let Some(member) = unary.argument.get_inner_expression().as_member_expression()
+            && let Some(name) = member.static_property_name()
+            && of_prototype(member)
+        {
+            self.depth += 1;
+            self.supply(name);
+            self.depth -= 1;
+        }
+        walk::walk_unary_expression(self, unary);
     }
 
     fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
@@ -966,14 +1023,7 @@ impl<'a> Visit<'a> for Supplied {
             let prototype = assignment
                 .left
                 .as_member_expression()
-                .and_then(|member| {
-                    member
-                        .object()
-                        .get_inner_expression()
-                        .as_member_expression()
-                })
-                .and_then(MemberExpression::static_property_name)
-                == Some("prototype");
+                .is_some_and(of_prototype);
             self.depth += usize::from(prototype);
             self.supply(name);
             self.depth -= usize::from(prototype);
@@ -1002,6 +1052,16 @@ impl<'a> Visit<'a> for Supplied {
     }
 }
 
+/// `Known.prototype.member`.
+fn of_prototype(member: &MemberExpression<'_>) -> bool {
+    member
+        .object()
+        .get_inner_expression()
+        .as_member_expression()
+        .and_then(MemberExpression::static_property_name)
+        == Some("prototype")
+}
+
 fn uses_of(read: impl FnOnce(&mut Uses)) -> Uses {
     let mut uses = Uses::default();
     read(&mut uses);
@@ -1013,6 +1073,7 @@ impl Uses {
         self.names.extend(other.names);
         self.properties.extend(other.properties);
         self.this.extend(other.this);
+        self.inherited.extend(other.inherited);
     }
 
     /// Reads a function or block with names of its own.
@@ -1060,8 +1121,14 @@ impl<'a> Visit<'a> for Uses {
     fn visit_member_expression(&mut self, member: &MemberExpression<'a>) {
         if let Some(name) = member.static_property_name() {
             self.properties.insert(name.to_string());
-            if matches!(member.object(), Expression::ThisExpression(_)) {
-                self.this.insert(name.to_string());
+            match member.object() {
+                Expression::ThisExpression(_) => {
+                    self.this.insert(name.to_string());
+                }
+                Expression::Super(_) => {
+                    self.inherited.insert(name.to_string());
+                }
+                _ => {}
             }
         }
         walk::walk_member_expression(self, member);
