@@ -80,7 +80,8 @@ fn private_method_unsupported_keys_keep_file_partial_counts() -> Result<(), Stri
         "12(amount: number)",
         "['adjust'](amount: number)",
         "[adjust](amount: number)",
-        "#adjust = (amount: number) =>",
+        // An instance arrow field is an owner; `arrow_fields` refuses a static.
+        "static #adjust = (amount: number) =>",
     ] {
         let root = ts_unique_tempdir("private-key-gaps")?;
         let src = format!(
