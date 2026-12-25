@@ -580,3 +580,55 @@ fn a_globals_file_a_runner_outside_the_manifest_names_may_run_keeps_the_reading(
     }
     Ok(())
 }
+
+/// A `globals` value static analysis cannot read leaves the file patterns
+/// standing for a file that imports `vitest`.
+#[test]
+fn unreadable_globals_do_not_restore_credit_to_a_vitest_file() -> Result<(), String> {
+    for (label, config_text) in [
+        ("literal", config(r#"{ globals: true, include: ["unit/**/*.test.ts"] }"#)),
+        (
+            "shorthand",
+            "import { globals } from \"./settings\";\nexport default { test: { globals, include: [\"unit/**/*.test.ts\"] } };\n"
+                .to_string(),
+        ),
+        (
+            "doubled",
+            config(r#"{ globals: true, globals: true, include: ["unit/**/*.test.ts"] }"#),
+        ),
+    ] {
+        let reading = read(
+            &[
+                ("package.json", MANIFEST),
+                ("settings.ts", "export const globals = true;\n"),
+                ("vitest.config.ts", &config_text),
+            ],
+            "test/m.test.ts",
+            "import { it, expect } from \"vitest\";\n",
+        )?;
+        assert_ne!(reading.class, "exposed", "{label}");
+        assert!(reading.names_selection, "{label}");
+    }
+    Ok(())
+}
+
+/// The npm package `test` runs its own files, whatever Vitest leaves out.
+#[test]
+fn a_file_the_npm_test_package_runs_keeps_the_reading() -> Result<(), String> {
+    let excluded = config(r#"{ globals: true, exclude: ["test/m.test.ts"] }"#);
+    let with_package = r#"{"name":"probe","type":"module","scripts":{"test":"vitest run"},"devDependencies":{"test":"^3.3.0","vitest":"^3.0.0"}}"#;
+    for (label, manifest, header) in [
+        ("import", MANIFEST, "import it from \"test\";\n"),
+        ("named", MANIFEST, "import { test as it } from \"test\";\n"),
+        ("dependency", with_package, ""),
+    ] {
+        let reading = read(
+            &[("package.json", manifest), ("vitest.config.ts", &excluded)],
+            "test/m.test.ts",
+            header,
+        )?;
+        assert_eq!(reading.class, "exposed", "{label}");
+        assert!(!reading.names_selection, "{label}");
+    }
+    Ok(())
+}

@@ -409,7 +409,37 @@ fn a_globals_file_is_weighed_only_under_literal_globals_and_no_other_runner() {
             "{not_globals}"
         );
     }
-    assert_eq!(selection(&excluded("globals: true, globals: true,")), None);
+}
+
+/// Unreadable `globals` says nothing about the file patterns, so they still
+/// bound a file that imports `vitest`. A key that moves the root or a spread
+/// still refuses the whole config.
+#[test]
+fn unreadable_globals_keep_the_file_patterns() {
+    let excluded = |globals: &str| {
+        selection(&format!(
+            "export default {{ test: {{ {globals} exclude: [\"test/m.test.js\"] }} }};\n"
+        ))
+    };
+    let read = |globals| {
+        Some(Selection {
+            include: None,
+            exclude: vec!["test/m.test.js".to_string()],
+            globals,
+        })
+    };
+    assert_eq!(excluded("globals: true,"), read(true));
+    for unreadable in [
+        "globals,",
+        "globals: true, globals: true,",
+        "globals: on,",
+        "globals() {},",
+    ] {
+        assert_eq!(excluded(unreadable), read(false), "{unreadable}");
+    }
+    for refused in ["globals, root: \"unit\",", "globals, ...shared,"] {
+        assert_eq!(excluded(refused), None, "{refused}");
+    }
 }
 
 #[test]
@@ -433,6 +463,8 @@ fn a_manifest_names_another_runner_by_script_dependency_or_key() {
         r#"{"devDependencies":{"vitest":"^3.0.0","jest":"^29.0.0"}}"#,
         r#"{"devDependencies":{"@jest/globals":"^29.0.0"}}"#,
         r#"{"dependencies":{"ava":"^6.0.0"}}"#,
+        // The npm package `test`, by its exact name.
+        r#"{"devDependencies":{"vitest":"^3.0.0","test":"^3.3.0"}}"#,
         r#"{"peerDependencies":{"@playwright/test":"^1.0.0"}}"#,
         r#"{"jest":{"testMatch":["**/*.test.js"]}}"#,
         r#"{"mocha":{"spec":"test"}}"#,
@@ -493,6 +525,7 @@ fn a_runner_module_specifier_is_recognized() {
         "mocha",
         "ava",
         "uvu/assert",
+        "test",
         "@playwright/test",
     ] {
         assert!(names_runner_module(runner), "{runner}");
@@ -500,6 +533,8 @@ fn a_runner_module_specifier_is_recognized() {
     for other in [
         "../src/calc",
         "./helpers",
+        "../test",
+        "test-utils",
         "react",
         "@testing-library/react",
         "chai",

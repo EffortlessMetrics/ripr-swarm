@@ -51,6 +51,7 @@
 //! Then the file is withdrawn when an `exclude` pattern matches it, or when
 //! no `include` pattern (the configured ones, else Vitest's default) does.
 
+use super::admission::models_runner_source;
 use super::bounded_read::{config_regular_file_present, read_config_capped};
 use super::parse::parse_on_worker;
 use super::paths::normalized_path;
@@ -377,13 +378,18 @@ pub(super) fn config_selection(file: &Path, source: &str) -> Option<Selection> {
             Some(value) => exclude_patterns(value)?,
             None => Vec::new(),
         };
-        let globals = match plain_property(test, "globals", &REFUSED_TEST_KEYS)? {
-            Some(value) => matches!(
-                value.get_inner_expression(),
-                Expression::BooleanLiteral(literal) if literal.value
-            ),
-            None => false,
-        };
+        // The `include` lookup above already refused a spread and every
+        // refused key, so only `globals` itself can be unreadable here. That
+        // leaves the file patterns as read: they still bound a file that
+        // imports `vitest`.
+        let globals = plain_property(test, "globals", &REFUSED_TEST_KEYS)
+            .flatten()
+            .is_some_and(|value| {
+                matches!(
+                    value.get_inner_expression(),
+                    Expression::BooleanLiteral(literal) if literal.value
+                )
+            });
         Some(Selection {
             include,
             exclude,
@@ -610,12 +616,19 @@ const DEPENDENCY_TABLES: [&str; 4] = [
 const RUNNER_CONFIG_KEYS: [&str; 5] = ["jest", "mocha", "ava", "tap", "c8"];
 
 /// Whether a module specifier may be a test runner's own module. Any
-/// `<name>:test` built-in and any specifier holding a runner word counts.
+/// `<name>:test` built-in, any specifier holding a runner word and any runner
+/// admission reads (the npm package `test`) counts.
 pub(crate) fn names_runner_module(specifier: &str) -> bool {
     specifier.contains(":test")
+        || is_other_modelled_runner(specifier)
         || OTHER_RUNNER_WORDS
             .iter()
             .any(|word| specifier.contains(word))
+}
+
+/// A runner package other than Vitest that admission reads, by exact name.
+fn is_other_modelled_runner(package: &str) -> bool {
+    package != "vitest" && models_runner_source(package)
 }
 
 fn names_other_runner(workspace_root: &Path, directory: &Path) -> bool {
@@ -714,7 +727,10 @@ pub(super) fn manifest_names_other_runner(text: &str) -> bool {
         let Some(table) = table.as_object() else {
             return true;
         };
-        if table.keys().any(|name| names_runner(name)) {
+        if table
+            .keys()
+            .any(|name| names_runner(name) || is_other_modelled_runner(name))
+        {
             return true;
         }
     }
