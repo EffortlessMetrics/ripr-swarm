@@ -23478,6 +23478,18 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
 
     if matches!(
         path,
+        "fixtures/effect-corpus/runtime/replay.mjs"
+            | "fixtures/effect-corpus/runtime/harness.test.mjs"
+            | "fixtures/effect-corpus/runtime/static-contract.test.mjs"
+            | "fixtures/effect-corpus/runtime/test-support.mjs"
+    ) {
+        return Some(
+            "The opt-in Effect semantic corpus replays pinned Vitest runtimes and challenges its Node subprocess instrument. These four Node modules never run during ordinary analysis; Rust-owned fixture contracts retain their required inputs.",
+        );
+    }
+
+    if matches!(
+        path,
         "crates/ripr/tests/fixtures/vitest_for_boundary/src/tier.ts"
             | "crates/ripr/tests/fixtures/vitest_for_boundary/tests/tier.test.ts"
     ) {
