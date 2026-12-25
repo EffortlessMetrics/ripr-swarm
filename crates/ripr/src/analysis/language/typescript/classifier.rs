@@ -12872,15 +12872,6 @@ fn classify_resolved_owner_once(
             change,
         )];
     }
-    if matches!(verdict.class, ExposureClass::Exposed)
-        && let Some(missing) = ts_render_unseen(&post_ladder_context)
-    {
-        verdict.class = ExposureClass::WeaklyExposed;
-        verdict.discriminate_state = StageState::Weak;
-        verdict.missing = vec![missing];
-        verdict.next_step = Some(ts_render_unseen_next_step(owner));
-        verdict.input_not_shown = true;
-    }
     // RIPR-SPEC-0246 rule 7: a setup hook that calls the owner outside every
     // test body. It reads an actionable gap, never a credit.
     let hook_owner_unknown = !ladder_exposed
@@ -12905,6 +12896,15 @@ fn classify_resolved_owner_once(
             "A synchronous mocha setup hook calls `{}` outside every test body, and no related test asserts the changed effect through a call it makes; whether a test observes what the hook set is not established either way.",
             owner.name
         )];
+    }
+    if matches!(verdict.class, ExposureClass::Exposed)
+        && let Some(missing) = ts_render_unseen(&post_ladder_context)
+    {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![missing];
+        verdict.next_step = Some(ts_render_unseen_next_step(owner));
+        verdict.input_not_shown = true;
     }
     // #9874: credit only an exact retry/count witness. All other counted
     // loop shapes continue through the rule 8 abstention below.
