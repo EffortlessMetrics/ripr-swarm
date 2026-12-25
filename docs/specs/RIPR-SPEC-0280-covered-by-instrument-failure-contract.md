@@ -304,8 +304,8 @@ child's arguments, and keeps the one-job cap unless all of these hold:
   at most 2 MiB: the root `crates/ripr/tests/NAME.rs` plus every file the
   root mounts, one level deep, by a `#[path = "…"]` attribute or a
   `mod name;` item that starts a line. A mount that cannot be read, a
-  `cfg_attr` that names `path` and a line that starts with `include!` keep
-  one job.
+  `cfg_attr` that names `path` or does not end on its line, and a line that
+  starts with `include!` keep one job.
 
 So `--lib`, `--bin`, `--bins`, `--tests`, `--benches`, `--examples`,
 `--all-targets`, `--doc`, a selection with no `--test` (Cargo's default

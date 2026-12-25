@@ -147,9 +147,10 @@ fn integration_test_only_sources(args: &[String]) -> Option<Vec<String>> {
 /// `name/mod.rs` beside the root. Text after `//` is dropped, so a literal
 /// inside a string or a comment is not a mount unless it starts its line.
 ///
-/// A mount that cannot be read, a path attribute this cannot read, a
-/// `cfg_attr` that names `path` and a line that starts with `include!` make
-/// the whole size `None`, which keeps the cap. Not followed: files the
+/// A mount that cannot be read, a path attribute or `mod` name this cannot
+/// read, a `cfg_attr` that names `path` or does not end on its line, and a
+/// line that starts with `include!` make the whole size `None`, which keeps
+/// the cap. Not followed: files the
 /// mounted files mount themselves, a `mod` item a macro writes, and the
 /// directory an inline module gives its children.
 pub(crate) fn test_program_source_bytes(
@@ -167,6 +168,10 @@ pub(crate) fn test_program_source_bytes(
     for line in text.lines() {
         let mut rest = line.split_once("//").map_or(line, |(code, _)| code).trim();
         if rest.starts_with("include!") {
+            return None;
+        }
+        // A conditional path may sit on a later line of the attribute.
+        if rest.starts_with("#[cfg_attr") && (rest.contains("path") || !rest.contains(']')) {
             return None;
         }
         while let Some((attribute, after)) = rest
@@ -200,8 +205,13 @@ pub(crate) fn test_program_source_bytes(
             let Some(name) = item.trim_start().strip_prefix("mod ").map(str::trim) else {
                 continue;
             };
-            if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            // An inline module mounts nothing by itself.
+            if name.contains('{') {
                 continue;
+            }
+            // A raw identifier or a comment inside the item is not read.
+            if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                return None;
             }
             if std::mem::take(&mut path_pending) {
                 continue;
@@ -814,6 +824,11 @@ mod tests {
             None
         );
         assert_eq!(sized("include!(\"one.rs\");\n"), None);
+        assert_eq!(
+            sized("#[cfg_attr(\n    unix,\n    path = \"one.rs\"\n)]\nmod common;\n"),
+            None
+        );
+        assert_eq!(sized("mod r#one;\n"), None);
         // Attributes between the path and its item, and a trailing comment.
         assert_eq!(
             sized("#[path = \"one.rs\"]\n#[cfg(unix)]\nmod absent;\n"),
