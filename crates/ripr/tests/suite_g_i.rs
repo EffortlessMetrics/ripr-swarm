@@ -32,6 +32,8 @@ mod guarded_boundary_13037;
 mod guarded_boundary_18044;
 #[path = "guarded_boundary_repo_seam.rs"]
 mod guarded_boundary_repo_seam;
+#[path = "guarded_disjunction_boundary.rs"]
+mod guarded_disjunction_boundary;
 #[path = "guarded_error_return_unentered.rs"]
 mod guarded_error_return_unentered;
 #[path = "guarded_side_effect_unentered.rs"]

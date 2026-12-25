@@ -52,6 +52,8 @@ mod related_window_near_owner;
 mod relative_root_custom_lib_path;
 #[path = "removed_field_declaration.rs"]
 mod removed_field_declaration;
+#[path = "removed_function_line_affinity.rs"]
+mod removed_function_line_affinity;
 #[path = "renamed_library_import_root.rs"]
 mod renamed_library_import_root;
 #[path = "renamed_type_import_call.rs"]

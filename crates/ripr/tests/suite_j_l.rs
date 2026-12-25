@@ -50,6 +50,8 @@ mod literal_condition_infection;
 mod literal_length_boundary;
 #[path = "literal_only_assertion_credit.rs"]
 mod literal_only_assertion_credit;
+#[path = "literal_range_loop.rs"]
+mod literal_range_loop;
 #[path = "literal_row_honesty.rs"]
 mod literal_row_honesty;
 #[path = "local_macro_assertion_expansion.rs"]

@@ -116,6 +116,8 @@ mod typescript_namespace_member_chain;
 mod typescript_nested_package_verify_cwd;
 #[path = "typescript_no_config_detection.rs"]
 mod typescript_no_config_detection;
+#[path = "typescript_node_test_member_registration.rs"]
+mod typescript_node_test_member_registration;
 #[path = "typescript_object_method_replacement.rs"]
 mod typescript_object_method_replacement;
 #[path = "typescript_offpath_mocks.rs"]
@@ -170,6 +172,8 @@ mod typescript_tsconfig_alias_default;
 mod typescript_type_test_stems;
 #[path = "typescript_uninvoked_expect.rs"]
 mod typescript_uninvoked_expect;
+#[path = "typescript_unrecognized_runner.rs"]
+mod typescript_unrecognized_runner;
 #[path = "typescript_vitest_match_object.rs"]
 mod typescript_vitest_match_object;
 #[path = "typescript_wrapped_callee.rs"]

@@ -42,6 +42,8 @@ mod agentic_bench_provider;
 mod aggregate_binding_return;
 #[path = "agreeing_pushed_payload.rs"]
 mod agreeing_pushed_payload;
+#[path = "array_row_argument_step.rs"]
+mod array_row_argument_step;
 #[path = "artifact_reuse_properties.rs"]
 mod artifact_reuse_properties;
 #[path = "assertion_helper_credit.rs"]
