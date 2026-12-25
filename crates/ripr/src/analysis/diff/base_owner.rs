@@ -2215,7 +2215,7 @@ fn renames_to_sysroot(tokens: &[SyntaxToken], select: &impl Fn(&SyntaxNode) -> b
 
 /// Every segment of the path a `use` leaf imports, outermost first: its
 /// enclosing trees' prefixes, then its own path, `r#` removed.
-fn use_leaf_path(leaf: &ast::UseTree) -> Vec<String> {
+pub(super) fn use_leaf_path(leaf: &ast::UseTree) -> Vec<String> {
     let mut trees: Vec<ast::UseTree> = leaf
         .syntax()
         .ancestors()
@@ -2363,7 +2363,7 @@ fn scope_may_bind(
 /// Whether `attr` is the plain `#[cfg(test)]` gate, read through the
 /// cfg-predicate authority. Any other spelling (a raw `r#cfg`, a
 /// `cfg_attr`, a compound predicate) keeps the import a gate.
-fn is_cfg_test(attr: &ast::Attr) -> bool {
+pub(super) fn is_cfg_test(attr: &ast::Attr) -> bool {
     crate::analysis::cfg_predicates::attribute_is_plain_test_gate(&attr.syntax().text().to_string())
 }
 

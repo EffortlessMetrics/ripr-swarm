@@ -2650,12 +2650,16 @@ fn let_pattern_binds_name(rest: &str, name: &str) -> bool {
 }
 
 /// How many whole-identifier occurrences of `name` the code of `text` holds:
-/// comment and string contents are erased first (#17956).
+/// comment and string contents are erased first (#17956), and so is what
+/// `stringify!` quotes, which never runs (#20189).
 fn code_name_tokens(text: &str, name: &str) -> usize {
-    count_name_tokens(
-        &crate::analysis::extract::mask_comments_and_strings(text),
-        name,
-    )
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    let quoted: usize = crate::analysis::extract::stringify_ranges(&masked)
+        .into_iter()
+        .filter_map(|range| masked.get(range))
+        .map(|tokens| count_name_tokens(tokens, name))
+        .sum();
+    count_name_tokens(&masked, name).saturating_sub(quoted)
 }
 
 /// How many whole-identifier occurrences of `name` the `text` holds.

@@ -15630,6 +15630,15 @@ fn check_rust_source_role_authority() -> Result<(), String> {
         "crates/ripr/src/analysis/language/rust/partial_test_tier.rs",
     ];
 
+    /// #20854: an expected value moves only when the diff changes a production
+    /// declaration, and a test file of its own may shadow that declaration's
+    /// name. The layout authority stays `is_test_file`; the modules decide no
+    /// role of their own.
+    const MOVED_EXPECTATION_CONSUMERS: [&str; 2] = [
+        "crates/ripr/src/analysis/classify/reveal/moved_expectation.rs",
+        "crates/ripr/src/analysis/diff/moved_declarations.rs",
+    ];
+
     let files = tracked_files()?;
     // #15193: unit tests move to out-of-line `#[cfg(test)] mod tests;` files.
     // Such a file is test code as a whole, exactly like the interior of the
@@ -15686,7 +15695,10 @@ fn check_rust_source_role_authority() -> Result<(), String> {
                 "{file} re-derives source role with `{pattern}` outside the producer modules\n  owner: {owner}\n  reason: #3534 - consumers receive typed role facts; path, attribute, and string heuristics may not become role authorities"
             ));
         }
-        if scanned.contains("is_test_file(") && !IS_TEST_FILE_CONSUMERS.contains(&file.as_str()) {
+        if scanned.contains("is_test_file(")
+            && !IS_TEST_FILE_CONSUMERS.contains(&file.as_str())
+            && !MOVED_EXPECTATION_CONSUMERS.contains(&file.as_str())
+        {
             violations.push(format!(
                 "{file} calls `rust_index::is_test_file` outside the approved consumer inventory\n  owner: `rust_index::is_test_file` is the typed test-file authority; extend the inventory in `check_rust_source_role_authority` with a reviewed reason or route through `SourceRoleContext`\n  reason: #3534 - role consumers stay reviewable against the producer contract"
             ));

@@ -51,8 +51,17 @@ pub(in crate::analysis) use implicit_effect::{
 mod facade_reach;
 mod implicit_call;
 mod indirect_owner;
+mod judged_uses;
+mod sealed_assertion;
+mod unmoved_argument;
 mod unowned_literal;
 pub(in crate::analysis) use unowned_literal::withhold_unowned_literal_gap;
+
+// Equalities the diff itself lets hold on both versions (#21140, #20444).
+pub(in crate::analysis) use judged_uses::every_use_is_judged;
+pub(in crate::analysis) use sealed_assertion::compares_only_the_tests_own_values;
+pub(in crate::analysis) use unmoved_argument::CleanedArgument;
+
 mod infection;
 mod literal_assertion;
 pub(in crate::analysis) use literal_assertion::{
@@ -325,11 +334,11 @@ pub(in crate::analysis) use reveal::{
     NO_ASSERTION_DISCRIMINATE_SUMMARY, NO_OBSERVING_ASSERTION_SUMMARY, oracle_crediting_relations,
 };
 pub(in crate::analysis) use reveal::{
-    NO_REACHABLE_TEST_DISCRIMINATE_SUMMARY, NO_REACHABLE_TEST_OBSERVE_SUMMARY,
+    MovedExpectations, RecordFieldLine, ReturnOracleAdmission, contains_as_whole_word,
+    owner_returns_record, predicate_initialized_field,
 };
 pub(in crate::analysis) use reveal::{
-    RecordFieldLine, ReturnOracleAdmission, contains_as_whole_word, owner_returns_record,
-    predicate_initialized_field,
+    NO_REACHABLE_TEST_DISCRIMINATE_SUMMARY, NO_REACHABLE_TEST_OBSERVE_SUMMARY,
 };
 pub(in crate::analysis) use reveal::{
     assertion_shares_only_constant_names, file_imports_foreign_callee_name_in_test_file,
