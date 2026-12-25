@@ -37,10 +37,10 @@ Start here:
     error-path repair packet
   Related test: tests/parser.test.ts:3 negative input rejects (assertion too weak to tell the old behavior from the new)
   Next step — TypeScript preview advisory: broad error evidence does not establish the missing check
-    `throws TypeError matching "negative input"`; pin the exact thrown error (its message, or its
-    class and message) in the related error assertion and no actionable repair packet is emitted
-    until verify, receipt, and edit-boundary fields are available; the repair packet is complete
-    (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only)
+    `throws TypeError matching "negative input"`; add an exact payload to `toThrow` (string, object,
+    or class reference) and no actionable repair packet is emitted until verify, receipt, and
+    edit-boundary fields are available; the repair packet is complete (advisory: `ripr context --at
+    <finding-id>` prints it; `ripr repair` covers Rust files only)
   Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
     - reach yes: 1 related test(s) found for owner `parseAsync`
     - infection unknown: TypeScript preview adapter does not yet model infection

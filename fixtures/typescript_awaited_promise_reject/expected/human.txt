@@ -36,9 +36,9 @@ Start here:
     the suggested test location or add a direct Jest/Vitest owner call with an exact-value assertion
   No discriminating test identified: only name or file matches were retained, with no established test path (1 matched before the display limit).
   Next step — TypeScript preview advisory: broad error evidence does not establish the missing check
-    `rejects Error matching "missing id"`; pin the exact thrown error (its message, or its class and
-    message) in the related error assertion and no actionable repair packet is emitted until verify,
-    receipt, and edit-boundary fields are available
+    `rejects Error matching "missing id"`; add an exact payload to `toThrow` (string, object, or
+    class reference) and no actionable repair packet is emitted until verify, receipt, and
+    edit-boundary fields are available
   Evidence: reach weak · infection unknown · propagation unknown · observation weak · assertion weak
     - reach weak: 1 related test(s) found for owner `loadProfile`
     - infection unknown: TypeScript preview adapter does not yet model infection
