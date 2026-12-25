@@ -556,6 +556,7 @@ fn changed_owner_line_context<'a>(
         &context.mock_paths,
         module_graph,
     );
+    context.unrecognized_runner = unrecognized_runner_for_owner(&owner.file, workspace_root);
     // #18083: a runner setup mock limits only an owner that uses its module.
     offpath_mocks::add_inherited_owner_mocks(
         &mut context.mock_paths,
