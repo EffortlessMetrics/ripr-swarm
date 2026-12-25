@@ -22,3 +22,15 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — typescript_string_prefix_guard_unentered (3)
+
+Reason:
+RIPR-SPEC-0122: say ripr could not tell instead of claiming a gap (#20570)
+
+Command:
+`cargo xtask goldens bless typescript_string_prefix_guard_unentered --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`

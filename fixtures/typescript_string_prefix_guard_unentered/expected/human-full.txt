@@ -67,7 +67,7 @@ TypeScript preview card (advisory)
   changed behavior: predicate changed at src/index.ts:2: `if (input.startsWith("data:")) {`
   related test: test/index.test.ts:4 withProtocol
   oracle: exact_value (strong)
-  suggested assertion shape: The related test's check is already strong, but ripr cannot tie it to the changed line. Exercise the changed branch with an input that flips it.
+  suggested assertion shape: The related test's check is already strong, but ripr cannot tie it to the changed line. Check by hand whether that test already notices this change; only if it does not, exercise the changed branch with an input that flips it.
   verify: npx --no-install vitest run test/index.test.ts
   repair packet ready: false
   why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
