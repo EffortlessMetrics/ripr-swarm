@@ -148,7 +148,7 @@ fn reaching_conditions(function: &str, start: usize) -> Option<Vec<String>> {
         .syntax()
         .descendants()
         .find_map(ast::Fn::cast)?;
-    let changed = owner
+    let branch = owner
         .syntax()
         .descendants()
         .filter_map(ast::IfExpr::cast)
@@ -156,9 +156,15 @@ fn reaching_conditions(function: &str, start: usize) -> Option<Vec<String>> {
             branch
                 .condition()
                 .is_some_and(|own| usize::from(own.syntax().text_range().start()) == start)
-        })?;
+        });
     let mut holds = Vec::new();
-    let mut inside = changed.syntax().clone();
+    let mut inside = match branch {
+        Some(branch) => branch.syntax().clone(),
+        None => returned_condition(&owner)
+            .filter(|tail| usize::from(tail.syntax().text_range().start()) == start)?
+            .syntax()
+            .clone(),
+    };
     while let Some(parent) = inside.parent() {
         if parent == *owner.syntax() {
             return Some(holds);
@@ -574,7 +580,7 @@ fn runs_of(test: &TestSummary, arguments: &[String]) -> Option<Vec<Vec<String>>>
     table_runs(test, &arguments)
 }
 
-/// The one `if`, `while` or match-guard condition in which `current` differs
+/// The one `if`, `while`, match-guard or returned condition in which `current` differs
 /// from `baseline`, as spelled in each. `None` when they differ elsewhere.
 fn sole_changed_condition<'a>(current: &'a str, baseline: &'a str) -> Option<(&'a str, &'a str)> {
     let (new, old) = sole_changed_ranges(current, baseline)?;
@@ -599,10 +605,14 @@ fn sole_changed_ranges(current: &str, baseline: &str) -> Option<(Range<usize>, R
 
 fn conditions(function: &str) -> Option<Vec<TextRange>> {
     let parse = parse_clean_source_file_memoized(function)?;
+    let tree = parse.tree();
+    let returned = tree
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)
+        .and_then(|owner| returned_condition(&owner));
     Some(
-        parse
-            .tree()
-            .syntax()
+        tree.syntax()
             .descendants()
             .filter_map(|node| {
                 ast::IfExpr::cast(node.clone())
@@ -610,9 +620,27 @@ fn conditions(function: &str) -> Option<Vec<TextRange>> {
                     .or_else(|| ast::WhileExpr::cast(node.clone())?.condition())
                     .or_else(|| ast::MatchGuard::cast(node)?.condition())
             })
+            .chain(returned)
             .map(|condition| condition.syntax().text_range())
             .collect(),
     )
+}
+
+/// The last expression of a function that returns a `bool`, when it compares
+/// or asks: `v.len() > 3`, `!name.starts_with("_")`.
+fn returned_condition(owner: &ast::Fn) -> Option<ast::Expr> {
+    if owner.ret_type()?.ty()?.syntax().text() != "bool" {
+        return None;
+    }
+    owner.body()?.tail_expr().filter(|tail| {
+        matches!(
+            tail,
+            ast::Expr::BinExpr(_)
+                | ast::Expr::MethodCallExpr(_)
+                | ast::Expr::ParenExpr(_)
+                | ast::Expr::PrefixExpr(_)
+        )
+    })
 }
 
 /// `condition` with the value of each constant it names in place of the name.

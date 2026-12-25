@@ -119,19 +119,24 @@ fn owner_of(function: &str) -> Option<ast::Fn> {
 }
 
 fn read(function: &str) -> Option<ElementCondition> {
-    let body = owner_of(function)?.body()?;
+    let owner = owner_of(function)?;
+    let returns_vec = owner
+        .ret_type()
+        .and_then(|returned| returned.ty())
+        .is_some_and(|ty| ty.syntax().text().to_string().starts_with("Vec<"));
+    let body = owner.body()?;
     let statements = body.stmt_list()?.statements().collect::<Vec<_>>();
     let tail = body.tail_expr()?;
     if statements.is_empty() {
-        read_chain(&tail)
+        read_chain(&tail, returns_vec)
     } else {
         read_loop(&statements, &tail)
     }
 }
 
 /// `v.iter().any(|x| C)`, `.all(..)`, `.position(..)`, and
-/// `v.iter().filter(|x| C).count()`.
-fn read_chain(tail: &ast::Expr) -> Option<ElementCondition> {
+/// `v.iter().filter(|x| C).count()` or `.collect()`.
+fn read_chain(tail: &ast::Expr, returns_vec: bool) -> Option<ElementCondition> {
     let ast::Expr::MethodCallExpr(last) = tail else {
         return None;
     };
@@ -140,14 +145,22 @@ fn read_chain(tail: &ast::Expr) -> Option<ElementCondition> {
         "any" => (last.clone(), Outcome::Any),
         "all" => (last.clone(), Outcome::All),
         "position" => (last.clone(), Outcome::First),
-        "count" if last.arg_list()?.args().next().is_none() => {
-            let ast::Expr::MethodCallExpr(filter) = last.receiver()? else {
-                return None;
-            };
-            if method(&filter)? != "filter" {
+        "count" | "collect" if last.arg_list()?.args().next().is_none() => {
+            // A `Vec` keeps every element, as a set would not.
+            if method(last)? == "collect" && !returns_vec {
                 return None;
             }
-            (filter, Outcome::Number)
+            let mut from = last.receiver()?;
+            loop {
+                let ast::Expr::MethodCallExpr(call) = from else {
+                    return None;
+                };
+                match method(&call)?.as_str() {
+                    "filter" => break (call, Outcome::Number),
+                    "map" | "copied" | "cloned" => from = call.receiver()?,
+                    _ => return None,
+                }
+            }
         }
         _ => return None,
     };
