@@ -23,7 +23,7 @@ ripr check \
 
 ## Then
 
-The edit changes `return "user";` to `return "mate";`. Both literals have length 4, so `.length` reads the same value before and after and the assertion cannot tell them apart: the finding does not read `exposed`. It reads `infection_unknown`, the class a changed literal return has when no assertion is confirmed to observe it.
+The edit changes `return "user";` to `return "mate";`. Both literals have length 4, so `.length` reads the same value before and after and the assertion cannot tell them apart: the finding does not read `exposed`. It reads `weakly_exposed` and says why: the read gives the same value for the old and the changed code, whether or not the line runs, so what is missing is a check of the text itself.
 
 ## Must Not
 
@@ -37,7 +37,7 @@ The expected class is pinned per finding (`expected/check.json`, checked by
 `check-fixture-contracts`):
 
 ```expected-classes
-probe:src_m.ts:typescript_preview:4f44b0e6 -> infection_unknown
+probe:src_m.ts:typescript_preview:4f44b0e6 -> weakly_exposed
 ```
 
 Separate executed evidence, not a ripr claim (vitest 5.1.2, node 22, run on the
