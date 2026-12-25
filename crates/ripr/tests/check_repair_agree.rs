@@ -411,8 +411,7 @@ fn whole_seam_gripped_refusal_names_its_seam_not_the_change() -> Result<(), Stri
     let repo = Repo::create(LOOP_OLD, LOOP_NEW, LOOP_TEST)?;
     let check = repo.ripr(&["check", "--base", "HEAD~1"])?;
     assert!(
-        check.contains("Changed behavior: for i in 1..n")
-            && !check.contains("Static exposure: exposed"),
+        check.contains("Changed behavior: 1..n") && !check.contains("Static exposure: exposed"),
         "precondition, check does not read the changed loop as exposed:\n{check}"
     );
     let (code, repair) = repo.ripr_status(&["repair", "--root", ".", "--base", "HEAD"])?;
@@ -872,7 +871,7 @@ fn limited_loop_change_is_not_called_gripped_by_repair() -> Result<(), String> {
         LOOP_OLD,
         LOOP_NEW,
         LOOP_TEST,
-        "Changed behavior: for i in 1..n",
+        "Changed behavior: 1..n",
         "outside your changed lines is already noticed by existing tests and not listed",
     )
 }

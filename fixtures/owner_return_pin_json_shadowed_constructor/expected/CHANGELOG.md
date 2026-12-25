@@ -369,7 +369,7 @@ Updated:
 ## Pending — owner_return_pin_json_shadowed_constructor (31)
 
 Reason:
-RIPR-SPEC-0122: no stub block when repair finds the bound seam gripped whole (#19534)
+RIPR-SPEC-0122: default human digest plain-words the error-path missing entry (no exact error variant assertion); JSON and human-full keep the classifier wording
 
 Command:
 `cargo xtask goldens bless owner_return_pin_json_shadowed_constructor --reason "..."`

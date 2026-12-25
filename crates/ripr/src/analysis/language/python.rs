@@ -509,6 +509,7 @@ mod module_callees;
 mod receiver_attribute_calls;
 mod same_class_callees;
 mod static_limits;
+mod str_affix_guard;
 mod string_transform;
 mod template_registration;
 mod term_activation;
@@ -543,7 +544,7 @@ use workspace::{line_is_in_ranges, owner_for_changed_line, visit_workspace_with_
 pub(crate) struct PythonAdapter;
 
 /// Publish one production Python finding after the shared witness retain hook
-/// (#4790 / #6426 parity with Rust `push_retained_finding`).
+/// (#4790 / #6426 parity with the Rust adapter).
 pub(in crate::analysis::language::python) fn publish_production_finding(
     findings: &mut Vec<Finding>,
     finding: Finding,
@@ -3086,6 +3087,8 @@ mod unreachable_assertion_tests;
 mod wildcard_expected_tests;
 
 #[cfg(test)]
+mod and_short_circuit_tests;
+#[cfg(test)]
 mod arm_activation_tests;
 #[cfg(test)]
 mod enclosing_exit_tests;
@@ -3095,6 +3098,8 @@ mod handler_entry_tests;
 mod integer_expression_tests;
 #[cfg(test)]
 mod loop_entry_tests;
+#[cfg(test)]
+mod str_affix_guard_tests;
 
 #[cfg(test)]
 mod local_helper_reach_tests;
