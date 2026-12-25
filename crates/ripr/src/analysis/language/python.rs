@@ -568,7 +568,7 @@ fn credit_extracted_oracles<'a, 'b, 'o>(
 }
 
 /// Publish one production Python finding after the shared witness retain hook
-/// (#4790 / #6426 parity with Rust `push_retained_finding`).
+/// (#4790 / #6426 parity with the Rust adapter).
 pub(in crate::analysis::language::python) fn publish_production_finding(
     findings: &mut Vec<Finding>,
     finding: Finding,
