@@ -177,7 +177,8 @@ pub(super) fn collect_substitution_scope(
             _ => None,
         })
         .collect();
-    let replaced_hooks = replaced_definitions(source, statements, &stands);
+    let spelled_only_by_defs = names_spelled_only_by_defs(source, statements);
+    let replaced_hooks = replaced_definitions(&spelled_only_by_defs, statements, &stands);
     for ((stmt, stands), replaced) in statements.iter().zip(stands).zip(replaced_hooks) {
         match stmt {
             Stmt::FunctionDef(function) => read_function(
@@ -242,9 +243,8 @@ pub(super) fn collect_substitution_scope(
                 }
                 let members_stand =
                     nearest_fixture::definitions_that_stand(source, &class.body, BTreeSet::new());
-                let class_text = text_for_range(source, class.range());
                 let replaced_members =
-                    replaced_definitions(class_text, &class.body, &members_stand);
+                    replaced_definitions(&spelled_only_by_defs, &class.body, &members_stand);
                 for ((member, stands), replaced) in
                     class.body.iter().zip(members_stand).zip(replaced_members)
                 {
@@ -316,53 +316,64 @@ pub(super) fn collect_substitution_scope(
     scope
 }
 
+/// The name of a `def`, and whether it is undecorated.
+fn def_shape(stmt: &Stmt) -> Option<(&str, bool)> {
+    match stmt {
+        Stmt::FunctionDef(function) => {
+            Some((function.name.as_str(), function.decorator_list.is_empty()))
+        }
+        Stmt::AsyncFunctionDef(function) => {
+            Some((function.name.as_str(), function.decorator_list.is_empty()))
+        }
+        _ => None,
+    }
+}
+
+/// The `def` names that the whole file spells nowhere but in the `def`s of its
+/// module and top-level classes. An alias, a conditional or outside
+/// rebinding (`TestP.setUp = skip`) or a call of one definition takes the
+/// name out.
+fn names_spelled_only_by_defs<'a>(source: &str, statements: &'a [Stmt]) -> BTreeSet<&'a str> {
+    let members = statements.iter().filter_map(|stmt| match stmt {
+        Stmt::ClassDef(class) => Some(&class.body),
+        _ => None,
+    });
+    let mut defined: BTreeMap<&str, usize> = BTreeMap::new();
+    for stmt in statements.iter().chain(members.flatten()) {
+        if let Some((name, _)) = def_shape(stmt) {
+            *defined.entry(name).or_default() += 1;
+        }
+    }
+    let mut spelled: BTreeMap<&str, usize> = BTreeMap::new();
+    for word in source.split(|ch: char| !(ch.is_alphanumeric() || ch == '_')) {
+        if defined.contains_key(word) {
+            *spelled.entry(word).or_default() += 1;
+        }
+    }
+    defined
+        .into_iter()
+        .filter(|(name, count)| spelled.get(name) == Some(count))
+        .map(|(name, _)| name)
+        .collect()
+}
+
 /// For each statement of a suite, whether it is a `def` that a later `def` of
 /// the same name certainly replaces, so pytest never runs it as a setup hook
 /// (#18278). Certain means the later one is undecorated, nothing after it
-/// rebinds the name, and `text` (the suite's source) spells the name nowhere
-/// but in those `def`s: an alias, a conditional rebinding or a call of the
-/// earlier definition keeps both.
-fn replaced_definitions(text: &str, suite: &[Stmt], stands: &[bool]) -> Vec<bool> {
-    // The name of a `def`, and whether it can stand in for an earlier one.
-    let defined = |stmt: &Stmt| match stmt {
-        Stmt::FunctionDef(function) => Some((
-            function.name.to_string(),
-            function.decorator_list.is_empty(),
-        )),
-        Stmt::AsyncFunctionDef(function) => Some((
-            function.name.to_string(),
-            function.decorator_list.is_empty(),
-        )),
-        _ => None,
-    };
-    let definitions: Vec<Option<(String, bool)>> = suite.iter().map(defined).collect();
-    definitions
+/// rebinds the name, and the name is in `only_defs`.
+fn replaced_definitions(only_defs: &BTreeSet<&str>, suite: &[Stmt], stands: &[bool]) -> Vec<bool> {
+    suite
         .iter()
         .enumerate()
-        .map(|(index, definition)| {
-            let Some((name, _)) = definition else {
-                return false;
-            };
-            let replaced_later =
-                definitions
-                    .iter()
-                    .zip(stands)
-                    .skip(index + 1)
-                    .any(|(later, stands)| {
-                        *stands && matches!(later, Some((other, true)) if other == name)
-                    });
-            replaced_later && {
-                let spelled = text
-                    .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-                    .filter(|word| word == name)
-                    .count();
-                let defined = definitions
-                    .iter()
-                    .flatten()
-                    .filter(|(other, _)| other == name)
-                    .count();
-                spelled == defined
-            }
+        .map(|(index, stmt)| {
+            def_shape(stmt).is_some_and(|(name, _)| {
+                only_defs.contains(name)
+                    && suite
+                        .iter()
+                        .zip(stands)
+                        .skip(index + 1)
+                        .any(|(later, stands)| *stands && def_shape(later) == Some((name, true)))
+            })
         })
         .collect()
 }

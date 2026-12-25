@@ -12,7 +12,7 @@ Spec: RIPR-SPEC-0238
 
 ## Then
 
-The finding is `static_unknown` with `decorator_indirection`: an xfail raised by a fixture the test runs under stops the body from running, so it controls the test the way a skip does (rule 24, #18278).
+The finding is `static_unknown` with `test_activation_unresolved`: an xfail raised by a fixture the test runs under stops the body from running, so it controls the test the way a skip does (rule 24, #18278).
 
 The expected static class per finding (machine-checked against
 `expected/check.json` by `check-fixture-contracts`, #12928):

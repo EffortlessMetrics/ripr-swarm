@@ -1,4 +1,4 @@
-# RIPR-SPEC-0238 rule 24: nearest fixture definition wins; xfail in setup code (#18278).
+# RIPR-SPEC-0238 rule 24: nearest fixture definition wins; a replaced setup hook; xfail in setup code (#18278).
 [[extend]]
 id = "RIPR-SPEC-0238"
 tests = [

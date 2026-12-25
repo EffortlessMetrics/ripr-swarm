@@ -886,7 +886,13 @@ fn a_later_setup_hook_of_the_same_name_replaces_a_skipping_one() -> Result<(), S
     assert_setup_skip(&[("tests/test_calc.py", reversed)], "skip is last")?;
     // A different hook name does not override.
     let other = "import calc\nimport pytest\n\n\ndef setup_module(module):\n    pytest.skip('x')\n\n\ndef setup_function(function):\n    pass\n\n\ndef test_p():\n    assert calc.price(3) == 6\n";
-    assert_setup_skip(&[("tests/test_calc.py", other)], "other hook name")
+    assert_setup_skip(&[("tests/test_calc.py", other)], "other hook name")?;
+    // Another mention of the name leaves open which definition runs: an
+    // alias of the earlier one, or a rebinding from outside the class.
+    let restored = "import calc\nimport pytest\n\n\ndef setup_module(module):\n    pytest.skip('x')\n\n\n_first = setup_module\n\n\ndef setup_module(module):\n    _first(module)\n\n\ndef test_p():\n    assert calc.price(3) == 6\n";
+    assert_setup_skip(&[("tests/test_calc.py", restored)], "aliased earlier hook")?;
+    let patched = "import calc\nimport unittest\n\n\ndef _skip(self):\n    self.skipTest('x')\n\n\nclass TestP(unittest.TestCase):\n    def setUp(self):\n        self.skipTest('x')\n\n    def setUp(self):\n        pass\n\n    def test_p(self):\n        self.assertEqual(calc.price(3), 6)\n\n\nTestP.setUp = _skip\n";
+    assert_setup_skip(&[("tests/test_calc.py", patched)], "setUp rebound outside")
 }
 
 #[test]

@@ -2558,7 +2558,7 @@ mutant calibrates the rule; ripr reports only the static shape.
     `pytest.xfail(...)` in setup code counts like a skip (#18278): it raises
     before the test body runs. A setup hook that a later `def` of the same name
     replaces does not run. That needs an undecorated later `def` and no other
-    mention of the name in the module or class; otherwise both count.
+    mention of the name anywhere in the file; otherwise both count.
 
     A decorator can use a runner alias imported earlier in the chosen arm of
     a literal boolean `if`, or in a `try` whose handlers consist solely of a

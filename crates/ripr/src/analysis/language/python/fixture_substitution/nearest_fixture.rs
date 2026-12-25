@@ -132,6 +132,14 @@ fn names_bound_by(source: &str, stmt: &Stmt, out: &mut BTreeSet<String>) {
         ),
         _ => {
             let text = text_for_range(source, stmt.range());
+            // A bare annotation (`db: int`) binds nothing.
+            if let Stmt::AnnAssign(assign) = stmt
+                && assign.value.is_none()
+                && matches!(assign.target.as_ref(), Expr::Name(_))
+                && !text.contains(":=")
+            {
+                return;
+            }
             if let Stmt::Assign(assign) = stmt
                 && !text.contains(":=")
                 && assign
