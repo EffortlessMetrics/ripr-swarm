@@ -361,3 +361,104 @@ fn stray_brace_inside_a_multiline_string_does_not_withdraw_credit() -> Result<()
     assert_strong(&fixture.seam()?);
     Ok(())
 }
+
+/// `make_count` returns `Option<usize>` (`Some(count + 1)`), and the test
+/// function returns `Option<()>` so that `?` is available.
+fn optional_owner_fixture(body: &str) -> Result<Fixture, String> {
+    let fixture = Fixture::new(&format!("{body}\n        Some(())"))?;
+    let path = fixture.root.join("src/lib.rs");
+    let text = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+    let text = text
+        .replace(
+            "pub fn make_count(count: usize) -> usize {\n    count + 1\n}",
+            "pub fn make_count(count: usize) -> Option<usize> {\n    Some(count + 1)\n}",
+        )
+        .replace(
+            "fn snapshot_count() {",
+            "fn snapshot_count() -> Option<()> {",
+        );
+    std::fs::write(path, text).map_err(|error| error.to_string())?;
+    Ok(fixture)
+}
+
+#[test]
+fn unwrapped_or_propagated_owner_result_keeps_json_snapshot_credit() -> Result<(), String> {
+    for body in [
+        r#"let count = make_count(2).unwrap();
+        insta::assert_json_snapshot!(count, @"3");"#,
+        r#"insta::assert_json_snapshot!(make_count(2).unwrap(), @"3");"#,
+        r#"let count = make_count(2);
+        insta::assert_json_snapshot!(count.unwrap(), @"3");"#,
+        r#"let count = make_count(2)?;
+        insta::assert_json_snapshot!(count, @"3");"#,
+        r#"insta::assert_json_snapshot!(make_count(2)?, @"3");"#,
+        r#"insta::assert_json_snapshot!(make_count(2).clone().unwrap(), @"3");"#,
+    ] {
+        assert_strong(&optional_owner_fixture(body)?.seam()?);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_projection_after_unwrap_stays_weak() -> Result<(), String> {
+    for body in [
+        r#"insta::assert_json_snapshot!(make_count(2).unwrap() % 2, @"1");"#,
+        r#"let count = make_count(2).unwrap() % 2;
+        insta::assert_json_snapshot!(count, @"1");"#,
+        r#"let count = make_count(2);
+        insta::assert_json_snapshot!(count.is_some(), @"true");"#,
+    ] {
+        assert_weak(&optional_owner_fixture(body)?.seam()?);
+    }
+    Ok(())
+}
+
+#[test]
+fn cloned_owner_result_and_collections_of_whole_results_keep_credit() -> Result<(), String> {
+    for (body, full) in [
+        (
+            r#"insta::assert_json_snapshot!(make_count(2).clone(), @"3");"#,
+            true,
+        ),
+        (
+            r#"let count = make_count(2).clone();
+        insta::assert_json_snapshot!(count, @"3");"#,
+            true,
+        ),
+        (
+            r#"insta::assert_json_snapshot!(vec![make_count(2), make_count(3)], @"[3, 4]");"#,
+            true,
+        ),
+        (
+            r#"let count = make_count(2);
+        insta::assert_json_snapshot!([count, 7], @"[3, 7]");"#,
+            true,
+        ),
+        (
+            r#"insta::assert_json_snapshot!((make_count(2), "label"), @"[3, \"label\"]");"#,
+            true,
+        ),
+        (
+            r#"insta::assert_json_snapshot!((make_count(2) % 2, 1), @"[1, 1]");"#,
+            false,
+        ),
+        (
+            r#"let _count = make_count(2);
+        insta::assert_json_snapshot!(vec![1, 2], @"[1, 2]");"#,
+            false,
+        ),
+        (
+            r#"let count = make_count(2);
+        insta::assert_json_snapshot!(vec![count.to_string()], @"[\"3\"]");"#,
+            false,
+        ),
+    ] {
+        let seam = Fixture::new(body)?.seam()?;
+        if full {
+            assert_strong(&seam);
+        } else {
+            assert_weak(&seam);
+        }
+    }
+    Ok(())
+}

@@ -33,17 +33,18 @@ pub(super) fn snapshot_observes_owner_result(
             let Some(operand) = json_snapshot_operand(&args) else {
                 return false;
             };
-            let masked = mask_comments_and_strings(operand);
-            let value = json_value_expression(&masked);
-            return whole_owner_call(value, owner_name)
-                || (plain_identifier(value)
-                    && name_is_direct_owner_result(
-                        value,
-                        owner_name,
-                        oracle,
-                        test,
-                        BindingReach::WholeOwnerCall,
-                    ));
+            // String literals keep their quotes, so a `"label"` element
+            // reads as a literal instead of vanishing.
+            let masked = mask_keeping_string_quotes(operand);
+            return whole_json_value(&masked, owner_name, &|name| {
+                name_is_direct_owner_result(
+                    name,
+                    owner_name,
+                    oracle,
+                    test,
+                    BindingReach::WholeOwnerCall,
+                )
+            });
         }
     }
     let snapshot = squash_whitespace(&strip_oracle_text(&oracle.text));
@@ -128,6 +129,105 @@ fn json_value_expression(mut text: &str) -> &str {
     }
 }
 
+/// Whether the JSON operand `masked` serializes the owner's whole result
+/// (#8121 review): the owner call or a name bound to it, after any `?`,
+/// `.unwrap()`, `.clone()` or `.await` ending, or a `vec![..]`, array or
+/// tuple whose elements are such values or literals, with at least one
+/// owner value. A projection such as `% 2` or `.len()` stays unread.
+fn whole_json_value(masked: &str, owner: &str, bound: &dyn Fn(&str) -> bool) -> bool {
+    let value = json_value_expression(strip_value_endings(json_value_expression(masked)));
+    if whole_owner_call(value, owner) || (plain_identifier(value) && bound(value)) {
+        return true;
+    }
+    let Some(elements) = collection_elements(value) else {
+        return false;
+    };
+    let mut owner_seen = false;
+    for element in &elements {
+        if whole_json_value(element, owner, bound) {
+            owner_seen = true;
+        } else if !plain_literal(element) {
+            return false;
+        }
+    }
+    owner_seen
+}
+
+/// `text` masked, with each terminated string's delimiter quotes restored.
+fn mask_keeping_string_quotes(text: &str) -> String {
+    let mut masked = mask_comments_and_strings(text).into_bytes();
+    for (open, close, _) in crate::analysis::extract::string_literal_spans(text) {
+        for at in [open, close] {
+            if let Some(byte) = masked.get_mut(at) {
+                *byte = b'"';
+            }
+        }
+    }
+    String::from_utf8(masked).unwrap_or_default()
+}
+
+/// The elements of a `vec![..]`, an array literal, or a tuple whose
+/// grouping parentheses [`json_value_expression`] already removed.
+fn collection_elements(value: &str) -> Option<Vec<String>> {
+    let inner = if let Some(rest) = value.strip_prefix("vec!") {
+        let rest = rest.trim_start();
+        (rest.starts_with(['[', '(']) && group_end(rest, 0) == Some(rest.len() - 1))
+            .then(|| &rest[1..rest.len() - 1])?
+    } else if value.starts_with('[') && group_end(value, 0) == Some(value.len() - 1) {
+        &value[1..value.len() - 1]
+    } else {
+        value
+    };
+    let elements: Vec<String> = super::split_top_level_commas(inner)
+        .into_iter()
+        .map(|element| element.trim().to_string())
+        .filter(|element| !element.is_empty())
+        .collect();
+    let listed = !std::ptr::eq(inner, value);
+    (listed || elements.len() > 1).then_some(elements)
+}
+
+/// A numeric, boolean or string literal element (contents masked, quotes kept).
+fn plain_literal(text: &str) -> bool {
+    let text = text.trim();
+    matches!(text, "true" | "false")
+        || (text.len() >= 2 && text.starts_with('"') && text.ends_with('"'))
+        || (text.as_bytes().first().is_some_and(u8::is_ascii_digit)
+            && text
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.'))
+}
+
+/// `text` without trailing `?`, `.unwrap()`, `.clone()` or `.await`
+/// endings, which pass the owner's whole value on (#8121 review).
+fn strip_value_endings(mut text: &str) -> &str {
+    loop {
+        let trimmed = text.trim_end();
+        let next = trimmed
+            .strip_suffix('?')
+            .or_else(|| strip_method_ending(trimmed, "unwrap"))
+            .or_else(|| strip_method_ending(trimmed, "clone"))
+            .or_else(|| {
+                trimmed
+                    .strip_suffix("await")
+                    .and_then(|rest| rest.trim_end().strip_suffix('.'))
+            });
+        match next {
+            Some(rest) => text = rest,
+            None => return trimmed,
+        }
+    }
+}
+
+fn strip_method_ending<'a>(text: &'a str, method: &str) -> Option<&'a str> {
+    let rest = text
+        .strip_suffix(')')?
+        .trim_end()
+        .strip_suffix('(')?
+        .trim_end();
+    rest.strip_suffix(method)?.trim_end().strip_suffix('.')
+}
+
 fn plain_identifier(text: &str) -> bool {
     text.as_bytes()
         .first()
@@ -210,7 +310,8 @@ pub(crate) enum BindingReach {
     /// The initializer is the owner call itself, with an optional `?` or
     /// `.unwrap()`; a `mut` binding withdraws the credit.
     DirectOwnerCall,
-    /// A whole JSON operand, without a result projection such as `.unwrap()`.
+    /// A whole JSON operand: the owner call, with optional `?`, `.unwrap()`,
+    /// `.clone()` or `.await` endings and no other projection.
     WholeOwnerCall,
     /// An unqualified owner call with no projection or receiver.
     BareOwnerCall,
@@ -222,7 +323,10 @@ pub(crate) enum BindingReach {
 impl BindingReach {
     pub(crate) fn matches_initializer(self, initializer: &str, owner: &str) -> bool {
         match self {
-            Self::WholeOwnerCall => whole_owner_call(initializer, owner),
+            Self::WholeOwnerCall => whole_owner_call(
+                strip_value_endings(json_value_expression(initializer.trim_end_matches(';'))),
+                owner,
+            ),
             Self::OwnerCallInInitializer => text_calls(initializer, owner),
             Self::DirectOwnerCall | Self::BareOwnerCall => {
                 initializer_is_owner_call(initializer, owner, self)

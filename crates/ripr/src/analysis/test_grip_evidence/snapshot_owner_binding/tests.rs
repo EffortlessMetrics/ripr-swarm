@@ -808,3 +808,37 @@ fn a_macro_defined_in_the_test_withholds_credit() {
 fn lifetimes_and_numeric_suffixes_are_not_locals() {
     assert_eq!(super::free_identifiers("f::<'x>(0xFF, 1e5, x)"), ["x"]);
 }
+
+#[test]
+fn whole_json_value_reads_value_endings_and_collections_of_whole_results() {
+    let bound = |name: &str| name == "c";
+    for (operand, whole) in [
+        ("own(2)", true),
+        ("own(2).unwrap()", true),
+        ("own(2)?", true),
+        ("own(2).clone()", true),
+        ("own(2).await?", true),
+        ("&(own(2).unwrap())", true),
+        ("c.unwrap()", true),
+        ("c?", true),
+        ("vec![own(2), own(3)]", true),
+        ("vec![c, 1]", true),
+        ("[own(2), true]", true),
+        ("(own(2), c)", true),
+        ("own(2).unwrap() % 2", false),
+        ("own(2).len()", false),
+        ("c.is_some()", false),
+        ("vec![1, 2]", false),
+        ("(own(2) % 2, 1)", false),
+        ("vec![c.to_string()]", false),
+        ("vec![own(2)][0]", false),
+        ("d.unwrap()", false),
+        ("other(own(2))", false),
+    ] {
+        assert_eq!(
+            super::whole_json_value(operand, "own", &bound),
+            whole,
+            "{operand}"
+        );
+    }
+}
