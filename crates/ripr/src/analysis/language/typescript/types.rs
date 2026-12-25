@@ -6,10 +6,11 @@ use super::*;
 ///
 /// Covers the syntax-first owner kinds accepted for the preview surface.
 ///
-/// The serialized field spellings are on-disk cache identity (#10725): the
-/// per-file fact store persists owners across runs, so any field rename or
-/// type change is a schema change. Bump
-/// `TYPESCRIPT_FILE_FACT_SCHEMA_VERSION` in `fact_store.rs` with any edit.
+/// The serialized field spellings are on-disk cache content (#10725): the
+/// per-file fact store persists owners across runs. A field rename or type
+/// change needs no `TYPESCRIPT_FILE_FACT_SCHEMA_VERSION` bump, because an
+/// entry is keyed by the build identity as well (see that constant in
+/// `fact_store.rs` for the rule and its one exception, #20594).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct TypeScriptOwner {
     pub(crate) name: String,
