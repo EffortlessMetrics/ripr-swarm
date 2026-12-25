@@ -80,12 +80,12 @@ pub(super) fn added_header_bound_lines(
 /// Removed declarations must be admitted using reconstructed old-side syntax,
 /// never a line coincidence in the candidate index. A refused reconstruction
 /// or parse leaves the existing lexical/unknown evidence intact.
-pub(super) struct RemovedTypeBounds {
+pub(super) struct RemovedTypeBounds<'a> {
     pub lines: Vec<bool>,
     /// Removed struct or enum-variant field declarations (#9183), admitted on
     /// the reconstructed old syntax. Only set when `old_index` is available.
     pub field_declarations: Vec<bool>,
-    pub old_index: Option<RustIndex>,
+    pub old_index: Option<&'a RustIndex>,
 }
 
 /// The changed file's old source, rebuilt from the indexed new source and
@@ -103,6 +103,17 @@ pub(super) fn old_source(
         .and_then(|facts| crate::analysis::diff::reconstruct_old_source(&facts.source, changed))
 }
 
+// Old files `reconstructed_old_index` summarized on this thread.
+#[cfg(test)]
+thread_local! {
+    static OLD_FILE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn take_old_file_reads() -> usize {
+    OLD_FILE_READS.with(|reads| reads.replace(0))
+}
+
 /// Rust index of the reconstructed old file (#17432 and removed-side bound
 /// reading). Built whenever removed lines and old source are both available.
 pub(super) fn reconstructed_old_index(
@@ -115,6 +126,8 @@ pub(super) fn reconstructed_old_index(
         return None;
     }
     let source = old_source?;
+    #[cfg(test)]
+    OLD_FILE_READS.with(|reads| reads.set(reads.get() + 1));
     let facts = RaRustSyntaxAdapter
         .summarize_file(&changed.path, source)
         .ok()?;
@@ -129,12 +142,11 @@ pub(super) fn reconstructed_old_index(
     Some(old_index)
 }
 
-pub(super) fn removed_type_bounds(
-    root: &Path,
-    registrations: &[crate::config::TestHarnessRegistration],
+pub(super) fn removed_type_bounds<'a>(
+    old_index: Option<&'a RustIndex>,
     old_source: Option<&str>,
     changed: &crate::analysis::diff::ChangedFile,
-) -> RemovedTypeBounds {
+) -> RemovedTypeBounds<'a> {
     let unavailable = || RemovedTypeBounds {
         lines: vec![false; changed.removed_lines.len()],
         field_declarations: vec![false; changed.removed_lines.len()],
@@ -155,20 +167,9 @@ pub(super) fn removed_type_bounds(
     {
         return unavailable();
     }
-    let Ok(facts) = RaRustSyntaxAdapter.summarize_file(&changed.path, source) else {
+    let Some(old_index) = old_index else {
         return unavailable();
     };
-    let mut old_index = RustIndex::default();
-    old_index.insert_file(changed.path.clone(), facts, true);
-    if crate::analysis::facts::normalize_reconstructed_source_roles(
-        &mut old_index,
-        root,
-        registrations,
-    )
-    .is_err()
-    {
-        return unavailable();
-    }
     RemovedTypeBounds {
         lines,
         field_declarations,

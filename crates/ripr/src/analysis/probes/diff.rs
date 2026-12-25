@@ -28,7 +28,6 @@ use crate::analysis::diagnostic_origin::ParserByteSpan;
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::cfg_predicates::{attributes_require_test, split_leading_attribute};
 use crate::analysis::language::changed_let_binding;
-use crate::analysis::syntax::{RaRustSyntaxAdapter, RustSyntaxAdapter};
 use crate::domain::{Probe, ProbeFamily, SourceLocation};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -94,8 +93,12 @@ pub(crate) fn probes_for_file_with_relations(
     // Rebuilt once per file and shared by every reader of the old file (#7637).
     let old_source = super::classify::old_source(index, changed);
     let old_source = old_source.as_deref();
+    // Reading the old file costs as much as reading the new one, so every
+    // reader below shares this one index.
+    let reconstructed_old_index =
+        super::classify::reconstructed_old_index(root, registrations, old_source, changed);
     let entirely_removed_function_old_lines =
-        entirely_removed_function_old_lines(root, registrations, old_source, changed);
+        entirely_removed_function_old_lines(reconstructed_old_index.as_ref(), changed);
     let build_context = ProbeBuildContext {
         root,
         changed,
@@ -452,12 +455,9 @@ pub(crate) fn probes_for_file_with_relations(
         .map(|facts| use_continuation_lines(&facts.source))
         .unwrap_or_default();
     let removed_use_lines = old_source.map(use_continuation_lines).unwrap_or_default();
-    let reconstructed_old_index =
-        super::classify::reconstructed_old_index(root, registrations, old_source, changed);
-    let removed_bounds = removed_type_bounds(root, registrations, old_source, changed);
+    let removed_bounds = removed_type_bounds(reconstructed_old_index.as_ref(), old_source, changed);
     let old_test_module_ranges = removed_bounds
         .old_index
-        .as_ref()
         .map(|old| test_module_ranges_for(old, &changed.path))
         .unwrap_or_default();
     let added_bounds = if changed.removed_lines.is_empty() {
@@ -1259,7 +1259,7 @@ pub(crate) fn probes_for_file_with_relations(
             || removed_bounds.field_declarations[removed_index]
         {
             file_is_composed_test_evidence(index, &changed.path)
-                || removed_bounds.old_index.as_ref().is_some_and(|old| {
+                || removed_bounds.old_index.is_some_and(|old| {
                     changed_line_is_test_evidence(
                         old,
                         &changed.path,
@@ -3643,37 +3643,15 @@ struct ProbeBuildContext<'a> {
 /// removed. A removed-only probe on such a line must not borrow a neighbour
 /// through the projected new-side coordinate (#9168).
 fn entirely_removed_function_old_lines(
-    root: &Path,
-    registrations: &[crate::config::TestHarnessRegistration],
-    old_source: Option<&str>,
+    old_index: Option<&RustIndex>,
     changed: &ChangedFile,
 ) -> BTreeSet<usize> {
     let mut ownerless = BTreeSet::new();
-    let Some(source) = old_source else {
+    let Some(file_facts) = old_index.and_then(|old| find_file_facts(old, &changed.path)) else {
         return ownerless;
     };
-    if changed.removed_lines.is_empty() {
-        return ownerless;
-    }
     let removed_old_lines: BTreeSet<usize> =
         changed.removed_lines.iter().map(|line| line.line).collect();
-    let Ok(facts) = RaRustSyntaxAdapter.summarize_file(&changed.path, source) else {
-        return ownerless;
-    };
-    let mut old_index = RustIndex::default();
-    old_index.insert_file(changed.path.clone(), facts, true);
-    if crate::analysis::facts::normalize_reconstructed_source_roles(
-        &mut old_index,
-        root,
-        registrations,
-    )
-    .is_err()
-    {
-        return ownerless;
-    }
-    let Some(file_facts) = find_file_facts(&old_index, &changed.path) else {
-        return ownerless;
-    };
     for function in &file_facts.functions {
         let span = function.start_line..=function.end_line;
         if span.clone().all(|line| removed_old_lines.contains(&line)) {
