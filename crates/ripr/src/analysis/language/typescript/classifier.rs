@@ -13705,6 +13705,8 @@ fn classify_resolved_owner_once(
         )
     } else if static_unknown_by_mock {
         "TypeScript preview adapter: every exposing test file mocks a module the changed line calls; discriminate unknown (RIPR-SPEC-0243 rule 8).".to_string()
+    } else if unread_check.is_some() {
+        "TypeScript preview adapter: a related test checks the result with a matcher, page query or callback the adapter does not read; discriminate unknown (RIPR-SPEC-0085).".to_string()
     } else if loop_count_unknown {
         "TypeScript preview adapter: the changed counted-loop header is observed only through a mock call count; the iteration count is not modeled, so discriminate unknown (RIPR-SPEC-0246 rule 8).".to_string()
     } else if ladder_entry_unknown && reach_through_closure_entry {
@@ -13719,8 +13721,6 @@ fn classify_resolved_owner_once(
         "TypeScript preview adapter: the related tests reach the changed owner only through same-module callers or exported functions of other modules that import and call it; discriminate unknown (RIPR-SPEC-0243).".to_string()
     } else if ladder_entry_unknown {
         "TypeScript preview adapter: the related tests reach the changed owner only through a same-module caller; discriminate unknown (RIPR-SPEC-0027).".to_string()
-    } else if unread_check.is_some() {
-        "TypeScript preview adapter: a related test checks the result with a matcher, page query or callback the adapter does not read; discriminate unknown (RIPR-SPEC-0085).".to_string()
     } else if hook_owner_unknown {
         "TypeScript preview adapter: a synchronous mocha setup hook calls the changed owner outside every test body; discriminate unknown (RIPR-SPEC-0246 rule 7).".to_string()
     } else if private_member_unknown {
