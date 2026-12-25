@@ -208,6 +208,20 @@ transcript remains observational evidence, not proof that all controls ran.
 Outside GitHub Actions, absent GitHub identifiers use a unique fixture filename,
 including in other CI environments; this does not create a GitHub artifact receipt.
 
+### Unparsed unchanged test files
+
+A test file outside the diff that the Python or TypeScript/JavaScript parser
+refuses contributes no tests (#21360). When its text calls the owner of a
+classified finding (`fee(` or `.fee(`, not a `def` or `function`
+declaration), the adapter emits one `language_scope_unsupported` limitation,
+detail prefix `unchanged_test_file_unparsed`, naming the file and the
+parser's reason; the outcome becomes `partial_with_limitations`. A broken test
+file that calls no finding's owner, and a broken production file outside the
+diff, change nothing. Classes and exit codes do not change. This mirrors the
+Rust `rust_lexical_test_index_partial` rule. The call check is textual: it can
+name a file whose call belongs to a different function of the same name, which
+only costs completeness, never a credit.
+
 ### Three honesty cases
 
 When a diff returns `limited_partial_scope`, enabled Python and
