@@ -1040,15 +1040,30 @@ The names are matched by spelling and withhold only: a test's own
 one-argument `spawn` helper reads as a container too. Known limits: `.ok()`
 is not a payload-keeping method, so
 `assert_eq!(tokio::spawn(over(10)).await.ok(), Some(true))` reads
-`weakly_exposed`; a bare `iter(..)` or `once(..)`, a two-argument wrapper
+`weakly_exposed`; a bare `iter(..)` or `once(..)` and a two-argument wrapper
 such as `timeout(d, over(10))` (already `Masked` as a multi-argument call)
-and a future combinator whose closure ignores the output
-(`over(10).map(|_| 7)`) keep their existing readings. Proof:
+keep their existing readings. Proof:
 `crates/ripr/tests/predicate_async_wrapper_masked.rs` through
 `check_workspace`, the unit tests beside the reader, and
 `fixtures/rust_predicate_async_wrapper_masked_spawn_is_ok`,
 `fixtures/rust_predicate_async_wrapper_masked_stream_count` and the control
 `fixtures/rust_predicate_async_wrapper_observed_spawn_unwrap`.
+
+A test's own one-argument helper is read from its body (#20329). When the body
+is one expression, the parameter itself or `Some`, `Ok`, `Err`, an array or
+`vec!` around it (the parameter may be awaited), the call hands back that
+container: `wrap(over(10)).is_ok()` is `Masked`, and `wrap(over(10)).unwrap()`
+and `wrap(over(10)) == Ok(false)` reach. The helper has to be the only `fn` of
+its name in the test's file, under the import rules of the ignored-argument
+helper above. Any other body keeps the forwarding reading, since a helper may
+choose the variant from the value (`if v { Some(v) } else { None }`).
+
+An awaited `future.map(|_| ..)` or `.then(|_| ..)` drops the output, so it is
+`Masked` unless the closure's body reads the owner again. Without the `.await`
+the call may be `Option::map`, which keeps the variant. Proof:
+`crates/ripr/tests/wrapping_helper_20329.rs`,
+`fixtures/rust_wrapping_helper_shape_read` and the control
+`fixtures/rust_wrapping_helper_value_read`.
 
 Everything else that names the call is `Masked`, including either side of
 `||`, a branch or arm body, a closure, an argument of a call with two or more

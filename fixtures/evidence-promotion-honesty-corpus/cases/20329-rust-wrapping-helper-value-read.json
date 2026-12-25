@@ -1,0 +1,19 @@
+{
+  "id": "20329-rust-wrapping-helper-value-read",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_wrapping_helper_value_read",
+  "vector": "assertion_reads_the_value_a_helper_wrapped",
+  "control": "must_stay_exposed",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

@@ -415,6 +415,49 @@ pub(in crate::analysis) fn owner_field_value_flow(
     test_index: Option<&RustIndex>,
     helper_ignores_argument: &dyn Fn(&str) -> bool,
 ) -> OwnerValueFlow {
+    let reader = Reader {
+        test,
+        owner,
+        kept_field,
+        kept_tuple_index: None,
+        credit: false,
+        strict: false,
+        test_index,
+        assertion: Some(assertion),
+        helper_ignores_argument,
+        helper_answer: &|_| None,
+        owner_aliases: OnceCell::new(),
+    };
+    operands_flow(&reader, assertion, owner)
+}
+
+/// #20329: whether `assertion` reads only the shape of what a helper of the
+/// test's file builds around the owner's value (`wrap(over(10)).is_ok()`,
+/// `ids(vec![over(10)]).len()`), with `helper_answer` reading the helper.
+pub(in crate::analysis) fn owner_value_masked_by_wrapping_helper(
+    test: &TestSummary,
+    assertion: &OracleFact,
+    owner: &str,
+    helper_answer: &dyn Fn(&str) -> Option<HelperAnswer>,
+) -> bool {
+    let reader = Reader {
+        test,
+        owner,
+        kept_field: None,
+        kept_tuple_index: None,
+        credit: false,
+        strict: false,
+        test_index: None,
+        assertion: Some(assertion),
+        helper_ignores_argument: &|_| false,
+        helper_answer,
+        owner_aliases: OnceCell::new(),
+    };
+    operands_flow(&reader, assertion, owner) == OwnerValueFlow::Masked
+}
+
+/// What the compared operands of `assertion` read of the owner's value.
+fn operands_flow(reader: &Reader<'_>, assertion: &OracleFact, owner: &str) -> OwnerValueFlow {
     if owner.is_empty() {
         return OwnerValueFlow::Absent;
     }
@@ -431,18 +474,6 @@ pub(in crate::analysis) fn owner_field_value_flow(
         .and_then(|call| macro_arguments(&call))
     else {
         return OwnerValueFlow::Absent;
-    };
-    let reader = Reader {
-        test,
-        owner,
-        kept_field,
-        kept_tuple_index: None,
-        credit: false,
-        strict: false,
-        test_index,
-        assertion: Some(assertion),
-        helper_ignores_argument,
-        owner_aliases: OnceCell::new(),
     };
     let mut flow = OwnerValueFlow::Absent;
     for operand in &operands {
@@ -490,6 +521,7 @@ pub(in crate::analysis) fn owner_tuple_component_read_masked_anywhere(
         test_index: None,
         assertion: None,
         helper_ignores_argument: helper_masks_kept_tuple_component,
+        helper_answer: &|_| None,
         owner_aliases: OnceCell::new(),
     };
     operands
@@ -542,6 +574,7 @@ pub(in crate::analysis) fn owner_record_read_masked_anywhere(
         test_index: None,
         assertion: None,
         helper_ignores_argument: &|_| false,
+        helper_answer: &|_| None,
         owner_aliases: OnceCell::new(),
     };
     // A sub-expression the operand's own reading never visits (a closure
@@ -638,6 +671,7 @@ pub(in crate::analysis) fn bool_field_assertion(
         test_index: None,
         assertion: None,
         helper_ignores_argument: &|_| false,
+        helper_answer: &|_| None,
         owner_aliases: OnceCell::new(),
     };
     reader.inner(read.expr(), 0) == Sink::Record
@@ -1044,6 +1078,9 @@ struct Reader<'a> {
     /// #17066: whether a bare one-argument call of this name runs a helper
     /// that never reads its argument ([`helper_ignores_its_argument`]).
     helper_ignores_argument: &'a dyn Fn(&str) -> bool,
+    /// #20329: what a bare one-argument call of this name hands back, when its
+    /// body shows it ([`helper_answer`]).
+    helper_answer: &'a dyn Fn(&str) -> Option<HelperAnswer>,
     owner_aliases: OnceCell<BTreeSet<String>>,
 }
 
@@ -1221,7 +1258,19 @@ impl Reader<'_> {
             }
             ast::Expr::CastExpr(inner) => self.inner(inner.expr(), depth),
             ast::Expr::TryExpr(inner) => self.inner(inner.expr(), depth),
-            ast::Expr::AwaitExpr(inner) => self.inner(inner.expr(), depth),
+            ast::Expr::AwaitExpr(inner) => {
+                let value = self.inner(inner.expr(), depth);
+                match inner.expr() {
+                    Some(ast::Expr::MethodCallExpr(mapped))
+                        if value.reaches()
+                            && async_wrapper::discarding_body(&mapped)
+                                .is_some_and(|body| self.sink(&body, depth) == Sink::Absent) =>
+                    {
+                        Sink::Masked
+                    }
+                    _ => value,
+                }
+            }
             ast::Expr::TupleExpr(tuple) => {
                 self.container(tuple.fields().map(|field| self.sink(&field, depth)))
             }
@@ -1506,6 +1555,19 @@ impl Reader<'_> {
             && (self.helper_ignores_argument)(bare)
         {
             return Sink::Masked;
+        }
+        // #20329: a helper whose body is its argument, or a variant or list
+        // around it, hands back that and not the bare value.
+        if let [part] = parts.as_slice()
+            && *part != Sink::Absent
+            && callee.qualifier().is_none()
+            && !self.body_may_bind(bare)
+            && let Some(answer) = (self.helper_answer)(bare)
+        {
+            return match answer {
+                HelperAnswer::Argument => *part,
+                HelperAnswer::Wrapped => self.container([*part]),
+            };
         }
         // #16006: a helper or closure that receives the whole owner tuple may
         // answer from any field (`snd`, `|p| p.1`), so the kept component is
@@ -2370,8 +2432,87 @@ pub(in crate::analysis) fn helper_tuple_projection_masks_kept_component(
 /// path segment spelled the same) answers `false`. A helper that reads its
 /// parameter and still answers a constant is not recognised here.
 pub(in crate::analysis) fn helper_ignores_its_argument(source: &str, name: &str) -> bool {
-    let Some(parse) = parse_clean_source_file_memoized(source) else {
+    let Some((param, body)) = one_argument_helper(source, name) else {
         return false;
+    };
+    match param.pat() {
+        Some(ast::Pat::WildcardPat(_)) => true,
+        Some(ast::Pat::IdentPat(pattern))
+            if pattern.pat().is_none() && pattern.ref_token().is_none() =>
+        {
+            pattern
+                .name()
+                .is_some_and(|bound| !body_reads_name(&body, bound.text().trim_start_matches("r#")))
+        }
+        _ => false,
+    }
+}
+
+/// What a one-argument helper hands back, read from its body.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::analysis) enum HelperAnswer {
+    /// `fn ids(v: Vec<bool>) -> Vec<bool> { v }`.
+    Argument,
+    /// `fn wrap(v: bool) -> Result<bool, ()> { Ok(v) }`, or a list of it.
+    Wrapped,
+}
+
+/// #20329: the answer of the only `fn name` in `source`, when its body is one
+/// expression: the parameter (awaited or not), or `Some`, `Ok`, `Err`, an array
+/// or `vec!` of it. A body that chooses the variant from the value
+/// (`if v { Some(v) } else { None }`) answers `None`, since the shape shows the
+/// value there.
+pub(in crate::analysis) fn helper_answer(source: &str, name: &str) -> Option<HelperAnswer> {
+    let (param, body) = one_argument_helper(source, name)?;
+    let Some(ast::Pat::IdentPat(pattern)) = param.pat() else {
+        return None;
+    };
+    let bound = pattern.name()?.text().to_string();
+    let is_param = |expr: &ast::Expr| {
+        let expr = match expr {
+            ast::Expr::AwaitExpr(awaited) => awaited.expr(),
+            other => Some(other.clone()),
+        };
+        matches!(expr, Some(ast::Expr::PathExpr(path)) if path.syntax().text() == bound.as_str())
+    };
+    if body.statements().next().is_some() {
+        return None;
+    }
+    let tail = body.tail_expr()?;
+    if is_param(&tail) {
+        return Some(HelperAnswer::Argument);
+    }
+    let held: Vec<ast::Expr> = match &tail {
+        ast::Expr::CallExpr(call)
+            if call.expr().is_some_and(|callee| {
+                let callee = callee.syntax().text();
+                callee == "Some" || callee == "Ok" || callee == "Err"
+            }) =>
+        {
+            call.arg_list()?.args().collect()
+        }
+        ast::Expr::ArrayExpr(array) => array.exprs().collect(),
+        ast::Expr::MacroExpr(call) => {
+            let call = call.macro_call()?;
+            if call.path()?.syntax().text() != "vec" {
+                return None;
+            }
+            macro_arguments(&call)?
+                .iter()
+                .map(|argument| parse_expression(argument))
+                .collect::<Option<_>>()?
+        }
+        _ => return None,
+    };
+    matches!(held.as_slice(), [only] if is_param(only)).then_some(HelperAnswer::Wrapped)
+}
+
+/// The parameter and body of the one-argument free `fn name` that a bare call
+/// `name(..)` in `source` runs, when nothing else in the file may supply the
+/// name.
+fn one_argument_helper(source: &str, name: &str) -> Option<(ast::Param, ast::BlockExpr)> {
+    let Some(parse) = parse_clean_source_file_memoized(source) else {
+        return None;
     };
     let tree = parse.tree();
     let mut helpers = tree
@@ -2383,7 +2524,7 @@ pub(in crate::analysis) fn helper_ignores_its_argument(source: &str, name: &str)
                 .is_some_and(|bound| bound.text().trim_start_matches("r#") == name)
         });
     let (Some(helper), None) = (helpers.next(), helpers.next()) else {
-        return false;
+        return None;
     };
     // #17066 review: a `use` that binds the name (`use crate::fwd::ignore;`,
     // `use x::y as ignore;`) may be what the test calls, with the declared
@@ -2406,7 +2547,7 @@ pub(in crate::analysis) fn helper_ignores_its_argument(source: &str, name: &str)
                 }
         })
     {
-        return false;
+        return None;
     }
     // #17276: a glob import may bring a forwarding `name` from another file
     // while the declared helper sits unused in some other module. Only
@@ -2419,39 +2560,29 @@ pub(in crate::analysis) fn helper_ignores_its_argument(source: &str, name: &str)
         .filter_map(ast::UseTree::cast)
         .any(|leaf| leaf.star_token().is_some() && !same_file_super_glob(&leaf))
     {
-        return false;
+        return None;
     }
     if helper
         .syntax()
         .parent()
         .is_some_and(|parent| ast::AssocItemList::can_cast(parent.kind()))
     {
-        return false;
+        return None;
     }
     let Some(params) = helper.param_list() else {
-        return false;
+        return None;
     };
     if params.self_param().is_some() {
-        return false;
+        return None;
     }
     let mut each = params.params();
     let (Some(param), None) = (each.next(), each.next()) else {
-        return false;
+        return None;
     };
     let Some(body) = helper.body() else {
-        return false;
+        return None;
     };
-    match param.pat() {
-        Some(ast::Pat::WildcardPat(_)) => true,
-        Some(ast::Pat::IdentPat(pattern))
-            if pattern.pat().is_none() && pattern.ref_token().is_none() =>
-        {
-            pattern
-                .name()
-                .is_some_and(|bound| !body_reads_name(&body, bound.text().trim_start_matches("r#")))
-        }
-        _ => false,
-    }
+    Some((param, body))
 }
 
 /// [`Reader::body_may_bind`] over the test body text.

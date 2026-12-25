@@ -2217,6 +2217,24 @@ impl ClassifiedProbeEvidence {
                                 &assertion.text,
                             )
                         })
+                        // #20329: the assertion reads only the shape of what
+                        // the file's own helper builds around the value.
+                        || context
+                            .owner_fn
+                            .zip(context.index.files().get(&test.file))
+                            .is_some_and(|(owner, facts)| {
+                                crate::analysis::classify::owner_value_masked_by_wrapping_helper(
+                                    test,
+                                    assertion,
+                                    &owner.name,
+                                    &|name| {
+                                        crate::analysis::classify::helper_answer(
+                                            facts.data().source.as_ref(),
+                                            name,
+                                        )
+                                    },
+                                )
+                            })
                 },
                 asserted_operand_separates_change: &|test, assertion| {
                     context
