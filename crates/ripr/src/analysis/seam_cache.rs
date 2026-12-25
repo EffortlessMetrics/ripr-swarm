@@ -5537,6 +5537,9 @@ mod tests;
 #[cfg(test)]
 mod generation_transition_tests;
 
+#[cfg(test)]
+mod key_match_tests;
+
 /// #7047: after a successful file-fact store, prune sibling schema directories
 /// that this build can never serve. Kept at the end of the file so the tests
 /// stay away from open-PR hunks around the generation-pin table.
