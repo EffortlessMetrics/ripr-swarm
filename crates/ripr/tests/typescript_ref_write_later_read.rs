@@ -1,0 +1,374 @@
+//! A write to an owner-local Vue ref is credited only by a test that reads the
+//! ref after the write ran (#21299).
+
+use serde_json::Value;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Workspace(PathBuf);
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String> {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
+    }
+    fs::write(&path, contents).map_err(|error| format!("write {}: {error}", path.display()))
+}
+
+/// A whole-file unified diff of one contiguous edit in `src/m.ts`.
+fn diff(old: &str, new: &str) -> Result<String, String> {
+    let old_lines: Vec<&str> = old.lines().collect();
+    let new_lines: Vec<&str> = new.lines().collect();
+    if old_lines == new_lines {
+        return Err("the seeded change must differ".to_string());
+    }
+    let before = old_lines
+        .iter()
+        .zip(&new_lines)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let after = old_lines[before..]
+        .iter()
+        .rev()
+        .zip(new_lines[before..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut out = format!(
+        "diff --git a/src/m.ts b/src/m.ts\n--- a/src/m.ts\n+++ b/src/m.ts\n@@ -1,{} +1,{} @@\n",
+        old_lines.len(),
+        new_lines.len()
+    );
+    let rows = [
+        (' ', &old_lines[..before]),
+        ('-', &old_lines[before..old_lines.len() - after]),
+        ('+', &new_lines[before..new_lines.len() - after]),
+        (' ', &old_lines[old_lines.len() - after..]),
+    ];
+    for (mark, lines) in rows {
+        for line in lines {
+            out.push_str(&format!("{mark}{line}\n"));
+        }
+    }
+    Ok(out)
+}
+
+/// The one finding for replacing `from` with `to` in `owner`.
+fn finding(owner: &str, from: &str, to: &str, test_file: &str) -> Result<Value, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    if owner.matches(from).count() != 1 {
+        return Err(format!("`{from}` must occur once in the owner"));
+    }
+    let new = owner.replacen(from, to, 1);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-ts-returned-member-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir(&root).map_err(|error| format!("mkdir {}: {error}", root.display()))?;
+    let workspace = Workspace(root);
+    let root = &workspace.0;
+    write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
+    write_file(
+        root,
+        "package.json",
+        r#"{"type":"module","devDependencies":{"vitest":"*","react":"*","vue":"*"}}"#,
+    )?;
+    write_file(root, "src/m.ts", &new)?;
+    write_file(root, "test/m.test.ts", test_file)?;
+    write_file(root, "change.diff", &diff(owner, &new)?)?;
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args(["check", "--quiet", "--format", "json", "--root"])
+        .arg(root)
+        .arg("--diff")
+        .arg(root.join("change.diff"))
+        .output()
+        .map_err(|error| format!("spawn ripr check: {error}"))?;
+    if !output.status.success() {
+        return Err(format!("ripr check exited {}", output.status));
+    }
+    let report: Value =
+        serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
+    let findings = report["findings"]
+        .as_array()
+        .ok_or_else(|| format!("missing findings: {report}"))?;
+    match findings.as_slice() {
+        [finding] => Ok(finding.clone()),
+        _ => Err(format!("expected one finding: {report}")),
+    }
+}
+
+/// One row: what it shows, the owner, the edit, and the test file.
+struct Row<'a> {
+    name: &'a str,
+    owner: String,
+    from: &'a str,
+    to: &'a str,
+    test: String,
+}
+
+fn check(rows: &[Row<'_>], class: &str) -> Result<(), String> {
+    let mut wrong = Vec::new();
+    for row in rows {
+        let finding = finding(&row.owner, row.from, row.to, &row.test)
+            .map_err(|error| format!("{}: {error}", row.name))?;
+        // Fixture construction: a related test with an exact assertion is
+        // what makes the ladder credit each of these rows.
+        if finding["related_tests"][0]["oracle_strength"] != "strong" {
+            return Err(format!("{}: no exact assertion: {finding}", row.name));
+        }
+        if finding["classification"] != class {
+            wrong.push(format!(
+                "{}: {} {}",
+                row.name, finding["classification"], finding["missing"]
+            ));
+        }
+    }
+    if wrong.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("expected {class}:\n{}", wrong.join("\n")))
+    }
+}
+
+const SIDEBAR: &str = r#"import { computed, ref } from 'vue'
+
+export function useSidebar(query: { value: string }) {
+  const drawer = ref(false)
+  const sidebar = computed<boolean>({
+    get: () => (query.value ? query.value === 'true' : drawer.value),
+    set: (value: boolean) => {
+      drawer.value = value
+    },
+  })
+
+  function toggle() {
+    const value = !sidebar.value
+    sidebar.value = value
+    query.value = String(value)
+  }
+
+  return { sidebar, toggle }
+}
+"#;
+
+const SETTER_WRITE: &str = "      drawer.value = value\n";
+const TOGGLE_WRITE: &str = "    sidebar.value = value\n";
+
+const COUNT: &str = r#"import { ref } from 'vue'
+
+export function useCount(log: string[]) {
+  const count = ref(0)
+  const log_ = log
+  const bump = () => {
+    const next = 2
+    count.value = next
+    log_.push('bump')
+  }
+  return { count, bump }
+}
+"#;
+
+const COUNT_WRITE: &str = "    count.value = next\n";
+const COUNT_EDIT: &str = "";
+
+fn sidebar_test(body: &str) -> String {
+    format!(
+        "import {{ expect, test }} from 'vitest'\nimport {{ useSidebar }} from '../src/m'\n\ntest('reads the query', () => {{\n  expect(useSidebar({{ value: 'true' }}).sidebar.value).toBe(true)\n}})\n\n{body}"
+    )
+}
+
+fn toggle_test(body: &str) -> String {
+    sidebar_test(&format!("test('toggles', () => {{\n{body}}})\n"))
+}
+
+fn count_test(body: &str) -> String {
+    format!(
+        "import {{ expect, test, vi, waitFor }} from 'vitest'\nimport {{ watch }} from 'vue'\nimport {{ useCount }} from '../src/m'\n\ntest('starts at zero', () => {{\n  expect(useCount([]).count.value).toBe(0)\n}})\n\ntest('logs', () => {{\n  const log: string[] = []\n{body}  expect(log.length).toBe(1)\n}})\n"
+    )
+}
+
+fn row<'a>(name: &'a str, owner: &str, from: &'a str, to: &'a str, test: String) -> Row<'a> {
+    Row {
+        name,
+        owner: owner.to_string(),
+        from,
+        to,
+        test,
+    }
+}
+
+const TOGGLES_ONLY: &str = "  const query = { value: 'false' }\n  const { toggle } = useSidebar(query)\n  toggle()\n  expect(query.value).toBe('true')\n";
+
+#[test]
+fn a_write_no_test_reads_afterwards_is_not_observed() -> Result<(), String> {
+    check(
+        &[
+            row(
+                "through the setter, deleted",
+                SIDEBAR,
+                SETTER_WRITE,
+                "",
+                toggle_test(TOGGLES_ONLY),
+            ),
+            row(
+                "through the computed, deleted",
+                SIDEBAR,
+                TOGGLE_WRITE,
+                "",
+                toggle_test(TOGGLES_ONLY),
+            ),
+            row(
+                "read only before the write",
+                SIDEBAR,
+                TOGGLE_WRITE,
+                "    sidebar.value = !value\n",
+                toggle_test(
+                    "  const query = { value: 'false' }\n  const state = useSidebar(query)\n  expect(state.sidebar.value).toBe(false)\n  state.toggle()\n  expect(query.value).toBe('true')\n",
+                ),
+            ),
+            row(
+                "an auto-imported ref",
+                &SIDEBAR.replace("import { computed, ref } from 'vue'\n\n", ""),
+                SETTER_WRITE,
+                "",
+                toggle_test(TOGGLES_ONLY),
+            ),
+            row(
+                "a deleted write to a plain ref",
+                COUNT,
+                COUNT_WRITE,
+                COUNT_EDIT,
+                count_test(
+                    "  const { count, bump } = useCount(log)\n  expect(count.value).toBe(0)\n  bump()\n",
+                ),
+            ),
+        ],
+        "weakly_exposed",
+    )
+}
+
+#[test]
+fn a_test_that_may_read_the_ref_afterwards_keeps_its_credit() -> Result<(), String> {
+    let count = |name: &'static str, body: &str| {
+        row(name, COUNT, COUNT_WRITE, COUNT_EDIT, count_test(body))
+    };
+    let owner = |name: &'static str, from: &str, to: &str| {
+        row(
+            name,
+            &COUNT.replace(from, to),
+            COUNT_WRITE,
+            COUNT_EDIT,
+            count_test("  const { bump } = useCount(log)\n  bump()\n"),
+        )
+    };
+    check(
+        &[
+            row(
+                "read after the toggle",
+                SIDEBAR,
+                TOGGLE_WRITE,
+                "",
+                toggle_test(
+                    "  const query = { value: '' }\n  const { sidebar, toggle } = useSidebar(query)\n  toggle()\n  query.value = ''\n  expect(sidebar.value).toBe(true)\n",
+                ),
+            ),
+            row(
+                "read by a second toggle",
+                SIDEBAR,
+                TOGGLE_WRITE,
+                "",
+                toggle_test(
+                    "  const query = { value: 'false' }\n  const { toggle } = useSidebar(query)\n  toggle()\n  toggle()\n  expect(query.value).toBe('false')\n",
+                ),
+            ),
+            row(
+                "written by the test, then read",
+                SIDEBAR,
+                SETTER_WRITE,
+                "",
+                toggle_test(
+                    "  const { sidebar } = useSidebar({ value: '' })\n  sidebar.value = true\n  expect(sidebar.value).toBe(true)\n",
+                ),
+            ),
+            count(
+                "read after the call",
+                "  const { count, bump } = useCount(log)\n  bump()\n  expect(count.value).toBe(2)\n",
+            ),
+            count(
+                "read through the result",
+                "  const state = useCount(log)\n  state.bump()\n  expect(state.count.value).toBe(2)\n",
+            ),
+            count(
+                "the ref itself is handed on",
+                "  const { count, bump } = useCount(log)\n  const seen = count\n  bump()\n  expect(seen.value).toBe(2)\n",
+            ),
+            count(
+                "a watcher",
+                "  const { count, bump } = useCount(log)\n  watch(() => count.value, vi.fn(), { flush: 'sync' })\n  bump()\n",
+            ),
+            count(
+                "a read in a callback",
+                "  const { count, bump } = useCount(log)\n  const read = () => count.value\n  bump()\n  expect(read()).toBe(2)\n",
+            ),
+            count(
+                "a loop",
+                "  const { count, bump } = useCount(log)\n  for (const total of [0, 2]) {\n    expect(count.value).toBe(total)\n    if (total === 0) bump()\n  }\n",
+            ),
+            owner(
+                "the closure reads the ref later",
+                "log_.push('bump')",
+                "log_.push(String(count.value))",
+            ),
+            owner(
+                "an owner watcher",
+                "  return { count",
+                "  watch(count, () => log_.push('seen'))\n  return { count",
+            ),
+            owner(
+                "a ref made from a value the caller holds",
+                "ref(0)",
+                "ref(log as any)",
+            ),
+            owner(
+                "the ref is handed on",
+                "  return { count",
+                "  log_.concat(count as any)\n  return { count",
+            ),
+            row(
+                "a helper runs the owner",
+                COUNT,
+                COUNT_WRITE,
+                COUNT_EDIT,
+                format!(
+                    "{}\nfunction total() {{\n  const state = useCount([])\n  state.bump()\n  return state.count.value\n}}\n\ntest('counts', () => {{\n  expect(total()).toBe(2)\n}})\n",
+                    count_test("  const { bump } = useCount(log)\n  bump()\n")
+                ),
+            ),
+        ],
+        "exposed",
+    )
+}
+
+#[test]
+fn the_missing_line_names_the_call_and_the_member_to_read() -> Result<(), String> {
+    let finding = finding(SIDEBAR, TOGGLE_WRITE, "", &toggle_test(TOGGLES_ONLY))?;
+    let missing = finding["missing"].to_string();
+    for part in [
+        "only writes `sidebar`",
+        "Assert `sidebar` after the call to `toggle`.",
+    ] {
+        if !missing.contains(part) {
+            return Err(format!("missing `{part}`: {missing}"));
+        }
+    }
+    Ok(())
+}
