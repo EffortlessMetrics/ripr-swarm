@@ -113,7 +113,7 @@ impl Custody {
                 return Err("--output-dir configuration drifted during loading".into());
             }
         }
-        if config.perl().producer().is_some() {
+        if config.active_perl_producer().is_some() {
             return Err("--output-dir does not support configured Perl producers; pass explicit --perl-facts instead".into());
         }
         let suppression = self.root.join(config.suppressions().path());
