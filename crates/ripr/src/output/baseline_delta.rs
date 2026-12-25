@@ -1779,7 +1779,7 @@ pub(super) fn absence_not_evaluated_reason(
     analysis_scope: &PreparedAnalysisScope<'_>,
     entry_path: Option<&str>,
 ) -> Option<String> {
-    absence_reason(analysis_scope, entry_path, PolicyOmissions::Refuse)
+    absence_reason(analysis_scope, entry_path, PolicyOmissions::Refuse, None)
 }
 
 /// [`absence_not_evaluated_reason`] for a posted inline comment whose gap the
@@ -1792,17 +1792,46 @@ pub(super) fn absence_not_evaluated_reason(
 /// seam is judged, found not actionable, and counted in `omitted_by_policy`;
 /// refusing on that count would refuse every fixed gap. So the count must be
 /// disclosed but may be above zero, provided none of those omissions is one
-/// ripr could not judge (`static_limited_omitted_seams`, #14082). Every other
+/// ripr could not judge (`static_limited_omitted_seams`, #14082) in the
+/// function the comment sits in. That count covers the whole diff scope, so
+/// when it is above zero `comment_line` must be inside a function the producer
+/// lists in `fully_judged_changed_functions` (#20321); a scope without that
+/// list cannot say which seam was unjudged and keeps the comment. Every other
 /// condition is shared.
 pub(super) fn reported_gap_absence_not_evaluated_reason(
     analysis_scope: &PreparedAnalysisScope<'_>,
     comment_path: &str,
+    comment_line: u64,
 ) -> Option<String> {
     absence_reason(
         analysis_scope,
         Some(comment_path),
         PolicyOmissions::AllowJudged,
+        Some(comment_line),
     )
+}
+
+/// Whether the scope lists `path:line` inside a changed function in which
+/// ripr judged every seam (#20321). A missing or malformed list says no.
+fn in_fully_judged_function(scope: &Value, path: Option<&str>, line: Option<u64>) -> bool {
+    let (Some(path), Some(line), Some(functions)) = (
+        path.map(normalize_scope_path),
+        line.filter(|line| *line > 0),
+        scope
+            .get("fully_judged_changed_functions")
+            .and_then(Value::as_array),
+    ) else {
+        return false;
+    };
+    functions.iter().any(|function| {
+        let bound = |key: &str| function.get(key).and_then(Value::as_u64);
+        function
+            .get("file")
+            .and_then(Value::as_str)
+            .is_some_and(|file| normalize_scope_path(file) == path)
+            && bound("start_line").is_some_and(|start| 0 < start && start <= line)
+            && bound("end_line").is_some_and(|end| line <= end)
+    })
 }
 
 /// How [`absence_reason`] reads `analysis_scope.omitted_by_policy`.
@@ -1811,7 +1840,8 @@ enum PolicyOmissions {
     /// Any policy omission leaves absence unexplained.
     Refuse,
     /// Omissions ripr judged (configured off, not a gap) are allowed; ones it
-    /// could not judge are not.
+    /// could not judge are allowed only when they sit outside the comment's
+    /// own function.
     AllowJudged,
 }
 
@@ -1819,6 +1849,7 @@ fn absence_reason(
     analysis_scope: &PreparedAnalysisScope<'_>,
     entry_path: Option<&str>,
     policy_omissions: PolicyOmissions,
+    comment_line: Option<u64>,
 ) -> Option<String> {
     let Some(scope) = analysis_scope.scope.filter(|scope| scope.is_object()) else {
         return Some(
@@ -1936,9 +1967,10 @@ fn absence_reason(
     if policy_omissions == PolicyOmissions::AllowJudged {
         match scope.get("static_limited_omitted_seams").map(Value::as_u64) {
             None | Some(Some(0)) => {}
+            Some(Some(_)) if in_fully_judged_function(scope, entry_path, comment_line) => {}
             Some(_) => {
                 return Some(
-                    "the current analysis withheld changed seams it could not judge (`static_limited_omitted_seams`), so absence is not evidence of resolution"
+                    "the current analysis withheld seams it could not judge (`static_limited_omitted_seams`) and does not list this line in a fully judged changed function, so absence is not evidence of resolution"
                         .to_string(),
                 );
             }

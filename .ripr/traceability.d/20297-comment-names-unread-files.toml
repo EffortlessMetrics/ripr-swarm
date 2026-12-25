@@ -1,0 +1,9 @@
+# The review digest names the changed files a finished analysis did not read (#20297).
+[[extend]]
+id = "RIPR-SPEC-0025"
+tests = [
+  "crates/ripr/src/output/review_comments/digest/unread_files_tests.rs::files_in_other_languages_are_named_with_what_to_do",
+  "crates/ripr/src/output/review_comments/digest/unread_files_tests.rs::javascript_files_name_the_setting_that_reads_them",
+  "crates/ripr/src/output/review_comments/digest/unread_files_tests.rs::any_other_reason_keeps_the_general_note",
+]
+code = ["crates/ripr/src/output/review_comments/digest/unread_files.rs"]

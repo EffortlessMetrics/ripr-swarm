@@ -165,13 +165,9 @@ fn render_body(
         body.push_str("RIPR found no weak-evidence spots on the changed lines of this revision (static, advisory; not a statement that the tests are sufficient).\n");
     }
     if !rows.is_empty() {
-        let spots = if total == 1 {
-            "1 changed-behavior spot".to_string()
-        } else {
-            format!("{total} changed-behavior spots")
-        };
         body.push_str(&format!(
-            "{spots} where the tests may not notice a wrong result.\n\n"
+            "{} where the tests may not notice a wrong result.\n\n",
+            digest.changed_spots()
         ));
         body.push_str("| Where | Changed code | What the tests may miss |\n| --- | --- | --- |\n");
         for row in rows.iter().take(MAX_ROWS) {
@@ -197,6 +193,28 @@ fn render_body(
         {
             body.push_str(&format!("\nStart the top repair: `{command}`\n"));
         }
+    }
+    // Cards with no test to suggest are counted apart from the weak spots
+    // and never given a "what the tests may miss" cell (#20318).
+    for (index, group) in digest.no_suggestion_groups().iter().enumerate() {
+        let (file, line) = crate::output::review_comments::digest::row_location(group.first);
+        let place = format!("{}:{line}", clean(&file));
+        let lead = if rows.is_empty() && index == 0 {
+            ""
+        } else {
+            "\n"
+        };
+        let step = group.next_step(code);
+        let mut letters = step.chars();
+        let step = letters.next().map_or_else(String::new, |first| {
+            format!("{}{}", first.to_ascii_uppercase(), letters.as_str())
+        });
+        body.push_str(&format!(
+            "{lead}{}. First: {} — {}. {step}\n",
+            group.count,
+            code(&place),
+            changed_code(group.first)
+        ));
     }
     if let Some(context) = digest.context_note() {
         body.push_str(&format!("\n{context}\n"));

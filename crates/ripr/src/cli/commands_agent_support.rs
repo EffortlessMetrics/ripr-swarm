@@ -498,7 +498,10 @@ pub(super) fn agent_brief_owner_attribution_for_lines(
     let project = |owners: Vec<analysis::ChangedLineOwner>| {
         owners
             .into_iter()
-            .map(|owner| AgentBriefChangedOwner::new(owner.file, owner.line, owner.owner))
+            .map(|owner| {
+                AgentBriefChangedOwner::new(owner.file, owner.line, owner.owner)
+                    .with_owner_lines(owner.owner_lines)
+            })
             .collect::<Vec<_>>()
     };
     AgentBriefOwnerAttribution {

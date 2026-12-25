@@ -1,0 +1,8 @@
+# Files in another language do not withhold the Rust repair start (#20297).
+[[extend]]
+id = "RIPR-SPEC-0025"
+tests = [
+  "crates/ripr/tests/first_pr_other_language_files.rs::a_go_file_beside_a_rust_gap_does_not_block_the_repair_start",
+  "crates/ripr/tests/first_pr_other_language_files.rs::a_go_file_is_never_covered_by_a_clean_rust_result",
+]
+code = ["crates/ripr/src/output/first_pr/review_cards.rs"]
