@@ -1,0 +1,627 @@
+//! A bounded run of one React Testing Library test, read from source.
+//!
+//! The run works out what a small function component renders for the props the
+//! test itself passes, and answers the test's queries and matchers. It
+//! starts no process and reads no file but the ones it is given. Everything
+//! outside the modeled subset stops the run without an answer, and so does
+//! the work limit, so a caller learns "passes", "fails" or nothing.
+
+mod dom;
+mod eval;
+mod library;
+mod react;
+mod value;
+
+use super::super::types::TypeScriptTest;
+use oxc_allocator::Allocator;
+use oxc_ast::ast::*;
+use oxc_span::GetSpan;
+use react::PageElement;
+use std::cell::RefCell;
+use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
+use value::*;
+
+/// Expressions, calls and rendered values of one run.
+const MAX_STEPS: usize = 20_000;
+const MAX_CALL_DEPTH: usize = 64;
+
+/// Tests read for one changed line; a line with more related tests is left
+/// alone.
+const MAX_TESTS: usize = 16;
+
+/// One source file of the run.
+#[derive(Clone)]
+struct RunSource {
+    /// Path from the workspace root.
+    file: PathBuf,
+    source: String,
+}
+
+/// Whether one test passes on the old and on the new version of a line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RenderOutcome {
+    pub(crate) passes_before: bool,
+    pub(crate) passes_after: bool,
+}
+
+/// The outcome of every test on the component before and after one replaced
+/// line, or `None` when any of them leaves the modeled subset.
+pub(crate) fn outcomes(
+    root: &Path,
+    component: &Path,
+    (line, old_text, new_text): (usize, &str, &str),
+    tests: &[&TypeScriptTest],
+) -> Option<Vec<RenderOutcome>> {
+    let renders = |test: &&TypeScriptTest| test.body_text.contains("render(");
+    if tests.is_empty() || tests.len() > MAX_TESTS || !tests.iter().all(renders) {
+        return None;
+    }
+    let after = read_run_source(root, component)?;
+    let before = RunSource {
+        file: after.file.clone(),
+        source: with_line(&after.source, line, new_text, old_text)?,
+    };
+    tests
+        .iter()
+        .map(|test| {
+            let test_source = read_run_source(root, &test.file)?;
+            Some(RenderOutcome {
+                passes_after: passes(&after, &test_source, test.line)?,
+                passes_before: passes(&before, &test_source, test.line)?,
+            })
+        })
+        .collect()
+}
+
+fn read_run_source(root: &Path, file: &Path) -> Option<RunSource> {
+    let path = root.join(file);
+    let size = std::fs::metadata(&path).ok()?.len();
+    if size > super::super::bounded_read::MAX_WITNESS_SOURCE_BYTES {
+        return None;
+    }
+    let source = super::super::bounded_read::normalize_crlf(super::super::read_source_text(&path)?);
+    if super::super::parse::nesting_over_budget(&source, true).is_some() {
+        return None;
+    }
+    Some(RunSource {
+        file: file.to_path_buf(),
+        source,
+    })
+}
+
+/// `source` with line `line` put back to `old_text`; `None` when the line on
+/// disk is not `new_text`.
+fn with_line(source: &str, line: usize, new_text: &str, old_text: &str) -> Option<String> {
+    let index = line.checked_sub(1)?;
+    let mut lines: Vec<&str> = source.split('\n').collect();
+    let held = lines.get_mut(index)?;
+    if held.trim_end() != new_text.trim_end() {
+        return None;
+    }
+    *held = old_text.trim_end_matches('\r');
+    Some(lines.join("\n"))
+}
+
+fn passes(component: &RunSource, test: &RunSource, test_line: usize) -> Option<bool> {
+    let (component, given) = (component.clone(), test.clone());
+    super::super::parse::parse_on_worker(&test.file, &test.source, move |_, _, allocator| {
+        run_test(&component, &given, test_line, allocator).ok()
+    })
+    .ok()
+    .flatten()
+}
+
+struct Module<'a> {
+    file: PathBuf,
+    program: &'a Program<'a>,
+    source: &'a str,
+    scope: Scope<'a>,
+    /// Module bindings being evaluated, to stop at a cycle.
+    pending: Vec<&'a str>,
+}
+
+struct Machine<'a> {
+    modules: Vec<Module<'a>>,
+    /// The containers `render` added to the page.
+    page: Vec<PageElement<'a>>,
+    steps: usize,
+    depth: usize,
+    /// The next call is the test callback, which may be `async`.
+    entering_test: bool,
+    asserted: bool,
+    /// Every scope of the run. A function and the scope that names it hold
+    /// each other, so the run empties them all when it ends.
+    scopes: Vec<Scope<'a>>,
+}
+
+impl Drop for Machine<'_> {
+    fn drop(&mut self) {
+        let modules = self.modules.iter().map(|module| &module.scope);
+        for scope in self.scopes.iter().chain(modules) {
+            scope.names.borrow_mut().clear();
+        }
+    }
+}
+
+/// Whether the test registered at `test_line` of `test` passes with the
+/// component file as given. `Err` names what stopped the run.
+fn run_test(
+    component: &RunSource,
+    test: &RunSource,
+    test_line: usize,
+    allocator: &Allocator,
+) -> Result<bool, &'static str> {
+    let outcome = (|| {
+        let mut machine = Machine {
+            modules: Vec::new(),
+            page: Vec::new(),
+            steps: 0,
+            depth: 0,
+            entering_test: false,
+            asserted: false,
+            scopes: Vec::new(),
+        };
+        for given in [test, component] {
+            let module = load(given, machine.modules.len(), allocator)?;
+            machine.modules.push(module);
+        }
+        machine.run(test_line)?;
+        Ok(machine.asserted)
+    })();
+    match outcome {
+        Ok(true) => Ok(true),
+        Ok(false) => Err("no assertion ran"),
+        Err(Stop::Thrown) => Ok(false),
+        Err(Stop::Unknown(why)) => Err(why),
+    }
+}
+
+fn load<'a>(given: &RunSource, index: usize, allocator: &'a Allocator) -> Run<Module<'a>> {
+    let source: &'a str = allocator.alloc_str(&given.source);
+    let parsed = oxc_parser::Parser::new(
+        allocator,
+        source,
+        super::super::source_type_for(&given.file),
+    )
+    .parse();
+    if parsed.panicked || !parsed.errors.is_empty() {
+        return unknown("parse error");
+    }
+    let program: &'a Program<'a> = allocator.alloc(parsed.program);
+    Ok(Module {
+        file: given.file.clone(),
+        program,
+        source,
+        scope: Rc::new(ScopeData {
+            names: RefCell::new(Vec::new()),
+            parent: None,
+            module: index,
+        }),
+        pending: Vec::new(),
+    })
+}
+
+fn call_name<'b>(call: &'b CallExpression<'_>) -> Option<&'b str> {
+    match &call.callee {
+        Expression::Identifier(name) => Some(name.name.as_str()),
+        _ => None,
+    }
+}
+
+fn callback<'a>(call: &'a CallExpression<'a>, at: usize) -> Option<&'a Expression<'a>> {
+    call.arguments
+        .get(at)
+        .and_then(Argument::as_expression)
+        .map(unwrapped)
+}
+
+fn body_of<'a>(function: &'a Expression<'a>) -> Option<&'a [Statement<'a>]> {
+    match function {
+        Expression::ArrowFunctionExpression(arrow) if !arrow.expression => {
+            Some(&arrow.body.statements)
+        }
+        Expression::FunctionExpression(function) => function
+            .body
+            .as_ref()
+            .map(|body| body.statements.as_slice()),
+        _ => None,
+    }
+}
+
+impl<'a> Machine<'a> {
+    fn step(&mut self) -> Run<()> {
+        self.steps += 1;
+        if self.steps > MAX_STEPS {
+            return unknown("work limit");
+        }
+        Ok(())
+    }
+
+    fn child_scope(&mut self, parent: &Scope<'a>) -> Scope<'a> {
+        let scope = Rc::new(ScopeData {
+            names: RefCell::new(Vec::new()),
+            parent: Some(Rc::clone(parent)),
+            module: parent.module,
+        });
+        self.scopes.push(Rc::clone(&scope));
+        scope
+    }
+
+    fn module_source(&self, scope: &Scope<'a>) -> &'a str {
+        self.modules
+            .get(scope.module)
+            .map_or("", |module| module.source)
+    }
+
+    fn run(&mut self, test_line: usize) -> Run<()> {
+        let Some(module) = self.modules.first() else {
+            return unknown("test file");
+        };
+        let (program, source, scope) = (module.program, module.source, Rc::clone(&module.scope));
+        for marker in [
+            ".mock(",
+            ".doMock(",
+            ".unmock(",
+            ".spyOn(",
+            "stubGlobal",
+            "stubEnv",
+            "Timers",
+            "globalThis",
+            "window.",
+            "document",
+            "localStorage",
+            "sessionStorage",
+            "configure(",
+            "expect.extend",
+        ] {
+            if source.contains(marker) {
+                return unknown("test file changes its environment");
+            }
+        }
+        let at = source
+            .split_inclusive('\n')
+            .take(test_line.saturating_sub(1))
+            .map(str::len)
+            .sum::<usize>();
+        let line_end = source
+            .get(at..)
+            .and_then(|rest| rest.find('\n'))
+            .map_or(source.len(), |end| at + end);
+        self.suite(&program.body, &scope, at as u32, line_end as u32, true)
+    }
+
+    /// Run the hooks and declarations around the test, then the test itself.
+    fn suite(
+        &mut self,
+        statements: &'a [Statement<'a>],
+        scope: &Scope<'a>,
+        at: u32,
+        line_end: u32,
+        top: bool,
+    ) -> Run<()> {
+        let mut inner = None;
+        for statement in statements {
+            match statement {
+                Statement::ExpressionStatement(expression) => {
+                    let Expression::CallExpression(call) = &expression.expression else {
+                        return unknown("suite statement");
+                    };
+                    let name = call_name(call);
+                    match name {
+                        Some("beforeEach" | "beforeAll") => {
+                            let Some(hook) = callback(call, 0) else {
+                                return unknown("suite hook");
+                            };
+                            let hook = self.eval(hook, scope)?;
+                            self.entering_test = true;
+                            self.call(&hook, Vec::new())?;
+                        }
+                        Some("it" | "test") if (at..=line_end).contains(&call.span.start) => {
+                            inner = Some((*call).as_ref());
+                        }
+                        Some("describe") if call.span.start <= at && at < call.span.end => {
+                            inner = Some((*call).as_ref());
+                        }
+                        Some("it" | "test" | "describe" | "afterEach" | "afterAll") => {}
+                        _ => {
+                            // `it.each(..)(..)` and the like: another test.
+                            let written = call.span.source_text(self.module_source(scope));
+                            if !["it.", "test.", "describe."]
+                                .iter()
+                                .any(|other| written.starts_with(other))
+                            {
+                                return unknown("suite call");
+                            }
+                        }
+                    }
+                }
+                // Top-level names are read on use.
+                _ if top => {}
+                Statement::VariableDeclaration(_) | Statement::FunctionDeclaration(_) => {
+                    let one = std::slice::from_ref(statement);
+                    self.block(one, scope)?;
+                }
+                Statement::TSTypeAliasDeclaration(_)
+                | Statement::TSInterfaceDeclaration(_)
+                | Statement::EmptyStatement(_) => {}
+                _ => return unknown("suite statement"),
+            }
+        }
+        let Some(call) = inner else {
+            return unknown("test not found");
+        };
+        if call.arguments.len() != 2 {
+            return unknown("test options");
+        }
+        let Some(function) = callback(call, 1) else {
+            return unknown("test callback");
+        };
+        if call_name(call) == Some("describe") {
+            let Some(body) = body_of(function) else {
+                return unknown("suite callback");
+            };
+            let scope = self.child_scope(scope);
+            return self.suite(body, &scope, at, line_end, false);
+        }
+        let test = self.eval(function, scope)?;
+        self.entering_test = true;
+        self.call(&test, Vec::new())?;
+        Ok(())
+    }
+
+    /// The value of a name: a local, a module binding, an import, a global.
+    fn read_name(&mut self, name: &str, scope: &Scope<'a>) -> Run<Val<'a>> {
+        match scope.read(name) {
+            Some(value) => Ok(value),
+            None => self.module_value(scope.module, name),
+        }
+    }
+
+    fn module_value(&mut self, index: usize, name: &str) -> Run<Val<'a>> {
+        let Some(module) = self.modules.get(index) else {
+            return unknown("module");
+        };
+        let (program, scope) = (module.program, Rc::clone(&module.scope));
+        if let Some(value) = scope.read(name) {
+            return Ok(value);
+        }
+        for statement in &program.body {
+            match statement {
+                Statement::ImportDeclaration(import) => {
+                    if import.import_kind == ImportOrExportKind::Type {
+                        continue;
+                    }
+                    let from = import.source.value.as_str();
+                    for specifier in import.specifiers.iter().flatten() {
+                        let (local, imported) = match specifier {
+                            ImportDeclarationSpecifier::ImportSpecifier(one) => {
+                                (one.local.name.as_str(), one.imported.name().to_string())
+                            }
+                            ImportDeclarationSpecifier::ImportDefaultSpecifier(one) => {
+                                (one.local.name.as_str(), "default".to_string())
+                            }
+                            ImportDeclarationSpecifier::ImportNamespaceSpecifier(one) => {
+                                (one.local.name.as_str(), "*".to_string())
+                            }
+                        };
+                        if local == name {
+                            return self.imported(index, from, &imported);
+                        }
+                    }
+                }
+                Statement::ExportDefaultDeclaration(export) => {
+                    if let ExportDefaultDeclarationKind::FunctionDeclaration(function) =
+                        &export.declaration
+                        && let Some(value) = self.declared_function(function, name, &scope)?
+                    {
+                        return Ok(value);
+                    }
+                }
+                Statement::ExportNamedDeclaration(export) => {
+                    let found = match &export.declaration {
+                        Some(Declaration::FunctionDeclaration(function)) => {
+                            self.declared_function(function, name, &scope)?
+                        }
+                        Some(Declaration::VariableDeclaration(variables)) => {
+                            self.declared_variable(index, variables, name, &scope)?
+                        }
+                        _ => None,
+                    };
+                    if let Some(value) = found {
+                        return Ok(value);
+                    }
+                }
+                Statement::FunctionDeclaration(function) => {
+                    if let Some(value) = self.declared_function(function, name, &scope)? {
+                        return Ok(value);
+                    }
+                }
+                Statement::VariableDeclaration(variables) => {
+                    if let Some(value) = self.declared_variable(index, variables, name, &scope)? {
+                        return Ok(value);
+                    }
+                }
+                Statement::ClassDeclaration(class)
+                    if class.id.as_ref().is_some_and(|id| id.name == name) =>
+                {
+                    return unknown("class");
+                }
+                _ => {}
+            }
+        }
+        match library::global(name) {
+            Some(value) => Ok(value),
+            None => unknown("unresolved name"),
+        }
+    }
+
+    fn declared_function(
+        &mut self,
+        function: &'a Function<'a>,
+        name: &str,
+        scope: &Scope<'a>,
+    ) -> Run<Option<Val<'a>>> {
+        let Some(id) = function.id.as_ref().filter(|id| id.name == name) else {
+            return Ok(None);
+        };
+        if function.body.is_none() {
+            return Ok(None);
+        }
+        let value = self.function_value(function, scope)?;
+        scope.declare(id.name.as_str(), value.clone());
+        Ok(Some(value))
+    }
+
+    fn declared_variable(
+        &mut self,
+        index: usize,
+        variables: &'a VariableDeclaration<'a>,
+        name: &str,
+        scope: &Scope<'a>,
+    ) -> Run<Option<Val<'a>>> {
+        for declarator in &variables.declarations {
+            let BindingPattern::BindingIdentifier(id) = &declarator.id else {
+                if declarator
+                    .id
+                    .span()
+                    .source_text(self.module_source(scope))
+                    .contains(name)
+                {
+                    return unknown("module pattern");
+                }
+                continue;
+            };
+            if id.name != name {
+                continue;
+            }
+            // `let` may be written by any function of the module.
+            let (VariableDeclarationKind::Const, Some(init)) = (variables.kind, &declarator.init)
+            else {
+                return unknown("module variable");
+            };
+            let bound = id.name.as_str();
+            if let Some(module) = self.modules.get_mut(index) {
+                if module.pending.contains(&bound) {
+                    return unknown("module cycle");
+                }
+                module.pending.push(bound);
+            }
+            let value = self.eval(init, scope)?;
+            if let Some(module) = self.modules.get_mut(index) {
+                module.pending.pop();
+            }
+            scope.declare(bound, value.clone());
+            return Ok(Some(value));
+        }
+        Ok(None)
+    }
+
+    fn imported(&mut self, index: usize, from: &str, name: &str) -> Run<Val<'a>> {
+        if !from.starts_with('.') {
+            return library::library_export(from, name).map_or(unknown("package import"), Ok);
+        }
+        let Some(base) = self
+            .modules
+            .get(index)
+            .and_then(|module| module.file.parent())
+        else {
+            return unknown("import path");
+        };
+        let Some(target) = joined(base, from) else {
+            return unknown("import path");
+        };
+        let found = self
+            .modules
+            .iter()
+            .position(|module| names_module(&target, &module.file));
+        let Some(found) = found else {
+            return unknown("import of another file");
+        };
+        self.exported(found, name)
+    }
+
+    fn exported(&mut self, index: usize, name: &str) -> Run<Val<'a>> {
+        let Some(module) = self.modules.get(index) else {
+            return unknown("module");
+        };
+        let (program, scope) = (module.program, Rc::clone(&module.scope));
+        if program
+            .body
+            .iter()
+            .any(|statement| matches!(statement, Statement::ExpressionStatement(_)))
+        {
+            return unknown("module with top-level effects");
+        }
+        for statement in &program.body {
+            match statement {
+                Statement::ExportDefaultDeclaration(export) if name == "default" => {
+                    return match &export.declaration {
+                        ExportDefaultDeclarationKind::FunctionDeclaration(function) => {
+                            match &function.id {
+                                Some(id) => self.module_value(index, id.name.as_str()),
+                                None => self.function_value(function, &scope),
+                            }
+                        }
+                        ExportDefaultDeclarationKind::Identifier(id) => {
+                            self.module_value(index, id.name.as_str())
+                        }
+                        _ => unknown("default export"),
+                    };
+                }
+                Statement::ExportNamedDeclaration(export) => {
+                    let declares = match &export.declaration {
+                        Some(Declaration::FunctionDeclaration(function)) => {
+                            function.id.as_ref().is_some_and(|id| id.name == name)
+                        }
+                        Some(Declaration::VariableDeclaration(variables)) => variables
+                            .declarations
+                            .iter()
+                            .any(|one| matches!(&one.id, BindingPattern::BindingIdentifier(id) if id.name == name)),
+                        _ => false,
+                    };
+                    if declares {
+                        return self.module_value(index, name);
+                    }
+                    for one in &export.specifiers {
+                        if export.source.is_none() && one.exported.name() == name {
+                            let local = one.local.name().to_string();
+                            return self.module_value(index, &local);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        unknown("missing export")
+    }
+}
+
+/// `base` joined with a relative module path, without `.` and `..` steps.
+fn joined(base: &Path, from: &str) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    for part in base.join(from).components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    return None;
+                }
+            }
+            part => out.push(part),
+        }
+    }
+    Some(out)
+}
+
+/// Whether the module path `target` names `file`, by its full name, without
+/// its extension, or as the index file of a directory.
+fn names_module(target: &Path, file: &Path) -> bool {
+    let stem = file.with_extension("");
+    target == file
+        || target == stem
+        || (stem.file_name().is_some_and(|name| name == "index") && stem.parent() == Some(target))
+}
+
+#[cfg(test)]
+mod tests;

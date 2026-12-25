@@ -1,0 +1,650 @@
+//! Expressions and statements of the bounded render run.
+
+use super::Machine;
+use super::react::{Element, ElementKind};
+use super::value::*;
+use oxc_ast::ast::*;
+use oxc_span::GetSpan;
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// What a statement did to the function that runs it.
+pub(super) enum Flow<'a> {
+    Next,
+    Return(Val<'a>),
+}
+
+/// The receiver of an optional chain that ended on `null` or `undefined`.
+enum Link<'a> {
+    Value(Val<'a>),
+    Cut,
+}
+
+impl<'a> Machine<'a> {
+    pub(super) fn eval(
+        &mut self,
+        expression: &'a Expression<'a>,
+        scope: &Scope<'a>,
+    ) -> Run<Val<'a>> {
+        self.step()?;
+        Ok(match expression {
+            Expression::BooleanLiteral(literal) => Val::Bool(literal.value),
+            Expression::NullLiteral(_) => Val::Null,
+            Expression::NumericLiteral(literal) => Val::Num(literal.value),
+            Expression::StringLiteral(literal) => text(literal.value.as_str()),
+            Expression::TemplateLiteral(template) => {
+                let mut out = String::new();
+                for (index, quasi) in template.quasis.iter().enumerate() {
+                    let Some(cooked) = quasi.value.cooked.as_ref() else {
+                        return unknown("template escape");
+                    };
+                    out.push_str(cooked.as_str());
+                    if let Some(part) = template.expressions.get(index) {
+                        out.push_str(&self.eval(part, scope)?.to_text()?);
+                    }
+                }
+                text(&out)
+            }
+            Expression::Identifier(name) => self.read_name(name.name.as_str(), scope)?,
+            Expression::ArrayExpression(array) => {
+                let mut values = Vec::new();
+                for element in &array.elements {
+                    match element {
+                        ArrayExpressionElement::SpreadElement(spread) => {
+                            values.extend(self.items(&spread.argument, scope)?);
+                        }
+                        ArrayExpressionElement::Elision(_) => return unknown("array hole"),
+                        other => match other.as_expression() {
+                            Some(value) => values.push(self.eval(value, scope)?),
+                            None => return unknown("array element"),
+                        },
+                    }
+                }
+                list(values)
+            }
+            Expression::ObjectExpression(literal) => {
+                let built = Object {
+                    fields: RefCell::new(Vec::new()),
+                    open: false,
+                };
+                for property in &literal.properties {
+                    match property {
+                        ObjectPropertyKind::SpreadProperty(spread) => {
+                            match self.eval(&spread.argument, scope)? {
+                                Val::Obj(from) if !from.open => {
+                                    for (name, value) in from.fields.borrow().iter() {
+                                        built.set(name, value.clone());
+                                    }
+                                }
+                                Val::Undefined | Val::Null => {}
+                                _ => return unknown("object spread"),
+                            }
+                        }
+                        ObjectPropertyKind::ObjectProperty(property) => {
+                            if property.kind != PropertyKind::Init {
+                                return unknown("accessor");
+                            }
+                            let name = self.key(&property.key, property.computed, scope)?;
+                            let value = self.eval(&property.value, scope)?;
+                            built.set(&name, value);
+                        }
+                    }
+                }
+                Val::Obj(Rc::new(built))
+            }
+            Expression::ArrowFunctionExpression(arrow) => {
+                Val::Fun(Rc::new(Fun::Closure(Closure {
+                    params: &arrow.params,
+                    body: &arrow.body,
+                    concise: arrow.expression,
+                    is_async: arrow.r#async,
+                    scope: Rc::clone(scope),
+                })))
+            }
+            Expression::FunctionExpression(function) => self.function_value(function, scope)?,
+            Expression::ConditionalExpression(choice) => {
+                if self.eval(&choice.test, scope)?.truthy() {
+                    self.eval(&choice.consequent, scope)?
+                } else {
+                    self.eval(&choice.alternate, scope)?
+                }
+            }
+            Expression::LogicalExpression(logical) => {
+                let left = self.eval(&logical.left, scope)?;
+                let takes_right = match logical.operator {
+                    LogicalOperator::And => left.truthy(),
+                    LogicalOperator::Or => !left.truthy(),
+                    LogicalOperator::Coalesce => left.is_nullish(),
+                };
+                if takes_right {
+                    self.eval(&logical.right, scope)?
+                } else {
+                    left
+                }
+            }
+            Expression::UnaryExpression(unary) => {
+                let value = self.eval(&unary.argument, scope)?;
+                match unary.operator {
+                    UnaryOperator::LogicalNot => Val::Bool(!value.truthy()),
+                    UnaryOperator::UnaryNegation => Val::Num(-value.to_number()?),
+                    UnaryOperator::UnaryPlus => Val::Num(value.to_number()?),
+                    _ => return unknown("unary operator"),
+                }
+            }
+            Expression::BinaryExpression(binary) => {
+                let left = self.eval(&binary.left, scope)?;
+                let right = self.eval(&binary.right, scope)?;
+                binary_value(binary.operator, &left, &right)?
+            }
+            Expression::AwaitExpression(awaited) => self.eval(&awaited.argument, scope)?,
+            Expression::CallExpression(_)
+            | Expression::StaticMemberExpression(_)
+            | Expression::ComputedMemberExpression(_) => match self.link(expression, scope)? {
+                Link::Value(value) => value,
+                Link::Cut => Val::Undefined,
+            },
+            Expression::ChainExpression(chain) => {
+                let linked = match &chain.expression {
+                    ChainElement::CallExpression(call) => self.call_link(call, scope)?,
+                    ChainElement::StaticMemberExpression(member) => {
+                        self.static_link(member, scope)?
+                    }
+                    ChainElement::ComputedMemberExpression(member) => {
+                        self.computed_link(member, scope)?
+                    }
+                    _ => return unknown("optional chain"),
+                };
+                match linked {
+                    Link::Value(value) => value,
+                    Link::Cut => Val::Undefined,
+                }
+            }
+            Expression::JSXElement(element) => self.jsx_element(element, scope)?,
+            Expression::JSXFragment(fragment) => self.jsx_fragment(fragment, scope)?,
+            Expression::ParenthesizedExpression(_)
+            | Expression::TSAsExpression(_)
+            | Expression::TSSatisfiesExpression(_)
+            | Expression::TSNonNullExpression(_)
+            | Expression::TSTypeAssertion(_) => self.eval(unwrapped(expression), scope)?,
+            _ => return unknown("expression"),
+        })
+    }
+
+    pub(super) fn function_value(
+        &self,
+        function: &'a Function<'a>,
+        scope: &Scope<'a>,
+    ) -> Run<Val<'a>> {
+        let Some(body) = function.body.as_ref().filter(|_| !function.generator) else {
+            return unknown("generator or bodiless function");
+        };
+        Ok(Val::Fun(Rc::new(Fun::Closure(Closure {
+            params: &function.params,
+            body,
+            concise: false,
+            is_async: function.r#async,
+            scope: Rc::clone(scope),
+        }))))
+    }
+
+    fn items(&mut self, expression: &'a Expression<'a>, scope: &Scope<'a>) -> Run<Vec<Val<'a>>> {
+        match self.eval(expression, scope)? {
+            Val::Arr(values) => Ok(values.borrow().clone()),
+            _ => unknown("spread of a non-array"),
+        }
+    }
+
+    fn key(&mut self, key: &'a PropertyKey<'a>, computed: bool, scope: &Scope<'a>) -> Run<Rc<str>> {
+        match key {
+            PropertyKey::StaticIdentifier(name) => Ok(Rc::from(name.name.as_str())),
+            PropertyKey::StringLiteral(name) => Ok(Rc::from(name.value.as_str())),
+            other => match other.as_expression().filter(|_| computed) {
+                Some(name) => self.eval(name, scope)?.to_text(),
+                None => unknown("property key"),
+            },
+        }
+    }
+
+    fn link(&mut self, expression: &'a Expression<'a>, scope: &Scope<'a>) -> Run<Link<'a>> {
+        match expression {
+            Expression::CallExpression(call) => self.call_link(call, scope),
+            Expression::StaticMemberExpression(member) => self.static_link(member, scope),
+            Expression::ComputedMemberExpression(member) => self.computed_link(member, scope),
+            other => Ok(Link::Value(self.eval(other, scope)?)),
+        }
+    }
+
+    fn static_link(
+        &mut self,
+        member: &'a StaticMemberExpression<'a>,
+        scope: &Scope<'a>,
+    ) -> Run<Link<'a>> {
+        let Link::Value(object) = self.link(&member.object, scope)? else {
+            return Ok(Link::Cut);
+        };
+        if member.optional && object.is_nullish() {
+            return Ok(Link::Cut);
+        }
+        self.member(&object, member.property.name.as_str())
+            .map(Link::Value)
+    }
+
+    fn computed_link(
+        &mut self,
+        member: &'a ComputedMemberExpression<'a>,
+        scope: &Scope<'a>,
+    ) -> Run<Link<'a>> {
+        let Link::Value(object) = self.link(&member.object, scope)? else {
+            return Ok(Link::Cut);
+        };
+        if member.optional && object.is_nullish() {
+            return Ok(Link::Cut);
+        }
+        let key = self.eval(&member.expression, scope)?;
+        if let (Val::Arr(values), Val::Num(at)) = (&object, &key) {
+            let found = values
+                .borrow()
+                .iter()
+                .enumerate()
+                .find(|(index, _)| *index as f64 == *at)
+                .map(|(_, value)| value.clone());
+            return Ok(Link::Value(found.unwrap_or(Val::Undefined)));
+        }
+        if let (Val::Str(held), Val::Num(at)) = (&object, &key) {
+            if !held.is_ascii() {
+                return unknown("index into non-ASCII text");
+            }
+            let found = held
+                .char_indices()
+                .find(|(index, _)| *index as f64 == *at)
+                .map(|(_, ch)| text(ch.encode_utf8(&mut [0; 4])));
+            return Ok(Link::Value(found.unwrap_or(Val::Undefined)));
+        }
+        let name = key.to_text()?;
+        self.member(&object, &name).map(Link::Value)
+    }
+
+    fn call_link(&mut self, call: &'a CallExpression<'a>, scope: &Scope<'a>) -> Run<Link<'a>> {
+        let Link::Value(callee) = self.link(unwrapped(&call.callee), scope)? else {
+            return Ok(Link::Cut);
+        };
+        if call.optional && callee.is_nullish() {
+            return Ok(Link::Cut);
+        }
+        let mut arguments = Vec::new();
+        for argument in &call.arguments {
+            match argument {
+                Argument::SpreadElement(spread) => {
+                    arguments.extend(self.items(&spread.argument, scope)?);
+                }
+                other => match other.as_expression() {
+                    Some(value) => arguments.push(self.eval(value, scope)?),
+                    None => return unknown("argument"),
+                },
+            }
+        }
+        self.call(&callee, arguments).map(Link::Value)
+    }
+
+    pub(super) fn call(&mut self, callee: &Val<'a>, arguments: Vec<Val<'a>>) -> Run<Val<'a>> {
+        self.step()?;
+        let Val::Fun(function) = callee else {
+            return unknown("call of a value that is not a function");
+        };
+        match function.as_ref() {
+            Fun::Closure(closure) => {
+                if closure.is_async && !self.entering_test {
+                    return unknown("async function");
+                }
+                self.entering_test = false;
+                self.run_closure(closure, arguments)
+            }
+            Fun::Native(name) => self.native_call(name, arguments),
+            Fun::Method(receiver, name) => {
+                let receiver = receiver.clone();
+                self.method_call(&receiver, name, arguments)
+            }
+            Fun::Matcher(value, negated, name) => {
+                let value = value.clone();
+                self.matcher(&value, *negated, name, &arguments)
+            }
+        }
+    }
+
+    fn run_closure(&mut self, closure: &Closure<'a>, arguments: Vec<Val<'a>>) -> Run<Val<'a>> {
+        self.depth += 1;
+        if self.depth > super::MAX_CALL_DEPTH {
+            return unknown("call depth");
+        }
+        let scope = self.child_scope(&closure.scope);
+        if closure.params.rest.is_some() {
+            return unknown("rest parameter");
+        }
+        let mut arguments = arguments.into_iter();
+        for parameter in &closure.params.items {
+            let mut value = arguments.next().unwrap_or(Val::Undefined);
+            if let (Val::Undefined, Some(default)) = (&value, &parameter.initializer) {
+                value = self.eval(default, &scope)?;
+            }
+            self.bind(&parameter.pattern, value, &scope)?;
+        }
+        let result = if closure.concise {
+            match closure.body.statements.first() {
+                Some(Statement::ExpressionStatement(statement)) => {
+                    self.eval(&statement.expression, &scope)?
+                }
+                _ => return unknown("concise arrow"),
+            }
+        } else {
+            match self.block(&closure.body.statements, &scope)? {
+                Flow::Return(value) => value,
+                _ => Val::Undefined,
+            }
+        };
+        self.depth -= 1;
+        Ok(result)
+    }
+
+    pub(super) fn bind(
+        &mut self,
+        pattern: &'a BindingPattern<'a>,
+        value: Val<'a>,
+        scope: &Scope<'a>,
+    ) -> Run<()> {
+        match pattern {
+            BindingPattern::BindingIdentifier(name) => {
+                scope.declare(name.name.as_str(), value);
+                Ok(())
+            }
+            BindingPattern::AssignmentPattern(assignment) => {
+                let value = if matches!(value, Val::Undefined) {
+                    self.eval(&assignment.right, scope)?
+                } else {
+                    value
+                };
+                self.bind(&assignment.left, value, scope)
+            }
+            BindingPattern::ObjectPattern(object_pattern) => {
+                if object_pattern.rest.is_some() {
+                    return unknown("rest pattern");
+                }
+                for property in &object_pattern.properties {
+                    let name = self.key(&property.key, property.computed, scope)?;
+                    let field = self.member(&value, &name)?;
+                    self.bind(&property.value, field, scope)?;
+                }
+                Ok(())
+            }
+            BindingPattern::ArrayPattern(array) => {
+                let (Val::Arr(values), None) = (value, &array.rest) else {
+                    return unknown("array pattern");
+                };
+                let values = values.borrow().clone();
+                for (index, element) in array.elements.iter().enumerate() {
+                    if let Some(element) = element {
+                        let value = values.get(index).cloned().unwrap_or(Val::Undefined);
+                        self.bind(element, value, scope)?;
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub(super) fn block(
+        &mut self,
+        statements: &'a [Statement<'a>],
+        scope: &Scope<'a>,
+    ) -> Run<Flow<'a>> {
+        for statement in statements {
+            if let Statement::FunctionDeclaration(function) = statement
+                && let Some(name) = &function.id
+            {
+                let value = self.function_value(function, scope)?;
+                scope.declare(name.name.as_str(), value);
+            }
+        }
+        for statement in statements {
+            match self.statement(statement, scope)? {
+                Flow::Next => {}
+                stopped => return Ok(stopped),
+            }
+        }
+        Ok(Flow::Next)
+    }
+
+    fn statement(&mut self, statement: &'a Statement<'a>, scope: &Scope<'a>) -> Run<Flow<'a>> {
+        self.step()?;
+        match statement {
+            Statement::ExpressionStatement(expression) => {
+                self.eval(&expression.expression, scope)?;
+            }
+            Statement::VariableDeclaration(declaration) => {
+                for declarator in &declaration.declarations {
+                    let value = match &declarator.init {
+                        Some(init) => self.eval(init, scope)?,
+                        None => Val::Undefined,
+                    };
+                    self.bind(&declarator.id, value, scope)?;
+                }
+            }
+            Statement::ReturnStatement(result) => {
+                let value = match &result.argument {
+                    Some(value) => self.eval(value, scope)?,
+                    None => Val::Undefined,
+                };
+                return Ok(Flow::Return(value));
+            }
+            Statement::IfStatement(branch) => {
+                if self.eval(&branch.test, scope)?.truthy() {
+                    return self.statement(&branch.consequent, scope);
+                }
+                if let Some(other) = &branch.alternate {
+                    return self.statement(other, scope);
+                }
+            }
+            Statement::BlockStatement(block) => {
+                let scope = self.child_scope(scope);
+                return self.block(&block.body, &scope);
+            }
+            Statement::FunctionDeclaration(_)
+            | Statement::EmptyStatement(_)
+            | Statement::TSTypeAliasDeclaration(_)
+            | Statement::TSInterfaceDeclaration(_) => {}
+            _ => return unknown("statement"),
+        }
+        Ok(Flow::Next)
+    }
+
+    fn jsx_element(&mut self, element: &'a JSXElement<'a>, scope: &Scope<'a>) -> Run<Val<'a>> {
+        let opening = &element.opening_element;
+        let kind = match &opening.name {
+            JSXElementName::Identifier(tag) => ElementKind::Tag(tag.name.as_str()),
+            JSXElementName::IdentifierReference(name) => {
+                let named = self.read_name(name.name.as_str(), scope)?;
+                self.component_kind(named)?
+            }
+            _ => return unknown("element name"),
+        };
+        let props = Object {
+            fields: RefCell::new(Vec::new()),
+            open: false,
+        };
+        let mut key = None;
+        for attribute in &opening.attributes {
+            match attribute {
+                JSXAttributeItem::SpreadAttribute(spread) => {
+                    let Val::Obj(from) = self.eval(&spread.argument, scope)? else {
+                        return unknown("props spread");
+                    };
+                    if from.open {
+                        return unknown("props spread");
+                    }
+                    for (name, value) in from.fields.borrow().iter() {
+                        props.set(name, value.clone());
+                    }
+                }
+                JSXAttributeItem::Attribute(attribute) => {
+                    let JSXAttributeName::Identifier(name) = &attribute.name else {
+                        return unknown("attribute name");
+                    };
+                    let value = match &attribute.value {
+                        None => Val::Bool(true),
+                        Some(JSXAttributeValue::StringLiteral(value)) => {
+                            if value.value.contains('&') || value.value.contains('\n') {
+                                return unknown("attribute text");
+                            }
+                            text(value.value.as_str())
+                        }
+                        Some(JSXAttributeValue::ExpressionContainer(container)) => {
+                            match container.expression.as_expression() {
+                                Some(value) => self.eval(value, scope)?,
+                                None => return unknown("empty attribute"),
+                            }
+                        }
+                        Some(JSXAttributeValue::Element(value)) => {
+                            self.jsx_element(value, scope)?
+                        }
+                        Some(JSXAttributeValue::Fragment(_)) => {
+                            return unknown("attribute fragment");
+                        }
+                    };
+                    match name.name.as_str() {
+                        "key" => key = Some(value.to_text()?),
+                        "ref" | "dangerouslySetInnerHTML" => return unknown("ref or raw HTML"),
+                        name => props.set(name, value),
+                    }
+                }
+            }
+        }
+        let children = self.jsx_children(&element.children, scope)?;
+        for (name, value) in children_prop(children) {
+            props.set(&name, value);
+        }
+        Ok(Val::Element(Rc::new(Element {
+            kind,
+            key,
+            props: props.fields.into_inner(),
+        })))
+    }
+
+    fn jsx_fragment(&mut self, fragment: &'a JSXFragment<'a>, scope: &Scope<'a>) -> Run<Val<'a>> {
+        let children = self.jsx_children(&fragment.children, scope)?;
+        Ok(Val::Element(Rc::new(Element {
+            kind: ElementKind::Fragment,
+            key: None,
+            props: children_prop(children),
+        })))
+    }
+
+    fn jsx_children(
+        &mut self,
+        children: &'a [JSXChild<'a>],
+        scope: &Scope<'a>,
+    ) -> Run<Vec<Val<'a>>> {
+        let mut values = Vec::new();
+        for child in children {
+            match child {
+                JSXChild::Text(part) => {
+                    let raw = part.span().source_text(self.module_source(scope));
+                    if raw.contains('&') {
+                        return unknown("character reference");
+                    }
+                    if let Some(line) = jsx_text(raw) {
+                        values.push(text(&line));
+                    }
+                }
+                JSXChild::Element(element) => values.push(self.jsx_element(element, scope)?),
+                JSXChild::Fragment(fragment) => values.push(self.jsx_fragment(fragment, scope)?),
+                JSXChild::ExpressionContainer(container) => {
+                    if let Some(value) = container.expression.as_expression() {
+                        values.push(self.eval(value, scope)?);
+                    }
+                }
+                JSXChild::Spread(_) => return unknown("spread child"),
+            }
+        }
+        Ok(values)
+    }
+}
+
+fn children_prop(mut children: Vec<Val<'_>>) -> Vec<(Rc<str>, Val<'_>)> {
+    let value = match children.len() {
+        0 => return Vec::new(),
+        1 => children.remove(0),
+        _ => list(children),
+    };
+    vec![(Rc::from("children"), value)]
+}
+
+/// JSX text as React receives it: lines trimmed and joined by one space, a
+/// text of only line breaks and spaces dropped.
+fn jsx_text(raw: &str) -> Option<String> {
+    let lines: Vec<&str> = raw.split('\n').collect();
+    let last = lines.len().saturating_sub(1);
+    let mut kept = Vec::new();
+    for (index, line) in lines.iter().enumerate() {
+        let mut line = line.trim_end_matches('\r');
+        if index != 0 {
+            line = line.trim_start_matches([' ', '\t']);
+        }
+        if index != last {
+            line = line.trim_end_matches([' ', '\t']);
+        }
+        if !line.is_empty() {
+            kept.push(line);
+        }
+    }
+    (!kept.is_empty()).then(|| kept.join(" "))
+}
+
+pub(super) fn binary_value<'a>(
+    operator: BinaryOperator,
+    left: &Val<'a>,
+    right: &Val<'a>,
+) -> Run<Val<'a>> {
+    use BinaryOperator as Op;
+    let numbers = || Ok((left.to_number()?, right.to_number()?));
+    Ok(match operator {
+        Op::StrictEquality => Val::Bool(left.strictly_equals(right)),
+        Op::StrictInequality => Val::Bool(!left.strictly_equals(right)),
+        Op::Equality | Op::Inequality => {
+            let equal = if left.is_nullish() || right.is_nullish() {
+                left.is_nullish() && right.is_nullish()
+            } else if std::mem::discriminant(left) == std::mem::discriminant(right) {
+                left.strictly_equals(right)
+            } else {
+                return unknown("loose equality across types");
+            };
+            Val::Bool(equal == (operator == Op::Equality))
+        }
+        Op::Addition => match (left, right) {
+            (Val::Num(a), Val::Num(b)) => Val::Num(a + b),
+            (Val::Str(_), _) | (_, Val::Str(_)) => {
+                text(&format!("{}{}", left.to_text()?, right.to_text()?))
+            }
+            _ => return unknown("addition"),
+        },
+        Op::LessThan | Op::LessEqualThan | Op::GreaterThan | Op::GreaterEqualThan => {
+            let order = match (left, right) {
+                (Val::Str(a), Val::Str(b)) if a.is_ascii() && b.is_ascii() => Some(a.cmp(b)),
+                (Val::Str(_), Val::Str(_)) => return unknown("order of non-ASCII text"),
+                _ => {
+                    let (a, b) = numbers()?;
+                    a.partial_cmp(&b)
+                }
+            };
+            Val::Bool(order.is_some_and(|order| match operator {
+                Op::LessThan => order.is_lt(),
+                Op::LessEqualThan => order.is_le(),
+                Op::GreaterThan => order.is_gt(),
+                _ => order.is_ge(),
+            }))
+        }
+        Op::Subtraction => numbers().map(|(a, b)| Val::Num(a - b))?,
+        Op::Multiplication => numbers().map(|(a, b)| Val::Num(a * b))?,
+        Op::Division => numbers().map(|(a, b)| Val::Num(a / b))?,
+        Op::Remainder => numbers().map(|(a, b)| Val::Num(a % b))?,
+        _ => return unknown("binary operator"),
+    })
+}

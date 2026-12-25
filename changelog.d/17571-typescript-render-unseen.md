@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a change to a React component is no longer `exposed` when every related test sees the same page before and after it. RIPR now works out what a small function component renders for the props a test passes, so `expect(...textContent).toBe("0.00")` with `cents={0}` no longer counts as a check of `cents / 1000`. The finding names the test and asks for props that make the two versions differ (#17571).
