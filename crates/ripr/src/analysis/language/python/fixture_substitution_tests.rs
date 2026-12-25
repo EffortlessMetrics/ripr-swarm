@@ -172,6 +172,10 @@ fn an_attribute_store_the_owner_may_reach_keeps_the_limit() -> Result<(), String
             KIND,
             "from unittest.case import _Outcome\n\n_Outcome.testPartExecutor = None\n",
         ),
+        (
+            KIND,
+            "import importlib.machinery\n\nimportlib.machinery.SourceFileLoader.get_code = None\n",
+        ),
         (KIND, "import pluggy\n\npluggy.HookCaller = None\n"),
         (KIND, "import requests\n\nrequests.get = None\n"),
         (KIND, "import utils\n\nutils.__class__ = type(utils)\n"),
@@ -197,6 +201,14 @@ fn an_attribute_store_the_owner_may_reach_keeps_the_limit() -> Result<(), String
         );
         assert_ne!(finding.class, ExposureClass::Exposed, "{conftest}");
     }
+    // The class that runs the test inherits from the class the store changes.
+    let in_class = "from db import Database\nfrom utils import kind\n\n\nclass TestKind(Database):\n    def test_kind(self):\n        assert kind(\"int\") == \"int\"\n        assert kind(\"text\") == \"str\"\n";
+    let finding = classify_kind(
+        KIND,
+        in_class,
+        "from db import Database\n\nDatabase._callTestMethod = print\n",
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
     // What the test itself uses to compare.
     let compares = "import sqlite3\n\nfrom utils import kind\n\n\ndef test_kind():\n    assert kind(\"int\") == sqlite3.threadsafety\n";
     let finding = classify_kind(

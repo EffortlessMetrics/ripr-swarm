@@ -25,7 +25,7 @@
 //! their credit. A helper a fixture calls that itself substitutes is not
 //! followed (a limit of this read, not a claim of absence).
 
-use super::attribute_store::{AttributeStore, without_attribute_stores};
+use super::attribute_store::{AttributeStore, binds_root, without_attribute_stores};
 use super::fixtures::conftest_chain;
 use super::module_constants::mentions_identifier;
 use super::owners_tests::decorator_names;
@@ -572,7 +572,7 @@ fn assigns_imported_attribute(text: &str, imports: &[PythonImport]) -> bool {
         target
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '.')
-            && imports.iter().any(|import| import.alias == root)
+            && imports.iter().any(|import| binds_root(import, root))
     })
 }
 

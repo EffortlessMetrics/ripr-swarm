@@ -49,6 +49,15 @@ impl AttributeStore {
     }
 }
 
+/// Whether `import` binds the name `root`. `import pkg.calc` binds `pkg`, and
+/// its facts keep the whole dotted name as the alias.
+pub(super) fn binds_root(import: &PythonImport, root: &str) -> bool {
+    import.alias == root
+        || (import.source_module.is_empty()
+            && import.alias == import.imported
+            && import.alias.split('.').next() == Some(root))
+}
+
 /// The attribute stores among `statements`, and `text` with their targets
 /// blanked. `text` starts at the byte `base` of `source`.
 pub(super) fn without_attribute_stores(
@@ -73,14 +82,19 @@ pub(super) fn without_attribute_stores(
         let root = target.split('.').next().unwrap_or_default();
         let start = usize::from(attribute.range().start());
         let end = usize::from(attribute.range().end());
-        // Two imports of one name leave the object unknown.
-        let mut named = imports.iter().filter(|import| import.alias == root);
-        let (Some(import), None) = (named.next(), named.next()) else {
+        // Two imports of one name to two objects leave the object unknown.
+        let objects: BTreeSet<String> = imports
+            .iter()
+            .filter(|import| binds_root(import, root))
+            .map(|import| match import.source_module.as_str() {
+                // `import pkg.calc` binds `pkg`.
+                "" if import.alias != root => root.to_string(),
+                "" => import.imported.clone(),
+                module => format!("{module}.{}", import.imported),
+            })
+            .collect();
+        let [object] = objects.iter().collect::<Vec<_>>()[..] else {
             return;
-        };
-        let object = match import.source_module.as_str() {
-            "" => import.imported.clone(),
-            module => format!("{module}.{}", import.imported),
         };
         let origin = format!("{object}{}", &target[root.len()..]);
         let (Some(from), Some(to), Some(before)) = (
@@ -151,7 +165,7 @@ pub(super) fn mark_harmless_stores(tests: &mut [PythonTest], owners: &[PythonOwn
     }
     for test in tests {
         // A class may inherit its runner from the class a store changes.
-        let in_class = test.qualified_name.contains("::");
+        let in_class = test.qualified_name.contains('.');
         let harmless = |store: &AttributeStore| {
             let Some((object, attribute)) = store.origin.rsplit_once('.') else {
                 return false;
