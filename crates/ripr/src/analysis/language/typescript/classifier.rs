@@ -11568,7 +11568,21 @@ fn classify_resolved_owner_once(
                 workspace_root,
             )
         })
-        .flatten();
+        .flatten()
+        // #21212: a mocked method receives a text only the changed line holds.
+        .or_else(|| {
+            if context.deleted_line.is_some() {
+                return None;
+            }
+            super::received_text::observer(
+                owner,
+                context.versions.as_ref()?,
+                line,
+                related_candidates,
+                alias_map,
+                workspace_root,
+            )
+        });
     let probe_shape = if lookup_change.is_some()
         || returns_changed_state
         || arm_change_witnessed

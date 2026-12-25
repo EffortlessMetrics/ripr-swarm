@@ -2951,6 +2951,22 @@ prove its condition costs an abstention or a gap, never a credit.
    assignments. An added or deleted line of a larger edit also needs the same
    difference between its module with and without the line, and a line that
    decides something (`if`, a loop, `case`, `?:`, `&&`) keeps its own reading.
+6. **A text only the changed line can hand to a mocked method (#21212).** The
+   changed or added line is one call, `receiver.method("text")` or
+   `receiver.method(input || "text")` (`??` too), where `input` is read from a
+   parameter. A related test always asserts
+   `expect(mock).toHaveBeenCalledWith("text")` on a `const mock = vi.fn()` that
+   the file puts under `method`, and only there, in a `vi.mock` factory. When
+   the text stands nowhere else, only that line can make the assertion pass, so
+   it fails on the other version. "Nowhere else" covers the rest of the module,
+   its old version, and the project files that the module and the test file
+   import. The test file holds no part of the text outside its call
+   assertions, and gives the owner only literals under the names `input` reads.
+   The reading is refused when another call of the method stands in the new
+   module or a project file it imports, when an old call hands over anything
+   but a text or an input, when the test renders another component or passes
+   the owner on, when an import cannot be followed, and when the assertion may
+   not run.
 
 **Rule 16. Playwright Test specs of pure functions (#9434, #9651, #9652).** A spec
 that imports `expect` and `test` from `@playwright/test` reads like its

@@ -22803,6 +22803,7 @@ mod playwright_unit_tests;
 mod private_method_owner_tests;
 mod private_value_alias_tests;
 mod push_length_tests;
+mod received_text_tests;
 mod reexport_chain_tests;
 mod registration_binding_tests;
 mod registration_table_tests;

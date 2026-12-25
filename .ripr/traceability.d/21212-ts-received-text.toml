@@ -1,0 +1,8 @@
+# Registers the tests for a mocked method that receives a text only the changed line holds (#21212) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/received_text_tests.rs::a_mock_that_gets_a_text_only_the_changed_line_holds_is_credited",
+  "crates/ripr/src/analysis/language/typescript/tests/received_text_tests.rs::a_text_the_mock_can_get_elsewhere_is_not_credited",
+  "crates/ripr/src/analysis/language/typescript/tests/received_text_tests.rs::a_text_the_old_version_can_hand_over_is_not_credited",
+]

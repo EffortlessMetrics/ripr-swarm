@@ -38,6 +38,14 @@ impl Versions {
     pub(crate) fn new(old: Arc<str>, new: Arc<str>) -> Self {
         Self { old, new }
     }
+
+    pub(super) fn old_source(&self) -> &str {
+        &self.old
+    }
+
+    pub(super) fn new_source(&self) -> &str {
+        &self.new
+    }
 }
 
 /// The changed line under classification.
