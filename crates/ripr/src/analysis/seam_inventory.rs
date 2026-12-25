@@ -3289,6 +3289,8 @@ thread_local! {
 /// pure in their keys, as in the multi-scope rerun (#3862). The preparation
 /// is dropped when `body` returns. A nested call joins the open scope.
 pub(crate) fn with_shared_complete_preparation<T>(body: impl FnOnce() -> T) -> T {
+    // The lookups also ask Git about the same cache folder (#21212).
+    let body = || crate::analysis::seam_cache::with_one_answer_per_cache_base(body);
     struct Close;
     impl Drop for Close {
         fn drop(&mut self) {

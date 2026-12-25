@@ -234,6 +234,8 @@ mod related_test_miss;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/repair_orderfile.rs"]
 mod repair_orderfile;
+#[path = "cli_smoke/repo_growth_work.rs"]
+mod repo_growth_work;
 #[cfg(all(unix, feature = "lang-rust"))]
 #[path = "cli_smoke/requested_scope_complete.rs"]
 mod requested_scope_complete;

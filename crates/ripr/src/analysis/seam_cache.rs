@@ -3409,6 +3409,54 @@ pub(crate) fn cache_base_untrusted_reason(base: &Path) -> Option<String> {
     if !base.is_dir() {
         return None;
     }
+    let known = CACHE_BASE_ANSWERS.with(|answers| answers.borrow().as_ref()?.get(base).cloned());
+    if let Some(reason) = known {
+        return reason;
+    }
+    let reason = ask_git_about_cache_base(base);
+    CACHE_BASE_ANSWERS.with(|answers| {
+        if let Some(answers) = answers.borrow_mut().as_mut() {
+            answers.insert(base.to_path_buf(), reason.clone());
+        }
+    });
+    reason
+}
+
+thread_local! {
+    /// `Some` while [`with_one_answer_per_cache_base`] runs on this thread.
+    static CACHE_BASE_ANSWERS: std::cell::RefCell<Option<HashMap<PathBuf, Option<String>>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run `body` with Git asked at most once per cache base on this thread.
+///
+/// A cache handle keeps its answer for its lifetime, but a pass that opens a
+/// handle per file asks again for each, at two Git processes or more every
+/// time. The answers are dropped when `body` returns, so a later run in the
+/// same process (the editor server) asks again. A nested call joins the open
+/// scope.
+pub(crate) fn with_one_answer_per_cache_base<T>(body: impl FnOnce() -> T) -> T {
+    struct Close;
+    impl Drop for Close {
+        fn drop(&mut self) {
+            CACHE_BASE_ANSWERS.with(|answers| answers.borrow_mut().take());
+        }
+    }
+    let opened = CACHE_BASE_ANSWERS.with(|answers| {
+        let mut answers = answers.borrow_mut();
+        let opened = answers.is_none();
+        if opened {
+            *answers = Some(HashMap::new());
+        }
+        opened
+    });
+    // `then`, not `then_some`: a guard built for a nested call would close
+    // the outer scope.
+    let _close = opened.then(|| Close);
+    body()
+}
+
+fn ask_git_about_cache_base(base: &Path) -> Option<String> {
     match crate::git::tracked_files_under(base) {
         Ok(false) => None,
         Ok(true) => Some(format!(
