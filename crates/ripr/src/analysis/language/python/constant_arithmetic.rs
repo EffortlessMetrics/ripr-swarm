@@ -36,10 +36,11 @@ use super::call_variant::{PythonCallVariantEvidence, spellings};
 use super::module_callees::calls_own_name;
 use super::module_value::names_stdlib_module;
 use super::module_value::{Scope, Value, evaluate};
+use super::no_behavior::call_arglists_with_offsets;
 use super::related_tests::{
     PythonRelatedCandidate, PythonRelationKind, cross_module_callers_exceed_cap,
     helper_caller_walk_incomplete, helper_owner_call_candidates,
-    import_source_module_matches_owner, owner_module_callees,
+    import_source_module_matches_owner, owner_import_modules_for, owner_module_callees,
 };
 use super::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
@@ -477,6 +478,30 @@ pub(super) fn owner_paths_enumerated(
             .all(|helper| super::test_activation::never_runs(helper.candidate.test).is_some())
         && !helper_caller_walk_incomplete(owner, owners)
         && !cross_module_callers_exceed_cap(owner, owners)
+        && !all_tests
+            .iter()
+            .any(|test| calls_an_unknown_name_of_the_package(test, owner, owners))
+}
+
+/// Whether `test` calls a name that a module of the owner's package gives it
+/// and that no function of the run has: `from pkg import label`, where
+/// `pkg/__init__.py` holds `from .core import f as label`. A capitalized name
+/// is taken for a class.
+fn calls_an_unknown_name_of_the_package(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+) -> bool {
+    test.imports.iter().any(|import| {
+        let package = import.source_module.split('.').next().unwrap_or_default();
+        !package.is_empty()
+            && !import.imported.starts_with(char::is_uppercase)
+            && !owners.iter().any(|known| known.name == import.imported)
+            && owner_import_modules_for(owner, &test.file)
+                .iter()
+                .any(|module| module.split('.').next() == Some(package))
+            && !call_arglists_with_offsets(&test.body_text, &import.alias, false).is_empty()
+    })
 }
 
 /// Every name a test file spells outside its test functions and import
