@@ -1,0 +1,15 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 666a161..cc6ae89 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -17,7 +17,9 @@ pub fn strip_route_prefix<'p>(prefix: &str, path: &'p str) -> Option<&'p str> {
+ 
+ fn segment_matches(pattern: &str, segment: &str) -> bool {
+     if let Some((before, after)) = split_capture(pattern) {
+-        segment.starts_with(before) && segment.ends_with(after)
++        let mut bytes = segment.bytes();
++        before.bytes().all(|byte| bytes.next() == Some(byte))
++            && after.bytes().rev().all(|byte| bytes.next_back() == Some(byte))
+     } else {
+         pattern == segment
+     }

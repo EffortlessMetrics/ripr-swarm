@@ -1,0 +1,4 @@
+case = "real-list-difference-repeated-value"
+issue = 21242
+accepted_growth = 21242
+reason = "real-list-difference-repeated-value is a known false credit: the exact array comparisons run `return uniqueWith(result, same);`, but no tested input holds a repeated value, so `return result;` passes every test. ripr reads the exact comparison as proof and reports `exposed`. Checking whether the call changes the value on a tested input is #21242."

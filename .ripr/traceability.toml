@@ -18249,6 +18249,8 @@ tests = [
   "xtask/src/reports/verdict_corpus_tests.rs::case_output_refuses_an_unavailable_perl_run_only_for_packet_cases",
   "xtask/src/reports/verdict_corpus_tests.rs::committed_python_corpus_is_valid_and_covers_each_test_library",
   "xtask/src/reports/verdict_corpus_tests.rs::python_expected_rows_agree_with_corpus_labels",
+  "crates/ripr/tests/real_pull_request_gaps.rs::useful_findings_from_real_pull_requests_are_still_reported",
+  "crates/ripr/tests/real_pull_request_gaps.rs::a_missing_or_credited_finding_counts_as_lost",
 ]
 fixtures = [
   "fixtures/rust-verdict-corpus",

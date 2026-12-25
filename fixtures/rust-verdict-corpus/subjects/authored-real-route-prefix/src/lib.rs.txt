@@ -1,0 +1,60 @@
+//! Strips a route prefix from a request path. A segment of the prefix may
+//! hold one `{capture}` with literal text on both sides of it.
+
+/// The rest of `path` after `prefix`, or `None` when the prefix does not match.
+pub fn strip_route_prefix<'p>(prefix: &str, path: &'p str) -> Option<&'p str> {
+    let mut rest = path;
+    for pattern in prefix.split('/').skip(1) {
+        let after_slash = rest.strip_prefix('/')?;
+        let end = after_slash.find('/').unwrap_or(after_slash.len());
+        if !segment_matches(pattern, &after_slash[..end]) {
+            return None;
+        }
+        rest = &after_slash[end..];
+    }
+    Some(rest)
+}
+
+fn segment_matches(pattern: &str, segment: &str) -> bool {
+    if let Some((before, after)) = split_capture(pattern) {
+        segment.starts_with(before) && segment.ends_with(after)
+    } else {
+        pattern == segment
+    }
+}
+
+/// The literal text before and after the capture, or `None` without a capture.
+fn split_capture(pattern: &str) -> Option<(&str, &str)> {
+    let open = pattern.find('{')?;
+    let close = pattern.rfind('}')?;
+    Some((&pattern[..open], &pattern[close + 1..]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    macro_rules! strips {
+        ($name:ident, prefix = $prefix:literal, path = $path:literal, expected = $expected:expr) => {
+            #[test]
+            fn $name() {
+                assert_eq!(strip_route_prefix($prefix, $path), $expected);
+            }
+        };
+    }
+
+    strips!(literal, prefix = "/api", path = "/api/users", expected = Some("/users"));
+    strips!(whole_path, prefix = "/api", path = "/api", expected = Some(""));
+    strips!(other_literal, prefix = "/api", path = "/web/users", expected = None);
+    strips!(capture, prefix = "/{version}", path = "/v1/users", expected = Some("/users"));
+    strips!(text_before, prefix = "/v{version}", path = "/v1/users", expected = Some("/users"));
+    strips!(text_after, prefix = "/{id}.json", path = "/7.json/raw", expected = Some("/raw"));
+    strips!(path_too_short, prefix = "/api/v{version}", path = "/api", expected = None);
+
+    #[test]
+    fn splits_around_the_capture() {
+        assert_eq!(split_capture("v{version}"), Some(("v", "")));
+        assert_eq!(split_capture("{id}.json"), Some(("", ".json")));
+        assert_eq!(split_capture("api"), None);
+    }
+}
