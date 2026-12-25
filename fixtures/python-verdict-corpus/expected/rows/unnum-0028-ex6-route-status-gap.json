@@ -20,6 +20,7 @@
       "response.status_code == 422"
     ]
   },
+  "stop_reasons": [],
   "outcome": "ideal",
   "contradictions": [],
   "findings_scored": 1,

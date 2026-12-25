@@ -27,6 +27,9 @@
       "related_tests_total": 0
     }
   ],
+  "stop_reasons": [
+    "dynamic_dispatch_unresolved"
+  ],
   "outcome": "abstained",
   "contradictions": [],
   "findings_scored": 1,

@@ -33,12 +33,12 @@
       "silent"
     ]
   },
-  "reasoning": "RIPR-SPEC-0201 example 1 names `python_transitive_reach_unresolved` on `no_static_path`. The test constructs `Ledger`, and a single `self.` call reaches the changed helper. The local binding puts the renderer outside the single-return model. Three spaces fail the check for two.",
+  "reasoning": "RIPR-SPEC-0201 example 1, with the helper result saved in a local before it is rendered. The test constructs `Ledger`, a single `self.` call reaches the changed helper, and three spaces fail the check for two. ripr relates the test through that call but does not grade its assertion through a caller with more than one statement, so it asks for a test that already exists.",
   "labeling_observation": {
-    "ripr_commit": "8f379ea2af5a",
-    "full_checkout_verdict": "limited",
+    "ripr_commit": "280733ac812b",
+    "full_checkout_verdict": "gap",
     "full_checkout_classifications": [
-      "no_static_path"
+      "weakly_exposed"
     ],
     "excerpt_parity": "matched"
   },

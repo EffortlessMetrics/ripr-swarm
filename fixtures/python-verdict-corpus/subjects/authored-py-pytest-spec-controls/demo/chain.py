@@ -26,4 +26,16 @@ class Chain:
 
     @classmethod
     def _f(cls):
+        return cls._g()
+
+    @classmethod
+    def _g(cls):
+        return cls._h()
+
+    @classmethod
+    def _h(cls):
+        return cls._i()
+
+    @classmethod
+    def _i(cls):
         return 6

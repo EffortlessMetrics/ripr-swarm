@@ -11,7 +11,7 @@
     },
     {
       "path": "demo/chain.py",
-      "sha256": "c8500c55f26d9cedd1b8b7995f670c4974c111228c653146635992e57971d89c"
+      "sha256": "1e09cd9c6e2d88367a564a9b653393c792121b419cf2f6f26dc9c451e72a459c"
     },
     {
       "path": "demo/checkout_route.py",
