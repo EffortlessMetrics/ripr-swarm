@@ -1,0 +1,519 @@
+//! #20263: an added `if s == "lit" { return Err(X); }` guard that changes no
+//! input's result is not discriminated by any test.
+//!
+//! `parse("-1") == Err(E::Invalid(0))` holds with and without an added
+//! `if s == "-1" { return Err(E::Invalid(0)); }` above
+//! `s.parse().map_err(|_| E::Invalid(0))`, yet the input sits on the guard's
+//! literal, so the predicate lens read it `exposed`.
+//!
+//! Withholding only, and only on proof, for one closed shape: the guard takes
+//! one literal that certainly fails to parse, and the rest of the owner maps
+//! that failed parse to the same `Err(X)`. The two versions are then the same
+//! function, whatever the tests assert. Anything else keeps the reading it
+//! had.
+
+use ra_ap_syntax::ast::{self, HasArgList, HasGenericArgs, HasModuleItem, HasName};
+use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
+
+use crate::analysis::diff::ChangedFile;
+use crate::analysis::facts::FunctionSummary;
+use crate::analysis::rust_index::RustIndex;
+use crate::analysis::syntax::parse_clean_source_file;
+use crate::domain::{Probe, ProbeFamily};
+
+use super::owner_pin::owner_builds_declared_error_variant;
+use super::owner_pin::short_circuit::operand_tokens;
+
+/// Marks the discriminate summary, so the finding's `missing` line repeats it.
+pub(in crate::analysis) const ADDED_GUARD_AGREEMENT: &str = "added_guard_same_value";
+
+/// The discriminate-stage summary that replaces a credited oracle.
+#[derive(Debug)]
+pub(in crate::analysis) struct AddedGuardAgreement {
+    /// Source text of the value the added guard returns.
+    returned: String,
+}
+
+impl AddedGuardAgreement {
+    pub(in crate::analysis) fn summary(&self) -> String {
+        format!(
+            "Discriminator unconfirmed: without the added guard the input it takes already returns `{}`, so no assertion can tell the two versions apart ({ADDED_GUARD_AGREEMENT})",
+            self.returned
+        )
+    }
+}
+
+struct Guard {
+    owner: ast::Fn,
+    /// The `if` statement's position among the body's statements.
+    position: usize,
+    condition: ast::Expr,
+    returned: ast::Expr,
+}
+
+/// Whether the added predicate `probe` must lose a credited discriminator.
+pub(in crate::analysis) fn added_guard_agreement(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    changed: &ChangedFile,
+    index: &RustIndex,
+) -> Option<AddedGuardAgreement> {
+    let guard = added_guard(probe, owner, changed)?;
+    parse_already_gives(&guard, owner, index).then(|| AddedGuardAgreement {
+        returned: guard.returned.syntax().text().to_string(),
+    })
+}
+
+/// The wholly added `if cond { return V; }`, a direct statement of the body,
+/// whose condition holds the probe's line, in a diff that removes no line of
+/// the owner.
+fn added_guard(probe: &Probe, owner: &FunctionSummary, changed: &ChangedFile) -> Option<Guard> {
+    if probe.family != ProbeFamily::Predicate || probe.before.is_some() || probe.after.is_none() {
+        return None;
+    }
+    let span = owner.start_line..=owner.end_line;
+    if changed
+        .removed_lines
+        .iter()
+        .any(|line| span.contains(&line.new_side_line))
+    {
+        return None;
+    }
+    let body = owner.body.as_str();
+    let function = parse_clean_source_file(body)?
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    // Offsets may fall inside a character, so lines are counted over bytes.
+    let line_of = |offset: usize| {
+        let before = body.as_bytes().iter().take(offset);
+        owner.start_line + before.filter(|byte| **byte == b'\n').count()
+    };
+    let lines_of = |node: &SyntaxNode| {
+        let range = node.text_range();
+        line_of(usize::from(range.start()))..=line_of(usize::from(range.end()).saturating_sub(1))
+    };
+    let statements = function.body()?.stmt_list()?.statements();
+    let (position, branch) = statements.enumerate().find_map(|(at, statement)| {
+        let ast::Stmt::ExprStmt(statement) = statement else {
+            return None;
+        };
+        let ast::Expr::IfExpr(branch) = statement.expr()? else {
+            return None;
+        };
+        let first = *lines_of(branch.syntax()).start();
+        let last = *lines_of(branch.condition()?.syntax()).end();
+        (first..=last)
+            .contains(&probe.location.line)
+            .then_some((at, branch))
+    })?;
+    let lines = lines_of(branch.syntax());
+    let added = lines.clone().all(|line| {
+        changed
+            .added_lines
+            .iter()
+            .any(|added| added.new_side_line == line)
+    });
+    if !added || branch.else_branch().is_some() {
+        return None;
+    }
+    let ast::Expr::ReturnExpr(returned) = sole(&branch.then_branch()?)? else {
+        return None;
+    };
+    Some(Guard {
+        condition: branch.condition()?,
+        owner: function,
+        position,
+        returned: returned.expr()?,
+    })
+}
+
+/// The `str::parse` shape: the owner's one parameter is a text, the guard
+/// takes one literal of it that certainly fails to parse, and the body around
+/// the guard is aliases and one tail that maps that failed parse to the
+/// guard's error.
+fn parse_already_gives(guard: &Guard, owner: &FunctionSummary, index: &RustIndex) -> bool {
+    let Some(file) = index.files().get(&owner.file) else {
+        return false;
+    };
+    let Some(error) = error_of(&guard.returned, owner, index) else {
+        return false;
+    };
+    // An attribute may compile a line out; a rebound integer name changes
+    // what parses.
+    if guard
+        .owner
+        .body()
+        .is_none_or(|body| has_attribute(body.syntax()))
+        || crate::analysis::classifier::file_may_rebind_primitive_type(&file.source)
+    {
+        return false;
+    }
+    let Some(input) = taken_literal(&guard.condition, &guard.owner) else {
+        return false;
+    };
+    parse_target(&guard.owner, Some(guard.position), &error, owner, index)
+        .is_some_and(|target| certainly_fails(&input, &target))
+}
+
+fn has_attribute(node: &SyntaxNode) -> bool {
+    node.descendants_with_tokens()
+        .any(|element| element.kind() == SyntaxKind::POUND)
+}
+
+/// The one string the condition `name == "lit"` or `name.is_empty()` takes,
+/// when `name` is the function's only parameter and nothing rebinds it.
+fn taken_literal(condition: &ast::Expr, function: &ast::Fn) -> Option<String> {
+    let parameter = only(function.param_list()?.params())?;
+    if !is_text(&parameter.ty()?) {
+        return None;
+    }
+    let name = compact(parameter.pat()?.syntax());
+    let rebound = function
+        .body()?
+        .syntax()
+        .descendants()
+        .filter_map(ast::IdentPat::cast)
+        .any(|pattern| pattern.name().is_some_and(|bound| bound.text() == name));
+    if rebound {
+        return None;
+    }
+    let is_parameter = |side: &ast::Expr| compact(side.syntax()) == name;
+    match condition {
+        ast::Expr::BinExpr(comparison)
+            if comparison.op_kind()
+                == Some(ast::BinaryOp::CmpOp(ast::CmpOp::Eq { negated: false })) =>
+        {
+            let (left, right) = (comparison.lhs()?, comparison.rhs()?);
+            let literal = if is_parameter(&left) {
+                right
+            } else if is_parameter(&right) {
+                left
+            } else {
+                return None;
+            };
+            string_literal(&literal)
+        }
+        ast::Expr::MethodCallExpr(call)
+            if method(call).as_deref() == Some("is_empty")
+                && call.arg_list()?.args().next().is_none()
+                && is_parameter(&call.receiver()?) =>
+        {
+            Some(String::new())
+        }
+        _ => None,
+    }
+}
+
+/// The value of a `"..."` literal that spells it: no escape, no prefix.
+fn string_literal(expression: &ast::Expr) -> Option<String> {
+    let ast::Expr::Literal(literal) = expression else {
+        return None;
+    };
+    let text = literal.syntax().text().to_string();
+    let value = text.strip_prefix('"')?.strip_suffix('"')?;
+    (!value.contains('\\')).then(|| value.to_string())
+}
+
+/// The node's tokens, literals verbatim: equal tokens in one scope spell one
+/// value, and layout is not part of it.
+fn tokens(node: &SyntaxNode) -> Vec<String> {
+    operand_tokens(&node.text().to_string())
+}
+
+/// The integer type the body parses its text parameter to, when a failed
+/// parse certainly ends in `Err(error)`. `guard` is the position of the
+/// guard to skip; `None` reads a helper, which has no guard.
+fn parse_target(
+    function: &ast::Fn,
+    guard: Option<usize>,
+    error: &[String],
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> Option<String> {
+    let mut texts: Vec<String> = function
+        .param_list()?
+        .params()
+        .filter_map(|param| {
+            is_text(&param.ty()?).then(|| param.pat().map(|pattern| compact(pattern.syntax())))?
+        })
+        .collect();
+    let body = function.body()?.stmt_list()?;
+    for (at, statement) in body.statements().enumerate() {
+        if Some(at) == guard {
+            continue;
+        }
+        // Only `let name = text;` and `let name = text.trim();`.
+        let ast::Stmt::LetStmt(statement) = statement else {
+            return None;
+        };
+        let value = statement.initializer()?;
+        let source = match &value {
+            ast::Expr::MethodCallExpr(call) if method(call).as_deref() == Some("trim") => {
+                call.receiver()?
+            }
+            _ => value,
+        };
+        if statement.let_else().is_some() || !texts.contains(&compact(source.syntax())) {
+            return None;
+        }
+        texts.push(compact(statement.pat()?.syntax()));
+    }
+    // The owner's `Result<T, _>`, which types a parse that reaches it as is.
+    let declared = function
+        .ret_type()
+        .and_then(|ret| ret.ty())
+        .map(|ty| compact(ty.syntax()))
+        .and_then(|ty| {
+            let (ok, rest) = ty.strip_prefix("Result<")?.split_once(',')?;
+            (!rest.is_empty()).then(|| ok.to_string())
+        });
+    tail_target(
+        &body.tail_expr()?,
+        &texts,
+        declared,
+        guard.is_some(),
+        error,
+        owner,
+        index,
+    )
+}
+
+fn tail_target(
+    tail: &ast::Expr,
+    texts: &[String],
+    declared: Option<String>,
+    may_call: bool,
+    error: &[String],
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> Option<String> {
+    let parsed = |expression: ast::Expr, fallback: Option<String>| {
+        let ast::Expr::MethodCallExpr(call) = expression else {
+            return None;
+        };
+        if method(&call).as_deref() != Some("parse")
+            || call.arg_list()?.args().next().is_some()
+            || !texts.contains(&compact(call.receiver()?.syntax()))
+        {
+            return None;
+        }
+        let turbofish = call.generic_arg_list().map(|list| {
+            compact(list.syntax())
+                .trim_start_matches("::<")
+                .trim_end_matches('>')
+                .to_string()
+        });
+        turbofish.or(fallback).filter(|target| {
+            target.starts_with(['u', 'i'])
+                && ["8", "16", "32", "64", "128", "size"].contains(&&target[1..])
+        })
+    };
+    match tail {
+        ast::Expr::MethodCallExpr(call) => {
+            let converter = only(call.arg_list()?.args())?;
+            let converted = match (method(call)?.as_str(), converter) {
+                ("map_err", ast::Expr::ClosureExpr(closure)) => closure.body()?.syntax().clone(),
+                ("map_err", ast::Expr::PathExpr(path)) => {
+                    let converter = file_function(&compact(path.syntax()), owner, index)?;
+                    sole(&converter.body()?)?.syntax().clone()
+                }
+                ("or_else", ast::Expr::ClosureExpr(closure)) => {
+                    let value = error_of(&closure.body()?, owner, index)?;
+                    return (value == error)
+                        .then(|| parsed(call.receiver()?, declared))
+                        .flatten();
+                }
+                _ => return None,
+            };
+            (tokens(&converted) == error)
+                .then(|| parsed(call.receiver()?, declared))
+                .flatten()
+        }
+        ast::Expr::MatchExpr(matched) => {
+            let mut passes_ok_through = true;
+            for arm in matched.match_arm_list()?.arms() {
+                let pattern = arm.pat()?;
+                let value = arm.expr()?;
+                if ok_only(&pattern) {
+                    let binding = compact(pattern.syntax())
+                        .strip_prefix("Ok(")
+                        .and_then(|rest| rest.strip_suffix(')'))
+                        .map(str::to_string);
+                    passes_ok_through &= binding
+                        .is_some_and(|name| compact(value.syntax()) == format!("Ok({name})"));
+                } else if error_of(&value, owner, index).as_deref() != Some(error) {
+                    // This arm may match the failed parse and gives another
+                    // value.
+                    return None;
+                }
+            }
+            parsed(matched.expr()?, declared.filter(|_| passes_ok_through))
+        }
+        ast::Expr::CallExpr(call) if may_call => {
+            let ast::Expr::PathExpr(path) = call.expr()? else {
+                return None;
+            };
+            let argument = only(call.arg_list()?.args())?;
+            if !texts.contains(&compact(argument.syntax())) {
+                return None;
+            }
+            let helper = file_function(&compact(path.syntax()), owner, index)?;
+            parse_target(&helper, None, error, owner, index)
+        }
+        _ => None,
+    }
+}
+
+/// Every alternative of the pattern is `Ok(..)`, so no `Err` reaches the arm.
+fn ok_only(pattern: &ast::Pat) -> bool {
+    match pattern {
+        ast::Pat::OrPat(either) => either.pats().all(|alternative| ok_only(&alternative)),
+        _ => compact(pattern.syntax()).starts_with("Ok("),
+    }
+}
+
+/// `String` or a reference to `str`, by the whole type name.
+fn is_text(ty: &ast::Type) -> bool {
+    match ty {
+        ast::Type::RefType(reference) => reference
+            .ty()
+            .is_some_and(|inner| compact(inner.syntax()) == "str"),
+        other => compact(other.syntax()) == "String",
+    }
+}
+
+/// The function `name` means inside `owner`, when it can mean only one: the
+/// owner is a top-level item, the file defines one function of the name
+/// anywhere, it is a plain top-level item, and no binding or import takes the
+/// name.
+fn file_function(name: &str, owner: &FunctionSummary, index: &RustIndex) -> Option<ast::Fn> {
+    let source = &index.files().get(&owner.file)?.source;
+    let file = parse_clean_source_file(source)?.tree();
+    let top_level = |wanted: &str| {
+        let named: Vec<ast::Fn> = file
+            .items()
+            .filter_map(|item| match item {
+                ast::Item::Fn(function) => Some(function),
+                _ => None,
+            })
+            .filter(|function| function.name().is_some_and(|n| n.text() == wanted))
+            .collect();
+        named.into_iter()
+    };
+    let line_at = |offset: usize| {
+        let before = source.as_bytes().iter().take(offset);
+        1 + before.filter(|byte| **byte == b'\n').count()
+    };
+    let owner_is_top_level = top_level(&owner.name).any(|function| {
+        let range = function.syntax().text_range();
+        (line_at(range.start().into())..=line_at(range.end().into())).contains(&owner.start_line)
+    });
+    if !owner_is_top_level {
+        return None;
+    }
+    let taken = file.syntax().descendants().any(|node| {
+        if let Some(pattern) = ast::IdentPat::cast(node.clone()) {
+            pattern.name().is_some_and(|n| n.text() == name)
+        } else if let Some(import) = ast::UseTree::cast(node) {
+            let renamed = import.rename().and_then(|rename| rename.name());
+            let imported = import.path().and_then(|path| path.segment());
+            renamed.is_some_and(|n| n.text() == name)
+                || imported.is_some_and(|segment| compact(segment.syntax()) == name)
+        } else {
+            false
+        }
+    });
+    let definitions = file
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|function| function.name().is_some_and(|n| n.text() == name))
+        .count();
+    let function = only(top_level(name))?;
+    (!taken && definitions == 1 && !has_attribute(function.syntax())).then_some(function)
+}
+
+/// `X` of `Err(X)`, `return Err(X)` or a block holding only that, when `X` is
+/// a declared variant of a workspace enum, bare or over one or more literals:
+/// a value that equal tokens spell equally. An associated function or
+/// constant may give another value on each call, so it is not read.
+fn error_of(
+    expression: &ast::Expr,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> Option<Vec<String>> {
+    let expression = match expression {
+        ast::Expr::BlockExpr(block) => sole(block)?,
+        ast::Expr::ReturnExpr(returned) => returned.expr()?,
+        other => other.clone(),
+    };
+    let argument = constructor_argument(&expression, "Err")?;
+    let path = match &argument {
+        ast::Expr::PathExpr(path) => path.clone(),
+        ast::Expr::CallExpr(call) => {
+            let literal = |argument: ast::Expr| matches!(argument, ast::Expr::Literal(_));
+            if !call.arg_list()?.args().all(literal) {
+                return None;
+            }
+            match call.expr()? {
+                ast::Expr::PathExpr(path) => path,
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    owner_builds_declared_error_variant(&compact(path.syntax()), owner, index)
+        .then(|| tokens(argument.syntax()))
+}
+
+/// `X` of a call written `head(X)`.
+fn constructor_argument(expression: &ast::Expr, head: &str) -> Option<ast::Expr> {
+    let ast::Expr::CallExpr(call) = expression else {
+        return None;
+    };
+    (compact(call.expr()?.syntax()) == head).then(|| only(call.arg_list()?.args()))?
+}
+
+/// Whether `input` certainly fails to parse as the integer type `target`:
+/// empty, a `-` sign on an unsigned type, or a character that is no digit or
+/// sign. Whitespace, `+` and overflow are not judged.
+fn certainly_fails(input: &str, target: &str) -> bool {
+    if input.chars().any(|c| c.is_whitespace() || c == '+') {
+        return false;
+    }
+    input.is_empty()
+        || (target.starts_with('u') && input.starts_with('-'))
+        || input.chars().any(|c| !c.is_ascii_digit() && c != '-')
+}
+
+/// The expression of a block that holds nothing else.
+fn sole(block: &ast::BlockExpr) -> Option<ast::Expr> {
+    let list = block.stmt_list()?;
+    let mut statements = list.statements();
+    match (statements.next(), list.tail_expr()) {
+        (Some(ast::Stmt::ExprStmt(statement)), None) if statements.next().is_none() => {
+            statement.expr()
+        }
+        (None, tail) => tail,
+        _ => None,
+    }
+}
+
+fn only<T>(mut items: impl Iterator<Item = T>) -> Option<T> {
+    let first = items.next()?;
+    items.next().is_none().then_some(first)
+}
+
+fn method(call: &ast::MethodCallExpr) -> Option<String> {
+    call.name_ref().map(|name| name.text().to_string())
+}
+
+fn compact(node: &SyntaxNode) -> String {
+    node.text()
+        .to_string()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect()
+}

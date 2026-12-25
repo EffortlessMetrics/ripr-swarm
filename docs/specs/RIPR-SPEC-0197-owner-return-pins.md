@@ -6231,6 +6231,46 @@ false credit. A file whose nearest package manifest does not read or parse
 also stays a possible owner, since its `[lib] path` and target entries are
 unknown.
 
+### An added early return the failed parse already gives (#20263)
+
+Adding `if s == "-1" { return Err(E::Invalid(0)); }` above
+`s.parse().map_err(|_| E::Invalid(0))` changes no result: the two versions are
+the same function, although a test that pins `parse("-1")` sits on the guard's
+literal. A `predicate` probe on a wholly added guard reads its discriminate
+stage `weak` (`added_guard_same_value`) only when all of the following hold;
+every unmet condition keeps the earlier reading, `exposed` included. Tests are
+not read: the proof is about the owner alone.
+
+1. The guard is a direct statement of the body, has no `else`, holds only
+   `return Err(X);`, and the diff removes no line of the owner.
+2. The condition is `p == "lit"` (either side) or `p.is_empty()`, where `p` is
+   the owner's only parameter, a `&str` or `String` that no binding in the body
+   rebinds. The literal has no escape and no prefix.
+3. `X` is a declared variant of a workspace enum, bare or over literals.
+   Equal tokens then spell equal values, with whitespace inside a literal
+   counted. An associated function or constant (`String::from(..)`,
+   `E::next()`) is not read, since equal tokens need not give equal values.
+4. Every other statement is `let name = text;` or `let name = text.trim();`,
+   and the body ends in one tail. The body holds no attribute.
+5. The tail is `text.parse()` followed by `.map_err(|_| X)`, `.map_err(f)` or
+   `.or_else(|_| Err(X))`; a `match` on `text.parse()` whose every arm that is
+   not `Ok(..)` alternatives only gives `Err(X)`; or a call `h(text)` of a
+   helper of this shape. `f` holds only `X`.
+6. `f` or `h` is read only when the owner is a top-level item of its file and
+   the name has exactly one `fn` definition anywhere in that file, a plain
+   top-level one that no binding or `use` takes. There is no second helper
+   level.
+7. The parsed type is an integer read from a turbofish, or from the
+   `Result<T, _>` return when the value reaches it unconverted, and the file
+   rebinds no primitive type name. The literal certainly fails to parse as it:
+   empty, `-` for an unsigned type, or a character that is no digit or sign. A
+   literal with whitespace or `+`, or an overflowing number, is not judged.
+
+A guard the rest answers the same way through any other shape (arithmetic,
+`?`, `Option`, a second guard) still reads `exposed`. The tests are
+`crates/ripr/tests/added_guard_rest_value.rs`; the fixture is
+`fixtures/rust_added_guard_same_value`.
+
 ## Through a same-file integer helper (#19142)
 
 `assert_eq!(inc(weight(4)), 13)` beside `fn inc(x: i32) -> i32 { x + 1 }`

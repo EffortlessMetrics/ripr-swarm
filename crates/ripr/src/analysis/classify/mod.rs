@@ -1,5 +1,7 @@
 mod absorbing_tail;
 mod activation;
+mod added_guard;
+pub(in crate::analysis) use added_guard::{AddedGuardAgreement, added_guard_agreement};
 mod argument_fold;
 mod arm_selection;
 mod binding_return_flow;

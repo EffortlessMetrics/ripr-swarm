@@ -1,0 +1,4 @@
+[package]
+name = "rust_added_guard_same_value"
+version = "0.1.0"
+edition = "2024"

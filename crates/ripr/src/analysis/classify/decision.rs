@@ -1,4 +1,5 @@
 use super::super::rust_index::{FunctionSummary, TestSummary};
+use super::added_guard::ADDED_GUARD_AGREEMENT;
 use super::boundary_pairing::SAME_TEST_PAIRING_MISSING;
 use super::mask_pin::MASK_BITS_UNEXERCISED;
 use super::operand_pin::FIELD_PINNED_EQUAL_TO_OPERAND;
@@ -174,6 +175,7 @@ pub(in crate::analysis) fn missing_evidence(
         } else if discriminate.summary.contains(SAME_TEST_PAIRING_MISSING)
             || discriminate.summary.contains(FIELD_PINNED_EQUAL_TO_OPERAND)
             || discriminate.summary.contains(MASK_BITS_UNEXERCISED)
+            || discriminate.summary.contains(ADDED_GUARD_AGREEMENT)
         {
             missing.push(discriminate.summary.clone());
         } else {

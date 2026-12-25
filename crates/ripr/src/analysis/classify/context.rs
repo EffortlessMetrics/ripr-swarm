@@ -73,6 +73,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// constant equals the candidate owner's whole-body constant tail, so no
     /// pin on the owner's return discriminates it. Only withholds credit.
     pub deleted_guard_agreement: Option<super::DeletedGuardAgreement>,
+    /// #20263: the probe is an added early-return guard that changes no
+    /// input's result. Only withholds credit.
+    pub added_guard_agreement: Option<super::AddedGuardAgreement>,
     /// #15104: a test may run some other function in place of the owner (a
     /// `cfg` gate on it, its enclosing items, file or module chain, or a
     /// same-path `cfg` twin), read by the shared base-owner gate decision
@@ -189,6 +192,7 @@ impl<'a> ProbeContext<'a> {
             scip_bindings: None,
             constant_tail_change: None,
             deleted_guard_agreement: None,
+            added_guard_agreement: None,
             owner_may_be_swapped: false,
             generic_dispatch_only_reach: false,
             compile_time_guarded: false,

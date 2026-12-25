@@ -3160,6 +3160,13 @@ impl ClassifiedProbeEvidence {
         } else {
             discriminate
         };
+        let discriminate = if discriminate.state == StageState::Yes
+            && let Some(agreement) = context.added_guard_agreement.as_ref()
+        {
+            StageEvidence::new(StageState::Weak, Confidence::Medium, agreement.summary())
+        } else {
+            discriminate
+        };
         // Tests kept only as suggested locations never run the owner, so
         // they neither activate the change nor observe it.
         let reach_ruled_out = reach.state == StageState::No
@@ -5131,7 +5138,7 @@ pub(in crate::analysis) fn assertion_text_with_local_initializers(
 /// in a top-level owner: a `type` item named like a primitive, a `use` that
 /// names a primitive (an import or an `as` rebinding), a top-level glob
 /// `use` that could bring either in, or a macro that could expand to one.
-fn file_may_rebind_primitive_type(source: &str) -> bool {
+pub(in crate::analysis) fn file_may_rebind_primitive_type(source: &str) -> bool {
     const PRIMITIVES: [&str; 13] = [
         "bool", "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128",
         "isize",

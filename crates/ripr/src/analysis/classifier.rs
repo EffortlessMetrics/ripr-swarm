@@ -1,4 +1,5 @@
 mod evidence;
+pub(in crate::analysis) use evidence::file_may_rebind_primitive_type;
 mod finding;
 mod owner;
 mod test_input_generator;
@@ -558,6 +559,11 @@ fn classify_with_owner(
             index,
             candidate_index.module_declarations(),
         )
+    });
+    // #20263: an added early-return guard that changes no input's result is
+    // not discriminated by any test.
+    context.added_guard_agreement = changed_file.zip(owner_fn).and_then(|(changed, owner)| {
+        super::classify::added_guard_agreement(probe, owner, changed, index)
     });
     // #15104: the legacy constant-tail edge reads only the new-side owner,
     // so it asks the shared owner's gate decision whether a test may run a

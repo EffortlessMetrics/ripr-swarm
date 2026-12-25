@@ -501,7 +501,7 @@ impl GuardOperandChange {
 /// since whitespace inside it is content. The literal ranges come from the
 /// shared lexical scanner, so a quote inside a char literal (`'"'`) or a raw
 /// string cannot flip the string tracking (#14194 review).
-fn operand_tokens(text: &str) -> Vec<String> {
+pub(in crate::analysis::classify) fn operand_tokens(text: &str) -> Vec<String> {
     let spans = rust_identity_spans(text);
     let mut tokens = Vec::new();
     let mut punctuation = String::new();
