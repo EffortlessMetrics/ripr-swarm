@@ -1346,17 +1346,44 @@ pub(crate) fn probe_work_tree_root(root: &Path) -> Result<WorkTreeRootProbe, Str
 /// output past the cap, or Git missing inside a marked work tree): the
 /// caller cannot establish the answer and must not assume `false`.
 ///
+/// Git treats a directory laid out as a Git directory as a repository of its
+/// own, and a work tree can ship that layout as ordinary tracked files. Such
+/// a `dir`, or one below it inside the same work tree, is an `Err`: Git would
+/// not answer for the enclosing work tree there (#17514).
+///
 /// Answers for the repository containing `dir` itself, not an inherited
 /// `GIT_DIR`, so a hook or wrapper cannot point the probe elsewhere.
 pub(crate) fn tracked_files_under(dir: &Path) -> Result<bool, String> {
-    let args = ["ls-files", "-z", "--", "."];
+    if let Some(layout) = repository_layout_below_work_tree(dir) {
+        return Err(format!(
+            "{} has the layout of a Git repository (HEAD with objects and refs, or \
+             commondir), so the enclosing work tree's tracked files cannot be listed \
+             from {}; point RIPR_CACHE_DIR outside the repository, or remove those \
+             entries if it is not a repository you meant to keep",
+            layout.display(),
+            dir.display()
+        ));
+    }
+    // The second layer for the same case: Git 2.38 and later refuse to treat
+    // a discovered directory of that layout as a repository, and the
+    // non-zero exit is an `Err` below.
+    let args = [
+        "-c",
+        "safe.bareRepository=explicit",
+        "ls-files",
+        "-z",
+        "--",
+        ".",
+    ];
     // #15251: as in `probe_work_tree_root`, one deadline bounds the whole wait.
     let (mut command, remaining) = git_command_within(dir, &args, Some(ROOT_PROBE_DEADLINE));
     command
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR")
-        .env_remove("GIT_INDEX_FILE");
+        .env_remove("GIT_INDEX_FILE")
+        // It would stand in for the `objects` entry of the layout test.
+        .env_remove("GIT_OBJECT_DIRECTORY");
     let describe = format!("git tracked-file probe in {}", dir.display());
     // One path proves the answer; the cap only bounds a repository that
     // tracks a large cache tree, which is itself the refusal.
@@ -1398,11 +1425,42 @@ pub(crate) fn tracked_files_under(dir: &Path) -> Result<bool, String> {
     ))
 }
 
+/// The first directory laid out as a Git directory on the way from `dir` up
+/// to the first directory carrying a `.git` marker (or to the filesystem
+/// root). Without a marker, as in an extracted archive, every ancestor is
+/// judged.
+fn repository_layout_below_work_tree(dir: &Path) -> Option<PathBuf> {
+    let start = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+    start
+        .ancestors()
+        .take_while(|ancestor| !has_git_marker(ancestor))
+        .find(|ancestor| has_git_directory_layout(ancestor))
+        .map(Path::to_path_buf)
+}
+
+/// Git's test for "this directory is a repository", read no more strictly
+/// than Git reads it: a `HEAD` file or link, with `objects` and `refs`
+/// entries, or a `commondir` file that names where those live.
+fn has_git_directory_layout(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir.join("HEAD")).is_ok_and(|head| !head.is_dir())
+        && (dir.join("commondir").exists()
+            || (dir.join("objects").exists() && dir.join("refs").exists()))
+}
+
+/// Whether `dir` holds a validated `.git` marker. A directory named `.git` is
+/// one. A regular file named `.git` is one only when it is a gitfile
+/// (`gitdir: <path>`), as linked worktrees and submodules write; a stray file
+/// of that name is not authority.
+fn has_git_marker(dir: &Path) -> bool {
+    let marker = dir.join(".git");
+    marker.is_dir()
+        || (marker.is_file()
+            && std::fs::read_to_string(&marker).is_ok_and(|text| text.starts_with("gitdir:")))
+}
+
 /// Nearest validated `.git` marker at or above `dir`, without running Git.
 ///
-/// A directory named `.git` is a marker. A regular file named `.git` is a
-/// marker only when it is a gitfile (`gitdir: <path>`), as linked worktrees
-/// and submodules write; a stray file of that name is not authority. Used
+/// Markers are the ones [`has_git_marker`] accepts. Used
 /// only when the git binary itself is missing: presence proves a work tree
 /// exists, never that any particular file is tracked, so callers must fail
 /// closed rather than treat it as a tracked-file answer.
@@ -1417,18 +1475,10 @@ fn git_marker_above(dir: &Path) -> Option<PathBuf> {
         }
         Err(_) => dir,
     };
-    for ancestor in start.ancestors() {
-        let marker = ancestor.join(".git");
-        if marker.is_dir() {
-            return Some(marker);
-        }
-        if marker.is_file()
-            && std::fs::read_to_string(&marker).is_ok_and(|text| text.starts_with("gitdir:"))
-        {
-            return Some(marker);
-        }
-    }
-    None
+    start
+        .ancestors()
+        .find(|ancestor| has_git_marker(ancestor))
+        .map(|ancestor| ancestor.join(".git"))
 }
 
 #[cfg(test)]
