@@ -986,7 +986,9 @@ pub(in crate::analysis) fn drop_receivers_built_by_changed_code(
                         fact.file.as_ref() == Some(&test.file)
                             && (test.start_line..=test.end_line).contains(&fact.line)
                     })
-                    .is_some_and(|test| sides.agree_for(&test.body))
+                    .is_some_and(|test| {
+                        sides.owner_is_called_from(index, &test.file) && sides.agree_for(&test.body)
+                    })
             })
     });
 }

@@ -1379,6 +1379,41 @@ fn a_constructor_in_another_file_the_diff_changes_is_not_read() -> Result<(), St
 }
 
 #[test]
+fn another_crates_trait_in_scope_may_answer_the_call() -> Result<(), String> {
+    // `external::Cmp::over(self)` goes before the owner's `&self`, in both
+    // versions, so the test holds whatever the owner does.
+    let owner = "pub struct Quota {\n    pub limit: u64,\n}\nimpl Quota {\n    pub fn over(&self) -> bool {\n        self.limit >= 10\n    }\n}\nimpl external::Cmp for Quota {}\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -6 +6 @@\n-        self.limit > 10\n+        self.limit >= 10\n";
+    for (tail, imports, exposed) in [
+        ("", "", true),
+        ("", "use external::Other;", true),
+        ("", "use external::Cmp;", false),
+        ("", "use external::Cmp as _;", false),
+        ("", "use external::prelude::*;", false),
+        ("pub use external::Cmp;\n", "", false),
+        ("pub use external::prelude::*;\n", "", false),
+        (
+            "use external::Cmp as Shield;\nimpl Shield for Quota {}\n",
+            "",
+            true,
+        ),
+    ] {
+        let source = format!("{owner}{tail}");
+        let test = format!(
+            "use receiver_boundary::*;\n{imports}\n#[test]\nfn t() {{\n    assert!(Quota {{ limit: 10 }}.over());\n}}\n"
+        );
+        let files = [("src/lib.rs", source.as_str()), ("tests/t.rs", &test)];
+        let finding = predicate_finding_in(&files, diff)?;
+        assert_eq!(
+            finding["classification"] == "exposed",
+            exposed,
+            "{tail} {imports}: {finding}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_removed_impl_counts_unless_its_trait_is_known() -> Result<(), String> {
     // The old test called `external::Cmp::over`, which takes the value itself.
     let source = "mod spare;\n\npub struct Quota {\n    pub limit: u64,\n}\nimpl Quota {\n    pub fn over(&self) -> bool {\n        self.limit >= 10\n    }\n}\n";

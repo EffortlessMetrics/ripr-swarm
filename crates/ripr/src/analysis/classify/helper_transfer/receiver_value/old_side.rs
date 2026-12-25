@@ -25,7 +25,7 @@ use ra_ap_syntax::{
     ast::{self, HasGenericParams, HasName, HasVisibility},
 };
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 type Names = BTreeSet<String>;
 
@@ -105,10 +105,15 @@ pub(in crate::analysis::classify) struct ReceiverSides {
     changed_constants: Names,
     /// The answer for each set of constructors a test names.
     answers: BTreeMap<Names, bool>,
+    /// The answer of [`Self::owner_is_called_from`] for each test file.
+    callers: BTreeMap<PathBuf, bool>,
 }
 
 struct Side {
     declarations: Vec<Declaration>,
+    /// The traits the type implements that may have a method called like the
+    /// owner and are not the file's own, by each name the file has for them.
+    outside_traits: Names,
     file_attributes: Vec<String>,
 }
 
@@ -187,7 +192,77 @@ impl ReceiverSides {
             changed_elsewhere,
             changed_constants: changed_constants(&new, &old, &path_of(new_owner.syntax())),
             answers: BTreeMap::new(),
+            callers: BTreeMap::new(),
         })
+    }
+
+    /// Whether `value.owner()` in the test file `path` runs the owner. A trait's
+    /// method that takes the value itself goes before one that takes `&self`, so
+    /// a trait of another crate that the type implements and the file has in
+    /// scope may answer instead.
+    pub(in crate::analysis::classify) fn owner_is_called_from(
+        &mut self,
+        index: &RustIndex,
+        path: &Path,
+    ) -> bool {
+        if self.new.outside_traits.is_empty() {
+            return true;
+        }
+        if let Some(answer) = self.callers.get(path) {
+            return *answer;
+        }
+        let answer = !self.may_bring_an_outside_trait(index, path);
+        self.callers.insert(path.to_path_buf(), answer);
+        answer
+    }
+
+    fn may_bring_an_outside_trait(&self, index: &RustIndex, path: &Path) -> bool {
+        let traits = &self.new.outside_traits;
+        let uses_of = |source: &str| {
+            let file = parse_clean_source_file(source)?.tree();
+            let uses = file.syntax().descendants().filter_map(ast::Use::cast);
+            Some((modules_of(&file), uses.collect::<Vec<_>>()))
+        };
+        // `use external::Cmp as _;` binds no name.
+        let names_one =
+            |import: &ast::Use| identifiers(import.syntax()).any(|name| traits.contains(&name));
+        let Some((modules, uses)) = index
+            .files()
+            .get(path)
+            .and_then(|facts| uses_of(&facts.source))
+        else {
+            return true;
+        };
+        if uses.iter().any(names_one) {
+            return true;
+        }
+        let mut workspace_glob = false;
+        for import in uses.iter().filter(|import| has_glob(import)) {
+            let of_library = index.root_library_name.is_some()
+                && identifiers(import.syntax()).next() == index.root_library_name;
+            match origin_of_import(import, &modules) {
+                Origin::Standard => {}
+                Origin::Unknown if !of_library => return true,
+                Origin::Unknown | Origin::Workspace => workspace_glob = true,
+            }
+        }
+        // What a glob import of the workspace's own hands on.
+        workspace_glob
+            && index
+                .files()
+                .values()
+                .filter(|facts| traits.iter().any(|name| facts.source.contains(name)))
+                .any(|facts| {
+                    uses_of(&facts.source).is_none_or(|(modules, uses)| {
+                        uses.iter()
+                            .filter(|import| import.visibility().is_some())
+                            .any(|import| {
+                                names_one(import)
+                                    || has_glob(import)
+                                        && origin_of_import(import, &modules) == Origin::Unknown
+                            })
+                    })
+                })
     }
 
     /// Whether the two versions give `test_body` the same receiver, the same
@@ -298,17 +373,21 @@ impl Side {
                 _ => {}
             }
         }
-        let modules = modules_of(&file);
+        let modules = modules_of(file);
         let mut imports = BTreeMap::<Origin, Names>::new();
+        let mut original_names = Vec::new();
         for import in file.syntax().descendants().filter_map(ast::Use::cast) {
             let origin = origin_of_import(&import, &modules);
-            let names = imported(&import).into_iter().map(|(name, _)| name);
-            imports.entry(origin).or_default().extend(names);
+            for (name, path) in imported(&import) {
+                original_names.push((name.clone(), last_segment(&path).to_string()));
+                imports.entry(origin).or_default().insert(name);
+            }
         }
         let mut reader = SideReader {
             anchors,
             modules,
             imports,
+            original_names,
             self_ty,
             owner: name_of(owner).unwrap_or_default(),
             index,
@@ -316,10 +395,12 @@ impl Side {
             spellings,
             apart: false,
             declarations: Vec::new(),
+            outside_traits: Names::new(),
         };
         reader.visit(file.syntax());
         Self {
             declarations: reader.declarations,
+            outside_traits: reader.outside_traits,
             file_attributes: file
                 .syntax()
                 .children()
@@ -356,11 +437,14 @@ struct SideReader<'a> {
     modules: Names,
     /// The names the file imports, by where each `use` starts.
     imports: BTreeMap<Origin, Names>,
+    /// Each imported name with the one it has where it comes from.
+    original_names: Vec<(String, String)>,
     /// Inside a module that holds no anchor. What it re-exports and the methods
     /// it gives the type can reach a test; its other items cannot reach the
     /// owner without an import of the module, which counts as a whole then.
     apart: bool,
     declarations: Vec<Declaration>,
+    outside_traits: Names,
 }
 
 impl SideReader<'_> {
@@ -631,6 +715,13 @@ impl SideReader<'_> {
                 if origin == Origin::Workspace && self.local_traits.contains(&name) {
                     self.push(node, Kind::TraitImpl(name), head_of(node), Names::new());
                 } else if !harmless {
+                    let originals = self.original_names.iter();
+                    self.outside_traits.extend(
+                        originals
+                            .filter(|(bound, _)| *bound == name)
+                            .map(|(_, original)| original.clone()),
+                    );
+                    self.outside_traits.insert(name);
                     let kind = Kind::InScope { any_name: true };
                     self.push(node, kind, head_of(node), Names::new());
                 }
@@ -741,6 +832,17 @@ impl Origin {
     }
 }
 
+fn has_glob(import: &ast::Use) -> bool {
+    code_tokens(import.syntax())
+        .iter()
+        .any(|token| token.kind() == SyntaxKind::STAR)
+}
+
+/// The last segment of a path as [`imported`] writes it.
+fn last_segment(path: &str) -> &str {
+    path.rsplit(' ').next().unwrap_or_default()
+}
+
 /// The modules the file declares.
 fn modules_of(file: &ast::SourceFile) -> Names {
     file.syntax()
@@ -768,12 +870,10 @@ fn is_qualified(implemented: &ast::Type) -> bool {
 /// in its module, or in a block around it.
 fn glob_import_around(node: &SyntaxNode) -> bool {
     for around in node.ancestors() {
-        let glob = around.children().filter_map(ast::Use::cast).any(|import| {
-            code_tokens(import.syntax())
-                .iter()
-                .any(|token| token.kind() == SyntaxKind::STAR)
-                && !imports_standard_library(&import)
-        });
+        let glob = around
+            .children()
+            .filter_map(ast::Use::cast)
+            .any(|import| has_glob(&import) && !imports_standard_library(&import));
         if glob {
             return true;
         }
