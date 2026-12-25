@@ -14,7 +14,11 @@
 //!   line that fails on purpose (`Err(..)`, `panic!`), which a test that
 //!   compares a result need not have entered;
 //! - a line with `unsafe`, whose obligation has its own note;
-//! - a `match` arm on a literal no such test names;
+//! - a line behind a condition (in an `if`, `else`, `match` arm or closure),
+//!   which no test has to enter; an arm on a literal such a test names is
+//!   entered;
+//! - a line in a loop, when the test expects only what an empty input leaves
+//!   (`0`, `[]`);
 //! - an assertion on a part of the result (`rows.len()`), and one on a local
 //!   the result was stored in: on real pull requests that form also hid a gap
 //!   the tests do not catch;
@@ -86,15 +90,16 @@ pub(super) fn withhold_rewritten_owner_gap(
             })
         })
         .collect();
-    if probe.family == ProbeFamily::MatchArm && !arm_literals_are_named(&probe.expression, &direct)
-    {
+    let Some(repeats) = runs_whenever_called(owner, probe.location.line, &direct) else {
         return;
-    }
+    };
     let changes_receiver = changes_receiver(owner);
-    let Some((test, line)) = direct
-        .iter()
-        .find_map(|test| Some((*test, whole_effect_check(test, owner, changes_receiver)?)))
-    else {
+    let Some((test, line)) = direct.iter().find_map(|test| {
+        Some((
+            *test,
+            whole_effect_check(test, owner, changes_receiver, repeats)?,
+        ))
+    }) else {
         return;
     };
     let reason = format!(
@@ -191,11 +196,105 @@ fn is_concrete_on_its_own(line: &str) -> bool {
             .any(|word| matches!(word, "if" | "unsafe"))
 }
 
-/// Whether some test in `tests` names every literal of the arm's pattern.
-fn arm_literals_are_named(expression: &str, tests: &[&TestSummary]) -> bool {
-    let masked = mask_comments_and_strings(expression);
-    let pattern_end = masked.find("=>").unwrap_or(masked.len());
-    let pattern = expression.get(..pattern_end).unwrap_or(expression);
+/// `None` when `line` of `owner` runs only behind a condition: it is in the
+/// block of an `if`, `else`, `match` arm or closure. No test has to enter it,
+/// whatever the outcome is compared with. An arm written on one line on a
+/// literal that one of `tests` names is entered. Else, whether the line is in
+/// a loop, which an empty input never enters.
+fn runs_whenever_called(
+    owner: &FunctionSummary,
+    line: usize,
+    tests: &[&TestSummary],
+) -> Option<bool> {
+    let masked = mask_comments_and_strings(&owner.body);
+    let offset = line.checked_sub(owner.start_line)?;
+    let before: usize = masked
+        .split_inclusive('\n')
+        .take(offset)
+        .map(str::len)
+        .sum();
+    let mut open: Vec<&str> = Vec::new();
+    let mut from = 0usize;
+    for (at, ch) in masked.get(..before).unwrap_or_default().char_indices() {
+        match ch {
+            '{' => open.push(masked.get(from..at).unwrap_or_default().trim()),
+            '}' => {
+                open.pop();
+            }
+            ';' => {}
+            _ => continue,
+        }
+        from = at + 1;
+    }
+    let has_word = |text: &str, wanted: &[&str]| {
+        text.split(|ch| !is_word(ch))
+            .any(|word| wanted.contains(&word))
+    };
+    // The first block is the body of the owner itself.
+    let blocks = open.get(1..).unwrap_or_default();
+    if blocks.iter().any(|header| {
+        header.ends_with("=>") || header.ends_with('|') || has_word(header, &["if", "else"])
+    }) {
+        return None;
+    }
+    let unnamed_arm = blocks.last().is_some_and(|header| {
+        has_word(header, &["match"])
+            && !owner
+                .body
+                .lines()
+                .nth(offset)
+                .is_some_and(|arm| arm_literals_are_named(arm, tests))
+    });
+    (!unnamed_arm).then(|| {
+        blocks
+            .iter()
+            .any(|header| has_word(header, &["for", "while", "loop"]))
+    })
+}
+
+/// Whether `operand` is what a loop that never ran would leave: nothing,
+/// zero, one or a flag (`0`, `[]`, `""`, `None`, `Vec::new()`).
+fn is_left_by_no_round(operand: &str) -> bool {
+    let plain: String = operand.chars().filter(|ch| !ch.is_whitespace()).collect();
+    let plain = plain.trim_start_matches('&');
+    plain.contains("[]")
+        || plain.contains("\"\"")
+        || plain.contains("{}")
+        || plain.contains("::new()")
+        || plain.contains("default()")
+        || [
+            "None",
+            "true",
+            "false",
+            "()",
+            "Ok(())",
+            "Some(true)",
+            "Some(false)",
+        ]
+        .contains(&plain)
+        || {
+            let number: &str = plain
+                .strip_prefix("Some(")
+                .or_else(|| plain.strip_prefix("Ok("))
+                .and_then(|inner| inner.strip_suffix(')'))
+                .unwrap_or(plain);
+            let digits: String = number
+                .chars()
+                .take_while(|ch| !ch.is_alphabetic())
+                .collect();
+            digits
+                .trim_end_matches('_')
+                .parse::<f64>()
+                .is_ok_and(|value| value == 0.0 || value == 1.0)
+        }
+}
+
+/// Whether the arm's pattern has literals and one of `tests` names them all.
+fn arm_literals_are_named(arm: &str, tests: &[&TestSummary]) -> bool {
+    let masked = mask_comments_and_strings(arm);
+    let Some(pattern) = masked.find("=>").and_then(|end| arm.get(..end)) else {
+        return false;
+    };
     let texts: Vec<&str> = if pattern.contains('"') {
         pattern.split('"').skip(1).step_by(2).collect()
     } else {
@@ -207,18 +306,20 @@ fn arm_literals_are_named(expression: &str, tests: &[&TestSummary]) -> bool {
             })
             .collect()
     };
-    texts.is_empty()
-        || tests
+    !texts.is_empty()
+        && tests
             .iter()
             .any(|test| texts.iter().all(|text| test.body.contains(text)))
 }
 
 /// The line of the first exact assertion in `test` on the whole result of a
-/// call to `owner`, or on the whole object such a call changed.
+/// call to `owner`, or on the whole object such a call changed. For a line that
+/// `repeats`, the expected value must be more than an empty input leaves.
 fn whole_effect_check(
     test: &TestSummary,
     owner: &FunctionSummary,
     changes_receiver: bool,
+    repeats: bool,
 ) -> Option<usize> {
     let body: &str = &test.body;
     let masked = mask_comments_and_strings(body);
@@ -247,6 +348,9 @@ fn whole_effect_check(
                     OracleKind::ExactValue | OracleKind::WholeObjectEquality
                 )
                 && assert_eq_operands(&assertion.text).is_some_and(|(left, right)| {
+                    if repeats && [&left, &right].iter().any(|side| is_left_by_no_round(side)) {
+                        return false;
+                    }
                     [left, right].iter().any(|operand| {
                         let operand = mask_comments_and_strings(operand);
                         is_whole_call(&operand, owner)

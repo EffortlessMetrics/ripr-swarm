@@ -226,8 +226,11 @@ compared whole or handed whole to one call after the owner ran
 (`assert_eq!(items_of(&rows), ..)`). The finding names that test and credits
 nothing. The line stays `weakly_exposed` when it is a changed condition (also a
 guard in a `match` arm), an error path, a deliberate failure or an `unsafe`
-line, when it is a `match` arm on a literal no
-such test names, when it was edited in place, when the assertion reads only a
+line, when it runs only behind a condition (in an `if`, `else`, `match` arm or
+closure; an arm on a literal such a test names is entered), when it is in a
+loop and the test expects only what an empty input leaves (`0`, `1`, `[]`,
+`""`, `None`, a flag), when it was edited
+in place, when the assertion reads only a
 part, and when the result was first stored in a local.
 
 - `crates/ripr/tests/rust_rewritten_owner.rs::a_line_ripr_cannot_read_beside_a_whole_check_is_unknown`

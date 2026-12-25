@@ -54,6 +54,9 @@ impl Rows {
             }
             last = Some(item);
             record(&mut kept, item);
+            if limit > 100 {
+                skip(&mut kept, item);
+            }
         }
         self.items = kept;
         self.items.truncate(limit);
@@ -63,6 +66,10 @@ impl Rows {
 
 fn record(kept: &mut Vec<i32>, item: i32) {
     kept.push(item);
+}
+
+fn skip(kept: &mut Vec<i32>, item: i32) {
+    kept.retain(|other| *other != item);
 }
 
 pub fn checked(limit: Option<usize>) -> Result<usize, &'static str> {
@@ -274,6 +281,17 @@ fn a_concrete_gap_stays_a_gap() -> Result<(), String> {
             (
                 OLD,
                 "        assert_eq!(items_of(&rows), [1, 1, 2]);\n        rows.squeeze(5);\n",
+                "record(&mut kept",
+            ),
+        ),
+        // No test has to enter the branch.
+        ("behind a condition", (OLD, whole, "skip(&mut kept")),
+        // An empty input never enters the loop.
+        (
+            "loop that never ran",
+            (
+                OLD,
+                "        rows.squeeze(0);\n        assert_eq!(items_of(&rows), []);\n",
                 "record(&mut kept",
             ),
         ),
