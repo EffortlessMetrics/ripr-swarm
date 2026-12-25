@@ -5,6 +5,7 @@ tests = [
   "crates/ripr/tests/match_arm_value.rs::an_exact_test_of_the_arms_input_notices_its_value",
   "crates/ripr/tests/match_arm_value.rs::a_test_with_one_result_for_both_versions_does_not_notice_the_value",
   "crates/ripr/tests/match_arm_value.rs::a_value_the_old_code_may_have_returned_is_not_noticed",
+  "crates/ripr/tests/match_arm_value.rs::a_value_the_whole_old_function_returned_is_not_noticed",
   "crates/ripr/tests/match_arm_value.rs::a_value_that_depends_on_its_type_is_not_noticed",
   "crates/ripr/tests/match_arm_value.rs::a_rebound_std_name_is_not_read",
   "crates/ripr/tests/match_arm_value.rs::a_test_of_a_renamed_arms_old_key_does_not_notice_the_value",

@@ -6,7 +6,9 @@
 //! function twice, as it is and with the finding's line put back, and asks
 //! which value each version returns for a test's literal input. A test
 //! notices the line when its exact expected value is the new result and not
-//! the old one.
+//! the old one. When the diff changes more of the function, the function as it
+//! was before the whole diff must return something else too: with two arms
+//! swapped, putting one line back drops an arm that was there all along.
 //!
 //! Closed form: a free function whose whole body is one `match` on a
 //! parameter, literal patterns, and an arm written on one line. Anything else
@@ -29,6 +31,7 @@ use ra_ap_syntax::{
         ArithOp, BinaryOp, HasArgList, HasAttrs, HasGenericParams, HasName, LiteralKind, UnaryOp,
     },
 };
+use std::collections::BTreeSet;
 
 const MAX_OWNER_BYTES: usize = 16384;
 const MAX_TESTS: usize = 32;
@@ -128,10 +131,14 @@ pub(in crate::analysis) fn evaluate_arm_value_flow(
     let declared = declared_return_type(&owner.body)?;
     let reader = Reader::returning(&declared);
     let new = reader.match_body(&owner.body)?;
-    let old = reader.match_body(&base)?;
-    if (new.position, new.parameters, &new.scrutinee)
-        != (old.position, old.parameters, &old.scrutinee)
-    {
+    let mut olds = vec![reader.match_body(&base)?];
+    if let Some(before) = before_the_diff(owner, changed)? {
+        olds.push(reader.match_body(&before)?);
+    }
+    if olds.iter().any(|old| {
+        (new.position, new.parameters, &new.scrutinee)
+            != (old.position, old.parameters, &old.scrutinee)
+    }) {
         return None;
     }
     let changed_arm = arm_on_line(&new, &owner.body, at)?;
@@ -150,7 +157,7 @@ pub(in crate::analysis) fn evaluate_arm_value_flow(
                 test,
                 owner,
                 (&reader, changed_arm),
-                (&new, &old),
+                (&new, &olds),
                 (index, syntax),
             )?;
             Some(ArmValueFlow {
@@ -164,32 +171,103 @@ pub(in crate::analysis) fn evaluate_arm_value_flow(
             })
         })
         // Last: it reads every file of the workspace.
-        .filter(|_| !std_names_are_rebound(index))
+        .filter(|_| !syntax.std_names_rebound(|| std_names_are_rebound(index)))
 }
 
 /// Whether the workspace gives a std variant's name, or `format!`, another
 /// meaning: `fn Some(..)`, `const None: ..`, `use wrap as Ok`,
-/// `macro_rules! format`.
+/// `macro_rules! format`, or a `use` of a variant's name from anywhere but
+/// `Option` and `Result`.
 fn std_names_are_rebound(index: &RustIndex) -> bool {
     index.files().values().any(|facts| {
         let masked = mask_comments_and_strings(&facts.source);
         let mut before = "";
-        masked
-            .split(|character: char| !(character.is_alphanumeric() || character == '_'))
-            // `r#Some` splits into `r` and `Some`.
-            .filter(|word| !word.is_empty() && *word != "r")
-            .any(|word| {
-                let rebinds = match word {
-                    "Some" | "None" | "Ok" | "Err" => {
-                        matches!(before, "fn" | "const" | "static" | "as")
-                    }
-                    "format" => matches!(before, "macro_rules" | "as"),
-                    _ => false,
-                };
-                before = word;
-                rebinds
-            })
+        masked.split(';').any(imports_another_variant)
+            || masked
+                .split(|character: char| !is_word(character))
+                // `r#Some` splits into `r` and `Some`.
+                .filter(|word| !word.is_empty() && *word != "r")
+                .any(|word| {
+                    let rebinds = match word {
+                        "Some" | "None" | "Ok" | "Err" => {
+                            matches!(before, "fn" | "const" | "static" | "as")
+                        }
+                        "format" => matches!(before, "macro_rules" | "as"),
+                        _ => false,
+                    };
+                    before = word;
+                    rebinds
+                })
     })
+}
+
+/// Whether the text before a `;` ends in a `use` that names a variant and
+/// neither `Option` nor `Result`: `use shadow::None`. The item behind it may
+/// come from a macro or from a file ripr does not index.
+fn imports_another_variant(statement: &str) -> bool {
+    statement.match_indices("use").any(|(at, keyword)| {
+        let tree = &statement[at + keyword.len()..];
+        let names = |wanted: &[&str]| {
+            tree.split(|character: char| !is_word(character))
+                .any(|word| wanted.contains(&word))
+        };
+        !statement[..at].ends_with(is_word)
+            && tree.starts_with(char::is_whitespace)
+            && !tree.contains(['(', '='])
+            && names(&["Some", "None", "Ok", "Err"])
+            && !names(&["Option", "Result"])
+    })
+}
+
+fn is_word(character: char) -> bool {
+    character.is_alphanumeric() || character == '_'
+}
+
+/// The owner's text before the whole diff. The inner `None` is a function the
+/// diff adds. No answer for one whose old lines are not all in reach here.
+fn before_the_diff(owner: &FunctionSummary, changed: &ChangedFile) -> Option<Option<String>> {
+    let span = owner.start_line..=owner.end_line;
+    let added: BTreeSet<usize> = changed
+        .added_lines
+        .iter()
+        .map(|added| added.new_side_line)
+        .filter(|line| span.contains(line))
+        .collect();
+    let is_added = |line: usize| added.contains(&line);
+    let (starts_new, ends_new) = (is_added(owner.start_line), is_added(owner.end_line));
+    // A line removed at the edge of an unchanged first or last line stood
+    // outside the function.
+    let first = owner.start_line + usize::from(!starts_new);
+    let last = owner.end_line + usize::from(ends_new);
+    let removed_at = |line: usize| {
+        changed
+            .removed_lines
+            .iter()
+            .filter(move |removed| removed.new_side_line == line)
+            .map(|removed| removed.text.as_str())
+    };
+    if starts_new && (first..=last).all(|line| removed_at(line).next().is_none()) {
+        let signature = format!("fn {}", owner.name);
+        let moved = changed
+            .removed_lines
+            .iter()
+            .any(|removed| removed.text.contains(&signature));
+        let whole = owner.body.lines().next()?.contains(&signature);
+        return (whole && !moved).then_some(None);
+    }
+    let mut lines = Vec::new();
+    for (line, text) in (owner.start_line..).zip(owner.body.lines()) {
+        if line >= first {
+            lines.extend(removed_at(line));
+        }
+        if !is_added(line) {
+            lines.push(text);
+        }
+    }
+    if ends_new {
+        lines.extend(removed_at(last));
+    }
+    Some(Some(lines.join("\n")))
 }
 
 /// The owner's text with only the finding's line as it was: the line it
@@ -251,7 +329,7 @@ fn arm_on_line<'a>(body: &'a MatchBody, text: &str, at: usize) -> Option<&'a Arm
         .then_some(arm)
 }
 
-/// The assertion of `test` that holds with the new body and not with the old.
+/// The assertion of `test` that holds with the new body and with no old one.
 /// Every readable assertion of the owner in the test must hold with the new
 /// one: a test that fails either way notices nothing. The noticing call takes
 /// the changed arm, so the test checks the value the finding names.
@@ -259,7 +337,7 @@ fn noticing_assertion<'a>(
     test: &'a TestSummary,
     owner: &FunctionSummary,
     (reader, changed_arm): (&Reader, &Arm),
-    (new, old): (&MatchBody, &MatchBody),
+    (new, olds): (&MatchBody, &[MatchBody]),
     (index, syntax): (&RustIndex, &OwnerPinSyntax),
 ) -> Option<&'a OracleFact> {
     let mut noticing = None;
@@ -279,7 +357,9 @@ fn noticing_assertion<'a>(
             && std::ptr::eq(taken, changed_arm)
             && now.is_read()
             && *now == expected
-            && returned(old, &input).is_some_and(|before| before.differs(&expected))
+            && olds
+                .iter()
+                .all(|old| returned(old, &input).is_some_and(|before| before.differs(&expected)))
             && syntax.admits_tier_return_assertion(test, oracle, index)
         {
             noticing = Some(oracle);

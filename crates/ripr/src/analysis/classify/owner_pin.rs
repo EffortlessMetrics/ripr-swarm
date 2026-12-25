@@ -617,6 +617,9 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     /// RIPR-SPEC-0225 decision 9: whether the workspace is closed for
     /// iteration, a whole-index scan computed once per run.
     iteration_closed: OnceLock<bool>,
+    /// #21357: whether a workspace file gives a std variant or `format!`
+    /// another meaning, a whole-index scan computed once per run.
+    std_names_rebound: OnceLock<bool>,
     /// The same closed-field premise without the array iteration restriction.
     field_projection_workspace_closed: OnceLock<bool>,
     /// RIPR-SPEC-0225 decision 9: the names a workspace macro may declare a
@@ -959,6 +962,11 @@ impl OwnerPinSyntax {
     /// The run's memo of a whole-index verdict that `compute` reads once.
     pub(in crate::analysis) fn iteration_closed(&self, compute: impl FnOnce() -> bool) -> bool {
         *self.iteration_closed.get_or_init(compute)
+    }
+
+    /// #21357: the once-per-run answer of `arm_value_flow`'s name scan.
+    pub(super) fn std_names_rebound(&self, compute: impl FnOnce() -> bool) -> bool {
+        *self.std_names_rebound.get_or_init(compute)
     }
 
     /// #15277: the run's memo of [`closed_dispatch::sources_closed`].

@@ -269,6 +269,50 @@ fn a_value_the_old_code_may_have_returned_is_not_noticed() -> Result<(), String>
     Ok(())
 }
 
+/// The diff moves lines but the function returned the pinned value all along.
+/// Putting only one of the lines back drops the other arm.
+#[test]
+fn a_value_the_whole_old_function_returned_is_not_noticed() -> Result<(), String> {
+    let body = "assert_eq!(factor(\"m\"), Some(2));\n        assert_eq!(factor(\"k\"), Some(1));";
+    let swapped = |arms| Factor {
+        ty: "&str",
+        ret: "Option<u64>",
+        arms,
+    };
+    assert_not_noticed(
+        "two arms swapped",
+        &swapped(&[
+            "-\"k\" => Some(1),",
+            "-\"m\" => Some(2),",
+            "+\"m\" => Some(2), // most used",
+            "+\"k\" => Some(1), // legacy",
+            " _ => None,",
+        ]),
+        body,
+    )?;
+    assert_not_noticed(
+        "the value moves out of the wildcard",
+        &swapped(&[
+            "-\"k\" => Some(1),",
+            "-_ => Some(2),",
+            "+\"m\" => Some(2),",
+            "+_ => None,",
+        ]),
+        "assert_eq!(factor(\"m\"), Some(2));",
+    )?;
+    assert_noticed(
+        "two arms change their value",
+        &swapped(&[
+            "-\"k\" => Some(10),",
+            "-\"m\" => Some(20),",
+            "+\"k\" => Some(1),",
+            "+\"m\" => Some(2),",
+            " _ => None,",
+        ]),
+        body,
+    )
+}
+
 /// `into()` may make equal values of two texts, and `<<` drops the bits past
 /// the type's width.
 #[test]
@@ -320,6 +364,16 @@ fn a_rebound_std_name_is_not_read() -> Result<(), String> {
     };
     assert_not_noticed("function", &ADDED, &nested("fn r#Some() {}"))?;
     assert_not_noticed("macro", &ADDED, &nested("macro_rules! format { () => {} }"))?;
+    assert_not_noticed(
+        "import of a name a macro declares",
+        &ADDED,
+        &nested("use causes::None; mod causes { crate::declare!(None); }"),
+    )?;
+    assert_noticed(
+        "import of the std variant",
+        &ADDED,
+        &nested("use std::option::Option::{None, Some};"),
+    )?;
     assert_noticed("method", &ADDED, &nested("fn format() {}"))
 }
 

@@ -1118,6 +1118,12 @@ with only the finding's line put back (the line it replaced, or no line). The
 value reads `exposed` when an exact `assert_eq!` on that call takes the changed
 arm, expects the new result, and the old result is known to differ.
 
+When the diff changes other lines of the function too, the function as it was
+before the whole diff must also be in the closed form and be known to return
+something else for that input. With two arms swapped, putting one line back
+drops an arm that was there all along. A function the diff adds has no such
+version.
+
 Closed form. Outside it the value keeps its ordinary reading:
 
 - A free function without type parameters or attribute macros, whose whole body
@@ -1134,8 +1140,9 @@ Closed form. Outside it the value keeps its ordinary reading:
   in an argument, or under any other type, when it is at most 127.
 - The old value may be unread inside a different variant (`Err(format!(..))`
   against `Ok(2)`), unless evaluating it may leave the function.
-- No file of the workspace declares or imports another item under the name
-  `Some`, `None`, `Ok` or `Err`, or another `format!`.
+- No indexed file spells a function, constant or `use .. as` with the name
+  `Some`, `None`, `Ok` or `Err`, imports one of them on a path without `Option`
+  or `Result`, or spells a `macro_rules!` or `use .. as` with the name `format`.
 - The call names the function directly and reaches it under the RIPR-SPEC-0197
   free-call rule, and the assertion surely runs.
 - No readable assertion of the function in the same test fails with the new
@@ -1145,7 +1152,8 @@ Closed form. Outside it the value keeps its ordinary reading:
 - A diff that removes lines in the function without pairing one with this arm
   gives no answer.
 
-ripr assumes that the rest of the test passes: a test that fails with both
+A glob import of a variant's name that a macro or an unindexed file declares is
+not seen. ripr assumes that the rest of the test passes: a test that fails with both
 versions for a reason not evaluated here can still be credited. So can a test of
 a line whose old text no longer builds. Number types are taken at their std meaning and
 with rustc's overflow lints on: a crate that redefines `u64`, or allows
