@@ -5046,7 +5046,6 @@ assertions. This repair shares the existing callback without that larger migrati
 
 - Returned struct or array literals (#20262):
   `crates/ripr/tests/literal_tail_fold.rs`.
-
 - Row arguments one step from the column (#20229):
   `crates/ripr/tests/array_row_argument_step.rs` (the rows that agree, the
   rows that separate the versions, and the steps the reading does not
