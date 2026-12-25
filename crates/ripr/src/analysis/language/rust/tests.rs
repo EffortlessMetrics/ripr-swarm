@@ -6340,7 +6340,8 @@ fn mentioned_module_scans_are_kept_for_the_next_run() -> Result<(), String> {
     ]
     .map(|(path, text)| (PathBuf::from(path), text.as_bytes().to_vec()));
     fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-    let mentioned = super::mentioned_module_names(&root, loaded.iter(), &mut BTreeMap::new());
+    let mentioned =
+        super::mentioned_module_names(&root, loaded.iter(), &mut std::collections::BTreeMap::new());
     assert!(
         mentioned
             .path_targets
