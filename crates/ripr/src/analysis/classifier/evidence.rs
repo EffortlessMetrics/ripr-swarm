@@ -2031,6 +2031,19 @@ impl ClassifiedProbeEvidence {
             .and_then(|(owner, old_line)| {
                 crate::analysis::classify::ArmFloatChange::read(context.probe, owner, old_line)
             });
+        // #20831: the owner's whole old text, when the diff shows it.
+        let old_owner = context.owner_fn.and_then(|owner| {
+            let Some(old_line) = &context.owner_sole_change else {
+                return context
+                    .owner_old_body
+                    .clone()
+                    .filter(|_| context.owner_suffix_unchanged);
+            };
+            let at = context.probe.location.line.checked_sub(owner.start_line)?;
+            let mut lines: Vec<&str> = owner.body.lines().collect();
+            *lines.get_mut(at)? = old_line;
+            Some(lines.join("\n"))
+        });
         let helper_ignores_argument = |test: &TestSummary, name: &str| {
             context.index.files().get(&test.file).is_some_and(|facts| {
                 crate::analysis::classify::helper_ignores_its_argument(
@@ -2236,6 +2249,12 @@ impl ClassifiedProbeEvidence {
                                 })
                             })
                     };
+                    let files = crate::analysis::test_grip_evidence::OperandFiles {
+                        helper_ignores_argument: &|_| false,
+                        rebind_a_read_name: &rebind_a_read_name,
+                        returned_value_change: context.probe.family == ProbeFamily::ReturnValue,
+                        old_owner: old_owner.as_deref(),
+                    };
                     change.is_some_and(|(before, after)| {
                         crate::analysis::test_grip_evidence::asserted_operand_collapses_change(
                             owner,
@@ -2243,7 +2262,7 @@ impl ClassifiedProbeEvidence {
                             after,
                             test,
                             &assertion.text,
-                            &rebind_a_read_name,
+                            files,
                         )
                     }) || context.helper_chain.as_ref().is_some_and(|chain| {
                         wrapper_operand::wrapper_result_is_masked(
@@ -2255,7 +2274,7 @@ impl ClassifiedProbeEvidence {
                                 helper_ignores_argument: &|name| {
                                     helper_ignores_argument(test, name)
                                 },
-                                rebind_a_read_name: &rebind_a_read_name,
+                                ..files
                             },
                         )
                     })

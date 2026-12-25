@@ -52,6 +52,15 @@ pub(in crate::analysis) struct OperandFiles<'a> {
     /// this one is). Asked only when the operand would otherwise hide the
     /// change.
     pub(in crate::analysis) rebind_a_read_name: &'a dyn Fn(bool) -> bool,
+    /// Whether the change is to a value the owner returns, so an assertion
+    /// whose every operand is one value on both versions observes none of it
+    /// (#20831). A changed condition asks for the input that separates it, and
+    /// the infection reading says so.
+    pub(in crate::analysis) returned_value_change: bool,
+    /// The owner's whole text before the diff. A changed text the body spells
+    /// more than once (`return "0sec"` beside a tail `"0sec"`) does not say
+    /// which one the diff wrote.
+    pub(in crate::analysis) old_owner: Option<&'a str>,
 }
 
 /// Whether the one compared operand of `oracle_text` that calls `owner` or one
@@ -65,7 +74,8 @@ pub(in crate::analysis) struct OperandFiles<'a> {
 /// expression. `false` when the operand keeps the versions apart, when it is
 /// not read, when several operands or several calls are involved, and when the
 /// call itself has one value on both versions (its input reaches no
-/// difference, which is another reading's to say).
+/// difference, which is another reading's to say) unless the change is to a
+/// returned value and every compared operand is read.
 pub(in crate::analysis) fn asserted_operand_hides_change(
     owner: &FunctionSummary,
     forwarders: &[&FunctionSummary],
@@ -114,16 +124,32 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
     };
     let current = owner.body.as_str();
     let baseline = change
-        .filter(|(before, after)| before != after && current.matches(after).count() == 1)
-        .map(|(before, after)| current.replacen(after, before, 1));
+        .filter(|(before, after)| before != after)
+        .and_then(|(before, after)| match current.matches(after).count() {
+            1 => Some(current.replacen(after, before, 1)),
+            _ => files.old_owner.map(str::to_string),
+        });
     if let Some(baseline) = baseline {
         reading.owner = OwnerVersions::read(current, &baseline);
         if reading.owner.is_none() {
             reading.body_owner = BodyOwner::read(current, &baseline);
         }
     }
-    parse_operand(operand).and_then(|operand| reading.collapses(&operand, 0)) == Some(true)
-        && !(files.rebind_a_read_name)(reading.body_owner.is_some())
+    let collapses =
+        || parse_operand(operand).and_then(|operand| reading.collapses(&operand, 0)) == Some(true);
+    // #20831: `assert_eq!(f(3), "0sec")` beside a changed `return "0sec"` that
+    // only `f(0)` takes: the call and the expected text are the same on both
+    // versions, so the shared text is no evidence of the changed exit.
+    let agrees = || {
+        files.returned_value_change
+            && reading.body_owner.is_some()
+            && operands.iter().all(|operand| {
+                parse_operand(operand.binding.as_deref().unwrap_or(&operand.text))
+                    .and_then(|operand| reading.on_both(&operand))
+                    .is_some_and(|(changed, unchanged)| changed.same(&unchanged))
+            })
+    };
+    (collapses() || agrees()) && !(files.rebind_a_read_name)(reading.body_owner.is_some())
 }
 
 /// Whether `source` declares or imports something under a name the evaluation

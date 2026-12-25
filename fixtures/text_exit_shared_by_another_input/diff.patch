@@ -1,0 +1,11 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,6 +1,6 @@
+ pub fn label(minutes: u64) -> &'static str {
+     if minutes == 0 {
+-        return "0s";
++        return "0sec";
+     }
+     if minutes > 2 { "0sec" } else { "0s" }
+ }

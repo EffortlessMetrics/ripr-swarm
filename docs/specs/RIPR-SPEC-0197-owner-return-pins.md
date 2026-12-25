@@ -6315,7 +6315,7 @@ branches and keep `exposed`.
 
 When the owner does not return one integer or `bool`, the evaluation above runs
 its body on the call's arguments, once per version. It reads immutable `let`s,
-`if` statements that return, and a tail expression. The parameters have to be
+`if` statements that return, a `match` on literals, and a tail expression. The parameters have to be
 integers, `bool`, `&str` or `String`. The values it holds are string and
 character literals, `vec![..]`, `Some`, `None`, `Ok`, `Err`, and a constant or
 unit variant spelled with a path.
@@ -6329,10 +6329,26 @@ or `vec!` gets no answer; an import from the standard library is not its own.
 
 A body or an operand that is not read keeps its credit. These still read
 `exposed` although the assertion passes on both versions: a comparison with a
-named constant (`n >= LIMIT`), a `match` or `format!` tail, a method owner,
-`map_or`, and `u8::try_from(..).is_ok()`.
+named constant (`n >= LIMIT`), a `format!` tail or one that matches on more than
+literals, a method owner, `map_or`, and `u8::try_from(..).is_ok()`.
 
 The tests are `crates/ripr/tests/equal_branch_projection_20307.rs`.
+
+### A returned text another input also gives (#20831)
+
+`if n == 0 { return "0s"; }` changed to `return "0sec";` read `exposed` beside
+`assert_eq!(f(3), "0sec")`, because the assertion and the changed line share
+the text. `f(3)` returns `"0sec"` from the tail on both versions.
+
+For a changed returned value the evaluation above also refuses an assertion
+when each compared operand is read and has one value on both versions. Several
+calls of the owner are read together. An operand that is not read (a named
+constant as the input, a loop variable, a tail with an unread call) keeps its
+credit, and so does an assertion whose call takes the changed exit.
+
+The body may also end in a `match` whose patterns are literals, `|` and `_`.
+
+The tests are `crates/ripr/tests/text_exit_other_input_20831.rs`.
 
 ### An asserted operand that reads the owner's value through other code (#17872)
 

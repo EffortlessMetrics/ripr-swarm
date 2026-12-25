@@ -6,7 +6,8 @@
 //! comparison picks another branch, and both branches have two elements. To
 //! see that, both returned values have to be read, so the body is run on the
 //! call's arguments: `let NAME = EXPR;` statements, `if` statements that
-//! return, and a tail whose taken branch is a value the evaluation reads.
+//! return, a `match` on literals, and a tail whose taken branch is a value
+//! the evaluation reads.
 //! Any other statement, and any name the body does not bind, leaves the
 //! owner's value unread.
 
@@ -274,7 +275,40 @@ fn end(
                 }
             }
         }
+        ast::Expr::MatchExpr(choice) => {
+            let value = eval(&choice.expr()?)?;
+            for arm in choice.match_arm_list()?.arms() {
+                if arm.guard().is_some() {
+                    return None;
+                }
+                if pattern_takes(&arm.pat()?, &value)? {
+                    return end(reading, version, &arm.expr()?, names);
+                }
+            }
+            None
+        }
         other => eval(other).map(Exit::Tail),
+    }
+}
+
+/// Whether a pattern of literals, `|` and `_` takes `value`. `None` for any
+/// other pattern: a name binds, or is a constant.
+fn pattern_takes(pattern: &ast::Pat, value: &Operand) -> Option<bool> {
+    match pattern {
+        ast::Pat::WildcardPat(_) => Some(true),
+        ast::Pat::LiteralPat(pattern) => {
+            let literal = literal_value(&pattern.literal()?)?;
+            pattern.minus_token().is_none().then(|| literal.same(value))
+        }
+        ast::Pat::OrPat(choices) => {
+            for choice in choices.pats() {
+                if pattern_takes(&choice, value)? {
+                    return Some(true);
+                }
+            }
+            Some(false)
+        }
+        _ => None,
     }
 }
 

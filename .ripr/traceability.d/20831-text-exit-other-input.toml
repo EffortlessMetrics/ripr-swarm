@@ -1,0 +1,17 @@
+# A changed return's text shared with the exit another input takes (#20831).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/text_exit_other_input_20831.rs::a_text_shared_with_another_exit_does_not_credit_a_changed_return",
+]
+fixtures = [
+  "fixtures/text_exit_shared_by_another_input",
+  "fixtures/text_exit_taken_by_the_call",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/text_exit_shared_by_another_input",
+  "fixtures/text_exit_taken_by_the_call",
+]
