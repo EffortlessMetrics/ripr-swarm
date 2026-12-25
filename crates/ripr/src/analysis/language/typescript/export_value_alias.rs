@@ -3,6 +3,10 @@
 //! `satisfies T`, `x!` or parentheses, exports that binding's value under a
 //! new name, the same as `export { local as name }`.
 //!
+//! A class is often published this way (`class BoxImpl {}; export const Box =
+//! BoxImpl;`, then `new Box()` in the tests); the relation layer reads such an
+//! import as the import of `BoxImpl`.
+//!
 //! zustand writes `const persistImpl = (...) => ...` and then
 //! `export const persist = persistImpl as unknown as Persist`; tests import
 //! `persist`. Without this hop every edit inside `persistImpl` read
@@ -55,6 +59,31 @@ pub(crate) fn exported_const_value_alias<'a>(
     };
     let local = local.name.as_str();
     (local != exported && stable.contains(body, local)).then_some((exported, local))
+}
+
+/// The module binding the top-level `name` is a value alias of, for a module
+/// that exports `name` apart from its declaration: `const Box = BoxImpl;
+/// export default Box;` or `export { Box };`. A class or other declaration
+/// named `name` is no alias.
+pub(crate) fn top_level_value_alias<'a>(
+    body: &'a [Statement<'a>],
+    stable: &mut StableBindings,
+    name: &str,
+) -> Option<&'a str> {
+    body.iter().find_map(|statement| {
+        let variables = match statement {
+            Statement::VariableDeclaration(variables) => variables,
+            Statement::ExportNamedDeclaration(export) => match &export.declaration {
+                Some(Declaration::VariableDeclaration(variables)) => variables,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        variables.declarations.iter().find_map(|declarator| {
+            exported_const_value_alias(body, stable, variables.kind, declarator)
+                .and_then(|(alias, local)| (alias == name).then_some(local))
+        })
+    })
 }
 
 /// Names declared exactly once at the top of the module, by a function or

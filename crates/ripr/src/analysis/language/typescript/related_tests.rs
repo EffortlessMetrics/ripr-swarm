@@ -2333,6 +2333,7 @@ impl ReExportIndex {
                 && self.star_edges.is_empty()
                 && self.import_forwards.is_empty()
                 && self.commonjs_forwards.is_empty()
+                && self.value_aliases.is_empty()
                 && !classes.default_modules.iter().any(|(module, name)| {
                     self.local_exports
                         .get(module)
@@ -2437,6 +2438,63 @@ impl ReExportIndex {
                 .any(|(original, source)| source == module && original == local)
     }
 
+    /// The name a direct import of a class under another export name stands
+    /// for: `import { Box } from './box'` where `box` says `export const Box =
+    /// BoxImpl` or `export { BoxImpl as Box }` binds `BoxImpl`'s value, so it
+    /// reads as the import of `BoxImpl` (`default` for the module's default
+    /// class). `None` unless the imported module itself declares the class
+    /// (a barrel is followed by [`Self::with_class_barrel_imports`]), the
+    /// module never rebinds it, and neither side is mocked or ambiguous.
+    fn class_export_alias(
+        &self,
+        test: &TypeScriptTest,
+        import: &TypeScriptImport,
+        classes: &ExportedClasses,
+        alias_map: Option<&TsAliasMap>,
+        workspace_root: Option<&Path>,
+        mocked: &dyn Fn(&str) -> bool,
+    ) -> Option<String> {
+        if import.namespace {
+            return None;
+        }
+        let imported = import.imported.as_deref()?;
+        let module = normalized_relative_import_module(
+            &test.file,
+            &import.source,
+            alias_map,
+            workspace_root,
+        )?;
+        let module = self.canonical_module(&module);
+        if self.ambiguous_modules.contains(&module) || mocked(&module) {
+            return None;
+        }
+        let ExportResolution::Found(target_module, target_name) =
+            self.resolve_export(&module, imported, 0, &mut Vec::new(), mocked)
+        else {
+            return None;
+        };
+        let class = (target_module, target_name);
+        if class.0 != module || class.1 == imported || !classes.named.contains(&class) {
+            return None;
+        }
+        // A value alias is recorded only over a binding the module never
+        // writes; an export-list rename carries no such proof of its own.
+        if self
+            .entries
+            .contains_key(&(module.clone(), imported.to_string()))
+            && self.rebound_classes.contains(&class)
+        {
+            return None;
+        }
+        let (target_module, target_name) = class;
+        let imported_as = if classes.default_modules.get(&target_module) == Some(&target_name) {
+            "default".to_string()
+        } else {
+            target_name
+        };
+        (imported_as != imported).then_some(imported_as)
+    }
+
     /// The test's imports with each named import of a CLASS that reaches the
     /// class through a re-export barrel (`import { Url } from '../src'` where
     /// `src/index.ts` has `export * from './url'`) replaced by the direct
@@ -2471,6 +2529,21 @@ impl ReExportIndex {
             .imports_in_file
             .iter()
             .map(|import| {
+                if let Some(imported_as) = self.class_export_alias(
+                    test,
+                    import,
+                    classes,
+                    alias_map,
+                    workspace_root,
+                    &mocked,
+                ) && !replaced(import.imported.as_deref().unwrap_or_default())
+                {
+                    changed = true;
+                    return TypeScriptImport {
+                        imported: Some(imported_as),
+                        ..import.clone()
+                    };
+                }
                 let target = (!import.namespace)
                     .then_some(import.imported.as_deref())
                     .flatten()
@@ -3059,6 +3132,22 @@ pub(crate) fn module_export_facts(
             facts.unstable_enum_roots.push(name.clone());
         }
     }
+    // `export default Box;` over `const Box = BoxImpl`: the default export
+    // is a value alias of `BoxImpl`, like a named `export const` one.
+    for statement in body {
+        if let Statement::ExportDefaultDeclaration(export) = statement
+            && let oxc_ast::ast::ExportDefaultDeclarationKind::Identifier(name) =
+                &export.declaration
+            && let Some(local) = export_value_alias::top_level_value_alias(
+                body,
+                &mut stable_bindings,
+                name.name.as_str(),
+            )
+        {
+            let key = (module.clone(), "default".to_string());
+            facts.value_aliases.push((key, local.to_string()));
+        }
+    }
     let import_bindings = es_import_bindings(body);
     // Record `exported` as the import binding `local` forwarded out of this
     // module (#15922). The source resolves on disk like an `export ... from`.
@@ -3169,6 +3258,21 @@ pub(crate) fn module_export_facts(
                     continue;
                 }
                 let Some(re_source) = &export.source else {
+                    // `const Box = BoxImpl; export { Box }`: the listed local
+                    // is itself a value alias.
+                    for specifier in &export.specifiers {
+                        if specifier.export_kind != ImportOrExportKind::Type
+                            && let Some(listed) = module_export_name_text(&specifier.local)
+                            && let Some(local) = export_value_alias::top_level_value_alias(
+                                body,
+                                &mut stable_bindings,
+                                &listed,
+                            )
+                        {
+                            let key = (module.clone(), listed);
+                            facts.value_aliases.push((key, local.to_string()));
+                        }
+                    }
                     // Own export list `export { a, b as c }` (no `from`).
                     // A same-name entry exports the module's own binding; a
                     // RENAME (#4104-B) re-binds the file's OWN local binding
