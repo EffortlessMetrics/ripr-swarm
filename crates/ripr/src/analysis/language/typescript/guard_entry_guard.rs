@@ -14,7 +14,11 @@
 //! existing verdict stands. This module reads structure and evaluates
 //! literals; which calls a test makes is the classifier's glue.
 
-use super::{ts_mask_literals_and_comments, ts_parameter_is_stable};
+use super::parse::parse_on_worker;
+use super::{source_type_for, ts_mask_literals_and_comments, ts_parameter_is_stable};
+use oxc_ast::ast::{ArrayExpressionElement, Expression};
+use oxc_parser::Parser;
+use std::path::Path;
 
 pub(crate) mod jsx_prop_arm;
 
@@ -1676,6 +1680,9 @@ pub(crate) struct CallInputs<'a> {
     /// Destructured options parameters (`{ a = 1 } = {}`), by position.
     pub(crate) options: &'a [OptionsParameter],
     pub(crate) arguments: &'a [String],
+    /// The file the arguments are written in, whose extension decides whether
+    /// `<` opens a type argument list, a JSX element or a comparison.
+    pub(crate) test_file: &'a Path,
 }
 
 impl CallInputs<'_> {
@@ -1922,6 +1929,10 @@ impl CallInputs<'_> {
         if inner.is_empty() {
             return Some(Lit::Num(0.0));
         }
+        if !commas_separate_elements(inner) {
+            return parsed_array_length(self.test_file, argument)
+                .map(|length| Lit::Num(length as f64));
+        }
         let elements = split_top_level(inner, ",").unwrap_or_else(|| vec![inner]);
         let plain = elements.iter().all(|element| {
             let element = element.trim();
@@ -1994,6 +2005,61 @@ impl CallInputs<'_> {
         }
         None
     }
+}
+
+/// #18637: whether `split_top_level` can be trusted with the commas in an
+/// array literal's body. The splitter tracks quotes and
+/// `()[]{}` only, so a comma in a generic argument list (`new Map<K, V>()`),
+/// a regex literal (`/,/`), a comment, a nested template or after an escaped
+/// quote would be counted as an element boundary. Text holding `<` or `/`
+/// outside a string, a backslash, an interpolation or an open quote is left
+/// to `parsed_array_length`.
+fn commas_separate_elements(inner: &str) -> bool {
+    if inner.contains('\\') || inner.contains("${") {
+        return false;
+    }
+    let mut quote: Option<char> = None;
+    for c in inner.chars() {
+        match quote {
+            Some(open) => {
+                if c == open {
+                    quote = None;
+                }
+            }
+            None => match c {
+                '\'' | '"' | '`' => quote = Some(c),
+                '<' | '/' => return false,
+                _ => {}
+            },
+        }
+    }
+    quote.is_none()
+}
+
+/// #18637: the element count the parser gives an array literal written in
+/// `file`, or `None` for a spread, a hole, or text that is not one whole array
+/// literal.
+fn parsed_array_length(file: &Path, argument: &str) -> Option<usize> {
+    parse_on_worker(file, argument, |file, source, allocator| {
+        // An `await` element is an expression only in a module's grammar.
+        let source_type = source_type_for(file).with_module(true);
+        let expression = Parser::new(allocator, source, source_type)
+            .parse_expression()
+            .ok()?;
+        let Expression::ArrayExpression(array) = expression else {
+            return None;
+        };
+        let plain = array.span.source_text(source) == source
+            && array.elements.iter().all(|element| {
+                !matches!(
+                    element,
+                    ArrayExpressionElement::SpreadElement(_) | ArrayExpressionElement::Elision(_)
+                )
+            });
+        plain.then_some(array.elements.len())
+    })
+    .ok()
+    .flatten()
 }
 
 /// Whether `inputs` provably keep one arm closed: some needed condition is
@@ -2726,7 +2792,13 @@ fn parse_literal(text: &str) -> Option<Lit> {
         if first == last && matches!(first, b'\'' | b'"' | b'`') {
             let inner = &text[1..text.len() - 1];
             let interpolates = first == b'`' && inner.contains("${");
-            let plain = !(inner.contains('\\') || inner.contains(first as char) || interpolates);
+            // #18637: JS reads a raw CRLF in a template literal as one
+            // character, so the text's length here would be one too high.
+            let carriage_return = inner.contains('\r');
+            let plain = !(inner.contains('\\')
+                || inner.contains(first as char)
+                || interpolates
+                || carriage_return);
             return plain.then(|| Lit::Str(inner.to_string()));
         }
     }

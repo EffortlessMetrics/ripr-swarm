@@ -54,7 +54,7 @@ impl<'o> GuardedArm<'o> {
     }
 
     /// Whether a call with `arguments` provably never runs the line.
-    pub(super) fn skipped_by(&self, arguments: &[String]) -> bool {
+    pub(super) fn skipped_by(&self, arguments: &[String], test_file: &Path) -> bool {
         // A test can bind these names to a value of its own.
         let nameable =
             |argument: &String| matches!(argument.trim(), "undefined" | "NaN" | "Infinity");
@@ -66,6 +66,7 @@ impl<'o> GuardedArm<'o> {
                     defaults: &self.defaults,
                     options: &[],
                     arguments,
+                    test_file,
                 },
                 &self.conditions,
             )

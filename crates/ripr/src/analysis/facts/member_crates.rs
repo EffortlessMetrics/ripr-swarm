@@ -598,6 +598,21 @@ impl MemberCrates {
         discovers && !moves_a_target
     }
 
+    /// Whether manifest authority is present and the nearest package
+    /// manifest of `file`, a root-relative file, reads and parses, so the
+    /// target-root answers for it ([`Self::is_custom_lib_path_root`],
+    /// [`Self::is_declared_target_entry`]) are real rather than the
+    /// no-authority "no" (#18314 review).
+    pub(crate) fn has_readable_package_manifest(&self, file: &Path) -> bool {
+        let Some(root) = &self.root else {
+            return false;
+        };
+        let root = lexical(root);
+        let file = lexical(&root.join(file));
+        file.parent()
+            .is_some_and(|directory| nearest_package(&root, directory).is_some())
+    }
+
     /// Whether `file` (root-relative, `tests/<name>.rs`) is an integration
     /// test target Cargo builds and runs through libtest in every
     /// configuration, by discovery alone (#19210): the manifest leaves

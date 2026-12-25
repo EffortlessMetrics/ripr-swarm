@@ -310,6 +310,8 @@ fn a_capped_diff_run_follows_no_absolute_project_name() -> Result<(), String> {
         test_harnesses: Vec::new(),
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     };
     let changed_files = vec![ChangedFile {
         path: PathBuf::from(OWNER),
