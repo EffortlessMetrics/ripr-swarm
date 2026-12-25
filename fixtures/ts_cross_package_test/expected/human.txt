@@ -37,6 +37,7 @@ Start here:
     analyzed workspace, so none calls `checkStock(`; add a test that calls the changed owner and
     asserts the changed behavior with `toBe` / `toEqual`. Then run the project's native test command
     and rerun `ripr check` to refresh the finding
+  Case to include: `quantity == minimum`; only there do `>` and `>=` differ
   Evidence: reach no · infection unknown · propagation unknown · observation no · assertion no
     - reach no: 0 related test(s) found for owner `checkStock`
     - infection unknown: TypeScript preview adapter does not yet model infection
