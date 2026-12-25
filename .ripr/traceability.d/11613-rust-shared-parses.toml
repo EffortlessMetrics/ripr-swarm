@@ -1,0 +1,9 @@
+# The threads of one run share repeated Rust parses (#11613).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/syntax/nesting/shared_parses/tests.rs::a_text_is_parsed_twice_however_many_threads_ask",
+  "crates/ripr/src/analysis/syntax/nesting/shared_parses/tests.rs::a_text_with_the_hash_of_another_gets_its_own_parse",
+  "crates/ripr/src/analysis/syntax/nesting/shared_parses/tests.rs::the_last_scope_drops_the_parses",
+]
+code = ["crates/ripr/src/analysis/syntax/nesting/shared_parses.rs"]
