@@ -751,7 +751,7 @@ src/analysis/test_grip_evidence/related_tests/visibility.rs
         for (package, path) in [
             ("ripr-contract", "src/domain/causal_delta_kani.rs"),
             ("ripr-contract", "src/domain/probe_kani.rs"),
-            ("ripr", "src/bounded_input_kani.rs"),
+            ("ripr-contract", "src/bounded_input_kani.rs"),
             ("ripr", "src/analysis/diff/parse/hunk_kani.rs"),
             ("ripr", "src/kani_smoke.rs"),
             ("ripr", "src\\terminal_text_kani.rs"),

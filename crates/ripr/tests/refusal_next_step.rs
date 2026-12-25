@@ -34,7 +34,14 @@ const FRAGMENT_DIR: &str = "policy/refusal-next-step.d";
 
 // These production owners moved out of the facade without losing their source
 // floor. Keep the real owner in each key; a same-named facade literal is distinct.
-const LOWERED_SOURCE_OWNERS: &[&str] = &["crates/ripr-contract/src/cache_integrity.rs"];
+const LOWERED_SOURCE_OWNERS: &[&str] = &[
+    "crates/ripr-contract/src/analysis/disk_spelling.rs",
+    "crates/ripr-contract/src/analysis/input_boundary.rs",
+    "crates/ripr-contract/src/analysis/path_glob.rs",
+    "crates/ripr-contract/src/analysis/source_text.rs",
+    "crates/ripr-contract/src/bounded_input.rs",
+    "crates/ripr-contract/src/cache_integrity.rs",
+];
 
 /// Words that mark a literal as describing a failure or refusal.
 const REASON_CUES: &[&str] = &[
@@ -1357,6 +1364,14 @@ fn scan_keeps_lowered_cache_refusals_under_their_actual_owner()
         facade.join("lib.rs"),
         r#"fn f() { Err("shared widget is missing"); }"#,
     )?;
+    // Every lowered owner is read; only the cache owner holds messages here.
+    for relative in LOWERED_SOURCE_OWNERS {
+        let path = root.join(relative);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&path, "")?;
+    }
     let owner = contract.join("cache_integrity.rs");
     std::fs::write(
         &owner,

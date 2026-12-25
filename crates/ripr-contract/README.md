@@ -3,7 +3,8 @@
 Internal implementation package for `ripr` (ADR 0027).
 
 `ripr-contract` holds the domain DTOs and adapter result shells used by the
-`ripr` facade. It is published to crates.io only in lockstep with `ripr`
+`ripr` facade, and the small host services (bounded file reads, path and
+text helpers) that the facade and its language adapters share. It is published to crates.io only in lockstep with `ripr`
 (same version, exact version requirement from its consumer). `cargo package`
 can package both crates together, but the qualified `cargo install --offline`
 of the extracted `ripr` crate still needs `ripr-contract` from a registry, so

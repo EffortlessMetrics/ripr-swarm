@@ -2,6 +2,7 @@
 # Their `mod name;` children resolve from the loader, so the inline-cfg-test-v1
 # relocation (#15217) refuses them. Regenerate with
 # `python3 .github/actions/pr-candidate-admission/mechanical_relocation.py indirect-owners --write`.
+crates/ripr-contract/src/bounded_input_kani.rs
 crates/ripr-contract/src/domain/causal_delta_kani.rs
 crates/ripr-contract/src/domain/executed_control_kani.rs
 crates/ripr-contract/src/domain/feedback_kani.rs
@@ -68,7 +69,6 @@ crates/ripr/src/app/agent_review_summary/root_tests.rs
 crates/ripr/src/app/pr_causal_delta/mod.rs
 crates/ripr/src/app/python_repair_verification/python_repair_verification_semantics_tests.rs
 crates/ripr/src/app/test_stub_inventory_tests.rs
-crates/ripr/src/bounded_input_kani.rs
 crates/ripr/src/build_commit_record.rs
 crates/ripr/src/build_commit_record_tests.rs
 crates/ripr/src/build_compiler_record.rs

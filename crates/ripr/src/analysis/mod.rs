@@ -11,7 +11,7 @@ pub(crate) mod diagnostic_origin;
 mod diff;
 mod diff_scope_filter;
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
-pub(crate) mod disk_spelling;
+pub(crate) use ripr_contract::analysis::disk_spelling;
 mod executable_tests;
 mod extract;
 mod facts;
@@ -40,7 +40,7 @@ pub(crate) mod language_outcome;
 mod linguist_attributes;
 pub(crate) mod new_test_target;
 pub(crate) mod owner_opt_out;
-pub(crate) mod path_glob;
+pub(crate) use ripr_contract::analysis::path_glob;
 mod pipeline;
 pub(crate) mod python_env;
 pub(crate) use extract::{mask_comments_and_strings, rust_identity_spans};
@@ -90,7 +90,7 @@ pub(crate) mod seams;
 mod sort;
 #[cfg(test)]
 mod source_role_corpus;
-pub(crate) mod source_text;
+pub(crate) use ripr_contract::analysis::source_text;
 pub(crate) mod stale_raised_type_pin;
 mod submodule_worktree_note;
 pub(crate) mod summary;
@@ -1732,10 +1732,10 @@ pub(crate) mod git_candidate_execution;
 #[cfg(test)]
 mod git_candidate_entry_tests;
 
-pub(crate) mod input_boundary;
 #[cfg(test)]
 pub(crate) use pipeline::diff_pipeline_entry_count;
 #[cfg(test)]
 pub(crate) use pipeline::injected_adapter_panic;
+pub(crate) use ripr_contract::analysis::input_boundary;
 
 pub(crate) use workspace::cargo_input_identity;
