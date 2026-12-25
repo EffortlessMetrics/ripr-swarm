@@ -849,3 +849,36 @@ fn a_cfg_attr_ancestor_cannot_gate_an_item_only_when_it_introduces_inert_attribu
         assert!(!cfg_attr_cannot_gate_item(spelling), "{spelling}");
     }
 }
+
+/// #20309: the files a `cfg_attr` path can load, read for a caller that asks
+/// which files may be compiled.
+#[test]
+fn conditional_path_literals_name_every_file_a_build_may_load() {
+    for (attribute, expected) in [
+        (
+            r#"#[cfg_attr(windows, path = "windows.rs")]"#,
+            Some(vec!["windows.rs"]),
+        ),
+        (
+            r##"#[cfg_attr(all(unix, not(docsrs)), r#path = r"sys/unix.rs")]"##,
+            Some(vec!["sys/unix.rs"]),
+        ),
+        (
+            r#"#[cfg_attr(unix, cfg_attr(docsrs, path = "docs.rs"), path = "unix.rs")]"#,
+            Some(vec!["docs.rs", "unix.rs"]),
+        ),
+        (r#"#[cfg_attr(any(), path = "never.rs")]"#, Some(vec![])),
+        (
+            r#"#[cfg_attr(unix, path = concat!("orphan", ".rs"))]"#,
+            None,
+        ),
+        (r#"#[cfg_attr(unix, path)]"#, None),
+        (r#"#[cfg_attr(\u{e9}, path = "a.rs")]"#, None),
+    ] {
+        assert_eq!(
+            super::conditional_path_literals(attribute),
+            expected.map(|names| names.into_iter().map(String::from).collect::<Vec<_>>()),
+            "{attribute}"
+        );
+    }
+}

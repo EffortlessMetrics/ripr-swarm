@@ -1064,7 +1064,9 @@ fn manifest_skip_premise(workspace_root: &Path, package_dir: &Path) -> SkipPremi
 /// Fail closed. Nothing is reported while the workspace has an unresolved
 /// include, a lexical-fallback file (which emits no `mod` declarations) or a
 /// `#[path]` whose target is unknown, because any of those may compile an
-/// unlinked file. Only the direct `src/<name>.rs` shape qualifies: its sole
+/// unlinked file. A path a `cfg_attr` introduces is not unknown in that sense
+/// when it is a string literal (#20309): the files it can name are known, and
+/// only they stay unreported. Only the direct `src/<name>.rs` shape qualifies: its sole
 /// possible parent is a crate root's top-level `mod <name>;`, which the
 /// producer captures. Deeper files could be declared from an inline module,
 /// which the producer does not capture, so they are never reported.
@@ -1101,7 +1103,7 @@ fn files_outside_module_tree(
     // tolerates them in files that are themselves unlinked: a file no root
     // reaches never compiles its own declarations either, and a poisoning
     // file that is a root or is linked blocks every claim.
-    let unresolved_composition = index.files.values().any(&is_poisoning);
+    let conditional_targets = conditional_module_targets(index);
     let poison_only_in_unlinked = index
         .files
         .iter()
@@ -1132,7 +1134,9 @@ fn files_outside_module_tree(
                     && name.to_str().is_some_and(|name| name.ends_with(".rs"))
         );
         if direct_src_module {
-            if !unresolved_composition
+            if conditional_targets
+                .as_ref()
+                .is_some_and(|targets| !targets.contains(file))
                 && !module_may_be_declared_invisibly(index, workspace_root, &package_dir, file)
             {
                 outside.insert(file.clone());
@@ -1162,6 +1166,30 @@ fn files_outside_module_tree(
         ));
     }
     outside
+}
+
+/// The files the module declarations with an unresolved `#[path]` may load, or
+/// `None` when a file read lexically or a path that is not a string literal
+/// leaves the set open (#20309).
+fn conditional_module_targets(index: &RustIndex) -> Option<BTreeSet<PathBuf>> {
+    let mut targets = BTreeSet::new();
+    for (file, facts) in &index.files {
+        if facts.used_lexical_fallback {
+            return None;
+        }
+        if facts
+            .module_declarations
+            .iter()
+            .all(|declaration| declaration.path_target != ModulePathTarget::Unknown)
+        {
+            continue;
+        }
+        let literals = crate::analysis::syntax::unresolved_module_path_literals(&facts.source)?;
+        for literal in literals {
+            targets.insert(resolve_relative(&directory_of(file), &literal)?);
+        }
+    }
+    Some(targets)
 }
 
 /// True when a `mod <stem>` declaration for `file` could exist where the
