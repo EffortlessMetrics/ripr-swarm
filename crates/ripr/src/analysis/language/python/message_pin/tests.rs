@@ -449,7 +449,7 @@ fn changed_raise_start_is_the_opening_line_of_a_multiline_raise() {
         changed_raise_start(new, old, &owner, Some(MULTILINE_RAISE_SUBJECT_COMMA), 4),
         Some(3)
     );
-    let source = "def f(x):\n    raise ValueError(\"new\")\n";
+    let source = "def check(x):\n    raise ValueError(\"new\")\n";
     assert_eq!(
         changed_raise_start(
             "    raise ValueError(\"new\")",
