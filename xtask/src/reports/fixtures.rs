@@ -4961,7 +4961,7 @@ mod tests {
             .log_entry
             .clone()
             .ok_or("a changed golden records an entry")?;
-        assert_eq!(bless_log_entries(&expected)?, [entry.clone()]);
+        assert_eq!(bless_log_entries(&expected)?, std::slice::from_ref(&entry));
         let changelog = fs::read_to_string(entry).map_err(|err| err.to_string())?;
         assert_eq!(
             changelog.split_once("\nUpdated:\n").map(|(_, files)| files),
