@@ -655,6 +655,13 @@ fn method_stores(
     }
     let mut stored = Vec::new();
     collect_stores(&body, &mut stored)?;
+    // `import defaults as self`, a nested `def self` or `class self`, or an
+    // `except ... as self` rebinds the receiver without an expression
+    // `self_escapes` can see: a later `self.<field>` then reads another
+    // object, not the value the call passed (#20167 item 3).
+    if stored.iter().any(|target| target == "self") {
+        return None;
+    }
     Some((body, stored))
 }
 

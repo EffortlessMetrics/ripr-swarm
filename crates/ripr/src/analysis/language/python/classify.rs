@@ -58,8 +58,8 @@ use super::row_miss::{RowMissChange, annotate_row_misses};
 use super::self_container_reader;
 use super::sink_alignment::{
     AlignmentPrep, AlignmentSite, ChangedLineFacts, CreditedAssertion, SinkAlignment,
-    classify_sink_alignment_prepared, enclosing_literal_pair, owner_global_names,
-    sink_alignment_and_rows,
+    SinkAlignmentChange, classify_sink_alignment_prepared, enclosing_literal_pair,
+    owner_global_names, sink_alignment_and_rows,
 };
 use super::static_limits::{
     IMPORTED_NAME_LIMIT_EVIDENCE, LAMBDA_LIMIT_EVIDENCE, PythonStaticLimit, caller_chain_cut_limit,
@@ -849,6 +849,26 @@ fn classify_change_for_owner_inner<'a>(
             forwarder: None,
         })
         .collect();
+    // #17436: `assert str(exc.value) in ("old", "other")` pins the changed
+    // message for this finding only, so every gate below reads it as strong.
+    let membership_pins = message_pin::membership::membership_pins(
+        line_text,
+        old_line_text,
+        owner,
+        owner_source,
+        line,
+        &related_candidates,
+        &focus,
+    );
+    let pinned: Vec<Option<PythonTest>> = related_candidates
+        .iter()
+        .map(|candidate| message_pin::membership::pinned_test(candidate.test, &membership_pins))
+        .collect();
+    for (candidate, pinned) in related_candidates.iter_mut().zip(&pinned) {
+        if let Some(pinned) = pinned {
+            candidate.test = pinned;
+        }
+    }
     if let Some(dropped) = set_aside_mock_siblings {
         *dropped = super::callee_patch::drop_limited_siblings(
             &mut related_candidates,
@@ -1190,8 +1210,6 @@ fn classify_change_for_owner_inner<'a>(
     };
     let (alignment, row_alignments) = sink_alignment_and_rows(
         owner,
-        line_text,
-        old_line_text,
         &related,
         alignment_prep,
         line_facts,
@@ -1202,6 +1220,11 @@ fn classify_change_for_owner_inner<'a>(
             feeds_return,
             unreturned_field_store,
             self_returned_fields,
+        },
+        SinkAlignmentChange {
+            line_text,
+            old_line_text,
+            membership_pins: &membership_pins,
         },
     );
     // The credit retains the original assertion and its parsed context;
@@ -2160,6 +2183,17 @@ fn classify_change_for_owner_inner<'a>(
                     // #17965: the fall-through `return` of a search loop
                     // that provably every observed input returns inside.
                     loop_entry::python_unentered_loop_fallthrough_gap(
+                        owner,
+                        source,
+                        statement_line,
+                        related_candidates,
+                        &focus,
+                    )
+                })
+                .or_else(|| {
+                    // #17965: an `if` arm inside a loop body that no
+                    // observed element satisfies.
+                    loop_entry::python_unentered_in_loop_if_gap(
                         owner,
                         source,
                         statement_line,
@@ -3173,8 +3207,6 @@ fn classify_change_for_owner_inner<'a>(
         let strength_only_related = related_tests_for_candidates(&related_candidates, None);
         let strength_only = classify_sink_alignment_prepared(
             owner,
-            line_text,
-            old_line_text,
             &strength_only_related,
             alignment_prep,
             line_facts,
@@ -3185,6 +3217,11 @@ fn classify_change_for_owner_inner<'a>(
                 feeds_return,
                 unreturned_field_store,
                 self_returned_fields,
+            },
+            SinkAlignmentChange {
+                line_text,
+                old_line_text,
+                membership_pins: &membership_pins,
             },
         );
         let reason = strength_only.alignment_reason;
