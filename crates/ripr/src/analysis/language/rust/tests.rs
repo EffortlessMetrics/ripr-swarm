@@ -6348,7 +6348,9 @@ fn the_unreached_test_file_pass_stores_its_module_scans() -> Result<(), String> 
         ),
         ("src/lib.rs", "mod a;\n"),
         ("src/a.rs", "#[test]\nfn check() {}\n"),
-        ("src/lost.rs", "#[test]\nfn lost() {}\n"),
+        // No target reaches these two, so only this pass reads them.
+        ("src/lost.rs", "mod gone;\n#[test]\nfn lost() {}\n"),
+        ("src/plain.rs", "#[test]\nfn plain() {}\n"),
     ];
     fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
     for (path, text) in files {
@@ -6373,13 +6375,13 @@ fn the_unreached_test_file_pass_stores_its_module_scans() -> Result<(), String> 
         .map(|(path, _)| path.to_string_lossy().replace('\\', "/"))
         .collect::<Vec<_>>();
     assert_eq!(kept, ["src/lib.rs", "src/a.rs"]);
-    let (_, declares) = files[1];
+    let (_, declares) = files[3];
     assert_eq!(
         stored.get(&module_tree_scan_key(declares)),
         Some(&crate::analysis::syntax::rust_module_tree_scan(declares))
     );
     // A file that spells no module edge needs no scan and stores none.
-    assert_eq!(stored.get(&module_tree_scan_key(files[2].1)), None);
+    assert_eq!(stored.get(&module_tree_scan_key(files[4].1)), None);
     Ok(())
 }
 
