@@ -132,8 +132,11 @@ pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "45";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. The parse
 /// already happened by store time, so exhausting the budget only skips the
-/// write.
-const MAX_STORE_BYTES_PER_RUN: usize = 256 * 1024 * 1024;
+/// write. The files it skips are the large ones, which finish extraction last
+/// and cost the next run most, so a whole large project must fit: pydantic-ai
+/// (3,548 files) stores 465 MB. The store ends at the same size either way; a
+/// smaller budget only spreads it over more slow runs (#20855).
+const MAX_STORE_BYTES_PER_RUN: usize = 512 * 1024 * 1024;
 
 /// Digest domain binding the envelope's identity and served fields. Distinct
 /// from every seam_cache domain so a cross-layer copy can never validate.

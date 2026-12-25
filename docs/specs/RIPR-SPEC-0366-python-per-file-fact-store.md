@@ -65,7 +65,9 @@ value, each with a per-item index:
 
 - each owner's imports;
 - each test's imports;
-- each test's constant-rebinding facts.
+- each test's constant-rebinding facts;
+- the module-wide lists inside those facts, which every test of a file shares;
+- each value helper a test calls.
 
 A table whose index list does not cover exactly the file's owners or tests,
 or that names a missing value, is refused as corrupt.
@@ -99,7 +101,7 @@ and served fields.
   provenance.
 - The not-a-directory and Git-tracked-entry probes refuse an unusable base
   once per run. When they do, nothing is read or stored.
-- Storing is bounded per run by the encoded envelope bytes (256 MiB).
+- Storing is bounded per run by the encoded envelope bytes (512 MiB).
   Exhausting the budget only skips writes.
 
 ### Warm-run semantics and disclosure
@@ -159,6 +161,8 @@ The fact-store tests:
 - `crates/ripr/src/analysis/language/python/fact_store/tests.rs`:
   `stored_facts_restore_every_interned_field`,
   `a_table_that_does_not_cover_its_items_is_refused`,
+  `module_wide_test_facts_are_stored_once_per_file`,
+  `stored_bytes_grow_with_the_file_and_not_with_its_square`,
   `store_serves_by_content_and_never_a_damaged_entry`,
   `a_warm_run_serves_every_file_and_an_edit_recomputes_only_that_file`,
   `a_path_holding_a_backslash_is_neither_read_nor_persisted`.
