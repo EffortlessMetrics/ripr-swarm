@@ -119,3 +119,24 @@ fn drift_in_a_rewritten_line_survives() {
         assert_eq!(compact(odd), odd);
     }
 }
+
+/// The preview instruction stops where the instruction ends; a refusal that
+/// names its own cause, and every changed word before it, still counts.
+#[test]
+fn a_next_step_drops_the_refusal_the_screen_already_gives() {
+    let old = "  Next step — TypeScript preview advisory: add or strengthen a focused assertion for the missing\n    check `total == 1`; no actionable repair packet is\n    emitted until verify, receipt, and edit-boundary fields are available\n  Evidence: reach yes";
+    let new = "  Next step — TypeScript preview advisory: add or strengthen a focused assertion for the missing check `total == 1`\n  Evidence: reach yes";
+    assert_eq!(compact(old), new);
+    assert_eq!(compact(new), new);
+    assert_ne!(compact(&old.replace("== 1", "== 2")), new);
+
+    let long = "word ".repeat(40);
+    let wrapped = compact(&format!(
+        "  Next step: {long}end and no actionable repair packet is emitted"
+    ));
+    assert!(wrapped.ends_with(" end"), "{wrapped}");
+    assert!(wrapped.lines().count() > 1 && wrapped.lines().all(|line| line.len() <= 100));
+
+    let cause = "  Next step: add a check; no actionable repair packet is emitted until the target shape is explicit";
+    assert_eq!(compact(cause), cause);
+}

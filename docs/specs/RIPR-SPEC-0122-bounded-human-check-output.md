@@ -1043,6 +1043,11 @@ completeness, with the shared repair-packet validator as the only authority:
   offered: see the Safe next action above for why and what to do` instead of
   the same reason again (#20589). A refusal with any reason the action line
   does not give keeps its full text.
+- A preview `Next step` ends with its instruction. The producer's closing "no
+  actionable repair packet is emitted", alone or "until verify, receipt, and
+  edit-boundary fields are available", is not printed here, because the screen
+  already says that no repair starts (#20589). A closing clause that names
+  another cause stays, and `human-full`, JSON and SARIF print the whole text.
 
 ### Exhaustive human output
 

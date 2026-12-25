@@ -111,6 +111,21 @@ fn next_step_prefix(step: &str) -> &'static str {
     }
 }
 
+/// #20589: the check screen already says that no repair starts for a preview
+/// finding, and why, so its instruction stops where the instruction ends. A
+/// tail that names its own cause stays. JSON, SARIF and `human-full` print the
+/// producer's whole sentence.
+fn without_packet_refusal(step: &str) -> String {
+    const REFUSAL: &str = " no actionable repair packet is emitted";
+    const NO_CAUSE: &str = " until verify, receipt, and edit-boundary fields are available";
+    let text = step.trim_end().trim_end_matches('.');
+    text.strip_suffix(NO_CAUSE)
+        .unwrap_or(text)
+        .strip_suffix(REFUSAL)
+        .and_then(|head| head.strip_suffix(';').or_else(|| head.strip_suffix(" and")))
+        .map_or_else(|| step.to_string(), str::to_string)
+}
+
 /// The severity word the human finding renderer prints: the shared effective
 /// severity (#9004 base-side, #15336 unsupported reach), the same level
 /// GitHub annotations and SARIF use (#17756). It applies wherever this human
@@ -538,7 +553,7 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
         // #4323: wrap, never truncate. The guidance leads with context and
         // ends with the imperative, so a hard cut deletes the remedy. Text
         // that fits the line budget keeps its single line.
-        let next_step = reconcile_next_step(finding);
+        let next_step = without_packet_refusal(&reconcile_next_step(finding));
         let prefix = next_step_prefix(&next_step);
         // #7756: labelled field line — no trailing period on the value.
         let collapsed =

@@ -15,6 +15,9 @@
 //!   becomes the short pointer, and the refusal that names two readings loses
 //!   the sentence that said them again.
 //! - A `Hidden:` row no longer says `, lower-priority candidate`.
+//! - A `Next step` no longer ends with `no actionable repair packet is
+//!   emitted`, alone or `until verify, receipt, and edit-boundary fields are
+//!   available`; the line is wrapped again without those words.
 //!
 //! Every rewritten number is checked against the numbers on the same line, so
 //! a line with an unexpected shape is left as written and still reads as
@@ -61,6 +64,11 @@ pub(super) fn compact(expected: &str) -> String {
             index += 2;
             continue;
         }
+        if let Some((step, used)) = compact_next_step(&lines[index..]) {
+            out.push(step);
+            index += used;
+            continue;
+        }
         index += 1;
         out.push(
             compact_summary(line)
@@ -71,6 +79,55 @@ pub(super) fn compact(expected: &str) -> String {
         );
     }
     out.join("\n")
+}
+
+/// The `Next step` at the start of `lines` without its closing refusal, wrapped
+/// as the renderer wraps it, and the number of old lines it replaces.
+fn compact_next_step(lines: &[&str]) -> Option<(String, usize)> {
+    const REFUSAL: &str = " no actionable repair packet is emitted";
+    const NO_CAUSE: &str = " until verify, receipt, and edit-boundary fields are available";
+    const LINE_BUDGET: usize = 180;
+    const WRAP_COLUMN: usize = 100;
+    let prefix = ["  Next step: ", "  Next step — "]
+        .into_iter()
+        .find(|prefix| lines.first().is_some_and(|line| line.starts_with(prefix)))?;
+    let used = 1 + lines[1..]
+        .iter()
+        .take_while(|line| line.starts_with("    "))
+        .count();
+    let joined = lines[..used]
+        .iter()
+        .map(|line| line.trim())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let text = joined.strip_prefix(prefix.trim_start())?;
+    let head = text
+        .strip_suffix(NO_CAUSE)
+        .unwrap_or(text)
+        .strip_suffix(REFUSAL)?;
+    let head = head
+        .strip_suffix(';')
+        .or_else(|| head.strip_suffix(" and"))?;
+    let width = |text: &str| text.chars().count();
+    if width(prefix) + width(head) <= LINE_BUDGET {
+        return Some((format!("{prefix}{head}"), used));
+    }
+    let mut wrapped = prefix.to_string();
+    let (mut column, mut start) = (width(prefix), true);
+    for word in head.split(' ') {
+        if !start && column + 1 + width(word) > WRAP_COLUMN {
+            wrapped.push_str("\n    ");
+            (column, start) = (4, true);
+        }
+        if !start {
+            wrapped.push(' ');
+            column += 1;
+        }
+        wrapped.push_str(word);
+        column += width(word);
+        start = false;
+    }
+    Some((wrapped, used))
 }
 
 fn compact_summary(line: &str) -> Option<String> {
