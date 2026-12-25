@@ -1457,6 +1457,9 @@ fn macro_binding_ambiguity_sets(
     // of a trusted name would report its union sites again, so they are
     // picked out instead of reading the tree once more for each name.
     let union_answers_each_name = !names_interact.get();
+    #[cfg(test)]
+    let union_answers_each_name =
+        union_answers_each_name && !SCAN_EACH_NAME.with(std::cell::Cell::get);
     let singletons = singleton_names
         .into_iter()
         .flatten()
@@ -1600,6 +1603,8 @@ fn names_workspace_package(packages: &BTreeSet<String>, root: &str) -> bool {
 #[cfg(test)]
 thread_local! {
     static BINDING_SITE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Read the tree for each name even where the union scan answers it.
+    static SCAN_EACH_NAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn macro_binding_sites_in_tree(

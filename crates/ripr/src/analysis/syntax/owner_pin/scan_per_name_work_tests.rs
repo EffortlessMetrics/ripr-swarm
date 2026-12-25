@@ -157,7 +157,7 @@ fn a_file_is_scanned_once_for_all_names() {
 /// The premise of the reuse above: unless the names interact, a scan for one
 /// name reports exactly the sites the scan for all names has for it.
 #[test]
-fn a_per_name_scan_repeats_the_sites_of_the_scan_for_all_names() -> Result<(), &'static str> {
+fn a_per_name_scan_repeats_the_sites_of_the_scan_for_all_names() {
     let (mut alone, mut with_sites, mut interacting, mut differing) = (0, 0, 0, 0);
     for source in [
         "use foreign::*;",
@@ -192,48 +192,38 @@ fn a_per_name_scan_repeats_the_sites_of_the_scan_for_all_names() -> Result<(), &
         "proptest! { fn p(x in 0..1) { assert_eq!(x, x); } }",
     ] {
         let source = format!("{source}\n#[test]\nfn t() {{ assert_eq!(1, 1); assert!(true); }}\n");
-        let file = parse_clean_source_file(&source)
-            .ok_or("the source parses")?
-            .tree();
-        // As production scans: the other names keep their standard meaning
-        // unless the scan for all names found them bound.
-        let scan = |trusted: &[&str], known_bound: &BoundNames| {
-            let interact = Cell::new(false);
-            let sites = macro_binding_sites_in_tree(
+        let scan = |each_name: bool| {
+            SCAN_EACH_NAME.with(|flag| flag.set(each_name));
+            let before = BINDING_SITE_SCANS.with(Cell::get);
+            let sites = trusted_macro_binding_site_sets(
                 &source,
                 &BTreeSet::new(),
-                &ScanNames {
-                    trusted,
-                    known: &NAMES,
-                    known_bound,
-                    names_interact: &interact,
-                },
-                &BTreeSet::new(),
+                &NAMES,
+                &NAMES,
                 &|_, _| false,
                 &|_| false,
-                &BindingFreeFileIndex::collect(file.syntax()),
             );
-            (sites, interact.get())
+            SCAN_EACH_NAME.with(|flag| flag.set(false));
+            (sites, BINDING_SITE_SCANS.with(Cell::get) - before)
         };
-        let (union, interact) = scan(&NAMES, &BoundNames::default());
-        let mut bound = BoundNames::default();
-        for (name, site) in &union {
-            if !confined_pass_through_site(site) {
-                bound.insert(name, site.scope_bytes);
-            }
-        }
-        for name in NAMES {
-            let picked: Vec<_> = union
+        let ((union, answered), scans) = scan(false);
+        let ((union_again, scanned), scans_each) = scan(true);
+        assert_eq!(union, union_again);
+        let needed = NAMES
+            .into_iter()
+            .filter(|name| macro_binding_scan_needed(&source, &[name]))
+            .collect::<Vec<_>>();
+        // Control: the switch reads the file again for each name.
+        assert_eq!(scans_each, 1 + needed.len(), "{source}");
+        assert_eq!(answered, scanned, "{source}");
+        let interact = scans > 1;
+        if interact {
+            let picked = needed
                 .iter()
-                .filter(|(found, _)| found == name)
+                .flat_map(|name| union.iter().filter(move |(found, _)| found == name))
                 .cloned()
-                .collect();
-            let scanned = scan(&[name], &bound).0;
-            if interact {
-                differing += usize::from(scanned != picked);
-            } else {
-                assert_eq!(scanned, picked, "{name} in {source}");
-            }
+                .collect::<Vec<_>>();
+            differing += usize::from(scanned != picked);
         }
         interacting += usize::from(interact);
         alone += usize::from(!interact);
@@ -245,7 +235,6 @@ fn a_per_name_scan_repeats_the_sites_of_the_scan_for_all_names() -> Result<(), &
         interacting >= 3 && differing > 0,
         "{interacting} {differing}"
     );
-    Ok(())
 }
 
 /// The narrowed lookup agrees with normalizing every package name.
