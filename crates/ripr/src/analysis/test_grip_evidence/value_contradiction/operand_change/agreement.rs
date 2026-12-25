@@ -15,7 +15,7 @@
 use super::Operand;
 use super::float::{Float, Width};
 use super::{
-    BodyOwner, OperandFiles, Reading, baseline_text, invisibility_operands,
+    BodyOwner, OperandFiles, Reading, Receiver, baseline_text, invisibility_operands,
     mask_comments_and_strings, parse_clean_source_file_memoized,
 };
 use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
@@ -24,6 +24,7 @@ use ra_ap_syntax::{
     AstNode, AstToken, SyntaxKind, SyntaxToken, ast,
     ast::{HasAttrs, HasName},
 };
+use std::rc::Rc;
 
 /// How many inputs an owner is tried on.
 const MAX_INPUTS: usize = 512;
@@ -45,6 +46,13 @@ pub(in crate::analysis) fn tests_agree_on_the_change<'a>(
     let Some(baseline) = baseline_text(current, change, files.old_owner) else {
         return false;
     };
+    let Some(body) = BodyOwner::read(current, &baseline).map(Rc::new) else {
+        return false;
+    };
+    let receiver = files
+        .owner_source
+        .and_then(|source| Receiver::read(owner, source))
+        .map(Rc::new);
     let mut agreeing = None;
     for test in tests {
         for assertion in &test.assertions {
@@ -60,10 +68,8 @@ pub(in crate::analysis) fn tests_agree_on_the_change<'a>(
             {
                 continue;
             }
-            reading.body_owner = BodyOwner::read(current, &baseline);
-            if reading.body_owner.is_none() {
-                return false;
-            }
+            reading.body_owner = Some(Rc::clone(&body));
+            reading.receiver = receiver.clone();
             match reading.agree(&operands).filter(|_| !operands.is_empty()) {
                 Some(true) => agreeing = Some(reading),
                 Some(false) => return false,
@@ -78,10 +84,7 @@ pub(in crate::analysis) fn tests_agree_on_the_change<'a>(
     agreeing.is_some_and(|reading| {
         let texts = tests.iter().map(|test| test.body.as_str());
         let seeds = Seeds::read([current, baseline.as_str()].into_iter().chain(texts));
-        reading
-            .body_owner
-            .as_ref()
-            .is_some_and(|body| body.separates(&reading, &seeds))
+        body.separates(&reading, &seeds)
     })
 }
 

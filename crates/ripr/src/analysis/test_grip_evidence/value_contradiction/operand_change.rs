@@ -33,14 +33,17 @@ use ra_ap_syntax::{
 };
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 mod agreement;
 mod body_owner;
 mod float;
+mod receiver;
 
 pub(in crate::analysis) use agreement::tests_agree_on_the_change;
 use body_owner::BodyOwner;
 use float::Float;
+use receiver::Receiver;
 
 /// Local bindings and wrapper calls nested deeper than this are not read.
 const MAX_DEPTH: usize = 8;
@@ -65,6 +68,9 @@ pub(in crate::analysis) struct OperandFiles<'a> {
     /// more than once (`return "0sec"` beside a tail `"0sec"`) does not say
     /// which one the diff wrote.
     pub(in crate::analysis) old_owner: Option<&'a str>,
+    /// The owner's file, which declares the type a changed method reads as
+    /// `self` (#20969).
+    pub(in crate::analysis) owner_source: Option<&'a str>,
 }
 
 /// Whether the one compared operand of `oracle_text` that calls `owner` or one
@@ -105,8 +111,12 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
     let baseline = baseline_text(current, change, files.old_owner);
     if let Some(baseline) = &baseline {
         reading.owner = OwnerVersions::read(current, baseline);
+        reading.receiver = files
+            .owner_source
+            .and_then(|source| Receiver::read(owner, source))
+            .map(Rc::new);
         if reading.owner.is_none() {
-            reading.body_owner = BodyOwner::read(current, baseline);
+            reading.body_owner = BodyOwner::read(current, baseline).map(Rc::new);
         }
     }
     let collapses =
@@ -119,7 +129,9 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
         // exit. #20956: the integer fold reads no `match` and no float, so an
         // owner it holds is run as a body too.
         reading.owner = None;
-        reading.body_owner = baseline.and_then(|baseline| BodyOwner::read(current, &baseline));
+        reading.body_owner = baseline
+            .and_then(|baseline| BodyOwner::read(current, &baseline))
+            .map(Rc::new);
         hides = reading.body_owner.is_some() && reading.agree(&operands) == Some(true);
     }
     hides && !(files.rebind_a_read_name)(reading.body_owner.is_some())
@@ -437,7 +449,9 @@ struct Reading<'a> {
     wrappers: Vec<Option<Wrapper>>,
     owner: Option<OwnerVersions>,
     /// The owner's body, when `owner` does not hold what it returns.
-    body_owner: Option<BodyOwner>,
+    body_owner: Option<Rc<BodyOwner>>,
+    /// The type the owner is a method of.
+    receiver: Option<Rc<Receiver>>,
     test_body: &'a str,
     /// Where the assertion starts, when its text occurs once in the body.
     assertion_at: Option<usize>,
@@ -480,6 +494,7 @@ impl<'a> Reading<'a> {
                 .collect(),
             owner: None,
             body_owner: None,
+            receiver: None,
             test_body: test.body.as_str(),
             assertion_at: single_occurrence(test.body.as_str(), oracle_text.trim()),
             initializers: RefCell::default(),
@@ -755,6 +770,15 @@ impl Reading<'_> {
                         eval(body_owner::constant_closure(&argument).or(Some(argument)))
                     })
                     .collect::<Option<Vec<_>>>()?;
+                if let (Scope::Test, Some(declared), Some(body)) =
+                    (scope, &self.receiver, &self.body_owner)
+                    && self
+                        .names
+                        .first()
+                        .is_some_and(|owner| *owner == name.text())
+                {
+                    return body.at(self, version, Some(declared.hold(receiver)?), arguments);
+                }
                 let value = body_owner::container_method(name.text(), &receiver, &arguments)
                     .or_else(|| method_value(name.text(), receiver, &arguments))?;
                 match (total, value) {
@@ -803,6 +827,12 @@ impl Reading<'_> {
                     Scope::Owner(_) => {}
                 }
                 let arguments = arguments()?;
+                if let (Scope::Test, Some(receiver)) = (scope, &self.receiver)
+                    && let Some(value) =
+                        receiver.constructed(self, version, &call.expr()?, arguments.clone())
+                {
+                    return Some(value);
+                }
                 standard_call(call, &arguments).or_else(|| {
                     self.body_owner.as_ref()?;
                     body_owner::tuple_struct(call, arguments)
@@ -832,7 +862,7 @@ impl Reading<'_> {
     ) -> Option<Operand> {
         let Some(below) = position.checked_sub(1) else {
             if let Some(body) = &self.body_owner {
-                return body.at(self, version, arguments);
+                return body.at(self, version, None, arguments);
             }
             let arguments = arguments
                 .into_iter()

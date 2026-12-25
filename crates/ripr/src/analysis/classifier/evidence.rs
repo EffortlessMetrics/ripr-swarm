@@ -117,6 +117,11 @@ pub(in crate::analysis) fn related_tests_agree(context: &ProbeContext<'_>) -> bo
             rebind_a_read_name: &|_| false,
             returned_value_change: true,
             old_owner: old_owner.as_deref(),
+            owner_source: context
+                .index
+                .files()
+                .get(&owner.file)
+                .map(|facts| facts.data().source.as_ref()),
         },
     )
 }
@@ -2317,6 +2322,11 @@ impl ClassifiedProbeEvidence {
                         rebind_a_read_name: &rebind_a_read_name,
                         returned_value_change: context.tests_agree,
                         old_owner: old_owner.as_deref(),
+                        owner_source: context
+                            .index
+                            .files()
+                            .get(&owner.file)
+                            .map(|facts| facts.data().source.as_ref()),
                     };
                     change.is_some_and(|(before, after)| {
                         crate::analysis::test_grip_evidence::asserted_operand_collapses_change(

@@ -6400,6 +6400,23 @@ literals without a type, are not read, so the finding keeps its credit.
 
 The tests are `crates/ripr/tests/returned_form_same_value_20956.rs`.
 
+### A receiver both versions agree on (#20969)
+
+`Some(self.k * 2)` changed to `Some(self.k + 2)` returns `Some(4)` on both
+versions for `C { k: 2 }`, so an assertion on that receiver reads
+`weakly_exposed`. The evaluation above runs a method with `self` held as the
+struct literal the test builds, or as the value of a constructor
+(`C::new(2)`) that is the only function of its name on the type and whose body
+the evaluation reads.
+
+The owner's file has to declare the struct at its top level, once and without a
+type parameter, so that each number is held to the type its field has. The
+method has to be the only one of its name on the type. A field of any type but
+a number, a text or a list of those is not read. Any other call, a `mut`
+binding, `&mut self` and a file with an item macro keep the finding's credit.
+
+The tests are `crates/ripr/tests/receiver_same_value_20969.rs`.
+
 ### An asserted operand that reads the owner's value through other code (#17872)
 
 For a changed comparison, an equality whose operand holds the owner call

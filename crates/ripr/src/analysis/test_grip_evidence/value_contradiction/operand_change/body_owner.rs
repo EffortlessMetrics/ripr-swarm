@@ -26,7 +26,9 @@ pub(super) struct BodyOwner {
     baseline: Body,
 }
 
-struct Body {
+/// One function's body, with what it declares.
+pub(super) struct Body {
+    is_method: bool,
     parameters: Vec<(String, Declared)>,
     returned: Declared,
     block: ast::BlockExpr,
@@ -35,7 +37,7 @@ struct Body {
 /// A type as its values are held: the integer type of a number inside it, and
 /// the value `unwrap_or_default` gives for an `Option` that is `None`.
 #[derive(Clone, Debug)]
-enum Declared {
+pub(super) enum Declared {
     Scalar(Scalar),
     Float(Width),
     Text,
@@ -66,34 +68,14 @@ impl BodyOwner {
         &self,
         reading: &Reading<'_>,
         version: Version,
+        receiver: Option<Operand>,
         arguments: Vec<Operand>,
     ) -> Option<Operand> {
-        let body = match version {
+        match version {
             Version::Current => &self.current,
             Version::Baseline => &self.baseline,
-        };
-        if arguments.len() != body.parameters.len() {
-            return None;
         }
-        let mut names = BTreeMap::new();
-        for ((name, declared), argument) in body.parameters.iter().zip(arguments) {
-            // Only these are certain to hold the argument's value as the call
-            // spells it.
-            let plain = |of: &Declared| {
-                matches!(
-                    of,
-                    Declared::Scalar(_) | Declared::Float(_) | Declared::Text
-                )
-            };
-            if !(plain(declared) || matches!(declared, Declared::List(of) if plain(of))) {
-                return None;
-            }
-            names.insert(name.clone(), declared.hold(argument)?);
-        }
-        match run(reading, version, &body.block, names)? {
-            Exit::Returned(value) | Exit::Tail(value) => body.returned.hold(value),
-            Exit::Through => None,
-        }
+        .at(reading, version, receiver, arguments)
     }
 }
 
@@ -102,36 +84,88 @@ impl BodyOwner {
     /// two values. The inputs are the numbers and texts `seeds` spells, and
     /// their neighbors.
     pub(super) fn separates(&self, reading: &Reading<'_>, seeds: &Seeds) -> bool {
-        let choices: Option<Vec<Vec<Operand>>> = self
+        // A method's receiver is tried like a first argument.
+        let receivers = self
+            .current
+            .is_method
+            .then(|| reading.receiver.as_ref().map(|of| of.samples(seeds)));
+        let parameters = self
             .current
             .parameters
             .iter()
-            .map(|(_, declared)| Some(declared.samples(seeds)).filter(|of| !of.is_empty()))
+            .map(|(_, declared)| Some(declared.samples(seeds)));
+        let choices: Option<Vec<Vec<Operand>>> = receivers
+            .into_iter()
+            .chain(parameters)
+            .map(|of| of.filter(|of| !of.is_empty()))
             .collect();
         choices.is_some_and(|choices| {
-            combinations(&choices).any(|arguments| {
-                self.at(reading, Version::Current, arguments.clone())
-                    .zip(self.at(reading, Version::Baseline, arguments))
-                    .is_some_and(|(changed, unchanged)| !changed.same(&unchanged))
+            combinations(&choices).any(|mut arguments| {
+                let receiver = self.current.is_method.then(|| arguments.remove(0));
+                self.at(
+                    reading,
+                    Version::Current,
+                    receiver.clone(),
+                    arguments.clone(),
+                )
+                .zip(self.at(reading, Version::Baseline, receiver, arguments))
+                .is_some_and(|(changed, unchanged)| !changed.same(&unchanged))
             })
         })
     }
 }
 
 impl Body {
-    fn read(function_text: &str) -> Option<Self> {
-        // An attribute in the body can remove a statement or a branch.
-        if function_text.contains("#[") || function_text.contains("#![") {
+    /// The value the body returns, run on `receiver` and `arguments`.
+    pub(super) fn at(
+        &self,
+        reading: &Reading<'_>,
+        version: Version,
+        receiver: Option<Operand>,
+        arguments: Vec<Operand>,
+    ) -> Option<Operand> {
+        if arguments.len() != self.parameters.len() || receiver.is_some() != self.is_method {
             return None;
         }
+        let mut names = BTreeMap::new();
+        names.extend(receiver.map(|receiver| (String::from("self"), receiver)));
+        for ((name, declared), argument) in self.parameters.iter().zip(arguments) {
+            // Only these are certain to hold the argument's value as the call
+            // spells it.
+            if !declared.is_typed() {
+                return None;
+            }
+            names.insert(name.clone(), declared.hold(argument)?);
+        }
+        match run(reading, version, &self.block, names)? {
+            Exit::Returned(value) | Exit::Tail(value) => self.returned.hold(value),
+            Exit::Through => None,
+        }
+    }
+
+    pub(super) fn read(function_text: &str) -> Option<Self> {
         let parse = parse_clean_source_file_memoized(function_text)?;
         let function = parse
             .tree()
             .syntax()
             .descendants()
             .find_map(ast::Fn::cast)?;
+        // An attribute in the body can remove a statement or a branch.
+        if function
+            .syntax()
+            .descendants()
+            .filter_map(ast::Attr::cast)
+            .any(|attribute| attribute.syntax().parent().as_ref() != Some(function.syntax()))
+        {
+            return None;
+        }
         let list = function.param_list()?;
-        if list.self_param().is_some() || function.async_token().is_some() {
+        let receiver = list.self_param();
+        if receiver
+            .as_ref()
+            .is_some_and(|receiver| receiver.mut_token().is_some() || receiver.ty().is_some())
+            || function.async_token().is_some()
+        {
             return None;
         }
         let parameters = list
@@ -145,6 +179,7 @@ impl Body {
             })
             .collect::<Option<Vec<_>>>()?;
         Some(Self {
+            is_method: receiver.is_some(),
             parameters,
             returned: Declared::read(&function.ret_type()?.ty()?),
             block: function.body()?,
@@ -161,7 +196,19 @@ fn plain_binding(pattern: &ast::IdentPat) -> Option<String> {
 }
 
 impl Declared {
-    fn read(ty: &ast::Type) -> Self {
+    /// Whether a value of this type is certain to be the one its literal
+    /// spells: a number or a text, or a list of them.
+    pub(super) fn is_typed(&self) -> bool {
+        match self {
+            Self::Scalar(_) | Self::Float(_) | Self::Text => true,
+            Self::List(element) => {
+                matches!(**element, Self::Scalar(_) | Self::Float(_) | Self::Text)
+            }
+            Self::Maybe(_) | Self::Outcome(_) | Self::Other => false,
+        }
+    }
+
+    pub(super) fn read(ty: &ast::Type) -> Self {
         let text = ty.syntax().text().to_string();
         if let Some(scalar) = Scalar::named(&text) {
             return Self::Scalar(scalar);
@@ -205,7 +252,7 @@ impl Declared {
     }
 
     /// `value` as this type holds it. `None` when a number does not fit.
-    fn hold(&self, value: Operand) -> Option<Operand> {
+    pub(super) fn hold(&self, value: Operand) -> Option<Operand> {
         Some(match (self, value) {
             (Self::Scalar(Scalar::Int(ty)), Operand::Int { value, ty: given }) => {
                 integer(value, shared_type(given, Some(ty))?)?
@@ -237,7 +284,7 @@ impl Declared {
     }
 
     /// Values of this type to try an owner on.
-    fn samples(&self, seeds: &Seeds) -> Vec<Operand> {
+    pub(super) fn samples(&self, seeds: &Seeds) -> Vec<Operand> {
         match self {
             Self::Scalar(Scalar::Int(_)) => seeds
                 .numbers
