@@ -4989,13 +4989,19 @@ pub(crate) fn owner_pin_assertions_with_default_features(
     owner_pin_assertions_with_matches(source, trusted, matches_context, default_features, true)
 }
 
+/// A `cfg_attr` whose condition no test build meets, so its attributes are not
+/// there.
+fn is_inactive_cfg_attr(attr: &ast::Attr) -> bool {
+    matches!(attr.meta(), Some(ast::Meta::CfgAttrMeta(meta))
+    if meta.metas().next().is_some()
+        && meta.cfg_predicate().is_some_and(|condition| {
+            attribute_test_build_availability(&format!("#[cfg({})]", condition.syntax().text()))
+                == Some(false)
+        }))
+}
+
 fn matches_preserves_assertion_execution(attr: &ast::Attr, function: &ast::Fn) -> bool {
-    if let Some(ast::Meta::CfgAttrMeta(meta)) = attr.meta()
-        && meta.metas().next().is_some()
-        && let Some(condition) = meta.cfg_predicate()
-        && attribute_test_build_availability(&format!("#[cfg({})]", condition.syntax().text()))
-            == Some(false)
-    {
+    if is_inactive_cfg_attr(attr) {
         return true;
     }
     if attr.simple_name().as_deref() != Some("should_panic") {
@@ -8829,6 +8835,10 @@ fn runs_body_unchanged(attr: &ast::Attr, test: &SyntaxNode) -> bool {
         return test
             .parent()
             .is_some_and(|module| builtin_test_attribute_holds(&module));
+    }
+    // `#[cfg_attr(miri, ignore)]` adds nothing to a test build (#17332).
+    if is_inactive_cfg_attr(attr) {
+        return true;
     }
     let Some(path) = attr.path() else {
         return false;
