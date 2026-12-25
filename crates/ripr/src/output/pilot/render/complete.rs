@@ -1972,13 +1972,17 @@ fn scope_line(context: PilotSummaryContext<'_>, code: bool, ranked: &str) -> Opt
     // there; say pilot has nothing to rank and point at the routes below.
     let rust_label = matches!(ranked, "Rust seams" | "gaps in Rust code");
     Some(
-        if change.is_changed() && rust_label && no_rust_source(context) {
+        // Also true beside an unreadable path or an incomplete scope, which
+        // disclose their own cause.
+        if change.is_changed()
+            && rust_label
+            && (rust_not_analyzed(context).is_some()
+                || (no_rust_source(context) && unreadable_skips(context) > 0))
+        {
+            "change-first (pilot analyzed no Rust code to rank)".to_string()
+        } else if change.is_changed() && rust_label && no_rust_source(context) {
             "change-first (no Rust code here for pilot to rank; the languages below are checked with `ripr check`)"
             .to_string()
-        } else if change.is_changed() && rust_label && rust_not_analyzed(context).is_some() {
-            // Also true beside an unreadable path or an incomplete scope,
-            // which disclose their own cause.
-            "change-first (pilot analyzed no Rust code to rank)".to_string()
         } else if change.is_changed() {
             match change.base() {
                 Some(base) if code => {

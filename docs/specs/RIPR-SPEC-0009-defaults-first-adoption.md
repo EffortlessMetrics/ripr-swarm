@@ -386,9 +386,9 @@ routes. JSON adds `analysis_status: "incomplete"` with
 pair, unless a declined or unreadable file, incomplete scope, a Python repair
 card or (with no Rust source at all) another language already explains the
 ranking. A declined file, an unreadable path or an incomplete change scope gives
-its own cause instead of this reason; the scope line then still says pilot
-analyzed no Rust code to rank. `ripr agent status` gives the same reason. The
-exit code stays `0`.
+its own cause instead of this reason; when no production file was selected, the
+scope line then still says pilot analyzed no Rust code to rank.
+`ripr agent status` gives the same reason. The exit code stays `0`.
 Source that was read but holds no behavior to check keeps the ordinary no-gap
 close.
 

@@ -7724,9 +7724,14 @@ fn rust_not_analyzed_verdict_yields_to_other_explanations() -> Result<(), String
     // code was ranked, nor that there is none.
     let plain_change = changed("src/pricing.rs", 12);
     unreadable_context.current_change = Some(&plain_change);
+    // Every Rust path unreadable: discovery counts none, beside TypeScript.
+    let no_readable_rust = routes(&[(LanguageId::TypeScript, "a.ts")], Vec::new(), false);
+    let mut all_unreadable_context = unreadable_context;
+    all_unreadable_context.language_routes = Some(&no_readable_rust);
     for (label, other) in [
         ("incomplete scope", scope_context),
         ("unreadable", unreadable_context),
+        ("all unreadable", all_unreadable_context),
     ] {
         let terminal = render_pilot_terminal(&[], other);
         assert!(

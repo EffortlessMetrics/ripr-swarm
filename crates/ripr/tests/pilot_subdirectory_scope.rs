@@ -1106,6 +1106,11 @@ fn pilot_that_analyzed_no_code_is_not_a_clean_result() -> Result<(), String> {
             assert_eq!(summary["actionable_seams_total_is_lower_bound"], true);
             assert!(summary["next"]["after_snapshot_command"].is_null());
             assert!(summary["next"]["outcome_command"].is_null());
+            // Status messages are Markdown: the path is a code span.
+            let status_reason = reason.split_once("vendored: ").map_or_else(
+                || reason.to_string(),
+                |(start, path)| format!("{start}vendored: `{path}`"),
+            );
             let status = agent_status(&root, &root)?;
             assert!(status["next_command"].is_null(), "{status:#}");
             assert!(
@@ -1115,8 +1120,7 @@ fn pilot_that_analyzed_no_code_is_not_a_clean_result() -> Result<(), String> {
                         warning["kind"] == "pilot_found_no_code_to_analyze"
                             && warning["message"]
                                 .as_str()
-                                .map(|message| message.replace('`', ""))
-                                .is_some_and(|message| message.contains(&reason.replace('`', "")))
+                                .is_some_and(|message| message.contains(&status_reason))
                     })),
                 "{name}: {status:#}"
             );
