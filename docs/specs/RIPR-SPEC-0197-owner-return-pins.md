@@ -6389,3 +6389,24 @@ changed owner reads `self`, it gives no credit either. A test that contains
 `mut` is treated as an unread value, because the copy may be changed first.
 
 The tests are `crates/ripr/tests/item_receiver_pin.rs`.
+
+### Receivers another method returns (#20824)
+
+`let arg = raw.first(); arg.is_stdio()` calls `Arg::is_stdio` when `first` is
+declared to return `Arg`. ripr reads the receiver's type from the declared
+return type of `first`, for a bound value and for `raw.first().is_stdio()`. A
+returned `&Arg` counts, because a method call sees through the borrow, and so
+does the payload of a declared `Option<Arg>` or `Result<Arg, _>` under
+`.unwrap()` or `.expect(..)`.
+
+The type is matched by name, so the reading is refused when the workspace
+declares that name more than once or as an alias, when the returning method's
+`impl` takes the name as a parameter, when its file imports the name from
+another crate, or when the workspace declares its own `Option` or `Result`.
+
+This answers only whether the test calls the owner. ripr does not read the
+returned value's fields, which may hide the change (`n: 0` under `d + self.n`
+to `d - self.n`), so the reading adds no credit: an exact pin reads
+`weakly_exposed`.
+
+The tests are `crates/ripr/tests/method_return_receiver_reach.rs`.
