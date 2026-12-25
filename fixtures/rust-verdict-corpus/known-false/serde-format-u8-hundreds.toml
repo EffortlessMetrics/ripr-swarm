@@ -1,0 +1,4 @@
+case = "serde-format-u8-hundreds"
+issue = 12775
+accepted_growth = 16197
+reason = "serde-format-u8-hundreds is a known false actionable: after #16197 the assertion in test_format_u8 is credited, because serde_core's root `include!` cannot rebind `assert_eq!` for a test outside its expansion (rustc E0659). The infection stage still reads the loop-carried `i` as its seed literal 0 and the `checked_add(1)` step, so it reports no input at the changed boundary 100 (weakly_exposed, gap) although the loop formats every u8. Before #16197 the blanket assertion refusal hid this as limited. Reading loop-carried test inputs is #12775."

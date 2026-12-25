@@ -361,8 +361,7 @@ fn whole_seam_gripped_refusal_names_its_seam_not_the_change() -> Result<(), Stri
     let repo = Repo::create(LOOP_OLD, LOOP_NEW, LOOP_TEST)?;
     let check = repo.ripr(&["check", "--base", "HEAD~1"])?;
     assert!(
-        check.contains("Changed behavior: for i in 1..n")
-            && !check.contains("Static exposure: exposed"),
+        check.contains("Changed behavior: 1..n") && !check.contains("Static exposure: exposed"),
         "precondition, check does not read the changed loop as exposed:\n{check}"
     );
     let (code, repair) = repo.ripr_status(&["repair", "--root", ".", "--base", "HEAD"])?;
@@ -822,7 +821,7 @@ fn limited_loop_change_is_not_called_gripped_by_repair() -> Result<(), String> {
         LOOP_OLD,
         LOOP_NEW,
         LOOP_TEST,
-        "Changed behavior: for i in 1..n",
+        "Changed behavior: 1..n",
         "outside your changed lines is already noticed by existing tests and not listed",
     )
 }
@@ -2958,8 +2957,18 @@ fn commit_step_names_deleted_and_inline_test_files_the_start_refuses_over() -> R
         ("src/other.rs", OTHER),
         ("src/plain.rs", PLAIN),
     ];
+    // The crate declares the two edited files: an edited file no `mod` reaches
+    // whose own `mod tests` has unknown gating withholds the owner's
+    // propagation (#15198), so check would print no start to compare.
+    let declared = |source: &str| format!("pub mod other;\npub mod plain;\n{source}");
     let create = |commit_change: bool| {
-        Repo::create_with_base_files(CONST_OLD, CONST_NEW, CONST_TEST, commit_change, &base)
+        Repo::create_with_base_files(
+            &declared(CONST_OLD),
+            &declared(CONST_NEW),
+            CONST_TEST,
+            commit_change,
+            &base,
+        )
     };
 
     // Clean control: the same files, all committed, print no commit step.

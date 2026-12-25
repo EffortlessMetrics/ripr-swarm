@@ -62,6 +62,10 @@ pub(crate) struct BaseOwner {
     /// [`ModuleDeclarations`]. Identity holds regardless; a claim decides
     /// whether a gated function may be credited.
     pub(crate) cfg_gated: bool,
+    /// #16197: [`Self::cfg_gated`] holds for no other reason than an
+    /// `include!` whose file its tokens do not spell. A claim that credits
+    /// still refuses it; one that only withholds credit may look past it.
+    pub(crate) gated_by_unread_include_alone: bool,
 }
 
 /// The base-side counterpart of the function `name` whose new-side summary
@@ -161,15 +165,17 @@ pub(crate) fn verified_base_owner(
     {
         return None;
     }
+    let gated_beside_unread_include = cfg_gated(&new_fn)
+        || cfg_gated(&old_fn)
+        || modules.chain_gated_beside_unread_include(owner_file, &chain, &names)
+        || !modules.declares(owner_file);
     Some(BaseOwner {
         new_text: node_text(new_source, new_fn.syntax())?.to_string(),
         new_first_line: new_first,
         old_text: node_text(&old_source, old_fn.syntax())?.to_string(),
         old_first_line: old_first,
-        cfg_gated: cfg_gated(&new_fn)
-            || cfg_gated(&old_fn)
-            || modules.chain_gated(owner_file, &chain, &names)
-            || !modules.declares(owner_file),
+        cfg_gated: gated_beside_unread_include || modules.unread_include,
+        gated_by_unread_include_alone: modules.unread_include && !gated_beside_unread_include,
     })
 }
 
@@ -238,6 +244,58 @@ pub(crate) fn owner_may_be_swapped(
             .filter(|twin| twin.syntax() != function.syntax())
             .filter(|twin| bare_path(new_source, twin).as_deref() == Some(bare.as_slice()))
             .any(|twin| !gates_settle(twin.syntax(), &enabled, false))
+}
+
+/// Whether `source` holds another function with the attribute-free path of
+/// the innermost function `name` spanning these lines (#15198): the `cfg`
+/// twin a test may run in its place, visible in the file itself. A header is
+/// compared without path qualifiers, so `impl From<A> for B` and
+/// `impl From<crate::A> for B` are twins. An unparsable source or no such
+/// function answers false.
+pub(crate) fn owner_has_same_path_twin(
+    source: &str,
+    name: &str,
+    start_line: usize,
+    end_line: usize,
+) -> bool {
+    let name = unraw(name);
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
+        return false;
+    };
+    let root = parse.tree().syntax().clone();
+    let path = |function: &ast::Fn| -> Option<Vec<String>> {
+        let bare = bare_path(source, function)?;
+        Some(
+            bare.iter()
+                .map(|header| without_qualifiers(header))
+                .collect(),
+        )
+    };
+    let Some(owner) = named_functions(&root, name).rfind(|function| {
+        node_lines(source, function.syntax())
+            .is_some_and(|(first, last)| first <= start_line && end_line <= last)
+    }) else {
+        return false;
+    };
+    let Some(owner_path) = path(&owner) else {
+        return false;
+    };
+    named_functions(&root, name).any(|function| {
+        function.syntax() != owner.syntax() && path(&function).as_ref() == Some(&owner_path)
+    })
+}
+
+/// `text` with every `name::` qualifier dropped (`From<crate::A>` reads
+/// `From<A>`).
+fn without_qualifiers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("::") {
+        out.push_str(rest[..at].trim_end_matches(|c: char| c.is_alphanumeric() || c == '_'));
+        rest = &rest[at + 2..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// #17464: with `on` true, whether every `cfg` on the innermost function
@@ -691,9 +749,11 @@ pub(crate) struct ModuleDeclarations {
     modules: BTreeSet<String>,
     /// Where some `macro_rules!` or `macro` body may emit a module.
     macro_scopes: BTreeSet<MacroScope>,
-    /// Some declaration carries `#[path]` (directly or through `cfg_attr`),
-    /// or some `include!` names a file that cannot be read from its tokens.
+    /// Some declaration carries `#[path]` (directly or through `cfg_attr`).
     retargeted: bool,
+    /// Some `include!` names a file that cannot be read from its tokens. It
+    /// may compile any owner's file, so it reaches every owner.
+    unread_include: bool,
     /// Module and item names a gated `use` rooted at a sysroot crate would
     /// gate, which count only when [`Self::sysroot_shadowed`].
     sysroot_gated: BTreeSet<String>,
@@ -895,10 +955,7 @@ impl ModuleDeclarations {
         reading.gated_names.extend(gates.names);
         reading.gated_files.extend(gates.files);
         reading.sysroot_gated.extend(gates.sysroot);
-        // An `include!` naming a file its tokens do not spell may
-        // compile any owner's file, so it reaches every owner.
-        reading.retargeted |= gates.opaque_include;
-        reading.retarget_opaque |= gates.opaque_include;
+        reading.unread_include |= gates.opaque_include;
         reading.sysroot_shadowed |= gates.shadows_sysroot;
         if gates.defines_concat {
             reading.concat_shadowed.insert(concat_scope(file, source));
@@ -923,6 +980,7 @@ impl ModuleDeclarations {
             modules,
             macro_scopes,
             retargeted,
+            unread_include,
             sysroot_gated,
             sysroot_shadowed,
             retarget_targets,
@@ -952,6 +1010,7 @@ impl ModuleDeclarations {
         self.modules.extend(modules);
         self.macro_scopes.extend(macro_scopes);
         self.retargeted |= retargeted;
+        self.unread_include |= unread_include;
         self.sysroot_gated.extend(sysroot_gated);
         self.sysroot_shadowed |= sysroot_shadowed;
         self.retarget_targets.extend(retarget_targets);
@@ -1068,7 +1127,9 @@ impl ModuleDeclarations {
             .union(&reading.changed_concat_shadow)
             .cloned()
             .collect();
-        if (reading.retargeted || reading.changed_retarget) && !shadowed.is_empty() {
+        if (reading.retargeted || reading.unread_include || reading.changed_retarget)
+            && !shadowed.is_empty()
+        {
             shadowed.insert(MacroScope::Workspace);
             if !reading.changed_concat_shadow.is_empty() {
                 reading.changed_concat_shadow.insert(MacroScope::Workspace);
@@ -1287,7 +1348,7 @@ impl ModuleDeclarations {
     /// root is never such a child module), or the owner's path spells the
     /// declaration's name, whose default file it replaced.
     fn retarget_reaches(&self, owner_file: &Path, chain: &BTreeSet<String>) -> bool {
-        if self.retarget_opaque || !self.retarget_names.is_disjoint(chain) {
+        if self.retarget_opaque || self.unread_include || !self.retarget_names.is_disjoint(chain) {
             return true;
         }
         let Some(owner) = normalized(owner_file) else {
@@ -1326,6 +1387,16 @@ impl ModuleDeclarations {
     /// Whether a declaration on `chain`, `owner_file` itself, or a `use`
     /// naming one of the owner's `names`, may be compiled out or retargeted.
     fn chain_gated(
+        &self,
+        owner_file: &Path,
+        chain: &BTreeSet<String>,
+        names: &BTreeSet<String>,
+    ) -> bool {
+        self.unread_include || self.chain_gated_beside_unread_include(owner_file, chain, names)
+    }
+
+    /// [`Self::chain_gated`] for every reason but an unread `include!`.
+    fn chain_gated_beside_unread_include(
         &self,
         owner_file: &Path,
         chain: &BTreeSet<String>,
