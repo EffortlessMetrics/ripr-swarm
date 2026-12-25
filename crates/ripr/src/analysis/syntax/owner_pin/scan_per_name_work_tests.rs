@@ -54,9 +54,9 @@ fn out_of_line_modules_are_resolved_once_per_scan_not_per_glob() {
             .count(),
         30
     );
-    // Two scans (the union and one singleton) of three modules each. The
-    // per-glob walk asked 30 x 3 per scan.
-    assert_eq!(asked.get(), 6, "module resolution asked per glob");
+    // One scan of three modules, which also answers for the singleton
+    // (#11613). The per-glob walk asked 30 x 3 per scan.
+    assert_eq!(asked.get(), 3, "module resolution asked per glob");
 }
 
 /// The memo keeps the answer: one unresolved module still leaves every
@@ -121,6 +121,131 @@ fn logging_root_checks_run_only_for_scans_naming_a_logging_macro() {
         &|_| false,
     );
     assert_eq!(take_logging_root_checks(), 0);
+}
+
+const NAMES: [&str; 6] = ["assert_eq", "assert", "vec", "info", "json", "anyhow"];
+
+/// #11613: the scan for all trusted names answers each per-name query, so a
+/// file is scanned once and not once more for each of about thirty names.
+#[test]
+fn a_file_is_scanned_once_for_all_names() {
+    let scans = |source: &str| {
+        let before = BINDING_SITE_SCANS.with(Cell::get);
+        let (union, singletons) = trusted_macro_binding_site_sets(
+            source,
+            &BTreeSet::new(),
+            &NAMES,
+            &NAMES,
+            &|_, _| true,
+            &|_| false,
+        );
+        let done = BINDING_SITE_SCANS.with(Cell::get) - before;
+        (union.len(), singletons.len(), done)
+    };
+    let test = "#[test]\nfn t() { assert_eq!(vec![1], vec![1]); info!(\"json anyhow\"); }\n";
+    assert_eq!(scans(&format!("wrap!(1, 2);\n{test}")), (0, 0, 1));
+    // The glob is a site of the four names outside the core prelude.
+    assert_eq!(scans(&format!("use foreign::*;\n{test}")), (4, 4, 1));
+    // Where one name's binding makes another's, each name is still read.
+    let (union, singletons, done) = scans(&format!(
+        "macro_rules! vec {{ () => {{}}; }}\nfn f() {{ vec!(assert_eq!(1, 1)); }}\n{test}"
+    ));
+    assert!(union > 1 && singletons > 1, "{union} {singletons}");
+    assert!(done > 1, "{done}");
+}
+
+/// The premise of the reuse above: unless the names interact, a scan for one
+/// name reports exactly the sites the scan for all names has for it.
+#[test]
+fn a_per_name_scan_repeats_the_sites_of_the_scan_for_all_names() -> Result<(), &'static str> {
+    let (mut alone, mut with_sites, mut interacting, mut differing) = (0, 0, 0, 0);
+    for source in [
+        "use foreign::*;",
+        "use std::*;",
+        "use foreign::assert_eq;",
+        "use foreign::{assert, info as vec};",
+        "use anyhow;",
+        "use crate::x::*;",
+        "extern crate other as std;",
+        "extern crate core as std;",
+        "#[macro_use] mod helpers;",
+        "#[macro_use] extern crate foreign;",
+        "#![no_implicit_prelude]",
+        "macro_rules! vec { () => {}; }",
+        "macro_rules! own { () => {}; }\nown!(assert_eq);",
+        "macro_rules! emit { () => { use foreign::*; }; }",
+        "macro_rules! emit { ($name:ident) => { macro_rules! $name { () => {} } }; }",
+        "macro_rules! vec { ($name:ident) => { macro_rules! $name { () => {} } }; }",
+        "macro_rules! emit { () => { macro_rules! vec { () => {} } }; }",
+        "macro_rules! vec { () => {}; }\nfn f() { vec!(assert_eq!(1, 1)); }",
+        "macro_rules! vec { () => {}; }\nfn f() { vec!(#[macro_use] mod x;); }",
+        "fn a() { assert!(info!(1)); }\nfn b() { vec!(assert!(1)); }\nuse other::vec;",
+        "wrap!(assert_eq!(mod tests;));",
+        "wrap!(vec, json, vec);",
+        "wrap!(plain);",
+        "include!(\"other.rs\");",
+        "fn f() { vec!(assert_eq!(1, 1)); }",
+        "fn f() { use foreign::*; info!(\"x\"); }",
+        "use compat as tracing;",
+        "mod json {}",
+        "mod serde_json {}\nuse other::anyhow;",
+        "proptest! { fn p(x in 0..1) { assert_eq!(x, x); } }",
+    ] {
+        let source = format!("{source}\n#[test]\nfn t() {{ assert_eq!(1, 1); assert!(true); }}\n");
+        let file = parse_clean_source_file(&source)
+            .ok_or("the source parses")?
+            .tree();
+        // As production scans: the other names keep their standard meaning
+        // unless the scan for all names found them bound.
+        let scan = |trusted: &[&str], known_bound: &BoundNames| {
+            let interact = Cell::new(false);
+            let sites = macro_binding_sites_in_tree(
+                &source,
+                &BTreeSet::new(),
+                &ScanNames {
+                    trusted,
+                    known: &NAMES,
+                    known_bound,
+                    names_interact: &interact,
+                },
+                &BTreeSet::new(),
+                &|_, _| false,
+                &|_| false,
+                &BindingFreeFileIndex::collect(file.syntax()),
+            );
+            (sites, interact.get())
+        };
+        let (union, interact) = scan(&NAMES, &BoundNames::default());
+        let mut bound = BoundNames::default();
+        for (name, site) in &union {
+            if !confined_pass_through_site(site) {
+                bound.insert(name, site.scope_bytes);
+            }
+        }
+        for name in NAMES {
+            let picked: Vec<_> = union
+                .iter()
+                .filter(|(found, _)| found == name)
+                .cloned()
+                .collect();
+            let scanned = scan(&[name], &bound).0;
+            if interact {
+                differing += usize::from(scanned != picked);
+            } else {
+                assert_eq!(scanned, picked, "{name} in {source}");
+            }
+        }
+        interacting += usize::from(interact);
+        alone += usize::from(!interact);
+        with_sites += usize::from(!interact && !union.is_empty());
+    }
+    assert!(alone >= 20 && with_sites >= 12, "{alone} {with_sites}");
+    // Control: the interacting files are why the flag exists.
+    assert!(
+        interacting >= 3 && differing > 0,
+        "{interacting} {differing}"
+    );
+    Ok(())
 }
 
 /// The narrowed lookup agrees with normalizing every package name.

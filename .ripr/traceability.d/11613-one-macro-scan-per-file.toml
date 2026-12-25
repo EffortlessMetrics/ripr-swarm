@@ -1,0 +1,10 @@
+# The macro-binding scan reads a file once for all names (#11613).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/syntax/owner_pin/scan_per_name_work_tests.rs::a_file_is_scanned_once_for_all_names",
+  "crates/ripr/src/analysis/syntax/owner_pin/scan_per_name_work_tests.rs::a_per_name_scan_repeats_the_sites_of_the_scan_for_all_names",
+]
+code = [
+  "crates/ripr/src/analysis/syntax/owner_pin.rs",
+]

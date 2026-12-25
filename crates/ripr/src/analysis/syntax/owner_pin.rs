@@ -1335,6 +1335,7 @@ pub(crate) fn trusted_macro_binding_sites_in_context(
         );
     };
     let binding_free = BindingFreeFileIndex::collect(parse.tree().syntax());
+    let names_interact = std::cell::Cell::new(false);
     let scan = |names: &[&str], known: &[&str], known_bound: &BoundNames| {
         macro_binding_sites_in_tree(
             source,
@@ -1343,6 +1344,7 @@ pub(crate) fn trusted_macro_binding_sites_in_context(
                 trusted: names,
                 known,
                 known_bound,
+                names_interact: &names_interact,
             },
             &BTreeSet::new(),
             module_resolved,
@@ -1418,6 +1420,7 @@ fn macro_binding_ambiguity_sets(
     };
     let tree = parse.tree();
     let binding_free = BindingFreeFileIndex::collect(tree.syntax());
+    let names_interact = std::cell::Cell::new(false);
     let scan = |names: &[&str], known: &[&str], known_bound: &BoundNames| {
         macro_binding_sites_in_tree(
             source,
@@ -1426,6 +1429,7 @@ fn macro_binding_ambiguity_sets(
                 trusted: names,
                 known,
                 known_bound,
+                names_interact: &names_interact,
             },
             allowed_empty,
             module_resolved,
@@ -1449,12 +1453,22 @@ fn macro_binding_ambiguity_sets(
             union_bound.insert(name, site.scope_bytes);
         }
     }
+    // #11613: unless the names interacted in the union scan, a per-name query
+    // of a trusted name would report its union sites again, so they are
+    // picked out instead of reading the tree once more for each name.
+    let union_answers_each_name = !names_interact.get();
     let singletons = singleton_names
         .into_iter()
         .flatten()
         .filter(|name| macro_binding_scan_needed(source, &[name]))
         .flat_map(|name| {
-            if trusted.contains(name) {
+            if union_answers_each_name && trusted.contains(name) {
+                union
+                    .iter()
+                    .filter(|(bound, _)| bound == name)
+                    .cloned()
+                    .collect()
+            } else if trusted.contains(name) {
                 scan(&[name], trusted, &union_bound)
             } else {
                 scan(&[name], &[name], &BoundNames::default())
@@ -1479,6 +1493,12 @@ struct ScanNames<'a> {
     trusted: &'a [&'a str],
     known: &'a [&'a str],
     known_bound: &'a BoundNames,
+    /// Set when the scan reported a site for a name because of what another
+    /// of the `trusted` names is: a macro named by one of them imports what
+    /// it is given, or the fixpoint read a bound name's call as opaque.
+    /// Otherwise a query of one of the names, with the same `known`, reports
+    /// exactly this scan's sites of that name, in the same order.
+    names_interact: &'a std::cell::Cell<bool>,
 }
 
 /// Trusted names with a binding site in one file, and where each binds: a
@@ -1576,6 +1596,12 @@ fn names_workspace_package(packages: &BTreeSet<String>, root: &str) -> bool {
         })
 }
 
+// Whole-tree scans `macro_binding_sites_in_tree` did on this thread.
+#[cfg(test)]
+thread_local! {
+    static BINDING_SITE_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn macro_binding_sites_in_tree(
     source: &str,
     packages: &BTreeSet<String>,
@@ -1585,6 +1611,8 @@ fn macro_binding_sites_in_tree(
     drop_in_verified: &dyn Fn(&str) -> bool,
     binding_free: &BindingFreeFileIndex,
 ) -> NamedMacroSites {
+    #[cfg(test)]
+    BINDING_SITE_SCANS.with(|scans| scans.set(scans.get() + 1));
     let (trusted, known, known_bound) = (names.trusted, names.known, names.known_bound);
     let mut ambiguous = Vec::new();
     // #14116: argument mentions an audited pass-through call confines. They
@@ -1846,6 +1874,9 @@ fn macro_binding_sites_in_tree(
             let fragment = body
                 .binds_fragment
                 .filter(|_| trusted.contains(&macro_name.trim_start_matches("r#")));
+            if body.any.is_none() && fragment.is_some() {
+                names.names_interact.set(true);
+            }
             if let Some(binding) = body.any.or(fragment) {
                 // The expansion lands wherever the macro is in scope, so a
                 // private macro's glob, `#[macro_use]` or
@@ -2538,6 +2569,7 @@ fn macro_binding_sites_in_tree(
                 let word = token.text().trim_start_matches("r#");
                 matches!(word, "macro_use" | "no_implicit_prelude").then_some(word)
             }) {
+                names.names_interact.set(true);
                 return all(
                     line_of(node),
                     MacroBindingKind::ArgumentAttribute {
@@ -2563,6 +2595,7 @@ fn macro_binding_sites_in_tree(
                 if trusted.contains(&name)
                     && macro_binding_ambiguity_token_may_bind_name(token, call.as_ref())
                 {
+                    names.names_interact.set(true);
                     bound.insert(name, None);
                     let line = line_of(node);
                     if !reported.insert((name.to_string(), line, path.clone())) {
