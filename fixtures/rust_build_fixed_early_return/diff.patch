@@ -1,0 +1,10 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -2,5 +2,5 @@ pub fn bulk(qty: u32) -> bool {
+     if cfg!(debug_assertions) {
+         return qty == 10;
+     }
+-    qty > 10
++    qty >= 10
+ }

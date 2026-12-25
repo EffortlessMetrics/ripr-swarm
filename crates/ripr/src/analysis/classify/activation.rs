@@ -1039,7 +1039,7 @@ fn observed_discriminator_values(
     // #17955: a call whose literal arguments take an earlier return never
     // evaluates the changed comparison, so it is no boundary row.
     let call_values =
-        earlier_exit::reaching_rows(owner, owner_source, probe.location.line, call_values);
+        earlier_exit::reaching_rows(owner, owner_source, probe.location.line, call_values, index);
     let closed_form = admits_closed_form(
         owner,
         probe,
