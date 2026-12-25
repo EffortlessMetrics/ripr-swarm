@@ -1118,6 +1118,28 @@ fn evidence_promotion_human_oracle_line_accepts_multi_word_test_names() {
 }
 
 #[test]
+fn evidence_promotion_human_oracle_line_reads_evidence_that_findings_share() {
+    let shared =
+        "  E2 [findings 1, 2]: related test src/lib.rs:10 t uses strong exact value oracle: x";
+    assert!(crate::evidence_promotion_human_oracle_line_matches(
+        shared,
+        "exact_value",
+        "strong"
+    ));
+    assert!(!crate::evidence_promotion_human_oracle_line_matches(
+        shared,
+        "exact_value",
+        "weak"
+    ));
+    // Only the report's own label counts.
+    assert!(!crate::evidence_promotion_human_oracle_line_matches(
+        "  Note [findings 1, 2]: related test src/lib.rs:10 t uses strong exact value oracle: x",
+        "exact_value",
+        "strong"
+    ));
+}
+
+#[test]
 fn evidence_promotion_human_oracle_line_accepts_deduplicated_smoke_only_wording() {
     let line = "- related test tests/a.ts:3 t uses smoke only oracle: t.truthy(x)";
     assert!(crate::evidence_promotion_human_oracle_line_matches(

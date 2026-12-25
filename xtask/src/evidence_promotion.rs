@@ -3389,6 +3389,15 @@ fn evidence_promotion_missing_human_oracle_projection_paths(
     )]
 }
 
+/// The text of an evidence line that several findings share, which the report
+/// prints once: `e2 [findings 1, 2]: related test ..` (lower case).
+fn shared_evidence_text(line: &str) -> Option<&str> {
+    let (label, text) = line.split_once("]: ")?;
+    let (number, findings) = label.strip_prefix('e')?.split_once(" [findings ")?;
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    (digits(number) && findings.split(", ").all(digits)).then_some(text)
+}
+
 pub(crate) fn evidence_promotion_human_oracle_line_matches(
     line: &str,
     expected_kind: &str,
@@ -3398,7 +3407,10 @@ pub(crate) fn evidence_promotion_human_oracle_line_matches(
     let expected_strength = expected_strength.to_ascii_lowercase();
     let normalized = line.trim().to_ascii_lowercase();
 
-    if let Some(related_test) = normalized.strip_prefix("- related test ") {
+    let evidence = normalized
+        .strip_prefix("- ")
+        .or_else(|| shared_evidence_text(&normalized));
+    if let Some(related_test) = evidence.and_then(|text| text.strip_prefix("related test ")) {
         // A multi-word kind that already leads with the strength word is not
         // doubled: `smoke_only`/`smoke` reads "smoke only oracle" (#8711).
         let kind_label = expected_kind.replace('_', " ");
