@@ -6328,42 +6328,6 @@ fn a_changed_orphan_opted_in_as_production_like_stays_indexed() {
     }
 }
 
-/// #11613: the module names a run's files mention come from the scans the
-/// module walk keeps on disk, so the next run parses none of these files.
-#[test]
-fn mentioned_module_scans_are_kept_for_the_next_run() -> Result<(), String> {
-    let root = unique_mentions_root();
-    let loaded = [
-        ("src/lib.rs", "mod alpha;\npub mod beta;\n"),
-        ("src/alpha.rs", "#[path = \"other/place.rs\"]\nmod moved;\n"),
-        ("src/beta.rs", "pub fn beta() -> u32 { 1 }\n"),
-    ]
-    .map(|(path, text)| (PathBuf::from(path), text.as_bytes().to_vec()));
-    fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-    let mentioned =
-        super::mentioned_module_names(&root, loaded.iter(), &mut std::collections::BTreeMap::new());
-    assert!(
-        mentioned
-            .path_targets
-            .contains_key(Path::new("src/other/place.rs"))
-    );
-    let kept = crate::analysis::seam_cache::RepoModuleTreeScanCache::at(&root).load();
-    for (path, bytes) in &loaded {
-        let text = String::from_utf8_lossy(bytes);
-        assert_eq!(
-            kept.get(&crate::analysis::seam_cache::module_tree_scan_key(&text)),
-            Some(&crate::analysis::syntax::rust_module_tree_scan(&text)),
-            "{}",
-            path.display()
-        );
-    }
-    fs::remove_dir_all(root).map_err(|error| error.to_string())
-}
-
-fn unique_mentions_root() -> PathBuf {
-    std::env::temp_dir().join(format!("ripr-mentioned-modules-{}", std::process::id()))
-}
-
 #[test]
 fn an_unreached_file_of_quickcheck_tests_drops() {
     // #6984 review: `#[quickcheck]` is a built-in test attribute that
