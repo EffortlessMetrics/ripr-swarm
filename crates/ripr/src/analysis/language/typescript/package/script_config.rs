@@ -2,9 +2,9 @@
 //! (`jest --config ./scripts/jest/jest.config.js`), so the single-file verify
 //! command loads the same config (#17346).
 
-use super::{TsFramework, script_commands, script_executable, shell_quote_file_arg};
+use super::{TsFramework, script_commands, script_executable};
 
-/// The runner and shell-quoted config path that `scripts.test` passes with
+/// The runner and unquoted config path that `scripts.test` passes with
 /// `--config <path>`, `--config=<path>` or `-c <path>`.
 ///
 /// Read from the raw (not lowercased) script, so the path keeps its case.
@@ -42,7 +42,7 @@ pub(super) fn script_framework_config(pkg_json: &str) -> Option<(TsFramework, St
     if path.is_empty() || path.starts_with(['{', '-']) {
         return None;
     }
-    Some((framework, shell_quote_file_arg(path)))
+    Some((framework, path.to_string()))
 }
 
 #[cfg(test)]

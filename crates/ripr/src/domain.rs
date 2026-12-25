@@ -212,6 +212,7 @@ pub(crate) use ripr_contract::domain::shell_quote_file_arg_for_host;
 #[cfg(feature = "lang-typescript")]
 pub(crate) use ripr_contract::domain::ts_oracle_kind_matches_seam;
 pub use ripr_contract::domain::verify_command_is_unbounded_repo_exposure_snapshot_compare;
+pub(crate) use ripr_contract::domain::verify_config_path_is_package_local;
 pub(crate) use ripr_contract::domain::why_capped_line;
 pub(crate) use ripr_contract::domain::{
     CanonicalSourceRole, FactCurrentnessV1, PROJECT_FACTS_SCHEMA_VERSION, ProjectFactsV1,

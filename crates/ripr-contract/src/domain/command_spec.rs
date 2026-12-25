@@ -111,6 +111,24 @@ pub fn shell_quote_file_arg_for_host(file_str: &str, windows: bool) -> Option<St
     Some(format!("'{}'", file_str.replace('\'', "'\\''")))
 }
 
+/// Whether a runner config path may appear in a verify command as
+/// `--config <path>` (#17346).
+///
+/// The TypeScript producer and the editor's command validator share this
+/// test, so a command the producer prints is one the editor accepts. The path
+/// must stay inside the package (not absolute, no home or drive prefix, no
+/// `..` segment), must not read as an option, and must hold only characters
+/// that stay literal inside quotes in every supported shell.
+pub fn verify_config_path_is_package_local(path: &str) -> bool {
+    !path.is_empty()
+        && path.trim() == path
+        && !path.starts_with(['-', '/'])
+        && path.split('/').all(|segment| segment != "..")
+        && path.chars().all(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-' | '@' | '+' | ' ')
+        })
+}
+
 /// Recognize the closed verification-provenance set of actionable packets.
 ///
 /// RIPR-SPEC-0057 admits an existing canonical command or the producer's

@@ -2563,7 +2563,8 @@ fn command_program_is_allowed(tokens: &[String]) -> bool {
         return true;
     }
     // A producer's test-runner command names package-relative test paths and
-    // node ids only; an option token could load a config, plugin or module,
+    // node ids only, plus the package-local config its own script names; any
+    // other option token could load a config, plugin or module,
     // and an absolute or parent path could run tests outside the package.
     test_runner_arguments(&words).is_some_and(|arguments| {
         arguments
@@ -2608,11 +2609,20 @@ fn test_runner_arguments<'a>(words: &'a [&'a str]) -> Option<&'a [&'a str]> {
         | ["pnpm", "exec", binary @ ..]
         | ["bun", "run", binary @ ..]
         | ["yarn", binary @ ..] => match binary {
-            // The one option a producer emits: a single-file Jest run turns
-            // coverage off so a global threshold cannot fail it (#17346).
-            ["jest", "--coverage=false", arguments @ ..]
-            | ["jest" | "ava" | "mocha", arguments @ ..]
-            | ["vitest", "run", arguments @ ..] => Some(arguments),
+            // The options a producer emits (#17346): a single-file Jest run
+            // turns coverage off so a global threshold cannot fail it, and
+            // the config `scripts.test` names follows as `--config <path>`.
+            ["jest", "--coverage=false", arguments @ ..] | ["vitest", "run", arguments @ ..] => {
+                Some(match arguments {
+                    ["--config", config, rest @ ..]
+                        if crate::domain::verify_config_path_is_package_local(config) =>
+                    {
+                        rest
+                    }
+                    _ => arguments,
+                })
+            }
+            ["jest" | "ava" | "mocha", arguments @ ..] => Some(arguments),
             _ => None,
         },
         _ => None,

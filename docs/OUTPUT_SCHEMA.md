@@ -3528,7 +3528,9 @@ The evidence-first fields are additive in schema `0.2`:
     Command forms (RIPR-SPEC-0085 PR 3):
     `<launch> jest --coverage=false <file>`, `<launch> vitest run <file>`, `bun test <file>`,
     `<launch> ava <file>`, `<launch> mocha <file>`, `node --test <file>`, `npm test -- <file>`,
-    `pnpm test -- <file>`, `yarn test <file>`. `<launch>` is the package
+    `pnpm test -- <file>`, `yarn test <file>`. The Jest and Vitest forms carry
+    `--config <path>` before `<file>` when `scripts.test` names a config inside
+    the package (#17346). `<launch>` is the package
     runner's local-binary launcher (`npx --no-install` for npm or an
     unresolved runner, `pnpm exec`, `yarn`, `bun run`), because devDependency
     binaries live in `node_modules/.bin`, which is not on `PATH`. No launcher

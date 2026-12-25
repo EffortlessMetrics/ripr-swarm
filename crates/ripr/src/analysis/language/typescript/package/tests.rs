@@ -1202,6 +1202,51 @@ fn verify_command_is_withheld_on_windows_for_a_path_double_quotes_would_expand()
 }
 
 #[test]
+fn verify_command_carries_only_a_package_local_script_config() {
+    let command = |framework, config: &str, windows| {
+        let mut discovery = make_discovery(Some("."), Some(framework), None);
+        discovery.script_framework_config = Some((TsFramework::Jest, config.to_string()));
+        verify_command_for_discovery_on(&discovery, Path::new("tests/a.test.ts"), windows)
+    };
+    for (windows, quoted) in [
+        (false, "'conf/unit jest.js'"),
+        (true, "\"conf/unit jest.js\""),
+    ] {
+        assert_eq!(
+            command(TsFramework::Jest, "conf/unit jest.js", windows),
+            Some(format!(
+                "npx --no-install jest --coverage=false --config {quoted} tests/a.test.ts"
+            ))
+        );
+        // The command without the flag would load another config, so a config
+        // it cannot carry leaves no command at all.
+        for config in [
+            "../../jest.config.js",
+            "conf/../../jest.config.js",
+            "..",
+            "/etc/jest.config.js",
+            "~/jest.config.js",
+            "$CONFIG_DIR/jest.js",
+            "a`b.js",
+            "%CONF%.js",
+            "a;b.js",
+            "a\\b.js",
+        ] {
+            assert_eq!(
+                command(TsFramework::Jest, config, windows),
+                None,
+                "{config}"
+            );
+        }
+    }
+    // Another framework's command does not read the Jest config.
+    assert_eq!(
+        command(TsFramework::Vitest, "../jest.config.js", false),
+        Some("npx --no-install vitest run tests/a.test.ts".to_string())
+    );
+}
+
+#[test]
 fn verify_command_plain_filename_stays_unquoted_on_both_hosts() {
     let discovery = make_discovery(Some("."), Some(TsFramework::Vitest), None);
     for windows in [false, true] {

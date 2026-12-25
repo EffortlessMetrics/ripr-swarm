@@ -89,11 +89,11 @@ fn expect_command(test_script: &str, command: &str) -> Result<(), String> {
 fn jest_verify_command_passes_the_config_that_the_test_script_names() -> Result<(), String> {
     expect_command(
         "jest --config ./scripts/jest/Jest.config.js",
-        "npx --no-install jest --config ./scripts/jest/Jest.config.js --coverage=false test/age.test.js",
+        "npx --no-install jest --coverage=false --config ./scripts/jest/Jest.config.js test/age.test.js",
     )?;
     expect_command(
         "jest -c 'conf/unit jest.js' --silent",
-        "npx --no-install jest --config 'conf/unit jest.js' --coverage=false test/age.test.js",
+        "npx --no-install jest --coverage=false --config 'conf/unit jest.js' test/age.test.js",
     )
 }
 
@@ -108,6 +108,16 @@ fn jest_verify_command_adds_no_config_the_test_script_does_not_name() -> Result<
             script,
             "npx --no-install jest --coverage=false test/age.test.js",
         )?;
+    }
+    Ok(())
+}
+
+/// Without the flag Jest would load another config, so no command is printed.
+#[test]
+fn a_test_script_config_outside_the_package_leaves_no_verify_command() -> Result<(), String> {
+    let json = Subject::create("jest --config ../shared/jest.config.js")?.check_json()?;
+    if json.contains("--no-install jest") {
+        return Err(format!("expected no Jest command in: {json}"));
     }
     Ok(())
 }

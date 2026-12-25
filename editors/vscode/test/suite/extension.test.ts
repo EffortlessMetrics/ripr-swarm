@@ -3769,7 +3769,11 @@ suite('Extension Smoke', () => {
       'npm test -- tests/math.test.ts',
       // The one option a producer emits (#17346).
       'npx --no-install jest --coverage=false tests/discount.test.ts',
-      'pnpm exec jest --coverage=false tests/token.test.ts'
+      'pnpm exec jest --coverage=false tests/token.test.ts',
+      // The package-local config the package's own script names (#17346).
+      'npx --no-install jest --coverage=false --config ./scripts/jest/Jest.config.js tests/token.test.ts',
+      "npx --no-install jest --coverage=false --config 'conf/unit jest.js' tests/token.test.ts",
+      'pnpm exec vitest run --config vite.test.config.ts src/util.test.ts'
     ]) {
       assert.strictEqual(await verifyPacketState(verify), 'topRepairableGap', verify);
     }
@@ -3781,7 +3785,17 @@ suite('Extension Smoke', () => {
       'npx --no-install jest ../outside/discount.test.ts',
       'python -m pytest ../outside/test_pricing.py',
       'npx --no-install jest --config other.config.js tests/discount.test.ts',
-      'npx --no-install jest --coverage=false --config other.config.js tests/discount.test.ts',
+      'npx --no-install jest --config other.config.js --coverage=false tests/discount.test.ts',
+      'npx --no-install jest --coverage=false --config ../jest.config.js tests/discount.test.ts',
+      'npx --no-install jest --coverage=false --config .. tests/discount.test.ts',
+      'npx --no-install jest --coverage=false --config /tmp/jest.config.js tests/discount.test.ts',
+      'npx --no-install jest --coverage=false --config ~/jest.config.js tests/discount.test.ts',
+      'npx --no-install jest --coverage=false --config --watch tests/discount.test.ts',
+      "npx --no-install jest --coverage=false --config '$HOME/jest.js' tests/discount.test.ts",
+      'npx --no-install jest --coverage=false --config a.js --config b.js tests/discount.test.ts',
+      'npx --no-install jest --coverage=false tests/discount.test.ts --config a.js',
+      'npx --no-install mocha --config a.js tests/discount.test.ts',
+      'npx --no-install vitest run --config ../vite.config.ts tests/discount.test.ts',
       'npx --no-install jest tests/discount.test.ts --coverage=false',
       'npx --no-install vitest run --coverage=false tests/discount.test.ts',
       'node --test --import ./setup.mjs tests/math.test.ts',

@@ -25,7 +25,7 @@ fn a_plain_runner_config_keeps_its_path_and_case() {
     );
     assert_eq!(
         read("jest --config 'conf/my jest.js'"),
-        Some((TsFramework::Jest, "'conf/my jest.js'".to_string()))
+        Some((TsFramework::Jest, "conf/my jest.js".to_string()))
     );
 }
 

@@ -55,9 +55,10 @@ pub(crate) struct PackageDiscovery {
     /// `test_script_rejects_file_arg`, which is also true when the manifest
     /// names no test script at all (#15624, #17529).
     pub(crate) own_test_script_runs_file: bool,
-    /// The runner and shell-quoted config path that `scripts.test` passes
-    /// with `--config <path>`; the verify command passes the same config when
-    /// the resolved framework is that runner (#17346).
+    /// The runner and unquoted config path that `scripts.test` passes with
+    /// `--config <path>`; the verify command passes the same config when the
+    /// resolved framework is that runner, and is withheld when the path
+    /// cannot be printed (#17346).
     pub(crate) script_framework_config: Option<(TsFramework, String)>,
     /// How much manifest/lockfile evidence backed the resolution.
     pub(crate) confidence: TsPackageConfidence,
@@ -1690,7 +1691,7 @@ fn verify_command_for_discovery_on(
         Some(TsFramework::Bun) => format!("bun test {file_str}"),
         Some(TsFramework::Vitest) => {
             let launch = local_binary_launcher(discovery.runner_hint);
-            let config = script_config_flag(discovery, TsFramework::Vitest);
+            let config = script_config_flag(discovery, TsFramework::Vitest, windows)?;
             format!("{launch} vitest run{config} {file_str}")
         }
         Some(TsFramework::Jest) => {
@@ -1701,8 +1702,8 @@ fn verify_command_for_discovery_on(
             // `scripts.test` may name the config (`jest --config <path>`);
             // without it Jest finds none and cannot transform the file.
             let launch = local_binary_launcher(discovery.runner_hint);
-            let config = script_config_flag(discovery, TsFramework::Jest);
-            format!("{launch} jest{config} --coverage=false {file_str}")
+            let config = script_config_flag(discovery, TsFramework::Jest, windows)?;
+            format!("{launch} jest --coverage=false{config} {file_str}")
         }
         Some(TsFramework::NodeTest) => {
             if node_test_cannot_load(test_file) {
@@ -1831,13 +1832,23 @@ fn package_relative_file_arg(
 }
 
 /// ` --config <path>` when `scripts.test` passes `framework` that config,
-/// else empty (#17346).
-fn script_config_flag(discovery: &PackageDiscovery, framework: TsFramework) -> String {
+/// else empty (#17346). `None` when the script names a config the command
+/// cannot carry (outside the package, or not quotable on the host): the
+/// command without it would load another config.
+fn script_config_flag(
+    discovery: &PackageDiscovery,
+    framework: TsFramework,
+    windows: bool,
+) -> Option<String> {
     match &discovery.script_framework_config {
         Some((script_framework, path)) if *script_framework == framework => {
-            format!(" --config {path}")
+            if !crate::domain::verify_config_path_is_package_local(path) {
+                return None;
+            }
+            let path = crate::domain::shell_quote_file_arg_for_host(path, windows)?;
+            Some(format!(" --config {path}"))
         }
-        _ => String::new(),
+        _ => Some(String::new()),
     }
 }
 
