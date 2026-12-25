@@ -14,6 +14,7 @@
 //! when it has read every one of them: a call it cannot run, an argument it
 //! cannot read, or one call with two answers leaves the credit as it is.
 
+use super::super::boundary::integer_equivalent_rewrite;
 use super::super::constant_arithmetic::{RunOwnersAndTests, owner_paths_enumerated};
 use super::super::module_constants::{body_bound_names, visit_exprs_in_statements};
 use super::super::module_parse::parse_module_shared;
@@ -50,6 +51,10 @@ pub(in super::super) fn equal_answers(
         })
         .collect();
     let new_line = site.source.lines().nth(site.line.checked_sub(1)?)?;
+    // `x >= 3` made `x > 2`: the boundary rule asks for the bound to be pinned.
+    if integer_equivalent_rewrite(new_line, site.old_line_text) {
+        return None;
+    }
     let (seen, telling) = with_versions(owner, site, |old, new| {
         let mut reader = Reader {
             owner,

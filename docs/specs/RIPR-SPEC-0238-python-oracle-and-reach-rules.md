@@ -3314,7 +3314,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     helper, a fixture, a module-level call, another function of its module), when
     a test may replace a name the function reads, and when a test could tell
     equal values apart: `2` and `2.0` are one value only to `==`, and a list and
-    its copy only where the test does nothing but compare. The tests are
+    its copy only where the test does nothing but compare. A rewrite that keeps
+    a comparison on every integer (`x >= 3` made `x > 2`) follows the pinned-bound
+    rule of RIPR-SPEC-0028 instead. The tests are
     `crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs`.
 
 ### Verdict ladder
