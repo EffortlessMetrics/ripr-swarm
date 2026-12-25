@@ -274,7 +274,7 @@ pub(super) fn validate_agent_verify_snapshot_path(
 pub(super) fn read_agent_verify_snapshot(path: &Path, label: &str) -> Result<String, String> {
     crate::bounded_input::read_regular_artifact_text(path).map_err(|err| {
         format!(
-            "read agent verify {label} snapshot {} failed: {detail}",
+            "read agent verify {label} snapshot {} failed: {detail}; pass a saved repo-exposure or check-findings JSON file as --{label}",
             output::outcome::display_path(path),
             detail = crate::bounded_input::read_failure_detail(&err)
         )
