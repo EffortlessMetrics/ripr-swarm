@@ -1773,8 +1773,9 @@ In a diff, a fully added wrapped statement or compound header can produce
 one finding (#21522). Its lexical boundary includes nested brackets and
 explicit joins and stops before the suite. All physical lines must be new.
 A partial edit, a line shared by statements, or disagreement between any
-fragment and the whole statement on owner, verdict, related tests, limits,
-oracle evidence or repair target keeps the individual findings. A shape
+fragment and the whole statement on owner, verdict, RIPR stage states,
+related tests, limits, oracle evidence or repair target keeps the individual
+findings. A shape
 inferred only from an unlinked fragment (such as a call inside a condition)
 can take the full statement's shape. A change to the evidence cannot.
 

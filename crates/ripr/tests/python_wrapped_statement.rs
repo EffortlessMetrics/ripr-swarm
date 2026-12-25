@@ -119,7 +119,7 @@ fn wrapped_condition_reports_the_whole_header_once() -> Check {
             .0
     );
     assert_eq!(counts["finding_count"], 2);
-    let hidden = added("    emit(alpha)\n    return (\n        alpha\n        + beta\n    )")?;
+    let hidden = added("    emit(alpha)\n    return (\n        'alpha'\n        'beta'\n    )")?;
     let digest = render_check(&hidden, &OutputFormat::Human)?;
     assert!(digest.contains("demo.py:3-6"), "{digest}");
     Ok(())
@@ -134,7 +134,7 @@ fn adjacent_statements_keep_their_own_behavior_and_identity() -> Check {
         "    emit(\n        alpha,\n        beta,\n    )",
         "    if (\n        any([\n            alpha,\n            beta\n        ])\n        and beta\n    ):",
         "        raise ValueError(\n            'bad',\n            alpha,\n        )",
-        "    return (\n        alpha\n        + beta\n    )",
+        "    return (\n        'alpha'\n        'beta'\n    )",
     ];
     let report = added(&statements.join("\n"))?;
     let mut line = 2;
@@ -153,7 +153,7 @@ fn adjacent_statements_keep_their_own_behavior_and_identity() -> Check {
 #[test]
 fn lexical_joins_keep_comments_and_string_contents_distinct() -> Check {
     let report = added(
-        "    if (  # )\n        alpha == '#)'\n        # ]\n\n        and beta\n    ):\n        return alpha + \\\n            beta",
+        "    if (  # )\n        alpha == '#)'\n        # ]\n\n        and beta\n    ):\n        return 'alpha' \\\n            'beta'",
     )?;
     assert_eq!(report.findings.len(), 2);
     assert_eq!(report.findings[0].probe.location.line, 2);
@@ -191,7 +191,7 @@ fn partial_edits_and_shared_lines_do_not_collapse() -> Check {
         );
     }
     let replacement = check(
-        "-    return beta\n+    return (\n+        alpha\n+        + beta\n+    )",
+        "-    emit(beta)\n+    emit(\n+        alpha,\n+        beta\n+    )",
         "",
     )?;
     assert!(replacement.findings.len() > 1);
@@ -209,6 +209,24 @@ fn partial_edits_and_shared_lines_do_not_collapse() -> Check {
 
 #[test]
 fn different_verdict_or_oracle_evidence_keeps_each_fragment() -> Check {
+    // The opening return reaches the output boundary. Neither call
+    // independently has that strength, even with no test link.
+    let calls = added("    return (\n        emit(alpha)\n        + emit(beta)\n    )")?;
+    assert_eq!(calls.findings.len(), 3);
+    assert!(
+        calls
+            .findings
+            .iter()
+            .all(|row| row.class == ExposureClass::NoStaticPath)
+    );
+    assert_eq!(
+        calls
+            .findings
+            .iter()
+            .map(|row| row.ripr.propagate.state.as_str())
+            .collect::<Vec<_>>(),
+        ["yes", "weak", "weak"]
+    );
     let limited = check(
         "+    return (\n+        alpha\n+        + imported(beta)\n+    )",
         "",

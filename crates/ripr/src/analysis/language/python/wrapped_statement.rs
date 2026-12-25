@@ -6,7 +6,7 @@ use super::classify::PythonNoBehaviorContext;
 use super::{Finding, PythonIdentityContext, no_behavior};
 use super::{PythonOwner, probe_shape, python_unlinked_owner_next_step};
 use crate::analysis::diff::ChangedLine;
-use crate::domain::{DeltaKind, ExposureClass, ProbeFamily, StageState};
+use crate::domain::{DeltaKind, ExposureClass, ProbeFamily};
 use crate::value_origins::ValueOrigins;
 use std::collections::BTreeMap;
 
@@ -119,17 +119,14 @@ fn evidence(finding: &Finding, owner: &PythonOwner) -> Finding {
     }
     if result.ripr.propagate == probe_shape::python_propagation_evidence(family, text, None) {
         result.ripr.propagate.summary.clear();
-        if unlinked {
-            // Fragment families are guesses (e.g. a call inside an if).
-            // With no test link the whole statement supplies the shape.
-            result.ripr.propagate.state = StageState::Unknown;
-        }
     }
     if let Some(sink) = probe_shape::python_flow_sink_for(family, owner, probe.location.line, text)
         && result.flow_sinks == [sink]
     {
         result.flow_sinks.clear();
     }
+    // A call inside an unlinked condition can take the condition's shape.
+    // Even then every stage state must agree, including propagation.
     if unlinked {
         if result.recommended_next_step == python_unlinked_owner_next_step(owner, family) {
             result.recommended_next_step = None;
@@ -215,6 +212,9 @@ mod tests {
         assert_ne!(same, evidence(&other, owner));
         let mut other = row.clone();
         other.ripr.infect.summary = "specific activation witness".into();
+        assert_ne!(same, evidence(&other, owner));
+        let mut other = row.clone();
+        other.ripr.propagate.state = crate::domain::StageState::Weak;
         assert_ne!(same, evidence(&other, owner));
         let mut other = row.clone();
         other.analysis_scope = crate::domain::AnalysisScope::Repo;
