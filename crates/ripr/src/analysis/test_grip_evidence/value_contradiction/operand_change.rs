@@ -115,8 +115,7 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
         reading.constants = Rc::new(Constants::read(owner, baseline, test, files));
         reading.receiver = files
             .owner_source
-            .and_then(|source| Receiver::read(owner, source))
-            .map(Rc::new);
+            .and_then(|source| Receiver::of(owner, source));
         reading.body_owner = versions(reading.receiver.as_deref(), current, baseline);
         if reading.leaves_one_value(&operands) == Some(true) {
             return !(files.rebind_a_read_name)(true);
@@ -135,8 +134,7 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
         reading.owner = OwnerVersions::read(current, baseline);
         reading.receiver = files
             .owner_source
-            .and_then(|source| Receiver::read(owner, source))
-            .map(Rc::new);
+            .and_then(|source| Receiver::of(owner, source));
         if reading.owner.is_none() {
             reading.body_owner = versions(reading.receiver.as_deref(), current, baseline);
         }

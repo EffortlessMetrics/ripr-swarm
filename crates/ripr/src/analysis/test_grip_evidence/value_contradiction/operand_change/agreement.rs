@@ -59,8 +59,7 @@ impl<'a> RelatedTests<'a> {
         let receiver = self
             .files
             .owner_source
-            .and_then(|source| Receiver::read(self.owner, source))
-            .map(Rc::new);
+            .and_then(|source| Receiver::of(self.owner, source));
         let body = versions(receiver.as_deref(), self.owner.body.as_str(), baseline)?;
         Some((receiver, body))
     }

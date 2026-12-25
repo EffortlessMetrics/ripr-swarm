@@ -20,6 +20,7 @@ use ra_ap_syntax::{
     AstNode, SyntaxNode, ast,
     ast::{HasGenericArgs, HasGenericParams, HasModuleItem, HasName},
 };
+use std::cell::RefCell;
 use std::rc::Rc;
 
 /// The type a method's `impl` names, or a function's parameter has.
@@ -38,11 +39,48 @@ pub(super) struct Shape {
     fields: BTreeMap<String, Declared>,
 }
 
+/// What [`Receiver::read`] last read, by the source, the owner's name and its
+/// `impl` type.
+type LastRead = (String, String, Option<String>, Option<Rc<Receiver>>);
+
+thread_local! {
+    /// Every assertion of every related test asks for the same receiver, and a
+    /// file of many tests is past the size the parse memo keeps. One entry is
+    /// enough, since the assertions on one owner are read one after another.
+    static LAST_READ: RefCell<Option<LastRead>> = const { RefCell::new(None) };
+}
+
 impl Receiver {
+    /// The receiver of `owner` in its file's `source`, read once for all the
+    /// assertions on the owner.
+    pub(super) fn of(owner: &FunctionSummary, source: &str) -> Option<Rc<Self>> {
+        let self_type = match &owner.impl_context {
+            FunctionImplContext::Impl { self_type } => Some(self_type),
+            _ => None,
+        };
+        LAST_READ.with(|last| {
+            if let Some((read, name, of, receiver)) = &*last.borrow()
+                && *name == owner.name
+                && of.as_ref() == self_type
+                && read == source
+            {
+                return receiver.clone();
+            }
+            let receiver = Self::read(owner, source).map(Rc::new);
+            *last.borrow_mut() = Some((
+                source.to_string(),
+                owner.name.clone(),
+                self_type.cloned(),
+                receiver.clone(),
+            ));
+            receiver
+        })
+    }
+
     /// `None` for a function outside an `impl` that takes no struct, and where
     /// another method of the type has the owner's name, since a call does not
     /// say which it runs.
-    pub(super) fn read(owner: &FunctionSummary, source: &str) -> Option<Self> {
+    fn read(owner: &FunctionSummary, source: &str) -> Option<Self> {
         let parse = parse_clean_source_file_memoized(source)?;
         let file = parse.tree();
         let (self_type, associated) = match &owner.impl_context {

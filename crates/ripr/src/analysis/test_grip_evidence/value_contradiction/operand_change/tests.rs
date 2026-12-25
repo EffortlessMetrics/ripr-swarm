@@ -296,3 +296,35 @@ fn methods_hold_their_results_to_the_receivers_type() {
     );
     assert_eq!(integer(5_000_000_000, Some("usize")), None);
 }
+
+/// A file of 2,000 tests asks for the receiver at every assertion, so one owner
+/// in one source is read once, and another owner or source is read anew.
+#[test]
+fn a_receiver_is_read_once_for_an_owner_and_its_source() -> Result<(), String> {
+    use super::receiver::Receiver;
+    use std::rc::Rc;
+    let source = "pub struct Cart { items: u32 }\nimpl Cart {\n    pub fn total(&self) -> u32 { self.items * 2 }\n    pub fn half(&self) -> u32 { self.items / 2 }\n}\npub fn plain(items: u32) -> u32 { items }\n";
+    let facts = crate::analysis::syntax::ra::summarize_file_with_parser(
+        &PathBuf::from("src/lib.rs"),
+        source,
+    )?;
+    let function = |name: &str| {
+        facts
+            .functions
+            .iter()
+            .find(|function| function.name == name)
+            .ok_or_else(|| format!("{name} is indexed"))
+    };
+    let read = |name: &str, source: &str| -> Result<_, String> {
+        Receiver::of(function(name)?, source).ok_or_else(|| format!("{name} has a receiver"))
+    };
+    let first = read("total", source)?;
+    assert!(Rc::ptr_eq(&first, &read("total", source)?));
+    assert!(!Rc::ptr_eq(&first, &read("half", source)?));
+    let longer = format!("{source}\n");
+    let moved = read("half", &longer)?;
+    assert!(Rc::ptr_eq(&moved, &read("half", &longer)?));
+    assert!(Receiver::of(function("plain")?, source).is_none());
+    assert!(!Rc::ptr_eq(&first, &read("total", source)?));
+    Ok(())
+}
