@@ -1,0 +1,12 @@
+# Registers the arrow-function class field owner tests and fixture (#20297) under RIPR-SPEC-0027.
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/arrow_fields/tests.rs::an_arrow_field_is_an_owner_like_a_method",
+  "crates/ripr/src/analysis/language/typescript/arrow_fields/tests.rs::a_default_exported_class_names_its_arrow_fields_as_its_methods",
+  "crates/ripr/src/analysis/language/typescript/arrow_fields/tests.rs::a_field_that_may_hold_another_function_is_no_owner",
+  "crates/ripr/src/analysis/language/typescript/arrow_fields/tests.rs::a_commonjs_file_keeps_its_arrow_fields_unread",
+]
+fixtures = [
+  "fixtures/typescript_arrow_class_field_owner",
+]
