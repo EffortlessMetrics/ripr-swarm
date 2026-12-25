@@ -469,6 +469,7 @@ fn decide(tests: &str, old: &str, new: &str) -> Result<Option<super::ConstFlow>,
         &|name| facts.functions.iter().filter(|f| f.name == name).count(),
         None,
         &|_| true,
+        &|_| true,
     ))
 }
 
@@ -617,6 +618,7 @@ fn decide_assoc(
         &|name| facts.functions.iter().filter(|f| f.name == name).count(),
         Some(&binding.self_type),
         &|_| true,
+        &|_| true,
     ))
 }
 
@@ -729,6 +731,7 @@ fn a_trait_with_a_default_constant_or_a_helper_condition_is_not_evaluated() -> R
                         &related,
                         &|name| facts.functions.iter().filter(|f| f.name == name).count(),
                         Some(&binding.self_type),
+                        &|_| true,
                         &|_| true,
                     )
                 },

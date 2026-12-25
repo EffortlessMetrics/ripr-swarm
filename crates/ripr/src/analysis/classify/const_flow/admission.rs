@@ -1,10 +1,11 @@
-//! #21255: whether a changed constant and a test may decide the constant's
-//! flow. The evaluation reads names by spelling, so before it credits a test
-//! the constant and its readers must be what every build compiles, and each
-//! call in the test must reach the reader it names.
+//! #21255: whether a test written for a constant's new value may decide the
+//! constant's flow. The evaluation reads names by spelling, so before it
+//! credits such a test the constant and its readers must be what every build
+//! compiles, and each call in the test must reach the reader it names.
 
 use super::mentions_call;
 use crate::analysis::classify::OwnerPinSyntax;
+use crate::analysis::classify::operand_pin::whole_word_count;
 use crate::analysis::classify::owner_pin::targeted_free_call_reaches_owner;
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionSummary, RustIndex, TestSummary};
@@ -90,51 +91,74 @@ pub(in crate::analysis) fn test_calls_the_readers(
         test.assertions
             .iter()
             .filter(|oracle| mentions_call(&oracle.text, &reader.name))
-            .flat_map(|oracle| call_prefixes(&oracle.text, &reader.name))
-            .all(|prefix| {
-                targeted_free_call_reaches_owner(test, reader, prefix.as_deref(), index, syntax)
+            .all(|oracle| {
+                call_prefixes(&oracle.text, &reader.name).is_some_and(|prefixes| {
+                    prefixes.iter().all(|prefix| {
+                        let prefix = prefix.as_deref();
+                        targeted_free_call_reaches_owner(test, reader, prefix, index, syntax)
+                    })
+                })
             })
     })
 }
 
 /// The path before each `name(` in `text`: `Some("demo")` for
-/// `demo::name(..)`, `None` for a bare call.
-fn call_prefixes(text: &str, name: &str) -> Vec<Option<String>> {
+/// `demo::name(..)`, `None` for a bare call. No answer for a path written with
+/// a space or a comment in it.
+fn call_prefixes(text: &str, name: &str) -> Option<Vec<Option<String>>> {
     let in_path = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':';
     let masked = mask_comments_and_strings(text);
-    masked
-        .match_indices(name)
-        .filter(|(at, _)| {
-            masked
-                .get(at + name.len()..)
-                .is_some_and(|after| after.trim_start().starts_with('('))
-        })
-        .filter_map(|(at, _)| {
-            let before = masked.get(..at)?;
-            let path = before.trim_end_matches(in_path).len();
-            let prefix = before.get(path..)?;
-            if prefix.is_empty() {
-                return Some(None);
-            }
-            // `my_name(` calls another function.
-            prefix.strip_suffix("::").map(|path| Some(path.to_string()))
-        })
-        .collect()
+    let mut prefixes = Vec::new();
+    for (at, _) in masked.match_indices(name) {
+        if !masked[at + name.len()..].trim_start().starts_with('(') {
+            continue;
+        }
+        let path = masked[..at].trim_end_matches(in_path);
+        let prefix = &masked[path.len()..at];
+        if path.trim_end().ends_with("::") {
+            return None;
+        }
+        if prefix.is_empty() {
+            prefixes.push(None);
+        } else if let Some(path) = prefix.strip_suffix("::") {
+            prefixes.push(Some(path.to_string()));
+        }
+        // Otherwise `my_name(`, which calls another function.
+    }
+    Some(prefixes)
 }
 
 /// How often `text` spells the identifier `name` outside comments and strings.
 pub(super) fn spellings(text: &str, name: &str) -> usize {
-    let word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
-    let masked = mask_comments_and_strings(text);
-    masked
-        .match_indices(name)
-        .filter(|(at, _)| {
-            masked
-                .get(..*at)
-                .is_some_and(|before| !before.ends_with(word))
-                && masked
-                    .get(at + name.len()..)
-                    .is_some_and(|after| !after.starts_with(word))
+    whole_word_count(&mask_comments_and_strings(text), name)
+}
+
+/// `spellings` in a test body, less its plain imports: a doctest starts with
+/// `use fx::scale;`. An import that renames (`use fx::LIMIT as MAX`) stays.
+pub(super) fn spellings_past_imports(body: &str, name: &str) -> usize {
+    let masked = mask_comments_and_strings(body);
+    let imported: usize = masked
+        .split_inclusive(';')
+        .filter_map(|statement| {
+            let (before, import) = statement.rsplit_once("use ")?;
+            let starts = before
+                .trim_end()
+                .chars()
+                .next_back()
+                .is_none_or(|ch| matches!(ch, '{' | '}' | ']'));
+            (starts && import.ends_with(';') && whole_word_count(import, "as") == 0)
+                .then(|| whole_word_count(import, name))
         })
-        .count()
+        .sum();
+    whole_word_count(&masked, name).saturating_sub(imported)
+}
+
+/// Whether a string in `text` prints `name` inline, as `"{NAME}"` does.
+pub(super) fn formats_inline(text: &str, name: &str) -> bool {
+    text.match_indices('{').any(|(at, _)| {
+        text[at + 1..]
+            .trim_start()
+            .strip_prefix(name)
+            .is_some_and(|after| after.trim_start().starts_with(['}', ':']))
+    })
 }

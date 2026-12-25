@@ -314,8 +314,12 @@ pub(in crate::analysis) struct ConstFlowDetail {
 /// default methods, and every call a test makes to one must name that type.
 ///
 /// `decides` answers whether each assertion of a test that calls a reader
-/// surely runs whenever the test does, and calls that reader. A test it
-/// refuses notices neither value; another test may still decide.
+/// surely runs whenever the test does. A test it refuses notices neither
+/// value; another test may still decide.
+///
+/// `reaches` answers whether those calls surely reach the readers, in every
+/// build. It is asked only of a test written for the new value: that test is
+/// the one that would still pass had it called something else.
 pub(in crate::analysis) fn evaluate_const_flow(
     change: &ConstChange,
     readers: &[&FunctionSummary],
@@ -323,6 +327,7 @@ pub(in crate::analysis) fn evaluate_const_flow(
     functions_named: &dyn Fn(&str) -> usize,
     assoc_type: Option<&str>,
     decides: &dyn Fn(&TestSummary) -> bool,
+    reaches: &dyn Fn(&TestSummary) -> bool,
 ) -> Option<ConstFlow> {
     let old = parse_const_decl(&change.old_declaration)?;
     let new = parse_const_decl(&change.new_declaration)?;
@@ -499,16 +504,30 @@ pub(in crate::analysis) fn evaluate_const_flow(
         if !holds_on_old && !holds_on_new {
             return None;
         }
-        if rewrite || holds_on_old == holds_on_new {
+        // `if LIMIT != 10 { panic!() }` or `assert_eq!(fx::LIMIT, 10)` ties
+        // the test's result to the constant in a way not evaluated here.
+        let reads_elsewhere = admission::spellings_past_imports(&test.body, &old.name)
+            != constant_reads
+            || admission::formats_inline(&test.body, &old.name);
+        if rewrite {
             continue;
         }
-        // The test tells the values apart. It decides only through a reader's
-        // result, and one written for the new value only when nothing else in
-        // it reads the constant: `if LIMIT != 10 { panic!() }` or
-        // `assert_eq!(fx::LIMIT, 10)` would fail it with both.
+        if holds_on_old == holds_on_new {
+            unread |= reads_elsewhere;
+            continue;
+        }
+        // The test tells the values apart. One written for the new value
+        // decides only when nothing but its reader calls depends on the
+        // constant or on a reader.
         let settled = !holds_on_new
             || (assoc_type.is_none()
-                && admission::spellings(&test.body, &old.name) == constant_reads);
+                && !reads_elsewhere
+                && reader_names
+                    .iter()
+                    .map(|name| admission::spellings_past_imports(&test.body, name))
+                    .sum::<usize>()
+                    == calls_evaluated
+                && reaches(test));
         match separating.filter(|_| settled) {
             Some(detail) => failing = failing.or(Some(detail)),
             None => unread = true,
@@ -628,7 +647,7 @@ fn calls_name_the_type(text: &str, name: &str, self_type: &str) -> bool {
 }
 
 /// Whether `text` calls `name(`: a whole-word occurrence followed by `(`.
-pub(super) fn mentions_call(text: &str, name: &str) -> bool {
+pub(in crate::analysis) fn mentions_call(text: &str, name: &str) -> bool {
     let word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
     text.match_indices(name).any(|(at, _)| {
         text[..at].chars().next_back().is_none_or(|ch| !word(ch))

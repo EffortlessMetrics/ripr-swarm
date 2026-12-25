@@ -966,7 +966,9 @@ const SCALE_NEW: &str =
 
 /// The `ripr check` summary counts for `FACTOR` 3 to 5 under a test `body`.
 fn scale_check(body: &str) -> Result<String, String> {
-    let test = format!("use fx::scale;\n\n#[test]\nfn scales() {{\n    {body}\n}}\n");
+    let test = format!(
+        "#[allow(unused_imports)]\nuse fx::{{FACTOR, scale}};\n\n#[test]\nfn scales() {{\n    {body}\n}}\n"
+    );
     let repo = Repo::create(SCALE_OLD, SCALE_NEW, &test)?;
     Ok(text(&repo.ripr(&[
         "check",
@@ -981,6 +983,8 @@ fn scale_check(body: &str) -> Result<String, String> {
 /// clears the constant.
 #[test]
 fn a_test_of_the_new_value_clears_the_constant() -> Result<(), String> {
+    let imported = scale_check("use fx::{FACTOR, scale};\n    assert_eq!(scale(2), 10);")?;
+    assert!(imported.contains("1 exposed"), "{imported}");
     let check = scale_check("assert_eq!(scale(2), 10);")?;
     assert!(check.contains("1 exposed"), "{check}");
     assert!(
@@ -1000,6 +1004,9 @@ fn a_test_with_one_result_for_both_values_does_not_clear_the_constant() -> Resul
         "assert!(false);\n    assert_eq!(scale(2), 10);",
         // The test's own check of the constant still expects the old value.
         "if fx::FACTOR != 3 { panic!(); }\n    assert_eq!(scale(2), 10);",
+        "assert_eq!(format!(\"{FACTOR}\"), \"3\");\n    assert_eq!(scale(2), 10);",
+        "use fx::FACTOR as MAX;\n    assert_eq!(MAX, 3);\n    assert_eq!(scale(2), 10);",
+        "let same = scale;\n    assert_eq!(same(2), 6);\n    assert_eq!(scale(2), 10);",
         // u32 underflow with either value.
         "assert!(scale(2) - 10 != 0);\n    assert_eq!(scale(2), 10);",
         "assert_eq!(scale(0), 0);",
@@ -1065,5 +1072,39 @@ fn a_constant_or_reader_behind_a_cfg_is_not_cleared() -> Result<(), String> {
         let check = text(&repo.ripr(&["check", "--base", "main"])?);
         assert!(check.contains("0 appear noticed"), "{item}\n{check}");
     }
+    Ok(())
+}
+
+/// A test of the old value fails after the change, so it notices it. That
+/// credit does not depend on following the call through a re-export.
+#[test]
+fn an_old_value_test_through_a_re_export_keeps_its_credit() -> Result<(), String> {
+    let test = "use fx::scale;\n\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 6);\n}\n";
+    let library = "mod rates;\npub use rates::scale;\n";
+    let repo = Repo::create_with_files(
+        library,
+        &format!("{library}// rates\n"),
+        test,
+        &[("src/rates.rs", SCALE_OLD)],
+    )?;
+    repo.write("src/rates.rs", SCALE_NEW)?;
+    repo.git(&["commit", "-qam", "rate"])?;
+    let check = text(&repo.ripr(&["check", "--base", "main"])?);
+    assert!(check.contains("1 appear noticed"), "{check}");
+    Ok(())
+}
+
+/// `"ab".len() - 3` panics with either value of the flag.
+#[test]
+fn a_length_below_zero_is_no_result() -> Result<(), String> {
+    let source = |flag: bool| {
+        format!(
+            "pub const STRICT: bool = {flag};\n\npub fn short(s: &str) -> bool {{\n    s.len() - 3 < 2 && STRICT\n}}\n"
+        )
+    };
+    let test = "use fx::short;\n\n#[test]\nfn shorts() {\n    assert!(short(\"ab\"));\n}\n";
+    let repo = Repo::create(&source(false), &source(true), test)?;
+    let check = text(&repo.ripr(&["check", "--base", "main"])?);
+    assert!(check.contains("0 appear noticed"), "{check}");
     Ok(())
 }

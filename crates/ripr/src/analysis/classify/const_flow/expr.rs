@@ -900,7 +900,8 @@ impl Expr {
         }
     }
 
-    /// No call and no variable anywhere: the expression is its own literal value.
+    /// Whether arithmetic is done on a reader's result, which could overflow
+    /// in the result's type.
     fn computes_on_a_call(&self) -> bool {
         match self {
             Self::Not(inner) => inner.computes_on_a_call(),
@@ -918,6 +919,21 @@ impl Expr {
         }
     }
 
+    /// Whether this is a `usize` that a `len()` gave.
+    fn is_length(&self) -> bool {
+        match self {
+            Self::Method(receiver, method, args) => {
+                method == "len" || receiver.is_length() || args.iter().any(Self::is_length)
+            }
+            Self::Bin(op, left, right) => {
+                !op.is_comparison() && (left.is_length() || right.is_length())
+            }
+            Self::If(_, then, otherwise) => then.is_length() || otherwise.is_length(),
+            _ => false,
+        }
+    }
+
+    /// No call and no variable anywhere: the expression is its own literal value.
     fn is_literal_only(&self) -> bool {
         match self {
             Self::Literal(_) => true,
@@ -1474,7 +1490,8 @@ fn eval(expr: &Expr, scope: &Scope<'_>, machine: Option<&Machine<'_>>) -> Option
             }
             let right = eval(right, scope, machine)?;
             binary(*op, left, right).filter(|value| match value {
-                Value::Int(v) => in_range(*v),
+                // `"ab".len() - 3` underflows.
+                Value::Int(v) => in_range(*v) && (*v >= 0 || !expr.is_length()),
                 _ => true,
             })
         }
