@@ -1392,9 +1392,7 @@ fn bound_multiplier_inputs_at(
 
 /// Read a single Rust integer literal with its radix, suffix and sign.
 fn multiplier_literal(text: &str, ty: &str) -> Option<i128> {
-    let parsed = ast::Expr::parse(text, ra_ap_syntax::Edition::CURRENT)
-        .ok()
-        .ok()?;
+    let parsed = crate::analysis::syntax::parse_clean_expression(text)?;
     let (expr, negative) = match strip_parens(parsed)? {
         ast::Expr::PrefixExpr(prefix)
             if prefix.op_kind() == Some(ast::UnaryOp::Neg) && ty.starts_with('i') =>
