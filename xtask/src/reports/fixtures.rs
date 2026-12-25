@@ -378,9 +378,9 @@ pub(crate) fn goldens_check_failure_message(
     ));
     for entry in entries {
         let blessing = if entry.blessing_reason_present {
-            "blessing CHANGELOG present"
+            "bless record present"
         } else {
-            "no blessing CHANGELOG — re-bless if the flip is intended"
+            "no bless record — re-bless if the flip is intended"
         };
         message.push_str(&format!(
             "  drift: fixture `{}` [{}]: {} ({})\n",
@@ -725,11 +725,11 @@ fn bless_report_body(
     for target in &applied.changed {
         updated_outputs.push_str(&format!("- `{}`\n", normalize_path(target)));
     }
-    if !applied.changed.is_empty() {
-        updated_outputs.push_str(&format!("- `{}`\n", normalize_path(&applied.changelog)));
+    if let Some(entry) = &applied.log_entry {
+        updated_outputs.push_str(&format!("- `{}`\n", normalize_path(entry)));
     }
     let outcome = if applied.changed.is_empty() {
-        no_change_outcome(&applied.changelog)
+        no_change_outcome()
     } else {
         String::new()
     };
@@ -740,7 +740,7 @@ fn bless_report_body(
 }
 
 /// One blessed output surface: the run-side file, the golden it writes to, and
-/// the name the CHANGELOG entry uses.
+/// the name the bless-log entry uses.
 struct BlessSurface {
     label: &'static str,
     source: PathBuf,
@@ -776,11 +776,71 @@ impl BlessSurface {
 
 /// The report line a bless carries when nothing changed (#14498), so a caller
 /// can tell a no-op from a rewrite without diffing the tree.
-fn no_change_outcome(changelog: &Path) -> String {
+fn no_change_outcome() -> String {
     format!(
-        "No change: every expected file already matched the gate comparison, so nothing was copied and `{}` was left untouched.\n",
-        normalize_path(changelog)
+        "No change: every expected file already matched the gate comparison, so nothing was copied and no `expected/{BLESS_LOG_DIR}/` entry was written.\n"
     )
+}
+
+/// Directory under a fixture's `expected/` that holds one file per bless
+/// (#20594).
+///
+/// Each bless that changes a golden writes its reason to its own file here,
+/// named by a digest of the reason and the blessed bytes. Two pull requests
+/// that re-bless the same fixture therefore add two different files instead
+/// of appending at the same line of one shared log. `expected/CHANGELOG.md`,
+/// where a fixture has one, is the frozen log of blesses made before this
+/// layout; a bless no longer writes to it.
+pub(crate) const BLESS_LOG_DIR: &str = "bless-log";
+
+/// True for a repository path that records why a fixture's goldens changed:
+/// a per-bless entry under `expected/bless-log/`, that directory itself, or
+/// the legacy `expected/CHANGELOG.md`.
+pub(crate) fn is_bless_record_path(path: &str) -> bool {
+    bless_record_fixture(path).is_some()
+}
+
+/// The fixture a bless record belongs to, for a path of the shape
+/// `fixtures/<fixture>/expected/CHANGELOG.md`,
+/// `fixtures/<fixture>/expected/bless-log/<entry>.md` or
+/// `fixtures/<fixture>/expected/bless-log/`.
+pub(crate) fn bless_record_fixture(path: &str) -> Option<&str> {
+    let rest = path.strip_prefix("fixtures/")?;
+    let (fixture, after_fixture) = rest.split_once('/')?;
+    let record = after_fixture.strip_prefix("expected/")?;
+    if record == "CHANGELOG.md" {
+        return Some(fixture);
+    }
+    let entry = record.strip_prefix(BLESS_LOG_DIR)?.strip_prefix('/')?;
+    // `git status` names an untracked directory, not its files: a fixture's
+    // first entry shows up as `expected/bless-log/` until it is staged.
+    if entry.is_empty() {
+        return Some(fixture);
+    }
+    let entry = entry.strip_suffix(".md")?;
+    (!entry.is_empty() && !entry.contains('/')).then_some(fixture)
+}
+
+/// File name of the bless-log entry for one bless: a digest of the reason,
+/// the changed surfaces and the bytes each one was blessed to.
+///
+/// The name depends only on what the bless recorded, so repeating a bless
+/// rewrites the same file, and two different blesses of one fixture never
+/// share a name.
+fn bless_log_entry_name(reason: &str, changed: &[(&str, Vec<u8>)]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    let mut field = |bytes: &[u8]| {
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(bytes);
+    };
+    field(reason.as_bytes());
+    for (label, bytes) in changed {
+        field(label.as_bytes());
+        field(bytes);
+    }
+    let digest = format!("{:x}", hasher.finalize());
+    format!("{}.md", &digest[..16])
 }
 
 /// The result of applying one bless run to `expected/`.
@@ -788,12 +848,14 @@ struct BlessedOutputs {
     /// Golden paths that were rewritten. Empty means the bless was a no-op.
     changed: Vec<PathBuf>,
     updated_human_full: bool,
-    changelog: PathBuf,
+    /// The `expected/bless-log/` entry this bless wrote. `None` for a no-op.
+    log_entry: Option<PathBuf>,
 }
 
-/// Copies only surfaces rejected by the gate comparison and records one pending
-/// CHANGELOG entry naming them. Equivalent output preserves the existing bytes;
-/// changed Windows output refuses before any golden or changelog write.
+/// Copies only surfaces rejected by the gate comparison and records one
+/// `expected/bless-log/` entry naming them. Equivalent output preserves the
+/// existing bytes; changed Windows output refuses before any golden or
+/// bless-log write.
 fn apply_bless_outputs(
     expected: &Path,
     run: &FixtureRun,
@@ -847,27 +909,31 @@ fn apply_bless_outputs_for_host(
             changed.push(surface);
         }
     }
-    let changelog = expected.join("CHANGELOG.md");
     if changed.is_empty() {
         return Ok(BlessedOutputs {
             changed: Vec::new(),
             updated_human_full,
-            changelog,
+            log_entry: None,
         });
     }
     // Projection is lossy: Windows manual guidance cannot be reversed into
     // canonical Bash actions. Refuse the complete plan before any golden or
-    // changelog write. A future canonical renderer can relax this guard.
+    // bless-log write. A future canonical renderer can relax this guard.
     if windows {
         return Err(format!(
-            "goldens bless refused for fixture `{name}` before writing expected files or CHANGELOG: changed Windows output cannot establish canonical Linux golden bytes. Run the reviewed bless from a Linux checkout (or WSL with LF inputs)."
+            "goldens bless refused for fixture `{name}` before writing expected files or a bless-log entry: changed Windows output cannot establish canonical Linux golden bytes. Run the reviewed bless from a Linux checkout (or WSL with LF inputs)."
         ));
     }
-    let mut text = if changelog.exists() {
-        read_text_lossy(&changelog)?
-    } else {
-        "# Golden Output Changes\n".to_string()
-    };
+    // Read every blessed byte before the first write: the entry name is a
+    // digest of them, and a source that vanished must fail before any copy.
+    let mut blessed = Vec::new();
+    for surface in &changed {
+        let bytes = fs::read(&surface.source)
+            .map_err(|err| format!("failed to read {}: {err}", normalize_path(&surface.source)))?;
+        blessed.push((surface.label, bytes));
+    }
+    let log_dir = expected.join(BLESS_LOG_DIR);
+    let log_entry = log_dir.join(bless_log_entry_name(reason, &blessed));
     fs::create_dir_all(expected)
         .map_err(|err| format!("failed to create {}: {err}", normalize_path(expected)))?;
     for surface in &changed {
@@ -880,55 +946,23 @@ fn apply_bless_outputs_for_host(
         })?;
     }
     let mut entry = format!(
-        "\n{}\n\nReason:\n{reason}\n\nCommand:\n`cargo xtask goldens bless {name} --reason \"...\"`\n\nUpdated:\n",
-        next_pending_heading(&text, name)
+        "# Golden output change: {name}\n\nReason:\n{reason}\n\nCommand:\n`cargo xtask goldens bless {name} --reason \"...\"`\n\nUpdated:\n"
     );
     for surface in &changed {
         entry.push_str(&format!("- `expected/{}`\n", surface.label));
     }
-    text.push_str(&entry);
-    fs::write(&changelog, text)
-        .map_err(|err| format!("failed to write {}: {err}", normalize_path(&changelog)))?;
+    fs::create_dir_all(&log_dir)
+        .map_err(|err| format!("failed to create {}: {err}", normalize_path(&log_dir)))?;
+    fs::write(&log_entry, entry)
+        .map_err(|err| format!("failed to write {}: {err}", normalize_path(&log_entry)))?;
     Ok(BlessedOutputs {
         changed: changed
             .into_iter()
             .map(|surface| surface.target.clone())
             .collect(),
         updated_human_full,
-        changelog,
+        log_entry: Some(log_entry),
     })
-}
-
-/// Unique heading for the next appended pending changelog entry.
-///
-/// MD024 (no-duplicate-heading) rejects repeated heading text, so each entry
-/// heading embeds the fixture name plus a sequence number computed from every
-/// pending heading already in the log — including legacy plain `## Pending`
-/// headings — so repeated blesses of the same fixture never collide.
-pub(crate) fn next_pending_heading(existing_log: &str, fixture_name: &str) -> String {
-    // Pick the first UNUSED number rather than count+1: a deleted or
-    // hand-edited entry must never cause a duplicate heading. A bare legacy
-    // `## Pending` heading implicitly reserved number 1.
-    let mut used: Vec<usize> = existing_log
-        .lines()
-        .filter(|line| line.starts_with("## Pending"))
-        .filter_map(|line| {
-            let open = line.rfind('(')?;
-            let close = line.rfind(')')?;
-            line[open + 1..close].trim().parse().ok()
-        })
-        .collect();
-    if existing_log
-        .lines()
-        .any(|line| line.trim_end() == "## Pending")
-    {
-        used.push(1);
-    }
-    let mut candidate = 1usize;
-    while used.contains(&candidate) {
-        candidate += 1;
-    }
-    format!("## Pending — {fixture_name} ({candidate})")
 }
 
 pub(crate) fn fixture_dirs() -> Result<Vec<PathBuf>, String> {
@@ -2996,11 +3030,9 @@ fn golden_drift_entries(
 ) -> Result<Vec<GoldenDriftEntry>, String> {
     let mut entries = Vec::new();
     for run in runs {
-        let changelog = Path::new("fixtures")
-            .join(&run.name)
-            .join("expected")
-            .join("CHANGELOG.md");
-        let blessing_reason_present = changed_paths.contains(&normalize_path(&changelog));
+        let blessing_reason_present = changed_paths
+            .iter()
+            .any(|path| bless_record_fixture(path) == Some(run.name.as_str()));
         for comparison in &run.comparisons {
             if comparison.matches {
                 continue;
@@ -4607,9 +4639,24 @@ mod tests {
 
     use super::*;
 
-    // #14498: a bless whose output is byte-identical must not append a
-    // `Pending` block, and a bless that does change a golden must still record
-    // exactly one block naming the changed file.
+    /// The `expected/bless-log/` entries of a synthetic fixture, sorted by name.
+    fn bless_log_entries(expected: &Path) -> Result<Vec<PathBuf>, String> {
+        let dir = expected.join(BLESS_LOG_DIR);
+        if !dir.exists() {
+            return Ok(Vec::new());
+        }
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(&dir).map_err(|error| error.to_string())? {
+            entries.push(entry.map_err(|error| error.to_string())?.path());
+        }
+        entries.sort();
+        Ok(entries)
+    }
+
+    // #14498: a bless whose output is byte-identical must not record an entry,
+    // and a bless that does change a golden must still record exactly one
+    // entry naming the changed file. #20594: the entry is its own file; the
+    // legacy `CHANGELOG.md` is never rewritten.
     #[test]
     fn bless_with_identical_output_leaves_the_changelog_untouched() -> Result<(), String> {
         let dir = unique_temp_path("bless-noop");
@@ -4653,26 +4700,36 @@ mod tests {
         assert_eq!(
             read_bytes(expected.join("CHANGELOG.md"))?,
             before,
-            "a no-op bless must not append a Pending block"
+            "a no-op bless must not touch the legacy log"
         );
-        let outcome = super::no_change_outcome(&applied.changelog);
+        assert_eq!(applied.log_entry, None);
+        assert_eq!(bless_log_entries(&expected)?, Vec::<PathBuf>::new());
+        let outcome = super::no_change_outcome();
         assert!(outcome.starts_with("No change:"), "{outcome}");
         assert!(
-            outcome.contains("CHANGELOG.md` was left untouched"),
+            outcome.contains("no `expected/bless-log/` entry was written"),
             "{outcome}"
         );
         // The outcome must reach the report, not just the return value.
         let body = super::bless_report_body(&dir.join("fixture"), "no-op", &run, &applied);
         assert!(body.contains("No change:"), "{body}");
-        assert!(body.contains("was left untouched"), "{body}");
+        assert!(body.contains("entry was written"), "{body}");
 
-        // Negative control: a real change still records exactly one block.
+        // Negative control: a real change still records exactly one entry.
         write(actual.join("human.txt"), "# report\nchanged\n")?;
         let applied =
             super::apply_bless_outputs_for_host(&expected, &run, "synthetic", "change", false)?;
         assert_eq!(applied.changed, vec![expected.join("human.txt")]);
-        let after = read_text(expected.join("CHANGELOG.md"))?;
-        assert_eq!(after.matches("## Pending").count(), 1, "{after}");
+        assert_eq!(
+            read_bytes(expected.join("CHANGELOG.md"))?,
+            before,
+            "a bless must not append to the legacy log"
+        );
+        let entries = bless_log_entries(&expected)?;
+        assert_eq!(applied.log_entry.as_slice(), entries.as_slice());
+        let entry = entries.first().ok_or("one bless-log entry")?;
+        let after = read_text(entry.clone())?;
+        assert!(after.contains("\nReason:\nchange\n"), "{after}");
         assert!(after.contains("- `expected/human.txt`"), "{after}");
         assert!(
             !after.contains("- `expected/check.json`"),
@@ -4682,9 +4739,86 @@ mod tests {
         let body = super::bless_report_body(&dir.join("fixture"), "change", &run, &applied);
         assert!(!body.contains("No change:"), "{body}");
         assert!(body.contains("expected/human.txt"), "{body}");
-        assert!(body.contains("CHANGELOG.md"), "{body}");
+        assert!(body.contains("expected/bless-log/"), "{body}");
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    /// Writes a synthetic fixture whose `human.txt` golden is `golden`, and
+    /// blesses it to `actual` with `reason`. Returns the fixture directory and
+    /// the entry the bless wrote.
+    fn bless_one_line_change(
+        label: &str,
+        golden: &str,
+        actual: &str,
+        reason: &str,
+    ) -> Result<(PathBuf, PathBuf), String> {
+        let (dir, expected, run) = parity_bless_fixture(label)?;
+        fs::write(expected.join("human.txt"), golden).map_err(|error| error.to_string())?;
+        fs::write(run.actual_dir.join("human.txt"), actual).map_err(|error| error.to_string())?;
+        let applied = apply_bless_outputs_for_host(&expected, &run, "py", reason, false)?;
+        let entry = applied
+            .log_entry
+            .ok_or("a changed golden records an entry")?;
+        Ok((dir, entry))
+    }
+
+    // #20594: two pull requests that re-bless one fixture must not write the
+    // same path, or the second one conflicts with the first. The entry name
+    // is a digest of the reason and the blessed bytes: a different reason or
+    // different bytes gives a different file, the same bless gives the same
+    // file, and the legacy log is never the place a bless writes.
+    #[test]
+    fn two_blesses_of_one_fixture_record_separate_files() -> Result<(), String> {
+        let golden = "first\nsecond\n";
+        let (dir_a, entry_a) =
+            bless_one_line_change("bless-log-a", golden, "FIRST\nsecond\n", "reword line one")?;
+        let (dir_b, entry_b) =
+            bless_one_line_change("bless-log-b", golden, "first\nSECOND\n", "reword line two")?;
+        let (dir_c, entry_c) =
+            bless_one_line_change("bless-log-c", golden, "FIRST\nsecond\n", "reword line one")?;
+        let (dir_d, entry_d) =
+            bless_one_line_change("bless-log-d", golden, "first\nSECOND\n", "reword line one")?;
+        let name = |path: &Path| path.file_name().map(|name| name.to_os_string());
+        assert_ne!(name(&entry_a), name(&entry_b), "different blesses");
+        assert_ne!(name(&entry_a), name(&entry_d), "same reason, other bytes");
+        assert_eq!(name(&entry_a), name(&entry_c), "the same bless");
+        assert_eq!(
+            fs::read(&entry_a).map_err(|error| error.to_string())?,
+            fs::read(&entry_c).map_err(|error| error.to_string())?,
+            "the same bless writes the same bytes"
+        );
+        for entry in [&entry_a, &entry_b] {
+            let relative = entry
+                .strip_prefix(entry.ancestors().nth(3).ok_or("fixture root")?)
+                .map_err(|error| error.to_string())?;
+            let path = format!("fixtures/py/{}", normalize_path(relative));
+            assert_eq!(bless_record_fixture(&path), Some("py"), "{path}");
+        }
+        for dir in [dir_a, dir_b, dir_c, dir_d] {
+            fs::remove_dir_all(dir).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn bless_record_paths_are_the_legacy_log_and_bless_log_entries() {
+        for (path, fixture) in [
+            ("fixtures/a/expected/CHANGELOG.md", Some("a")),
+            ("fixtures/a/expected/bless-log/0123abcd.md", Some("a")),
+            ("fixtures/a/expected/bless-log/", Some("a")),
+            ("fixtures/a/expected/bless-log", None),
+            ("fixtures/a/expected/bless-log/.md", None),
+            ("fixtures/a/expected/bless-log/x/y.md", None),
+            ("fixtures/a/expected/bless-log/entry.txt", None),
+            ("fixtures/a/expected/bless-logs/entry.md", None),
+            ("fixtures/a/expected/human.txt", None),
+            ("fixtures/a/input/expected/CHANGELOG.md", None),
+            ("docs/expected/CHANGELOG.md", None),
+        ] {
+            assert_eq!(bless_record_fixture(path), fixture, "{path}");
+            assert_eq!(is_bless_record_path(path), fixture.is_some(), "{path}");
+        }
     }
 
     #[test]
@@ -4731,8 +4865,10 @@ mod tests {
             fs::read_to_string(expected.join("human.txt")).map_err(|error| error.to_string())?,
             current
         );
-        let changelog =
-            fs::read_to_string(&applied.changelog).map_err(|error| error.to_string())?;
+        let entry = applied
+            .log_entry
+            .ok_or("a changed golden records an entry")?;
+        let changelog = fs::read_to_string(entry).map_err(|error| error.to_string())?;
         assert!(changelog.contains("- `expected/human.txt`"), "{changelog}");
         fs::remove_dir_all(dir).map_err(|error| error.to_string())
     }
@@ -4786,7 +4922,20 @@ mod tests {
         ]
         .iter()
         .map(|surface| fs::read(expected.join(surface)).map_err(|error| error.to_string()))
+        .chain(std::iter::once(bless_log_listing(expected)))
         .collect()
+    }
+
+    /// The names of a fixture's bless-log entries, one per line, as the last
+    /// element of [`parity_expected_bytes`]: a refused or failed bless that
+    /// still wrote an entry changes it.
+    fn bless_log_listing(expected: &Path) -> Result<Vec<u8>, String> {
+        let mut listing = Vec::new();
+        for entry in bless_log_entries(expected)? {
+            listing.extend_from_slice(normalize_path(&entry).as_bytes());
+            listing.push(b'\n');
+        }
+        Ok(listing)
     }
 
     #[test]
@@ -4808,8 +4957,12 @@ mod tests {
         for (surface, original) in unchanged.iter().zip(before) {
             assert_eq!(read(surface)?, original, "{surface}");
         }
-        let changelog = fs::read_to_string(&applied.changelog).map_err(|err| err.to_string())?;
-        assert_eq!(changelog.matches("## Pending").count(), 1, "{changelog}");
+        let entry = applied
+            .log_entry
+            .clone()
+            .ok_or("a changed golden records an entry")?;
+        assert_eq!(bless_log_entries(&expected)?, std::slice::from_ref(&entry));
+        let changelog = fs::read_to_string(entry).map_err(|err| err.to_string())?;
         assert_eq!(
             changelog.split_once("\nUpdated:\n").map(|(_, files)| files),
             Some("- `expected/sarif.json`\n")
@@ -4933,9 +5086,10 @@ mod tests {
             applied.changed,
             vec![expected.join("sarif.json"), expected.join("github.txt")]
         );
-        let changelog =
-            fs::read_to_string(expected.join("CHANGELOG.md")).map_err(|error| error.to_string())?;
-        assert_eq!(changelog.matches("## Pending").count(), 1);
+        let entries = bless_log_entries(&expected)?;
+        assert_eq!(applied.log_entry.as_slice(), entries.as_slice());
+        let entry = entries.first().ok_or("one bless-log entry")?;
+        let changelog = fs::read_to_string(entry).map_err(|error| error.to_string())?;
         assert!(
             changelog.contains("expected/sarif.json") && changelog.contains("expected/github.txt")
         );
@@ -4947,8 +5101,9 @@ mod tests {
                 .changed
                 .is_empty()
         );
+        assert_eq!(bless_log_entries(&expected)?, entries, "a repeat adds none");
         assert_eq!(
-            fs::read_to_string(expected.join("CHANGELOG.md")).map_err(|error| error.to_string())?,
+            fs::read_to_string(entry).map_err(|error| error.to_string())?,
             changelog
         );
         fs::remove_dir_all(dir).map_err(|error| error.to_string())
@@ -5017,6 +5172,7 @@ mod tests {
             fs::read(expected.join("CHANGELOG.md")).map_err(|error| error.to_string())?,
             before[5]
         );
+        assert_eq!(bless_log_listing(&expected)?, before[6], "no entry written");
         fs::remove_dir(expected.join("github.txt")).map_err(|error| error.to_string())?;
         // Both target and source missing still fails during planning, not copying.
         fs::remove_file(run.actual_dir.join("human.txt")).map_err(|error| error.to_string())?;
@@ -5032,6 +5188,7 @@ mod tests {
             fs::read(expected.join("CHANGELOG.md")).map_err(|error| error.to_string())?,
             before[5]
         );
+        assert_eq!(bless_log_listing(&expected)?, before[6], "no entry written");
         fs::remove_dir_all(dir).map_err(|error| error.to_string())
     }
 
