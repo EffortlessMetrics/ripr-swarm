@@ -269,9 +269,16 @@ one changed raise only (#12952); the general class-only table row stays weak.
    path, and the file alone cannot tell them apart. The bound name must be bound once in the file, with
    no rebinding, no function or class body binding the same name and no
    assignment to an `ANY` attribute. An enum member or project constant named
-   `ANY`, a conditional or function-local import, a hand-written matcher
-   object and a display that mixes `ANY` with pinned values keep the exact
-   reading. A comparison chain that mixes `==` with any
+   `ANY`, a conditional or function-local import and a display that mixes
+   `ANY` with pinned values keep the exact reading. A hand-written matcher
+   object reads the same way as `ANY` only when the test file itself proves
+   it permissive: a module-level class bound once, with no nested scope
+   binding the same name, whose single `__eq__` body is exactly
+   `return True` or `return isinstance(other, ...)`, used directly
+   (`f(2) == Anything()`) or through a module name bound once to an instance
+   of it (`IS_INT = IsInt()`). An imported matcher, a value-comparing or
+   multi-statement `__eq__`, a class with no `__eq__`, and a rebound matcher
+   class or instance name keep the exact reading. A comparison chain that mixes `==` with any
    other operator (`int('1') == 1 < parse('x')`) also assigns
    `relational_check` / weak: the operand the owner result sits in may be
    compared only by the other operator.
@@ -3196,14 +3203,21 @@ mutant calibrates the rule; ripr reports only the static shape.
     table, `HTTPStatus.X`, an imported builder, a computed value), the change
     reads `weakly_exposed` and no member is named. When every altered member
     is spelled the rule does not engage, so writing the advised case clears
-    the finding (#17706). Not engaged, so the existing verdict stands:
+    the finding (#17706). A subject that is a plain attribute of an owner
+    parameter other than `self`/`cls` (`response.status_code`) takes its
+    value from the object a test builds and is read the same way. Its member
+    is named only when every owner call builds the object in place from a
+    class of the owner's module that stores one constructor argument in the
+    attribute; for any other object the change reads `weakly_exposed` and no
+    member is named (#17686). Not engaged, so the existing verdict stands:
     a whole-collection replacement (no member kept) with nothing else on the
     line changed, a non-literal or computed display (`TRUTHY + ("t",)`, a
     named constant), a binding whose right-hand side can select a value
     other than the environment read (`os.getenv("X") if from_env else
     supplied`, `or`, an operator), a subject that is not a parameter, such an
-    environment-read local, or one of the transforms above (an alias bound from the parameter, `self.attr`,
-    `cfg["key"]`), and an owner source that does not parse. The membership
+    environment-read local or such a parameter attribute, or one of the
+    transforms above (an alias bound from the parameter, `self.attr`,
+    `p.a.b`, `cfg["key"]`), and an owner source that does not parse. The membership
     rule does not govern `match` arm patterns. See RIPR-SPEC-0260 and #15691
     for match-arm evidence.
     A computed left operand (`value % 100 in (11, 12, 13)`; #18094) engages
