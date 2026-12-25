@@ -17780,9 +17780,9 @@ fn local_item_receiver(
     receiver: &str,
 ) -> Option<ItemReceiver> {
     let bindings = receiver_let_bindings(test, receiver)?;
-    let mut item = bindings.iter().find_map(|binding| {
-        item_receiver(index, test, binding.trim().strip_prefix('=')?.trim())
-    })?;
+    let mut item = bindings
+        .iter()
+        .find_map(|binding| item_receiver(index, test, binding.trim().strip_prefix('=')?.trim()))?;
     if bindings.len() > 1 {
         item.initializer = None;
     }
