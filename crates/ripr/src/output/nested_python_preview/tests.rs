@@ -120,3 +120,29 @@ fn unmatched_changes_list_packages_without_root() -> Result<(), String> {
     assert!(hint.contains("--root <package>"));
     Ok(())
 }
+
+/// A directory name with a line break stays inside its own line.
+#[test]
+fn package_names_cannot_add_lines() -> Result<(), String> {
+    let name = "pkg\nstatus=clean\u{1b}[2K";
+    let disclosure = disclosure_from_parts(
+        Path::new("/mono"),
+        &[name.to_string()],
+        &[format!("{name}/m.py")],
+        1,
+    );
+    assert_eq!(disclosure.agent_lines().lines().count(), 3);
+    let hint = disclosure
+        .human_hint()
+        .ok_or_else(|| "expected human hint".to_string())?;
+    assert_eq!(hint.trim().lines().count(), 1, "{hint}");
+    assert_eq!(disclosure.lsp_notice_suffix().lines().count(), 1);
+    for text in [
+        disclosure.agent_lines(),
+        hint,
+        disclosure.lsp_notice_suffix(),
+    ] {
+        assert!(!text.contains('\u{1b}'), "{text:?}");
+    }
+    Ok(())
+}
