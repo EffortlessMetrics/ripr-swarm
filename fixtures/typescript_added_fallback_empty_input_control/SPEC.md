@@ -44,4 +44,4 @@ probe:src_label.ts:typescript_preview:f1a70d02 -> exposed
 
 Re-bless this fixture on Linux when the classifier wording or the digest changes:
 `cargo xtask goldens bless typescript_added_fallback_empty_input_control --reason "RIPR-SPEC-0243:
-<reviewed change>"`, which records the reason in this fixture's `expected/CHANGELOG.md`.
+<reviewed change>"`, which records the reason in a new file under this fixture's `expected/bless-log/`.

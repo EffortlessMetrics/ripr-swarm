@@ -38,7 +38,7 @@ probe:src_lib.rs:static_unknown:d155b675 -> static_unknown
 
 Re-bless this fixture on Linux when the classifier wording or the digest changes:
 `cargo xtask goldens bless rust_const_branch_reader_transitive_limit --reason "RIPR-SPEC-0114:
-<reviewed change>"`, which records the reason in this fixture's `expected/CHANGELOG.md`.
+<reviewed change>"`, which records the reason in a new file under this fixture's `expected/bless-log/`.
 
 ## Must Not
 
