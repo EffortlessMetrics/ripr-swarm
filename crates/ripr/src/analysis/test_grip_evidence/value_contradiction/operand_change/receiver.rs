@@ -39,9 +39,14 @@ pub(super) struct Shape {
     fields: BTreeMap<String, Declared>,
 }
 
-/// What [`Receiver::read`] last read, by the source, the owner's name and its
-/// `impl` type.
-type LastRead = (String, String, Option<String>, Option<Rc<Receiver>>);
+/// What [`Receiver::read`] last read, by the source, the owner's name and first
+/// line, and its `impl` type. Two modules of a file may each have a `total`.
+type LastRead = (
+    String,
+    (String, usize),
+    Option<String>,
+    Option<Rc<Receiver>>,
+);
 
 thread_local! {
     /// Every assertion of every related test asks for the same receiver, and a
@@ -59,8 +64,9 @@ impl Receiver {
             _ => None,
         };
         LAST_READ.with(|last| {
-            if let Some((read, name, of, receiver)) = &*last.borrow()
+            if let Some((read, (name, line), of, receiver)) = &*last.borrow()
                 && *name == owner.name
+                && *line == owner.start_line
                 && of.as_ref() == self_type
                 && read == source
             {
@@ -69,7 +75,7 @@ impl Receiver {
             let receiver = Self::read(owner, source).map(Rc::new);
             *last.borrow_mut() = Some((
                 source.to_string(),
-                owner.name.clone(),
+                (owner.name.clone(), owner.start_line),
                 self_type.cloned(),
                 receiver.clone(),
             ));
