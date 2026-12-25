@@ -453,6 +453,13 @@ fn an_any_type_use_answers_every_type_before_and_after_per_type_uses() {
     // per-type use is not needed.
     record(&mut index, "other_test", 8, None);
     record(&mut index, "late", 9, Some(&["Op"]));
+    // The unreadable per-type use is not stored.
+    assert!(
+        index
+            .trait_uses
+            .get(&GatedTrait::Display)
+            .is_some_and(|uses| uses.any_type.is_some() && !uses.by_type.contains_key("Op"))
+    );
     assert_eq!(
         use_site(&index, VERSION_DISPLAY),
         Some(("a_test".to_string(), 7))
@@ -482,4 +489,42 @@ fn held_types_walk_the_fields_once_per_self_type() {
     assert_eq!(HELD_TYPE_WALKS.with(std::cell::Cell::get) - before, 1);
     let unknown: BTreeSet<String> = fields(&["Missing"]);
     assert_eq!(*index.held_types("Missing"), unknown);
+}
+
+// Through the production reader: two methods that format a field of `self`
+// record the use for the types `Outer` holds, the first method's site
+// stands, and the second method's lookup of `Outer` is served from the memo.
+#[test]
+fn methods_on_one_self_type_share_its_held_types_and_the_first_use_stands() {
+    let method = |name: &str, line: usize| {
+        let mut method = function(&format!("src/lib.rs::impl Render for Outer::{name}"), line);
+        method.name = name.to_string();
+        method.body = format!("fn {name}(&self) -> String {{ self.inner.to_string() }}").into();
+        method
+    };
+    let mut index = TypeMentionIndex::default();
+    let fields = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+    index
+        .field_types
+        .insert("Outer".to_string(), fields(&["Inner"]));
+    index
+        .field_types
+        .insert("Inner".to_string(), fields(&["Leaf"]));
+    let before = HELD_TYPE_WALKS.with(std::cell::Cell::get);
+    index.add_function_trait_uses(&method("first", 3));
+    assert_eq!(HELD_TYPE_WALKS.with(std::cell::Cell::get) - before, 1);
+    index.add_function_trait_uses(&method("second", 9));
+    assert_eq!(HELD_TYPE_WALKS.with(std::cell::Cell::get) - before, 1);
+    for held in ["Outer", "Inner", "Leaf"] {
+        assert_eq!(
+            use_site(
+                &index,
+                &format!("src/lib.rs::impl fmt::Display for {held}::fmt")
+            ),
+            Some(("first".to_string(), 3)),
+            "{held}"
+        );
+    }
+    // A type the bodies neither name nor hold does not dispatch.
+    assert_eq!(use_site(&index, OP_DISPLAY), None);
 }

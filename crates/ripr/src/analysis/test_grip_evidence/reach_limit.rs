@@ -73,13 +73,13 @@ pub(in crate::analysis::test_grip_evidence) struct TypeMentionIndex {
     mentions: BTreeMap<String, (TypeMention, u8)>,
     /// Owner id to the trait method it may run from.
     dispatch_reached: BTreeMap<String, DispatchRoot>,
-    /// First use of each gated trait's call syntax. The key's type is
-    /// `None` for a test, a test-file helper or a generic function
-    /// (`fn render<T: Display>`), whose use may run the trait for any type.
-    /// Other test-reached production code counts only for a type the same
-    /// body names: a `Display` impl writing a `char` with `{:?}` runs
-    /// `char`'s `Debug`, not every type's. A gated trait with no matching
-    /// entry never dispatches.
+    /// First uses of each gated trait's call syntax. A test, a test-file
+    /// helper or a generic function (`fn render<T: Display>`) is an
+    /// any-type use: it may run the trait for any type. Other test-reached
+    /// production code counts only for a type the same body names or
+    /// holds: a `Display` impl writing a `char` with `{:?}` runs `char`'s
+    /// `Debug`, not every type's. A gated trait with no matching use never
+    /// dispatches.
     trait_uses: BTreeMap<GatedTrait, TraitUses>,
     /// Type-shaped identifiers in each struct or enum definition, by type
     /// name: what `self.field` or a `match self` binding may hold.
@@ -87,7 +87,7 @@ pub(in crate::analysis::test_grip_evidence) struct TypeMentionIndex {
     /// [`Self::held_types`] answers by self type. `field_types` is complete
     /// before the first function is read, so an answer never changes; a
     /// large workspace asks for the same few receiver types from thousands
-    /// of bodies.
+    /// of bodies. Emptied when the build ends, its only reader.
     held_types: BTreeMap<String, Arc<BTreeSet<String>>>,
     /// Whether a test expects a panic (`#[should_panic]`, `catch_unwind`),
     /// so production failure messages may format on a passing run.
@@ -254,6 +254,7 @@ impl TypeMentionIndex {
                 break;
             }
         }
+        index.held_types = BTreeMap::new();
         index
     }
 
