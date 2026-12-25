@@ -2526,7 +2526,14 @@ fn ts_mask_typeof_consumed_owner_names(
 /// the identifiers around it. A `/` opens a regex literal where an operand is
 /// expected (at the start, or after an operator or opening punctuation);
 /// elsewhere it is division.
+///
+/// The answer depends on the text alone, and one test body is asked for once
+/// per owner, import and gate, so a run keeps it (#11613).
 pub(crate) fn ts_mask_literals_and_comments(text: &str) -> String {
+    super::related_tests::run_cached_mask(text, ts_mask_literals_and_comments_uncached)
+}
+
+fn ts_mask_literals_and_comments_uncached(text: &str) -> String {
     let prepared = super::literal_mask::prepare(text, None);
     ts_mask_lexically(
         &prepared.code,
@@ -8405,6 +8412,13 @@ struct DynamicImportBinding {
     source: String,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Bodies [`dynamic_import_namespace_bindings`] masked and scanned.
+    pub(super) static DYNAMIC_IMPORT_BODY_READS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
 /// `const|let|var <name> = [await] import("<module>")` bindings in a test
 /// body. Located on the string/comment-masked body so text inside literals
 /// cannot fabricate a binding; the module source is then read from the same
@@ -8427,6 +8441,13 @@ fn dynamic_import_namespace_bindings(body_text: &str) -> Vec<DynamicImportBindin
             && chars[at..at + n].iter().collect::<String>() == word
             && chars.get(at + n).is_none_or(|c| !is_ident_char(*c))
     }
+    // Every binding read below spells the `import` callee, and masking only
+    // blanks text, so a body without the word has none. Most bodies do.
+    if !body_text.contains("import") {
+        return Vec::new();
+    }
+    #[cfg(test)]
+    DYNAMIC_IMPORT_BODY_READS.with(|count| count.set(count.get() + 1));
     let masked = ts_mask_literals_and_comments(body_text);
     // The receiver extraction reads original characters at masked character
     // offsets; a length divergence would mean an offset-mismatched masker,
