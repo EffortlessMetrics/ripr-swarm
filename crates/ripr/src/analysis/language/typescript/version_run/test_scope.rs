@@ -166,6 +166,18 @@ impl<'a> TestFile<'a> {
                     .find(|taken| holds(taken.span(), at))?;
                 self.enter_statement(taken, at, scopes)
             }
+            Statement::ForOfStatement(each) if holds(each.body.span(), at) => {
+                let ForStatementLeft::VariableDeclaration(left) = &each.left else {
+                    return None;
+                };
+                let names = left
+                    .declarations
+                    .iter()
+                    .flat_map(|declarator| unread(&declarator.id))
+                    .collect();
+                scopes.push(names);
+                self.enter_statement(&each.body, at, scopes)
+            }
             Statement::VariableDeclaration(declaration) => {
                 let init = declaration
                     .declarations
@@ -212,6 +224,9 @@ impl<'a> TestFile<'a> {
         match expression {
             Expression::ParenthesizedExpression(inner) => {
                 self.enter_expression(&inner.expression, at, scopes)
+            }
+            Expression::AwaitExpression(inner) => {
+                self.enter_expression(&inner.argument, at, scopes)
             }
             Expression::UnaryExpression(inner) => {
                 self.enter_expression(&inner.argument, at, scopes)

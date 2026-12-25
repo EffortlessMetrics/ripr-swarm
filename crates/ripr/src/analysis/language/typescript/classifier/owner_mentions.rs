@@ -8,7 +8,8 @@
 use std::collections::HashMap;
 
 use super::{
-    Path, PathBuf, TypeScriptOwner, is_ident_byte, normalized_path, ts_mask_literals_and_comments,
+    Path, PathBuf, TypeScriptOwner, normalized_path, projected_read::identifier_offsets,
+    ts_mask_literals_and_comments,
 };
 
 /// Calls that take the owner as a title and run nothing with it.
@@ -83,19 +84,6 @@ pub(super) fn another_test_may_run_owner(
                     && handed.is_loaded_by(text)
                     && handed.is_named_in(text))
     })
-}
-
-/// The byte offsets of `name` in `code` as a whole identifier.
-pub(super) fn identifier_offsets(code: &str, name: &str) -> Vec<usize> {
-    let bytes = code.as_bytes();
-    code.match_indices(name)
-        .map(|(start, _)| start)
-        .filter(|&start| {
-            let end = start + name.len();
-            (start == 0 || !is_ident_byte(bytes[start - 1]))
-                && bytes.get(end).is_none_or(|&byte| !is_ident_byte(byte))
-        })
-        .collect()
 }
 
 /// The byte ranges of the import statements of masked `code`.

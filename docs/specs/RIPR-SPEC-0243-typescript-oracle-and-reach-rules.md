@@ -4205,7 +4205,7 @@ form of the sibling rule (`const cfg = f(); expect(cfg.verbose)`, #14856) reads
 `weakly_exposed` and its changed-field control (`cfg.retries`) stays `exposed`.
 
 **A change the tested inputs cannot show earns no exact credit (#18936,
-#20428, #20429, #21048).** This is the last question before `exposed`,
+#20427, #20428, #20429, #21000).** This is the last question before `exposed`,
 asked after every rule that reads a shape of its own. When one replaced line
 lies inside a module-level function, ripr runs the old and the new version of
 that function on the inputs that the related assertions write. The finding reads `weakly_exposed` when all of these hold:
@@ -4226,26 +4226,29 @@ that function on the inputs that the related assertions write. The finding reads
   that argument or member is such an input. A rewrite that changes no result
   finds none and keeps its class.
 
-`expect(f(0)).toBe(0)` for `n * 2` made `n * 3`,
+`expect(f("abc")).toBe(false)` for a list that gains `"c"`,
 `expect(pick(5, false)).toBe(false)` for `x > 5 && enabled` made
-`x >= 5 && enabled`, and `expect(price(50)).toBe(50)` for a changed `vip`
-default that counts only above 100 all pass on both versions. The finding names a call that
+`x >= 5 && enabled`, and `expect(slugify("abc")).toBe("abc")` for a changed
+`lowercase` default all pass on both versions. The finding names a call that
 tells the versions apart, with both results.
 
-The reading covers literals, operators, arrays, objects, defaults, `const`
-and `let` locals, `if`, and other functions and constants of the same file,
-over ASCII text. In the test it follows locals, module constants and table
-rows. Everything else ends the reading and the class stays as it was: a
-built-in function or method, a template, a spread, a destructured name, a
-loop, a `switch`, an assignment, an `async` function, an import the function uses, `this`, `new`, `throw`, module
-state that is written or exported, a test file that mocks the module or
-rebinds the function, an expected side that is not written down, and an
-identity matcher on an array or object. One reading has one work budget for
-both versions, all assertions and all inputs. A step, an item copied and
-sixteen characters built or compared each spend from it, and calls and nested
-values have a depth limit of their own. A call that never returns or a list
-that doubles in each call spends the budget, ends the reading and leaves the
-class as it was. The rule only withdraws credit. Owners:
+The reading covers literals, operators, templates, arrays, objects,
+destructuring, defaults, `const` and `let` locals, `if`, `switch`, `for`,
+`for..of`, `while`, callbacks, other functions and constants of the same
+file, common string, array, `Math`, `Number` and `Object` functions, and
+regular expressions without lookaround or back-references, over ASCII text.
+In the test it follows locals, module constants and table rows. Everything
+else ends the reading and the class stays as it was: an import the function
+uses, `this`, `new`, `throw`, a clock or random number, module state that is
+written or exported, state that a returned function keeps between calls, a
+test file that mocks the module, rebinds the function
+or replaces a built-in the reading used, an expected side that is not
+written down, and an identity matcher on an array or object. One reading has
+one work budget for both versions, all assertions and all inputs. A step, an
+item copied, sixteen characters built or compared, and a step of a regular
+expression each spend from it, and calls and nested values have a depth limit
+of their own. A loop that never ends or a list that doubles in it spends the
+budget, ends the reading and leaves the class as it was. The rule only withdraws credit. Owners:
 `typescript/version_run.rs`, `typescript/classifier/unseen_change.rs` and
 `typescript/classifier/owner_mentions.rs`.
 

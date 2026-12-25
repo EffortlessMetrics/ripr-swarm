@@ -7,16 +7,16 @@
 //! owner still returns the same value on both versions, so the assertion
 //! passes on both. Rule 18 (`literal_eval`) decides this for a changed
 //! `return <expression>;` alone. This reader takes a whole small function:
-//! defaults, locals, branches, and the functions and constants of the same
-//! file.
+//! defaults, destructuring, `const` locals, branches, loops, callbacks and
+//! the functions and constants of the same file.
 //!
 //! It only shows that no assertion can tell the two versions apart. Every
 //! assertion handed in must read, agree on both versions, and one of
 //! them must call the owner. The two versions must also differ on some input
 //! near a tested one, so a rewrite that changes nothing is not called unseen.
 //! Anything the reader does not model ends the reading with no result:
-//! an import, a built-in function, a loop, `this`, `new`, `throw`, module
-//! state, a name the test rebinds. It never grants credit.
+//! an import, `this`, `new`, `throw`, module state, a clock, a name the test
+//! rebinds. It never grants credit.
 
 use super::*;
 use interpreter::{Binding, Run, declared_names, unwrapped};
@@ -27,8 +27,10 @@ use std::ops::Range;
 use values::{Value, text};
 
 mod budget;
+mod builtins;
 mod facts;
 mod interpreter;
+mod pattern;
 mod test_scope;
 #[cfg(test)]
 mod tests;
@@ -68,6 +70,9 @@ pub(super) struct ObservingFile {
 pub(super) struct Unseen {
     /// A call on which the versions differ, with both results.
     pub(super) example: Option<Example>,
+    /// Built-in globals the reading used; the caller checks that no test
+    /// file replaces one.
+    pub(super) globals: BTreeSet<&'static str>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -127,7 +132,8 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
         if !budget::is_left() {
             return None;
         }
-        Some(Unseen { example })
+        let globals = old.run.globals.union(&new.run.globals).copied().collect();
+        Some(Unseen { example, globals })
     })
     .ok()
     .flatten()
@@ -186,6 +192,11 @@ impl<'a> Version<'a> {
             .shared
             .iter()
             .all(|name| self.facts.only_reads(name) && !self.facts.exported.contains(*name))
+            && self
+                .run
+                .globals
+                .iter()
+                .all(|name| !self.facts.written.contains(*name))
     }
 }
 
