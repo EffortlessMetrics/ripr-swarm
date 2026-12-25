@@ -413,12 +413,20 @@ const NO_CHANGED_BEHAVIOR: &str = "No findings: ripr checked no changed behavior
 /// The empty-findings closing line. When the shared verification owner refuses
 /// completion over untracked source (the fact `--format agent` stops on), the
 /// line says the result is not clean and names the repair (#20830).
-fn no_findings_line(output: &CheckOutput) -> std::borrow::Cow<'static, str> {
+fn no_findings_line(
+    output: &CheckOutput,
+    drill_in: Option<&FindingDrillIn>,
+) -> std::borrow::Cow<'static, str> {
     let scope = no_findings_scope_line(output);
-    let Some(repair) = untracked_closing_repair(output) else {
+    let Some(repair) = untracked_closing_repair(output, drill_in) else {
         return scope;
     };
-    let line = if scope == NO_CHANGED_BEHAVIOR {
+    let line = if scope.contains("not a clean result") {
+        format!(
+            "{} Untracked source was also not analyzed. {repair}\n",
+            scope.trim_end()
+        )
+    } else if scope == NO_CHANGED_BEHAVIOR {
         format!(
             "No findings reported: untracked source was not analyzed, so this is not a clean result. {repair}\n"
         )
@@ -432,9 +440,14 @@ fn no_findings_line(output: &CheckOutput) -> std::borrow::Cow<'static, str> {
 }
 
 /// The command that brings the left-out untracked source into the diff, or
-/// `None` when no untracked source blocks a clean claim. The rerun matches
-/// [`untracked_repair`]; a `--root` other than `.` is bound on both commands.
-fn untracked_closing_repair(output: &CheckOutput) -> Option<String> {
+/// `None` when no untracked source blocks a clean claim. The rerun is the
+/// run's own [`FindingNavigation::worktree_list_command`], so its explicit
+/// base and file scope are kept. Library rendering has no run inputs and binds
+/// the root and the analyzed base from `output`.
+fn untracked_closing_repair(
+    output: &CheckOutput,
+    drill_in: Option<&FindingDrillIn>,
+) -> Option<String> {
     use crate::agent::loop_commands::shell_arg;
     use crate::app::check_verification::VerificationRefusal::UntrackedSourceExcluded;
     /// Beyond this many files the closing line stops spelling each one.
@@ -450,36 +463,39 @@ fn untracked_closing_repair(output: &CheckOutput) -> Option<String> {
     let paths = output
         .untracked_enabled_language_source()
         .collect::<Vec<_>>();
-    let (git, mut rerun) = if output.root == Path::new(".") {
-        ("git".to_string(), "ripr check".to_string())
-    } else {
-        let root = shell_arg(&crate::output::path::human_path(&output.root));
-        (
-            format!("git -C {root}"),
-            format!("ripr check --root {root}"),
-        )
-    };
-    if !crate::output::analyzed_revisions::is_working_tree_read(output) {
-        rerun.push_str(" --worktree");
-    }
+    let replay = drill_in.and_then(|FindingDrillIn::Commands(navigation)| {
+        Some((
+            navigation.worktree_list_command()?.to_string(),
+            Some(shell_arg(navigation.root_display())),
+        ))
+    });
+    let (rerun, root) = replay.unwrap_or_else(|| {
+        let root = (output.root != Path::new("."))
+            .then(|| shell_arg(&crate::output::path::human_path(&output.root)));
+        let mut rerun = "ripr check".to_string();
+        if let Some(root) = &root {
+            rerun.push_str(&format!(" --root {root}"));
+        }
+        if let Some(base) = output.base.as_deref() {
+            rerun.push_str(&format!(" --base {}", shell_arg(base)));
+        }
+        if !crate::output::analyzed_revisions::is_working_tree_read(output) {
+            rerun.push_str(" --worktree");
+        }
+        (rerun, root)
+    });
+    let git = root.map_or_else(|| "git".to_string(), |root| format!("git -C {root}"));
     let add = if paths.len() > SPELLED_PATHS {
         format!(
-            "Run `{git} add -N <paths>` for all {} untracked files (`--json` lists them in `untracked_working_tree_source_paths`)",
-            paths.len()
+            "Run `{git} add -N -- <paths>` for the untracked files (`--json` lists the untracked paths in `untracked_working_tree_source_paths`)"
         )
     } else {
-        // A leading `-` would read as an option.
-        let separator = if paths.iter().any(|path| path.starts_with('-')) {
-            "-- "
-        } else {
-            ""
-        };
         let files = paths
             .iter()
             .map(|path| shell_arg(path))
             .collect::<Vec<_>>()
             .join(" ");
-        format!("Run `{git} add -N {separator}{files}`")
+        format!("Run `{git} add -N -- {files}`")
     };
     Some(format!("{add}, then re-run `{rerun}`."))
 }
@@ -564,7 +580,7 @@ pub(crate) fn render_bounded_with_config_and_navigation(
     render_partial_scope_disclosure(&mut out, output);
 
     if output.findings.is_empty() {
-        out.push_str(&no_findings_line(output));
+        out.push_str(&no_findings_line(output, drill_in));
         if !has_untracked_header(output) {
             out.push_str(&no_behavior_base_hint(output));
         }
@@ -640,7 +656,7 @@ pub(crate) fn render_full_with_config_and_navigation(
     render_partial_scope_disclosure(&mut out, output);
 
     if output.findings.is_empty() {
-        out.push_str(&no_findings_line(output));
+        out.push_str(&no_findings_line(output, drill_in));
         out.push_str(&no_behavior_base_hint(output));
         // RIPR-SPEC-0083: disclose when no analysis scope was provided
         // (#4012: or when the established range is empty — the note then

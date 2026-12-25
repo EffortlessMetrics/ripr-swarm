@@ -99,14 +99,18 @@ head it analyzed.
   has no findings and the shared verification owner refuses completion with
   `untracked_source_excluded` (the fact `--format agent` stops on), the
   closing line does not read as an all-clear: it says the result is not clean
-  and names `git add -N` with the left-out files of the enabled languages, then
-  the rerun (`ripr check` for a working-tree read, `ripr check --worktree` for
-  committed history). A root other than `.` is bound with `git -C <root>` and
-  `--root <root>`. Past ten files the command keeps a `<paths>` placeholder
-  and points at `untracked_working_tree_source_paths`. A closing line that
-  already names why nothing was checked keeps that cause and appends the same
-  sentence. The JSON report is unchanged: `analysis_complete` keeps describing
-  the typed outcome over the analyzed diff.
+  and names `git add -N --` with the left-out files of the enabled languages,
+  then the rerun. The CLI rerun is `ripr check` with the run's bound `--root`,
+  its explicit `--base` (none when the default base was resolved),
+  `--worktree`, and its `--path`, `--exclude` and mode flags; `git -C <root>`
+  binds the same root. Library rendering, which has no run inputs, binds the
+  analyzed base and a root other than `.`. Past ten files the command keeps a
+  `<paths>` placeholder and points at
+  `untracked_working_tree_source_paths`. A closing line that already says the
+  result is not clean appends only that untracked source was also not
+  analyzed, then the commands. The JSON report is unchanged:
+  `analysis_complete` keeps describing the typed outcome over the analyzed
+  diff.
 - **Empty working-tree read.** When a working-tree read finds no changed
   files, the no-scope note, safe next action and GitHub warning describe the
   working-tree read (the merge base of the base and `HEAD` to the working
@@ -491,7 +495,8 @@ that untracked source was analyzed.
 - `crates/ripr/tests/untracked_module_closing_line.rs`
   - the closing line over an untracked module says the result is not clean,
     its printed command replays into a finding on the new function, the
-    committed read and an outside `--root` bind the commands, and runs with
+    committed read and an outside `--root` bind the commands, an explicit
+    `--base` and `--path` are kept on a `trunk`-only repository, and runs with
     nothing untracked close as before (#20830).
 - `crates/ripr/src/output/human/tests.rs::closing_line_over_untracked_source_bounds_and_separates_the_paths`
 - `crates/ripr/src/output/human/tests.rs::header_names_untracked_files_left_out_of_a_committed_history_run`

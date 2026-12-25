@@ -4,10 +4,12 @@ id = "RIPR-SPEC-0116"
 tests = [
   "crates/ripr/tests/untracked_module_closing_line.rs::closing_line_names_the_repair_and_the_replay_reads_the_new_function",
   "crates/ripr/tests/untracked_module_closing_line.rs::a_committed_read_and_an_outside_root_bind_the_printed_commands",
+  "crates/ripr/tests/untracked_module_closing_line.rs::the_printed_rerun_keeps_an_explicit_base_and_the_file_scope",
   "crates/ripr/tests/untracked_module_closing_line.rs::closing_line_is_unchanged_when_nothing_is_untracked",
   "crates/ripr/src/output/human/tests.rs::closing_line_over_untracked_source_bounds_and_separates_the_paths",
 ]
 code = [
   "crates/ripr/src/output/human.rs",
   "crates/ripr/src/app/check_verification.rs",
+  "crates/ripr/src/app/navigation.rs",
 ]

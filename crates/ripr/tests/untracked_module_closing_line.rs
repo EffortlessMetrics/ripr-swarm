@@ -44,6 +44,11 @@ impl Fixture {
         self.parent.join("fx")
     }
 
+    /// The root as the printed commands spell it (absolute, `/`-separated).
+    fn printed_root(&self) -> String {
+        self.root().display().to_string().replace('\\', "/")
+    }
+
     fn write(&self, path: &str, text: &str) -> Result<(), String> {
         fs::write(self.root().join(path), text).map_err(|err| format!("write {path}: {err}"))
     }
@@ -63,6 +68,10 @@ impl Fixture {
         let output = Command::new(program)
             .args(args)
             .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
             .env("GIT_AUTHOR_NAME", "ripr")
             .env("GIT_AUTHOR_EMAIL", "ripr@example.invalid")
             .env("GIT_COMMITTER_NAME", "ripr")
@@ -103,14 +112,20 @@ fn closing_line(report: &str) -> Result<&str, String> {
         .ok_or_else(|| format!("no closing line:\n{report}"))
 }
 
+/// Split a printed command as a shell would for these fixtures, whose only
+/// quoting is one pair of single quotes around a whole argument.
+fn words(command: &str) -> Vec<&str> {
+    command
+        .split_whitespace()
+        .map(|word| word.trim_matches('\''))
+        .collect()
+}
+
 /// The two backticked commands on the closing line, split into arguments.
 fn printed_commands(line: &str) -> Result<(Vec<&str>, Vec<&str>), String> {
     let mut commands = line.split('`').skip(1).step_by(2);
     match (commands.next(), commands.next()) {
-        (Some(add), Some(rerun)) => Ok((
-            add.split_whitespace().collect(),
-            rerun.split_whitespace().collect(),
-        )),
+        (Some(add), Some(rerun)) => Ok((words(add), words(rerun))),
         _ => Err(format!("expected two commands: {line}")),
     }
 }
@@ -133,14 +148,14 @@ fn closing_line_names_the_repair_and_the_replay_reads_the_new_function() -> Resu
     let fixture = Fixture::new("worktree")?;
     fixture.add_untracked_module()?;
 
+    let root = fixture.printed_root();
+    let expected = format!(
+        "No findings reported: untracked source was not analyzed, so this is not a clean result. Run `git -C {root} add -N -- src/neg.rs`, then re-run `ripr check --root {root} --worktree`."
+    );
     for format in ["human", "human-full"] {
         let report = fixture.check(&["--format", format])?;
         assert!(!report.contains(ALL_CLEAR), "{report}");
-        assert_eq!(
-            closing_line(&report)?,
-            "No findings reported: untracked source was not analyzed, so this is not a clean result. Run `git add -N src/neg.rs`, then re-run `ripr check`.",
-            "{report}"
-        );
+        assert_eq!(closing_line(&report)?, expected, "{report}");
     }
     // The agent format stops on the same fact.
     let agent = fixture.check(&["--format", "agent"])?;
@@ -164,23 +179,54 @@ fn a_committed_read_and_an_outside_root_bind_the_printed_commands() -> Result<()
     fixture.write("src/neg.rs", NEG)?;
     let report = fixture.check(&[])?;
     let line = closing_line(&report)?;
-    assert!(
-        line.ends_with(
-            "is not a clean result. Run `git add -N src/neg.rs`, then re-run `ripr check --worktree`."
-        ),
-        "{report}"
+    let root = fixture.printed_root();
+    let commands = format!(
+        "Run `git -C {root} add -N -- src/neg.rs`, then re-run `ripr check --root {root} --worktree`."
     );
+    assert!(line.ends_with(&commands), "{report}");
     assert!(!report.contains(ALL_CLEAR), "{report}");
 
     let outside = fixture.run(env!("CARGO_BIN_EXE_ripr"), &["check", "--root", "fx"], true)?;
     let line = closing_line(&outside)?;
-    assert!(
-        line.ends_with(
-            "Run `git -C fx add -N src/neg.rs`, then re-run `ripr check --root fx --worktree`."
-        ),
-        "{outside}"
-    );
+    assert!(line.ends_with(&commands), "{outside}");
     let rerun = replay(&fixture, line, true)?;
+    assert!(rerun.contains("x < 0"), "{rerun}");
+    assert!(!rerun.contains("not analyzed"), "{rerun}");
+    Ok(())
+}
+
+#[test]
+fn the_printed_rerun_keeps_an_explicit_base_and_the_file_scope() -> Result<(), String> {
+    // No `main`, `master` or remote: a rerun without the base is refused.
+    let fixture = Fixture::new("trunk")?;
+    fixture.git(&["branch", "-m", "trunk"])?;
+    fixture.add_untracked_module()?;
+    let refusal = match fixture.check(&[]) {
+        Ok(report) => return Err(format!("expected a default-base refusal:\n{report}")),
+        Err(refusal) => refusal,
+    };
+    assert!(refusal.contains("default base"), "{refusal}");
+
+    let report = fixture.check(&["--base", "HEAD", "--path", "src/**"])?;
+    let line = closing_line(&report)?;
+    let root = fixture.printed_root();
+    assert!(
+        line.ends_with(&format!(
+            "then re-run `ripr check --root {root} --base HEAD --worktree --path 'src/**'`."
+        )),
+        "{report}"
+    );
+
+    let report = fixture.check(&["--base", "HEAD"])?;
+    let line = closing_line(&report)?;
+    assert!(
+        line.ends_with(&format!(
+            "then re-run `ripr check --root {root} --base HEAD --worktree`."
+        )),
+        "{report}"
+    );
+    let rerun = replay(&fixture, line, false)?;
+    assert!(rerun.contains("src/neg.rs"), "{rerun}");
     assert!(rerun.contains("x < 0"), "{rerun}");
     assert!(!rerun.contains("not analyzed"), "{rerun}");
     Ok(())
