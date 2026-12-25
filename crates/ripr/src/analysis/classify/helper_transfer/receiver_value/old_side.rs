@@ -15,6 +15,9 @@
 use super::RustIndex;
 use super::record::attribute_keeps_fields;
 use crate::analysis::diff::{ChangedFile, reconstruct_old_source};
+use crate::analysis::facts::cfg_predicates::{
+    attribute_is_plain_test_gate, attribute_requires_test,
+};
 use crate::analysis::facts::{FunctionContainer, FunctionSummary};
 use crate::analysis::syntax::parse_clean_source_file;
 use ra_ap_syntax::{
@@ -60,7 +63,7 @@ impl ChangedRustFiles {
         let gates = |text: &str| {
             let text = text.trim();
             text.starts_with("#[path")
-                || text.starts_with("#[cfg") && text != "#[cfg(test)]"
+                || text.starts_with("#[cfg") && !attribute_is_plain_test_gate(text)
                 || text.starts_with("#![cfg")
                 || text.starts_with("/*") && !text.starts_with("/**")
         };
@@ -681,7 +684,15 @@ fn changed_constants(new: &ast::SourceFile, old: &ast::SourceFile, owner: &[Stri
                 }
                 _ => continue,
             };
-            if path.iter().any(|head| head.contains("cfg ( test )")) {
+            let mut around = item
+                .syntax()
+                .ancestors()
+                .skip(1)
+                .flat_map(|ancestor| ancestor.children());
+            if around.any(|child| {
+                ast::Attr::can_cast(child.kind())
+                    && attribute_requires_test(&child.text().to_string())
+            }) {
                 continue;
             }
             for (name, text) in named {
