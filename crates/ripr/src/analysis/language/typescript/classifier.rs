@@ -12951,7 +12951,7 @@ fn classify_resolved_owner_once(
             verdict.class = ExposureClass::ReachableUnrevealed;
             verdict.discriminate_state = StageState::Unknown;
             verdict.missing = vec![format!(
-                "No related test call enters `{}` in `{}`: {}. The changed throw never runs. Add a test input that enters the guard.",
+                "No related test call enters `{}` in `{}`: {}. No related test input is statically seen to reach the changed throw. Add a test input that enters the guard.",
                 guard.condition, owner.name, guard.observed
             )];
             infection = Some(TsInfectionVerdict {
@@ -14255,7 +14255,7 @@ fn ts_apply_post_ladder_rules(
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![format!(
-            "The change to `{}` sits inside a `catch` arm, and no related test file shows a throwing or rejecting signal, so the catch arm is never exercised by the related tests. The changed line never runs under the tests, so no assertion can observe it. Add a test whose call throws or rejects.",
+            "The change to `{}` sits inside a `catch` arm, and no related test file shows a throwing or rejecting signal, so no related test is seen to make the catch arm run. No assertion is seen to observe the changed line. Add a test whose call throws or rejects.",
             context.owner.name
         )];
         return;
@@ -14294,7 +14294,7 @@ fn ts_apply_post_ladder_rules(
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![format!(
-            "The change to `{}` sits inside a `catch` arm that runs only when `JSON.parse({param})` throws, and every related test call passes valid JSON for `{param}`, so the catch arm is never exercised by the related tests. The changed line never runs under the tests, so no assertion can observe it. Add a test that passes text that is not JSON.",
+            "The change to `{}` sits inside a `catch` arm that runs only when `JSON.parse({param})` throws, and every related test call passes valid JSON for `{param}`, so no related test is seen to make the catch arm run. No assertion is seen to observe the changed line. Add a test that passes text that is not JSON.",
             context.owner.name
         )];
         return;
@@ -14927,12 +14927,12 @@ impl TsUnenteredGuard {
             )
         } else if self.past_early_exit {
             format!(
-                "The change to `{owner_name}` runs only when `{}` holds, and every related test call takes an early `return` or `throw` before it: {}. The changed line never runs under the tests, so no assertion can observe it. Add a test input that gets past the early exit.",
+                "The change to `{owner_name}` runs only when `{}` holds, and every related test call takes an early `return` or `throw` before it: {}. No related test input is statically seen to get past the early exit, so no assertion is seen to observe the changed line. Add a test input that gets past the early exit.",
                 self.condition, self.observed
             )
         } else {
             format!(
-                "The change to `{owner_name}` sits inside `{}`, and no related test call enters it: {}. The changed line never runs under the tests, so no assertion can observe it. Add a test input that enters the guard.",
+                "The change to `{owner_name}` sits inside `{}`, and no related test call enters it: {}. No related test input is statically seen to enter the guard, so no assertion is seen to observe the changed line. Add a test input that enters the guard.",
                 self.condition, self.observed
             )
         }

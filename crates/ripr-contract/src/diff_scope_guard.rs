@@ -256,9 +256,9 @@ impl fmt::Display for DiffScopeOversized {
                  was not run to protect runner memory before probe expansion. Repair route: reduce the \
                  diff scope, split the extraction PR, run a narrower diff, or raise the limit via {}. \
                  To analyze a subset, pass `--path <glob>` and/or `--exclude <glob>` to `ripr check` \
-                 (repeatable, repository-relative; files left out are reported as not analyzed). From \
-                 a pre-commit hook, set those flags in the hook's `args:`, or skip this hook for one \
-                 commit with `SKIP=ripr git commit ...`.",
+                 (repeatable, repository-relative; files left out are reported as not analyzed). \
+                 When ripr runs as a pre-commit hook, set those flags in the hook's `args:`, or skip \
+                 this hook for one commit with `SKIP=ripr git commit ...`.",
                 count,
                 largest_lines,
                 Self::line_limit_env(*largest_language),
@@ -285,8 +285,9 @@ impl fmt::Display for DiffScopeOversized {
                  reduce the diff scope, split the extraction PR, run a narrower diff, or raise the \
                  limit via {limit_env}=<number>. To analyze a subset, pass `--path <glob>` and/or \
                  `--exclude <glob>` to `ripr check` (repeatable, repository-relative; files left out \
-                 are reported as not analyzed). From a pre-commit hook, set those flags in the \
-                 hook's `args:`, or skip this hook for one commit with `SKIP=ripr git commit ...`."
+                 are reported as not analyzed). When ripr runs as a pre-commit hook, set those flags \
+                 in the hook's `args:`, or skip this hook for one commit with \
+                 `SKIP=ripr git commit ...`."
                 )
             }
         }
