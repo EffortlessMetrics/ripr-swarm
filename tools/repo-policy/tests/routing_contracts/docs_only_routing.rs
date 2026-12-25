@@ -1892,10 +1892,19 @@ fn extension_jobs_and_verdict_admit_queue_requests_without_a_merge_ready_label()
             ("push", "", "success", "admitted", false),
             ("workflow_dispatch", "", "success", "admitted", false),
         ] {
-            for phase in ["qualification", "admission", ""] {
+            for (phase, repository) in
+                ["qualification", "admission", ""]
+                    .into_iter()
+                    .flat_map(|phase| {
+                        ["EffortlessMetrics/ripr-swarm", "EffortlessMetrics/ripr"]
+                            .map(move |repository| (phase, repository))
+                    })
+            {
                 // These production predicates use only string equality, conjunction,
                 // disjunction and parentheses, whose decisions match Bash [[ ... ]].
+                // The repository guard admits ripr-swarm only (policy/repository-guard.toml).
                 let expression = condition
+                    .replace("github.repository", &format!("'{repository}'"))
                     .replace("needs.admission.result", &format!("'{result}'"))
                     .replace("needs.admission.outputs.status", &format!("'{status}'"))
                     .replace("needs.admission.outputs.proof_phase", &format!("'{phase}'"))
@@ -1910,8 +1919,12 @@ fn extension_jobs_and_verdict_admit_queue_requests_without_a_merge_ready_label()
                 assert!(matches!(output.status.code(), Some(0 | 1)), "{output:?}");
                 assert_eq!(
                     output.status.success(),
-                    expected && phase == "qualification",
-                    "{condition}: {event}/{label}/{result}/{status}/{phase}"
+                    expected
+                        && phase == "qualification"
+                        // A step condition inside a guarded job carries no guard of its own.
+                        && (repository == "EffortlessMetrics/ripr-swarm"
+                            || !condition.contains("github.repository")),
+                    "{condition}: {event}/{label}/{result}/{status}/{phase}/{repository}"
                 );
             }
         }
