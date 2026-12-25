@@ -1,0 +1,24 @@
+{
+  "id": "rust_module_qualified_hop_same_named_helper_control_never_exposed",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_module_qualified_hop_same_named_helper_control",
+  "vector": "a_test_reaches_another_modules_function_of_the_same_name",
+  "control": "must_stay_weakly_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 2
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}
