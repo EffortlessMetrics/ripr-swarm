@@ -4367,10 +4367,10 @@ export function statusForRunStatus(
     dirtyRoutedDocuments?: readonly string[];
     components?: readonly AnalysisStatusComponent[];
     unavailableLanguages?: readonly AnalysisStatusUnavailableLanguage[];
-    /** Canonical findings the diagnostic profile withheld (#5276). */
-    withheldCount?: number;
     /** `analysis_outcome.kind` of the committed snapshot. */
     outcomeKind?: string;
+    /** Canonical findings the diagnostic profile withheld (#5276). */
+    withheldCount?: number;
   } = {}
 ): RiprStatusState {
   const status = presentRunStatus(runStatus, input);
