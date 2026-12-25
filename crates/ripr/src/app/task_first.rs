@@ -4185,7 +4185,7 @@ fn repair_route_lookup(
         let scoped = crate::analysis::inventory_diff_scoped_seam_at_with_config(
             root,
             &config,
-            &[gap_file.clone()],
+            std::slice::from_ref(&gap_file),
             seam_id,
         )
         .and_then(|scoped| {

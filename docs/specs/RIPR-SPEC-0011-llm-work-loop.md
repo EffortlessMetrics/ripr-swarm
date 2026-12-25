@@ -913,6 +913,10 @@ changed plain return value of an owner that
 A match arm or error variant of such an owner stays no-start for its own
 reasons. A `fn r#name` is named by `name` as well as `r#name`.
 
+A changed constant is read through the function that returns it. When nothing
+calls that function, the start is on the value it returns: a test of that value
+notices the changed constant. A reader that other code calls stays no-start.
+
 The reading is workspace-wide, so an index built from a few files never offers
 this start by itself. The route lookup inside `ripr check` passes the finding's
 own `is_unreferenced_no_static_path` reading, and withholds the fact without
