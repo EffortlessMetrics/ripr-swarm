@@ -1108,8 +1108,11 @@ fn description_length_budgets_keep_session_context_lean() -> Result<(), String> 
     // after edits" (the refresh description carries it) and the status
     // description's contradicting "Call this first". #18022: the refresh
     // description's cancellation sentence (was "A cancelled attempt still
-    // commits ...") grew by 14 bytes, inside its 1185 ceiling.
-    assert_eq!(total, 10727);
+    // commits ...") grew by 14 bytes, inside its 1185 ceiling. #20247: the
+    // #15361 sentence asks for what the change is meant to do and for a
+    // report when the code does otherwise, instead of "what it does now"
+    // (+53): the change may be the bug.
+    assert_eq!(total, 10780);
     Ok(())
 }
 
@@ -1920,6 +1923,9 @@ fn pre_call_scope_routes_untracked_files_through_staging_or_explicit_diff() -> R
     // at that block instead of duplicating the routes into every
     // session's tools/list payload.
     for required in [
+        // #20247: the intended value, not whatever the changed code returns.
+        "a new test asserts what the change is meant to do",
+        "if the code does otherwise, report it",
         "By default, like `ripr check`",
         "staged and unstaged tracked edits only",
         "unsaved buffers and untracked files remain outside",
