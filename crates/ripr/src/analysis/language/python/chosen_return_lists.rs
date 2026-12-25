@@ -21,13 +21,15 @@
 //! path. Every returned list has the same number of plain elements, at most
 //! 64. An element counts as shared only when it is the same parameter or
 //! literal in every list. Any other statement, a `:=`, `await`, `yield`, a
-//! starred element or a list of another length answers `None`, and the
+//! starred element or a list of another length answers `None`, as does an
+//! edited condition that may raise where the other one does not, and the
 //! changed line keeps the reading it had. A condition whose call mutates a
 //! shared parameter on one path only is a documented limit.
 //!
 //! Static evidence only: this compares source text, it does not run the test.
 
 use super::PythonOwner;
+use super::boundary::discarded_call::weak_read::is_inert;
 use super::source_facts::parse_module_result;
 use super::source_utils::{SourceText, line_for_range_start, text_for_range};
 use rustpython_parser::ast::{Constant, Expr, Mod, Ranged, Stmt, StmtFunctionDef, UnaryOp};
@@ -62,7 +64,14 @@ pub(super) fn chosen_lists(
     old_line_text: Option<&str>,
 ) -> Option<ChosenLists> {
     let keyword = condition_keyword(line_text)?;
-    if condition_keyword(old_line_text?)? != keyword || !owner.decorators.is_empty() {
+    let old_line = old_line_text?;
+    if condition_keyword(old_line)? != keyword
+        || !owner.decorators.is_empty()
+        || !only_chooses(
+            condition(old_line, keyword)?,
+            condition(line_text, keyword)?,
+        )
+    {
         return None;
     }
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<owner>"), source) else {
@@ -125,6 +134,39 @@ fn condition_keyword(line: &str) -> Option<&'static str> {
         code.strip_prefix(keyword)
             .is_some_and(|rest| rest.starts_with([' ', '(']))
     })
+}
+
+/// The text of the condition of a one-line `keyword` header.
+fn condition<'a>(line: &'a str, keyword: &str) -> Option<&'a str> {
+    Some(line.trim().strip_prefix(keyword)?.strip_suffix(':')?.trim())
+}
+
+/// Whether the edit of the condition can change the branch and nothing else.
+/// `if n[1] > 5:`, which was `if n[0] > 5:`, raises for `[3]`, and every test
+/// that calls the owner observes that. Either no part of the two conditions
+/// can raise, or both compare the same two operands.
+fn only_chooses(old: &str, new: &str) -> bool {
+    let parsed = |text: &str| match parse_module_result(Path::new("<condition>"), text) {
+        Ok(Mod::Module(module)) => match module.body.as_slice() {
+            [Stmt::Expr(statement)] => Some(statement.value.as_ref().clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let (Some(old_test), Some(new_test)) = (parsed(old), parsed(new)) else {
+        return false;
+    };
+    if is_inert(&old_test) && is_inert(&new_test) {
+        return true;
+    }
+    let (Expr::Compare(was), Expr::Compare(is)) = (&old_test, &new_test) else {
+        return false;
+    };
+    let ([was_right], [is_right]) = (was.comparators.as_slice(), is.comparators.as_slice()) else {
+        return false;
+    };
+    text_for_range(old, was.left.range()) == text_for_range(new, is.left.range())
+        && text_for_range(old, was_right.range()) == text_for_range(new, is_right.range())
 }
 
 /// The owner's definition: a module-level function or a method of a

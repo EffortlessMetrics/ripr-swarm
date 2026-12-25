@@ -3528,7 +3528,7 @@ pub(in crate::analysis::language::python) use constructor_rows::construction_run
 #[cfg(test)]
 mod numeric_coercion_tests;
 
-mod discarded_call;
+pub(super) mod discarded_call;
 
 #[cfg(test)]
 mod literals_equal_tests;

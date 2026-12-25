@@ -134,7 +134,7 @@ fn never_raises(stmt: &Stmt) -> bool {
 /// Whether evaluating `expr` runs none of the program's own code and cannot
 /// raise for ordinary values: names, constants and displays, comparisons and
 /// `and`/`or`/`not` of them, and f-strings that insert them unformatted.
-fn is_inert(expr: &Expr) -> bool {
+pub(in crate::analysis::language::python) fn is_inert(expr: &Expr) -> bool {
     match expr {
         Expr::Constant(_) | Expr::Name(_) => true,
         Expr::UnaryOp(operation) => match operation.op {

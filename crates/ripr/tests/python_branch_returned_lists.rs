@@ -52,9 +52,18 @@ impl Drop for Scratch {
 /// `if n >= 5:` edit of an owner whose remaining body is `rest`, under a
 /// test whose body is `test`.
 fn verdict(rest: &[&str], test: &str) -> Result<String, String> {
+    edit_verdict(("n > 5", "n >= 5"), rest, test)
+}
+
+/// The same for the edit from the first condition to the second.
+fn edit_verdict(
+    (before, after): (&str, &str),
+    rest: &[&str],
+    test: &str,
+) -> Result<String, String> {
     let rest: String = rest.iter().map(|line| format!("{line}\n")).collect();
-    let before = "    if n > 5:";
-    let after = "    if n >= 5:";
+    let before = format!("    if {before}:");
+    let after = format!("    if {after}:");
     let owner = format!("def tier(n):\n{after}\n{rest}");
     let diff = format!(
         "diff --git a/plan.py b/plan.py\n--- a/plan.py\n+++ b/plan.py\n@@ -2,1 +2,1 @@\n-{before}\n+{after}\n"
@@ -209,5 +218,20 @@ fn an_owner_body_the_reading_cannot_follow_keeps_its_verdict() -> Result<(), Str
     for (name, rest, test) in unread {
         assert_eq!(verdict(rest, test)?, "exposed", "{name}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_condition_that_may_start_to_raise_keeps_its_verdict() -> Result<(), String> {
+    let shared = "assert tier([3])[1] == [3]";
+    // `[3][1]` raises, so the test fails after the edit.
+    let edit = ("n[0] > 5", "n[1] > 5");
+    assert_eq!(edit_verdict(edit, TWO_LISTS, shared)?, "exposed");
+    // `n[1]` is read only after the edit.
+    let edit = ("n[0] > 5 and n[1] > 5", "n[0] > 5 or n[1] > 5");
+    assert_eq!(edit_verdict(edit, TWO_LISTS, shared)?, "exposed");
+    // Both versions read the same operands.
+    let edit = ("n[0] > 3", "n[0] >= 3");
+    assert_eq!(edit_verdict(edit, TWO_LISTS, shared)?, "weakly_exposed");
     Ok(())
 }

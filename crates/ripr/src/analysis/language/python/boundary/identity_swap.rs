@@ -9,8 +9,11 @@
 //! The reader answers only when every swapped comparison has an operand for
 //! which "equal" and "the same object" agree on the values the tests show:
 //!
-//! - a builtin type (`python_type == int`), a sentinel bound to `object()`,
-//!   or a member of an `Enum` of the owner's file, whichever value it meets;
+//! - a builtin type (`kind == int`), against `type(value)` or a parameter that
+//!   every strong call binds to a builtin type. Any other value may bring its
+//!   own `==`: `numpy.dtype("float64") == float` holds;
+//! - a sentinel bound to `object()`, or a member of an `Enum` of the owner's
+//!   file, whichever value it meets;
 //! - a flag unpacked from `range(<n>)`, `A, B, C = range(3)`;
 //! - a string of at most one Latin-1 character, which CPython shares however
 //!   it is produced (`text[0]`, a regex group);
@@ -26,13 +29,14 @@
 
 use super::super::bool_oracle::count_bindings;
 use super::super::expr_full_name;
-use super::super::module_constants::ModuleBindingFacts;
+use super::super::module_constants::{ModuleBindingFacts, visit_exprs_in_statements};
 use super::super::owner_method_result::owner_function_body;
+use super::super::related_tests::builtin_is_shadowed;
 use super::super::source_facts::parse_module_result;
 use super::super::source_utils::{SourceText, line_for_range_start};
 use super::{
-    BoundaryActivation, CallRow, PythonAssertionFocus, PythonBoundaryEvidence, PythonOwner,
-    PythonRelatedCandidate, literal_value, python_string_literal_value,
+    BoundaryActivation, CallRow, OwnerKind, PythonAssertionFocus, PythonBoundaryEvidence,
+    PythonOwner, PythonRelatedCandidate, literal_value, python_string_literal_value,
     strong_owner_call_rows_with_gaps, unrebound_constants,
 };
 use rustpython_parser::ast::{Constant, Expr, Mod, Stmt};
@@ -40,7 +44,7 @@ use rustpython_parser::{Mode, Tok, lexer::lex};
 
 type Token = (Tok, String);
 
-/// Builtin classes, whose `==` is identity.
+/// Builtin classes, which equal no other class.
 const BUILTIN_TYPES: [&str; 12] = [
     "bool",
     "bytes",
@@ -85,6 +89,7 @@ pub(in crate::analysis::language::python) fn same_object_gap(
     let (rows, gaps) = strong_owner_call_rows_with_gaps(owner, &constants, candidates, focus);
     let inputs = Inputs {
         rows: if gaps { &[] } else { &rows },
+        candidates,
         warning_may_fail: candidates
             .iter()
             .any(|candidate| candidate.test.warning_may_fail),
@@ -100,6 +105,7 @@ pub(in crate::analysis::language::python) fn same_object_gap(
     let spelled = |operand: &Option<Operand>| match operand {
         Some(Operand::Name(name)) => name.clone(),
         Some(Operand::Literal(value)) => value.clone(),
+        Some(Operand::TypeOf) => "type(...)".to_string(),
         None => "the other operand".to_string(),
     };
     Some(PythonBoundaryEvidence {
@@ -123,6 +129,8 @@ enum Operand {
     Name(String),
     /// A string or int literal, as spelled.
     Literal(String),
+    /// `type(value)`.
+    TypeOf,
 }
 
 struct Swap {
@@ -230,7 +238,11 @@ fn operand_after(tokens: &[Token]) -> Option<Operand> {
         .unwrap_or(tokens.len());
     // `value == kind(x)`: the bracket belongs to the operand.
     if matches!(tokens.get(end), Some((Tok::Lpar, _))) {
-        return None;
+        let close = end + closing(&tokens[end..])?;
+        let whole = tokens
+            .get(close + 1)
+            .is_none_or(|(tok, _)| ends_comparison(tok) && !matches!(tok, Tok::Lpar));
+        return (whole && names_type(&tokens[..end])).then_some(Operand::TypeOf);
     }
     operand(&tokens[..end])
 }
@@ -241,9 +253,35 @@ fn operand_before(tokens: &[Token]) -> Option<Operand> {
         .rposition(|(tok, _)| ends_comparison(tok))
         .map_or(0, |at| at + 1);
     if start > 0 && matches!(tokens[start - 1].0, Tok::Rpar) {
-        return None;
+        let open = (0..start).rev().find(|open| {
+            matches!(tokens[*open].0, Tok::Lpar)
+                && closing(&tokens[*open..]) == Some(start - 1 - open)
+        })?;
+        let head = &tokens[..open];
+        let from = head
+            .iter()
+            .rposition(|(tok, _)| ends_comparison(tok))
+            .map_or(0, |at| at + 1);
+        return (start == tokens.len() && names_type(&head[from..])).then_some(Operand::TypeOf);
     }
     operand(&tokens[start..])
+}
+
+/// The index of the bracket that closes the one `tokens` starts with.
+fn closing(tokens: &[Token]) -> Option<usize> {
+    let mut depth = 0usize;
+    tokens.iter().position(|(tok, _)| {
+        match tok {
+            Tok::Lpar => depth += 1,
+            Tok::Rpar => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        depth == 0
+    })
+}
+
+fn names_type(tokens: &[Token]) -> bool {
+    matches!(tokens, [(Tok::Name { .. }, name)] if name == "type")
 }
 
 fn operand(tokens: &[Token]) -> Option<Operand> {
@@ -269,6 +307,7 @@ fn operand(tokens: &[Token]) -> Option<Operand> {
 struct Inputs<'a> {
     /// Empty when a call could not be read.
     rows: &'a [CallRow],
+    candidates: &'a [PythonRelatedCandidate<'a>],
     /// A run that turns warnings into failures sees `x is "text"`.
     warning_may_fail: bool,
 }
@@ -300,8 +339,13 @@ impl Scope<'_> {
                 !matches!(other, Some(Operand::Name(read)) if self.is_parameter(read))
                     || self.reads_literals(other, inputs)
             }
+            Some(Operand::Name(name)) if self.builtin_type(name) => match other {
+                Some(Operand::TypeOf) => self.free_name("type"),
+                Some(Operand::Name(read)) => self.reads_builtin_types(read, inputs),
+                _ => false,
+            },
             Some(Operand::Name(name)) => self.compares_by_identity(name),
-            None => false,
+            Some(Operand::TypeOf) | None => false,
         }
     }
 
@@ -319,6 +363,64 @@ impl Scope<'_> {
                         || python_string_literal_value(&binding.value).is_some()
                         || small_int(&binding.value)
                 })
+            })
+    }
+
+    fn free_name(&self, name: &str) -> bool {
+        !self.bound_in_owner(name) && self.facts.unbound(name)
+    }
+
+    fn builtin_type(&self, name: &str) -> bool {
+        BUILTIN_TYPES.contains(&name) && self.free_name(name)
+    }
+
+    /// Whether `name` is an unrebound parameter for which every strong call
+    /// spells a builtin type, `f(int)`.
+    fn reads_builtin_types(&self, name: &str, inputs: &Inputs<'_>) -> bool {
+        let skip = usize::from(!matches!(self.owner.owner_kind, Some(OwnerKind::Function)));
+        let Some(position) = self
+            .owner
+            .parameters
+            .iter()
+            .position(|parameter| parameter.name == name)
+            .and_then(|at| at.checked_sub(skip))
+        else {
+            return false;
+        };
+        let is_type = |argument: &Expr| {
+            matches!(argument, Expr::Name(read)
+                if BUILTIN_TYPES.contains(&read.id.as_str())
+                    && !inputs
+                        .candidates
+                        .iter()
+                        .any(|candidate| builtin_is_shadowed(candidate.test, read.id.as_str())))
+        };
+        self.owner.term_facts.is_stable_parameter(name)
+            && !inputs.rows.is_empty()
+            && inputs.rows.iter().all(|row| {
+                let Ok(Mod::Module(line)) = parse_module_result(&row.file, row.text.trim()) else {
+                    return false;
+                };
+                let (mut calls, mut types) = (0, 0);
+                visit_exprs_in_statements(&line.body, &mut |part| {
+                    if let Expr::Call(call) = part
+                        && expr_full_name(&call.func).is_some_and(|callee| {
+                            callee.rsplit('.').next() == Some(self.owner.name.as_str())
+                        })
+                    {
+                        calls += 1;
+                        let named = call.keywords.iter().find(|keyword| {
+                            keyword.arg.as_ref().is_some_and(|arg| arg.as_str() == name)
+                        });
+                        let argument = named.map(|keyword| &keyword.value);
+                        types += usize::from(
+                            argument
+                                .or_else(|| call.args.get(position))
+                                .is_some_and(is_type),
+                        );
+                    }
+                });
+                calls > 0 && calls == types
             })
     }
 
@@ -346,10 +448,7 @@ impl Scope<'_> {
         }
         match name.split_once('.') {
             None if self.bound_in_owner(&name) => false,
-            None => {
-                (BUILTIN_TYPES.contains(&name.as_str()) && self.facts.unbound(&name))
-                    || (self.facts.bound_once(&name) && binds_new_object(self.module, &name))
-            }
+            None => self.facts.bound_once(&name) && binds_new_object(self.module, &name),
             Some((base, member)) if !member.contains('.') => {
                 if self.facts.may_assign_attribute(member) {
                     return false;

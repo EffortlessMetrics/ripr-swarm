@@ -65,6 +65,12 @@ fn one_shared_object_does_not_tell_identity_from_equality() -> Result<(), String
         (branch("level is not \"build\""), "assert f(\"build\") == 2"),
         (branch("level is 5"), "assert f(5) == 1"),
         (branch("level is int"), "assert f(int) == 1"),
+        (
+            branch("level is int"),
+            "assert f(level=int) == 1\n    assert f(str) == 2",
+        ),
+        (branch("type(level) is int"), "assert f(3) == 1"),
+        (branch("int is type(level)"), "assert f(3) == 1"),
         (branch("level[0] is \"#\""), "assert f(\"#x\") == 1"),
         (branch("level[-1:] is \"\\n\""), "assert f(\"x\\n\") == 1"),
         (ENUM.to_string(), "assert f(Unit.ONE) == 1"),
@@ -103,6 +109,21 @@ fn an_equal_value_that_may_be_another_object_keeps_the_credit() -> Result<(), St
         (branch("level is \"a b\""), "assert f(\"a b\") == 1"),
         (branch("level[:2] is \"##\""), "assert f(\"##x\") == 1"),
         (branch("level is 0"), "assert f(0.0) == 1"),
+        // A NumPy dtype equals the builtin type it stands for.
+        (branch("level.dtype is float"), "assert f(np.zeros(2)) == 1"),
+        (
+            branch("level is float"),
+            "assert f(np.dtype(\"float64\")) == 1",
+        ),
+        (
+            branch("level is not float"),
+            "assert f(np.dtype(\"float64\")) == 2",
+        ),
+        (
+            branch("level is float"),
+            "kind = np.dtype(\"float64\")\n    assert f(kind) == 1",
+        ),
+        (branch("kind(level) is int"), "assert f(3) == 1"),
         (branch("level is 1000"), "assert f(1000) == 1"),
         (branch("level is not []"), "assert f([]) == 2"),
         (ENUM.replace("Enum", "IntEnum"), "assert f(1) == 1"),

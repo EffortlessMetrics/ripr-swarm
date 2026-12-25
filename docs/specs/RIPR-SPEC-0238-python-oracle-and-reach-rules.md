@@ -2997,7 +2997,10 @@ mutant calibrates the rule; ripr reports only the static shape.
     literal, so `assert tier(5)[1] == 5` passes on `["gold", n]` and
     `["base", n]` alike while `tier(5)[0]` keeps its verdict. A decorator,
     any other statement, `:=`, `await`, `yield`, a starred element, a list
-    of another length, a slice or a computed index keeps the verdict. A
+    of another length, a slice or a computed index keeps the verdict. So
+    does an edited condition that may raise where the other one does not
+    (`n[0] > 5` to `n[1] > 5`): the two conditions either compare the same
+    two operands, or hold only names, constants and comparisons of them. A
     condition whose call changes a shared parameter in place on one path
     only is not modeled.
 

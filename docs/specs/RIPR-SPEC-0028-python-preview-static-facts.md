@@ -1933,7 +1933,9 @@ spine as other languages:
 An edit that only swaps `==` for `is`, or `!=` for `is not`, in either
 direction, is not `exposed` when every value the strong calls show that equals
 the other operand is the same object (#20843). That holds for a builtin type
-(`python_type is int`), a name bound once to `object()`, a member of a plain
+against `type(value)`, or against an unrebound parameter for which every strong
+call spells a builtin type (`f(int)`); any other value may bring its own
+equality, as `numpy.dtype("float64") == float` does. It holds for a name bound once to `object()`, a member of a plain
 `Enum` of the owner's file, also through one local (`YEARS = Unit.YEARS`), a
 flag of `A, B, C = range(3)`, and a string of at most one Latin-1 character.
 It holds for a name-like string or an int from -5 to 256 against an unrebound
@@ -1974,7 +1976,8 @@ comparisons and plain f-strings: a branch that may raise (a `raise`, an
 one of these reads, and by a `print`, so it keeps them. A `return` of
 a name, a call or `None` keeps the read, since the check may then tell the two
 branches apart. `print(...)` of the result is not a read unless the test takes
-a fixture or names a capture of the output. An assertion with a failure
+a fixture or names a capture of the output. An autouse fixture that captures
+it is not looked for. An assertion with a failure
 message, and a boundary call written inside such a message, keep the call.
 Literal owner arguments, and the
 boundary equality when observed, are recorded in `observed_values`. Otherwise

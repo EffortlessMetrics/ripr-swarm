@@ -27,7 +27,7 @@ use crate::domain::{OracleKind, OracleStrength};
 use rustpython_parser::ast::{Expr, Mod, Ranged, Stmt};
 use std::path::Path;
 
-mod weak_read;
+pub(in crate::analysis::language::python) mod weak_read;
 pub(super) use weak_read::ReturnShape;
 
 /// Whether the result of the call in `row` is read by no strong assertion of
