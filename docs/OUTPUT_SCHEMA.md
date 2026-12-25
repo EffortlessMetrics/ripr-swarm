@@ -5968,6 +5968,12 @@ another path is not `agent_packet`-eligible unless its source is
 `candidate_current` (`authority_projections_require_proven_candidate_currentness`),
 so the packet has no removed-code finding to carry `base_line` for.
 
+In an editor session, a finding packet from `ripr.collectContext` also carries
+`stale` (#20781, additive, optional) when it answers from a snapshot older
+than the latest refresh, with the same `{refresh_state, attempt_state,
+recovery}` object as `ripr/listActionableItems`. A current packet and every
+`ripr context` packet have no `stale` key.
+
 Since packet version 1.1 (#8743), `classification`, `severity`, and
 `confidence` state the finding's exposure verdict outright, wire-identical to
 the `ripr check --json` finding fields of the same names; consumers must not
@@ -11754,6 +11760,12 @@ Success payload (200-level result object, no `protocol_version`,
 
 - `kind` — always `"actionable_items"`.
 - `status` — always `"ok"` on this path.
+- `stale` — `null` while the committed snapshot is current (#20781).
+  Otherwise `{refresh_state, attempt_state, recovery}`: the answer is from
+  before the latest refresh. `refresh_state` and `attempt_state` carry the
+  `ripr.collectRepairPacket` values: `in_flight` (ask again shortly),
+  `terminal` (the latest refresh failed or was cancelled) or
+  `stale_snapshot`. `recovery` says what to do.
 - `snapshot_id` — echoes `RefreshMetadata::snapshot_id` of the committed
   analysis snapshot. This is the interim refresh **generation identity**,
   NOT the immutable snapshot-handle contract reserved for #1602; the
