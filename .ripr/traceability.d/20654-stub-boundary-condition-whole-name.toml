@@ -1,0 +1,7 @@
+# A stub's boundary condition goes only on an input the boundary names as a whole identifier, not as a substring or a field (#20654).
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/src/analysis/test_stub/tests.rs::boundary_condition_is_not_attached_by_substring",
+  "crates/ripr/src/analysis/test_stub/tests.rs::names_input_needs_a_whole_identifier_that_is_not_a_field",
+]

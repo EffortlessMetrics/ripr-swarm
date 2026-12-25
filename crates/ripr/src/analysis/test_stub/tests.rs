@@ -2658,6 +2658,70 @@ impl Bucket {
     Ok(())
 }
 
+/// #20654: the boundary condition goes only on an input the boundary names
+/// as a whole identifier. `n` and `d` are letters of `bound`, and `limit` is
+/// a field of `cfg` here, not the parameter.
+#[test]
+fn boundary_condition_is_not_attached_by_substring() -> Result<(), String> {
+    const SOURCE: &str = "pub struct Cfg {
+    pub limit: u64,
+}
+
+pub fn f(n: &str, d: &str, cfg: &Cfg, limit: &str, bound: &str, k: &str) -> usize {
+    if k.len() <= bound.len() + cfg.limit as usize { n.len() + d.len() + limit.len() } else { 0 }
+}
+";
+    const COMPARISON: &str = "k.len() <= bound.len() + cfg.limit as usize";
+    let seam = seam_at(
+        "src/lib.rs",
+        SOURCE,
+        COMPARISON,
+        SeamKind::PredicateBoundary,
+        boundary(COMPARISON),
+    )?;
+    let stub = rust_test_stub(&seam, None, SOURCE, None).map_err(|r| r.reason().to_string())?;
+    for named in ["k", "bound", "cfg"] {
+        assert!(
+            stub.fill_ins
+                .iter()
+                .any(|fill_in| fill_in.starts_with(&format!("ripr: choose `{named}` so that "))),
+            "`{named}` is in the boundary: {:?}",
+            stub.fill_ins
+        );
+    }
+    for other in ["n", "d", "limit"] {
+        assert!(
+            stub.fill_ins
+                .iter()
+                .any(|fill_in| fill_in == &format!("ripr: choose `{other}`")),
+            "`{other}` cannot affect the boundary: {:?}",
+            stub.fill_ins
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn names_input_needs_a_whole_identifier_that_is_not_a_field() {
+    assert!(names_input("k <= bound", "k"));
+    assert!(names_input("k <= bound", "bound"));
+    assert!(names_input("self.tokens == n", "n"));
+    assert!(names_input("x.len() > 3", "x"));
+    assert!(names_input("(a+b)>c", "b"));
+    assert!(!names_input("k <= bound", "n"));
+    assert!(!names_input("k <= bound", "d"));
+    assert!(!names_input("k <= bound", "boun"));
+    assert!(!names_input("cfg.limit > 3", "limit"));
+    assert!(!names_input("limit_max > 3", "limit"));
+    assert!(!names_input("k <= bound", ""));
+    assert!(names_input("cfg.limit > limit", "limit"));
+    assert!(names_input("(0..n).contains(&k)", "n"));
+    assert!(names_input("(0..=n).contains(&k)", "n"));
+    assert!(!names_input("a.n > 3", "n"));
+    assert!(names_input("größe > 3", "größe"));
+    assert!(!names_input("größe > 3", "gr"));
+}
+
 #[test]
 fn unsized_mut_reference_parameters_bind_an_owned_stand_in() {
     assert_eq!(
