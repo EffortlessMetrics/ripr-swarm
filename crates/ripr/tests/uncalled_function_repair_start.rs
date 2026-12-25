@@ -211,7 +211,7 @@ fn neighbouring_opaque_macro_keeps_the_refusal() -> Result<(), String> {
 /// `ripr repair` refuses.
 #[test]
 fn opaque_macro_in_an_integration_test_prints_no_dead_command() -> Result<(), String> {
-    const INTEGRATION: &str = "use dd::V;\n\n#[test]\nfn makes_one() {\n    if cfg!(miri) {\n        return;\n    }\n    assert_eq!(V::new().pre.len(), 0);\n}\n";
+    const INTEGRATION: &str = "use dd::V;\n\n#[test]\nfn makes_one() {\n    other_crate::drive!();\n    assert_eq!(V::new().pre.len(), 0);\n}\n";
     let repo = Repo::create_with(ADDED, TESTS, &[("tests/t.rs", INTEGRATION)])?;
     let check = repo.check()?;
     assert!(
