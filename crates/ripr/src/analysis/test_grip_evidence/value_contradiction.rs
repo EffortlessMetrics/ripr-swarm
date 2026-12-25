@@ -600,6 +600,12 @@ impl PointerReturnChange {
         expected_value != changed && expected_value != unchanged
     }
 
+    /// #21004: whether both versions are evaluated at `call` and return
+    /// different values there.
+    pub(in crate::analysis) fn versions_differ_at_call(&self, call: &str) -> bool {
+        self.versions_agree_at_call(call, None) == Some(false)
+    }
+
     /// Both versions folded at the literal arguments of `call`: `Some(true)`
     /// when they return one value, `Some(false)` when they differ, `None`
     /// when either version or an argument is not read.
@@ -3820,6 +3826,7 @@ pub(in crate::analysis) use literal_range_input::{
     literal_range_call_may_pin, literal_range_operands_vary,
 };
 mod module_const_inline;
+mod neutral_operand;
 mod operand_change;
 mod owner_fold;
 mod recursive_owner;
@@ -3829,6 +3836,7 @@ mod tuple_guard;
 mod tuple_pair;
 mod zero_factor;
 pub(in crate::analysis) use branch_line::skipped_branch_change;
+pub(in crate::analysis) use neutral_operand::NeutralStateOperand;
 pub(in crate::analysis) use operand_change::{
     OperandFiles, asserted_operand_hides_change, rebinds_a_read_name,
 };

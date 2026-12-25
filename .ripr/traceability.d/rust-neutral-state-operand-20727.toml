@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/neutral_state_operand_pin.rs::a_state_local_that_may_be_zero_hides_the_operator",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/neutral_operand/tests.rs::only_an_operator_neutral_at_zero_names_its_operand",
+]
+code = [
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/neutral_operand.rs",
+]

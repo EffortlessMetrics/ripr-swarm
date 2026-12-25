@@ -14,7 +14,9 @@
 //! - **returned tuple**: the changed line is in the tuple the owner returns,
 //!   and the test checks its parts one by one after taking it apart;
 //! - **returned receiver**: the changed statement is a method call on a value
-//!   the owner then returns (`v.sort_by_key(..); v`);
+//!   the owner then returns (`v.sort_by_key(..); v`), or a `write!` or
+//!   `writeln!` into it (`write!(out, "{}", line.trim()).unwrap(); out`,
+//!   #20889);
 //! - **let-else exit**: the changed line is the early exit of a `let ... else`,
 //!   whose pattern the pinned input decides;
 //! - **accumulated local**: the changed statement adds into a zero-initialized
@@ -44,6 +46,11 @@ use ra_ap_syntax::{
 };
 use std::ops::Range;
 
+mod propagated_error;
+mod written_local;
+
+use written_local::{changed_effect, write_destination};
+
 const LIMIT: StaticLimitKind = StaticLimitKind::RustPinnedShapeUnresolved;
 const FIRST_UNRESOLVED_EDGE: &str =
     "whether the exact value the related test pins passes through the changed code";
@@ -57,6 +64,7 @@ enum Shape {
     ReturnedReceiver,
     LetElseExit,
     AccumulatedLocal,
+    PropagatedError,
 }
 
 impl Shape {
@@ -76,6 +84,9 @@ impl Shape {
             }
             Shape::LetElseExit => {
                 "the changed code is the `else` exit of a `let ... else`, and ripr does not decide whether the pinned input takes it"
+            }
+            Shape::PropagatedError => {
+                "the changed code calls a function whose error `?` returns, and ripr does not follow the changed arguments into that error"
             }
             Shape::AccumulatedLocal => {
                 "the changed statement adds into a local the call returns, and ripr cannot read that the pinned input walks the loop and totals to a nonzero value"
@@ -128,11 +139,16 @@ pub(in crate::analysis) fn withhold_pinned_shape_gap(
     }) else {
         return false;
     };
-    let Some(shape) = unread_shape(
-        &owner.body,
-        changed_line - owner.start_line,
-        &finding.probe.family,
-    ) else {
+    let family = &finding.probe.family;
+    let Some(shape) =
+        unread_shape(&owner.body, changed_line - owner.start_line, family).or_else(|| {
+            (matches!(family, ProbeFamily::ErrorPath | ProbeFamily::ReturnValue)
+                && propagated_error::changed_callee(owner, changed_line - owner.start_line)
+                    .is_some()
+                && !propagated_error::call_is_unchanged(owner, finding.probe.before.as_deref()))
+            .then_some(Shape::PropagatedError)
+        })
+    else {
         return false;
     };
     if loop_unestablished && shape != Shape::AccumulatedLocal {
@@ -162,6 +178,18 @@ pub(in crate::analysis) fn withhold_pinned_shape_gap(
                     && test.file == related.file
                     && test.start_line == related.line
             })?;
+            if shape == Shape::PropagatedError {
+                return propagated_error::pins_the_error(test, owner, line_index, index).then(
+                    || {
+                        format!(
+                            "`{}` ({}:{})",
+                            related.name,
+                            related.file.display().to_string().replace('\\', "/"),
+                            related.line
+                        )
+                    },
+                );
+            }
             // A call term's value is a function ripr may not read, so a related
             // direct test that does not credit it never reports a gap (the
             // pin check below is for the plain term).
@@ -635,8 +663,7 @@ fn unread_shape(body: &str, line_index: usize, family: &ProbeFamily) -> Option<S
             let returned = path_ident(&tail)?;
             let statements: Vec<ast::Stmt> = list.statements().collect();
             let at = statements.iter().position(|statement| {
-                matches!(statement, ast::Stmt::ExprStmt(expr)
-                    if expr.expr().is_some_and(|expr| overlaps(expr.syntax())))
+                changed_effect(statement).is_some_and(|expr| overlaps(expr.syntax()))
             })?;
             // A later `let` or assignment gives the tail a different value.
             let rebound = statements[at + 1..].iter().any(|statement| {
@@ -654,16 +681,14 @@ fn unread_shape(body: &str, line_index: usize, family: &ProbeFamily) -> Option<S
             if rebound {
                 return None;
             }
-            let ast::Stmt::ExprStmt(statement) = &statements[at] else {
-                return None;
-            };
-            let changed = statement.expr()?;
-            let ast::Expr::MethodCallExpr(call) = changed else {
-                return None;
-            };
-            (path_ident(&call.receiver()?).as_deref() == Some(returned.as_str())
-                && !has_other_exit(block.syntax()))
-            .then_some(Shape::ReturnedReceiver)
+            let changed = changed_effect(&statements[at])?;
+            let written = match &changed {
+                ast::Expr::MethodCallExpr(call) => path_ident(&call.receiver()?),
+                _ => None,
+            }
+            .or_else(|| write_destination(&changed))?;
+            (written == returned && !has_other_exit(block.syntax()))
+                .then_some(Shape::ReturnedReceiver)
         }
         _ => None,
     }
