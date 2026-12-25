@@ -50,6 +50,7 @@ use rustpython_parser::ast::{
 };
 use rustpython_parser::text_size::{TextLen, TextRange, TextSize};
 use std::path::Path;
+use std::sync::Arc;
 
 /// One provable value helper: its name, its body as written and the names
 /// its body resolves through imports: the module's imports, each replaced by
@@ -143,7 +144,7 @@ struct ClassValueHelpers {
     /// Qualified names (`Class.test_x`) of the class's own test methods whose
     /// receiver parameter is `self`.
     tests: Vec<String>,
-    helpers: Vec<PythonValueHelper>,
+    helpers: Vec<Arc<PythonValueHelper>>,
 }
 
 /// Method value helpers (#18924): a unittest-style class often wraps the
@@ -207,7 +208,7 @@ fn collect_method_value_helpers(
                     _ => None,
                 })
             };
-            let helpers: Vec<PythonValueHelper> = methods()
+            let helpers: Vec<Arc<PythonValueHelper>> = methods()
                 .filter(|function| {
                     let name = function.name.as_str();
                     !name.starts_with("test")
@@ -235,11 +236,13 @@ fn collect_method_value_helpers(
                         && !body_text.contains("yield")
                         && !body_text.contains("lambda")
                         && !body_text.contains(":="))
-                    .then(|| PythonValueHelper {
-                        name: function.name.to_string(),
-                        body_text,
-                        imports: test_imports(file, module_imports, &function.body),
-                        local_names,
+                    .then(|| {
+                        Arc::new(PythonValueHelper {
+                            name: function.name.to_string(),
+                            body_text,
+                            imports: test_imports(file, module_imports, &function.body),
+                            local_names,
+                        })
                     })
                 })
                 .collect();
@@ -578,7 +581,7 @@ fn collect_value_helpers(
     source: &str,
     module: &[Stmt],
     module_imports: &[PythonImport],
-) -> Vec<PythonValueHelper> {
+) -> Vec<Arc<PythonValueHelper>> {
     module
         .iter()
         .filter_map(|stmt| match stmt {
@@ -611,11 +614,13 @@ fn collect_value_helpers(
                 && !body_text.contains("lambda")
                 && !body_text.contains(":=")
         })
-        .map(|(function, body_text)| PythonValueHelper {
-            name: function.name.to_string(),
-            body_text,
-            imports: test_imports(file, module_imports, &function.body),
-            local_names: local_names(function),
+        .map(|(function, body_text)| {
+            Arc::new(PythonValueHelper {
+                name: function.name.to_string(),
+                body_text,
+                imports: test_imports(file, module_imports, &function.body),
+                local_names: local_names(function),
+            })
         })
         .collect()
 }

@@ -482,3 +482,74 @@ fn store_prunes_old_builds_and_schemas_and_a_hit_marks_this_build_used() -> Resu
     let _ = std::fs::remove_dir_all(&root);
     checks
 }
+
+/// A test file with `tests` tests and as many attribute writes, class-level
+/// names and helper calls: every list below is the module's, not the test's.
+fn module_with_tests(tests: usize) -> String {
+    let mut source = String::from(
+        "import pytest\nimport rules\nfrom rules import total\n\nLIMIT = 7\nBAND = pytest.approx(1.5, rel=0.1)\n\n\ndef priced(amount):\n    cart = [amount, amount]\n    return total(cart)\n\n\n",
+    );
+    for n in 0..tests {
+        source.push_str(&format!(
+            "def make_{n}():\n    return rules\n\n\ndef test_{n}():\n    rules.written_{n} = {n}\n    assert priced({n}) == {n}\n\n\n"
+        ));
+    }
+    source
+}
+
+#[test]
+fn module_wide_test_facts_are_stored_once_per_file() -> Result<(), String> {
+    let facts = extract_source_facts(Path::new("tests/test_rules.py"), &module_with_tests(3));
+    assert_eq!(facts.tests.len(), 3);
+    for test in &facts.tests {
+        let rebinding = &test.constant_rebinding;
+        assert!(rebinding.rewritten_names.iter().any(|n| n == "written_2"));
+        assert!(rebinding.helper_names.iter().any(|n| n == "make_2"));
+        assert!(!rebinding.module_constants.is_empty());
+        assert!(!rebinding.module_approx_bands.is_empty());
+        assert!(
+            rebinding
+                .outside_test_names
+                .as_ref()
+                .is_some_and(|names| names.iter().any(|n| n == "priced"))
+        );
+        assert_eq!(test.value_helpers.len(), 1, "{}", test.name);
+    }
+    let stored = StoredFacts::from_facts(&facts);
+    assert_eq!(stored.rebinding_modules.values.len(), 1);
+    assert_eq!(stored.test_value_helpers.values.len(), 1);
+    assert_eq!(stored.test_value_helpers.tests, [[0], [0], [0]]);
+    let bytes = serde_json::to_vec(&stored).map_err(|err| err.to_string())?;
+    let decoded: StoredFacts = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
+    let restored = decoded.into_facts().ok_or("store did not restore")?;
+    assert_eq!(restored, served_view(facts.clone()));
+
+    let mut short = StoredFacts::from_facts(&facts);
+    short.test_value_helpers.tests.pop();
+    assert_eq!(short.into_facts(), None);
+    let mut dangling = StoredFacts::from_facts(&facts);
+    dangling.test_value_helpers.values.clear();
+    assert_eq!(dangling.into_facts(), None);
+    Ok(())
+}
+
+/// Twice the tests must store about twice the bytes. A module list repeated
+/// per test stores about four times as many, which is what filled the per-run
+/// store budget and kept large test files cold.
+#[test]
+fn stored_bytes_grow_with_the_file_and_not_with_its_square() -> Result<(), String> {
+    let stored_bytes = |tests: usize| -> Result<usize, String> {
+        let facts =
+            extract_source_facts(Path::new("tests/test_rules.py"), &module_with_tests(tests));
+        assert_eq!(facts.tests.len(), tests);
+        serde_json::to_vec(&StoredFacts::from_facts(&facts))
+            .map(|bytes| bytes.len())
+            .map_err(|err| err.to_string())
+    };
+    let (small, large) = (stored_bytes(100)?, stored_bytes(200)?);
+    assert!(
+        large * 10 < small * 23,
+        "100 tests store {small} bytes and 200 tests store {large}"
+    );
+    Ok(())
+}

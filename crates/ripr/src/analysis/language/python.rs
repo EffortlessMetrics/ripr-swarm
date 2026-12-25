@@ -962,7 +962,7 @@ struct PythonTest {
     fixture_defs: Vec<PythonFixtureDef>,
     /// Same-file value helpers the body calls by bare name (#15350); filled
     /// by `value_helpers.rs` and read only as reach-only relations.
-    value_helpers: Vec<value_helpers::PythonValueHelper>,
+    value_helpers: Vec<std::sync::Arc<value_helpers::PythonValueHelper>>,
     /// Source text of each same-module function and same-class method the
     /// body calls by bare name or through `self.`, followed through their
     /// own such calls (#19495): a helper can replace the owner method on a
