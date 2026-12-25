@@ -218,6 +218,15 @@ pub(in crate::analysis::classify) fn is_the_whole_boolean_body(
     matches!(value, Some(Constant::Bool(_))) && value == body_constant(&owner.body)
 }
 
+/// Whether `probe` changes the returned value of an `owner` whose whole body
+/// is `true` or `false`.
+pub(in crate::analysis) fn changes_whole_boolean_body(
+    probe: &Probe,
+    owner: &FunctionSummary,
+) -> bool {
+    probe.family == ProbeFamily::ReturnValue && is_the_whole_boolean_body(&probe.expression, owner)
+}
+
 /// The constant that is the whole body of the function `definition`.
 fn body_constant(definition: &str) -> Option<Constant> {
     constant(&tail_expression(definition)?)
