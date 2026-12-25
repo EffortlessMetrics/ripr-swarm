@@ -106,6 +106,7 @@ mod committed_snapshot;
 mod commonjs_default_class;
 mod commonjs_entries;
 mod commonjs_reexports;
+mod commonjs_repair_binding;
 mod comparison_edit_guard;
 mod computed_module_loads;
 mod constructor_message;
@@ -2204,7 +2205,6 @@ impl TypeScriptAdapter {
                         ));
                         // Name the one missing field the user can act on in
                         // place of the generic packet-contract reason.
-                        const GENERIC: &str = "why_not_actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract";
                         let reason = format!(
                             "why_not_actionable: no verify command is printed for `{}`: a bare `node --test` has no JSX or `.tsx` loader and runs such a file only in a CommonJS package with no JSX or TypeScript syntax, which ripr does not check",
                             best_test
@@ -2213,7 +2213,7 @@ impl TypeScriptAdapter {
                                 .unwrap_or_default()
                         );
                         for ev in &mut finding.evidence {
-                            if ev == GENERIC {
+                            if ev == GENERIC_PACKET_REASON {
                                 ev.clone_from(&reason);
                             }
                         }
@@ -2225,6 +2225,25 @@ impl TypeScriptAdapter {
                             "typescript_package_limitation: typescript_test_runner_unresolved"
                                 .to_string(),
                         );
+                    }
+                    // #20501: name the `require` that left the owner unproved.
+                    // The marker line only carries the name here; a finding
+                    // with another reason, or none, has no use for it.
+                    if let Some(at) = finding
+                        .evidence
+                        .iter()
+                        .position(|ev| ev.starts_with(oracle::UNFOLLOWED_REQUIRE_PREFIX))
+                    {
+                        let marker = finding.evidence.remove(at);
+                        let name = &marker[oracle::UNFOLLOWED_REQUIRE_PREFIX.len()..];
+                        let reason = format!(
+                            "why_not_actionable: the test binds `{name}` with `require(...)` in a form ripr does not follow to the changed function; it follows a top-level `const {{ {name} }} = require(\"./...\")` of a module whose `module.exports` lists `{name}`"
+                        );
+                        for ev in &mut finding.evidence {
+                            if ev == GENERIC_PACKET_REASON {
+                                ev.clone_from(&reason);
+                            }
+                        }
                     }
                     // The diff supplies both values. Take the binding only from the
                     // parsed head whose line matches the diff, never a renderer reread.
@@ -2765,6 +2784,10 @@ pub(in crate::analysis::language::typescript) fn typescript_adapter_excludes_pat
             || crate::config::is_typescript_non_product_path(path))
             && !crate::config::is_declared_handwritten_typescript_path(handwritten, path))
 }
+
+/// The reason a finding carries when only its repair packet is incomplete. A
+/// narrower cause, once known, replaces this line.
+const GENERIC_PACKET_REASON: &str = "why_not_actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract";
 
 /// Recovery for partial test extraction. Re-running cannot change the
 /// result, so the recovery names what the reader can inspect or rewrite.

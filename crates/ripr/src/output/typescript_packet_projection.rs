@@ -1653,6 +1653,17 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         return None;
     }
 
+    // No related call runs the changed line, so a packet built from one would
+    // reuse an input that cannot reach the change. The finding's own missing
+    // line says which input to pass instead.
+    if finding
+        .missing
+        .iter()
+        .any(|line| line.contains(crate::analysis::language::CHANGED_LINE_NEVER_RUNS))
+    {
+        return None;
+    }
+
     // G-D: oracle-eligible relation is guaranteed by G-A (ambiguous_related_test
     // is a different category and is excluded above). Verify also that there is
     // actually a related test with an oracle-eligible file we can use. The row

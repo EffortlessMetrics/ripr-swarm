@@ -115,3 +115,15 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — javascript_tap_registration (11)
+
+Reason:
+RIPR-SPEC-0087: a proved CommonJS binding no longer reads unresolved, a refused one names its require, and a change no related call runs offers no packet (#20501)
+
+Command:
+`cargo xtask goldens bless javascript_tap_registration --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

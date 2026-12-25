@@ -11,6 +11,7 @@ use super::local_constant::{
 };
 use super::whole_owner_value::{observed_without_comments, whole_owner_call};
 use super::*;
+use crate::analysis::language::CHANGED_LINE_NEVER_RUNS;
 use changed_constant::{
     TsChangedConstant, array_argument_pins_length, typescript_changed_constant,
 };
@@ -14524,7 +14525,7 @@ fn ts_apply_post_ladder_rules(
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![format!(
-            "The change to `{}` sits inside a `catch` arm, and no related test file shows a throwing or rejecting signal, so the catch arm is never exercised by the related tests. The changed line never runs under the tests, so no assertion can observe it. Add a test whose call throws or rejects.",
+            "The change to `{}` sits inside a `catch` arm, and no related test file shows a throwing or rejecting signal, so the catch arm is never exercised by the related tests. {CHANGED_LINE_NEVER_RUNS} Add a test whose call throws or rejects.",
             context.owner.name
         )];
         return;
@@ -14563,7 +14564,7 @@ fn ts_apply_post_ladder_rules(
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![format!(
-            "The change to `{}` sits inside a `catch` arm that runs only when `JSON.parse({param})` throws, and every related test call passes valid JSON for `{param}`, so the catch arm is never exercised by the related tests. The changed line never runs under the tests, so no assertion can observe it. Add a test that passes text that is not JSON.",
+            "The change to `{}` sits inside a `catch` arm that runs only when `JSON.parse({param})` throws, and every related test call passes valid JSON for `{param}`, so the catch arm is never exercised by the related tests. {CHANGED_LINE_NEVER_RUNS} Add a test that passes text that is not JSON.",
             context.owner.name
         )];
         return;
@@ -15333,12 +15334,12 @@ impl TsUnenteredGuard {
             )
         } else if self.past_early_exit {
             format!(
-                "The change to `{owner_name}` runs only when `{}` holds, and every related test call takes an early `return` or `throw` before it: {}. The changed line never runs under the tests, so no assertion can observe it. Add a test input that gets past the early exit.",
+                "The change to `{owner_name}` runs only when `{}` holds, and every related test call takes an early `return` or `throw` before it: {}. {CHANGED_LINE_NEVER_RUNS} Add a test input that gets past the early exit.",
                 self.condition, self.observed
             )
         } else {
             format!(
-                "The change to `{owner_name}` sits inside `{}`, and no related test call enters it: {}. The changed line never runs under the tests, so no assertion can observe it. Add a test input that enters the guard.",
+                "The change to `{owner_name}` sits inside `{}`, and no related test call enters it: {}. {CHANGED_LINE_NEVER_RUNS} Add a test input that enters the guard.",
                 self.condition, self.observed
             )
         }

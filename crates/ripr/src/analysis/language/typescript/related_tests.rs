@@ -1573,6 +1573,7 @@ impl ReExportIndex {
         test: &TypeScriptTest,
         alias_map: Option<&TsAliasMap>,
         workspace_root: Option<&Path>,
+        commonjs: impl FnOnce() -> bool,
     ) -> bool {
         if !import_of_owner_name_reaches_declaration(&owner.name, owner)
             || !matches!(
@@ -1587,10 +1588,13 @@ impl ReExportIndex {
             return false;
         };
         !self.ambiguous_modules.contains(&module)
-            && matches!(
+            && (matches!(
                 self.resolve_export(&module, &owner.name, 0, &mut Vec::new(), &|m| mock_names_module(test, &mocks, m)),
                 ExportResolution::Found(target, name) if target == module && name == owner.name
             )
+                // The index holds ES exports only. A CommonJS module has none,
+                // so its own export writes decide (#20501).
+                || (!mock_names_module(test, &mocks, &module) && commonjs()))
     }
 
     /// Return whether `test` importing `imported_name` from `import_source`
@@ -9213,7 +9217,12 @@ fn import_references_owner_call(
                     // A private digest can share its name with the public
                     // `export { replacement as digest }` picked by the test.
                     && reexport_index.direct_named_callable_export(
-                        owner, test, alias_map, workspace_root,
+                        owner,
+                        test,
+                        alias_map,
+                        workspace_root,
+                        // Relation keeps to ES exports here.
+                        || false,
                     )));
     }
     // RIPR-SPEC-0243 rule 5: a default import of a module whose `export

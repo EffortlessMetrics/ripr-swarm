@@ -49,8 +49,8 @@
       "flow_sinks": [
         {"kind":"struct_field","text":"result = null","line":6}
       ],
-      "evidence": ["owner: safeParse", "missing_discriminator: result == null", "typescript_oracle_observed: safeParse('{\"a\":1}')", "typescript_oracle_expected: { a: 1 }", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: tests/safe.test.js:6", "gap_state: actionable", "actionability_category: complete_repair_packet", "why_actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)", "repair_action: add a focused assertion for the missing check `result == null` in the related test, shaped like `assert.strictEqual(safeParse('{\"a\":1}'), expected)`", "raw_evidence_ref: file=src/safe.js;line=6;kind=typescript_preview_probe;source_id=probe:src_safe.js:typescript_preview:5e30c851;owner=safeParse", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: node_test", "typescript_test_runner: node_test", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: node --test tests/safe.test.js"],
-      "missing": ["The change to `safeParse` sits inside a `catch` arm that runs only when `JSON.parse(text)` throws, and every related test call passes valid JSON for `text`, so the catch arm is never exercised by the related tests. The changed line never runs under the tests, so no assertion can observe it. Add a test that passes text that is not JSON."],
+      "evidence": ["owner: safeParse", "missing_discriminator: result == null", "typescript_oracle_observed: safeParse('{\"a\":1}')", "typescript_oracle_expected: { a: 1 }", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: tests/safe.test.js:6", "gap_state: unknown", "actionability_category: incomplete_repair_packet", "why_not_actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract", "repair_route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available", "missing_actionability_fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints", "raw_evidence_ref: file=src/safe.js;line=6;kind=typescript_preview_probe;source_id=probe:src_safe.js:typescript_preview:5e30c851;owner=safeParse", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: node_test", "typescript_test_runner: node_test", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: node --test tests/safe.test.js"],
+      "missing": ["The change to `safeParse` sits inside a `catch` arm that runs only when `JSON.parse(text)` throws, and every related test call passes valid JSON for `text`, so the catch arm is never exercised by the related tests. The changed line never runs under the tests, so no assertion can observe it. Add a test that passes text that is not JSON.", "TypeScript preview actionability `unknown` / `incomplete_repair_packet`: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract. Repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available"],
       "assertion_texts": {
       },
       "activation": {
@@ -96,7 +96,7 @@
         "limits": [
           "Syntax-first TypeScript/JavaScript preview evidence only.",
           "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
-          "This card is an advisory summary; the complete repair packet is projected separately and is also advisory."
+          "This card is advisory and is not a repair packet."
         ],
         "missing_discriminator": "result == null",
         "oracle_kind": "exact_value",
@@ -109,53 +109,31 @@
           "line": 5,
           "name": "parses valid json"
         },
-        "repair_packet_ready": true,
-        "repair_route": "add a focused assertion for the missing check `result == null` in the related test, shaped like `assert.strictEqual(safeParse('{\"a\":1}'), expected)`",
+        "repair_packet_ready": false,
+        "repair_route": "project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available",
         "source": "check_typescript_preview",
         "static_limits": [],
         "suggested_assertion_shape": "Exact-value evidence is present; verify it targets the changed discriminator.",
         "verify": {
           "command": "node --test tests/safe.test.js"
         },
-        "why_not_actionable": "complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)"
-      },
-      "typescript_repair_packet": {
-        "allowed_edit_surface": [
-          "tests/safe.test.js"
-        ],
-        "assertion_shape": "assert.strictEqual(safeParse('{\"a\":1}'), expected)",
-        "authority_boundary": "preview_advisory_only",
-        "canonical_gap_id": "gap:typescript:typescript_preview:5e30c851",
-        "file": "src/safe.js",
-        "forbidden_files": [
-          "src/safe.js"
-        ],
-        "gap_id": "probe:src_safe.js:typescript_preview:5e30c851",
-        "language": "javascript",
-        "language_status": "preview",
-        "line": 6,
-        "missing_discriminator": "result == null",
-        "must_not_change": [
-          "Do not edit production code unless the focused proof exposes a real product defect.",
-          "Do not broaden the change beyond this GapRecord and its repair route.",
-          "Do not treat static evidence as runtime mutation, coverage, or correctness proof.",
-          "Do not generate tests or call external providers from this packet.",
-          "Do not treat preview-language evidence as gate authority."
-        ],
-        "owner": "safeParse",
-        "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:5e30c851 --verify-command 'node --test tests/safe.test.js' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3A5e30c851.json'",
-        "repair_kind": "AddValueAssertion",
-        "schema_version": "0.5",
-        "source": "typescript_preview_projection",
-        "target_test": "tests/safe.test.js::parses valid json",
-        "verify_command": "node --test tests/safe.test.js"
+        "why_not_actionable": "TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract"
       },
       "preview_actionability": {
-        "actionability_category": "complete_repair_packet",
+        "actionability_category": "incomplete_repair_packet",
         "authority_boundary": "preview_advisory_only",
-        "evidence_needed_to_promote": "",
-        "gap_state": "actionable",
-        "missing_actionability_fields": [],
+        "evidence_needed_to_promote": "canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints",
+        "gap_state": "unknown",
+        "missing_actionability_fields": [
+          "canonical_gap_id",
+          "repair_kind",
+          "target_test_shape",
+          "related_test_or_observer",
+          "receipt_command",
+          "must_not_change",
+          "allowed_edit_surface",
+          "raw_evidence_refs"
+        ],
         "missing_graph_legs": [],
         "raw_evidence_refs": [
           {
@@ -169,16 +147,16 @@
             "source_id": "probe:src_safe.js:typescript_preview:5e30c851"
           }
         ],
-        "repair_packet_ready": true,
-        "repair_route": "add a focused assertion for the missing check `result == null` in the related test, shaped like `assert.strictEqual(safeParse('{\"a\":1}'), expected)`",
+        "repair_packet_ready": false,
+        "repair_route": "project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available",
         "unlock_condition": null,
-        "why_not_actionable": "complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)"
+        "why_not_actionable": "TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract"
       },
       "stop_reasons": [],
       "oracle_kind": "exact_value",
       "oracle_strength": "strong",
-      "recommended_next_step": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `result == null`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only).",
-      "suggested_next_action": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `result == null`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only).",
+      "recommended_next_step": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `result == null`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
+      "suggested_next_action": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `result == null`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available.",
       "language": "javascript",
       "language_status": "preview",
       "owner_kind": "function",
@@ -196,5 +174,5 @@
       "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
     }
   ],
-  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/safe.js","digest":"sha256:edda82ae414054c098b9f7b1cca77bfd7d6a5aa21821ea6ea1fc5b73c3efb9fc"},{"path":"tests/safe.test.js","digest":"sha256:f2d6538c4f414a50bb41692d15f4af15f71a93732ddfe78ae5f42652f2923612"}]}
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/safe.js","digest":"sha256:edda82ae414054c098b9f7b1cca77bfd7d6a5aa21821ea6ea1fc5b73c3efb9fc"}]}
 }

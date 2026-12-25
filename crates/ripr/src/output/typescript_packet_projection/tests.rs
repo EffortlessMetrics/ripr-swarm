@@ -830,6 +830,17 @@ fn validator_parity_named_typescript_limitation_returns_none() {
 
 /// §7.4: Wrong category → G-A fails, returns None.
 #[test]
+fn a_change_no_related_call_runs_projects_no_packet() {
+    let mut finding = complete_finding();
+    assert!(typescript_gap_record_for(&finding).is_some());
+    finding.missing.push(format!(
+        "The change to `f` sits inside a `catch` arm. {} Add a test whose call throws.",
+        crate::analysis::language::CHANGED_LINE_NEVER_RUNS
+    ));
+    assert!(typescript_gap_record_for(&finding).is_none());
+}
+
+#[test]
 fn validator_parity_wrong_category_returns_none() {
     let mut finding = complete_finding();
     for line in finding.evidence.iter_mut() {

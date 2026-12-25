@@ -1,0 +1,12 @@
+diff --git a/src/discount.js b/src/discount.js
+index 0000000..1111111 100644
+--- a/src/discount.js
++++ b/src/discount.js
+@@ -1,6 +1,6 @@
+ function applyDiscount(amount, threshold) {
+-  if (amount > threshold) {
++  if (amount >= threshold) {
+     return amount * 0.9;
+   }
+   return amount;
+ }

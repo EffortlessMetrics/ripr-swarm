@@ -1,0 +1,14 @@
+# A CommonJS `require` binding can carry a repair packet (#20501).
+[[extend]]
+id = "RIPR-SPEC-0087"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/commonjs_repair_binding/tests.rs::a_plain_commonjs_export_of_the_same_binding_is_proved",
+  "crates/ripr/src/analysis/language/typescript/commonjs_repair_binding/tests.rs::any_other_export_write_is_refused",
+  "crates/ripr/src/analysis/language/typescript/commonjs_repair_binding/tests.rs::only_a_top_level_const_destructure_of_a_relative_require_binds",
+  "crates/ripr/src/analysis/language/typescript/commonjs_repair_binding/tests.rs::a_refused_require_is_still_named_as_the_cause",
+  "crates/ripr/src/output/typescript_packet_projection/tests.rs::a_change_no_related_call_runs_projects_no_packet",
+]
+code = [
+  "crates/ripr/src/output/typescript_packet_projection.rs",
+  "crates/ripr/src/analysis/language/typescript/commonjs_repair_binding.rs",
+]
