@@ -38,6 +38,14 @@ pub(super) fn path_attribute_is_unusual(module: &ast::Module) -> bool {
     })
 }
 
+/// Whether the file does not start with `#!` other than `#![`. The compiler
+/// reads `#!`, then a comment or other skipped text, then `[` as an inner
+/// attribute, and the readers here take it for an interpreter line.
+fn starts_plainly(source: &str) -> bool {
+    let start = source.trim_start_matches('\u{feff}');
+    !start.starts_with("#!") || start.starts_with("#![")
+}
+
 /// Whether `node` carries an attribute named with a raw identifier.
 /// `#[r#cfg(..)]` is `cfg`, and the shared cfg reading does not see it.
 fn has_raw_attribute(node: &impl ast::HasAttrs) -> bool {
@@ -83,11 +91,10 @@ impl FreeOwnerBinding<'_> {
         syntax: &OwnerPinSyntax,
     ) -> bool {
         let plain_start = |file: &Path| {
-            index.files().get(file).is_some_and(|facts| {
-                let source: &str = &facts.data().source;
-                let start = source.trim_start_matches('\u{feff}');
-                !start.starts_with("#!") || start.starts_with("#![")
-            })
+            index
+                .files()
+                .get(file)
+                .is_some_and(|facts| starts_plainly(&facts.data().source))
         };
         let plain_attributes = |file: &Path| {
             // `#[r#cfg(..)]` is `cfg`, and the shared cfg reading does not
@@ -143,7 +150,9 @@ impl FreeOwnerBinding<'_> {
             return false;
         };
         let source: &str = &facts.data().source;
-        if syntax.file_cfg_gated(index, file) || mask_comments_and_strings(source).contains("r#cfg")
+        if !starts_plainly(source)
+            || syntax.file_cfg_gated(index, file)
+            || mask_comments_and_strings(source).contains("r#cfg")
         {
             return false;
         }
