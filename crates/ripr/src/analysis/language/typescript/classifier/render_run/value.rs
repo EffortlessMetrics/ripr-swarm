@@ -16,6 +16,20 @@ pub(super) enum Stop {
 
 pub(super) type Run<T> = Result<T, Stop>;
 
+/// `===` of two numbers: `0` equals `-0`, and `NaN` equals nothing.
+pub(super) fn same_number(a: f64, b: f64) -> bool {
+    a.partial_cmp(&b) == Some(std::cmp::Ordering::Equal)
+}
+
+/// A number that is a whole count, as an index or a length.
+pub(super) fn whole(held: f64) -> Run<usize> {
+    // Adding zero turns `-0` into `0`.
+    (held + 0.0)
+        .to_string()
+        .parse()
+        .or(unknown("number that is no count"))
+}
+
 pub(super) fn unknown<T>(why: &'static str) -> Run<T> {
     Err(Stop::Unknown(why))
 }
@@ -161,7 +175,7 @@ impl<'a> Val<'a> {
         match (self, other) {
             (Self::Undefined, Self::Undefined) | (Self::Null, Self::Null) => true,
             (Self::Bool(a), Self::Bool(b)) => a == b,
-            (Self::Num(a), Self::Num(b)) => a == b,
+            (Self::Num(a), Self::Num(b)) => same_number(*a, *b),
             (Self::Str(a), Self::Str(b)) | (Self::Node(a), Self::Node(b)) => a == b,
             (Self::Arr(a), Self::Arr(b)) => Rc::ptr_eq(a, b),
             (Self::Obj(a), Self::Obj(b)) => Rc::ptr_eq(a, b),

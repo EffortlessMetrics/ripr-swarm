@@ -246,7 +246,7 @@ impl<'a> Machine<'a> {
                 .borrow()
                 .iter()
                 .enumerate()
-                .find(|(index, _)| *index as f64 == *at)
+                .find(|(index, _)| same_number(*index as f64, *at))
                 .map(|(_, value)| value.clone());
             return Ok(Link::Value(found.unwrap_or(Val::Undefined)));
         }
@@ -256,7 +256,7 @@ impl<'a> Machine<'a> {
             }
             let found = held
                 .char_indices()
-                .find(|(index, _)| *index as f64 == *at)
+                .find(|(index, _)| same_number(*index as f64, *at))
                 .map(|(_, ch)| text(ch.encode_utf8(&mut [0; 4])));
             return Ok(Link::Value(found.unwrap_or(Val::Undefined)));
         }

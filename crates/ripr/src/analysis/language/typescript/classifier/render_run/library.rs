@@ -276,7 +276,7 @@ fn slice_range(length: usize, arguments: &[Val<'_>]) -> Run<std::ops::Range<usiz
         Some(value) => {
             let at = value.to_number()?.trunc();
             let at = if at < 0.0 { at + length as f64 } else { at };
-            Ok(at.clamp(0.0, length as f64) as usize)
+            whole(at.clamp(0.0, length as f64))
         }
     };
     let start = bound(arguments.first(), 0)?;
@@ -319,15 +319,16 @@ fn number_method<'a>(held: f64, name: &str, arguments: &[Val<'a>]) -> Run<Val<'a
                 Some(digits) => digits.to_number()?,
                 None => 0.0,
             };
-            if !(0.0..=10.0).contains(&digits) || !held.is_finite() || held.abs() >= 1e15 {
+            let digits = whole(digits.trunc())?;
+            if digits > 10 || !held.is_finite() || held.abs() >= 1e15 {
                 return unknown("toFixed range");
             }
             // An exact tie rounds up in JavaScript and to even in Rust.
-            let scaled = held * 10f64.powi(digits as i32);
-            if scaled.fract().abs() == 0.5 {
+            let scaled = held * 10f64.powi(i32::try_from(digits).unwrap_or(0));
+            if same_number(scaled.fract().abs(), 0.5) {
                 return unknown("toFixed tie");
             }
-            Ok(text(&format!("{held:.0$}", digits as usize)))
+            Ok(text(&format!("{held:.digits$}")))
         }
         _ => unknown("number method"),
     }

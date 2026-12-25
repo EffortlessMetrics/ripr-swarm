@@ -249,7 +249,7 @@ impl<'a> Machine<'a> {
                     Val::Str(held) => held.encode_utf16().count(),
                     _ => return unknown("length"),
                 };
-                length as f64 == number(expected)?
+                same_number(length as f64, number(expected)?)
             }
             ("toContain", Some(expected)) => match (value, expected) {
                 (Val::Str(held), Val::Str(part)) => held.contains(part.as_ref()),
