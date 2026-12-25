@@ -9,6 +9,8 @@ pub(crate) use classification::{
     unlisted_count,
 };
 
+pub(crate) use unread_files::note as unread_files_note;
+
 use classification::{anchored_gap_card, limitation_placement, offers_no_test, rows};
 use serde_json::Value;
 

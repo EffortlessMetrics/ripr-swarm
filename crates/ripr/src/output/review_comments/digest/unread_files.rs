@@ -11,7 +11,7 @@ use serde_json::Value;
 /// language. `None` when any part of the analysis stopped for another reason,
 /// or a limitation does not say which files it means: those keep the general
 /// "did not complete" note.
-pub(super) fn note(report: &Value) -> Option<String> {
+pub(crate) fn note(report: &Value) -> Option<String> {
     let limitations = report["analysis_outcome"]["outcome"]["limitations"].as_array()?;
     let parts = limitations
         .iter()

@@ -1,0 +1,2 @@
+crates/ripr/tests/first_pr_other_language_files.rs|Command::new|1|first-pr-other-language-files|#20297: runs the built ripr binary's `check`, `review-comments` and `first-pr` over a temp Rust and Go repository; no network or credential operation.
+crates/ripr/tests/first_pr_other_language_files.rs|use std::process::Command|1|first-pr-other-language-files|#20297: imports Command only for the bounded binary invocations described above.
