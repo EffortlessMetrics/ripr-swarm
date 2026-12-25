@@ -4941,7 +4941,12 @@ keys); do not take the next number.
   `weakly_exposed` when it compares a parameter or a plain copy of one, when
   it is an `if` on a local that holds such a comparison, when it is an `if`
   whose arm has a `throw` among its statements, when it is a `case` whose
-  label no related test names in any spelling, when the assertion reads anything but the whole result, and when
+  label no related test names in any spelling, when it runs only behind a
+  condition (inside an `if`, `else`, `case`, `default` or `catch`), when the
+  assertion reads anything but the whole result or expects only `true`,
+  `false`, `null` or `undefined`, when the line is in a loop or a callback and
+  the assertion expects only what an empty input leaves (`0`, `1`, `[]`, `{}`,
+  `''`), and when
   it is the owner's only changed line. Pinned by
   `crates/ripr/tests/typescript_rewritten_owner.rs`.
 

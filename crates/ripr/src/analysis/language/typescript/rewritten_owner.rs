@@ -55,6 +55,7 @@ pub(super) fn whole_result_check(
     {
         return None;
     }
+    let repeats = runs_whenever_called(&masked, offset)?;
     let eligible = || {
         candidates
             .iter()
@@ -79,6 +80,10 @@ pub(super) fn whole_result_check(
                         OracleKind::ExactValue | OracleKind::WholeObjectEquality
                     )
                     && assertion_expected_side_is_pinned(assertion)
+                    && assertion
+                        .expected_value_or_variant
+                        .as_deref()
+                        .is_none_or(|expected| !says_little(expected, repeats))
                     && ts_observed_owner_call_arguments(test, assertion, &names, owner, &receivers)
                         .is_some()
             })
@@ -230,6 +235,86 @@ fn if_condition(text: &str) -> Option<&str> {
     let text = text.trim_start().trim_start_matches('}').trim_start();
     let text = text.strip_prefix("else").unwrap_or(text).trim_start();
     text.strip_prefix("if")?.trim_start().strip_prefix('(')
+}
+
+/// Whether an exact check for `expected` says too little about the lines that
+/// led to it. `true` or `null` may stay the answer when one of them breaks, and
+/// a line that `repeats` never ran for an empty input, which leaves nothing,
+/// zero or one.
+fn says_little(expected: &str, repeats: bool) -> bool {
+    let plain: String = expected.chars().filter(|ch| !ch.is_whitespace()).collect();
+    matches!(plain.as_str(), "true" | "false" | "null" | "undefined")
+        || (repeats
+            && (matches!(plain.as_str(), "[]" | "{}" | "\"\"" | "''" | "``")
+                || plain
+                    .parse::<f64>()
+                    .is_ok_and(|value| value == 0.0 || value == 1.0)))
+}
+
+/// `None` when line `offset` of the owner runs only behind a condition: it is
+/// in the block of an `if`, `else`, `case`, `default` or `catch`, or it is the
+/// statement after an `if (..)` or `else` that opens no block. No test has to
+/// enter it, whatever the result is compared with. Else, whether the line is in
+/// a loop or a callback, which an empty input never enters.
+fn runs_whenever_called(masked: &str, offset: usize) -> Option<bool> {
+    let lines: Vec<&str> = masked.lines().collect();
+    let line = lines.get(offset)?.trim_start();
+    let unbraced = lines
+        .get(..offset)
+        .unwrap_or_default()
+        .iter()
+        .rev()
+        .map(|line| line.trim())
+        .find(|line| !line.is_empty())
+        .is_some_and(|before| {
+            before == "else"
+                || before.ends_with("} else")
+                || (if_condition(before).is_some() && before.ends_with(')'))
+        });
+    if unbraced && !line.starts_with('{') {
+        return None;
+    }
+    // What stands in front of each block that is open at the line. The braces
+    // the line starts with belong to the block it closes.
+    let mut open: Vec<&str> = Vec::new();
+    let before: usize = masked
+        .split_inclusive('\n')
+        .take(offset)
+        .map(str::len)
+        .sum();
+    let end = before
+        + (lines[offset].len() - line.len())
+        + (line.len() - line.trim_start_matches(['}', ' ']).len());
+    let mut from = 0usize;
+    for (at, ch) in masked.get(..end).unwrap_or_default().char_indices() {
+        match ch {
+            '{' => open.push(masked.get(from..at).unwrap_or_default().trim()),
+            '}' => {
+                open.pop();
+            }
+            ';' => {}
+            _ => continue,
+        }
+        from = at + 1;
+    }
+    let is_label = |text: &str| text.starts_with("case ") || text.starts_with("default");
+    // The first block is the body of the owner itself.
+    let blocks = open.get(1..).unwrap_or_default();
+    let conditional = blocks.iter().any(|header| {
+        if_condition(header).is_some()
+            || header.starts_with("else")
+            || header.starts_with("catch")
+            || header.lines().any(|line| is_label(line.trim_start()))
+            || (header.starts_with("switch") && !is_label(line))
+    });
+    (!conditional).then(|| {
+        blocks.iter().any(|header| {
+            header.ends_with("=>")
+                || header
+                    .split(|ch| !is_word(ch))
+                    .any(|word| matches!(word, "for" | "while" | "do" | "function"))
+        })
+    })
 }
 
 /// Whether line `offset` of the owner opens an `if` whose arm has a `throw`

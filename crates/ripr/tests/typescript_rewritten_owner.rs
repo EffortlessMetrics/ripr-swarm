@@ -175,6 +175,12 @@ fn a_concrete_gap_stays_a_gap() -> Result<(), String> {
             "expect(runs([1, 1, 2], 5)).toContain(2);",
             "if (last ===",
         ),
+        // An empty input never enters the loop.
+        (
+            "empty input",
+            "expect(runs([], 5)).toEqual([]);",
+            "if (last ===",
+        ),
     ] {
         let class = class_of(OLD, NEW, assertion, at)?;
         if class != "weakly_exposed" {
@@ -228,6 +234,24 @@ fn a_new_branch_no_test_enters_stays_a_gap() -> Result<(), String> {
             "switch (Number(x)) {\n    case 7:\n      r = 'seven';\n      break;\n  }",
             &["case 7"],
         ),
+        // The condition runs in every test, so ripr cannot tell about it. The
+        // statements behind it run only when it holds.
+        (
+            "if (isHuge(x)) {\n    log(x);\n  } else if (isBig(x)) {\n    note(x);\n  }",
+            &["log(x)", "note(x)"],
+        ),
+        (
+            "if (isHuge(x))\n    log(x);\n  else\n    note(x);",
+            &["log(x)", "note(x)"],
+        ),
+        (
+            "for (const one of split(x)) {\n    if (isBig(one)) {\n      log(one);\n    }\n  }",
+            &["log(one)"],
+        ),
+        (
+            "switch (kindOf(x)) {\n    case 'few':\n      log(x);\n      break;\n  }",
+            &["log(x)"],
+        ),
     ] {
         let new = format!(
             "export function runs(x: number): string {{\n  let r = 'few';\n  {body}\n  return r;\n}}\n"
@@ -244,6 +268,32 @@ fn a_new_branch_no_test_enters_stays_a_gap() -> Result<(), String> {
     } else {
         Err(misses.join("\n"))
     }
+}
+
+/// `true` and `null` tell too little about the lines that led to them.
+#[test]
+fn a_result_of_one_plain_value_does_not_make_a_line_unknown() -> Result<(), String> {
+    let old = "export function runs(values: number[]): boolean {
+  return values.length > 1;
+}
+";
+    let new = "export function runs(values: number[]): boolean {
+  let last = -1;
+  for (const value of values) {
+    last = Math.max(last, value);
+  }
+  return hasRun(last, values);
+}
+";
+    let class = class_of(old, new, "expect(runs([1, 1])).toBe(true);", "let last")?;
+    if class != "weakly_exposed" {
+        return Err(format!("`toBe(true)`: {class}"));
+    }
+    let class = class_of(old, new, "expect(runs([1, 1])).toBe(7);", "let last")?;
+    if class != "infection_unknown" {
+        return Err(format!("`toBe(7)`: {class}"));
+    }
+    Ok(())
 }
 
 /// A signature spread over several lines beside one edited line of the body.
