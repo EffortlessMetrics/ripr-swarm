@@ -2623,3 +2623,23 @@ fn non_regular_summary_artifacts_do_not_block_render() -> TestResult {
     );
     Ok(())
 }
+
+/// `--full` publishes the plan file's text, so a link out of the repository
+/// is not read; a regular file still is.
+#[cfg(unix)]
+#[test]
+fn full_report_does_not_publish_a_file_a_link_names_outside_the_repository() -> TestResult {
+    let fixture = Fixture::complete("linked-report")?;
+    let outside = Fixture::complete("linked-report-outside")?;
+    outside.write("private.txt", "OUTSIDE TEXT\n")?;
+    assert!(fixture.render(&["rust"])?.contains("# Plan"));
+    let plan = fixture
+        .root
+        .join("target/ripr/review/comment-publish-plan.md");
+    fs::remove_file(&plan)?;
+    std::os::unix::fs::symlink(outside.root.join("private.txt"), &plan)?;
+    let summary = fixture.render(&["rust"])?;
+    assert!(summary.contains("Full report: ripr/review/comment-publish-plan.md"));
+    assert!(!summary.contains("OUTSIDE TEXT"), "{summary}");
+    Ok(())
+}
