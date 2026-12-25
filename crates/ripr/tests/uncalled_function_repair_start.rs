@@ -56,7 +56,14 @@ impl Repo {
         repo.git(&["add", "-A"])?;
         repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "base"])?;
         repo.write("src/lib.rs", &format!("{TYPE}{added}{NEW}{tests}"))?;
-        repo.git(&["commit", "-q", "--no-gpg-sign", "-am", "change"])?;
+        repo.git(&[
+            "commit",
+            "-q",
+            "--allow-empty",
+            "--no-gpg-sign",
+            "-am",
+            "change",
+        ])?;
         Ok(repo)
     }
 
@@ -293,6 +300,25 @@ fn nested_function_gets_no_start() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// A function that takes a callback and returns nothing has no value to pin,
+/// whatever arrow its signature holds, and code under `bin/` keeps the refusal
+/// from every command.
+#[test]
+fn no_returned_value_and_program_entries_get_no_start() -> Result<(), String> {
+    let unit = "    pub fn w(&self, f: impl Fn() -> u32) {\n        drop(f())\n    }\n\n";
+    assert_no_start(&Repo::create(unit, TESTS)?, "unit")?;
+
+    let repo = Repo::create_with("", TESTS, &[("src/bin/tool.rs", BIN)])?;
+    repo.write(
+        "src/bin/tool.rs",
+        &format!("fn dbl(x: u32) -> u32 {{\n    x * 2\n}}\n{BIN}"),
+    )?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-am", "bin"])?;
+    assert_no_start(&repo, "bin")
+}
+
+const BIN: &str = "fn main() {}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn one() {\n        assert_eq!(1, 1);\n    }\n}\n";
 
 fn assert_no_start(repo: &Repo, case: &str) -> Result<(), String> {
     let check = repo.check()?;

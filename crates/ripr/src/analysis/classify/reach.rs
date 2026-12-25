@@ -246,6 +246,13 @@ pub(super) fn owner_attribute_is_inert(path: &str) -> bool {
     INERT_OWNER_ATTRS.contains(&path)
 }
 
+/// Whether `file` is a build script or sits under a `bin` directory: a build
+/// or a subprocess runs such code without any source naming it.
+pub(in crate::analysis) fn file_is_a_program_entry(file: &std::path::Path) -> bool {
+    file.file_name().is_some_and(|name| name == "build.rs")
+        || file.components().any(|part| part.as_os_str() == "bin")
+}
+
 /// RIPR-SPEC-0219: whether a ruled-out owner may be reported as
 /// `(unreferenced in workspace)`. Stricter than
 /// [`owner_may_be_reached_unseen`], and fail closed: the owner's file was

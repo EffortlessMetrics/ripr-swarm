@@ -1754,26 +1754,17 @@ fn returns_a_pinnable_value(expression: &str) -> bool {
     words.peek().is_some() && words.all(|word| word != "Err" && !NO_VALUE_WORDS.contains(&word))
 }
 
-/// Whether the owner's signature declares a returned value: not a function
-/// with no return type, `-> ()` or `-> !`.
-fn declares_a_returned_value(owner: &FunctionSummary) -> bool {
-    let signature = owner.body.split('{').next().unwrap_or_default();
-    signature.rsplit_once("->").is_some_and(|(_, returned)| {
-        let returned = returned.split(" where ").next().unwrap_or_default().trim();
-        let compact: String = returned.chars().filter(|ch| !ch.is_whitespace()).collect();
-        !matches!(compact.as_str(), "" | "()" | "!")
+/// Whether a new test can call `owner` by name and read back a value: written
+/// at item level, with a declared return value.
+fn is_item_level_and_returns_a_value(owner: &FunctionSummary, index: &RustIndex) -> bool {
+    super::rust_index::find_file_facts(index, &owner.file).is_some_and(|facts| {
+        crate::analysis::syntax::item_level_fn_returns_a_value(
+            &facts.source,
+            &owner.body,
+            owner.start_line,
+            &owner.name,
+        )
     })
-}
-
-/// Whether `owner` sits inside another function's body, directly or through
-/// an `impl` or module there: no test outside that body can name it.
-fn is_inside_another_function(owner: &FunctionSummary, index: &RustIndex) -> bool {
-    owner.item.container == crate::analysis::facts::FunctionContainer::Local
-        || index.functions().iter().any(|outer| {
-            outer.file == owner.file
-                && outer.start_line < owner.start_line
-                && outer.end_line >= owner.end_line
-        })
 }
 
 /// The value fact for a changed return value of a function nothing in the
@@ -1783,8 +1774,9 @@ fn is_inside_another_function(owner: &FunctionSummary, index: &RustIndex) -> boo
 /// [`crate::analysis::classify::owner_unreferenced_in_workspace`]: an owner
 /// something names (a caller, an alias, a doc) or that carries a non-inert
 /// attribute emits nothing, and the caller's reach `No` already excludes a
-/// std trait method the language dispatches. A function nested in another
-/// function's body is out of every test's scope. Return values only: a match
+/// std trait method the language dispatches. A function in a build script or
+/// under `bin/` is left out, as `check` leaves it out of its unreferenced
+/// reading. Return values only: a match
 /// arm or an error variant of such an owner is refused later for its own
 /// reasons, so a fact for them would claim a start that never comes.
 fn uncalled_owner_value_discriminator(
@@ -1800,15 +1792,15 @@ fn uncalled_owner_value_discriminator(
     };
     if seam.kind() != SeamKind::ReturnValue
         || description.trim().is_empty()
-        || !declares_a_returned_value(owner_fn)
         || !returns_a_pinnable_value(seam.expression())
-        || is_inside_another_function(owner_fn, index)
+        || crate::analysis::classify::file_is_a_program_entry(seam.file())
         || is_struct_literal_expression(seam.expression())
         || names_non_plain_drop_type(owner_fn, seam.expression(), index)
         // A few-file index cannot rule out a caller elsewhere: its caller's
         // workspace-wide reading must agree.
         || index.uncalled_owner_vouch == Some(false)
         || !crate::analysis::classify::owner_unreferenced_in_workspace(owner_fn, index)
+        || !is_item_level_and_returns_a_value(owner_fn, index)
     {
         return None;
     }

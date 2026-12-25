@@ -3175,18 +3175,7 @@ impl ClassifiedProbeEvidence {
         // source naming them (`main`, build scripts, binary targets) and for
         // owners the stricter unreferenced check does not admit.
         let entry_point = context.unmounted_build_script
-            || context
-                .probe
-                .location
-                .file
-                .file_name()
-                .is_some_and(|name| name == "build.rs")
-            || context
-                .probe
-                .location
-                .file
-                .components()
-                .any(|part| part.as_os_str() == "bin");
+            || crate::analysis::classify::file_is_a_program_entry(&context.probe.location.file);
         // The claim is workspace-wide, so it needs an index that spans the
         // workspace: a mode that indexed only changed files may have left the
         // caller out.

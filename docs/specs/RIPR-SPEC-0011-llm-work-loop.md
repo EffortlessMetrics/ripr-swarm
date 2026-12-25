@@ -905,7 +905,10 @@ changed plain return value of an owner that
 - a struct literal, a generic or opaque return type, or a non-plain `Drop` type;
 - a function that declares no returned value (`()`, `!` or none);
 - a tail that names a panic, an exit or an abort, or an `Err`, by a whole word;
-- a function written inside another function's body, also through an `impl`.
+- a function written inside a block: another function's body, also through an
+  `impl`, or a `const` initializer;
+- a function in a build script or under a `bin` directory, which `check` never
+  calls unreferenced.
 
 A match arm or error variant of such an owner stays no-start for its own
 reasons. A `fn r#name` is named by `name` as well as `r#name`.
@@ -919,9 +922,10 @@ did not read can leave the seam undecided, and then `check` names that refusal
 instead of printing a command that refuses. That read spends the check time
 budget; when it runs out, `check` says so and offers no start.
 
-The default check leaves a workspace member that does not depend on the changed
-one out of its index, and then does not say nothing calls the function. That
-narrower reading does not refuse a start whose seam carries the fact from the
+`check` can index fewer files than the whole workspace (its default run leaves
+out a member that does not depend on the changed one; `--mode instant` reads
+less still), and then does not say nothing calls the function. That narrower
+reading does not refuse a start whose seam carries the fact from the
 whole-workspace inventory, so the command `ripr pilot` prints is accepted.
 
 ## Amendment (#12867): no start whose handoff card cannot be produced

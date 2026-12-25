@@ -1168,8 +1168,9 @@ pub(crate) fn bound_no_path_start_refusal<'a>(
 
 /// Whether the seam inventory, which reads the whole workspace, found that
 /// nothing calls the changed function whose return value this is (#20755),
-/// while `check` read too few files to say so: its default run leaves out a
-/// workspace member that does not depend on the changed one. The narrower
+/// while `check` indexed too few files to say so: its default run leaves out a
+/// workspace member that does not depend on the changed one, and an instant
+/// run reads less still. The narrower
 /// reading is no reason to refuse the start `ripr pilot` prints for the same
 /// seam. A finding that names its own static limit keeps its veto.
 pub(crate) fn workspace_reads_uncalled_value(
