@@ -2146,7 +2146,7 @@ inputs that give the predicates different results. A distinguishing call, an
 unresolved call path or a rebinding that could execute leaves the existing
 verdict in place (#18203).
 
-A strong call is a boundary witness only when it is not proven to stay away
+A strong call is a boundary witness only when it is not established to stay away
 from the changed condition (#20271). The reader follows the `if` statements to
 the changed line of a function or method that has no decorator other than
 `staticmethod` or `classmethod` and does not run beyond the test calls. A call

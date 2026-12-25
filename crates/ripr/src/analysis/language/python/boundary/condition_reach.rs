@@ -169,7 +169,7 @@ impl<'a> ConditionReach<'a> {
         })
     }
 
-    /// Why `row`'s call is kept off the changed line, when that is proven.
+    /// Why `row`'s call is kept off the changed line, when the reading establishes it.
     pub(in crate::analysis::language::python) fn unreached(
         &self,
         row: &CallRow,
