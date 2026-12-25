@@ -32,8 +32,11 @@ run-name: ${{ format('Focused tests {0} [{1}] {2} ({3}, {4})', github.ref_name, 
 # waiting for the nightly advisory lanes to find it. Those two hosts install
 # the pinned toolchain into the runner's own rustup home and skip the
 # Linux-only disk and swap steps; they find no shard cache, so their build is
-# cold. Keep the selection narrow there: name one package, one leg and a
-# filter.
+# cold. A filter does not shrink the build, only `packages` and `legs` do, so
+# name one package and one leg there. On Windows the selection leaves out the
+# tests that need a real directory deny ACL: Git for Windows bash holds
+# backup and restore privileges that bypass the deny, so they fail closed
+# under it (#10621); the nightly lane runs them from PowerShell.
 #
 # It is manual development evidence only. It is not qualification, it is not a
 # required check, it never saves a cache, and nothing reads its result as merge
@@ -208,7 +211,7 @@ jobs:
           # `--lib` compiles the lib test crate alone. `other` passes no target
           # flag: Cargo refuses `--bins` or `--test` for a package without one.
           TARGETS: ${{ matrix.leg == 'lib' && '--lib' || '' }}
-          LEG_FILTER: ${{ matrix.leg == 'lib' && 'kind(lib)' || 'not kind(lib)' }}
+          LEG_FILTER: ${{ matrix.leg == 'lib' && 'kind(lib)' || 'not kind(lib)' }}${{ runner.os == 'Windows' && ' & not test(/denies_creation|denying_subdirectories|real_unreadable_subtree/)' || '' }}
           # With both legs, a filter may match on one side only, so an empty
           # leg passes and the result job requires that some leg ran a test.
           NEXTEST_NO_TESTS: ${{ inputs.legs == 'both' && 'pass' || 'fail' }}

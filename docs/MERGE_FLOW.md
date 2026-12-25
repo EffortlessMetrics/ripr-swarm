@@ -276,8 +276,9 @@ in any job fails the `Focused tests result` job rather than passing, and that
 job is the one verdict to cite. A change to path handling, line endings,
 process control or a `cfg`-gated branch can run the same selection on a native
 host with `-f 'inputs[runner]=windows-latest'` or
-`-f 'inputs[runner]=macos-latest'` (#5427). Those builds are cold, so name one
-package, one leg and a narrow filter. Read the run with
+`-f 'inputs[runner]=macos-latest'` (#5427). Those builds are cold, and a
+filter does not shrink a build, so name one package and one leg (`legs=lib`
+for `ripr` unit tests). Read the run with
 `actions/workflows/focused-tests.yml/runs?branch=<branch>` and check that its
 `head_sha` is the head you will enqueue. The branch must contain the workflow
 file, so a branch cut before it landed merges main first. This run is
