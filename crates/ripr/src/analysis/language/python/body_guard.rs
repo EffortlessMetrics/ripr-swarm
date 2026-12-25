@@ -158,6 +158,8 @@ fn read_body_guard(test: &PythonTest) -> Option<BodyGuard> {
         set: Vec::new(),
         presence: false,
         swallowed: 0,
+        swallowed_failed: 0,
+        caught: false,
         guarded: 0,
         unguarded: 0,
         first: None,
@@ -211,6 +213,13 @@ struct Scan<'a> {
     /// one (#19466). It is still an assertion a guard can keep from running,
     /// so `presence` counts it.
     swallowed: usize,
+    /// Depth of the blocks that swallow the `Failed` of `pytest.fail` too: a
+    /// bare `except:`, `except BaseException` or `suppress(BaseException)`.
+    swallowed_failed: usize,
+    /// Whether an unguarded assertion or call that may assert was swallowed:
+    /// a failure the test then raises itself is its check
+    /// (`try: limit(0)` / `except Exception: return` / `pytest.fail(..)`).
+    caught: bool,
     guarded: usize,
     unguarded: usize,
     /// Control, byte offset of the `if` and range of its condition.
@@ -222,6 +231,28 @@ impl Scan<'_> {
         if guarded {
             self.guarded += 1;
         } else if self.presence || self.swallowed == 0 {
+            self.unguarded += 1;
+        } else {
+            self.caught = true;
+        }
+    }
+
+    /// Count a statement that fails the test by itself, when it follows a
+    /// swallowed call: `pytest.raises` written by hand. `except Exception`
+    /// does not catch the `Failed` that `pytest.fail` raises, but it does
+    /// catch the `AssertionError` of `raise` and `self.fail`.
+    fn count_failure(&mut self, statement: &Stmt, guarded: bool) {
+        let stands = match statement {
+            Stmt::Raise(_) => self.swallowed == 0 && asserts_here(statement),
+            Stmt::Expr(expr) => match expr.value.as_ref() {
+                Expr::Call(call) if is_pytest_fail(call, self.imports) => {
+                    self.swallowed_failed == 0
+                }
+                _ => false,
+            },
+            _ => false,
+        };
+        if self.caught && stands && !guarded {
             self.unguarded += 1;
         }
     }
@@ -235,7 +266,13 @@ impl Scan<'_> {
     }
 
     fn statements(&mut self, statements: &[Stmt], mut guarded: bool, top: bool) {
+        let mut left = false;
         for statement in statements {
+            // Nothing after a plain `return` or skip runs.
+            if !left {
+                self.count_failure(statement, guarded);
+            }
+            left |= exits_quietly(statement);
             match statement {
                 Stmt::Assert(_) => self.count(guarded),
                 Stmt::Expr(expr) => {
@@ -318,17 +355,13 @@ impl Scan<'_> {
         finalbody: &[Stmt],
         guarded: bool,
     ) {
-        let swallows = handlers_swallow_assertion(handlers);
-        if swallows {
-            self.swallowed += 1;
-        }
+        let swallows = usize::from(handlers_swallow_assertion(handlers));
+        let swallows_failed = usize::from(handlers_catch_failed(handlers));
+        self.swallowed += swallows;
+        self.swallowed_failed += swallows_failed;
         self.statements(body, guarded, false);
-        if swallows {
-            self.swallowed -= 1;
-        }
-        if swallows && hand_written_raises(body, handlers, orelse) {
-            self.count(guarded);
-        }
+        self.swallowed -= swallows;
+        self.swallowed_failed -= swallows_failed;
         for handler in handlers {
             let ast::ExceptHandler::ExceptHandler(handler) = handler;
             self.arm(&handler.body, guarded);
@@ -343,9 +376,15 @@ impl Scan<'_> {
         if items.iter().any(|item| context_asserts(&item.context_expr)) {
             self.count(guarded);
         }
-        let swallows = items
-            .iter()
-            .any(|item| swallows_failure(&item.context_expr, self.imports));
+        let swallows = usize::from(
+            items
+                .iter()
+                .any(|item| swallows_failure(&item.context_expr, self.imports)),
+        );
+        let swallows_failed = usize::from(items.iter().any(|item| {
+            suppressed(&item.context_expr, self.imports)
+                .is_some_and(|args| args.iter().any(catches_everything))
+        }));
         let mark = self.set.len();
         for item in items {
             if let Expr::Call(call) = &item.context_expr {
@@ -358,23 +397,11 @@ impl Scan<'_> {
                 written_names(target, self.imports, &mut self.set);
             }
         }
-        if swallows {
-            self.swallowed += 1;
-        }
+        self.swallowed += swallows;
+        self.swallowed_failed += swallows_failed;
         self.statements(body, guarded, false);
-        if swallows {
-            self.swallowed -= 1;
-            // `suppress(Exception)` lets the `Failed` of `pytest.fail` through.
-            if shows_assertion(body)
-                && reaches_failure(body, true)
-                && !items.iter().any(|item| {
-                    suppressed(&item.context_expr, self.imports)
-                        .is_some_and(|args| args.iter().any(catches_everything))
-                })
-            {
-                self.count(guarded);
-            }
-        }
+        self.swallowed -= swallows;
+        self.swallowed_failed -= swallows_failed;
         // The items' patches are undone when the block ends; what the body
         // sets (`monkeypatch.setenv`) holds.
         self.set.drain(mark..mark + patches);
@@ -552,6 +579,8 @@ impl Scan<'_> {
             set: std::mem::take(set),
             presence: true,
             swallowed: 0,
+            swallowed_failed: 0,
+            caught: false,
             guarded: 0,
             unguarded: 0,
             first: None,
@@ -786,7 +815,7 @@ fn fails_test(call: &ast::ExprCall) -> bool {
 /// Whether the first `except` that catches an `AssertionError` (bare,
 /// `AssertionError`, `Exception`, `BaseException`, or a tuple holding one; a
 /// later one never sees it) does nothing but
-/// pass, return, skip or print: the assertions of its `try` body cannot fail
+/// pass, return, skip, print or warn: the assertions of its `try` body cannot fail
 /// the test. A handler that does anything else (`raise`, `tools.fail(..)`,
 /// `error = caught`, `continue`) may fail it now or later, so it keeps the
 /// earlier reading (#19466).
@@ -813,22 +842,45 @@ fn handlers_swallow_assertion(handlers: &[ast::ExceptHandler]) -> bool {
         .is_some_and(|handler| handler.body.iter().all(does_nothing))
 }
 
-/// `pytest.raises` written by hand: `try: limit(0)` / `except Exception:
+/// `pytest.raises` written by hand in an `if` arm: `try: limit(0)` / `except Exception:
 /// pass` / `else: pytest.fail(..)`, or the failure as the `try` body's last
 /// step. The handlers do not watch the `else`, and `except Exception` does not
 /// catch the `Failed` that `pytest.fail` raises, so the failure stands. The
 /// body must call something that may be the code under test.
 fn hand_written_raises(body: &[Stmt], handlers: &[ast::ExceptHandler], orelse: &[Stmt]) -> bool {
-    let catches_failed = handlers.iter().any(|handler| {
+    (reaches_failure(orelse, false)
+        || (!handlers_catch_failed(handlers) && reaches_failure(body, true)))
+        && shows_assertion(body)
+}
+
+/// Whether a handler catches the `Failed` of `pytest.fail`.
+fn handlers_catch_failed(handlers: &[ast::ExceptHandler]) -> bool {
+    handlers.iter().any(|handler| {
         let ast::ExceptHandler::ExceptHandler(handler) = handler;
         match handler.type_.as_deref() {
             None => true,
             Some(Expr::Tuple(tuple)) => tuple.elts.iter().any(catches_everything),
             Some(other) => catches_everything(other),
         }
-    });
-    shows_assertion(body)
-        && (reaches_failure(orelse, false) || (!catches_failed && reaches_failure(body, true)))
+    })
+}
+
+/// `pytest.fail(..)`, through `import pytest as pt` or `from pytest import
+/// fail` too.
+fn is_pytest_fail(call: &ast::ExprCall, imports: &[super::PythonImport]) -> bool {
+    expr_full_name(call.func.as_ref()).is_some_and(|name| {
+        name == "pytest.fail"
+            || imports
+                .iter()
+                .any(|import| match import.source_module.as_str() {
+                    "" => {
+                        import.imported == "pytest"
+                            && name.strip_suffix(".fail") == Some(import.alias.as_str())
+                    }
+                    "pytest" => import.imported == "fail" && import.alias == name,
+                    _ => false,
+                })
+    })
 }
 
 fn catches_everything(expr: &Expr) -> bool {
@@ -1401,12 +1453,12 @@ fn asked_key(condition: &Expr, imports: &[super::PythonImport]) -> Option<AskedK
             match default {
                 // An unset key reads as the value asked for.
                 UnsetReads::Text(text) if text == value => asked(key, equal, value.is_empty()),
-                UnsetReads::Truthy => None,
+                UnsetReads::Unknown => None,
                 _ => asked(key, !equal, false),
             }
         }
         _ => match read_default(condition) {
-            UnsetReads::Truthy => None,
+            UnsetReads::Truthy | UnsetReads::Unknown => None,
             UnsetReads::Text(text) if !text.is_empty() => None,
             _ => asked(keyed_read(condition, imports)??, false, true),
         },
@@ -1420,8 +1472,10 @@ enum UnsetReads {
     Text(String),
     /// `False` or `0`.
     Falsy,
-    /// Anything else, a default the reader cannot name included.
+    /// Another literal, no string.
     Truthy,
+    /// A default that is not a literal.
+    Unknown,
 }
 
 fn read_default(read: &Expr) -> UnsetReads {
@@ -1441,7 +1495,7 @@ fn read_default(read: &Expr) -> UnsetReads {
             ast::Constant::Int(value) if value.to_string() == "0" => UnsetReads::Falsy,
             _ => UnsetReads::Truthy,
         },
-        Some(_) => UnsetReads::Truthy,
+        Some(_) => UnsetReads::Unknown,
     }
 }
 
@@ -1558,6 +1612,8 @@ fn shows_assertion(statements: &[Stmt]) -> bool {
         set: Vec::new(),
         presence: true,
         swallowed: 0,
+        swallowed_failed: 0,
+        caught: false,
         guarded: 0,
         unguarded: 0,
         first: None,

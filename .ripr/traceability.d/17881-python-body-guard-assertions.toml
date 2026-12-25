@@ -10,6 +10,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/body_guard_tests.rs::a_guard_the_test_sets_too_late_or_elsewhere_stays_a_guard",
   "crates/ripr/src/analysis/language/python/body_guard_tests.rs::a_part_of_os_is_not_set_by_an_environment_key",
   "crates/ripr/src/analysis/language/python/body_guard_tests.rs::an_environment_key_is_read_through_every_import_of_os",
+  "crates/ripr/src/analysis/language/python/body_guard_tests.rs::deep_swallowing_blocks_are_read_without_rescanning",
   "crates/ripr/src/analysis/language/python/body_guard_tests.rs::what_the_test_sets_first_or_asserts_on_every_path_keeps_credit",
 ]
 code = [

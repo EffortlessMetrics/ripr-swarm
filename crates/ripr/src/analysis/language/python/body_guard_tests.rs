@@ -417,7 +417,7 @@ fn function_with(params: &str, body: &str) -> String {
 /// #19466: shapes the #18189 reading let through. Each is a guard nothing
 /// in the test sets before it runs, so the test alone does not credit the
 /// edit.
-const MISSED_GUARDS: [(&str, &str, &str, &str); 33] = [
+const MISSED_GUARDS: [(&str, &str, &str, &str); 34] = [
     // 1. A write after the guard does not set what the guard reads.
     (
         "monkeypatch",
@@ -641,6 +641,13 @@ const MISSED_GUARDS: [(&str, &str, &str, &str); 33] = [
         GUARDED_ASSERTIONS,
         "sys.platform == \"plan9\"",
     ),
+    // ... and one after a `return` never runs.
+    (
+        "",
+        "    try:\n        is_adult(None)\n        return\n        pytest.fail(\"no raise\")\n    except Exception:\n        pass\n    if sys.platform == \"plan9\":\n        assert is_adult(17) is False",
+        GUARDED_ASSERTIONS,
+        "sys.platform == \"plan9\"",
+    ),
 ];
 
 #[test]
@@ -719,6 +726,27 @@ fn a_part_of_os_is_not_set_by_an_environment_key() -> Result<(), String> {
         );
         assert_eq!(class_with_tests(&source)?, expected, "{source}");
     }
+    Ok(())
+}
+
+/// The counting scan reads each block once, however deep swallowing blocks
+/// nest (closing review: a rescan per level doubled the time at each one).
+#[test]
+fn deep_swallowing_blocks_are_read_without_rescanning() -> Result<(), String> {
+    let mut body = String::new();
+    for depth in 0..40 {
+        body.push_str(&format!("{}try:\n", "    ".repeat(depth + 1)));
+    }
+    body.push_str(&format!("{}is_adult(None)\n", "    ".repeat(41)));
+    for depth in (0..40).rev() {
+        let indent = "    ".repeat(depth + 1);
+        body.push_str(&format!("{indent}except Exception:\n{indent}    pass\n"));
+    }
+    body.push_str("    if sys.platform == \"plan9\":\n        assert is_adult(18) is True");
+    assert_eq!(
+        guard_of("", &body)?,
+        Some((GUARDED_ASSERTIONS, "sys.platform == \"plan9\"".to_string()))
+    );
     Ok(())
 }
 
@@ -941,6 +969,10 @@ fn what_the_test_sets_first_or_asserts_on_every_path_keeps_credit() -> Result<()
         (
             "",
             "    with contextlib.suppress(Exception):\n        is_adult(None)\n        pytest.fail(\"no raise\")\n    if sys.platform == \"plan9\":\n        assert is_adult(18) is True",
+        ),
+        (
+            "",
+            "    if sys.platform == \"plan9\":\n        assert is_adult(18) is True\n    try:\n        is_adult(None)\n    except Exception:\n        return\n    pytest.fail(\"no raise\")",
         ),
     ] {
         assert_eq!(guard_of(params, body)?, None, "{params}: {body}");
