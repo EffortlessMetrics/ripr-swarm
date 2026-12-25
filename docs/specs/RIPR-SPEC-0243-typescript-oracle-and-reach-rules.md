@@ -1160,6 +1160,20 @@ after `^`. A class payload keeps its reading (`toThrow(RangeError)` reads
 a change that involves one is not read as class-only and keeps the
 ladder's reading.
 
+An object payload of `.rejects.toMatchObject` compares only the fields it
+lists (#20319). When one replaced line edits the arguments of a thrown
+`new X(..)` or `Promise.reject(new X(..))`, the payload credits only when it
+lists a field those arguments can move. For a built-in error class these are
+`message`, `stack` and `cause`. For a class of the same file they are the
+fields its constructor builds from the edited argument: a parameter
+property, an assignment `this.x = ..`, and the arguments of `super(..)`
+followed into the parent. `toMatchObject({ code: "E_BAD" })` with
+`code = "E_BAD"` as a class field stays the same when the message changes and
+reads `broad_error` / weak. A class of another file, a constructor this
+reading does not follow, and a payload with any other matcher keep the
+ladder's reading. When a caller of the owner is tested, a payload that
+lists no moved field reads `static_unknown` instead ("Tested callers").
+
 Every error payload, on any change, also reads `broad_error` / weak when
 the test body names the owner as a whole word but the payload's actual
 argument does not (amended 2026-12-10, #18869; a built-in error instance
