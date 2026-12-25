@@ -360,7 +360,6 @@ mod test_local_literal;
 mod type_checking_block;
 mod type_guard;
 mod uncredited_bool_boundary;
-mod uncredited_membership;
 mod verify_interpreter;
 mod wrapped_call;
 use classify::{PythonNoBehaviorContext, classify_change_with_value_origins};
@@ -433,6 +432,7 @@ mod source_facts;
 mod table_readers;
 mod table_reads;
 mod table_rows;
+mod uncredited_membership;
 mod value_helpers;
 #[cfg(test)]
 use discriminators::{
