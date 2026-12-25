@@ -499,6 +499,8 @@ pub(in crate::analysis::language) use source_utils::is_test_file as is_python_te
 use source_utils::{is_test_file, normalized_path};
 mod callee_patch;
 mod collection_config;
+mod collection_item_filter;
+mod collection_item_keywords;
 mod decorator_guidance;
 mod fixture_substitution;
 mod fixtures;
@@ -1135,6 +1137,12 @@ struct PythonAssertion {
     /// non-exception assertion or a cached fact written before this field.
     #[serde(default)]
     exception_body_end: Option<usize>,
+    /// Literal members of a rule 14 membership check on `str(N.value)` /
+    /// `str(N.exception)` joined after the `with` item (#17436). Credit
+    /// engages only when the changed raise's old message is one member and
+    /// its new message is not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exception_message_membership: Option<Vec<String>>,
     /// How many items the `with` header that holds this exception assertion
     /// lists (`with pytest.raises(E), open(path):` lists two). Another item
     /// runs before the body and can raise the expected error itself
