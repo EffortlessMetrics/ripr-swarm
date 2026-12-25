@@ -520,6 +520,19 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
     })
 }
 
+/// The verify command as a person or agent runs it from the selected root: a
+/// nested project's command (#15302) is wrapped in `(cd -- <dir> && ...)`;
+/// a root-level command is returned unchanged.
+pub(crate) fn rooted_verify_display(cwd: Option<&str>, command: &str) -> String {
+    match cwd {
+        Some(dir) => format!(
+            "(cd -- {} && {command})",
+            crate::agent::loop_commands::shell_arg(dir)
+        ),
+        None => command.to_string(),
+    }
+}
+
 /// The root-relative directory a nested Python project's verify command runs
 /// from: the producer's single `suggested_verify_cwd` line. `None` for a
 /// root-level project, or for a value that is not a plain relative path.
@@ -535,19 +548,6 @@ pub(crate) fn python_nested_verify_cwd(finding: &Finding) -> Option<String> {
             .components()
             .all(|part| matches!(part, Component::Normal(_)));
     (values.next().is_none() && plain).then(|| dir.to_string())
-}
-
-/// The verify command as a person or agent runs it from the selected root: a
-/// nested project's command (#15302) is wrapped in `(cd -- <dir> && ...)`;
-/// a root-level command is returned unchanged.
-pub(crate) fn rooted_verify_display(cwd: Option<&str>, command: &str) -> String {
-    match cwd {
-        Some(dir) => format!(
-            "(cd -- {} && {command})",
-            crate::agent::loop_commands::shell_arg(dir)
-        ),
-        None => command.to_string(),
-    }
 }
 
 /// The producer's repair placement for a weak or reached-but-unnoticed Python
