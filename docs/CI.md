@@ -522,7 +522,10 @@ cancelled or failed lane must fail them, because a skipped required job counts
 as passing. Their lanes call shared reusable workflows, so each
 calling job grants the token scopes the called jobs request. `msrv` names its compiler
 explicitly, because `rust-toolchain.toml` selects the build compiler.
-`source_only_contract.rs` in the `repo-policy` tests holds these three rules.
+`dependency-review` and `Source Promotion Composition` judge a pull request, so
+both fail when dispatched in the source repository instead of reporting a
+context they did not check. `source_only_contract.rs` in the `repo-policy` tests
+holds these rules.
 
 #### Trusted promotion-composition continuity and Dec 2 `pull_request_target` policy
 

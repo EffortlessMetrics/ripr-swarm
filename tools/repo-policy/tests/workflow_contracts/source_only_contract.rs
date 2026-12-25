@@ -156,7 +156,8 @@ fn msrv_is_explicit(text: &str, msrv: &str) -> Result<bool, String> {
         .iter()
         .filter_map(|step| step["run"].as_str())
         .collect::<Vec<_>>();
-    Ok(job["env"]["RUSTUP_TOOLCHAIN"].as_str() == Some(msrv)
+    Ok(!tolerates_failure(job)
+        && job["env"]["RUSTUP_TOOLCHAIN"].as_str() == Some(msrv)
         && commands
             == [format!(
                 "cargo +{msrv} check --locked --workspace --all-targets"
@@ -184,32 +185,60 @@ fn source_msrv_selects_the_declared_minimum_compiler() -> Result<(), String> {
     let implicit = text.replace(&format!("cargo +{msrv} check"), "cargo check");
     assert_ne!(&implicit, text);
     assert!(!msrv_is_explicit(&implicit, &msrv)?);
+    let command = format!("      - run: cargo +{msrv} check");
+    let tolerated = text.replace(
+        &command,
+        &format!("      - continue-on-error: true\n        run: cargo +{msrv} check"),
+    );
+    assert_ne!(&tolerated, text);
+    assert!(!msrv_is_explicit(&tolerated, &msrv)?);
     Ok(())
 }
 
+/// A job or step that tolerates its own failure cannot be a required check.
+fn tolerates_failure(job: &Yaml) -> bool {
+    !job["continue-on-error"].is_badvalue()
+        || job["steps"].as_vec().is_some_and(|steps| {
+            steps
+                .iter()
+                .any(|step| !step["continue-on-error"].is_badvalue())
+        })
+}
+
 /// GitHub reports a skipped required job as passing. An aggregate must run
-/// whatever its lanes did, and must read every lane's result.
+/// whatever its lanes did, read every lane's result, and end on that verdict.
 fn aggregate_fails_closed(text: &str, id: &str) -> Result<bool, String> {
     let workflow = load(text)?;
     let job = &workflow["jobs"][id];
     let needs = job["needs"].as_vec().ok_or(format!("{id} has no needs"))?;
-    let step = &job["steps"][0];
+    let steps = job["steps"].as_vec().ok_or(format!("{id} has no steps"))?;
+    let [step] = steps.as_slice() else {
+        return Ok(false);
+    };
     let environment = step["env"].as_hash().ok_or(format!("{id} reads no lane"))?;
     let script = step["run"].as_str().ok_or(format!("{id} has no script"))?;
     let runs = job["if"]
         .as_str()
-        .is_some_and(|condition| condition.contains("&& (always() && ("));
-    let reads_every_lane = needs.iter().all(|lane| {
-        let result = format!("${{{{ needs.{}.result }}}}", lane.as_str().unwrap_or(""));
-        environment.iter().any(|(name, value)| {
-            value.as_str() == Some(result.as_str())
-                && script.contains(&format!(
-                    "test \"${}\" = success",
-                    name.as_str().unwrap_or("")
-                ))
-        })
-    });
-    Ok(runs && reads_every_lane)
+        .is_some_and(|condition| condition.contains("&& (always() && ("))
+        && step["if"].is_badvalue();
+    let mut echoed = Vec::new();
+    let mut verdict = Vec::new();
+    for lane in needs {
+        let lane = lane.as_str().ok_or("lane must be a string")?;
+        let result = format!("${{{{ needs.{lane}.result }}}}");
+        let Some(name) = environment
+            .iter()
+            .find(|(_, value)| value.as_str() == Some(result.as_str()))
+            .and_then(|(name, _)| name.as_str())
+        else {
+            return Ok(false);
+        };
+        echoed.push(format!("{lane}=${name}"));
+        verdict.push(format!("test \"${name}\" = success"));
+    }
+    // The whole script, so nothing can follow or soften the verdict.
+    let expected = format!("echo \"{}\"\n{}", echoed.join(" "), verdict.join(" && "));
+    Ok(runs && !tolerates_failure(job) && script.trim_end() == expected)
 }
 
 #[test]
@@ -220,10 +249,96 @@ fn source_aggregates_fail_when_a_lane_fails_or_is_cancelled() -> Result<(), Stri
     let unread = text
         .replace("needs.rust-tests.result", "needs.rust-gates.result")
         .replace("test \"$E2E\" = success", "true");
+    let softened = text
+        .replace(
+            "test \"$TESTS\" = success",
+            "test \"$TESTS\" = success || true",
+        )
+        .replace("test \"$E2E\" = success", "test \"$E2E\" = success || true");
+    let tolerated = text
+        .replace(
+            "      - name: Require both source rust lanes\n",
+            "      - name: Require both source rust lanes\n        continue-on-error: true\n",
+        )
+        .replace(
+            "      - name: Require the source VS Code lane\n",
+            "      - name: Require the source VS Code lane\n        continue-on-error: true\n",
+        );
     for id in ["rust", "vscode"] {
         assert!(aggregate_fails_closed(text, id)?, "{id}");
         assert!(!aggregate_fails_closed(&skippable, id)?, "{id} skippable");
         assert!(!aggregate_fails_closed(&unread, id)?, "{id} unread lane");
+        assert!(!aggregate_fails_closed(&softened, id)?, "{id} softened");
+        assert!(!aggregate_fails_closed(&tolerated, id)?, "{id} tolerated");
     }
+    Ok(())
+}
+
+/// GitHub matches a required check by commit and name, not by event. A context
+/// that judges a pull request must therefore fail, not skip or pass, when the
+/// source repository dispatches it.
+fn source_dispatch_is_refused(text: &str, id: &str) -> Result<bool, String> {
+    let workflow = load(text)?;
+    let job = &workflow["jobs"][id];
+    let condition = job["if"].as_str().ok_or(format!("{id} has no guard"))?;
+    // Either the bare repository guard, or a guard whose extra condition admits
+    // the source dispatch so that the refusal below runs.
+    let reached = condition.starts_with("(github.repository == 'EffortlessMetrics/ripr' || ")
+        && (!condition.contains(")) && (")
+            || condition.ends_with(
+                "|| (github.event_name == 'workflow_dispatch' && github.repository == 'EffortlessMetrics/ripr'))",
+            ));
+    let first = &job["steps"][0];
+    let refuses = first["if"].as_str()
+        == Some(
+            "github.event_name == 'workflow_dispatch' && github.repository == 'EffortlessMetrics/ripr'",
+        )
+        && first["run"]
+            .as_str()
+            .is_some_and(|script| script.trim_end().ends_with("\nexit 1"));
+    Ok(reached && refuses && !tolerates_failure(job))
+}
+
+#[test]
+fn source_dispatch_cannot_satisfy_a_pull_request_context() -> Result<(), String> {
+    let texts = workflows()?;
+    for (path, id) in [
+        (
+            ".github/workflows/source-only-promotion-composition.yml",
+            "composition-check",
+        ),
+        (
+            ".github/workflows/source-only-security.yml",
+            "dependency-review",
+        ),
+    ] {
+        let text = texts.get(path).ok_or(format!("{path} is missing"))?;
+        assert!(source_dispatch_is_refused(text, id)?, "{id}");
+        for (from, to) in [
+            ("          exit 1\n", "          exit 0\n"),
+            (
+                "      - name: Refuse a dispatch in the source repository\n",
+                "      - name: Refuse a dispatch in the source repository\n        continue-on-error: true\n",
+            ),
+            (
+                "        if: github.event_name == 'workflow_dispatch' && github.repository == 'EffortlessMetrics/ripr'\n",
+                "        if: github.event_name == 'workflow_dispatch' && inputs.rehearse_in_swarm\n",
+            ),
+        ] {
+            let mutated = text.replace(from, to);
+            assert_ne!(&mutated, text, "{id}: {from}");
+            assert!(!source_dispatch_is_refused(&mutated, id)?, "{id}: {to}");
+        }
+    }
+    // A skipped required job reads as passing, so skipping the dispatch is not
+    // a refusal.
+    let path = ".github/workflows/source-only-security.yml";
+    let text = texts.get(path).ok_or(format!("{path} is missing"))?;
+    let skipped = text.replace(
+        "(github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && github.repository == 'EffortlessMetrics/ripr'))",
+        "(github.event_name == 'pull_request')",
+    );
+    assert_ne!(&skipped, text);
+    assert!(!source_dispatch_is_refused(&skipped, "dependency-review")?);
     Ok(())
 }
