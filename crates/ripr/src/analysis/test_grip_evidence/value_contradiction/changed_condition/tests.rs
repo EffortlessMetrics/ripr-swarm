@@ -1,4 +1,7 @@
-use super::{call_as_written, condition_agrees_at_every_call, owner_calls, sole_changed_condition};
+use super::{
+    call_as_written, condition_agrees_at_every_call, owner_calls, sole_changed_condition,
+    with_early_returns_joined,
+};
 use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
 
 /// The call at which `new` agrees with `old`, the condition of an owner with
@@ -246,4 +249,25 @@ fn a_call_is_named_as_the_test_spells_it() -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+#[test]
+fn leading_early_returns_become_one_expression() {
+    for (written, joined) in [
+        (
+            "fn f(a: i32) -> i32 { if a > 5 { return 0; } if a < 2 { return 1 } a * 2 }",
+            "fn f(a: i32) -> i32 {if a > 5 { 0 } else { if a < 2 { 1 } else {  a * 2  } }}",
+        ),
+        // Another statement, or an `else`, ends the run of early returns.
+        (
+            "fn f(a: i32) -> i32 { log(); if a > 5 { return 0; } a }",
+            "fn f(a: i32) -> i32 { log(); if a > 5 { return 0; } a }",
+        ),
+        (
+            "fn f(a: i32) -> i32 { if a > 5 { log(); return 0; } a }",
+            "fn f(a: i32) -> i32 { if a > 5 { log(); return 0; } a }",
+        ),
+    ] {
+        assert_eq!(with_early_returns_joined(written).as_deref(), Some(joined));
+    }
 }
