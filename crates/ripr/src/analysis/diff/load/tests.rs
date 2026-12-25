@@ -4444,7 +4444,7 @@ fn working_tree_probe_distinguishes_error_from_clean() -> std::io::Result<()> {
         }
     }
     // The public fn still fails closed to false on a probe error.
-    if working_tree_has_tracked_changes(&file) {
+    if working_tree_has_tracked_changes(&file, Some(WORKING_TREE_PROBE_DEADLINE)) {
         return Err(std::io::Error::other(
             "a failed probe must not report tracked changes",
         ));
@@ -4468,7 +4468,7 @@ fn tracked_change_detector_ignores_untracked_only_files() -> std::io::Result<()>
     init_git_repo(&dir, "main")?;
     fs::write(dir.join("scratch.rs"), "fn scratch() {}\n")?;
 
-    if working_tree_has_tracked_changes(&dir) {
+    if working_tree_has_tracked_changes(&dir, Some(WORKING_TREE_PROBE_DEADLINE)) {
         return Err(std::io::Error::other(
             "untracked-only files must not trigger tracked worktree disclosure",
         ));
@@ -4485,7 +4485,7 @@ fn tracked_change_detector_detects_tracked_edit() -> std::io::Result<()> {
     init_git_repo(&dir, "main")?;
     fs::write(dir.join("README"), "changed\n")?;
 
-    if !working_tree_has_tracked_changes(&dir) {
+    if !working_tree_has_tracked_changes(&dir, Some(WORKING_TREE_PROBE_DEADLINE)) {
         return Err(std::io::Error::other(
             "tracked edits must trigger tracked worktree disclosure",
         ));
@@ -4648,7 +4648,7 @@ fn tracked_change_detector_ignores_parent_repo_changes_outside_root() -> std::io
     fs::create_dir_all(&nested)?;
     fs::write(dir.join("README"), "changed outside nested root\n")?;
 
-    if working_tree_has_tracked_changes(&nested) {
+    if working_tree_has_tracked_changes(&nested, Some(WORKING_TREE_PROBE_DEADLINE)) {
         return Err(std::io::Error::other(
             "tracked edits outside the requested root must not trigger tracked worktree disclosure",
         ));
