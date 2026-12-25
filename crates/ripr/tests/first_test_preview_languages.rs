@@ -158,6 +158,14 @@ fn a_project_that_may_hold_tests_keeps_the_ordinary_wording() -> Result<(), Stri
             "checks/fee_checks.py",
             "import unittest\n\n\nclass Checks(unittest.TestCase):\n    pass\n",
         ),
+        (
+            "checks/check_fee.py",
+            "from app.fee import other\n\n\ndef test_other():\n    assert other() == 1\n",
+        ),
+        (
+            "checks/fee_spec.py",
+            "from nose.tools import eq_\n\n\ndef should_add():\n    eq_(1 + 1, 2)\n",
+        ),
     ];
     for extra in python {
         let report = Repo::create(PYTHON, std::slice::from_ref(extra), "app/fee.py")?.report()?;
@@ -177,6 +185,18 @@ fn a_project_that_may_hold_tests_keeps_the_ordinary_wording() -> Result<(), Stri
         (
             "checks/fee.ts",
             "import assert from 'node:assert';\nassert.ok(true);\n",
+        ),
+        (
+            "checks/chai.ts",
+            "import { expect } from \"chai\";\nexpect(1 + 1).to.equal(2);\n",
+        ),
+        (
+            "checks/plain.ts",
+            "import assert from \"assert\";\nassert.equal(1 + 1, 2);\n",
+        ),
+        (
+            "checks/globals.ts",
+            "describe('other', () => { it('adds', () => { expect(1 + 1).toBe(2); }); });\n",
         ),
         (
             "src/check.ts",

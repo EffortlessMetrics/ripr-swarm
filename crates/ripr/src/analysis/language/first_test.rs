@@ -15,6 +15,10 @@ const TEST_LIBRARY_MARKERS: &[&str] = &[
     "unittest",
     "pytest",
     "doctest",
+    "from nose",
+    "import nose",
+    // A module another `python_files` pattern collects.
+    "def test_",
     "hypothesis",
     "from behave",
     "vitest",
@@ -37,6 +41,10 @@ const TEST_LIBRARY_MARKERS: &[&str] = &[
     "\"uvu\"",
     "qunit",
     "QUnit",
+    "'chai'",
+    "\"chai\"",
+    "'assert'",
+    "\"assert\"",
 ];
 
 /// Whether any of the project's own sources may hold a test ripr did not index.
@@ -45,6 +53,11 @@ pub(super) fn sources_may_hold_tests<'a>(sources: impl IntoIterator<Item = &'a s
         TEST_LIBRARY_MARKERS
             .iter()
             .any(|marker| source.contains(marker))
+            // Jest and Vitest globals, in a file another `testMatch` collects.
+            || (source.contains("expect(")
+                && ["describe(", "it(", "test("]
+                    .iter()
+                    .any(|block| source.contains(block)))
     })
 }
 
