@@ -839,22 +839,45 @@ fn has_method_segment(text: &str, name: &str) -> bool {
     })
 }
 
+/// Whether an equality compares a whole object: a braced operand in code
+/// (`Config { retries: 3 }`), or a `format!` operand that renders one with
+/// `Debug` (`format!("{:?}", inv)`), which shows every field a derive prints.
+///
+/// #20707: any other brace inside a string or character literal is text. The
+/// `{}` of a `Display` rendering or an expected string such as `"{1, 2}"`
+/// says nothing about the object behind it, and reading it as one let the
+/// assertion confirm any changed side effect (RIPR-SPEC-0094 Part C).
 pub(super) fn is_whole_object_equality_assertion(line: &str) -> bool {
     if !(line.contains("assert_eq!") || line.contains("assert_ne!")) || !line.contains('{') {
         return false;
     }
-    // Keep the existing whole-object heuristic outside raw literals. Their
-    // contents, including quoted JSON, cannot introduce a struct operand.
-    let mut start = 0;
-    for (open, close, raw) in super::super::mask::string_literal_spans(line) {
-        if raw {
-            if line[start..open].contains('{') {
-                return true;
-            }
-            start = close + 1;
+    let (code, strings) = super::super::mask::mask_with_string_spans(line);
+    code.contains('{')
+        || strings.iter().any(|&(open, close, raw)| {
+            !raw && code[..open].trim_end().ends_with("format!(")
+                && has_debug_placeholder(&line[open + 1..close])
+        })
+}
+
+/// Whether a format string holds a `Debug` placeholder (`{:?}`, `{inv:#?}`).
+/// `{{` is an escaped brace, not a placeholder.
+fn has_debug_placeholder(format: &str) -> bool {
+    let mut rest = format;
+    while let Some(open) = rest.find('{') {
+        rest = &rest[open + 1..];
+        if let Some(escaped) = rest.strip_prefix('{') {
+            rest = escaped;
+            continue;
         }
+        let Some(close) = rest.find('}') else {
+            return false;
+        };
+        if rest[..close].trim_end().ends_with('?') {
+            return true;
+        }
+        rest = &rest[close + 1..];
     }
-    line[start..].contains('{')
+    false
 }
 
 /// RIPR-SPEC-0231 rule 1: `assert_ne!`, `debug_assert_ne!` and any other
