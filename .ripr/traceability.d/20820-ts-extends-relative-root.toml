@@ -1,0 +1,12 @@
+# A followed `extends` base or `references` sibling keeps the root's own
+# spelling, so `.`, `../..` and absolute roots read the same map (#20820).
+[[extend]]
+id = "RIPR-SPEC-0099"
+tests = [
+  "crates/ripr/tests/typescript_monorepo_package_alias.rs::an_extends_chain_resolves_under_every_root_spelling",
+  "crates/ripr/tests/typescript_monorepo_package_alias.rs::a_referenced_sibling_project_resolves_under_a_relative_root",
+  "crates/ripr/tests/typescript_monorepo_package_alias.rs::an_extends_base_outside_a_relative_root_stays_unresolved",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/tsconfig.rs",
+]

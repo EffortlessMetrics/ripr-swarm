@@ -288,14 +288,15 @@ pub(crate) fn manual_python_raw(finding: &Finding) -> Option<String> {
 }
 
 /// Whether `raw` is the producer's unittest display for `qualified` in
-/// `file`, or its Django `manage.py test` spelling of the same label (#18098).
+/// `file`, spelled with PATH `python` or the project venv's interpreter, or its Django `manage.py test` spelling of the same label (#18098).
 fn unittest_style_display_matches(file: &str, qualified: &str, raw: &str) -> bool {
     let Some(unittest) =
         crate::domain::python_unittest_verify_display(file, qualified, cfg!(windows))
     else {
         return false;
     };
-    raw == unittest
+    let label = crate::domain::python_unittest_verify_label;
+    (label(raw).is_some() && label(raw) == label(&unittest))
         || crate::domain::python_django_manage_test_display(&unittest).as_deref() == Some(raw)
 }
 
@@ -570,6 +571,16 @@ pub(crate) fn rooted_verify_display(cwd: Option<&str>, command: &str) -> String 
         ),
         None => command.to_string(),
     }
+}
+
+/// [`rooted_verify_display`] for human text, spelled from the directory `ripr`
+/// ran in: a reader pastes the command there, and a root-relative `cd` fails
+/// inside a package (#20823).
+pub(crate) fn human_verify_display(root: &Path, cwd: Option<&str>, command: &str) -> String {
+    rooted_verify_display(
+        crate::output::path::human_run_dir(root, cwd).as_deref(),
+        command,
+    )
 }
 
 /// The producer's repair placement for a weak or reached-but-unnoticed Python

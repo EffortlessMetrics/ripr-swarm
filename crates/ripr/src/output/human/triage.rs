@@ -631,6 +631,7 @@ pub(crate) fn render_human_triage(
             match triage.selected.and_then(preview_actionability_for) {
                 Some(actionability) if actionability.repair_packet_ready => {
                     out.push_str(&complete_packet_preview_safe_action(
+                        &output.root,
                         triage.selected,
                         &actionability.repair_route,
                         recommend_start,
@@ -2374,6 +2375,7 @@ fn omitted_language_identity(omitted: &[&Finding]) -> Option<String> {
 /// verify command (for example a synthetic Perl packet). Readiness is only
 /// read here, never decided.
 fn complete_packet_preview_safe_action(
+    root: &std::path::Path,
     finding: Option<&Finding>,
     repair_route: &str,
     recommend_repair_start: bool,
@@ -2405,7 +2407,8 @@ fn complete_packet_preview_safe_action(
         return generic();
     };
     // #18019: a nested package's command runs from its package directory.
-    let verify = crate::output::python_repair_card::rooted_verify_display(
+    let verify = crate::output::python_repair_card::human_verify_display(
+        root,
         record.verify_cwd.as_deref(),
         verify,
     );
