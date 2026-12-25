@@ -429,6 +429,22 @@ fn text_the_call_can_get_elsewhere_is_not_credited() -> Result<(), String> {
             "",
             "expect(f(() => \"path\")).toBe(\"path\");",
         ),
+        (
+            "length",
+            "",
+            "path",
+            "v.length",
+            "",
+            "expect(f({ length: \"path\" })).toBe(\"path\");",
+        ),
+        (
+            "exported",
+            "export const box = { n: \"x\" };\n",
+            "path",
+            "box.n",
+            "import { box } from \"../src/f\";\nbox.n = \"path\";",
+            "expect(f(1)).toBe(\"path\");",
+        ),
         // The assertion never runs.
         (
             "dead",
@@ -492,6 +508,12 @@ fn text_only_the_changed_literal_can_give_is_credited() -> Result<(), String> {
             named,
             "out + named(v)",
             "expect(f(\" 1\")).toBe(\"path1\");",
+        ),
+        (
+            "table",
+            "const names: any = { a: \"zz\" };\n",
+            "names[v]",
+            "expect(f(0)).toBe(\"path\");",
         ),
         ("typed", "", "typeof v", "expect(f()).toBe(\"path\");"),
     ] {

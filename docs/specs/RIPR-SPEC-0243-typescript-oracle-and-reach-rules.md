@@ -2914,7 +2914,8 @@ prove its condition costs an abstention or a gap, never a credit.
    the result comes from an import, a class instance, or a function, method or
    syntax form the reader does not list. It is also refused for a method
    owner, a generator, an argument that is not a literal in the assertion, an
-   object or array that an imported function may change, a test that replaces
+   object or array that an imported function may change or that code outside
+   the module can reach (exported, or passed on whole), a test that replaces
    anything (`mock`, `spyOn`, `stubGlobal`), and an assertion that is not a
    plain statement of a test body without branches, early exits or
    assignments. An added or deleted line of a larger edit also needs the same

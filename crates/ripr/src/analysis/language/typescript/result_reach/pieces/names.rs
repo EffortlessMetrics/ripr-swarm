@@ -2,9 +2,9 @@
 
 use super::super::super::*;
 use oxc_ast::ast::{
-    Argument, AssignmentOperator, AssignmentTarget, BindingPattern, ForInStatement, ForOfStatement,
-    ForStatementLeft, FormalParameters, FunctionBody, IfStatement, Program, SimpleAssignmentTarget,
-    UpdateExpression, WhileStatement,
+    Argument, AssignmentOperator, AssignmentTarget, BindingPattern, Declaration, ForInStatement,
+    ForOfStatement, ForStatementLeft, FormalParameters, FunctionBody, IfStatement, Program,
+    SimpleAssignmentTarget, UpdateExpression, WhileStatement,
 };
 use oxc_ast::ast_kind::AstKind;
 use oxc_ast_visit::Visit;
@@ -69,6 +69,10 @@ impl<'a> Function<'a> {
         }
     }
 
+    pub(super) fn start(self) -> usize {
+        self.id() as usize - 1
+    }
+
     /// Never 0, which is the module.
     fn id(self) -> u32 {
         1 + match self {
@@ -117,11 +121,13 @@ pub(super) struct Scope<'a> {
     pub(super) unreadable: bool,
     /// An imported or unknown function gets a value it may change.
     pub(super) hands_out_values: bool,
+    /// Names whose value code outside the module may hold: exported, or used
+    /// other than to read a member.
+    pub(super) shared: BTreeSet<&'a str>,
 }
 
 /// The one function of this name at the top of the module.
-pub(super) fn function_named<'a>(program: &Program<'a>, name: &str) -> Option<Function<'a>> {
-    let module = module_scope(program);
+pub(super) fn function_named<'a>(module: &Scope<'a>, name: &str) -> Option<Function<'a>> {
     if let Some(function) = module.functions.get(name) {
         return (!module.names.contains_key(name)).then_some(*function);
     }
@@ -161,6 +167,12 @@ pub(super) fn module_scope<'a>(program: &Program<'a>) -> Scope<'a> {
             .receivers
             .iter()
             .any(|name| reader.imported.contains(name));
+    let shared = reader
+        .uses
+        .iter()
+        .filter(|(_, (uses, members))| uses > members)
+        .map(|(name, _)| *name);
+    reader.scope.shared.extend(shared);
     // A function that assigns a module variable may put anything there.
     for name in std::mem::take(&mut reader.assigned_inside) {
         if let Some(sources) = reader.scope.names.get_mut(name) {
@@ -223,6 +235,8 @@ struct Names<'a> {
     /// name in front of the method.
     called: BTreeSet<&'a str>,
     receivers: BTreeSet<&'a str>,
+    /// How often each name is used, and how often to read a member.
+    uses: BTreeMap<&'a str, (usize, usize)>,
 }
 
 impl<'a> Names<'a> {
@@ -443,6 +457,17 @@ impl<'a> Visit<'a> for Names<'a> {
                 }
                 _ => self.scope.unreadable = true,
             },
+            AstKind::ExportNamedDeclaration(export) => {
+                if let Some(Declaration::VariableDeclaration(declaration)) = &export.declaration {
+                    for declarator in &declaration.declarations {
+                        for name in declarator.id.get_binding_identifiers() {
+                            self.scope.shared.insert(name.name.as_str());
+                        }
+                    }
+                }
+            }
+            AstKind::StaticMemberExpression(member) => self.member_of(&member.object),
+            AstKind::ComputedMemberExpression(member) => self.member_of(&member.object),
             AstKind::UpdateExpression(update) => self.update(update),
             AstKind::ForOfStatement(each) => self.for_of(each),
             AstKind::ForInStatement(each) => self.for_in(each),
@@ -454,8 +479,9 @@ impl<'a> Visit<'a> for Names<'a> {
             AstKind::TaggedTemplateExpression(_) | AstKind::WithStatement(_) => {
                 self.scope.unreadable = true;
             }
-            AstKind::IdentifierReference(name) if name.name == "arguments" => {
-                self.scope.unreadable = true;
+            AstKind::IdentifierReference(name) => {
+                self.scope.unreadable |= name.name == "arguments";
+                self.uses.entry(name.name.as_str()).or_default().0 += 1;
             }
             _ => {}
         }
@@ -493,6 +519,12 @@ impl<'a> Visit<'a> for Names<'a> {
 }
 
 impl<'a> Names<'a> {
+    fn member_of(&mut self, object: &'a Expression<'a>) {
+        if let Expression::Identifier(name) = object.get_inner_expression() {
+            self.uses.entry(name.name.as_str()).or_default().1 += 1;
+        }
+    }
+
     fn update(&mut self, update: &'a UpdateExpression<'a>) {
         if let SimpleAssignmentTarget::AssignmentTargetIdentifier(name) = &update.argument {
             self.assign(name.name.as_str(), Source::Number);

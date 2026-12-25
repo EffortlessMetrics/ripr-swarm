@@ -19,61 +19,81 @@ use std::rc::Rc;
 /// Reads of a larger module stop here.
 const MAX_STEPS: usize = 4_000;
 
-/// Whether `name` of this module can return the expected text for the literal
-/// arguments of the call. `None` when the reader does not know.
+/// A call of the owner in an assertion: its arguments and the expected value,
+/// as the test spells them.
+#[derive(Clone, Debug)]
+pub(super) struct AssertedCall {
+    pub(super) arguments: Vec<String>,
+    pub(super) expected: String,
+}
+
+/// Whether `name` of this module can return the expected text for each call.
+/// `None` when the reader does not know. `lines` holds the lines the function
+/// must start on, when they are known for this version.
 pub(super) fn can_give(
     file: &Path,
     source: &str,
-    name: &str,
-    arguments: &[String],
-    expected: &str,
-) -> Option<bool> {
+    (name, lines): (&str, Option<std::ops::RangeInclusive<usize>>),
+    calls: &[AssertedCall],
+) -> Vec<Option<bool>> {
     let name = name.to_string();
-    let arguments = arguments.to_vec();
-    let expected = expected.to_string();
+    let asserted = calls.to_vec();
     parse_on_worker(file, source, move |file, source, allocator| {
         let kind = source_type_for(file);
         let parsed = Parser::new(allocator, source, kind).parse();
         if parsed.panicked || !parsed.errors.is_empty() {
             return None;
         }
+        let module = Rc::new(names::module_scope(&parsed.program));
+        let function = names::function_named(&module, &name)?;
+        if let Some(lines) = lines {
+            let start = source.get(..function.start())?.matches('\n').count() + 1;
+            if !lines.contains(&start) {
+                return None;
+            }
+        }
+        let owner = Rc::new(scope_of(function, None));
         let literal = |text: &str| {
             Parser::new(allocator, allocator.alloc_str(text), kind)
                 .parse_expression()
                 .ok()
         };
-        let Expression::StringLiteral(expected) = literal(&expected)?.into_inner_expression()
-        else {
-            return None;
+        let read = |call: &AssertedCall| {
+            let Expression::StringLiteral(expected) =
+                literal(&call.expected)?.into_inner_expression()
+            else {
+                return None;
+            };
+            let arguments: Vec<Expression<'_>> = call
+                .arguments
+                .iter()
+                .map(|argument| literal(argument))
+                .collect::<Option<_>>()?;
+            let mut reader = Reader {
+                module: Rc::clone(&module),
+                owner: Rc::clone(&owner),
+                arguments: &arguments,
+                result: Pieces::default(),
+                seen: BTreeSet::new(),
+                containers: false,
+                steps: 0,
+            };
+            // Every argument must be a literal, also one that no text comes
+            // from: a function handed in could do anything.
+            for argument in &arguments {
+                reader.argument(argument, KEYS)?;
+            }
+            reader.result = Pieces::default();
+            reader.seen.clear();
+            reader.containers = false;
+            reader.returns(&owner)?;
+            Some(reader.result.can_spell(&expected.value))
         };
-        let arguments: Vec<Expression<'_>> = arguments
-            .iter()
-            .map(|argument| literal(argument))
-            .collect::<Option<_>>()?;
-        let function = names::function_named(&parsed.program, &name)?;
-        let mut reader = Reader {
-            module: Rc::new(names::module_scope(&parsed.program)),
-            owner: Rc::new(scope_of(function, None)),
-            arguments: &arguments,
-            result: Pieces::default(),
-            seen: BTreeSet::new(),
-            containers: false,
-            steps: 0,
-        };
-        // Every argument must be a literal, also one that no text comes from:
-        // a function handed in could do anything.
-        for argument in &arguments {
-            reader.argument(argument, KEYS)?;
-        }
-        reader.result = Pieces::default();
-        reader.seen.clear();
-        reader.containers = false;
-        let owner = Rc::clone(&reader.owner);
-        reader.returns(&owner)?;
-        Some(reader.result.can_spell(&expected.value))
+        Some(asserted.iter().map(read).collect())
     })
     .ok()
     .flatten()
+    .unwrap_or_else(|| vec![None; calls.len()])
 }
 
 /// The parts of a result.
@@ -304,7 +324,10 @@ impl<'a> Reader<'_, 'a> {
             Expression::StaticMemberExpression(member) => match member.property.name.as_str() {
                 "constructor" | "prototype" | "__proto__" => return None,
                 "length" => {
-                    self.known(&member.object, scope)?;
+                    // An object may hold anything under this name.
+                    if self.known(&member.object, scope)? {
+                        self.value(&member.object, scope, how)?;
+                    }
                     self.number(how);
                 }
                 _ => {
@@ -402,9 +425,15 @@ impl<'a> Reader<'_, 'a> {
             if scope.unreadable && scope.names.contains_key(name) {
                 return None;
             }
+            let containers = std::mem::take(&mut self.containers);
             for source in scope.names.get(name).into_iter().flatten() {
                 self.source(source, &scope, how)?;
             }
+            // Other code may put anything into an object it can get at.
+            if self.containers && scope.id == 0 && scope.shared.contains(name) {
+                return None;
+            }
+            self.containers |= containers;
             // A name that is only assigned here is declared further out.
             if scope.declared.contains(name) {
                 found = true;
@@ -512,16 +541,17 @@ impl<'a> Reader<'_, 'a> {
         Some(())
     }
 
-    /// Reads a value for what it is made of, without adding its text.
-    fn known(&mut self, expression: &'a Expression<'a>, scope: &Rc<Scope<'a>>) -> Option<()> {
+    /// Reads a value without adding its text: whether an object or array takes
+    /// part in it.
+    fn known(&mut self, expression: &'a Expression<'a>, scope: &Rc<Scope<'a>>) -> Option<bool> {
         let result = std::mem::take(&mut self.result);
         let seen = self.seen.clone();
-        let containers = self.containers;
+        let containers = std::mem::take(&mut self.containers);
         let known = self.value(expression, scope, CUT);
         self.result = result;
         self.seen = seen;
-        self.containers = containers;
-        known
+        let holds = std::mem::replace(&mut self.containers, containers);
+        known.map(|()| holds)
     }
 
     fn call(

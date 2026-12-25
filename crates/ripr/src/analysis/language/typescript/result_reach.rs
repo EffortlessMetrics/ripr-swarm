@@ -66,64 +66,100 @@ pub(super) fn observer(
     }
     // The version without the row, for one row of a larger edit. The edit as
     // a whole must be seen as well: it may have only moved the text.
-    let (whole, without) = match row {
-        Row::Replaced => (None, None),
-        Row::Added(line) => (
-            Some(&versions.new),
-            Some(without_row(&owner.file, &versions.new, line)?),
-        ),
-        Row::Deleted(line) => (
-            Some(&versions.old),
-            Some(without_row(&owner.file, &versions.old, line)?),
-        ),
+    let without = match row {
+        Row::Replaced => None,
+        Row::Added(line) => Some(without_row(&owner.file, &versions.new, line)?),
+        Row::Deleted(line) => Some(without_row(&owner.file, &versions.old, line)?),
     };
-    let seen = |arguments: &[String], expected: &str| {
-        let can_give =
-            |source: &str| pieces::can_give(&owner.file, source, &owner.name, arguments, expected);
-        let differ = |one: &str, other: &str| {
-            can_give(one)
-                .zip(can_give(other))
-                .is_some_and(|(one, other)| one != other)
-        };
-        differ(&versions.old, &versions.new)
-            && match (whole, &without) {
-                (Some(whole), Some(without)) => differ(whole, without),
-                _ => true,
-            }
-    };
-    candidates.iter().position(|candidate| {
-        let test = candidate.test;
-        if !candidate.relation.uses_oracle()
-            || local_identifier_declared_in_test_body(&test.body_text, &owner.name)
-            || ["spyOn", "stubGlobal", "mock"]
-                .iter()
-                .any(|replaces| test.body_text.contains(replaces))
-        {
-            return false;
-        }
-        let receivers =
-            unshadowed_owner_namespace_receivers(test, owner, alias_map, workspace_root);
-        let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
-        test.assertions.iter().any(|assertion| {
-            if assertion.oracle_kind != OracleKind::ExactValue
-                || assertion.oracle_strength.rank() < OracleStrength::Strong.rank()
-                || !strict_primitive_equality(assertion)
-                || assertion.mock_payload.is_some()
-                || assertion.error_payload.is_some()
-            {
-                return false;
-            }
-            let Some(expected) = assertion.expected_value_or_variant.as_deref() else {
-                return false;
-            };
-            let Some(arguments) =
-                ts_observed_owner_call_arguments(test, assertion, &names, owner, &receivers)
-            else {
-                return false;
-            };
-            seen(&arguments, expected) && always_runs(test, assertion, expected)
+    let calls: Vec<(usize, pieces::AssertedCall)> = candidates
+        .iter()
+        .enumerate()
+        .flat_map(|(index, candidate)| {
+            asserted_calls(candidate, owner, alias_map, workspace_root)
+                .into_iter()
+                .map(move |call| (index, call))
         })
-    })
+        .collect();
+    if calls.is_empty() {
+        return None;
+    }
+    let asserted: Vec<pieces::AssertedCall> = calls.iter().map(|(_, call)| call.clone()).collect();
+    let lines = owner.start_line..=owner.end_line;
+    let can_give = |source: &str, lines| {
+        pieces::can_give(&owner.file, source, (&owner.name, lines), &asserted)
+    };
+    let old = can_give(&versions.old, None);
+    let new = can_give(&versions.new, Some(lines));
+    let differ = |index: usize, one: &[Option<bool>], other: &[Option<bool>]| {
+        matches!(
+            (one.get(index), other.get(index)),
+            (Some(Some(one)), Some(Some(other))) if one != other
+        )
+    };
+    let row = without.map(|without| {
+        let whole = if matches!(row, Row::Deleted(_)) {
+            &old
+        } else {
+            &new
+        };
+        (whole, can_give(&without, None))
+    });
+    calls
+        .iter()
+        .enumerate()
+        .find(|(index, _)| {
+            differ(*index, &old, &new)
+                && row
+                    .as_ref()
+                    .is_none_or(|(whole, without)| differ(*index, whole, without))
+        })
+        .map(|(_, (candidate, _))| *candidate)
+}
+
+/// The owner calls whose whole result a test always compares with a text.
+fn asserted_calls(
+    candidate: &TypeScriptRelatedCandidate<'_>,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Vec<pieces::AssertedCall> {
+    let test = candidate.test;
+    if !candidate.relation.uses_oracle()
+        || local_identifier_declared_in_test_body(&test.body_text, &owner.name)
+        || ["spyOn", "stubGlobal", "mock"]
+            .iter()
+            .any(|replaces| test.body_text.contains(replaces))
+    {
+        return Vec::new();
+    }
+    let receivers = unshadowed_owner_namespace_receivers(test, owner, alias_map, workspace_root);
+    let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
+    test.assertions
+        .iter()
+        .filter(|assertion| {
+            assertion.oracle_kind == OracleKind::ExactValue
+                && assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+                && strict_primitive_equality(assertion)
+                && assertion.mock_payload.is_none()
+                && assertion.error_payload.is_none()
+                && assertion
+                    .rendered_call
+                    .as_deref()
+                    .is_none_or(|call| !call.contains(".rejects") && !call.contains(".not"))
+        })
+        .filter_map(|assertion| {
+            let expected = assertion.expected_value_or_variant.clone()?;
+            if !expected.trim_start().starts_with(['"', '\'']) {
+                return None;
+            }
+            let arguments =
+                ts_observed_owner_call_arguments(test, assertion, &names, owner, &receivers)?;
+            always_runs(test, assertion, &expected).then_some(pieces::AssertedCall {
+                arguments,
+                expected,
+            })
+        })
+        .collect()
 }
 
 /// `source` with the row blanked, when the row is a whole statement that
@@ -196,7 +232,11 @@ fn always_runs(test: &TypeScriptTest, assertion: &TypeScriptAssertion, expected:
             else {
                 return false;
             };
-            if !parsed.errors.is_empty() {
+            // `test.fails` passes when the assertion does not.
+            let callee = registration.callee.span();
+            if !parsed.errors.is_empty()
+                || source[callee.start as usize..callee.end as usize].contains(".fail")
+            {
                 return false;
             }
             registration
