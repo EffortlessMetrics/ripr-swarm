@@ -958,7 +958,22 @@ fn a_returned_condition_is_judged_at_the_call() -> Result<(), String> {
 fn an_added_or_dropped_operand_is_judged_at_the_call() -> Result<(), String> {
     let owner = "pub fn f(a: i32, n: i32) -> i32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
     let one_line = "pub fn f(a: i32, n: i32) -> i32 {\n    if COND { 1 } else { 2 }\n}\n";
+    let returned = "pub fn f(a: i32, n: i32) -> bool {\n    COND\n}\n";
     for (owner, old, new, body, exposed) in [
+        (
+            returned,
+            "n > 5",
+            "a > 0 && n > 5",
+            "assert_eq!(app::f(0, 6), false);",
+            true,
+        ),
+        (
+            returned,
+            "n > 5",
+            "a > 0 && n > 5",
+            "assert_eq!(app::f(1, 6), true);",
+            false,
+        ),
         (
             owner,
             "a > 0",
