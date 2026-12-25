@@ -117,7 +117,12 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
             for observed in &file.observed {
                 let before = test.value(observed, &mut old, allocator)?;
                 let after = test.value(observed, &mut new, allocator)?;
-                if !before.same(&after) || (before.has_identity() && !observed.by_content) {
+                let alike = if observed.by_content {
+                    before.same_content(&after)
+                } else {
+                    before.same(&after) && !before.has_identity()
+                };
+                if !alike {
                     return None;
                 }
             }
@@ -175,7 +180,7 @@ impl<'a> Version<'a> {
             run,
             owner,
             name,
-            literals: facts::LineLiterals::read(program, line),
+            literals: facts::LineLiterals::read(program, line, span),
             facts,
         })
     }
@@ -234,16 +239,18 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
             tested.push(call.clone());
         }
     }
-    let mut words = old.literals.words.clone();
-    words.extend(new.literals.words.iter().cloned());
-    let mut numbers = old.literals.numbers.clone();
-    numbers.extend(&new.literals.numbers);
+    let hints = old.literals.joined(&new.literals);
     let mut probes = 0;
     let mut unwritten = false;
     for call in tested {
         let axes: Vec<Vec<Value<'a>>> = call
             .iter()
-            .map(|value| near(value, &words, &numbers))
+            .enumerate()
+            .map(|(at, value)| {
+                let mut axis = near(value, &hints);
+                axis.extend(sharing_a_name(value, &call, at));
+                axis
+            })
             .collect();
         // One argument moved at a time, then two.
         let mut inputs: Vec<Vec<Value<'a>>> = Vec::new();
@@ -280,7 +287,7 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
             ) else {
                 continue;
             };
-            if before.same(&after) {
+            if before.same_content(&after) {
                 continue;
             }
             let written: Option<Vec<String>> = input.iter().map(Value::written).collect();
@@ -299,9 +306,34 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
     unwritten.then_some(None)
 }
 
-/// Values of the same kind near `value`, drawing on the changed line's own
-/// literals.
-fn near<'a>(value: &Value<'a>, words: &[String], numbers: &[f64]) -> Vec<Value<'a>> {
+/// The object `value` with a member that another object argument also has,
+/// so that the order in which the two are merged shows.
+fn sharing_a_name<'a>(value: &Value<'a>, call: &[Value<'a>], at: usize) -> Option<Value<'a>> {
+    let Value::Obj(members) = value else {
+        return None;
+    };
+    let (name, held) = call
+        .iter()
+        .enumerate()
+        .filter(|(other, _)| *other != at)
+        .find_map(|(_, other)| match other {
+            Value::Obj(others) => others
+                .iter()
+                .find(|(name, _)| !members.iter().any(|(known, _)| known == name)),
+            _ => None,
+        })?;
+    let moved = near(held, &facts::LineLiterals::default())
+        .into_iter()
+        .find(|moved| !moved.same(held))?;
+    let mut members = members.to_vec();
+    members.push((name.clone(), moved));
+    Some(Value::Obj(std::rc::Rc::new(members)))
+}
+
+/// Values of the same kind near `value`, drawing on the literals the
+/// file writes, those of the changed line first.
+fn near<'a>(value: &Value<'a>, hints: &facts::LineLiterals) -> Vec<Value<'a>> {
+    let (words, numbers) = (&hints.words, &hints.numbers);
     match value {
         Value::Bool(flag) => vec![Value::Bool(!flag)],
         Value::Num(number) => {
@@ -325,6 +357,20 @@ fn near<'a>(value: &Value<'a>, words: &[String], numbers: &[f64]) -> Vec<Value<'
                     .map(text),
                 );
             }
+            // A text just past each written length.
+            let filler = if string.is_empty() { "a" } else { string };
+            for length in numbers
+                .iter()
+                .filter(|length| (1.0..=200.0).contains(*length))
+            {
+                axis.push(text(
+                    filler
+                        .chars()
+                        .cycle()
+                        .take(*length as usize + 1)
+                        .collect::<String>(),
+                ));
+            }
             axis.extend(
                 [
                     string.to_ascii_uppercase(),
@@ -334,6 +380,7 @@ fn near<'a>(value: &Value<'a>, words: &[String], numbers: &[f64]) -> Vec<Value<'
                     String::new(),
                     "a".to_string(),
                     "A b".to_string(),
+                    "a/b?c=d".to_string(),
                 ]
                 .map(text),
             );
@@ -345,7 +392,7 @@ fn near<'a>(value: &Value<'a>, words: &[String], numbers: &[f64]) -> Vec<Value<'
                 Value::array(Vec::new()),
             ];
             for (at, item) in items.iter().enumerate().take(3) {
-                for moved in near(item, words, numbers) {
+                for moved in near(item, hints) {
                     let mut items = items.to_vec();
                     if let Some(slot) = items.get_mut(at) {
                         *slot = moved.clone();
@@ -353,12 +400,56 @@ fn near<'a>(value: &Value<'a>, words: &[String], numbers: &[f64]) -> Vec<Value<'
                     axis.push(Value::array(items));
                 }
             }
+            // One and two more items, the last one moved.
+            let more = match items.last() {
+                Some(last) => near(last, hints),
+                None => words.iter().filter_map(text).collect(),
+            };
+            for moved in more.into_iter().take(12) {
+                let mut longer = items.to_vec();
+                longer.push(moved);
+                axis.push(Value::array(longer.clone()));
+                longer.extend(items.iter().cloned());
+                axis.push(Value::array(longer));
+            }
+            // One item three lists deep.
+            if items.iter().any(|item| matches!(item, Value::Arr(_))) {
+                let nested =
+                    Value::array(vec![Value::array(vec![Value::array(vec![Value::Num(
+                        1.0,
+                    )])])]);
+                axis.push(nested);
+            }
+            // A list just past each written length.
+            for length in numbers
+                .iter()
+                .filter(|length| (1.0..=64.0).contains(*length))
+            {
+                axis.push(Value::array(
+                    items
+                        .iter()
+                        .cycle()
+                        .take(*length as usize + 1)
+                        .cloned()
+                        .collect(),
+                ));
+            }
             axis
         }
         Value::Obj(members) => {
-            let mut axis = Vec::new();
+            let mut axis = vec![Value::Obj(std::rc::Rc::new(
+                members.iter().rev().cloned().collect(),
+            ))];
+            // A member the code names and the tested object lacks.
+            for name in &hints.names {
+                if !members.iter().any(|(known, _)| known == name) {
+                    let mut members = members.to_vec();
+                    members.push((name.clone(), Value::Num(2.0)));
+                    axis.push(Value::Obj(std::rc::Rc::new(members)));
+                }
+            }
             for (at, (_, member)) in members.iter().enumerate().take(6) {
-                for moved in near(member, words, numbers) {
+                for moved in near(member, hints) {
                     let mut members = members.to_vec();
                     if let Some(slot) = members.get_mut(at) {
                         slot.1 = moved;

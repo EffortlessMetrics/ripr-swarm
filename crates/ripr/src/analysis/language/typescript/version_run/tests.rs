@@ -92,6 +92,23 @@ fn an_expression_has_the_value_javascript_gives_it() {
         (r#"parseInt("12px")"#, "12"),
         (r#"parseInt("-7", 10)"#, "-7"),
         (r#"parseInt("x")"#, "NaN"),
+        (r#"parseInt("ff", 16)"#, "255"),
+        (r#"parseInt("129", 8)"#, "10"),
+        (r#"parseInt("z", 36)"#, "35"),
+        (r#""a,b,c".split(",", 2)"#, r#"["a", "b"]"#),
+        (r#""a,b,c".split(",", 0)"#, "[]"),
+        (r#""abc".split("", 2)"#, r#"["a", "b"]"#),
+        ("[1, [2, [3, [4]]]].flat()", "[1, 2, [3, [4]]]"),
+        ("[1, [2, [3, [4]]]].flat(2)", "[1, 2, 3, [4]]"),
+        ("[1, [2]].flat(0)", "[1, [2]]"),
+        (
+            r#"encodeURIComponent("a b/c?d=e&f'(!)*~-_.")"#,
+            r#""a%20b%2Fc%3Fd%3De%26f'(!)*~-_.""#,
+        ),
+        (
+            r##"encodeURI("a b/c?d=e&f#g[1]%")"##,
+            r##""a%20b/c?d=e&f#g%5B1%5D%25""##,
+        ),
         ("Number.isInteger(5.5)", "false"),
         (r#"Number.isInteger("5")"#, "false"),
         (r#"Number.isNaN("a")"#, "false"),
@@ -182,6 +199,8 @@ fn an_expression_outside_the_model_is_not_read() {
         "((f) => f(f))((f) => f(f))",
         "Object.keys({ 2: 1, 1: 2 })",
         "1 << 2",
+        "parseInt(\"0x1f\", 16)",
+        "parseInt(\"1\", 1)",
         "\"1\" == 1",
     ];
     let read: Vec<&str> = cases
@@ -271,6 +290,54 @@ fn an_unseen_edit_comes_with_a_call_that_tells_the_versions_apart() -> Result<()
         })
     );
     Ok(())
+}
+
+#[test]
+fn an_input_that_tells_the_versions_apart_is_found_near_the_tested_one() -> Result<(), String> {
+    let returned = |given: &str| format!("export function f({given}) {{\n  return @@;\n}}\n");
+    let cases = [
+        (returned("xs: number[]"), "xs.slice(0, 3)", "xs.slice(0, 2)", "f([1])"),
+        (returned("xs: string[]"), "xs.slice().reverse()", "xs.slice()", "f(['a'])"),
+        (returned("xs: number[]"), "xs[xs.length - 1]", "xs[0]", "f([4])"),
+        (returned("s: string"), "s.split(',')", "s.split(',', 2)", "f('a,b')"),
+        (returned("s: string"), "encodeURIComponent(s)", "encodeURI(s)", "f('ab')"),
+        (returned("xs: any[]"), "xs.flat(2)", "xs.flat(1)", "f([1, [2]])"),
+        (returned("o: object"), "Object.keys(o).sort()", "Object.keys(o)", "f({ a: 1, b: 2 })"),
+        (returned("a: object, b: object"), "{ ...a, ...b }", "{ ...b, ...a }", "f({ x: 1 }, { y: 2 })"),
+        // The bound stands on another line, or in a constant of the file.
+        (
+            "export function f(n: number) {\n  let r = 0;\n  while (n > 10) {\n    n -= 10;\n    r += @@;\n  }\n  return r;\n}\n".to_string(),
+            "1",
+            "2",
+            "f(3)",
+        ),
+        (
+            "const N = 100;\nexport function f(s: string) {\n  return @@;\n}\n".to_string(),
+            "s",
+            "s.slice(0, N)",
+            "f('foo')",
+        ),
+    ];
+    for (source, old, new, call) in cases {
+        let test = format!(
+            "import {{ f }} from \"./m\";\nit(\"c\", () => {{ expect({call}).toEqual(0); }});\n"
+        );
+        unseen(&source, old, new, &test, &[call])
+            .ok_or_else(|| format!("{old} to {new} on {call} was not read as unseen"))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn the_order_of_members_counts_only_where_the_code_can_see_it() {
+    let test = "import { f } from \"./m\";\nit(\"c\", () => { expect(f({ b: 2 })).toEqual({ a: 1, b: 2 }); });\n";
+    let source = "export function f(d: object) {\n  return @@;\n}\n";
+    let read = |old: &str, new: &str| unseen(source, old, new, test, &["f({ b: 2 })"]).is_some();
+    assert!(read("({ ...d, a: 1 })", "({ a: 1, ...d })"));
+    assert!(!read(
+        "Object.keys({ ...d, a: 1 })",
+        "Object.keys({ a: 1, ...d })"
+    ));
 }
 
 #[test]

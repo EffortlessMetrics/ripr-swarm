@@ -36,7 +36,7 @@ pub(super) enum Value<'a> {
 }
 
 /// The built-ins read by name; anything else unbound is not read.
-const BUILTINS: [&str; 27] = [
+const BUILTINS: [&str; 29] = [
     "Math",
     "Math.min",
     "Math.max",
@@ -64,6 +64,8 @@ const BUILTINS: [&str; 27] = [
     "isNaN",
     "isFinite",
     "parseInt",
+    "encodeURI",
+    "encodeURIComponent",
 ];
 
 pub(super) fn builtin(path: &str) -> Option<&'static str> {
@@ -184,6 +186,25 @@ impl<'a> Value<'a> {
             (Value::Promise(a), Value::Promise(b)) => a.same(b),
             (Value::Builtin(a), Value::Builtin(b)) => a == b,
             _ => false,
+        }
+    }
+
+    /// The same value for a matcher that compares content: the order in
+    /// which an object got its members does not count.
+    pub(super) fn same_content(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Value::Arr(a), Value::Arr(b)) => {
+                a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| a.same_content(b))
+            }
+            (Value::Obj(a), Value::Obj(b)) => {
+                a.len() == b.len()
+                    && a.iter().all(|(name, a)| {
+                        b.iter()
+                            .any(|(other, b)| name == other && a.same_content(b))
+                    })
+            }
+            (Value::Promise(a), Value::Promise(b)) => a.same_content(b),
+            _ => self.same(other),
         }
     }
 

@@ -243,17 +243,47 @@ impl<'a> Visit<'a> for FileFacts {
 pub(super) struct LineLiterals {
     pub(super) words: Vec<String>,
     pub(super) numbers: Vec<f64>,
+    /// Member names of the object literals the code writes.
+    pub(super) names: Vec<String>,
     line: Range<u32>,
+    /// How many words and numbers may be held so far.
+    limits: (usize, usize),
 }
 
 impl LineLiterals {
-    pub(super) fn read(program: &Program<'_>, line: &Range<u32>) -> Self {
-        let mut literals = Self {
-            line: line.clone(),
-            ..Self::default()
-        };
-        literals.visit_program(program);
+    /// The literals of the changed line, then of the owner, then of the
+    /// file: a loop bound or a named limit often stands on another line.
+    pub(super) fn read(program: &Program<'_>, line: &Range<u32>, owner: oxc_span::Span) -> Self {
+        let mut literals = Self::default();
+        for (range, words, numbers) in [
+            (line.clone(), 6, 4),
+            (owner.start..owner.end, 8, 7),
+            (0..u32::MAX, 8, 10),
+        ] {
+            literals.line = range;
+            literals.limits = (words, numbers);
+            literals.visit_program(program);
+        }
         literals
+    }
+
+    /// The literals of both versions.
+    pub(super) fn joined(&self, other: &Self) -> Self {
+        fn merged<T: Clone + PartialEq>(first: &[T], second: &[T]) -> Vec<T> {
+            let mut all = first.to_vec();
+            for item in second {
+                if !all.contains(item) {
+                    all.push(item.clone());
+                }
+            }
+            all
+        }
+        Self {
+            words: merged(&self.words, &other.words),
+            numbers: merged(&self.numbers, &other.numbers),
+            names: merged(&self.names, &other.names),
+            ..Self::default()
+        }
     }
 
     fn holds(&self, span: oxc_span::Span) -> bool {
@@ -261,7 +291,9 @@ impl LineLiterals {
     }
 
     fn word(&mut self, word: &str) {
-        if !word.is_empty() && self.words.len() < 6 && !self.words.iter().any(|known| known == word)
+        if !word.is_empty()
+            && self.words.len() < self.limits.0
+            && !self.words.iter().any(|known| known == word)
         {
             self.words.push(word.to_string());
         }
@@ -269,6 +301,17 @@ impl LineLiterals {
 }
 
 impl<'a> Visit<'a> for LineLiterals {
+    fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
+        if let PropertyKey::StaticIdentifier(name) = &property.key
+            && self.holds(name.span)
+            && self.names.len() < self.limits.0
+            && !self.names.iter().any(|known| known == name.name.as_str())
+        {
+            self.names.push(name.name.to_string());
+        }
+        walk::walk_object_property(self, property);
+    }
+
     fn visit_string_literal(&mut self, literal: &StringLiteral<'a>) {
         if self.holds(literal.span) {
             self.word(literal.value.as_str());
@@ -276,7 +319,10 @@ impl<'a> Visit<'a> for LineLiterals {
     }
 
     fn visit_numeric_literal(&mut self, literal: &NumericLiteral<'a>) {
-        if self.holds(literal.span) && self.numbers.len() < 4 {
+        if self.holds(literal.span)
+            && self.numbers.len() < self.limits.1
+            && !self.numbers.contains(&literal.value)
+        {
             self.numbers.push(literal.value);
         }
     }

@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: more edits that no tested input can show stop reading `exposed`: a changed `slice` bound, `split` limit, `flat` depth or `parseInt` radix, a dropped `reverse` or key `sort`, the first item read instead of the last (#20844), two object spreads that trade places (#20923), a loop body the test never enters (#20887), and a cut at a limit named by a constant (#20812).

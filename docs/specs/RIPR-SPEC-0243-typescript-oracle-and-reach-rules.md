@@ -4029,8 +4029,15 @@ write. The finding reads `weakly_exposed` when all of these hold:
   beside the exact one included, and the expression it observes has the same
   value on both versions;
 - at least one of them calls the owner;
-- some input near a tested one gives different values on the two versions. A
-  rewrite that changes no result finds no such input and keeps its class.
+- some input near a tested one gives different values on the two versions.
+  Nearby inputs draw on the literals of the changed line, then of the
+  function and the file, and include longer and deeper lists, texts just past
+  a written length, and objects with their members in another order (#20844,
+  #20887, #20812, #20923). A rewrite that changes no result finds no such
+  input and keeps its class.
+
+Under a matcher that compares content, the order in which an object got its
+members does not count; where the code reads that order, it does.
 
 `expect(f("abc")).toBe(false)` for a list that gains `"c"`,
 `expect(pick(5, false)).toBe(false)` for `x > 5 && enabled` made

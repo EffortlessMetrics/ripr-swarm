@@ -141,10 +141,17 @@ pub(super) fn string_method<'a>(
             })
         }
         "split" => {
-            if args.len() > 1 {
-                return None;
-            }
-            let parts: Vec<String> = match args.first() {
+            let limit = match args.get(1) {
+                None | Some(Value::Undefined) => ITEM_LIMIT + 1,
+                Some(_) => {
+                    let limit = number_at(args, 1)?;
+                    if !(0.0..=1e6).contains(&limit) {
+                        return None;
+                    }
+                    limit as usize
+                }
+            };
+            let mut parts: Vec<String> = match args.first() {
                 None | Some(Value::Undefined) => vec![value.to_string()],
                 Some(Value::Str(separator)) if separator.is_empty() => {
                     value.chars().map(String::from).collect()
@@ -172,6 +179,7 @@ pub(super) fn string_method<'a>(
                 }
                 Some(_) => return None,
             };
+            parts.truncate(limit);
             if parts.len() > ITEM_LIMIT {
                 return None;
             }
@@ -391,9 +399,30 @@ pub(super) fn array_method<'a>(
             }
             (joined.len() <= ITEM_LIMIT).then(|| Value::array(joined))
         }
+        "flat" => {
+            let depth = if args.is_empty() {
+                1.0
+            } else {
+                number_at(args, 0)?
+            };
+            let mut out = Vec::new();
+            flatten(items, depth, &mut out);
+            (out.len() <= ITEM_LIMIT).then(|| Value::array(out))
+        }
         "toReversed" => Some(Value::array(items.iter().rev().cloned().collect())),
         "toSorted" => sorted(run, items, args),
         _ => None,
+    }
+}
+
+fn flatten<'a>(items: &[Value<'a>], depth: f64, out: &mut Vec<Value<'a>>) {
+    for item in items {
+        match item {
+            Value::Arr(inner) if depth >= 1.0 && out.len() <= ITEM_LIMIT => {
+                flatten(inner, depth - 1.0, out);
+            }
+            other => out.push(other.clone()),
+        }
     }
 }
 
@@ -524,7 +553,9 @@ pub(super) fn call_builtin<'a>(path: &str, args: &[Value<'a>]) -> Option<Value<'
         "parseInt" | "Number.parseInt" => {
             let radix = match args.get(1) {
                 None | Some(Value::Undefined) => None,
-                Some(Value::Num(radix)) if *radix == 10.0 => Some(10),
+                Some(Value::Num(radix)) if (2.0..=36.0).contains(radix) && radix.fract() == 0.0 => {
+                    Some(*radix as u32)
+                }
                 Some(_) => return None,
             };
             let shown = first.to_text()?;
@@ -533,17 +564,45 @@ pub(super) fn call_builtin<'a>(path: &str, args: &[Value<'a>]) -> Option<Value<'
                 Some(rest) => (-1.0, rest),
                 None => (1.0, shown.strip_prefix('+').unwrap_or(shown)),
             };
-            if radix.is_none() && (digits.starts_with("0x") || digits.starts_with("0X")) {
+            if radix.is_none_or(|radix| radix == 16)
+                && (digits.starts_with("0x") || digits.starts_with("0X"))
+            {
                 return None;
             }
+            let radix = radix.unwrap_or(10);
             let end = digits
-                .bytes()
-                .position(|byte| !byte.is_ascii_digit())
+                .chars()
+                .position(|digit| !digit.is_digit(radix))
                 .unwrap_or(digits.len());
-            if end == 0 {
-                return Some(Value::Num(f64::NAN));
+            let digits = digits.get(..end)?;
+            Some(Value::Num(if digits.is_empty() {
+                f64::NAN
+            } else if radix == 10 {
+                sign * digits.parse::<f64>().ok()?
+            } else {
+                // Exact below 2^53 only.
+                let whole = u64::from_str_radix(digits, radix).ok()?;
+                if whole > 1 << 53 {
+                    return None;
+                }
+                sign * whole as f64
+            }))
+        }
+        "encodeURI" | "encodeURIComponent" => {
+            let plain = if path == "encodeURI" {
+                "-_.!~*'();/?:@&=+$,#"
+            } else {
+                "-_.!~*'()"
+            };
+            let mut out = String::new();
+            for letter in first.to_text()?.chars() {
+                if letter.is_ascii_alphanumeric() || plain.contains(letter) {
+                    out.push(letter);
+                } else {
+                    out.push_str(&format!("%{:02X}", u32::from(letter)));
+                }
             }
-            Some(Value::Num(sign * digits.get(..end)?.parse::<f64>().ok()?))
+            text(out)
         }
         "String" => {
             if args.is_empty() {

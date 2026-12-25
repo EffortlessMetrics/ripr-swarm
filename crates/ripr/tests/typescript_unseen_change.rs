@@ -329,6 +329,102 @@ const FILTER: Edit = Edit {
     new: ">",
 };
 
+/// A `slice` bound.
+const SLICE_BOUND: Edit = Edit {
+    source: r#"export function f(xs: any[]) {
+  return @@;
+}
+"#,
+    old: "xs.slice(0, 3)",
+    new: "xs.slice(0, 2)",
+};
+
+/// The last item replaced by the first.
+const LAST_ITEM: Edit = Edit {
+    source: r#"export function f(xs: any[]) {
+  return @@;
+}
+"#,
+    old: "xs[xs.length - 1]",
+    new: "xs[0]",
+};
+
+/// A `split` gains a limit.
+const SPLIT_LIMIT: Edit = Edit {
+    source: r#"export function f(s: string) {
+  return @@;
+}
+"#,
+    old: "s.split(',')",
+    new: "s.split(',', 2)",
+};
+
+/// Another `parseInt` radix.
+const RADIX: Edit = Edit {
+    source: r#"export function f(s: string) {
+  return @@;
+}
+"#,
+    old: "parseInt(s, 10)",
+    new: "parseInt(s, 16)",
+};
+
+/// A `flat` depth.
+const DEPTH: Edit = Edit {
+    source: r#"export function f(xs: any[]) {
+  return @@;
+}
+"#,
+    old: "xs.flat(2)",
+    new: "xs.flat(1)",
+};
+
+/// A dropped `sort` of the keys.
+const KEY_ORDER: Edit = Edit {
+    source: r#"export function f(o: any) {
+  return @@;
+}
+"#,
+    old: "Object.keys(o).sort()",
+    new: "Object.keys(o)",
+};
+
+/// Two spreads trade places.
+const SPREADS: Edit = Edit {
+    source: r#"export function f(a: any, b: any) {
+  return @@;
+}
+"#,
+    old: "{ ...a, ...b }",
+    new: "{ ...b, ...a }",
+};
+
+/// A loop body behind a bound on another line.
+const LOOP_BODY: Edit = Edit {
+    source: r#"export function f(n: number): number {
+  let r = 0;
+  while (n > 10) {
+    n -= 10;
+    r += @@;
+  }
+  return r;
+}
+"#,
+    old: "1",
+    new: "2",
+};
+
+/// A cut at a limit the file names.
+const NAMED_LIMIT: Edit = Edit {
+    source: r#"const N = 100;
+export function f(s: string): string {
+  return @@;
+}
+"#,
+    old: "s",
+    new: "s.slice(0, N)",
+};
+
 /// A Vitest file with `rest` below its imports.
 fn file(rest: &str) -> String {
     format!("import {{ expect, it }} from \"vitest\";\n{rest}")
@@ -855,6 +951,152 @@ it("t", () => { expect(f("1a")).toBe("1A") });
 "#,
             ),
         )],
+        "exposed",
+    )
+}
+
+/// #20844, #20923, #20887, #20812: a longer, deeper or larger input would tell.
+#[test]
+fn a_short_or_plain_input_that_hides_the_edit_earns_no_exact_credit() -> Result<(), String> {
+    assert_class(
+        &[
+            (
+                "a list below both bounds",
+                &SLICE_BOUND,
+                file(
+                    r#"import { f } from "./m";
+it("t", () => { expect(f([1])).toEqual([1]); });
+"#,
+                ),
+            ),
+            (
+                "a list of one item",
+                &LAST_ITEM,
+                file(
+                    r#"import { f } from "./m";
+it("t", () => { expect(f([4])).toBe(4); });
+"#,
+                ),
+            ),
+            (
+                "fewer parts than the limit",
+                &SPLIT_LIMIT,
+                file(
+                    r#"import { f } from "./m";
+it("t", () => { expect(f('a,b')).toEqual(['a', 'b']); });
+"#,
+                ),
+            ),
+            (
+                "a digit alike in both radixes",
+                &RADIX,
+                file(
+                    r#"import { f } from "./m";
+it("t", () => { expect(f('7')).toBe(7); });
+"#,
+                ),
+            ),
+            (
+                "one level of nesting",
+                &DEPTH,
+                file(
+                    r#"import { f } from "./m";
+it("t", () => { expect(f([1, [2]])).toEqual([1, 2]); });
+"#,
+                ),
+            ),
+            (
+                "keys in order",
+                &KEY_ORDER,
+                file(
+                    r#"import { f } from "./m";
+it("t", () => { expect(f({ a: 1, b: 2 })).toEqual(['a', 'b']); });
+"#,
+                ),
+            ),
+            (
+                "no shared key",
+                &SPREADS,
+                file(
+                    r#"import { f } from "./m";
+it("t", () => { expect(f({ x: 1 }, { y: 2 })).toEqual({ x: 1, y: 2 }); });
+"#,
+                ),
+            ),
+            (
+                "a loop not entered",
+                &LOOP_BODY,
+                file(
+                    r#"import { f } from "./m";
+it("t", () => { expect(f(3)).toBe(0); });
+"#,
+                ),
+            ),
+            (
+                "a text below the limit",
+                &NAMED_LIMIT,
+                file(
+                    r#"import { f } from "./m";
+it("t", () => { expect(f('foo')).toBe('foo'); });
+"#,
+                ),
+            ),
+        ],
+        "weakly_exposed",
+    )
+}
+
+/// Controls of the same edits.
+#[test]
+fn an_input_that_shows_the_edit_keeps_its_credit() -> Result<(), String> {
+    assert_class(
+        &[
+            (
+                "a shared key",
+                &SPREADS,
+                file(
+                    r#"import { f } from "./m";
+it("t", () => { expect(f({ x: 1 }, { x: 2 })).toEqual({ x: 2 }); });
+"#,
+                ),
+            ),
+            (
+                "a loop entered once",
+                &LOOP_BODY,
+                file(
+                    r#"import { f } from "./m";
+it("t", () => { expect(f(13)).toBe(1); });
+"#,
+                ),
+            ),
+            (
+                "a list past the bound",
+                &SLICE_BOUND,
+                file(
+                    r#"import { f } from "./m";
+it("t", () => { expect(f([1, 2, 3])).toEqual([1, 2, 3]); });
+"#,
+                ),
+            ),
+            (
+                "two items",
+                &LAST_ITEM,
+                file(
+                    r#"import { f } from "./m";
+it("t", () => { expect(f([3, 4])).toBe(4); });
+"#,
+                ),
+            ),
+            (
+                "two levels of nesting",
+                &DEPTH,
+                file(
+                    r#"import { f } from "./m";
+it("t", () => { expect(f([1, [[2]]])).toEqual([1, 2]); });
+"#,
+                ),
+            ),
+        ],
         "exposed",
     )
 }
