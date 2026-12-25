@@ -19,6 +19,9 @@ fn a_function_handed_on_is_used_otherwise() {
         "from lib import f\n\nclass Box:\n    def low(self):\n        return f(0)\n",
         "import pkg.core\n\nCALLS = [pkg.core.f]\n",
         "import pkg.core\nLOW = pkg.core.f(0)\n",
+        "import pkg.core\n\ndef run(n):\n    return pkg.core.f(n)\n",
+        "import core\n\ndef run(n):\n    return getattr(core, \"f\")(n)\n",
+        "from core import *\n\ndef run(n):\n    return globals()[\"f\"](n)\n",
         "from lib import f\n\n@f\ndef run():\n    pass\n",
         "from lib import f\n\ndef test_low():\n    assert f(0)\n",
         "def broken(:\n    f\n",
@@ -57,6 +60,11 @@ fn a_test_file_that_holds_the_function_may_call_it_by_another_name() {
         ("G = f\n\n\ndef test_f():\n    assert G(0) == 1\n", true),
         (
             "def test_f():\n    for g in (f,):\n        assert g(0) == 1\n",
+            true,
+        ),
+        ("def test_f():\n    assert vars(lib)[\"f\"](0) == 1\n", true),
+        (
+            "def test_f():\n    assert import_module(\"lib\").f(0) == 1\n",
             true,
         ),
         ("def test_f():\n    assert f(0) == 1\n", false),

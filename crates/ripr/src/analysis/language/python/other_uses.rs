@@ -13,7 +13,7 @@ use super::module_parse::parse_module_shared;
 use super::source_utils::is_test_file;
 use super::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
-use rustpython_parser::ast::{self, Expr, Mod, Stmt};
+use rustpython_parser::ast::{self, Constant, Expr, Mod, Stmt};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -57,7 +57,7 @@ fn used_otherwise(file: &Path, source: &str, name: &str, tests: &[PythonTest]) -
                 .any(|test| test.file == file && test.name == function)
     };
     let test_file = is_test_file(file);
-    let mut found = false;
+    let mut found = fetched_as_text(source, &module.body, name);
     visit_statements(&module.body, &mut |stmt| {
         found |= match stmt {
             Stmt::FunctionDef(function) => uncollected(&function.name, &function.body),
@@ -79,7 +79,8 @@ fn used_otherwise(file: &Path, source: &str, name: &str, tests: &[PythonTest]) -
         || if test_file {
             held_in_test_file(&module.body, name)
         } else {
-            module.body.iter().any(|stmt| escapes(stmt, name))
+            calls_through_package(&module.body, name)
+                || module.body.iter().any(|stmt| escapes(stmt, name))
         }
 }
 
@@ -148,6 +149,40 @@ struct Uses {
     /// Whether the statements hold a nested function or `lambda`, which may
     /// run elsewhere.
     nested: bool,
+}
+
+/// Whether the statements call `pkg.core.f(n)`, which the walk does not follow
+/// as it does `core.f(n)`.
+fn calls_through_package(body: &[Stmt], name: &str) -> bool {
+    let mut found = false;
+    visit_exprs_in_statements(body, &mut |part| {
+        found |= matches!(part, Expr::Call(call)
+            if matches!(call.func.as_ref(), Expr::Attribute(method)
+                if method.attr.as_str() == name
+                    && matches!(method.value.as_ref(), Expr::Attribute(_))
+                    && dotted_root(&method.value).is_some_and(|root| !matches!(root, "self" | "cls"))));
+    });
+    found
+}
+
+/// Whether the file may fetch the function by its name as text
+/// (`getattr(core, "f")`, `globals()["f"]`) or from a module it loads by path.
+fn fetched_as_text(source: &str, body: &[Stmt], name: &str) -> bool {
+    if mentions_word(source, "import_module") {
+        return true;
+    }
+    if !["getattr", "attrgetter", "vars", "globals", "__dict__"]
+        .iter()
+        .any(|word| mentions_word(source, word))
+    {
+        return false;
+    }
+    let mut found = false;
+    visit_exprs_in_statements(body, &mut |part| {
+        found |= matches!(part, Expr::Constant(constant)
+            if matches!(&constant.value, Constant::Str(text) if text == name));
+    });
+    found
 }
 
 /// `pkg` of `pkg.core`.
