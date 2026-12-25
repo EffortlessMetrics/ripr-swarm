@@ -817,15 +817,14 @@ pub(crate) fn render_baseline_delta_markdown(report: &BaselineDeltaReport) -> St
             }
             match item.canonical_replacement_candidate.as_deref() {
                 Some(replacement) => out.push_str(&format!(
-                    "  Canonical replacement candidate: {replacement}\n"
+                    "  Canonical replacement candidate: {replacement}\n  Action: review, then run `ripr baseline update --migrate-legacy-identities` or refresh the entry.\n"
                 )),
+                // `--migrate-legacy-identities` keeps an entry without a
+                // replacement as it is, so do not name that command here.
                 None => out.push_str(
-                    "  Canonical replacement candidate: none; refresh or narrow the baseline identity.\n",
+                    "  Canonical replacement candidate: none\n  Action: `--migrate-legacy-identities` cannot replace this entry. Review the gaps on this line, then edit the entry or re-create the baseline with `ripr baseline create --from <current gate-decision> --force`, which resets every entry's owner, reason and review date.\n",
                 ),
             }
-            out.push_str(
-                "  Action: review, then run `ripr baseline update --migrate-legacy-identities` or refresh the entry.\n",
-            );
         }
     }
 

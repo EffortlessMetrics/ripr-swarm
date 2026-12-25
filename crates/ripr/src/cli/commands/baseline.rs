@@ -327,11 +327,12 @@ fn baseline_update(args: &[String]) -> Result<(), String> {
             output::baseline_update::baseline_update_migrated_count(&report)
         );
     }
-    if output::baseline_update::baseline_update_warning_count(&report) > 0 {
-        eprintln!(
-            "Warnings: {}",
-            output::baseline_update::baseline_update_warning_count(&report)
-        );
+    let warnings = output::baseline_update::baseline_update_warnings(&report);
+    if !warnings.is_empty() {
+        eprintln!("Warnings: {}", warnings.len());
+        for warning in warnings {
+            eprintln!("Warning: {warning}");
+        }
     }
     Ok(())
 }
