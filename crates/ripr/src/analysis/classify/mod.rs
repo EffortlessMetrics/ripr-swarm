@@ -27,6 +27,8 @@ mod custom_eq;
 mod decision;
 mod diff_touched;
 mod discarded_owner_value;
+mod display_text_flow;
+pub(in crate::analysis) use display_text_flow::{DisplayTextFlow, evaluate_display_text_flow};
 mod disjunction_boundary;
 pub(in crate::analysis) use disjunction_boundary::seam_boundary_no_call_decides;
 pub(in crate::analysis) mod drafted_boundary;
