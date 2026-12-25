@@ -614,3 +614,43 @@ fn a_git_lfs_pointer_source_is_named_unread_not_analyzed() -> TestResult {
     assert!(lfs_limitation(&json).is_none(), "{json}");
     Ok(())
 }
+
+/// An empty committed range is not an empty `--diff` file (#20513): `diff` and
+/// `pr-evidence` build their own diff, so they name the range and the working
+/// tree route. A caller-supplied empty `--diff` keeps naming `--diff`.
+#[test]
+fn an_empty_git_range_names_the_range_not_a_diff_path() -> TestResult {
+    let root = unique_external_workspace("diff-empty-range")?;
+    let _cleanup = DeclaredHunkScratch(root.clone());
+    fs::create_dir_all(&root)?;
+    super::init_git_fixture_repo(&root)?;
+    let empty = root.join(".git").join("empty.diff");
+    fs::write(&empty, "")?;
+    let empty = empty.to_string_lossy().into_owned();
+    let run = |args: &[&str]| -> TestResult<String> {
+        let output = run_command(env!("CARGO_BIN_EXE_ripr"), Some(&root), args)?;
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert_eq!(output.status.code(), Some(0), "{args:?}: {stderr}");
+        Ok(stderr)
+    };
+    for command in ["diff", "pr-evidence"] {
+        let stderr = run(&[command, "--base", "HEAD"])?;
+        assert!(
+            stderr.contains("the HEAD...HEAD range has no changes, so nothing was analyzed"),
+            "{command}: {stderr}"
+        );
+        assert!(
+            stderr.contains("does not read uncommitted edits"),
+            "{command}: {stderr}"
+        );
+        assert!(stderr.contains("run `ripr check`"), "{command}: {stderr}");
+        assert!(!stderr.contains("--diff"), "{command}: {stderr}");
+    }
+    let stderr = run(&["check", "--diff", &empty])?;
+    assert!(
+        stderr.contains("check that the --diff path points to the diff you meant"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("range has no changes"), "{stderr}");
+    Ok(())
+}
