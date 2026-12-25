@@ -1,0 +1,8 @@
+diff --git a/src/wasm.rs b/src/wasm.rs
+--- a/src/wasm.rs
++++ b/src/wasm.rs
+@@ -1,3 +1,3 @@
+ pub fn shout(text: &str) -> String {
+-    crate::shout(text)
++    String::new()
+ }

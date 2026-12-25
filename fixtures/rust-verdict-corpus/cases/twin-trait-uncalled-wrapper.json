@@ -1,0 +1,50 @@
+{
+  "case_id": "twin-trait-uncalled-wrapper",
+  "subject_id": "authored-twin-trait",
+  "diff": "cases/twin-trait-uncalled-wrapper.diff",
+  "anchor": {
+    "file": "src/lib.rs",
+    "line": 17
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "call_deletion",
+  "test_shape": "uncalled_wrapper_beside_tested_same_name",
+  "hard_case": null,
+  "truth": {
+    "state": "not_discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "cargo test",
+    "toolchain": "rustc 1.100.0 (0ef1bc386 2026-11-09), x86_64-unknown-linux-gnu",
+    "mutants": [
+      {
+        "replacement": "String::new()",
+        "mutated_line": "String::new()",
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "not equivalent: the edited function returns a different value"
+      },
+      {
+        "replacement": "\"A\".to_string()",
+        "mutated_line": "\"A\".to_string()",
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "not equivalent: the edited function returns a different value"
+      },
+      {
+        "replacement": "text.to_string()",
+        "mutated_line": "text.to_string()",
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "not equivalent: the edited function returns a different value"
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "gap",
+    "acceptable_verdicts": [
+      "gap",
+      "limited"
+    ]
+  },
+  "reasoning": "No test calls wrapper::shout; the bare shout(..) in the test binds the crate-root function. The trait method of the same name suffixes the root function's symbol id, which once read it as unplaced and credited its test to the wrapper. Issue #20729."
+}

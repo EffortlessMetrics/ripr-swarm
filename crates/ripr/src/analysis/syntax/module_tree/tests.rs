@@ -323,3 +323,20 @@ fn scan_ignores_non_item_text_and_resolves_raw_identifiers() {
         ]
     );
 }
+
+#[test]
+fn only_a_top_level_item_macro_can_add_a_top_level_module() {
+    for (source, expected) in [
+        ("mod a;\nmod tests { cases!(one); }\n", true),
+        ("cases!(one);\nmod a;\n", false),
+        (
+            "mod a;\nmod tests { include!(concat!(\"x\", \".rs\")); }\n",
+            false,
+        ),
+        ("mod tests { cases!(mod hidden;); }\n", false),
+    ] {
+        let scan = rust_module_tree_scan(source);
+        assert!(!scan.complete, "`{source}`");
+        assert_eq!(scan.root_modules_complete, expected, "`{source}`");
+    }
+}

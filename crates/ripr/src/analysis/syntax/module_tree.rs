@@ -148,6 +148,12 @@ pub(crate) struct RustModuleTreeScan {
     /// local to its function, is not counted. Crate-level module
     /// ownership (`call_identity`) reads this one.
     pub(crate) items_complete: bool,
+    /// Whether the scan saw every module the file can declare at its own
+    /// top level: `items_complete`, or incomplete only for item macros
+    /// inside inline modules, which expand inside the module that holds
+    /// them and so add no top-level name (#20729).
+    #[serde(default)]
+    pub(crate) root_modules_complete: bool,
 }
 
 /// Upper bound on the key text (plus a charge per edge) the scan memo keeps. The cargo pin
@@ -234,7 +240,9 @@ fn scan_module_tree(text: &str) -> RustModuleTreeScan {
         edges: Vec::new(),
         complete: true,
         items_complete: true,
+        root_modules_complete: true,
     };
+    let mut nested_item_macro = false;
     for module in tree.syntax().descendants().filter_map(ast::Module::cast) {
         if module_disabled_in_every_build(module.syntax()) {
             continue;
@@ -382,7 +390,15 @@ fn scan_module_tree(text: &str) -> RustModuleTreeScan {
             {
                 scan.complete = false;
                 if item_position {
-                    scan.items_complete = false;
+                    if macro_call
+                        .syntax()
+                        .parent()
+                        .is_some_and(|parent| parent.kind() == SyntaxKind::ITEM_LIST)
+                    {
+                        nested_item_macro = true;
+                    } else {
+                        scan.items_complete = false;
+                    }
                 }
             }
             continue;
@@ -410,6 +426,10 @@ fn scan_module_tree(text: &str) -> RustModuleTreeScan {
                 }))
     }) {
         scan.complete = false;
+        scan.items_complete = false;
+    }
+    scan.root_modules_complete = scan.items_complete;
+    if nested_item_macro {
         scan.items_complete = false;
     }
     scan

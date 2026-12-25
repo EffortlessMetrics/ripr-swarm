@@ -3971,3 +3971,59 @@ fn the_spelled_call_guard_reads_a_test_file_once() {
         "the second call must reuse the first reading"
     );
 }
+
+/// #20729: a trait method or nested `fn` of a free function's name suffixes
+/// that function's id (`shout#1`). The suffix is not part of its name, so a
+/// bare call bound to it still rules out the wrapper that no test calls, and
+/// a call of the wrapper still rules out the suffixed function.
+#[test]
+fn a_suffixed_twin_keeps_its_module_path() {
+    let lib = "pub trait Shout {\n    fn shout(&self) -> u32;\n}\n\
+        pub fn shout() -> u32 { 1 }\n\
+        pub mod wrapper {\n    pub fn shout() -> u32 { crate::shout() }\n}\n\
+        #[cfg(test)]\nmod tests {\n    use super::*;\n    \
+        #[test]\n    fn calls_root() { assert_eq!(shout(), 1); }\n    \
+        #[test]\n    fn calls_wrapper() { assert_eq!(wrapper::shout(), 1); }\n}\n";
+    let index = index(&[("src/lib.rs", lib)]);
+    assert!(
+        index
+            .functions()
+            .iter()
+            .any(|function| function.id.0.ends_with("src/lib.rs::shout#2")),
+        "the trait method must suffix the free function"
+    );
+    assert_eq!(
+        settle(&index, "::wrapper::shout", "calls_root"),
+        Some(CallTarget::Other)
+    );
+    assert_eq!(
+        settle(&index, "::wrapper::shout", "calls_wrapper"),
+        Some(CallTarget::Owner)
+    );
+    assert_eq!(
+        settle(&index, "src/lib.rs::shout#2", "calls_root"),
+        Some(CallTarget::Owner)
+    );
+    assert_eq!(
+        settle(&index, "src/lib.rs::shout#2", "calls_wrapper"),
+        Some(CallTarget::Other)
+    );
+}
+
+/// #20729: an item macro inside an inline module expands there, so it adds no
+/// crate-root module and the two roots still settle which crate `wasm` is in.
+#[test]
+fn an_item_macro_in_an_inline_module_keeps_the_root_split() {
+    let lib = "mod wasm;\npub fn shout() -> u32 { 1 }\n\
+        #[cfg(test)]\nmod tests {\n    use super::shout;\n    cases!(one);\n    \
+        #[test]\n    fn calls_root() { assert_eq!(shout(), 1); }\n}\n";
+    let index = index(&[
+        ("src/lib.rs", lib),
+        ("src/main.rs", "fn main() {}\n"),
+        ("src/wasm.rs", "pub fn shout() -> u32 { crate::shout() }\n"),
+    ]);
+    assert_eq!(
+        settle(&index, "src/wasm.rs::shout", "calls_root"),
+        Some(CallTarget::Other)
+    );
+}

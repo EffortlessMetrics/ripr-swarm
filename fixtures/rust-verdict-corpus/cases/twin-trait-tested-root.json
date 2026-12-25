@@ -1,0 +1,49 @@
+{
+  "case_id": "twin-trait-tested-root",
+  "subject_id": "authored-twin-trait",
+  "diff": "cases/twin-trait-tested-root.diff",
+  "anchor": {
+    "file": "src/lib.rs",
+    "line": 12
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "return_value",
+  "test_shape": "exact_pin_beside_same_named_trait_method",
+  "hard_case": null,
+  "truth": {
+    "state": "discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "cargo test",
+    "toolchain": "rustc 1.100.0 (0ef1bc386 2026-11-09), x86_64-unknown-linux-gnu",
+    "mutants": [
+      {
+        "replacement": "String::new()",
+        "mutated_line": "String::new()",
+        "outcome": "tests_failed",
+        "failing_test": "tests::shouts_a_word",
+        "equivalence_review": null
+      },
+      {
+        "replacement": "\"B\".to_string()",
+        "mutated_line": "\"B\".to_string()",
+        "outcome": "tests_failed",
+        "failing_test": "tests::shouts_a_word",
+        "equivalence_review": null
+      },
+      {
+        "replacement": "text.to_string()",
+        "mutated_line": "text.to_string()",
+        "outcome": "tests_failed",
+        "failing_test": "tests::shouts_a_word",
+        "equivalence_review": null
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "credited",
+    "acceptable_verdicts": [
+      "credited"
+    ]
+  },
+  "reasoning": "Control for twin-trait-uncalled-wrapper: the test calls the crate-root shout and pins its result, so the same-named trait method and wrapper take no credit from it. Issue #20729."
+}
