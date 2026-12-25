@@ -507,6 +507,15 @@ impl<'a> CompactGripContext<'a> {
     /// directly imported owner (#14508 review). A declaration in an enclosing
     /// module than the import is shadowed by the import, and a sibling inline
     /// module's same-named function is a different name scope.
+    ///
+    /// Defence in depth today (#14570): no valid Rust shape is withheld by
+    /// this answer alone. A declaration in the import's own module is E0255,
+    /// and a declaration in a nested module is already withheld by the
+    /// import-scope filter, because the alias reader does not follow
+    /// `use super::*` into that module. Forcing this to `false` changes no
+    /// test outcome. It becomes the deciding check the day the alias reader
+    /// follows glob imports: a local `fn dt` beside `use super::*` then has
+    /// to stay withheld while the same module without it gains the credit.
     pub(in crate::analysis::test_grip_evidence) fn local_function_shadows_call(
         &self,
         test: &CompactTest<'_>,
