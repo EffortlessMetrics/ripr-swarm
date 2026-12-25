@@ -2359,6 +2359,9 @@ change.
    computed, bound or suffixed pinned value. A float literal such as `15.0`
    is not a `.0` projection. The rule covers the owners
    rule 6 lowers.
+   An owner written on one line
+   (`fn plus(a: T, b: T) -> T { T(a.0 + b.0) }`) reads as the same owner
+   with its tail on its own line does (#19599).
    The `.0` projection of such an owner's call (`owner(..).0`, or `r.0` for
    a `let r = owner(..);` binding) is read through the same gates whether it
    is spelled `assert_eq!(owner(..).0, v)` or as the lone top-level `==` of

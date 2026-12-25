@@ -224,18 +224,33 @@ struct TupleRule6Assert<'a> {
     assertion: &'a OracleFact,
 }
 
-/// The indexed owner body with the probe's changed tail on `changed_line`.
-fn tuple_owner_definition_with_probe_tail(
+/// The indexed owner's text with `tail` in place of the probe's changed tail
+/// on `changed_line`.
+///
+/// A tail on its own line is that whole line. An owner written on one line
+/// (`fn plus(a: T, b: T) -> T { T(a.0 + b.0) }`) keeps its signature and
+/// braces: only the tail inside the line is replaced, and `tail` replaces the
+/// line when it is the whole old item itself (#19599). A tail the line spells
+/// more than once is not placed.
+fn tuple_owner_with_tail(
     owner: &FunctionSummary,
     probe: &Probe,
     changed_line: usize,
-) -> String {
-    let new_line = probe.expression.trim().trim_end_matches(';').trim_end();
-    let mut lines: Vec<&str> = owner.body.lines().collect();
-    if let Some(line) = lines.get_mut(changed_line) {
-        *line = new_line;
-    }
-    lines.join("\n")
+    tail: &str,
+) -> Option<String> {
+    let trimmed = |text: &str| text.trim().trim_end_matches(';').trim_end().to_string();
+    let changed_tail = trimmed(&probe.expression);
+    let mut lines: Vec<String> = owner.body.lines().map(str::to_string).collect();
+    let line = lines.get_mut(changed_line)?;
+    let whole_item = !whole_word_offsets(&mask_comments_and_strings(tail), "fn").is_empty();
+    *line = if whole_item || !line.contains(['{', '}']) {
+        tail.trim_end().to_string()
+    } else if line.matches(&changed_tail).count() == 1 {
+        line.replacen(&changed_tail, &trimmed(tail), 1)
+    } else {
+        return None;
+    };
+    Some(lines.join("\n"))
 }
 
 /// The indexed owner's full text before a tuple-tail probe, when the diff
@@ -253,10 +268,7 @@ fn tuple_owner_before_definition(
         .map(|lines| lines.iter().all(|&line| line == probe_line))
         .unwrap_or(true);
     if sole_tail {
-        let after = tuple_owner_definition_with_probe_tail(owner, probe, changed_line);
-        let mut lines: Vec<&str> = after.lines().collect();
-        *lines.get_mut(changed_line)? = before_tail.trim_end();
-        Some(lines.join("\n"))
+        tuple_owner_with_tail(owner, probe, changed_line, before_tail)
     } else {
         owner_old_body.map(str::to_string)
     }
@@ -6740,7 +6752,7 @@ impl OwnerReturnPin {
                 if path_base_name(self_ty) == Some(type_name)
         );
         let tuple_change = TupleChange {
-            definition: tuple_owner_definition_with_probe_tail(owner, probe, changed_line),
+            definition: tuple_owner_with_tail(owner, probe, changed_line, &probe.expression)?,
             before_definition: tuple_owner_before_definition(
                 owner,
                 probe,
@@ -7111,21 +7123,29 @@ impl OwnerReturnPin {
         let tuple_change = tuple_projection
             .as_deref()
             .zip(probe.before.as_deref())
-            .map(|(type_name, before)| TupleChange {
-                definition: tuple_owner_definition_with_probe_tail(owner, probe, changed_line),
-                before_definition: tuple_owner_before_definition(
-                    owner,
-                    probe,
-                    changed_line,
-                    before,
-                    owner_file_changed_lines,
-                    owner_old_body,
-                ),
-                self_is_type: matches!(
+            .and_then(|(type_name, before)| {
+                let self_is_type = matches!(
                     &owner.item.container,
                     FunctionContainer::Inherent { self_ty } | FunctionContainer::TraitImpl { self_ty, .. }
                         if path_base_name(self_ty) == Some(type_name)
-                ),
+                );
+                Some(TupleChange {
+                    definition: tuple_owner_with_tail(
+                        owner,
+                        probe,
+                        changed_line,
+                        &probe.expression,
+                    )?,
+                    before_definition: tuple_owner_before_definition(
+                        owner,
+                        probe,
+                        changed_line,
+                        before,
+                        owner_file_changed_lines,
+                        owner_old_body,
+                    ),
+                    self_is_type,
+                })
             });
         // #16447 review: the closed reader folds integer arithmetic by the
         // type's spelling, so a file that binds an integer type name

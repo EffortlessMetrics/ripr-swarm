@@ -326,3 +326,34 @@ fn separating_operator_input_stays_exposed() -> Result<(), String> {
     assert_eq!(class, ExposureClass::Exposed, "{class:?}");
     Ok(())
 }
+
+/// #19599: an owner written on one line keeps its signature and braces around
+/// the changed tail, so it reads as its multi-line spelling does.
+#[test]
+fn an_owner_written_on_one_line_reads_its_operands() -> Result<(), String> {
+    let old = "#[derive(Debug, Clone, Copy, PartialEq)]\npub struct Money(pub i64);\n\npub fn plus(a: Money, b: Money) -> Money { Money(a.0 * b.0) }\n";
+    let new = apply_mul_to_plus(old);
+    for (assertion, exposed) in [
+        ("assert_eq!(plus(Money(2), Money(2)), Money(4));", false),
+        ("assert_eq!(plus(Money(2), Money(2)).0, 4);", false),
+        // Neither version returns 99.
+        ("assert_eq!(plus(Money(2), Money(3)), Money(99));", false),
+        ("assert_eq!(plus(Money(2), Money(3)), Money(5));", true),
+        ("assert_eq!(plus(Money(2), Money(3)), Money(6));", true),
+    ] {
+        let tests = test_crate(&format!("#[test]\nfn pinned() {{\n    {assertion}\n}}"));
+        let findings =
+            TempRepo::create(&new, Some(&tests), &whole_file_diff(old, &new)?)?.findings()?;
+        let finding = findings
+            .iter()
+            .find(|finding| plus_probe(&finding.probe))
+            .ok_or_else(|| format!("expected a finding on the changed tail, got {findings:?}"))?;
+        assert_eq!(
+            finding.class == ExposureClass::Exposed,
+            exposed,
+            "{assertion}: {:?}",
+            finding.class
+        );
+    }
+    Ok(())
+}
