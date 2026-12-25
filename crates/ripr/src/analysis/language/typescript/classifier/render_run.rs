@@ -9,6 +9,7 @@
 mod dom;
 mod eval;
 mod library;
+mod names;
 mod quiet;
 mod react;
 mod shared;
