@@ -366,8 +366,7 @@ fn a_call_not_shown_to_raise_keeps_the_witness() -> Result<(), String> {
 /// the same class.
 #[test]
 fn an_earlier_type_error_is_no_witness_for_a_later_raise() -> Result<(), String> {
-    let old =
-        "def f(n, k=1):\n    k += 1\n    if n > 5:\n        raise TypeError('big')\n    return 'small'\n";
+    let old = "def f(n, k=1):\n    k += 1\n    if n > 5:\n        raise TypeError('big')\n    return 'small'\n";
     let new = old.replace("n > 5", "n >= 5");
     refused(
         old,
@@ -382,8 +381,7 @@ fn an_earlier_type_error_is_no_witness_for_a_later_raise() -> Result<(), String>
     )
 }
 
-const ROUTED: &str =
-    "def f(n):\n    if n > 9:\n        return 'huge'\n    elif n > 3:\n        return 'big'\n    return 's'\n";
+const ROUTED: &str = "def f(n):\n    if n > 9:\n        return 'huge'\n    elif n > 3:\n        return 'big'\n    return 's'\n";
 
 /// The gap says no input reaches the arm, so it needs every use of the owner
 /// to be a call it read.

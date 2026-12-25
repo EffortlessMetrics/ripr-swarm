@@ -26,9 +26,7 @@ use super::CallRow;
 use super::setup_side::setup_side_owner_channel;
 use crate::analysis::language::python::arm_activation::{ScalarKind, scalar_kind};
 use crate::analysis::language::python::assertion_selection::PythonAssertionFocus;
-use crate::analysis::language::python::guard_activation::{
-    GuardedArmGap, compare_literal_values,
-};
+use crate::analysis::language::python::guard_activation::{GuardedArmGap, compare_literal_values};
 use crate::analysis::language::python::guard_atoms::guard_condition_holds;
 use crate::analysis::language::python::module_constants::{
     PythonModuleConstant, body_bound_names, visit_exprs_in_statements, visit_statements,
@@ -350,7 +348,11 @@ impl<'a> ConditionReach<'a> {
                 let Stmt::If(found) = stmt else {
                     return Walk::Stop;
                 };
-                if self.line <= self.text.line_for_offset(usize::from(found.test.range().end())) {
+                if self.line
+                    <= self
+                        .text
+                        .line_for_offset(usize::from(found.test.range().end()))
+                {
                     return Walk::Stop;
                 }
                 return match self.test_result(&found.test, row, reads) {
@@ -362,13 +364,9 @@ impl<'a> ConditionReach<'a> {
             let step = match stmt {
                 Stmt::Return(_) | Stmt::Raise(_) => return Walk::Stop,
                 Stmt::AugAssign(assign) => match assign.target.as_ref() {
-                    Expr::Name(name) => self.unsupported(
-                        name.id.as_str(),
-                        &assign.op,
-                        &assign.value,
-                        row,
-                        rebound,
-                    ),
+                    Expr::Name(name) => {
+                        self.unsupported(name.id.as_str(), &assign.op, &assign.value, row, rebound)
+                    }
                     _ => false,
                 },
                 Stmt::Assign(assign) => self.unsupported_value(&assign.value, row, rebound),
@@ -487,12 +485,13 @@ impl Conditions<'_, '_> {
     fn atom(&self, test: &Expr) -> Option<Atom> {
         let range = test.range();
         let plain = match test {
-            Expr::Compare(compare) => match (compare.ops.as_slice(), compare.comparators.as_slice())
-            {
-                ([op], [right]) => operator(op)
-                    .and_then(|op| Some((self.side(&compare.left)?, op, self.side(right)?))),
-                _ => None,
-            },
+            Expr::Compare(compare) => {
+                match (compare.ops.as_slice(), compare.comparators.as_slice()) {
+                    ([op], [right]) => operator(op)
+                        .and_then(|op| Some((self.side(&compare.left)?, op, self.side(right)?))),
+                    _ => None,
+                }
+            }
             _ => None,
         };
         Some(Atom {
@@ -535,7 +534,11 @@ impl Conditions<'_, '_> {
                 continue;
             }
             // The changed line is in this condition, on any line of it.
-            if line <= self.text.line_for_offset(usize::from(found.test.range().end())) {
+            if line
+                <= self
+                    .text
+                    .line_for_offset(usize::from(found.test.range().end()))
+            {
                 return;
             }
             let in_body = found

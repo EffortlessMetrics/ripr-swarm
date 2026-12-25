@@ -6,7 +6,9 @@ fn reads(label: &str, arms: usize) -> Result<(usize, usize), String> {
     let mut owner = String::from("def f(n, k):\n");
     for index in 0..arms {
         let keyword = if index == 0 { "if" } else { "elif" };
-        owner.push_str(&format!("    {keyword} k == {index}:\n        return {index}\n"));
+        owner.push_str(&format!(
+            "    {keyword} k == {index}:\n        return {index}\n"
+        ));
     }
     let changed = owner.lines().count() + 1;
     owner.push_str("    if n >= 5:\n        return \"big\"\n    return \"s\"\n");
