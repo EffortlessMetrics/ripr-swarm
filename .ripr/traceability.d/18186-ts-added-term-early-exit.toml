@@ -1,0 +1,16 @@
+# Registers the early-exit clause of the dropped/added additive term witness (#18186) under RIPR-SPEC-0248.
+[[extend]]
+id = "RIPR-SPEC-0248"
+tests = [
+  "crates/ripr/tests/typescript_added_term_early_exit.rs::a_witnessing_call_that_takes_the_early_return_is_no_witness",
+  "crates/ripr/tests/typescript_added_term_early_exit.rs::a_witnessing_call_that_passes_the_early_return_is_not_withdrawn",
+  "crates/ripr/tests/typescript_added_term_early_exit.rs::an_exit_the_reader_cannot_bound_is_no_witness",
+  "crates/ripr/tests/typescript_added_term_early_exit.rs::a_labeled_break_before_the_changed_line_is_no_witness",
+  "crates/ripr/tests/typescript_added_term_early_exit.rs::a_process_exit_before_the_changed_line_is_an_exit",
+  "crates/ripr/tests/typescript_added_term_early_exit.rs::an_assertion_call_before_the_changed_line_may_throw",
+  "crates/ripr/tests/typescript_added_term_early_exit.rs::crlf_owners_read_their_early_exits",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/guard_entry_guard.rs::early_exits_before",
+  "crates/ripr/src/analysis/language/typescript/guard_entry_guard.rs::call_may_exit_early",
+]

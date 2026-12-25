@@ -12,7 +12,8 @@
 //! row-parameter assertions (`typescript_table_case_unresolved`). That
 //! covers a table that is a variable, a spread or a non-literal cell, object
 //! rows, destructured, defaulted or rest parameters, rows whose length
-//! differs from the parameter count, a parameter used anywhere other than a
+//! differs from the parameter count (apart from the guarded optional array
+//! in RIPR-SPEC-0250 rule 4), a parameter used anywhere other than a
 //! plain read inside parentheses or brackets (a member name, an object key
 //! or shorthand, an assignment, a statement of its own), a parameter
 //! re-declared or shadowed in the body, a nested `function`, template
@@ -24,14 +25,111 @@ use super::*;
 /// Rows beyond this bound leave the table unresolved.
 pub(super) const MAX_TABLE_ROWS: usize = 64;
 
-/// Lexer-independent ban on a statement list that holds dynamic-code routes
-/// (`eval`, `with`, a `\u` escape) anywhere, even in a string: such a list
-/// could rewrite a table the scanner counted as untouched. Shared by every
-/// path that decides a table is never reassigned by counting its name.
+/// Ban on a statement list that holds dynamic-code routes (`eval`, `with`, a
+/// `\u` escape) that could rewrite a table the scanner counted as untouched.
+/// Shared by every path that decides a table is never reassigned by counting
+/// its name. A slice that parses as a function body is judged on its syntax
+/// tree (#12572); unparseable text and any `\u` substring keep the whole-word
+/// backstop, which refuses `eval` and `with` anywhere.
 pub(crate) fn statement_list_has_dynamic_code(list_text: &str) -> bool {
-    super::match_object_guard::whole_word_count(list_text, "eval") > 0
-        || super::match_object_guard::whole_word_count(list_text, "with") > 0
-        || list_text.contains("\\u")
+    if list_text.contains("\\u") {
+        return true;
+    }
+    let substring = || {
+        super::match_object_guard::whole_word_count(list_text, "eval") > 0
+            || super::match_object_guard::whole_word_count(list_text, "with") > 0
+    };
+    match statement_list_dynamic_on_parse(list_text) {
+        Some(found) => found,
+        None => substring(),
+    }
+}
+
+/// Whether a wrapped parse of `list_text` names `eval` or a `with` statement.
+fn statement_list_dynamic_on_parse(list_text: &str) -> Option<bool> {
+    // `async` so the body of an async test that awaits setup still parses
+    // (#12572); a test body is never a generator.
+    let wrapped = format!("async function __ripr_stmt_list() {{\n{list_text}\n}}");
+    let allocator = oxc_allocator::Allocator::default();
+    let parsed = oxc_parser::Parser::new(&allocator, &wrapped, oxc_span::SourceType::ts()).parse();
+    if parsed.panicked || !parsed.errors.is_empty() {
+        return None;
+    }
+    let oxc_ast::ast::Statement::FunctionDeclaration(function) = parsed.program.body.first()?
+    else {
+        return None;
+    };
+    let body = function.body.as_ref()?;
+    let mut finder = StatementListDynamicFinder(false, 0);
+    for stmt in &body.statements {
+        oxc_ast_visit::Visit::visit_statement(&mut finder, stmt);
+    }
+    Some(finder.0)
+}
+
+/// Sets its flag on a `with` statement and on `eval` as a reference, a
+/// binding, a property name (`globalThis.eval`) or a whole word in a
+/// computed member key (`globalThis["eval"]`), so an indirect eval is refused
+/// like a direct one. The second field is the computed-key nesting depth.
+struct StatementListDynamicFinder(bool, u32);
+
+impl<'a> oxc_ast_visit::Visit<'a> for StatementListDynamicFinder {
+    fn visit_with_statement(&mut self, _it: &oxc_ast::ast::WithStatement<'a>) {
+        self.0 = true;
+    }
+    fn visit_identifier_reference(&mut self, it: &oxc_ast::ast::IdentifierReference<'a>) {
+        self.0 |= it.name.as_str() == "eval";
+    }
+    fn visit_identifier_name(&mut self, it: &oxc_ast::ast::IdentifierName<'a>) {
+        self.0 |= it.name.as_str() == "eval";
+    }
+    fn visit_binding_identifier(&mut self, it: &oxc_ast::ast::BindingIdentifier<'a>) {
+        self.0 |= it.name.as_str() == "eval";
+    }
+    /// A quoted or computed key in a destructuring pattern reads that
+    /// property like a computed member does: `const {"eval": run} =
+    /// globalThis` binds the same function as `globalThis["eval"]`.
+    fn visit_binding_property(&mut self, it: &oxc_ast::ast::BindingProperty<'a>) {
+        self.1 += 1;
+        oxc_ast_visit::Visit::visit_property_key(self, &it.key);
+        self.1 -= 1;
+        oxc_ast_visit::Visit::visit_binding_pattern(self, &it.value);
+    }
+    fn visit_assignment_target_property_property(
+        &mut self,
+        it: &oxc_ast::ast::AssignmentTargetPropertyProperty<'a>,
+    ) {
+        self.1 += 1;
+        oxc_ast_visit::Visit::visit_property_key(self, &it.name);
+        self.1 -= 1;
+        oxc_ast_visit::Visit::visit_assignment_target_maybe_default(self, &it.binding);
+    }
+    fn visit_computed_member_expression(
+        &mut self,
+        it: &oxc_ast::ast::ComputedMemberExpression<'a>,
+    ) {
+        oxc_ast_visit::Visit::visit_expression(self, &it.object);
+        self.1 += 1;
+        oxc_ast_visit::Visit::visit_expression(self, &it.expression);
+        self.1 -= 1;
+    }
+    fn visit_string_literal(&mut self, it: &oxc_ast::ast::StringLiteral<'a>) {
+        self.0 |= self.1 > 0 && names_dynamic_word(it.value.as_str());
+    }
+    fn visit_template_element(&mut self, it: &oxc_ast::ast::TemplateElement<'a>) {
+        let text = it
+            .value
+            .cooked
+            .as_ref()
+            .map_or(it.value.raw.as_str(), |cooked| cooked.as_str());
+        self.0 |= self.1 > 0 && names_dynamic_word(text);
+    }
+}
+
+/// Whether a computed-key text names `eval` or `with` as a whole word.
+fn names_dynamic_word(text: &str) -> bool {
+    super::match_object_guard::whole_word_count(text, "eval") > 0
+        || super::match_object_guard::whole_word_count(text, "with") > 0
 }
 
 const HIDDEN_ROUTE_WORDS: [&str; 5] = ["eval", "with", "Function", "arguments", "this"];
@@ -85,6 +183,24 @@ impl<'a> oxc_ast_visit::Visit<'a> for HiddenRouteFinder {
     fn visit_with_statement(&mut self, _it: &oxc_ast::ast::WithStatement<'a>) {
         self.0 = true;
     }
+    /// A quoted or computed key in a destructuring pattern reads that
+    /// property like a computed member does: `const {"eval": run} =
+    /// globalThis` binds the same function as `globalThis["eval"]`.
+    fn visit_binding_property(&mut self, it: &oxc_ast::ast::BindingProperty<'a>) {
+        self.1 += 1;
+        oxc_ast_visit::Visit::visit_property_key(self, &it.key);
+        self.1 -= 1;
+        oxc_ast_visit::Visit::visit_binding_pattern(self, &it.value);
+    }
+    fn visit_assignment_target_property_property(
+        &mut self,
+        it: &oxc_ast::ast::AssignmentTargetPropertyProperty<'a>,
+    ) {
+        self.1 += 1;
+        oxc_ast_visit::Visit::visit_property_key(self, &it.name);
+        self.1 -= 1;
+        oxc_ast_visit::Visit::visit_assignment_target_maybe_default(self, &it.binding);
+    }
     /// `globalThis["eval"]` reaches the same route as `globalThis.eval`, and
     /// so does `globalThis["eval" + ""]`, so inside a computed member key
     /// a string or template text that holds a
@@ -117,6 +233,18 @@ fn text_names_hidden_word(text: &str) -> bool {
     HIDDEN_ROUTE_WORDS
         .iter()
         .any(|word| super::match_object_guard::whole_word_count(text, word) > 0)
+}
+
+/// Like [`row_text_is_inert`], but accepts a `{ ... }` block slice by parsing
+/// it as a function body (#12572).
+pub(crate) fn block_text_is_inert(block_text: &str) -> bool {
+    let trimmed = block_text.trim();
+    if trimmed.starts_with('{') && trimmed.ends_with('}') {
+        // `async` so an awaiting loop block still parses (#12572).
+        row_text_is_inert(&format!("async function __ripr_block() {trimmed}"))
+    } else {
+        row_text_is_inert(block_text)
+    }
 }
 
 /// The one guard every row-table entry path runs on its whole call text
@@ -258,17 +386,95 @@ pub(crate) fn table_row_assertions(
         return Some(Vec::new());
     }
     let text: &str = source;
-    if !text
-        .get(call.span.start as usize..call.span.end as usize)
-        .is_some_and(row_text_is_inert)
-    {
+    let call_text = text.get(call.span.start as usize..call.span.end as usize)?;
+    if !row_text_is_inert(call_text) {
         return None;
     }
     let Some(rows) = literal_table_rows(each_call, source) else {
+        // RIPR-SPEC-0250 rule 4: a positional array cell is normally
+        // unresolved. Admit it only for a confirmed Vitest string comparison.
+        if bindings.vitest_string_equality()
+            && call_text.contains("toMatchObject")
+            && let [Argument::ArrayExpression(table)] = each_call.arguments.as_slice()
+            && let Some(rows) = array_rows_with(table, source, string_or_string_array)
+            && let Some(assertions) =
+                callback_case_assertions(callback, &rows, source, bindings, true)
+                    .or_else(|| optional_array_assertions(callback, &rows, source, bindings))
+            && assertions.len() == rows.len()
+            && assertions.iter().all(|assertion| {
+                assertion.matcher == "toMatchObject"
+                    && assertion.oracle_kind == OracleKind::ExactValue
+                    && !assertion.has_dynamic_matcher_arg
+            })
+        {
+            return Some(assertions);
+        }
         // Object rows (`{ input, out }`) read through `row.key` (#11196).
         return object_each_assertions(each_call, callback, source, bindings);
     };
     callback_case_assertions(callback, &rows, source, bindings, true)
+}
+
+/// Vitest supplies no value for an omitted trailing parameter. In a callback
+/// consisting solely of `if (extra) { ... } else { ... }`, an array (even
+/// empty) always selects the first arm. Substitute just the selected block
+/// with the usual one-read container guards, preserving its original lines.
+fn optional_array_assertions(
+    callback: &Argument<'_>,
+    rows: &[Vec<String>],
+    source: &SourceText<'_>,
+    bindings: &TypeScriptAssertionBindings,
+) -> Option<Vec<TypeScriptAssertion>> {
+    let Argument::ArrowFunctionExpression(arrow) = callback else {
+        return None;
+    };
+    let [Statement::IfStatement(branch)] = arrow.body.statements.as_slice() else {
+        return None;
+    };
+    let (params, callback_span, body_span) = plain_callback_parameters(callback)?;
+    let last = params.last()?;
+    if !arrow.params.items.last()?.optional
+        || !matches!(&branch.test, Expression::Identifier(test) if test.name.as_str() == last)
+        || callback_writes_row(callback, |name| params.iter().any(|p| p == name))
+    {
+        return None;
+    }
+    let mut assertions = Vec::new();
+    for row in rows {
+        let selected = if row.len() == params.len() && row.last()?.starts_with('[') {
+            &branch.consequent
+        } else if row.len() + 1 == params.len() {
+            branch.alternate.as_ref()?
+        } else {
+            return None;
+        };
+        let Statement::BlockStatement(block) = selected else {
+            return None;
+        };
+        if !matches!(block.body.as_slice(), [Statement::ExpressionStatement(_)]) {
+            return None;
+        }
+        let before = source.get(body_span.start..block.span.start as usize)?;
+        let body = source.get(block.span.start as usize..block.span.end as usize)?;
+        if !super::object_rows::single_expect_statement(body)
+            || (row.len() < params.len()
+                && super::match_object_guard::whole_word_count(body, last) > 0)
+        {
+            return None;
+        }
+        let body = format!("{}{body}", "\n".repeat(before.matches('\n').count()));
+        assertions.extend(substituted_case_assertions(
+            source,
+            callback_span.clone(),
+            body_span.clone(),
+            &body,
+            &params[..row.len()],
+            std::slice::from_ref(row),
+            bindings,
+            true,
+        )?);
+    }
+    Some(assertions)
 }
 
 /// The assertions of `callback` read once per row, each row's cells
@@ -1065,6 +1271,69 @@ fn is_identifier_start(byte: u8) -> bool {
 
 fn is_identifier_part(byte: u8) -> bool {
     is_identifier_start(byte) || byte.is_ascii_digit()
+}
+
+/// #17978: the callback body of an inline literal `test.each` / `it.each`
+/// registration, once per row with the row's literals in place of the
+/// callback's parameters. `registration` is the whole registration text,
+/// `root.each(<array of literal arrays>)(<string title>, <callback>)` and
+/// nothing else. The same fail-closed rules as [`table_row_assertions`]
+/// apply (see the module documentation); `None` for every other text,
+/// including a registration with a timeout or any third argument.
+pub(crate) fn each_row_bodies(registration: &str) -> Option<Vec<String>> {
+    if !row_text_is_inert(registration) {
+        return None;
+    }
+    for source_type in [SourceType::ts(), SourceType::tsx()] {
+        let allocator = Allocator::default();
+        let ret = Parser::new(&allocator, registration, source_type).parse();
+        if !ret.errors.is_empty() {
+            continue;
+        }
+        let [Statement::ExpressionStatement(statement)] = ret.program.body.as_slice() else {
+            return None;
+        };
+        let Expression::CallExpression(call) = &statement.expression else {
+            return None;
+        };
+        let Expression::CallExpression(each_call) = &call.callee else {
+            return None;
+        };
+        let Expression::StaticMemberExpression(member) = &each_call.callee else {
+            return None;
+        };
+        if member.property.name != "each" || !matches!(member.object, Expression::Identifier(_)) {
+            return None;
+        }
+        let [oxc_ast::ast::Argument::StringLiteral(_), callback] = call.arguments.as_slice() else {
+            return None;
+        };
+        if matches!(callback, oxc_ast::ast::Argument::FunctionExpression(function) if function.generator)
+        {
+            return None;
+        }
+        let source = SourceText::new(registration);
+        let rows = literal_table_rows(each_call, &source)?;
+        let (params, _, body_span) = plain_callback_parameters(callback)?;
+        if rows.iter().any(|row| row.len() != params.len())
+            || callback_writes_row(callback, |name| params.iter().any(|p| p == name))
+        {
+            return None;
+        }
+        let body = registration.get(body_span)?;
+        if !body.is_ascii()
+            || params
+                .iter()
+                .any(|param| local_identifier_declared_in_test_body(body, param))
+        {
+            return None;
+        }
+        return rows
+            .iter()
+            .map(|row| substitute_row(body, &params, row))
+            .collect();
+    }
+    None
 }
 
 /// Re-parse one row's callback in place so assertion lines stay the

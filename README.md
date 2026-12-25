@@ -94,8 +94,7 @@ What to read in the output: the changed behavior, the related tests, and the
 recommended next test. No configuration file is required (except for
 TypeScript on the published builds, above). `ripr check` is
 advisory: it exits 0 whether or not it finds a gap, and exit 2 means the
-analysis could not complete. On the base branch itself there are no changed
-files, and ripr says so. A result with no findings or limited evidence is not a
+analysis could not complete. A result with no findings or limited evidence is not a
 clean bill of health. If a check cannot complete, run `ripr doctor` (standalone;
 it exits 3 when a check fails).
 
@@ -106,8 +105,10 @@ one added assertion that closes it.
 The example output above and `--worktree` come from the 0.11 development build,
 which is not yet the published release. In it, `ripr check` uses uncommitted
 tracked edits when present, otherwise committed history against the default
-base. On a clean checkout of the base branch, edit a tracked source file, then
-run `ripr check` to inspect that change. Stage a new file with
+base. On a clean checkout of the base branch that diff is empty, so a plain
+`ripr check` analyzes the last commit instead (`--base HEAD~1`) and says so on
+stderr; pass `--base` to choose another range. To inspect a new change, edit a
+tracked source file, then run `ripr check`. Stage a new file with
 `git add -N PATH` to include it. No commit or configuration file is needed for
 this edit-and-check loop. Install it with:
 
@@ -181,13 +182,13 @@ a promise that every surface is available from the published package.
 | --- | --- |
 | Rust | Static analysis and bounded test-only repair are `usable alpha`. Repairs require a valid route; ordinary real-repository route yield and success remain unestablished. |
 | Python | Analysis is `preview`. Selected pytest/unittest repair routes are `usable alpha`; a finding without a complete route has no repair card. The [Python first hour](docs/QUICKSTART.md#python-first-hour-preview) quickstart covers the marker-based auto-enable, the `check`/`pilot` flow, and the preview caveat. `ripr repair` and `ripr agent stub` are Rust-only; follow `check` -> `agent repair --gap-id` -> edit test -> commit -> `continue` -> run the printed verify command. |
-| TypeScript / JavaScript | `preview` analysis, auto-enabled for detected TypeScript projects and for a root `package.json` with JavaScript or TypeScript source unless `ripr.toml` sets an `enabled` list (opt out with `enabled = ["rust"]`). When a TypeScript finding has a complete repair packet, `check` names the test file, the missing case, and the test command to run; see the [TypeScript first hour](docs/QUICKSTART.md#typescript-first-hour-preview). JavaScript findings have no repair packet yet: strengthen those tests by hand. `ripr repair` and `ripr agent stub` are Rust-only. |
+| TypeScript / JavaScript | `preview` analysis, auto-enabled for detected TypeScript projects and for a root `package.json` with JavaScript or TypeScript source unless `ripr.toml` sets an `enabled` list (opt out with `enabled = ["rust"]`). When a TypeScript finding has a complete repair packet, `check` names the test file, the missing case, and the test command to run; see the [TypeScript first hour](docs/QUICKSTART.md#typescript-first-hour-preview). Most JavaScript findings have no repair packet yet: follow the start `check` prints when there is one, otherwise strengthen those tests by hand. `ripr repair` and `ripr agent stub` are Rust-only. |
 | Perl | `preview` / advisory development only. It needs a `lang-perl` build and the unpublished `perl-ripr-facts` exporter (build it from `crates/perl-ripr-facts` in `EffortlessMetrics/perl-lsp` with `cargo build --release -p perl-ripr-facts`, put it on `PATH`, and set `[languages] enabled = ["perl"]` plus `[perl] producer = "perl-ripr-facts"`); no released build/exporter combination is usable yet. |
 | Julia | Spec-only preview contract ([RIPR-SPEC-0405](docs/specs/RIPR-SPEC-0405-julia-preview-package-dispatch-test-numerical-array-native-boundaries.md)); no adapter yet. Next implementation checkpoint: `adr/julia-parser-substrate`. |
 
 With no `ripr.toml`, or one without a `[languages] enabled` list, ripr analyzes
 Rust, enables Python preview when it finds
-a Python project marker or Python source under `src/` or `tests/`, and enables
+a Python project marker or a regular (not symlinked, not generated) Python source file at the root or under `src/` or `tests/`, and enables
 the TypeScript/JavaScript preview when it finds a root `tsconfig.json`,
 `jsconfig.json`, `deno.json` or `deno.jsonc`, TypeScript source under `src/` or
 `tests/`, or a root `package.json` with JavaScript or TypeScript source. Once
