@@ -97,10 +97,7 @@ pub(super) fn both_versions_change(
     {
         return plain;
     }
-    // #19793: the const reading rewrites the new owner only, so it has no
-    // old version to compare where the diff changes several owner lines.
     owner_file_changed_lines
-        .filter(|_| old_owner.is_none())
         .and_then(|changed_lines| {
             PointerReturnChange::with_module_constants(
                 owner,
@@ -112,6 +109,7 @@ pub(super) fn both_versions_change(
                     Some(&*file.data().source)
                 },
                 changed_lines,
+                old_owner,
             )
         })
         .filter(PointerReturnChange::folds_both_versions)

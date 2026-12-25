@@ -1975,7 +1975,7 @@ fn invisible_with_constants_changing(
     let tests = facts.tests.iter().collect::<Vec<_>>();
     Ok(change_is_invisible_with_module_constants(
         function,
-        (before, after),
+        (before, after, None),
         &tests,
         || Some(source.as_str()),
         changed_new_lines,
@@ -2070,6 +2070,7 @@ fn clamp_comparisons(
             &index,
             || Some(source.as_str()),
             changed_new_lines,
+            None,
         ),
     ))
 }

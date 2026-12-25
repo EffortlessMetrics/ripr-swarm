@@ -1449,12 +1449,10 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                     .or_else(|| {
                         // #17347: the same reading once the module integer
                         // consts the owner names are read as their literals.
-                        // It rewrites the new owner only, so it has no old
-                        // version where several owner lines changed (#19793).
-                        let file = owner_file_source.filter(|_| old_owner.is_none())?;
+                        let file = owner_file_source?;
                         crate::analysis::test_grip_evidence::change_is_invisible_with_module_constants(
                             owner,
-                            (before, &probe.expression),
+                            (before, &probe.expression, old_owner),
                             related_tests,
                             || file.source(),
                             file.changed_lines,

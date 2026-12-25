@@ -501,9 +501,19 @@ impl PointerReturnChange {
         before: Option<&str>,
         after: &str,
         index: &RustIndex,
-        file_source: impl FnOnce() -> Option<&'s str>,
+        file_source: impl Fn() -> Option<&'s str>,
         changed_new_lines: &[usize],
+        old_owner: Option<&str>,
     ) -> Option<Self> {
+        let old_owner = match old_owner {
+            Some(old) => Some(module_const_inline::inline_in_old_owner(
+                owner,
+                old,
+                &file_source,
+                changed_new_lines,
+            )?),
+            None => None,
+        };
         let (inlined, before, after) = module_const_inline::inline_module_integer_constants(
             owner,
             before?,
@@ -513,7 +523,8 @@ impl PointerReturnChange {
         )?;
         let integer_names_trusted =
             crate::analysis::classify::owner_file_keeps_integer_names(owner, index);
-        let mut change = Self::new(&inlined, Some(&before), &after, integer_names_trusted)?;
+        let mut change = Self::new(&inlined, Some(&before), &after, integer_names_trusted)?
+            .against_old_owner(old_owner.as_deref());
         change.reads_module_constants = true;
         Some(change)
     }
@@ -642,17 +653,27 @@ impl PointerReturnChange {
 /// #17347: [`change_is_invisible_to_every_assertion`] after the module
 /// integer consts the owner names are read as their literals; see
 /// [`module_const_inline`]. `changed_new_lines` are the new-side lines the
-/// diff adds or removes in the owner's file. `None` when the owner names none
-/// or any refusal there applies.
+/// diff adds or removes in the owner's file; `old_owner` is as in
+/// [`ReceiverReadings::old_owner`]. `None` when the owner names none or any
+/// refusal there applies.
 pub(in crate::analysis) fn change_is_invisible_with_module_constants<'s>(
     owner: &FunctionSummary,
-    (before, after): (&str, &str),
+    (before, after, old_owner): (&str, &str, Option<&str>),
     tests: &[&TestSummary],
-    file_source: impl FnOnce() -> Option<&'s str>,
+    file_source: impl Fn() -> Option<&'s str>,
     changed_new_lines: &[usize],
     integer_names_trusted: bool,
     index: Option<&RustIndex>,
 ) -> Option<InvisibilityReason> {
+    let old_owner = match old_owner {
+        Some(old) => Some(module_const_inline::inline_in_old_owner(
+            owner,
+            old,
+            &file_source,
+            changed_new_lines,
+        )?),
+        None => None,
+    };
     let (inlined, before, after) = module_const_inline::inline_module_integer_constants(
         owner,
         before,
@@ -662,12 +683,15 @@ pub(in crate::analysis) fn change_is_invisible_with_module_constants<'s>(
     )?;
     // #18353: the inlined owner text is not the indexed body the helper
     // resolution read, so this reading folds no helper call.
-    change_is_invisible_to_every_assertion(
+    change_is_invisible_at_receiver(
         &inlined,
         &before,
         &after,
         tests,
-        None,
+        ReceiverReadings {
+            old_owner: old_owner.as_deref(),
+            ..ReceiverReadings::default()
+        },
         integer_names_trusted,
         index,
     )
