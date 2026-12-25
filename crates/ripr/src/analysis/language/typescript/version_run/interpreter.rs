@@ -906,7 +906,7 @@ impl<'a> Run<'a> {
         let position = || array_place(name);
         match object {
             Value::Obj(members) => {
-                budget::spend(members.len() / 16)?;
+                budget::spend_names(members.len())?;
                 if let Some((_, value)) = members.iter().find(|(known, _)| known == name) {
                     return Some(value.clone());
                 }
@@ -1081,13 +1081,14 @@ impl<'a> Run<'a> {
                         return None;
                     }
                     let value = self.value(&property.value, frame)?;
+                    budget::spend_names(members.len())?;
                     set(&mut members, name, value);
                 }
                 ObjectPropertyKind::SpreadProperty(spread) => {
                     match self.value(&spread.argument, frame)? {
                         Value::Obj(more) => {
                             for (name, value) in more.iter().filter(|(name, _)| name != BARE) {
-                                budget::spend(1 + members.len() / 16)?;
+                                budget::spend_names(members.len())?;
                                 set(&mut members, name.clone(), value.clone());
                             }
                         }
@@ -1213,7 +1214,7 @@ impl<'a> Run<'a> {
         match self.held(object, frame)? {
             Value::Obj(members) if !name.starts_with("__") => {
                 let members = Rc::get_mut(members)?;
-                budget::spend(members.len() / 16)?;
+                budget::spend_names(members.len())?;
                 match members.iter_mut().find(|(known, _)| *known == name) {
                     Some(slot) => slot.1 = value,
                     None => members.push((name, value)),

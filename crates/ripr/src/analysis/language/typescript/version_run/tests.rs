@@ -1046,7 +1046,7 @@ fn a_value_of_the_test_inside_a_list_is_read_while_nothing_writes_to_it() {
 
 /// Loops that never end, or whose values grow without end, over the tested
 /// input or one near it. Each reading must stop by itself, with no answer.
-const RUNAWAY: [(&str, &str); 32] = [
+const RUNAWAY: [(&str, &str); 33] = [
     ("while (true) {}", "nothing"),
     ("for (;;) {}", "an empty loop"),
     (
@@ -1163,12 +1163,15 @@ const RUNAWAY: [(&str, &str); 32] = [
         "const t = 'a'.repeat(1900); for (;;) /[LONG]z/.test(t);",
         "searches with a long class",
     ),
+    ("for (;;) ({ MANY });", "builds a wide object"),
 ];
 
 #[test]
 fn a_runaway_loop_ends_the_reading() {
     for (body, name) in RUNAWAY {
         let body = body.replace("LONG", &"bcdefghijklmn".repeat(600));
+        let many: String = (0..2_000).map(|at| format!("k{at}: 1, ")).collect();
+        let body = body.replace("MANY", &many);
         let source = format!(
             "export function f(x: number, on = true): any {{\n  {body}\n  return @@ && on;\n}}\n"
         );
