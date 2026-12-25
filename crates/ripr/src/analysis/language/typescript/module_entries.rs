@@ -1442,7 +1442,7 @@ fn constructed_and_called_at(masked: &str, idx: usize, name: &str) -> bool {
 }
 
 /// Offset just past the `)` closing the `(` that `text` starts with.
-fn balanced_paren_close(text: &str) -> Option<usize> {
+pub(super) fn balanced_paren_close(text: &str) -> Option<usize> {
     if !text.starts_with('(') {
         return None;
     }

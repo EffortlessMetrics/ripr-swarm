@@ -4,7 +4,7 @@
   "mode": "fast",
   "root": "fixtures/currentness_matrix_typescript_comment_replaced_code/input",
   "config_path": "<cwd>/fixtures/currentness_matrix_typescript_comment_replaced_code/input/ripr.toml",
-  "summary": {"changed_rust_files":0,"probes":3,"findings":3,"exposed":2,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":0},{"language":"typescript","files":1}]},
+  "summary": {"changed_rust_files":0,"probes":3,"findings":3,"exposed":1,"weakly_exposed":2,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":0},{"language":"typescript","files":1}]},
   "analysis_outcome": {
     "analysis_complete": true,
     "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:4fbb9720aa6abe91","base_revision":null,"input_identity":"sha256:d5ac37ea209dd63e1d948d80f2b3827d89d63071d55ea502f40560e77adfe743","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":8,"candidate_line_count":1,"probe_count":3,"finding_count":3},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
@@ -12,14 +12,15 @@
   "findings": [
     {
       "id": "probe:src_cart.ts:typescript_preview:1f67d6cd",
-      "classification": "exposed",
-      "severity": "info",
-      "confidence": 0.60,
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (TypeScript)"},
-        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"}
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "observation_not_confirmed", "summary": "the assertion is not confirmed to observe the changed value"}
       ],
-      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution. Preview score, not on the same scale as Rust confidence.",
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.",
       "probe": {
         "id": "probe:src_cart.ts:typescript_preview:1f67d6cd",
         "family": "field_construction",
@@ -33,22 +34,22 @@
         "reach": {"state":"yes","confidence":"low","summary":"1 related test(s) found for owner `cappedTotal`"},
         "infect": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model infection."},
         "propagate": {"state":"unknown","confidence":"low","summary":"TypeScript preview adapter does not yet model propagation."},
-        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted oracle kind: `exact_value` (rank 5)"},
-        "discriminate": {"state":"yes","confidence":"low","summary":"Related test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated."}
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"TypeScript preview adapter: strong oracle found but the deleted statement sat in a branch the change also removes; no assertion is shown to take that branch."}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"low"},
         {"stage":"infect","state":"unknown","confidence":"low"},
         {"stage":"propagate","state":"unknown","confidence":"low"},
-        {"stage":"observe","state":"yes","confidence":"low"},
-        {"stage":"discriminate","state":"yes","confidence":"low"}
+        {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related test(s) found for owner `cappedTotal`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation yes: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator yes: Related test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated.", "local flow reaches constructed field: total = CAP; (line 5)", "related test tests/cart.test.ts:3 cappedTotal stops at the cap uses strong exact value oracle: expect(...).toBe(...)"],
+      "evidence_path": ["reach yes: 1 related test(s) found for owner `cappedTotal`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator weak: TypeScript preview adapter: strong oracle found but the deleted statement sat in a branch the change also removes; no assertion is shown to take that branch.", "local flow reaches constructed field: total = CAP; (line 5)", "related test tests/cart.test.ts:3 cappedTotal stops at the cap uses strong exact value oracle: expect(...).toBe(...)"],
       "flow_sinks": [
         {"kind":"struct_field","text":"total = CAP;","line":5}
       ],
-      "evidence": ["owner: cappedTotal", "typescript_oracle_observed: cappedTotal([1, 2])", "typescript_oracle_expected: 3", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: tests/cart.test.ts:5", "gap_state: already_observed", "actionability_category: strong_oracle_observed", "why_not_actionable: related Jest/Vitest evidence already has a strong exact oracle; no repair packet should be emitted", "repair_route: keep the finding advisory preview and verify the existing assertion still targets the changed behavior", "evidence_needed_to_promote: none for a repair packet; retain strong related-test evidence as non-actionable context", "raw_evidence_ref: file=src/cart.ts;line=5;kind=typescript_preview_probe;source_id=probe:src_cart.ts:typescript_preview:1f67d6cd;owner=cappedTotal", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved"],
-      "missing": ["Related test reaches `cappedTotal` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value or exact-error-variant check.", "TypeScript preview actionability `already_observed` / `strong_oracle_observed`: related Jest/Vitest evidence already has a strong exact oracle; no repair packet should be emitted. Repair route: keep the finding advisory preview and verify the existing assertion still targets the changed behavior"],
+      "evidence": ["owner: cappedTotal", "typescript_oracle_observed: cappedTotal([1, 2])", "typescript_oracle_expected: 3", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: tests/cart.test.ts:5", "gap_state: unknown", "actionability_category: missing_target_shape", "why_not_actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape", "repair_route: add probe-specific discriminator extraction for this expression before repair packet projection", "missing_actionability_fields: repair_kind, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/cart.ts;line=5;kind=typescript_preview_probe;source_id=probe:src_cart.ts:typescript_preview:1f67d6cd;owner=cappedTotal", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved"],
+      "missing": ["The deleted statement ran only inside a branch that the change also removes, and no related assertion on `cappedTotal` is shown to take that branch, so it may pass on both versions. Add an input that takes the branch.", "TypeScript preview actionability `unknown` / `missing_target_shape`: TypeScript preview found related test evidence but cannot name a safe target check or observer shape. Repair route: add probe-specific discriminator extraction for this expression before repair packet projection"],
       "assertion_texts": {
       },
       "activation": {
@@ -75,11 +76,19 @@
         }
       ],
       "preview_actionability": {
-        "actionability_category": "strong_oracle_observed",
+        "actionability_category": "missing_target_shape",
         "authority_boundary": "preview_advisory_only",
-        "evidence_needed_to_promote": "none for a repair packet; retain strong related-test evidence as non-actionable context",
-        "gap_state": "already_observed",
-        "missing_actionability_fields": [],
+        "evidence_needed_to_promote": "safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries",
+        "gap_state": "unknown",
+        "missing_actionability_fields": [
+          "repair_kind",
+          "target_test_shape",
+          "verify_command",
+          "receipt_command",
+          "must_not_change",
+          "allowed_edit_surface",
+          "raw_evidence_refs"
+        ],
         "missing_graph_legs": [],
         "raw_evidence_refs": [
           {
@@ -94,9 +103,9 @@
           }
         ],
         "repair_packet_ready": false,
-        "repair_route": "keep the finding advisory preview and verify the existing assertion still targets the changed behavior",
+        "repair_route": "add probe-specific discriminator extraction for this expression before repair packet projection",
         "unlock_condition": null,
-        "why_not_actionable": "related Jest/Vitest evidence already has a strong exact oracle; no repair packet should be emitted"
+        "why_not_actionable": "TypeScript preview found related test evidence but cannot name a safe target check or observer shape"
       },
       "stop_reasons": [],
       "oracle_kind": "exact_value",

@@ -24,6 +24,10 @@
 use super::mock_payload_guard::{identifier_offsets, owner_body_from_mask};
 use super::*;
 
+mod loop_local_write;
+
+pub(crate) use loop_local_write::{LoopLocalWrite, loop_local_write, loop_local_write_witnessed};
+
 /// The parameter and field a changed `param.….field = value` line writes,
 /// when the owner's return cannot carry the write (see the module notes).
 pub(crate) fn assigned_parameter_field_unreturned(

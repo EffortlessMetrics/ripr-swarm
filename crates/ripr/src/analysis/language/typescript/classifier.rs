@@ -10954,6 +10954,10 @@ pub(crate) struct OwnerLineContext<'a> {
     /// Whole-file one-for-one replacement established by the diff-owning driver.
     /// A per-line old counterpart alone cannot rule out other removed calls.
     pub(crate) single_line_replacement: bool,
+    /// The line was deleted together with the `if`, `else`, `switch` or
+    /// `catch` it sat in, and the row of that opener is not credited
+    /// (#20891). Set per deleted line by the diff-owning driver.
+    pub(crate) removed_branch_undecided: bool,
     /// One aligned replacement in the owner. Other owners can have their
     /// own aligned edits. Only a proof confined to this owner can use it.
     pub(crate) single_owner_replacement: bool,
@@ -11020,6 +11024,7 @@ pub(crate) fn owner_line_context<'a>(
         named_limitations_from_ownership,
         named_limitations_from_spy,
         single_line_replacement: false,
+        removed_branch_undecided: false,
         single_owner_replacement: false,
         removed_throw_candidates: Vec::new(),
         cross_module_fan_in_limited: false,
@@ -12311,11 +12316,36 @@ fn classify_resolved_owner_once(
                 related_candidates,
             )
         });
+    // #20851: a constant written to a local inside a branch of a loop is not
+    // shown to reach the asserted result.
+    let loop_flag_write: Option<super::assigned_field_return::LoopLocalWrite> =
+        (strong_oracle_present && probe_shape.family == ProbeFamily::FieldConstruction)
+            .then(|| super::assigned_field_return::loop_local_write(owner, line))
+            .flatten()
+            .filter(|write| {
+                !super::assigned_field_return::loop_local_write_witnessed(
+                    write,
+                    owner,
+                    related_candidates,
+                )
+            });
+    // #20891: a statement deleted with its branch matters only on an input
+    // that takes the branch. Assertions on the owner's result alone do not
+    // show one; an assertion on the effect itself (a mock, a spy) still does.
+    let removed_branch_unentered = strong_oracle_present
+        && context.removed_branch_undecided
+        && matches!(
+            probe_shape.family,
+            ProbeFamily::FieldConstruction | ProbeFamily::SideEffect | ProbeFamily::CallDeletion
+        )
+        && !super::deleted_lines::strong_assertion_reads_the_effect(owner, related_candidates);
     let observation_confirmed = strong_oracle_present
         && boundary_witnessed
         && lookup_witnessed
         && literal_arm_unpinned.is_none()
         && assigned_field_unreturned.is_none()
+        && loop_flag_write.is_none()
+        && !removed_branch_unentered
         && !returned_expression_unexercised
         && !call_argument_field_unobserved
         && unwitnessed_input_class.is_none()
@@ -12609,6 +12639,16 @@ fn classify_resolved_owner_once(
         } else if let Some((parameter, field)) = &assigned_field_unreturned {
             format!(
                 "The change writes `{parameter}.{field}`, which `{}` does not return; every related assertion checks only the returned value, so it passes on both versions. Assert `{parameter}.{field}` on the object the test passes in.",
+                owner.name
+            )
+        } else if let Some(write) = &loop_flag_write {
+            format!(
+                "The change writes `{}` to `{}`, a local of `{}`, in a branch inside a loop; no related assertion is shown to depend on that write, so it may pass on both versions. Add an input whose result differs only when the branch runs.",
+                write.value, write.target, owner.name
+            )
+        } else if removed_branch_unentered {
+            format!(
+                "The deleted statement ran only inside a branch that the change also removes, and no related assertion on `{}` is shown to take that branch, so it may pass on both versions. Add an input that takes the branch.",
                 owner.name
             )
         } else if returned_expression_unexercised {
@@ -13223,13 +13263,16 @@ fn classify_resolved_owner_once(
     // #17417: when the missing evidence is an activating input, the generic
     // changed-value discriminator would ask for another exact assertion on
     // an input that cannot tell the versions apart, so no target shape is
-    // named and the repair packet stays withheld.
+    // named and the repair packet stays withheld. The same holds for a write
+    // in a loop branch (#20851): no test can assert the local itself.
     let missing_discriminators = if matches!(class, ExposureClass::WeaklyExposed)
         && !recursive_boundary_unresolved
         && has_owner_call_evidence
         && static_limit.is_none()
         && boundary_arm_operand.is_none()
         && !input_not_shown
+        && loop_flag_write.is_none()
+        && !removed_branch_unentered
     {
         let mut facts = typescript_missing_discriminators(
             &probe_shape,
@@ -13618,6 +13661,10 @@ fn classify_resolved_owner_once(
         "TypeScript preview adapter: strong oracle found but every exact assertion expects another arm's result; the changed arm's old result is not pinned.".to_string()
     } else if assigned_field_unreturned.is_some() {
         "TypeScript preview adapter: strong oracle found but the changed field write lands on a parameter the owner does not return; no assertion reads that field.".to_string()
+    } else if loop_flag_write.is_some() {
+        "TypeScript preview adapter: strong oracle found but the changed write sets a local in a branch inside a loop; no assertion is shown to depend on it.".to_string()
+    } else if removed_branch_unentered {
+        "TypeScript preview adapter: strong oracle found but the deleted statement sat in a branch the change also removes; no assertion is shown to take that branch.".to_string()
     } else if returned_expression_unexercised {
         "TypeScript preview adapter: strong oracle found but its literal inputs give the old and the changed code the same value; the assertion does not discriminate the change.".to_string()
     } else if call_argument_field_unobserved {

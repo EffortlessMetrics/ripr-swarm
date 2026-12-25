@@ -1,0 +1,18 @@
+# Registers the tests and fixture for statements deleted with their branch (#20891) under RIPR-SPEC-0156 and the honesty corpus (RIPR-SPEC-0108).
+[[extend]]
+id = "RIPR-SPEC-0156"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/deleted_lines_tests.rs::a_statement_deleted_with_its_undecided_branch_is_not_credited",
+  "crates/ripr/src/analysis/language/typescript/deleted_lines_tests.rs::a_statement_deleted_without_an_undecided_branch_reads_as_before",
+  "crates/ripr/src/analysis/language/typescript/deleted_lines/effect_witness_tests.rs::the_result_of_the_owner_is_not_the_effect",
+  "crates/ripr/src/analysis/language/typescript/deleted_lines/effect_witness_tests.rs::a_value_passed_in_or_kept_outside_the_test_is_the_effect",
+]
+fixtures = [
+  "fixtures/typescript_statement_deleted_with_branch",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_statement_deleted_with_branch",
+]

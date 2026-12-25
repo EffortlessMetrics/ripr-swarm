@@ -10,6 +10,7 @@ Linked issues:
 
 - #1235
 - #7514
+- #20851
 
 Linked PRs:
 
@@ -116,6 +117,31 @@ is unsafe because `observed_expression` is optional. Absence of proof is not
 proof of observation, so the missing-metadata case now downgrades. Effect
 observers are still credited because they are detected from `oracle_kind`
 alone, independent of `observed_expression`.
+
+### Constant written to a local inside a loop branch (#20851)
+
+A changed assignment of a constant to a local of the owner, in an `if`,
+`switch` or `try` that itself sits inside a loop of the owner, is
+`weakly_exposed` even when an exact assertion reads the owner's result. The
+result depends on an iteration that takes the branch, on later writes of the
+local and on what the local controls, and none of that is read. In
+micromatch/picomatch `lib/scan.js`, 18 such edits read `exposed` while the
+package's own exact assertions pass on the edited code.
+
+1. Every target of the assignment (a chain `a = b.c = true` has two) is a
+   name the owner declares with `let`, `const` or `var` at its own level, or
+   a member of one. A parameter, `this`, an outer name, or a name that a
+   nested function also binds is outside this rule.
+2. The value is a literal, a signed or negated literal, `undefined`, or an
+   array or object literal built only of those. A computed value or a
+   compound assignment is outside this rule.
+3. The credit stays when the result can only come from the write: every
+   `return` of the owner is that bare local, the assignment is its only write
+   after a literal initial value, and an exact assertion on the owner's whole
+   result expects a scalar other than that initial value.
+
+The limitation names the local and asks for an input whose result differs
+only when the branch runs. No repair packet is offered.
 
 ### Downgraded arm
 
@@ -256,6 +282,9 @@ already-extracted oracle metadata; no JSON schema changes).
 - `crates/ripr/src/analysis/language/typescript/tests.rs::tests::ts_returnvalue_genuinely_observed_control`
 - `crates/ripr/src/analysis/language/typescript/tests.rs::tests::ts_sibling_assertion_non_owner_prevents_downgrade`
 - `crates/ripr/src/analysis/language/typescript/tests.rs::tests::ts_field_construction_observed_control`
+- `crates/ripr/src/analysis/language/typescript/tests/loop_local_write_tests.rs`
+- `fixtures/typescript_loop_local_constant_write` and
+  `fixtures/typescript_loop_local_constant_write_returned`
 
 ## Implementation Mapping
 

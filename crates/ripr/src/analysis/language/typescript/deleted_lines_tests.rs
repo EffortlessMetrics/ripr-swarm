@@ -4,7 +4,7 @@
 //! its owner, never nothing and never a candidate edit target.
 
 use super::*;
-use crate::domain::SourceCurrentness;
+use crate::domain::{ExposureClass, SourceCurrentness};
 
 const TEST_SOURCE: &str = "import { expect } from \"chai\";\nimport { cappedTotal, Cart } from \"../src/cart\";\n\ndescribe(\"cart\", () => {\n  it(\"caps the total\", () => {\n    expect(cappedTotal([80, 50])).to.equal(100);\n    expect(new Cart().capped(150)).to.equal(100);\n  });\n});\n";
 
@@ -49,6 +49,15 @@ fn diff_and_source(lines: &[&str]) -> Result<(String, String), String> {
 /// Runs the adapter over the diff in a mocha package and returns every
 /// finding.
 fn analyze(label: &str, lines: &[&str]) -> Result<Vec<Finding>, String> {
+    analyze_with_test(label, lines, TEST_SOURCE)
+}
+
+/// [`analyze`] with another test file.
+fn analyze_with_test(
+    label: &str,
+    lines: &[&str],
+    test_source: &str,
+) -> Result<Vec<Finding>, String> {
     let (diff, source) = diff_and_source(lines)?;
     let root = super::tests::ts_unique_tempdir(label)?;
     let write =
@@ -58,7 +67,7 @@ fn analyze(label: &str, lines: &[&str]) -> Result<Vec<Finding>, String> {
         r#"{"name":"pkg","scripts":{"test":"mocha"},"devDependencies":{"mocha":"^12.0.0","chai":"^6.0.0"}}"#,
     )?;
     write("src/cart.ts", &source)?;
-    write("test/cart.test.ts", TEST_SOURCE)?;
+    write("test/cart.test.ts", test_source)?;
     let changed_files = crate::analysis::diff::parse_unified_diff(&diff);
     let options = AnalysisOptions {
         root: root.clone(),
@@ -1776,6 +1785,155 @@ fn changed_division_continuation_row_is_a_candidate() -> Result<(), String> {
         base_side(&removed),
         vec![record(3, "cappedTotal")],
         "{removed:?}"
+    );
+    Ok(())
+}
+
+/// The class of each deleted line, by its trimmed old text.
+fn deleted_classes(findings: &[Finding]) -> Vec<(String, ExposureClass)> {
+    findings
+        .iter()
+        .filter(|finding| finding.source_currentness.is_base_side())
+        .map(|finding| {
+            let text = finding.probe.before.as_deref().unwrap_or_default();
+            (text.trim().to_string(), finding.class.clone())
+        })
+        .collect()
+}
+
+fn scan_with(branch: &[&'static str]) -> Vec<&'static str> {
+    let mut lines = vec![
+        " export function scan(size: number, seen: string[]): number {",
+        "   const state = { wide: false };",
+    ];
+    lines.extend_from_slice(branch);
+    lines.extend(["   return size + 1;", " }"]);
+    lines
+}
+
+const SCAN_TEST: &str = "import { expect } from \"chai\";\nimport { scan } from \"../src/cart\";\n\ndescribe(\"scan\", () => {\n  it(\"adds one\", () => {\n    expect(scan(10, [])).to.equal(11);\n  });\n});\n";
+
+fn weak(text: &str) -> (String, ExposureClass) {
+    (text.to_string(), ExposureClass::WeaklyExposed)
+}
+
+fn credited(text: &str) -> (String, ExposureClass) {
+    (text.to_string(), ExposureClass::Exposed)
+}
+
+/// #20891: `scan(10, [])` is not shown to take `size > 50`, so what the
+/// emptied or removed branch did cannot be credited to `equal(11)`.
+#[test]
+fn a_statement_deleted_with_its_undecided_branch_is_not_credited() -> Result<(), String> {
+    let both = vec![weak("state.wide = true;"), weak("seen.push(\"wide\");")];
+    let emptied = scan_with(&[
+        "-  if (size > 50) {",
+        "-    state.wide = true;",
+        "-    seen.push(\"wide\");",
+        "-  }",
+        "+  if (size > 50) {}",
+    ]);
+    let findings = analyze_with_test("emptied-branch", &emptied, SCAN_TEST)?;
+    assert_eq!(deleted_classes(&findings), both, "{findings:?}");
+    for finding in findings
+        .iter()
+        .filter(|finding| finding.source_currentness.is_base_side())
+    {
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|text| text.contains("takes the branch")),
+            "{finding:?}"
+        );
+        assert!(
+            finding.activation.missing_discriminators.is_empty(),
+            "{finding:?}"
+        );
+    }
+
+    let wrapped = scan_with(&[
+        "-  if (",
+        "-    size > 50 &&",
+        "-    seen.length === 0",
+        "-  ) {",
+        "-    state.wide = true;",
+        "-  }",
+    ]);
+    let findings = analyze_with_test("removed-wrapped-branch", &wrapped, SCAN_TEST)?;
+    let classes = deleted_classes(&findings);
+    assert!(classes.contains(&weak("state.wide = true;")), "{classes:?}");
+
+    let other_arm = scan_with(&[
+        "   if (size < 50) {",
+        "     state.wide = false;",
+        "-  } else {",
+        "-    state.wide = true;",
+        "-  }",
+        "+  } else {}",
+    ]);
+    let findings = analyze_with_test("emptied-else", &other_arm, SCAN_TEST)?;
+    assert_eq!(
+        deleted_classes(&findings),
+        vec![weak("state.wide = true;")],
+        "{findings:?}"
+    );
+    Ok(())
+}
+
+/// #20891: the reading stays when the branch is kept, when there is none,
+/// and when the branch's own row is credited.
+#[test]
+fn a_statement_deleted_without_an_undecided_branch_reads_as_before() -> Result<(), String> {
+    let kept = scan_with(&[
+        "   if (size > 50) {",
+        "-    state.wide = true;",
+        "     seen.push(\"wide\");",
+        "   }",
+    ]);
+    let findings = analyze_with_test("kept-branch", &kept, SCAN_TEST)?;
+    assert_eq!(
+        deleted_classes(&findings),
+        vec![credited("state.wide = true;")],
+        "{findings:?}"
+    );
+
+    // The test reads the array it passed in, so it looks at the effect.
+    let effect = scan_with(&[
+        "-  if (size > 50) {",
+        "-    seen.push(\"wide\");",
+        "-  }",
+        "+  if (size > 50) {}",
+    ]);
+    let reads_effect = SCAN_TEST.replace(
+        "    expect(scan(10, [])).to.equal(11);",
+        "    const seen: string[] = [];\n    scan(99, seen);\n    expect(seen).to.deep.equal([\"wide\"]);",
+    );
+    let findings = analyze_with_test("effect-read", &effect, &reads_effect)?;
+    assert_eq!(
+        deleted_classes(&findings),
+        vec![credited("seen.push(\"wide\");")],
+        "{findings:?}"
+    );
+
+    let block = scan_with(&["-  run(() => {", "-    state.wide = true;", "-  });"]);
+    let findings = analyze_with_test("removed-callback", &block, SCAN_TEST)?;
+    let classes = deleted_classes(&findings);
+    assert!(
+        classes.contains(&credited("state.wide = true;")),
+        "{classes:?}"
+    );
+
+    let boundary = scan_with(&["-  if (size === 10) {", "-    state.wide = true;", "-  }"]);
+    let findings = analyze_with_test("credited-branch", &boundary, SCAN_TEST)?;
+    let classes = deleted_classes(&findings);
+    assert_eq!(
+        classes,
+        vec![
+            credited("if (size === 10) {"),
+            credited("state.wide = true;")
+        ],
+        "{classes:?}"
     );
     Ok(())
 }

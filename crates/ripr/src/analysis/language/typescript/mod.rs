@@ -2197,7 +2197,7 @@ impl TypeScriptAdapter {
                     .map(|source| source.as_str()),
                 &all_owners,
                 &findings,
-                |line, text, owner| {
+                |line, text, owner, branch_undecided| {
                     if inside_private_member_boundary(&private_boundaries, line) {
                         return None;
                     }
@@ -2242,6 +2242,7 @@ impl TypeScriptAdapter {
                             workspace_read_complete;
                         context
                     });
+                    context.removed_branch_undecided = branch_undecided;
                     classify_resolved_owner(
                         &changed.path,
                         line,

@@ -25,7 +25,8 @@ cargo xtask fixtures currentness_matrix_typescript_comment_replaced_code
 The removed guard and its body are removed-only probes on `cappedTotal`,
 with `source_currentness` `base_deleted`, as in
 `currentness_matrix_typescript_deleted_statement`. They read as the same
-deletion reads when no comment is added. `clampedDouble` keeps its ordinary
+deletion reads when no comment is added. The guard's row is `weakly_exposed`,
+so the statement deleted with it is too (#20891). `clampedDouble` keeps its ordinary
 `candidate_current` finding on the rewritten return and has no base-side
 record.
 
