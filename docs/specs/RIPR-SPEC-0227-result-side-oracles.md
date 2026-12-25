@@ -131,7 +131,9 @@ A result-side oracle that reads the owner's result observes a changed
 `predicate` of that owner. Neither the changed text nor the number of
 assertions in the test decides this: `check(10).is_err()` observes
 `n >= 10` as `check(100).is_err()` observes `n >= 100`. A result-side oracle
-on another function's result adds no observation.
+on another function's result adds no observation, and neither does one that
+reads whether a passed block or closure ended without a panic
+(`catch_unwind(|| check(10)).is_ok()`).
 
 ### Rule 1: variants and values
 
