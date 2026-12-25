@@ -787,6 +787,11 @@ fn a_destructor_without_a_scope_end_carrier_is_never_credited() -> Result<(), St
             "{label}: {finding}"
         );
     }
+    // The twin of `shadowed_drop`: a function whose name only starts with
+    // `drop` shadows nothing, so the same `drop(g);` keeps its carrier (#10827).
+    let source = drop_guard_with("fn drop_count() {}", &shared_cell_body("drop_call")?);
+    let finding = destructor_finding(&source)?;
+    assert_eq!(finding["classification"], "exposed", "{finding}");
     Ok(())
 }
 
