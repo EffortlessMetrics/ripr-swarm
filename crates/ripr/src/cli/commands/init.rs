@@ -372,6 +372,7 @@ fn init_plan(options: &InitOptions) -> Result<Vec<InitTarget>, String> {
         .chain(agent_paths.iter())
     {
         ensure_creatable_parent(path)?;
+        ensure_parent_inside_root(&options.root, path)?;
     }
 
     // A directory squatting on a target can never be overwritten, so
@@ -765,6 +766,19 @@ fn ensure_creatable_parent(path: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Refuse a target whose parent directory resolves outside `root`: a
+/// committed `.github` or `.cursor` link would otherwise create the file at
+/// the link's destination (#17514). A link that stays inside the root keeps
+/// working, and a link at the file itself is left to each target's own rule.
+fn ensure_parent_inside_root(root: &Path, path: &Path) -> Result<(), String> {
+    match path.parent() {
+        Some(parent) => {
+            crate::atomic_file::ensure_path_within_root(root, parent, "ripr init files")
+        }
+        None => Ok(()),
+    }
 }
 
 fn apply_init_plan(plan: &[InitTarget], root: &Path) -> Result<(), String> {

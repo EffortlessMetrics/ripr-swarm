@@ -51,16 +51,18 @@ impl ConsumedInputHashes {
         Ok((value, digest))
     }
 
-    /// Bytes-once helper for the TOML exception ledger: returns the file
-    /// text for the caller's TOML parse together with `sha256:<hex>` of the
-    /// exact bytes read.
+    /// Bytes-once helper for the TOML ledgers: returns the file text for the
+    /// caller's TOML parse together with `sha256:<hex>` of the exact bytes
+    /// read. A relative path must stay inside the repository root.
     pub(super) fn read_toml_text_and_record(
         &self,
-        resolved: &Path,
+        root: &Path,
+        requested: &Path,
         display: &str,
         flag: &str,
     ) -> Result<(String, String), String> {
-        let bytes = crate::bounded_input::read_regular_bytes(resolved).map_err(|err| {
+        let resolved = contained_ledger_path(root, requested, display, flag)?;
+        let bytes = crate::bounded_input::read_regular_bytes(&resolved).map_err(|err| {
             format!(
                 "failed to read {flag} `{display}`: {}",
                 crate::bounded_input::unreadable_input_phrase(
@@ -74,6 +76,51 @@ impl ConsumedInputHashes {
             .map_err(|err| format!("{flag} `{display}` is not valid UTF-8: {err}; save the policy file as UTF-8, then rerun"))?;
         Ok((text, digest))
     }
+}
+
+/// Where a TOML ledger named by `requested` is read from. A relative path
+/// names a repository file, and a committed link there can point anywhere, so
+/// one that resolves outside `root` is refused (#17514). An absolute path, or
+/// one the caller wrote with `..`, is the caller's own choice of location.
+fn contained_ledger_path(
+    root: &Path,
+    requested: &Path,
+    display: &str,
+    flag: &str,
+) -> Result<PathBuf, String> {
+    let resolved = super::resolve_root_path(root, requested);
+    let caller_chose = requested.is_absolute()
+        || requested
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir));
+    if caller_chose {
+        return Ok(resolved);
+    }
+    match (root.canonicalize(), resolved.canonicalize()) {
+        (Ok(root), Ok(path)) if path.starts_with(&root) => Ok(path),
+        (Ok(_), Ok(_)) => Err(format!(
+            "{flag} `{display}` resolves outside the repository root, so it was not read; keep it as a regular file inside the repository, or pass its absolute path if that outside file is the one you mean"
+        )),
+        // Missing or unresolvable: the read below names the cause.
+        _ => Ok(resolved),
+    }
+}
+
+/// A TOML parse failure as the parser's message plus line and column. The
+/// parser's own rendering quotes the offending source line, and gate reports
+/// must not copy file content (#17514).
+pub(super) fn toml_error_without_excerpt(text: &str, error: &toml::de::Error) -> String {
+    let message = error.message().trim().replace('\n', " ");
+    let Some(before) = error.span().and_then(|span| text.get(..span.start)) else {
+        return message;
+    };
+    let line = before.matches('\n').count() + 1;
+    let column = before
+        .rsplit('\n')
+        .next()
+        .map_or(0, |last| last.chars().count())
+        + 1;
+    format!("{message} (line {line}, column {column})")
 }
 
 pub(super) fn read_labels_impl(

@@ -232,10 +232,9 @@ pub(crate) fn build_gate_decision_report(
     // `due_review = "warn"`) surface through the shared warnings list.
     let exception_policy = match input.exception_policy.as_ref() {
         Some(path) => {
-            let resolved = resolve_root_path(&input.root, path);
             let display = display_path(path);
             let ledger_result = consumed
-                .read_toml_text_and_record(&resolved, &display, "--exception-policy")
+                .read_toml_text_and_record(&input.root, path, &display, "--exception-policy")
                 .and_then(|(text, digest)| {
                     consumed.exception_policy = Some(digest);
                     exception_policy::load_exception_ledger_from_text(&text, &display)
@@ -258,10 +257,9 @@ pub(crate) fn build_gate_decision_report(
     };
     let structured_acknowledgements = match input.acknowledgements.as_ref() {
         Some(path) => {
-            let resolved = resolve_root_path(&input.root, path);
             let display = display_path(path);
             let ledger_result = consumed
-                .read_toml_text_and_record(&resolved, &display, "--acknowledgements")
+                .read_toml_text_and_record(&input.root, path, &display, "--acknowledgements")
                 .and_then(|(text, digest)| {
                     consumed.acknowledgements = Some(digest);
                     structured_acknowledgements::load_structured_acknowledgements_from_text(

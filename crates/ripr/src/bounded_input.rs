@@ -285,6 +285,36 @@ pub(crate) fn read_repository_file_bytes(path: impl AsRef<Path>) -> std::io::Res
     read_reader_with_size_hint(file, MAX_CLI_INPUT_BYTES, metadata.len())
 }
 
+/// The regular file a report path under `root` names, for a reader that
+/// prints or summarizes what it finds. The analyzed checkout supplies these
+/// paths, so a link at the file itself, or a parent link that resolves outside
+/// the root, is refused: following it would print a file from elsewhere on the
+/// machine (#17514). `Ok(None)` means no regular file is there. `Err` is a
+/// one-line reason that never quotes file content.
+pub(crate) fn contained_report_file(
+    root: &Path,
+    relative: &str,
+) -> Result<Option<std::path::PathBuf>, &'static str> {
+    let path = root.join(relative);
+    let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+        return Ok(None);
+    };
+    if metadata.file_type().is_symlink() {
+        return Err("it is a link; delete it, or replace it with a regular file");
+    }
+    let (Ok(root), Ok(path)) = (root.canonicalize(), path.canonicalize()) else {
+        return Err(
+            "its location cannot be resolved; check that its parent directories are readable",
+        );
+    };
+    if !path.starts_with(&root) {
+        return Err(
+            "it resolves outside the repository root; replace the linked parent directory with a real one",
+        );
+    }
+    Ok(path.is_file().then_some(path))
+}
+
 /// Whether `path` names a regular file without following symlinks. A symlink,
 /// FIFO or other non-regular path in an artifact index tree is not credited as
 /// present the way a receipts-directory scan treats directory entries.

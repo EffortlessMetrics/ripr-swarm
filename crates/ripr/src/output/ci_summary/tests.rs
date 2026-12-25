@@ -2567,8 +2567,17 @@ fn non_regular_summary_artifacts_do_not_block_render() -> TestResult {
             .recv_timeout(Duration::from_secs(10))
             .map_err(|err| format!("render blocked on {path}: {err}"))?
             .map_err(|err| format!("render failed on {path}: {err}"))?;
+        // A link is also named as refused (#17514); nothing else changes.
+        let refused = if plant == "zero" {
+            format!(
+                "\n### Report files not read\n- `{path}`: it is a link; delete it, or replace it with a regular file.\n\n"
+            )
+        } else {
+            String::new()
+        };
         assert_eq!(
-            with_non_regular, absent_baseline,
+            with_non_regular,
+            format!("{absent_baseline}{refused}"),
             "non-regular {path} must match the absent-artifact baseline"
         );
         let _ = fs::remove_file(&target);
