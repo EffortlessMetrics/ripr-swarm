@@ -1148,6 +1148,7 @@ fn verify_command_quotes_the_test_path_for_the_host_shell() {
         "app/(auth)/login.test.ts",
         "packages/@scope/x.test.ts",
         "src/my tests/a.test.ts",
+        "tests/a&b.test.ts",
     ] {
         assert_eq!(
             verify_command_for_discovery_on(&discovery, Path::new(file), true),
@@ -1162,12 +1163,28 @@ fn verify_command_quotes_the_test_path_for_the_host_shell() {
 }
 
 #[test]
+fn verify_command_keeps_an_apostrophe_literal_in_the_windows_form() {
+    let discovery = make_discovery(Some("."), Some(TsFramework::Vitest), None);
+    let file = Path::new("tests/o'brien.test.ts");
+    assert_eq!(
+        verify_command_for_discovery_on(&discovery, file, true),
+        Some("npx --no-install vitest run \"tests/o'brien.test.ts\"".to_string())
+    );
+    assert_eq!(
+        verify_command_for_discovery_on(&discovery, file, false),
+        Some("npx --no-install vitest run 'tests/o'\\''brien.test.ts'".to_string())
+    );
+}
+
+#[test]
 fn verify_command_is_withheld_on_windows_for_a_path_double_quotes_would_expand() {
     let discovery = make_discovery(Some("."), Some(TsFramework::Vitest), None);
     for file in [
         "tests/x$(evil-cmd).test.ts",
         "tests/a`b.test.ts",
         "tests/%PATH%.test.ts",
+        "tests/a\u{201d};calc;\u{201c}.test.ts",
+        "tests/a\u{201e}b.test.ts",
     ] {
         assert_eq!(
             verify_command_for_discovery_on(&discovery, Path::new(file), true),
