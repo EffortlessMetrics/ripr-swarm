@@ -1,0 +1,18 @@
+diff --git a/settings_refs/replace.py b/settings_refs/replace.py
+index b27dba6..6aee97d 100644
+--- a/settings_refs/replace.py
++++ b/settings_refs/replace.py
+@@ -20,5 +20,13 @@ class SectionReferences(ReferenceReplacer):
+             if section.name == name:
+                 if key == "env":
+                     return "\n".join(section.env_lines())
++                if (
++                    isinstance(section, Section)
++                    and key == "command"
++                    and self.command
++                    and chain
++                    and chain[-1].endswith(".command")
++                ):
++                    return as_command(section.raw(key))
+                 return as_text(section.load(key))
+         raise KeyError(f"no section {name}")

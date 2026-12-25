@@ -211,6 +211,20 @@ corpus carries the same contract
 all 31 examples covered); a Perl corpus without that ledger fails like Rust,
 TypeScript, and Python.
 
+### Findings from real pull requests (#21212)
+
+Cases named `real-*` in the Rust, Python and TypeScript corpora are authored
+reductions of the 12 useful findings, and the one wrong `exposed`, that a
+check of 30 merged pull requests found. Each keeps the pull request's shape: a
+diff of several lines, and tests that do not reach or do not check the changed
+line. They guard rules that remove unhelpful findings. A corpus row alone
+does not: a gap that becomes `limited` is still an acceptable row, so a bless
+can absorb it.
+`useful_findings_from_real_pull_requests_are_still_reported` therefore fails
+when one of the 12 lines has no finding or reads `exposed`, and when one of
+the nine that ripr reported as a gap stops being a gap. The wrong `exposed`
+one is a known-false entry until #21242 is fixed.
+
 ## Required Evidence
 
 - `--language` maps a language to its own corpus directory and refuses a
@@ -280,6 +294,9 @@ Tests live in `xtask/src/reports/verdict_corpus_tests.rs`:
 - `case_output_refuses_an_unavailable_perl_run_only_for_packet_cases`
 - `committed_python_corpus_is_valid_and_covers_each_test_library`
 - `python_expected_rows_agree_with_corpus_labels`
+- `useful_findings_from_real_pull_requests_are_still_reported`, in
+  `crates/ripr/tests/real_pull_request_gaps.rs`
+- `a_missing_or_credited_finding_counts_as_lost`, in the same file
 - `fixtures/python-verdict-corpus/spec-coverage.toml` and its `spec-examples.lock`
 - `fixtures/typescript-verdict-corpus/spec-coverage.toml` and its `spec-examples.lock`
 
