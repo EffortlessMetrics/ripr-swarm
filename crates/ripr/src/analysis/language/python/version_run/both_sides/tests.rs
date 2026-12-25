@@ -150,6 +150,19 @@ fn code_that_can_change_what_the_run_reads_refuses_it() -> Check {
             return Err(format!("credited after\n{binding}"));
         }
     }
+    // `pytest` is another module that the test calls by that name.
+    let renamed = "import fake as pytest\nfrom app.ages import parse_age\n\n\n".to_string() + &test;
+    let written = GUARD.replace("<EDIT>", "-1");
+    let finding = classify(
+        &[(FILE, written.as_str()), (TEST, renamed.as_str())],
+        FILE,
+        2,
+        "    if x < 0:",
+        "    if x < -1:",
+    )?;
+    if finding.class == ExposureClass::Exposed {
+        return Err("credited a check of another `pytest`".to_string());
+    }
     // `Counter.count = property(...)` answers for every `self.count`.
     let described =
         format!("{COUNTER}\n\nCounter.count = property(lambda s: 1, lambda s, v: None)\n");

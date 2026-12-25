@@ -631,7 +631,10 @@ impl<'a> Run<'a> {
         let [expected] = call.args.as_slice() else {
             return Err(Stop::Unread);
         };
-        if !pytest || !named || frame.names.contains_key("pytest") || frame.bound.contains("pytest")
+        if !pytest
+            || !named
+            || !(self.test.builtin)("pytest")
+            || frame.names.contains_key("pytest") || frame.bound.contains("pytest")
         {
             return Err(Stop::Unread);
         }
