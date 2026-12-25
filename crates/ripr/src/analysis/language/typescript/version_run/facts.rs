@@ -94,6 +94,35 @@ impl FileFacts {
         }
     }
 
+    /// Reads the names a literal is built of (`[first, { second }]`), which
+    /// `holder` then holds as well.
+    fn reads_parts(&mut self, expression: &Expression<'_>, holder: Option<&str>) {
+        match unwrapped_any(expression) {
+            Expression::Identifier(name) => {
+                self.reads(expression);
+                if let Some(holder) = holder {
+                    let seconds = self.second_names.entry(name.name.to_string());
+                    seconds.or_default().push(holder.to_string());
+                }
+            }
+            Expression::ArrayExpression(list) => {
+                for element in &list.elements {
+                    if let Some(element) = element.as_expression() {
+                        self.reads_parts(element, holder);
+                    }
+                }
+            }
+            Expression::ObjectExpression(object) => {
+                for property in &object.properties {
+                    if let ObjectPropertyKind::ObjectProperty(property) = property {
+                        self.reads_parts(&property.value, holder);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn writes_root(&mut self, mut expression: &Expression<'_>) {
         loop {
             expression = unwrapped_any(expression);
@@ -277,7 +306,7 @@ impl<'a> Visit<'a> for FileFacts {
         if reader {
             for argument in &call.arguments {
                 if let Some(argument) = argument.as_expression() {
-                    self.reads(argument);
+                    self.reads_parts(argument, None);
                 }
             }
         } else if let Some(Argument::Identifier(changed)) = call.arguments.first()
@@ -302,11 +331,8 @@ impl<'a> Visit<'a> for FileFacts {
                 declaration.kind.is_const(),
                 &declarator.id,
                 &declarator.init,
-            ) && let Expression::Identifier(name) = unwrapped_any(first)
-            {
-                self.reads(first);
-                let seconds = self.second_names.entry(name.name.to_string());
-                seconds.or_default().push(second.name.to_string());
+            ) {
+                self.reads_parts(first, Some(second.name.as_str()));
             }
         }
         walk::walk_variable_declaration(self, declaration);

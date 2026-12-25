@@ -1005,3 +1005,30 @@ fn a_second_name_of_a_constant_is_followed_only_while_it_is_read() {
     assert!(!read("again.push(3);"));
     assert!(!read("change(again);"));
 }
+
+#[test]
+fn a_value_of_the_test_inside_a_list_is_read_while_nothing_writes_to_it() {
+    let reads = |rest: &str, observed: &str| {
+        unseen(
+            "export function f(xs: object[]) {\n  return @@;\n}\n",
+            "xs.slice(0, 3)",
+            "xs.slice(0, 2)",
+            &format!(
+                "import {{ f }} from \"./m\";\nit(\"c\", () => {{\n  const first = {{ n: 1 }};\n{rest}  expect({observed}).toEqual([first]);\n}});\n"
+            ),
+            &[observed],
+        )
+        .is_some()
+    };
+    assert!(reads("", "f([first])"));
+    assert!(reads("  const all = [first];\n", "f(all)"));
+    assert!(!reads("  first.n = 2;\n", "f([first])"));
+    assert!(!reads(
+        "  const all = [first];\n  all[0].n = 2;\n",
+        "f(all)"
+    ));
+    assert!(!reads(
+        "  const held = { first };\n  held.first.n = 2;\n",
+        "f([first])"
+    ));
+}

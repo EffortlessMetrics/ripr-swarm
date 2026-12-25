@@ -243,12 +243,10 @@ pub(super) fn source_only_reads_global(text: &str, name: &str) -> bool {
     })
 }
 
-/// Whether the statement that `before` ends in asserts: `expect(isType(x,`.
+/// Whether the line that `before` ends in asserts: `expect(isType({}, `.
 fn in_an_expect(before: &str) -> bool {
-    let statement = before
-        .rfind([';', '{', '}', '\n'])
-        .map_or(before, |end| before.get(end + 1..).unwrap_or_default());
-    statement.trim_start().starts_with("expect(")
+    let line = before.rsplit(['\n', ';']).next().unwrap_or(before);
+    line.trim_start().starts_with("expect(")
 }
 
 /// The byte offsets of `name` in `code` as a whole identifier.

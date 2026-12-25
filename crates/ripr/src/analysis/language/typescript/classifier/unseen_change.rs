@@ -8,8 +8,8 @@
 
 use super::super::{discovery::resolve_relative_specifier, paths::normalized_path};
 use super::{
-    OracleKind, OracleStrength, OwnerKind, Path, PathBuf, TsAliasMap, TypeScriptOwner,
-    TypeScriptRelatedCandidate,
+    OracleKind, OracleStrength, OwnerKind, Path, PathBuf, TsAliasMap, TypeScriptAssertion,
+    TypeScriptOwner, TypeScriptRelatedCandidate,
     owner_mentions::{
         another_test_may_run_owner, expected_moves_with_owner, other_names_of_owner,
         owner_call_left_unread,
@@ -40,7 +40,7 @@ const CONTENT_MATCHERS: [&str; 8] = [
 #[derive(Default)]
 struct OwnerMentions<'a> {
     names: Vec<&'a str>,
-    expected: Vec<&'a str>,
+    expected: Vec<String>,
     lines: Vec<usize>,
 }
 
@@ -104,9 +104,12 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
                     .map(ts_mask_literals_and_comments)
                     .is_some_and(|text| !identifier_offsets(&text, &owner.name).is_empty())
             };
+            // ripr records no expected side for a negated matcher.
+            let negated = negated_expected(&analyzed_source(root, &test.file)?, assertion);
             if assertion.has_dynamic_matcher_arg && assertion.dynamic_expected_text.is_none()
                 || moves(&assertion.expected_value_or_variant)
                 || moves(&assertion.dynamic_expected_text)
+                || moves(&negated)
             {
                 return None;
             }
@@ -118,10 +121,15 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
                 expected: (assertion.matcher == "toBe")
                     .then(|| {
                         let written = assertion.expected_value_or_variant.clone();
-                        written.or_else(|| assertion.dynamic_expected_text.clone())
+                        written
+                            .or_else(|| assertion.dynamic_expected_text.clone())
+                            .or_else(|| negated.clone())
                     })
                     .flatten(),
-                computed: assertion.dynamic_expected_text.clone(),
+                computed: assertion
+                    .dynamic_expected_text
+                    .clone()
+                    .or_else(|| negated.clone()),
                 throws,
             };
             match files.iter_mut().find(|file| file.path == test.file) {
@@ -155,7 +163,9 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
                     &assertion.dynamic_expected_text,
                 ]
                 .into_iter()
-                .filter_map(|text| text.as_deref()),
+                .filter_map(|text| text.as_deref())
+                .map(str::to_string)
+                .chain(negated),
             );
             if assertion.observed_start.is_none() {
                 named.lines.push(assertion.line);
@@ -213,6 +223,37 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
         "Every related assertion calls `{}` with inputs on which {same}{example}",
         owner.name
     ))
+}
+
+/// The argument of `expect(..).not.toBe(..)` as the test writes it.
+fn negated_expected(source: &str, assertion: &TypeScriptAssertion) -> Option<String> {
+    let start = usize::try_from(assertion.observed_start?).ok()?;
+    let observed = assertion.observed_expression.as_deref()?;
+    let end = start + observed.len();
+    if source.get(start..end)? != observed {
+        return None;
+    }
+    let code = ts_mask_literals_and_comments(source);
+    let after = code.get(end..)?;
+    let open = after.find('(')?;
+    if !after
+        .get(..open)?
+        .split('.')
+        .any(|word| word.trim() == "not")
+    {
+        return None;
+    }
+    let mut depth = 0usize;
+    let close = after.get(open..)?.find(|c: char| {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        depth == 0
+    })?;
+    let argument = source.get(end + open + 1..end + open + close)?.trim();
+    (!argument.is_empty()).then(|| argument.to_string())
 }
 
 /// The text the analysis read `file` as.
