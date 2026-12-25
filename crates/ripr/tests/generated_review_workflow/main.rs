@@ -3811,10 +3811,6 @@ fn comment_push(
 /// real run writes once the test is added lets the comment be rewritten. It
 /// does not carry zero policy omissions: the fixed seam is itself counted
 /// there.
-///
-/// Unix-only: the pull-request fixture and its Git helpers live in the
-/// `#[cfg(unix)]` `replay` module, so an ungated test stops this whole target
-/// compiling on Windows (#20633).
 #[cfg(unix)]
 #[test]
 fn a_real_run_rewrites_the_inline_comment_once_the_boundary_test_is_added()
