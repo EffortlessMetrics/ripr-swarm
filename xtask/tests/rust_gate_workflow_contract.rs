@@ -1358,14 +1358,18 @@ list-wrapper = "@tool:ripr-ci:list-deadline"
 "#;
 
 const PACKED_READER: &str = include_str!("../../tools/ci/packed-nextest.py");
+fn single_job(source: &str, name: &str) -> Option<yaml_rust2::Yaml> {
+    let [doc]: [_; 1] = yaml_rust2::YamlLoader::load_from_str(source)
+        .ok()?
+        .try_into()
+        .ok()?;
+    Some(doc["jobs"][name].clone())
+}
+
 fn gate_keeps_full_lib_tests(workflow: &str) -> bool {
-    let Ok(documents) = yaml_rust2::YamlLoader::load_from_str(workflow) else {
+    let Some(job) = single_job(workflow, "rust-gates") else {
         return false;
     };
-    let [doc] = documents.as_slice() else {
-        return false;
-    };
-    let job = &doc["jobs"]["rust-gates"];
     let key = "RIPR_LIB_TEST_AREAS";
     job["env"][key].as_str() == Some("")
         && job["steps"].as_vec().is_some_and(|steps| {
@@ -1395,85 +1399,48 @@ fn native_policy_and_later_gate_steps_share_the_full_library_build() {
 }
 
 fn packed_steps_are_closed(shards: &str) -> bool {
-    let Ok(docs) = yaml_rust2::YamlLoader::load_from_str(shards) else {
-        return false;
-    };
-    let Some(job) = docs.first().map(|doc| &doc["jobs"]["rust-test-shard"]) else {
+    let Some(job) = single_job(shards, "rust-test-shard") else {
         return false;
     };
     let Some(steps) = job["steps"].as_vec() else {
         return false;
     };
-    if !job["strategy"].is_badvalue()
-        || !job["if"].is_badvalue()
-        || job["env"]["RIPR_LIB_TEST_AREAS"].as_str() != Some("")
-        || job["env"]["RIPR_PACKED_TESTS_ROOT"].as_str()
-            != Some("${{ github.workspace }}/crates/ripr")
-        || job["env"]["RIPR_PLAN_DIGEST"].as_str() != Some("${{ inputs.plan-digest }}")
-        || job["outputs"]["producer"].as_str() != Some("${{ steps.join.outputs.producer }}")
-    {
-        return false;
-    }
-    let mut last = None;
-    for (id, command) in [
-        ("queue-test-current", None),
-        ("packed-partitions", None),
-        (
-            "rust-test-shard",
-            Some("bash tools/ci/run-packed-partitions.sh parallel"),
-        ),
-    ] {
-        let found: Vec<_> = steps
-            .iter()
-            .enumerate()
-            .filter(|(_, step)| step["id"].as_str() == Some(id))
-            .collect();
-        let [(i, step)] = found.as_slice() else {
-            return false;
-        };
-        if last.is_some_and(|prior| prior >= *i)
-            || !step["if"].is_badvalue()
-            || !step["continue-on-error"].is_badvalue()
-        {
-            return false;
-        }
-        last = Some(*i);
-        if let Some(cmd) = command {
-            if step["run"].as_str() != Some(cmd)
-                || step["env"]["PACKED_PRODUCER"].as_str()
-                    != Some("${{ steps.join.outputs.producer }}")
-                || step["env"]["PACKED_EVIDENCE"].as_str()
-                    != Some("${{ steps.packed-partitions.outputs.path }}")
-            {
-                return false;
-            }
-        } else if id.starts_with("queue-")
-            && step["uses"].as_str() != Some("./.github/actions/queue-group-current")
-        {
-            return false;
-        }
-    }
-    true
-}
-
-fn discovery_hook_is_closed(shards: &str, script: &str, reader: &str) -> bool {
-    let Ok(docs) = yaml_rust2::YamlLoader::load_from_str(shards) else {
-        return false;
-    };
-    let Some(steps) = docs[0]["jobs"]["rust-test-shard"]["steps"].as_vec() else {
-        return false;
-    };
-    let preps: Vec<_> = steps
+    // Filtering in workflow order detects duplicates, omissions and reordering.
+    let ids = ["queue-test-current", "packed-partitions", "rust-test-shard"];
+    let selected: Vec<_> = steps
         .iter()
-        .filter(|s| s["id"].as_str() == Some("packed-partitions"))
+        .filter(|step| ids.contains(&step["id"].as_str().unwrap_or_default()))
         .collect();
-    let [prep] = preps.as_slice() else {
+    let [guard, prep, run] = selected.as_slice() else {
         return false;
     };
+    let producer = Some("${{ steps.join.outputs.producer }}");
     let expected = format!(
         "cat > \"$RUNNER_TEMP/ripr-packed-list-config.toml\" <<'NEXTEST_LIST_CONFIG'\n{NATIVE_LIST_TOOL_CONFIG}NEXTEST_LIST_CONFIG\nbash tools/ci/run-packed-partitions.sh prepare\n"
     );
-    prep["run"].as_str()==Some(&expected) && packed_steps_are_closed(shards)
+    ["strategy", "if", "continue-on-error"]
+        .iter()
+        .all(|key| job[*key].is_badvalue())
+        && job["env"]["RIPR_LIB_TEST_AREAS"].as_str() == Some("")
+        && job["env"]["RIPR_PACKED_TESTS_ROOT"].as_str()
+            == Some("${{ github.workspace }}/crates/ripr")
+        && job["env"]["RIPR_PLAN_DIGEST"].as_str() == Some("${{ inputs.plan-digest }}")
+        && job["outputs"]["producer"].as_str() == producer
+        && selected.iter().zip(ids).all(|(step, id)| {
+            step["id"].as_str() == Some(id)
+                && step["if"].is_badvalue()
+                && step["continue-on-error"].is_badvalue()
+        })
+        && guard["uses"].as_str() == Some("./.github/actions/queue-group-current")
+        && prep["run"].as_str() == Some(&expected)
+        && run["run"].as_str() == Some("bash tools/ci/run-packed-partitions.sh parallel")
+        && run["env"]["PACKED_PRODUCER"].as_str() == producer
+        && run["env"]["PACKED_EVIDENCE"].as_str()
+            == Some("${{ steps.packed-partitions.outputs.path }}")
+}
+
+fn discovery_hook_is_closed(shards: &str, script: &str, reader: &str) -> bool {
+    packed_steps_are_closed(shards)
         && shards.contains("--packed --producer-id \"$PACKED_PRODUCER\" --plan-digest \"$RIPR_PLAN_DIGEST\" --require-native-list-supervision")
         && [SHARDED_LIST_COMMAND, SHARDED_TEST_COMMAND, "python3 tools/ci/packed-nextest.py read \"$partition\" all | sort > target/nextest/ci/list-all.txt",
             "rm -rf -- target/nextest/ci/discovery", "set -euo pipefail"].iter().all(|c|script.lines().any(|l|l.trim()==*c))
@@ -1484,12 +1451,28 @@ fn discovery_hook_is_closed(shards: &str, script: &str, reader: &str) -> bool {
 }
 
 #[test]
+fn packed_reader_rejects_ambiguous_or_advisory_job() {
+    assert!(!packed_steps_are_closed(&format!(
+        "{SHARDS}\n---\njobs: {{}}\n"
+    )));
+    for (key, extra) in [
+        ("  rust-test-shard:", "    continue-on-error: true"),
+        (
+            "        id: packed-partitions",
+            "      - id: packed-partitions",
+        ),
+        ("        id: queue-test-current", "        if: false"),
+    ] {
+        let changed = SHARDS.replace(key, &format!("{key}\n{extra}"));
+        assert_ne!(changed, SHARDS);
+        assert!(!packed_steps_are_closed(&changed));
+    }
+}
+
+#[test]
 fn native_discovery_hook_preserves_calls_and_scope() {
-    assert!(discovery_hook_is_closed(
-        SHARDS,
-        PACKED_SCRIPT,
-        PACKED_READER
-    ));
+    let check = |workflow: &str| discovery_hook_is_closed(workflow, PACKED_SCRIPT, PACKED_READER);
+    assert!(check(SHARDS));
     for needle in [
         "list-wrapper =",
         "filter = 'all()'",
@@ -1503,11 +1486,7 @@ fn native_discovery_hook_preserves_calls_and_scope() {
     ] {
         let changed = SHARDS.replace(needle, "changed");
         assert_ne!(changed, SHARDS);
-        assert!(!discovery_hook_is_closed(
-            &changed,
-            PACKED_SCRIPT,
-            PACKED_READER
-        ));
+        assert!(!check(&changed), "accepted a change to {needle}");
     }
     for needle in [
         SHARDED_LIST_COMMAND,
@@ -1550,7 +1529,11 @@ fn native_discovery_hook_preserves_calls_and_scope() {
     assert!(!global.contains("run-wrapper"));
 }
 
-fn shard_contract_violations(shards: &str, script: &str, routed: &str) -> Vec<String> {
+fn shard_contract_violations(shards: &str, routed: &str) -> Vec<String> {
+    inspect_shard(shards, PACKED_SCRIPT, routed)
+}
+
+fn inspect_shard(shards: &str, script: &str, routed: &str) -> Vec<String> {
     let mut findings = Vec::new();
     for (label, command) in [
         ("test", SHARDED_TEST_COMMAND),
@@ -1591,16 +1574,13 @@ fn shard_contract_violations(shards: &str, script: &str, routed: &str) -> Vec<St
         findings.push("shards: only exact dependency seed steps may continue on error".to_owned());
     }
     if !discovery_hook_is_closed(shards, script, PACKED_READER) {
-        findings.push("shards: native listing supervision must retain its exact scope".into());
+        findings.push(
+            "shards: require exact discovery and both partitions bound to the live producer".into(),
+        );
     }
     if !guide_help_handoff_is_closed(shards) {
         findings
             .push("shards: guide help must remain optional and bound to native preparation".into());
-    }
-    if !packed_steps_are_closed(shards) {
-        findings.push(
-            "shards: execution must bind both partitions to the live group and producer".into(),
-        );
     }
     // `verify` is what makes two partitions equal the one command: a missing,
     // cancelled or red shard and a non-disjoint or incomplete cover must all fail.
@@ -1742,7 +1722,7 @@ fn packed_partition_selector_reaches_the_native_runner() -> Result<(), String> {
 
 #[test]
 fn sharded_hosted_tests_keep_the_one_command_selection() {
-    let findings = shard_contract_violations(SHARDS, PACKED_SCRIPT, ROUTED);
+    let findings = shard_contract_violations(SHARDS, ROUTED);
     assert!(findings.is_empty(), "{findings:?}");
 }
 
@@ -1833,18 +1813,18 @@ fn sharded_hosted_tests_reject_cross_partition_reader_calls_and_receipts() {
             );
             let expected = format!("shards: expected exactly one {label} hash-partition command");
             assert!(
-                shard_contract_violations(SHARDS, &changed, ROUTED).contains(&expected),
+                inspect_shard(SHARDS, &changed, ROUTED).contains(&expected),
                 "{label}/{mode} was not rejected"
             );
             let decoy = format!("{changed}\n# {command}\n");
             assert!(
-                shard_contract_violations(SHARDS, &decoy, ROUTED).contains(&expected),
+                inspect_shard(SHARDS, &decoy, ROUTED).contains(&expected),
                 "a comment hid the {label}/{mode} drift"
             );
         }
         let changed = PACKED_SCRIPT.replace("$partition", mode);
         assert_ne!(changed, PACKED_SCRIPT);
-        let findings = shard_contract_violations(SHARDS, &changed, ROUTED);
+        let findings = inspect_shard(SHARDS, &changed, ROUTED);
         for label in ["test", "list", "receipt"] {
             assert!(findings.contains(&format!(
                 "shards: expected exactly one {label} hash-partition command"
@@ -1856,7 +1836,7 @@ fn sharded_hosted_tests_reject_cross_partition_reader_calls_and_receipts() {
 #[test]
 fn sharded_hosted_tests_list_the_partition_before_the_run() {
     let expected = "shards: the partition list must precede the test run".to_string();
-    assert!(!shard_contract_violations(SHARDS, PACKED_SCRIPT, ROUTED).contains(&expected));
+    assert!(!shard_contract_violations(SHARDS, ROUTED).contains(&expected));
     // Swap the two commands: the run then precedes the listing again.
     let swapped = PACKED_SCRIPT
         .replace(SHARDED_LIST_COMMAND, "\u{0}")
@@ -1864,7 +1844,7 @@ fn sharded_hosted_tests_list_the_partition_before_the_run() {
         .replace('\u{0}', SHARDED_TEST_COMMAND);
     assert_ne!(swapped, PACKED_SCRIPT);
     assert!(
-        shard_contract_violations(SHARDS, &swapped, ROUTED).contains(&expected),
+        inspect_shard(SHARDS, &swapped, ROUTED).contains(&expected),
         "a listing after the run was not rejected"
     );
 }
@@ -1875,12 +1855,12 @@ fn sharded_hosted_tests_reject_a_changed_nextest_version() {
         let changed = SHARDS.replace("tool: nextest@0.9.149", replacement);
         assert_ne!(changed, SHARDS);
         assert!(
-            shard_contract_violations(&changed, PACKED_SCRIPT, ROUTED)
+            shard_contract_violations(&changed, ROUTED)
                 .contains(&"shards: nextest must remain pinned to 0.9.149".to_owned())
         );
         let decoy = format!("{changed}\n# tool: nextest@0.9.149\n");
         assert!(
-            shard_contract_violations(&decoy, PACKED_SCRIPT, ROUTED)
+            shard_contract_violations(&decoy, ROUTED)
                 .contains(&"shards: nextest must remain pinned to 0.9.149".to_owned())
         );
     }
@@ -1919,7 +1899,7 @@ fn sharded_hosted_tests_reject_a_dropped_or_softened_shard_check() {
         "cargo nextest run --workspace --profile ci",
     );
     assert_ne!(changed, PACKED_SCRIPT);
-    assert!(!shard_contract_violations(SHARDS, &changed, ROUTED).is_empty());
+    assert!(!inspect_shard(SHARDS, &changed, ROUTED).is_empty());
     for (from, to) in [
         (
             "run: bash tools/ci/run-packed-partitions.sh parallel",
@@ -1998,7 +1978,7 @@ fn sharded_hosted_tests_reject_a_dropped_or_softened_shard_check() {
             "fixture must change the shard workflow: {from}"
         );
         assert!(
-            !shard_contract_violations(&changed, PACKED_SCRIPT, ROUTED).is_empty(),
+            !shard_contract_violations(&changed, ROUTED).is_empty(),
             "softening `{from}` was not rejected"
         );
     }
@@ -2006,36 +1986,30 @@ fn sharded_hosted_tests_reject_a_dropped_or_softened_shard_check() {
 
 #[test]
 fn packed_verifier_downloads_only_the_current_pair() -> Result<(), String> {
-    let job = workflow_job(SHARDS, "rust-test-shards-verify").ok_or("missing verifier")?;
-    let downloads: Vec<_> = job
-        .split("\n      - ")
-        .filter(|step| step.starts_with("uses: actions/download-artifact@"))
-        .collect();
-    let [download] = downloads.as_slice() else {
-        return Err("expected a single receipt download before verification".into());
-    };
-    let block = download.split("\n\n").next().ok_or("empty download step")?;
-    let (_, inputs) = block
-        .trim_end()
-        .split_once("\n        with:\n")
-        .ok_or("missing download inputs")?;
-    assert_eq!(
-        inputs,
-        "          artifact-ids: ${{ env.ONE }},${{ env.TWO }}\n          digest-mismatch: error\n          path: shards"
-    );
-    let mut remaining = job;
-    for marker in [
-        "name: Validate partition upload IDs",
-        "uses: actions/download-artifact@",
-        "id: cover",
-        "id: combined",
-        "id: receipt",
-    ] {
-        remaining = remaining
-            .split_once(marker)
-            .ok_or_else(|| format!("missing or misordered verification step: {marker}"))?
-            .1;
+    let job = single_job(SHARDS, "rust-test-shards-verify").ok_or("missing verifier")?;
+    let mut order = Vec::new();
+    for step in job["steps"].as_vec().ok_or("missing steps")? {
+        if step["name"].as_str() == Some("Validate partition upload IDs") {
+            order.push("validate");
+        }
+        let action = step["uses"].as_str().unwrap_or_default();
+        if action.starts_with("actions/download-artifact@") {
+            let inputs = &step["with"];
+            assert_eq!(inputs.as_hash().ok_or("missing inputs")?.len(), 3);
+            let pair = Some("${{ env.ONE }},${{ env.TWO }}");
+            assert_eq!(inputs["artifact-ids"].as_str(), pair);
+            assert_eq!(inputs["digest-mismatch"].as_str(), Some("error"));
+            assert_eq!(inputs["path"].as_str(), Some("shards"));
+            order.push("download");
+        }
+        if let Some(id @ ("cover" | "combined" | "receipt")) = step["id"].as_str() {
+            order.push(id);
+        }
     }
+    assert_eq!(
+        order,
+        ["validate", "download", "cover", "combined", "receipt"]
+    );
     Ok(())
 }
 
@@ -2047,7 +2021,7 @@ fn sharded_verifier_rejects_obsolete_download_or_selector_beside_bound_handoff()
     ] {
         let changed = format!("{SHARDS}\n{obsolete}\n");
         assert!(
-            shard_contract_violations(&changed, PACKED_SCRIPT, ROUTED)
+            shard_contract_violations(&changed, ROUTED)
                 .iter()
                 .any(|finding| finding.contains("obsolete executable selection")),
             "obsolete executable selection was not rejected: {obsolete}"
@@ -2075,7 +2049,7 @@ fn routed_result_cannot_pass_without_the_hosted_shards() {
         let changed = ROUTED.replace(from, to);
         assert_ne!(changed, ROUTED, "fixture must change the caller: {from}");
         assert!(
-            !shard_contract_violations(SHARDS, PACKED_SCRIPT, &changed).is_empty(),
+            !shard_contract_violations(SHARDS, &changed).is_empty(),
             "weakening `{from}` was not rejected"
         );
     }
@@ -2509,66 +2483,38 @@ const RUST_ONLY_CLIPPY_COMMAND: &str =
 const RUST_ONLY_CLIPPY_GATES_CONDITION: &str = "if: inputs.test-shards == 1";
 const RUST_ONLY_CLIPPY_SHARD_CONDITION: &str = "if: ${{ !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && steps.queue-perl-current.outcome != 'failure' && steps.queue-clippy-current.outcome == 'success' }}";
 
-fn workflow_job<'a>(workflow: &'a str, id: &str) -> Option<&'a str> {
-    let (_, tail) = workflow.split_once(&format!("\n  {id}:\n"))?;
-    let end = tail
-        .match_indices('\n')
-        .map(|(i, _)| i)
-        .find(|&i| {
-            let line = tail[i + 1..].lines().next().unwrap_or_default();
-            !line.trim().is_empty() && !line.starts_with("    ")
-        })
-        .unwrap_or(tail.len());
-    Some(&tail[..end])
-}
-
 fn rust_only_clippy_violations(workflow: &str, shards: &str) -> Vec<String> {
     let mut findings = Vec::new();
-    for (label, text, job_id, condition) in [
-        (
-            "rust-gates",
-            workflow,
-            "rust-gates",
-            RUST_ONLY_CLIPPY_GATES_CONDITION,
-        ),
-        (
-            "shards",
-            shards,
-            "rust-test-shard",
-            RUST_ONLY_CLIPPY_SHARD_CONDITION,
-        ),
+    for (label, text, condition) in [
+        ("rust-gates", workflow, RUST_ONLY_CLIPPY_GATES_CONDITION),
+        ("shards", shards, RUST_ONLY_CLIPPY_SHARD_CONDITION),
     ] {
-        let Some(job) = workflow_job(text, job_id) else {
-            findings.push(format!(
-                "{label}: missing Rust-only library Clippy job {job_id}"
-            ));
-            continue;
+        let job_id = if label == "shards" {
+            "rust-test-shard"
+        } else {
+            label
         };
-        if job.lines().any(|line| line.starts_with("    strategy:")) {
-            findings.push(format!(
-                "{label}: Rust-only library Clippy job must run as a singleton"
-            ));
+        let job = single_job(text, job_id).unwrap_or(yaml_rust2::Yaml::BadValue);
+        let steps = job["steps"].as_vec().map(Vec::as_slice).unwrap_or_default();
+        let mut reject = |reason: &str| findings.push(format!("{label}: {reason}"));
+        if !job["strategy"].is_badvalue() {
+            reject("Rust-only library Clippy job must run as a singleton");
         }
-        if job
-            .lines()
-            .any(|line| line.starts_with("    if:") || line.starts_with("    continue-on-error:"))
-        {
-            findings.push(format!(
-                "{label}: Rust-only library Clippy job must be unconditional and required"
-            ));
+        if !job["if"].is_badvalue() || !job["continue-on-error"].is_badvalue() {
+            reject("Rust-only library Clippy job must be unconditional and required");
         }
         if label == "shards"
-            && !job
-                .lines()
-                .any(|line| line.trim() == "components: llvm-tools-preview, clippy")
+            && !steps
+                .iter()
+                .any(|s| s["with"]["components"].as_str() == Some("llvm-tools-preview, clippy"))
         {
-            findings.push("shards: packed runner must install Clippy".to_owned());
+            reject("packed runner must install Clippy");
         }
-        let command = format!("run: {RUST_ONLY_CLIPPY_COMMAND}");
-        if !job.lines().any(|line| line.trim() == command) {
-            findings.push(format!(
-                "{label}: Rust-only library Clippy must run in {job_id}"
-            ));
+        if !steps
+            .iter()
+            .any(|s| s["run"].as_str() == Some(RUST_ONLY_CLIPPY_COMMAND))
+        {
+            reject(&format!("Rust-only library Clippy must run in {job_id}"));
         }
         // A step ends at the next step or at the next job/top-level key.
         let steps: Vec<Vec<&str>> = text
@@ -2579,7 +2525,10 @@ fn rust_only_clippy_violations(workflow: &str, shards: &str) -> Vec<String> {
                 head.chain(lines.take_while(|line| line.is_empty() || line.starts_with("      ")))
                     .collect()
             })
-            .filter(|step: &Vec<&str>| step.iter().any(|line| line.trim() == command))
+            .filter(|step: &Vec<&str>| {
+                step.iter()
+                    .any(|line| line.trim() == format!("run: {RUST_ONLY_CLIPPY_COMMAND}"))
+            })
             .collect();
         let [step] = steps.as_slice() else {
             findings.push(format!(
