@@ -200,34 +200,31 @@ export function serverShellArg(value: string, windows: boolean = isWindowsHost()
 }
 
 /**
- * Whether the tail of a `> file` redirect writes exactly `artifact`.
+ * Whether the tail of a `> file` redirect writes a file under
+ * `<displayRoot>/target/ripr/`, as the server's `redirect_target_is_ripr_artifact`
+ * requires of the redirect it anchors under the command's `--root` (#4001).
  *
- * The server renders the tail with its `shell_arg` quoting: bare when every
- * character is in `[A-Za-z0-9._/:-]`, otherwise single-quoted. Since #3938 it
- * anchors the target at the resolved `--root` with forward slashes, so a
- * `--root .` command names `artifact` under the server's cwd. The legacy
- * relative form is still accepted. Any other root, file, `..` segment or
- * trailing token is rejected. Callers check the text before the redirect
- * with `hasUnsafeShellMetacharacter`; this function owns the tail.
+ * `displayRoot` is the forward-slash spelling the command's own `--root`
+ * names, so a redirect under another spelling or another root is refused, as
+ * is a relative target: it would follow the terminal's directory. The tail
+ * must be exactly the server's `shell_arg` rendering of one path, with no
+ * empty, `.` or `..` segment below the root. A segment ending in a dot or a
+ * space, or holding `:`, names some other file on Windows. Callers check the
+ * text before the redirect with `hasUnsafeShellMetacharacter`; this function
+ * owns the tail.
  */
-export function redirectTargetMatches(
+export function redirectTargetIsRiprArtifact(
   tail: string,
-  artifact: string,
-  roots: readonly string[],
+  displayRoot: string,
   windowsQuoting = false
 ): boolean {
   const target = redirectTailPath(tail, windowsQuoting);
-  if (target === undefined) {
+  if (target === undefined || serverShellArg(target, windowsQuoting) !== tail) {
     return false;
   }
-  if (target === artifact) {
-    return true;
-  }
-  if (!path.isAbsolute(target) || target.split('/').includes('..')) {
-    return false;
-  }
-  const expected = normalizePath(target);
-  return roots.some((root) => normalizePath(path.join(root, artifact)) === expected);
+  const artifacts = `${displayRoot.replace(/\/$/, '')}/target/ripr/`;
+  return target.startsWith(artifacts)
+    && target.slice(artifacts.length).split('/').every((segment) => !/^$|[. ]$|:/.test(segment));
 }
 
 /**
@@ -252,6 +249,38 @@ function redirectTailPath(tail: string, windowsQuoting = false): string | undefi
 }
 
 /**
+ * Split `command` at its one stdout redirect, ` > <tail>`. Only the spans a
+ * shell leaves literal are skipped (single quotes, and with `windowsQuoting`
+ * console double quotes), so a quoted `>` is argument data. `undefined` when
+ * an unquoted `<` or any operator other than a spaced `>` (`>>`, `2>`, `>f`)
+ * is there. The tail is returned as written; its own checks refuse a second
+ * redirect, since a tail must be one token.
+ */
+export function splitStdoutRedirect(
+  command: string,
+  windowsQuoting = false
+): { body: string; tail?: string } | undefined {
+  let quote: string | undefined;
+  for (let index = 0; index < command.length; index += 1) {
+    const character = command[index];
+    if (quote !== undefined) {
+      if (character === quote) {
+        quote = undefined;
+      }
+    } else if (character === "'" || (windowsQuoting && character === '"')) {
+      quote = character;
+    } else if (character === '<') {
+      return undefined;
+    } else if (character === '>') {
+      return command[index - 1] === ' ' && command[index + 1] === ' '
+        ? { body: command.slice(0, index - 1), tail: command.slice(index + 2) }
+        : undefined;
+    }
+  }
+  return { body: command };
+}
+
+/**
  * Whether every shell redirect in `command` writes inside the workspace
  * (#4265). Call it only on a command `hasUnsafeShellMetacharacter` accepts:
  * with `"` and `\` refused, single quotes alone delimit the spans a shell
@@ -271,29 +300,14 @@ export function redirectStaysInWorkspace(
   roots: readonly string[],
   windowsQuoting = false
 ): boolean {
-  let at = -1;
-  let quote: string | undefined;
-  for (let index = 0; index < command.length && at < 0; index += 1) {
-    const character = command[index];
-    const quoted = quote !== undefined;
-    if (character === quote) {
-      quote = undefined;
-    } else if (!quoted && (character === "'" || (windowsQuoting && character === '"'))) {
-      quote = character;
-    } else if (!quoted && character === '<') {
-      return false;
-    } else if (!quoted && character === '>') {
-      at = index;
-    }
-  }
-  if (at < 0) {
-    return true;
-  }
-  // The tail must be one token, so a second `>` or `<` after it fails there.
-  if (command[at - 1] !== ' ' || command[at + 1] !== ' ') {
+  const split = splitStdoutRedirect(command, windowsQuoting);
+  if (split === undefined) {
     return false;
   }
-  const target = redirectTailPath(command.slice(at + 2), windowsQuoting);
+  if (split.tail === undefined) {
+    return true;
+  }
+  const target = redirectTailPath(split.tail, windowsQuoting);
   if (target === undefined || target.split('/').includes('..')) {
     return false;
   }

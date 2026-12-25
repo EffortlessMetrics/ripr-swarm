@@ -70,6 +70,12 @@ shows through its diagnostics and commands, are in the
 
 ### Fixed
 
+- Copying a gap's verify or receipt command works when the command saves its
+  output with one `>` redirect under the selected workspace's `target/ripr/`.
+  Before, the extension refused every redirect the server wrote. A second
+  redirect, `>>`, `..`, another root or a file outside `target/ripr/` is still
+  refused ([#4001](https://github.com/EffortlessMetrics/ripr-swarm/issues/4001)).
+
 - Start or Continue Repair and Copy Repair Packet at Cursor say why the line
   has no repair instead of only "no repair gap". If a finding is there, they
   point at its hover and Quick Fix. If the actionable profile hides the line's
