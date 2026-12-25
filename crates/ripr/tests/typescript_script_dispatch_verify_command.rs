@@ -420,6 +420,10 @@ fn member_or_root_script_that_runs_tests_preserves_the_missing_command()
         "node --test",
         "custom-runner --config unit.json",
         "custom-runner -c unit.json",
+        "ts-mocha -p tsconfig.json",
+        "qunit",
+        "react-scripts test",
+        "vue-cli-service test:unit",
     ] {
         assert_no_root_command(script, MEMBER_TEST, |root| {
             member_manifest(root, &format!(r#""scripts":{{"unit":"{script}"}}"#))
@@ -431,6 +435,12 @@ fn member_or_root_script_that_runs_tests_preserves_the_missing_command()
     for (name, script) in [
         ("test:e2e", "vitest run --config vitest.e2e.ts"),
         ("unit", "jest"),
+        ("test:e2e", "npm test -- --config vitest.e2e.ts"),
+        ("e2e", "npm run test -- -c vitest.e2e.ts"),
+        ("e2e", "yarn test --config vitest.e2e.ts"),
+        ("e2e", "pnpm test -- --config vitest.e2e.ts"),
+        ("e2e", "CI=1 npm run test:watch -- -c vitest.e2e.ts"),
+        ("report", "vitest run --reporter --config x"),
     ] {
         assert_no_root_command(script, MEMBER_TEST, |root| {
             edit_root_manifest(
@@ -462,7 +472,7 @@ fn ordinary_tool_scripts_and_plain_root_vitest_keep_the_root_command()
     edit_root_manifest(
         &subject.0,
         r#""scripts":{"#,
-        r#""scripts":{"test:watch":"vitest","coverage":"vitest run --coverage","build":"rollup -c","format:check":"prettier -c .","typecheck":"tsc -p tsconfig.vitest.json","contest":"echo latest jesting","#,
+        r#""scripts":{"test:watch":"vitest","coverage":"vitest run --coverage","build":"rollup -c","format:check":"prettier -c .","typecheck":"tsc -p tsconfig.vitest.json","contest":"echo latest jesting","ci":"npm test","ci:watch":"npm run build && npm run test:watch","test:ui":"vitest --ui","report":"npx vitest run --reporter verbose","#,
     )?;
     member_manifest(&subject.0, r#""scripts":{"lint":"prettier -c ."}"#)?;
     let output = subject.check_json()?;
@@ -484,6 +494,26 @@ fn member_node_typings_keep_the_root_command() -> Result<(), Box<dyn std::error:
         "{output}"
     );
     assert_eq!(subject.readiness()?["verify_command_count"], 1);
+    Ok(())
+}
+
+#[test]
+fn member_with_its_own_runner_dependency_gets_no_root_command()
+-> Result<(), Box<dyn std::error::Error>> {
+    // No runner-naming script, so only the dependency can withhold it.
+    for dependency in ["vitest", "jest"] {
+        let subject = npm_workspace(MEMBER_TEST, r#"["packages/*"]"#)?;
+        member_manifest(
+            &subject.0,
+            &format!(r#""devDependencies":{{"{dependency}":"4.1.11"}}"#),
+        )?;
+        let output = subject.check_json()?;
+        assert!(output.contains("src/size.js"), "{dependency} {output}");
+        assert!(
+            !output.contains("vitest run packages/a/test/size.test.js"),
+            "{dependency} {output}"
+        );
+    }
     Ok(())
 }
 

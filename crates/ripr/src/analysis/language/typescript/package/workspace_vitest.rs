@@ -123,6 +123,10 @@ const TEST_RUNNERS: &[&str] = &[
     "ava",
     "tap",
     "tape",
+    "ts-mocha",
+    "qunit",
+    "react-scripts",
+    "vue-cli-service",
     "uvu",
     "jasmine",
     "karma",
@@ -233,8 +237,20 @@ fn may_run_tests(script: &serde_json::Value) -> bool {
 /// setup. A value that is not a string is not understood.
 fn changes_root_test_setup(script: &serde_json::Value) -> bool {
     script.as_str().is_none_or(|script| {
-        script_commands_words(script).any(|words| runs_tests(&words) && !is_plain_vitest(&words))
+        script_commands_words(script).any(|words| {
+            reruns_test_script_with_args(&words) || runs_tests(&words) && !is_plain_vitest(&words)
+        })
     })
+}
+
+/// Whether one command re-invokes a `test` or `test:*` package script with
+/// anything after the name, which can select another config or suite. Without
+/// arguments the target script is judged on its own.
+fn reruns_test_script_with_args(words: &[&str]) -> bool {
+    let mut words = words.iter();
+    words.any(|word| matches!(word.rsplit('/').next(), Some("npm" | "pnpm" | "yarn")))
+        && words.any(|word| matches!(*word, "test" | "t" | "tst") || word.starts_with("test:"))
+        && words.next().is_some()
 }
 
 /// Vitest also searches parent directories for a config. An unknown
