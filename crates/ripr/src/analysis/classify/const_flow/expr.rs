@@ -901,6 +901,23 @@ impl Expr {
     }
 
     /// No call and no variable anywhere: the expression is its own literal value.
+    fn computes_on_a_call(&self) -> bool {
+        match self {
+            Self::Not(inner) => inner.computes_on_a_call(),
+            Self::Bin(op, left, right)
+                if op.is_comparison() || matches!(op, BinOp::And | BinOp::Or) =>
+            {
+                left.computes_on_a_call() || right.computes_on_a_call()
+            }
+            Self::Neg(_) | Self::Bin(..) => self.first_call().is_some(),
+            // `min` and `len` cannot overflow, but what they are called on may.
+            Self::Method(receiver, _, args) => {
+                receiver.computes_on_a_call() || args.iter().any(Self::computes_on_a_call)
+            }
+            _ => false,
+        }
+    }
+
     fn is_literal_only(&self) -> bool {
         match self {
             Self::Literal(_) => true,
@@ -1254,6 +1271,18 @@ impl Assertion {
         }
     }
 
+    /// Whether the assertion does arithmetic on a call's result
+    /// (`read() - 10 != 0`), which may overflow in the result's own type. This
+    /// evaluator checks a reader's arithmetic, not the assertion's.
+    pub(in crate::analysis::classify) fn computes_on_a_call(&self) -> bool {
+        match self {
+            Self::True(expr) => expr.computes_on_a_call(),
+            Self::Eq(left, right) | Self::Ne(left, right) => {
+                left.computes_on_a_call() || right.computes_on_a_call()
+            }
+        }
+    }
+
     pub(in crate::analysis::classify) fn call_names(&self) -> Vec<String> {
         let mut names = Vec::new();
         match self {
@@ -1406,10 +1435,13 @@ impl Machine<'_> {
             hi: i64::MAX,
             calls: true,
         };
-        let expr = match assertion {
-            Assertion::True(expr) | Assertion::Eq(expr, _) | Assertion::Ne(expr, _) => expr,
+        let call = match assertion {
+            Assertion::True(expr) => expr.first_call(),
+            Assertion::Eq(left, right) | Assertion::Ne(left, right) => {
+                left.first_call().or_else(|| right.first_call())
+            }
         };
-        eval(expr.first_call()?, &scope, Some(self))
+        eval(call?, &scope, Some(self))
     }
 }
 

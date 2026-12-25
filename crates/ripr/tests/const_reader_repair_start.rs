@@ -998,11 +998,72 @@ fn a_test_with_one_result_for_both_values_does_not_clear_the_constant() -> Resul
         "let _later = || { assert_eq!(scale(2), 10); };",
         "let scale = |n: u32| n * 5;\n    assert_eq!(scale(2), 10);",
         "assert!(false);\n    assert_eq!(scale(2), 10);",
+        // The test's own check of the constant still expects the old value.
+        "if fx::FACTOR != 3 { panic!(); }\n    assert_eq!(scale(2), 10);",
+        // u32 underflow with either value.
+        "assert!(scale(2) - 10 != 0);\n    assert_eq!(scale(2), 10);",
         "assert_eq!(scale(0), 0);",
     ] {
         let check = scale_check(body)?;
         assert!(check.contains("0 exposed"), "{body}\n{check}");
         assert!(check.contains("1 changed behavior(s)"), "{body}\n{check}");
+    }
+    Ok(())
+}
+
+/// `demo::scale(..)` is the reader as much as an imported `scale(..)`, and an
+/// ignored sibling test takes nothing from the test that runs.
+#[test]
+fn a_path_call_and_an_ignored_sibling_keep_the_credit() -> Result<(), String> {
+    let check = scale_check(
+        "assert_eq!(10, fx::scale(2));\n}\n\n#[test]\n#[ignore]\nfn later() {\n    assert_eq!(scale(3), 15);",
+    )?;
+    assert!(check.contains("1 exposed"), "{check}");
+    assert!(check.contains("`scale` returns 10 instead of 6"), "{check}");
+    Ok(())
+}
+
+/// A test file whose `scale` is not the function that reads the constant.
+#[test]
+fn a_test_of_another_function_of_the_name_does_not_clear_the_constant() -> Result<(), String> {
+    let other = "pub fn scale(n: u32) -> u32 {\n    n * 5\n}\n";
+    let test = "mod support;\nuse support::scale;\n\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n}\n";
+    let repo = Repo::create_with_files(
+        SCALE_OLD,
+        SCALE_NEW,
+        test,
+        &[("tests/support/mod.rs", other)],
+    )?;
+    let check = text(&repo.ripr(&["check", "--base", "main"])?);
+    assert!(check.contains("0 appear noticed"), "{check}");
+    Ok(())
+}
+
+/// A `cfg` may give the build another constant or another reader.
+#[test]
+fn a_constant_or_reader_behind_a_cfg_is_not_cleared() -> Result<(), String> {
+    let elsewhere = "pub const FACTOR: u32 = 5;\npub fn scale(n: u32) -> u32 {\n    n * 5\n}\n";
+    let test = "use fx::scale;\n\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n}\n";
+    for item in ["FACTOR", "scale"] {
+        let gated = |source: &str| {
+            let spelled = if item == "FACTOR" {
+                "pub const"
+            } else {
+                "pub fn"
+            };
+            format!(
+                "mod elsewhere;\n#[cfg(not(windows))]\npub use elsewhere::{item};\n{}",
+                source.replace(spelled, &format!("#[cfg(windows)]\n{spelled}"))
+            )
+        };
+        let repo = Repo::create_with_files(
+            &gated(SCALE_OLD),
+            &gated(SCALE_NEW),
+            test,
+            &[("src/elsewhere.rs", elsewhere)],
+        )?;
+        let check = text(&repo.ripr(&["check", "--base", "main"])?);
+        assert!(check.contains("0 appear noticed"), "{item}\n{check}");
     }
     Ok(())
 }

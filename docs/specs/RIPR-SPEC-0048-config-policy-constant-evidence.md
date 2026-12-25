@@ -231,13 +231,21 @@ evaluates the test's assertion on each result.
   holds with it. A test that passes with neither initializer is stale or
   misread; the flow is unevaluable rather than credited. That includes a test
   with one assertion for the old value and one for the new.
-- Every assertion that calls a reader must surely run whenever its test does,
-  under the admission RIPR-SPEC-0096 and RIPR-SPEC-0197 share. One in an
-  uncalled closure, a block that may be skipped, after a `return`, in an ignored
-  or `should_panic` test, or behind a rebound macro makes the flow unevaluable,
-  and so does a test that binds the reader's name.
+- A test may decide only when every assertion of it that calls a reader surely
+  runs whenever the test does, under the admission RIPR-SPEC-0096 and
+  RIPR-SPEC-0197 share, and each such call reaches that reader rather than
+  another item of its name, under the RIPR-SPEC-0197 free-call rule. A test
+  refused here is left out: another test may still decide, but no gap is
+  reported.
+- The constant and its readers carry no attribute but `allow`, `deny`, `doc`,
+  `expect`, `inline` and `must_use`, and no `const _` item of the file names the
+  constant.
 - A test's direct check of the constant (`assert_eq!(LIMIT, 10)`) counts when
   deciding which initializer the test passes with, but is not evidence itself.
+  A test written for the new value does not decide when anything else in it
+  names the constant.
+- The assertion does no arithmetic on a reader's result, which could overflow in
+  the result's type.
 - Integer arithmetic stays inside the declared type and `i64`; an overflow,
   underflow or division by zero makes the flow unevaluable.
 - Each comparison in the assertion has a literal-only side written in the test.
@@ -249,6 +257,16 @@ evaluates the test's assertion on each result.
   (the same chain of inline `mod` blocks, no enclosing function or `impl`
   block). A same-spelled constant imported into another module cannot be told
   from the edited one by name, so a reader there is not evaluated.
+
+Limits of the reading:
+
+- It assumes the rest of the test passes. A test that fails with both values for
+  a reason ripr does not evaluate (another function's assertion, a constant or
+  function derived from the changed one, an `unwrap`) can still be credited.
+- A `process::exit` in a module the test calls, and an attribute macro on the
+  test's module, are not seen.
+- An associated constant is credited only by a test written for the old value,
+  and its type is known by name only.
 
 Outcomes, over every related test that calls a reader:
 

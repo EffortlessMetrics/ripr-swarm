@@ -468,7 +468,7 @@ fn decide(tests: &str, old: &str, new: &str) -> Result<Option<super::ConstFlow>,
         &related,
         &|name| facts.functions.iter().filter(|f| f.name == name).count(),
         None,
-        &|_, _| true,
+        &|_| true,
     ))
 }
 
@@ -561,8 +561,10 @@ fn a_test_that_fails_with_both_values_decides_nothing() -> Result<(), String> {
         "#[test]\nfn mixed() { assert!(!within(12)); assert!(within(11)); }",
         // The test's own check of the constant is the outdated one.
         "#[test]\nfn mixed() { assert_eq!(LIMIT, 10); assert!(within(11)); }",
-        // The call is the test's own closure.
-        "#[test]\nfn local() { let within = |n: u32| n <= 11; assert!(within(11)); }",
+        "#[test]\nfn mixed() { if LIMIT != 10 { panic!(); } assert!(within(11)); }",
+        "#[test]\nfn mixed() { assert_eq!(LIMIT, 10, \"limit\"); assert!(within(11)); }",
+        // Only the test's own check of the constant tells the values apart.
+        "#[test]\nfn direct() { assert_eq!(LIMIT, 12); assert!(within(3)); }",
         // Holds with neither.
         "#[test]\nfn wrong() { assert!(within(20)); }",
         // A test nobody could pass beside one written for the new value.
@@ -614,7 +616,7 @@ fn decide_assoc(
         &related,
         &|name| facts.functions.iter().filter(|f| f.name == name).count(),
         Some(&binding.self_type),
-        &|_, _| true,
+        &|_| true,
     ))
 }
 
@@ -727,7 +729,7 @@ fn a_trait_with_a_default_constant_or_a_helper_condition_is_not_evaluated() -> R
                         &related,
                         &|name| facts.functions.iter().filter(|f| f.name == name).count(),
                         Some(&binding.self_type),
-                        &|_, _| true,
+                        &|_| true,
                     )
                 },
             ),

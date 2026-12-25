@@ -17,9 +17,10 @@ use super::classify::{
     NO_REACHABLE_TEST_OBSERVE_SUMMARY, ProbeContext, RelatedTestCandidateIndex,
     TransitiveReachIndex, TupleFlowContext, ambiguous_helper_entry_called_by_tests_of,
     associated_const_binding, binding_return_assertion_runs, confidence_score,
-    evaluate_binding_return_flow, evaluate_const_flow, find_related_tests_with_candidate_index,
-    is_assertion_shaped_owner, relation_establishes_reach, same_file_binding_helpers,
-    same_file_const_readers, same_file_functions_named, shares_module_scope,
+    const_items_are_plain, evaluate_binding_return_flow, evaluate_const_flow,
+    find_related_tests_with_candidate_index, is_assertion_shaped_owner, relation_establishes_reach,
+    same_file_binding_helpers, same_file_const_readers, same_file_functions_named,
+    shares_module_scope, test_calls_the_readers,
 };
 use super::probes::parser_expression_for_probe;
 use super::rust_index::{FunctionSummary, RustIndex, TestSummary, find_file_facts};
@@ -438,6 +439,14 @@ fn classify_with_owner(
                     {
                         return None;
                     }
+                    if assoc_type.is_none()
+                        && !probe.changed_const_name().is_some_and(|name| {
+                            const_items_are_plain(&facts.source, name, &const_readers)
+                        })
+                    {
+                        return None;
+                    }
+                    let syntax = candidate_index.owner_pin_syntax();
                     evaluate_const_flow(
                         change,
                         &const_readers,
@@ -450,13 +459,14 @@ fn classify_with_owner(
                             )
                         },
                         assoc_type.as_deref(),
-                        &|test, oracle| {
-                            binding_return_assertion_runs(
-                                candidate_index.owner_pin_syntax(),
-                                test,
-                                oracle,
-                                index,
-                            )
+                        &|test| {
+                            test.assertions.iter().all(|oracle| {
+                                !const_readers
+                                    .iter()
+                                    .any(|reader| oracle.text.contains(&reader.name))
+                                    || binding_return_assertion_runs(syntax, test, oracle, index)
+                            }) && (assoc_type.is_some()
+                                || test_calls_the_readers(test, &const_readers, index, syntax))
                         },
                     )
                 });
