@@ -17590,19 +17590,90 @@ fn impl_receiver_type(function: &FunctionSummary, index: &RustIndex) -> Option<S
     // `as` rename of that name anywhere in the workspace, may denote another
     // type (`type Line = super::Square; impl Line { .. }`), so it is not
     // established and the caller keeps the rival competing.
-    let raw = format!("r#{name}");
-    let rebinds = index.files().values().any(|facts| {
-        let source = facts.source.as_ref();
-        file_aliases_type(source, &name)
-            || file_aliases_type(source, &raw)
-            || file_renames_to(source, &name)
-            || file_renames_to(source, &raw)
-    });
+    let rebinds = workspace_rebinds_type_name(&name, index);
     let generic_in_file = index
         .files()
         .get(&function.file)
         .is_some_and(|facts| impl_generics_name(&facts.source, &name));
     (!rebinds && !generic_in_file).then_some(name)
+}
+
+/// Whether a `type` alias or `as` rename anywhere in the workspace may give
+/// `name` (or `r#name`) to another type.
+///
+/// A method such as `run` may be defined on hundreds of types, and each of
+/// them asks this about its own name (#11613). Most names never follow a
+/// `type` or an `as`, so one pass over the files answers for them; the others
+/// are read file by file, once per name.
+fn workspace_rebinds_type_name(name: &str, index: &RustIndex) -> bool {
+    let memos = &index.call_identity_memos;
+    if is_plain_identifier(name)
+        && !memos
+            .names_after_type_or_as
+            .get_or_init(|| names_after_type_or_as(index))
+            .contains(name)
+    {
+        return false;
+    }
+    memos.memo_flag(format!("rebinds-type-name {name}"), || {
+        #[cfg(test)]
+        REBOUND_TYPE_NAME_SCANS.with(|scans| scans.set(scans.get() + 1));
+        let raw = format!("r#{name}");
+        index.files().values().any(|facts| {
+            let source = facts.source.as_ref();
+            file_aliases_type(source, name)
+                || file_aliases_type(source, &raw)
+                || file_renames_to(source, name)
+                || file_renames_to(source, &raw)
+        })
+    })
+}
+
+// Names [`workspace_rebinds_type_name`] read every file for on this thread.
+#[cfg(test)]
+thread_local! {
+    static REBOUND_TYPE_NAME_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Every identifier written after the word `type` or `as` in an indexed file,
+/// without its `r#`. Read from the raw source, so it also holds words from
+/// comments and strings: a name that is absent is aliased and renamed to
+/// nowhere, a name that is present may be.
+///
+/// A probe being classified fills this memo, so the scan goes through
+/// [`map_scans`]: a nested fan-out there could steal a sibling probe that
+/// waits for the same memo (#8756).
+fn names_after_type_or_as(index: &RustIndex) -> BTreeSet<String> {
+    let files: Vec<_> = index.files().values().collect();
+    map_scans(&files, |facts| identifiers_after_type_or_as(&facts.source))
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+fn identifiers_after_type_or_as(source: &str) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let mut commented = false;
+    let mut collect = |text: &str| {
+        for keyword in ["type", "as"] {
+            for offset in whole_word_offsets(text, keyword) {
+                let rest = text[offset + keyword.len()..].trim_start();
+                // A comment or string between the two reads as blank space
+                // once masked, so what follows it is the word.
+                commented |= rest.starts_with(['/', '"', '\'']);
+                let word = word_after_as(rest);
+                let word = word.strip_prefix("r#").unwrap_or(word);
+                if !names.contains(word) {
+                    names.insert(word.to_string());
+                }
+            }
+        }
+        commented
+    };
+    if collect(source) {
+        collect(&mask_comments_and_strings(source));
+    }
+    names
 }
 
 /// Whether any `impl<..>` header in `source` lists `name` among its generic
