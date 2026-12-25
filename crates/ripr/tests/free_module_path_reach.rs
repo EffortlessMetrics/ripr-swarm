@@ -274,9 +274,9 @@ fn a_crate_name_bound_in_another_file_of_the_test_crate_stays_undecided() -> Res
         ("src/lib.rs", "mod rates;\npub use rates::scale;\n"),
         ("helper/Cargo.toml", helper_manifest),
         ("helper/src/lib.rs", TWIN),
-        ("tests/t.rs", "extern crate helper as fx;\nmod h;\n"),
+        ("tests/t/main.rs", "extern crate helper as fx;\nmod h;\n"),
         (
-            "tests/h/mod.rs",
+            "tests/t/h.rs",
             "use fx::scale;\n#[test]\nfn scales() { assert_eq!(scale(2), 10); }\n",
         ),
     ])?;
@@ -288,9 +288,9 @@ fn a_crate_name_bound_in_another_file_of_the_test_crate_stays_undecided() -> Res
     // The same layout without the alias is credited.
     let plain = Repo::create(&[
         ("src/lib.rs", "mod rates;\npub use rates::scale;\n"),
-        ("tests/t.rs", "mod h;\n"),
+        ("tests/t/main.rs", "mod h;\n"),
         (
-            "tests/h/mod.rs",
+            "tests/t/h.rs",
             "use fx::scale;\n#[test]\nfn scales() { assert_eq!(scale(2), 10); }\n",
         ),
     ])?;
