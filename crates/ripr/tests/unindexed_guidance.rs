@@ -221,7 +221,8 @@ fn assertion_helper_retains_oracle_inspection_guidance() -> Result<(), String> {
 fn owner_named_test_that_never_calls_the_owner_prompts_inspection() -> Result<(), String> {
     // #10053: a test linked only because its name contains the owner's name
     // never runs the owner, so the weak-reach finding must not tell the
-    // reader to strengthen that test's assertion.
+    // reader to strengthen that test's assertion. `RUN` hands `run2` on, so
+    // ripr cannot say that nothing runs it (#21356).
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-owner-named-guidance-{}-{}",
@@ -240,7 +241,7 @@ fn owner_named_test_that_never_calls_the_owner_prompts_inspection() -> Result<()
     )?;
     write(
         "src/lib.rs",
-        "pub fn compute(n: u32) -> u32 {\n    if n > 5 {\n        return n * 3;\n    }\n    n\n}\n\npub fn run2(n: u32) -> u32 {\n    compute(n)\n}\n\npub fn ready(flag: bool) -> bool {\n    flag\n}\n",
+        "pub fn compute(n: u32) -> u32 {\n    if n > 5 {\n        return n * 3;\n    }\n    n\n}\n\npub fn run2(n: u32) -> u32 {\n    compute(n)\n}\n\npub const RUN: fn(u32) -> u32 = run2;\n\npub fn ready(flag: bool) -> bool {\n    flag\n}\n",
     )?;
     write(
         "tests/other.rs",

@@ -33,3 +33,15 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — display_dispatch_callee_reach (4)
+
+Reason:
+RIPR-SPEC-0005: a path that ends at functions no test runs names the outermost of them, which a test can call (#21356)
+
+Command:
+`cargo xtask goldens bless display_dispatch_callee_reach --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
