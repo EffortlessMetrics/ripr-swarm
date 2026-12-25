@@ -9274,8 +9274,11 @@ fn scoped_receiver_names_type(
                 );
             }
             // #20378: `super::NAME.method(..)`.
-            return item_receiver::is_anchored_item_path(name)
-                && item_names_type(name, call, factory);
+            // Any other path, such as the variant `RenameRule::UpperCase`, is
+            // read as an initializer below.
+            if item_receiver::is_anchored_item_path(name) && item_names_type(name, call, factory) {
+                return true;
+            }
         }
         // A literal's type is fixed by its own spelling (#17944): `"ab"` is
         // a `str`, `14i32` an `i32`. Only a caller that established the owner
