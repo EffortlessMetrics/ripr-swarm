@@ -2744,13 +2744,6 @@ fn check_inner(
                 err,
             )
         })?;
-    // #20297: after the report, because this is the reader's next step.
-    if last_commit_held_nothing
-        && let Some(note) =
-            earlier_source_commit_note(&output.root, &config, limited_check_input.git_timeout)
-    {
-        eprintln!("{}", terminal_safe(note));
-    }
     // Record only a legend that was actually printed: a root whose name echoes
     // a legend line must not count, so match the renderer's whole block.
     // An explicit `--legend` is a lookup, not a first run: it must not write
@@ -2761,6 +2754,13 @@ fn check_inner(
         && let Some(marker) = legend_marker.as_ref()
     {
         record_human_legend_seen(&limited_check_input.root, marker);
+    }
+    // #20297: after the report, because this is the reader's next step.
+    if last_commit_held_nothing
+        && let Some(note) =
+            earlier_source_commit_note(&output.root, &config, limited_check_input.git_timeout)
+    {
+        eprintln!("{}", terminal_safe(note));
     }
     // The producer's unsupported result is already on stdout. Keep that
     // report, including retained findings and coverage identity; appending a
