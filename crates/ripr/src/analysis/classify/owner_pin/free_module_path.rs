@@ -20,7 +20,7 @@ use ra_ap_syntax::{AstNode, ast, ast::HasAttrs};
 use std::path::{Path, PathBuf};
 
 /// Whether a `mod` declaration carries a `path` attribute spelled in any way
-/// but `#[path = "..."]`. The module edges read the plain spelling; with a
+/// but `#[path = "..."]` or `#[path = r"..."]`. The module edges read the plain spelling; with a
 /// comment or a space inside the attribute the file they name need not be
 /// the file the compiler loads.
 pub(super) fn path_attribute_is_unusual(module: &ast::Module) -> bool {
@@ -33,8 +33,19 @@ pub(super) fn path_attribute_is_unusual(module: &ast::Module) -> bool {
             .collect();
         let raw = attribute.syntax().text().to_string();
         attribute.simple_name().as_deref() == Some("path")
-            && !(raw.starts_with("#[") && text.starts_with("#[path=\""))
+            && !(raw.starts_with("#[") && plain_path_value(&text))
             || (attribute.simple_name().is_none() && text.contains("path"))
+    })
+}
+
+/// Whether the attribute text, spaces removed, is `#[path=` and then a string
+/// or a raw string literal.
+fn plain_path_value(text: &str) -> bool {
+    text.strip_prefix("#[path=").is_some_and(|value| {
+        value.starts_with('"')
+            || value
+                .strip_prefix('r')
+                .is_some_and(|raw| raw.trim_start_matches('#').starts_with('"'))
     })
 }
 

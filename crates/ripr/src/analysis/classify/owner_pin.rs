@@ -10618,6 +10618,11 @@ impl FreeOwnerBinding<'_> {
             return None;
         }
         let use_path = reexports[0];
+        // #21350: a build may drop a conditional re-export, and then a glob
+        // or a macro beside it may supply the name.
+        if self.follow && module.conditional_uses.contains(use_path) {
+            return None;
+        }
         let stripped = use_path.path.strip_prefix("::").unwrap_or(&use_path.path);
         let module_segments: Vec<&str> = stripped.split("::").map(strip_raw).collect();
         if module_segments.last().copied() != Some(segment) {
@@ -10762,7 +10767,16 @@ impl FreeOwnerBinding<'_> {
         };
         let (transports, _) = partition_name_uses(&target.uses, self.name);
         transports.iter().any(|transport| {
-            self.use_resolves_to_owner_module(transport, context, owner_inline, index, syntax)
+            // #21350: the followed reading does not trust a re-export a
+            // build may drop.
+            !(self.follow && target.conditional_uses.contains(transport))
+                && self.use_resolves_to_owner_module(
+                    transport,
+                    context,
+                    owner_inline,
+                    index,
+                    syntax,
+                )
         }) || self.sole_glob_names_owner_module(target, context, owner_inline, index, syntax)
     }
 

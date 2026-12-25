@@ -321,6 +321,28 @@ fn a_module_another_file_or_build_may_replace_stays_undecided() -> Result<(), St
         "raw cfg on the module",
         false,
         reading(&shim, "", "fx::rates::scale(2)", &[])?,
+    )?;
+    // The build drops the re-export and the glob supplies the name.
+    expect(
+        "conditional re-export beside a glob",
+        false,
+        reading(
+            "mod rates;\n#[cfg(any())]\npub use rates::scale;\npub use tw::*;\npub mod tw;\n",
+            "use fx::scale;\n",
+            "scale(2)",
+            &twin,
+        )?,
+    )?;
+    // A raw string names the same file as a plain one.
+    expect(
+        "raw string path attribute",
+        true,
+        reading(
+            "#[path = r\"rates.rs\"]\nmod rates;\npub use self::rates::scale;\n",
+            "use fx::scale;\n",
+            "scale(2)",
+            &[],
+        )?,
     )
 }
 
