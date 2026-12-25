@@ -2449,9 +2449,8 @@ fn needs_proximity_reach_limit(finding: &Finding) -> bool {
                     // finding only by naming the owner never has to call it
                     // (RelationReason::establishes_reach is false), so it is
                     // as unresolved as a shared file or token. A
-                    // `weakly_exposed` finding is admitted too, but
-                    // `owner_named_test_is_witness` keeps its gap when the
-                    // witness is the owner-named test itself.
+                    // `weakly_exposed` finding is admitted too, under the
+                    // rule of `needs_witness_beyond_owner_named`.
                     || (matches!(
                         finding.class,
                         ExposureClass::InfectionUnknown | ExposureClass::WeaklyExposed
@@ -2460,19 +2459,18 @@ fn needs_proximity_reach_limit(finding: &Finding) -> bool {
         })
 }
 
-/// Whether the test a witness names is one of a `weakly_exposed` finding's
-/// owner-named tests. That test's own weak assertion then sits on the path to
-/// the owner, so the finding's gap is about it and stays. When a different
-/// test reaches the owner, the owner-named test only shares a word with it
-/// (`read`, `walk`), and a gap claimed from its assertion can be false: the
-/// other test may already check the change (#11481).
-fn owner_named_test_is_witness(finding: &Finding, test_name: &str, test_file: &Path) -> bool {
+/// Whether a witness must be a test that does not name the owner. A
+/// `weakly_exposed` finding with an owner-named test claims its gap from that
+/// test's weak assertion. While only such tests reach the owner, the gap is
+/// about them and stays. Once another test reaches it, that test may already
+/// check the change, so the finding must not claim a gap, whichever of them
+/// sorts first (#11481).
+fn needs_witness_beyond_owner_named(finding: &Finding) -> bool {
     finding.class == ExposureClass::WeaklyExposed
-        && finding.related_tests.iter().any(|test| {
-            test.relation_reason == Some(crate::domain::RelationReason::OwnerNamedTest)
-                && test.name == test_name
-                && test.file == test_file
-        })
+        && finding
+            .related_tests
+            .iter()
+            .any(|test| test.relation_reason == Some(crate::domain::RelationReason::OwnerNamedTest))
 }
 
 /// A recognized weak direct oracle does not rule out an opaque macro path.
@@ -2711,15 +2709,24 @@ fn apply_rust_proximity_reach_limit(
     // With an admission rule, rank only admitted witnesses: filtering the
     // single best one would let a nearer ineligible witness hide an
     // eligible one and drop the limit (#14970).
+    let beyond_owner_named = needs_witness_beyond_owner_named(finding);
+    let owner_in_name = owner_name.to_ascii_lowercase();
+    // The same containment that relates a test as `owner_named_test`.
+    let names_other = |test_name: &str| {
+        !beyond_owner_named || !test_name.to_ascii_lowercase().contains(&owner_in_name)
+    };
     let transitive = if cross_package_only {
         transitive_reach.transitive_witness_admitted(&owner_name, &admits)
     } else {
-        transitive_reach.transitive_witness(&owner_name)
+        // The memoized witness answers unless it is a refused test.
+        match transitive_reach.transitive_witness(&owner_name) {
+            Some(witness) if !names_other(&witness.test_name) => {
+                transitive_reach.transitive_witness_named(&owner_name, &names_other)
+            }
+            settled => settled,
+        }
     };
     if let Some(witness) = transitive {
-        if owner_named_test_is_witness(finding, &witness.test_name, &witness.test_file) {
-            return;
-        }
         apply_rust_transitive_reach_limit(finding, &owner_name, &witness, transitive_reach);
         unresolved_reach_next_step(
             finding,
@@ -2728,12 +2735,9 @@ fn apply_rust_proximity_reach_limit(
             &owner_name,
         );
     } else if let Some(witness) = transitive_reach
-        .macro_reach_witness(&owner_name)
+        .macro_reach_witness_named(&owner_name, &names_other)
         .filter(|witness| admits(&witness.test_file, &witness.entry_symbol))
     {
-        if owner_named_test_is_witness(finding, &witness.test_name, &witness.test_file) {
-            return;
-        }
         apply_rust_macro_reach_limit(finding, &owner_name, &witness);
         unresolved_reach_next_step(
             finding,
@@ -2744,11 +2748,13 @@ fn apply_rust_proximity_reach_limit(
     } else if let Some(witness) = if cross_package_only {
         transitive_reach.deep_transitive_witness_admitted(&owner_name, &admits)
     } else {
-        transitive_reach.deep_transitive_witness(&owner_name)
-    } {
-        if owner_named_test_is_witness(finding, &witness.test_name, &witness.test_file) {
-            return;
+        match transitive_reach.deep_transitive_witness(&owner_name) {
+            Some(witness) if !names_other(&witness.test_name) => {
+                transitive_reach.deep_transitive_witness_named(&owner_name, &names_other)
+            }
+            settled => settled,
         }
+    } {
         apply_rust_transitive_reach_limit(finding, &owner_name, &witness, transitive_reach);
         unresolved_reach_next_step(
             finding,

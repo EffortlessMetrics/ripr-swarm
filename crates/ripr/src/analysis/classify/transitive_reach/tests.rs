@@ -1389,7 +1389,7 @@ fn macro_edge_candidates_are_reaching_callers_and_direct_invokers() {
     assert_eq!(graph.all_tests.len(), 42);
 
     let mut sweep = ReachSweep::new(graph, "inner");
-    let witness = macro_reach_witness_with(graph, &mut sweep, "inner");
+    let witness = macro_reach_witness_with(graph, &mut sweep, "inner", &any_name);
     assert_eq!(
         witness.as_ref().map(|w| (
             w.test_name.as_str(),

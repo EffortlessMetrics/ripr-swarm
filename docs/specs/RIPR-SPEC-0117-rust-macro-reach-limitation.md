@@ -171,28 +171,29 @@ owner; the separate mixed weak-direct rule below can still name an independent
 unresolved macro path. The subprocess-binary and property-macro limits stay
 `no_static_path`-only.
 
-#### `infection_unknown` or `weakly_exposed` with an owner-named test (#11481)
+#### `infection_unknown` with an owner-named test (#11481)
 
-The same trigger also admits an `infection_unknown` or `weakly_exposed` finding
-with `weak` reach whose related tests are all proximity-only or
-`owner_named_test` (a test related only by naming the owner; it never has to
-call it). Any set that also holds another relation (`import_path_affinity`,
-`fixture_owner_affinity`, a direct or helper owner call) stays unlimited, and
-so does a `reachable_unrevealed` finding with an owner-named test.
+The same trigger also admits an `infection_unknown` finding with `weak` reach
+whose related tests are all proximity-only or `owner_named_test` (a test
+related only by naming the owner; it never has to call it). Any set that also
+holds a non-proximity relation (`import_path_affinity`,
+`fixture_owner_affinity`, a direct or helper owner call) stays unlimited.
 
-A `weakly_exposed` finding has one exception. When the witness is one of its
-own owner-named tests, that test's weak assertion sits on the path to the
-owner, so the gap is about it and the finding stays unlimited
+A `weakly_exposed` finding with an owner-named test is admitted too, but only a
+test that does not name the owner can be its witness. While only owner-named
+tests reach the owner, the gap is about their weak assertions and stays
 (`a_weakly_exposed_owner_named_weak_assertion_keeps_its_gap_while_proximity_is_limited`).
-When a different test is the witness, the owner-named test only shares a word
-with the owner (`read`, `walk`), and a gap claimed from its assertion can be
-false because the other test may already check the change
-(`a_test_that_only_shares_the_owner_name_does_not_hide_the_test_that_reaches_it`).
-Without a witness the finding is unchanged. This revises the earlier #11481
-decision to admit no `weakly_exposed` owner-named test: ripr's own code
-supplied the mislabeled gaps that decision asked for (#14116). The witness walk
-is name-only, so a same-named function in another module can name the limit;
-the finding stays advisory.
+Once another test reaches it, that test may already check the change, so the
+finding names the limit instead of a gap, whichever test sorts first
+(`the_reading_does_not_depend_on_which_reaching_test_sorts_first`). Often the
+owner-named test only shares a word with the owner (`read`, `walk`) and never
+runs it. Without a witness the finding is unchanged. A `reachable_unrevealed`
+finding with an owner-named test stays unlimited.
+
+This revises the earlier #11481 decision to admit no `weakly_exposed`
+owner-named test: ripr's own code supplied the mislabeled gaps that decision
+asked for (#14116). The witness walk is name-only, so a same-named function in
+another module can name the limit; the finding stays advisory.
 
 ### Weak direct test beside a macro witness (#7542)
 
@@ -1039,6 +1040,7 @@ unresolved rather than credited.
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::a_weakly_exposed_owner_named_weak_assertion_keeps_its_gap_while_proximity_is_limited`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::a_test_that_only_shares_the_owner_name_does_not_hide_the_test_that_reaches_it`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::a_shared_owner_name_without_any_reaching_test_keeps_its_gap`
+- `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::the_reading_does_not_depend_on_which_reaching_test_sorts_first`
 - `crates/ripr/src/analysis/language/rust/proximity_reach_tests.rs::proximity_only_reach_through_a_helper_names_the_transitive_limit`
 - `crates/ripr/src/analysis/classify/call_identity/tests.rs::attribute_macro_on_a_generated_test_takes_no_invocation_scopes`
 - `crates/ripr/src/analysis/classify/call_identity/tests.rs::std_rooted_import_keeps_invocation_scopes_unless_the_root_is_shadowed`
