@@ -227,6 +227,17 @@ pub(crate) fn owners_from_program(
         &repeated_names,
     );
     assign_decorated_entries(program, source, &mut owners);
+    super::component_class_entries::assign_component_class_entries(
+        program,
+        &entry_imports,
+        &repeated_names,
+        &mut owners,
+    );
+    outbound.extend(super::component_class_entries::outbound_component_uses(
+        program,
+        file,
+        &entry_imports,
+    ));
     reshare_owner_imports(&mut owners);
     (owners, outbound)
 }
@@ -1840,7 +1851,8 @@ const EAGER_CALLBACK_METHODS: &[&str] = &[
 /// Whether a declarator initializer is directly a call that receives a
 /// function-valued argument (`factory("Name", (inst, def) => { ... })`). Closed
 /// syntactic shape (#13588): wrapped, parenthesized or non-call initializers
-/// stay the plain module-initializer reading.
+/// stay the plain module-initializer reading. `defineComponent({...})` counts
+/// too: the functions sit in its options object.
 fn initializer_is_call_with_function_argument(init: &Expression<'_>) -> bool {
     let Expression::CallExpression(call) = init else {
         return false;
@@ -1852,6 +1864,11 @@ fn initializer_is_call_with_function_argument(init: &Expression<'_>) -> bool {
         Expression::StaticMemberExpression(member)
             if !EAGER_CALLBACK_METHODS.contains(&member.property.name.as_str()) => {}
         _ => return false,
+    }
+    // A Vue component: its `setup`, `render` and hooks run when the component
+    // is mounted, so no assertion on the constant reaches them (#20701).
+    if matches!(&call.callee, Expression::Identifier(callee) if callee.name == "defineComponent") {
+        return true;
     }
     call.arguments.iter().any(|arg| {
         matches!(
