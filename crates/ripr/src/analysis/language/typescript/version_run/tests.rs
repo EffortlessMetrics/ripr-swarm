@@ -247,6 +247,7 @@ fn unseen(source: &str, old: &str, new: &str, test: &str, observed: &[&str]) -> 
     for text in observed {
         observations.push(Observed {
             text: (*text).to_string(),
+            sees: Sees::Value,
             start: test
                 .find(&format!("expect({text}"))
                 .and_then(|at| u32::try_from(at + "expect(".len()).ok()),

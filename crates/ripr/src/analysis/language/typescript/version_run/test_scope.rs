@@ -117,7 +117,15 @@ impl<'a> TestFile<'a> {
             }
             frame = Some(version.run.frame(frame, true, names));
         }
-        version.run.value(&expression.expression, frame?)
+        let value = version.run.value(&expression.expression, frame?)?;
+        if observed.sees == Sees::Completion {
+            // Only a synchronous callback's end is the assertion's outcome.
+            return match &value {
+                Value::Func(function) if !function.is_async => version.run.call(&value, Vec::new()),
+                _ => None,
+            };
+        }
+        Some(value)
     }
 
     /// Whether the file only reads the arrays and objects a run took from it.

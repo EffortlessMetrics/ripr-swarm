@@ -1,0 +1,21 @@
+{
+  "id": "typescript_exact_assertion_on_changed_branch_control",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_exact_assertion_on_changed_branch_control",
+  "vector": "exact_assertion_on_the_changed_branch_keeps_credit",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

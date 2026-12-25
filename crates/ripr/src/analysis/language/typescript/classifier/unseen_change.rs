@@ -11,13 +11,13 @@ use super::{
     ts_mask_literals_and_comments, unshadowed_owner_namespace_receivers,
 };
 use crate::analysis::language::typescript::version_run::{
-    Observed, ObservingFile, OwnerVersions, change_is_unseen,
+    Observed, ObservingFile, OwnerVersions, Sees, change_is_unseen,
 };
 use std::ops::Range;
 
 /// Matchers that compare arrays and objects by content, so equal content on
 /// both versions is the same outcome.
-const CONTENT_MATCHERS: [&str; 8] = [
+const CONTENT_MATCHERS: [&str; 9] = [
     "toEqual",
     "toStrictEqual",
     "toMatchObject",
@@ -26,7 +26,18 @@ const CONTENT_MATCHERS: [&str; 8] = [
     "deepEqual",
     "deepStrictEqual",
     "toMatchInlineSnapshot",
+    "toMatchSnapshot",
 ];
+
+/// What `matcher` reads of the observed value; a negated form reads the same.
+fn sees(matcher: &str) -> Sees {
+    match matcher {
+        "toBeTruthy" | "toBeFalsy" => Sees::Truthiness,
+        "toBeDefined" | "toBeUndefined" | "toBeNull" => Sees::Presence,
+        "toThrow" | "toThrowError" => Sees::Completion,
+        _ => Sees::Value,
+    }
+}
 
 /// The sentence for a change that no related assertion can see.
 pub(super) fn ts_change_unseen_by_tested_inputs(
@@ -59,7 +70,8 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             if assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
                 && !matches!(
                     assertion.oracle_kind,
-                    OracleKind::ExactValue | OracleKind::WholeObjectEquality
+                    // A snapshot is one text for one value (#20695).
+                    OracleKind::ExactValue | OracleKind::WholeObjectEquality | OracleKind::Snapshot
                 )
             {
                 return None;
@@ -79,6 +91,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             }
             let observed = Observed {
                 text: assertion.observed_expression.clone()?,
+                sees: sees(&assertion.matcher),
                 start: assertion.observed_start,
                 by_content: CONTENT_MATCHERS.contains(&assertion.matcher.as_str()),
             };

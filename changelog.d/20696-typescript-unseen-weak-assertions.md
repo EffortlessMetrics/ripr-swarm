@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: an exact assertion no longer earns credit for a changed text that only a loose assertion reaches (`expect(label(0)).toBeTruthy()` for `'zero'` to `'none'`), for an inline snapshot of an equal `.length`, or for a branch no test enters because every call leaves out an optional argument (`banner('app')` with `version?: string`). These findings read `weakly_exposed`, or `infection_unknown` for a changed literal return (#20695, #20696, #20697).

@@ -1,0 +1,20 @@
+# #20696: integration test runs the worktree-built ripr binary against isolated temporary TypeScript fixtures whose assertions pass on both versions.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_unseen_weak_assertions.rs::a_loose_assertion_on_the_changed_branch_earns_no_exact_credit",
+  "crates/ripr/tests/typescript_unseen_weak_assertions.rs::an_inline_snapshot_of_an_equal_length_earns_no_exact_credit",
+  "crates/ripr/tests/typescript_unseen_weak_assertions.rs::an_arm_no_test_enters_earns_no_exact_credit",
+  "crates/ripr/tests/typescript_unseen_weak_assertions.rs::an_assertion_that_tells_the_versions_apart_keeps_its_credit",
+]
+fixtures = [
+  "fixtures/typescript_loose_assertion_on_changed_branch",
+  "fixtures/typescript_exact_assertion_on_changed_branch_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_loose_assertion_on_changed_branch",
+  "fixtures/typescript_exact_assertion_on_changed_branch_control",
+]

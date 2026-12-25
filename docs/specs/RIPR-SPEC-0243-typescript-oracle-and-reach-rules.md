@@ -4039,6 +4039,14 @@ write. The finding reads `weakly_exposed` when all of these hold:
 Under a matcher that compares content, the order in which an object got its
 members does not count; where the code reads that order, it does.
 
+An assertion that reads less than the value counts by what it reads
+(2026-12-25, #20695, #20696): `toBeTruthy` by truthiness, `toBeDefined`,
+`toBeUndefined` and `toBeNull` by whether the value is `undefined` or `null`,
+`expect(() => f(0)).not.toThrow()` by whether the call finishes. An optional
+parameter that a tested call leaves out is tried with values of its written
+`string`, `number` or `boolean` type (#20697), so a branch no test enters can
+show the difference; a parameter with no such type is left out.
+
 `expect(f("abc")).toBe(false)` for a list that gains `"c"`,
 `expect(pick(5, false)).toBe(false)` for `x > 5 && enabled` made
 `x >= 5 && enabled`, and `expect(slugify("abc")).toBe("abc")` for a changed

@@ -50,10 +50,47 @@ pub(super) struct OwnerVersions {
 /// compares arrays and objects by content.
 pub(super) struct Observed {
     pub(super) text: String,
+    pub(super) sees: Sees,
     /// `None` for a table row: the text then holds the row's values and
     /// stands nowhere in the file.
     pub(super) start: Option<u32>,
     pub(super) by_content: bool,
+}
+
+/// How much of the observed value the matcher reads. Two values that agree
+/// on that give the assertion one outcome (#20695, #20696).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Sees {
+    Value,
+    /// `toBeTruthy()`: whether the value is truthy.
+    Truthiness,
+    /// `toBeDefined()`, `toBeNull()`: whether it is `undefined` or `null`.
+    Presence,
+    /// `expect(() => f(0)).not.toThrow()`: whether the call finishes.
+    Completion,
+}
+
+impl Sees {
+    /// Whether an assertion that reads this much has one outcome for both
+    /// values.
+    fn same<'a>(self, before: &Value<'a>, after: &Value<'a>, by_content: bool) -> bool {
+        match self {
+            Self::Value if by_content => before.same_content(after),
+            Self::Value => before.same(after) && !before.has_identity(),
+            Self::Truthiness => before.truthy() == after.truthy(),
+            Self::Presence => {
+                let absent = |value: &Value<'a>| {
+                    (
+                        matches!(value, Value::Undefined),
+                        matches!(value, Value::Null),
+                    )
+                };
+                absent(before) == absent(after)
+            }
+            // `TestFile::value` ran the callback to its end on both.
+            Self::Completion => true,
+        }
+    }
 }
 
 /// The assertions of one test file.
@@ -117,12 +154,7 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
             for observed in &file.observed {
                 let before = test.value(observed, &mut old, allocator)?;
                 let after = test.value(observed, &mut new, allocator)?;
-                let alike = if observed.by_content {
-                    before.same_content(&after)
-                } else {
-                    before.same(&after) && !before.has_identity()
-                };
-                if !alike {
+                if !observed.sees.same(&before, &after, observed.by_content) {
                     return None;
                 }
             }
@@ -243,10 +275,14 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
     let mut probes = 0;
     let mut unwritten = false;
     for call in tested {
+        let call = with_omitted(call, &new.owner);
         let axes: Vec<Vec<Value<'a>>> = call
             .iter()
             .enumerate()
             .map(|(at, value)| {
+                if matches!(value, Value::Undefined) {
+                    return written_type_values(&new.owner, at, &hints);
+                }
                 let mut axis = near(value, &hints);
                 axis.extend(sharing_a_name(value, &call, at));
                 axis
@@ -290,7 +326,13 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
             if before.same_content(&after) {
                 continue;
             }
-            let written: Option<Vec<String>> = input.iter().map(Value::written).collect();
+            // `f("a")`, not `f("a", undefined)`.
+            let given = input
+                .iter()
+                .rposition(|value| !matches!(value, Value::Undefined))
+                .map_or(0, |last| last + 1);
+            let written: Option<Vec<String>> =
+                input.iter().take(given).map(Value::written).collect();
             if let (Some(written), Some(before), Some(after)) =
                 (written, before.written(), after.written())
             {
@@ -328,6 +370,47 @@ fn sharing_a_name<'a>(value: &Value<'a>, call: &[Value<'a>], at: usize) -> Optio
     let mut members = members.to_vec();
     members.push((name.clone(), moved));
     Some(Value::Obj(std::rc::Rc::new(members)))
+}
+
+/// `call` with an `undefined` for each optional parameter it leaves out.
+fn with_omitted<'a>(mut call: Vec<Value<'a>>, owner: &Value<'a>) -> Vec<Value<'a>> {
+    if let Value::Func(function) = owner {
+        while call.len() < function.params.items.len() {
+            call.push(Value::Undefined);
+        }
+    }
+    call
+}
+
+/// Values for an argument no tested call gives (`banner(name, version?)`),
+/// of the primitive type the parameter is written with. A parameter with no
+/// such type gives none: a value it can never hold separates nothing.
+fn written_type_values<'a>(
+    owner: &Value<'a>,
+    at: usize,
+    hints: &facts::LineLiterals,
+) -> Vec<Value<'a>> {
+    let Value::Func(function) = owner else {
+        return Vec::new();
+    };
+    let Some(annotation) = function
+        .params
+        .items
+        .get(at)
+        .and_then(|parameter| parameter.type_annotation.as_ref())
+    else {
+        return Vec::new();
+    };
+    let of_type = |written: &TSType<'a>| match written {
+        TSType::TSStringKeyword(_) => near(&Value::Str("a".into()), hints),
+        TSType::TSNumberKeyword(_) => near(&Value::Num(1.0), hints),
+        TSType::TSBooleanKeyword(_) => vec![Value::Bool(true), Value::Bool(false)],
+        _ => Vec::new(),
+    };
+    match &annotation.type_annotation {
+        TSType::TSUnionType(union) => union.types.iter().flat_map(of_type).collect(),
+        written => of_type(written),
+    }
 }
 
 /// Values of the same kind near `value`, drawing on the literals the
