@@ -634,7 +634,8 @@ impl<'a> Run<'a> {
         if !pytest
             || !named
             || !(self.test.builtin)("pytest")
-            || frame.names.contains_key("pytest") || frame.bound.contains("pytest")
+            || frame.names.contains_key("pytest")
+            || frame.bound.contains("pytest")
         {
             return Err(Stop::Unread);
         }
