@@ -24,10 +24,11 @@ pub(super) fn binding_read_only_on_classified_lines(
     classified: &BTreeSet<usize>,
 ) -> bool {
     let body = owner.body.as_str();
-    let parse = ast::SourceFile::parse(body, ra_ap_syntax::Edition::CURRENT);
-    if !parse.errors().is_empty() {
+    // The nesting budget keeps a deeply nested body from overflowing the
+    // parser's stack; a refused or broken body keeps its probe.
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(body) else {
         return false;
-    }
+    };
     let line_of = |offset: usize| owner.start_line + body[..offset].matches('\n').count();
     let tree = parse.tree();
     let Some(statement) = tree
