@@ -1,0 +1,3 @@
+<!-- section: Fixed -->
+- A helper chain now climbs through inherent methods whose names other types' methods share (`self.unit()` inside `impl A`, `A { .. }.go()`), so a depth-2 chain behind same-named methods reads reach `yes` instead of `no_static_path`; calls bound to another type's method stay unlinked, and an untypable production caller keeps the uniqueness stop; a receiver is typed only when it is literally a value of the type (`P { .. }`, `P(..)`, `Self`, or `P::f(..)` with `f` declared to return `Self`), so `P::into_q(P { .. }).unit()` no longer binds to `P::unit`, nor does `P::make(n).unit()` inside `fn top<P: Maker>` (#18010).
+- The transitive-reach limitation text names where the owner's helper chain stops, not only `entry -> owner` (#18010).
