@@ -31,7 +31,7 @@ fn a_warning_or_log_message_is_no_part_of_the_result() {
         "    warnings.warn(\n        \"a \"\n        \"old text\"\n    )",
         "    logging.warning(\n        \"old text %s\",\n        n,\n    )",
         "    message = \"old text\"\n    warnings.warn(message, DeprecationWarning)",
-        "    if n:\n        message = (\n            \"old text\"\n            \" more\"\n        )\n        warnings.warn(message)",
+        "    if n > 0:\n        message = (\n            \"old text\"\n            \" more\"\n        )\n        warnings.warn(message)",
         "    from warnings import warn\n    warn(f\"old text {n}\")",
     ] {
         assert_eq!(only_a_message(body), Some(true), "{body}");
