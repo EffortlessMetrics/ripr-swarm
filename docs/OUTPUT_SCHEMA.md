@@ -20492,7 +20492,11 @@ program source) and do not say Rust code was checked, including beside another
 language's route. The exit code stays `0`. A source file that was read but has
 no behavior to check is an analyzed scope and keeps the ordinary no-gap close.
 `ripr agent status` reports `pilot_found_no_code_to_analyze` with the same
-reason and offers no next command.
+reason and offers no next command. When pilot ranked no gap and `ripr check`
+cannot run at the root (`route: "needs_git_work_tree"`), status warns
+`pilot_check_blocked_no_repair_target` with pilot's own next step, rebuilt from
+the root as it is now; once the root is a Git work tree the warning is gone
+(#21095).
 
 When the inventory's own seam-evidence pass fails (#13340), `pilot-summary.json`
 carries an optional top-level `inventory_evidence_limitations` array, the same
