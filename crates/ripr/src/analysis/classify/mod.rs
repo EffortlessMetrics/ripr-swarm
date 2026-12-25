@@ -80,6 +80,7 @@ mod reach;
 mod receiver_unestablished;
 mod refusal_miss;
 mod related_tests;
+mod rendered_text;
 mod reveal;
 mod self_copy_comparison;
 mod shared_owner_value;

@@ -174,6 +174,65 @@ fn a_debug_rendering_of_another_object_observes_no_write() -> Result<(), String>
     Ok(())
 }
 
+/// The owner writes into a buffer the test lends it, or from its type's
+/// `Display`; the rendered text is then the write itself.
+#[test]
+fn a_rendering_of_the_written_text_observes_the_write() -> Result<(), String> {
+    const PUT: &str = "\
+use std::fmt::Write;
+pub fn put(out: &mut String, n: u32) {
+«    out.push_str(\"a\");
+||»    let _ = write!(out, \"{}\", n);
+}
+";
+    const VERSION: &str = "\
+use std::fmt;
+pub struct Version { pub major: u64 }
+fn emit(f: &mut fmt::Formatter<'_>, major: u64) -> fmt::Result {
+«    f.write_str(\"v\")?;
+||»    write!(f, \"{}\", major)
+}
+impl fmt::Display for Version {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { emit(f, self.major) }
+}
+";
+    assert_rows(
+        PUT,
+        ProbeFamily::CallDeletion,
+        ExposureClass::Exposed,
+        &[
+            "let mut s = String::new();\n        put(&mut s, 7);\n        assert_eq!(format!(\"{}\", s), \"7\");",
+            "let mut s = String::new();\n        put(&mut s, 7);\n        assert_eq!(\"7\", format!(\"{s}\"));",
+        ],
+    )?;
+    assert_rows(
+        PUT,
+        ProbeFamily::CallDeletion,
+        ExposureClass::WeaklyExposed,
+        &[
+            "let mut s = String::new();\n        put(&mut s, 7);\n        assert_eq!(format!(\"{}\", 7), \"7\");",
+            "let mut s = String::new();\n        put(&mut s, 7);\n        let r = String::from(\"7\");\n        assert_eq!(format!(\"{}\", r), \"7\");",
+        ],
+    )?;
+    assert_rows(
+        VERSION,
+        ProbeFamily::CallDeletion,
+        ExposureClass::Exposed,
+        &[
+            "let v = super::Version { major: 7 };\n        assert_eq!(format!(\"{}\", v), \"7\");",
+            "let v = super::Version { major: 7 };\n        assert_eq!(format!(\"{v}\"), \"7\");",
+        ],
+    )?;
+    assert_rows(
+        VERSION,
+        ProbeFamily::CallDeletion,
+        ExposureClass::WeaklyExposed,
+        &[
+            "let v = super::Version { major: 7 };\n        let _ = v.to_string();\n        assert_eq!(format!(\"{}\", 7), \"7\");",
+        ],
+    )
+}
+
 #[test]
 fn the_whole_receiver_still_observes_the_write() -> Result<(), String> {
     for family in [ProbeFamily::SideEffect, ProbeFamily::CallDeletion] {

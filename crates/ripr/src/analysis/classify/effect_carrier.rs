@@ -918,6 +918,8 @@ pub(in crate::analysis) enum EffectObservation {
     Possible,
     Unconfirmed,
     ConstantReceipt,
+    /// The assertion compares the whole text the owner wrote (#20707).
+    WrittenText,
 }
 
 type TestBodyCacheKey = (PathBuf, usize, u64);

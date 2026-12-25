@@ -1579,6 +1579,8 @@ pub(in crate::analysis) struct OwnerReach<'g, 'a> {
     /// Every name with a name path to the owner at any depth, built on the
     /// first assertion that asks (#11552).
     unbounded_reaching: OnceLock<HashSet<&'a str>>,
+    /// Built on the first `format!` assertion that asks (#20707).
+    display_types: OnceLock<Vec<String>>,
 }
 
 impl OwnerReach<'_, '_> {
@@ -1663,6 +1665,73 @@ impl OwnerReach<'_, '_> {
                     .get(name)
                     .is_some_and(|functions| functions.len() == 1 && observes(functions[0]))
             })
+    }
+
+    /// #20707: whether the assertion compares the whole text of a value that
+    /// shows what the owner wrote: a `String` a call reaching the owner was
+    /// lent, or a value whose `Display` runs the owner.
+    pub(in crate::analysis) fn assertion_compares_written_text(
+        &self,
+        test: &TestFact,
+        assertion: &OracleFact,
+    ) -> bool {
+        let Some(value) = super::rendered_text::rendered_value(&assertion.text) else {
+            return false;
+        };
+        super::rendered_text::is_written_buffer(&test.body, &value, |name| {
+            name == self.owner_name || self.reaching.contains(name)
+        }) || super::rendered_text::is_value_of(&test.body, &value, self.display_types())
+    }
+
+    /// The names of the types, their aliases and their constants whose
+    /// `Display::fmt` is the owner or calls it by name. Empty when some `fmt`
+    /// on the path has a type ripr cannot name.
+    fn display_types(&self) -> &[String] {
+        self.display_types.get_or_init(|| {
+            if self.fmt_dispatch_types.is_none() {
+                return Vec::new();
+            }
+            let runs_owner = |function: &FunctionSummary| {
+                self.owner_name == "fmt"
+                    || calls_of(function).any(|call| {
+                        call.name != "fmt"
+                            && (call.name == self.owner_name
+                                || self.reaching.contains(call.name.as_str()))
+                    })
+            };
+            let types: Vec<String> = self
+                .graph
+                .by_name
+                .get("fmt")
+                .into_iter()
+                .flatten()
+                .filter(|function| runs_owner(function))
+                .filter_map(|function| match &function.item.container {
+                    FunctionContainer::TraitImpl {
+                        trait_path,
+                        self_ty,
+                        ..
+                    } if trait_path.rsplit("::").next() == Some("Display") => self_ty
+                        .trim_start_matches('&')
+                        .trim()
+                        .split(['<', ' '])
+                        .next()
+                        .and_then(|base| base.rsplit("::").next())
+                        .map(str::to_string),
+                    _ => None,
+                })
+                .collect();
+            if types.is_empty() {
+                return types;
+            }
+            let sources: Vec<&str> = self
+                .index
+                .files()
+                .values()
+                .map(|file| file.data().source.as_ref())
+                .collect();
+            with_value_item_names(with_type_aliases(types, &sources), &sources)
+        })
     }
 
     /// Whether `assertion_text` calls an indexed function that has no name
@@ -3102,6 +3171,7 @@ impl<'a> TransitiveReachIndex<'a> {
             // the name walk.
             path_untraced,
             unbounded_reaching: OnceLock::new(),
+            display_types: OnceLock::new(),
         }
     }
 

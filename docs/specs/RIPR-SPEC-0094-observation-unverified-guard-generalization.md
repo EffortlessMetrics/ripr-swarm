@@ -369,9 +369,21 @@ literal is text: `assert_eq!(s.name(), "{buf}")`, a `Display` rendering
 (`format!("{}", s)`) and a `{:?}` in the assertion's own message say nothing
 about the object's other fields, so none of them confirms an effect.
 
+One `Display` rendering does confirm an effect: a `format!` operand whose whole
+format string is one placeholder (`format!("{}", v)`, `format!("{v}")`)
+compares all of the text `v` prints. That text shows the write when `v` is a
+`String` the test passes as `&mut` to the owner or to a caller of it
+(`put(&mut s, 7)`), or when the `Display` of `v`'s type, an alias or a constant
+of it, is the owner or calls it. A rendering of any other value
+(`format!("{}", 7)`) confirms nothing. The other conditions of Part C still
+hold, so a value bound once to a literal of the type's bare name
+(`let v = Version { major: 7 };`) stays unconfirmed: the reading does not know
+whether that value runs the changed line.
+
 Proof: `a_brace_in_a_string_is_not_a_whole_object_comparison` and
 `the_whole_receiver_still_observes_the_write` in
-`crates/ripr/tests/unobserved_change.rs`.
+`crates/ripr/tests/unobserved_change.rs`, and
+`a_rendering_of_the_written_text_observes_the_write` there.
 
 ## Part D: a whole-object effect observer must be able to carry the effect
 
@@ -540,7 +552,8 @@ handle keep the Part C reading.
 
 Proof: `a_debug_rendering_of_another_object_observes_no_write` and
 `the_whole_receiver_still_observes_the_write` in
-`crates/ripr/tests/unobserved_change.rs`.
+`crates/ripr/tests/unobserved_change.rs`, and
+`a_rendering_of_the_written_text_observes_the_write` there.
 
 ### A free function that takes the receiver (#6753)
 

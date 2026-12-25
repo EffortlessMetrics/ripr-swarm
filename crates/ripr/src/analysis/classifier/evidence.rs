@@ -2399,6 +2399,19 @@ impl ClassifiedProbeEvidence {
                     })
                 },
                 effect_state_carried: &|test, assertion| {
+                    if assertion.kind != OracleKind::WholeObjectEquality {
+                        let shown = context.owner_fn.is_some_and(|owner| {
+                            assertion.text.contains("format!")
+                                && owner_reach
+                                    .get_or_init(|| proximity_reach.owner_reach(&owner.name))
+                                    .assertion_compares_written_text(test, assertion)
+                        });
+                        return if shown {
+                            crate::analysis::classify::EffectObservation::WrittenText
+                        } else {
+                            crate::analysis::classify::EffectObservation::Unconfirmed
+                        };
+                    }
                     effect_carrier.as_ref().map_or(
                         crate::analysis::classify::EffectObservation::Possible,
                         |carrier| carrier.observation(test, assertion, context.index, pin_syntax),

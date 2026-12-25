@@ -5705,6 +5705,12 @@ fn analyze_related_assertions(
                 || collection_argument_read
                 || out_parameter.is_some()
                 || wrapper_pinned;
+            // #20707: the whole text of what the owner wrote.
+            let written_text = is_effect_family(&probe.family)
+                && assertion.kind == OracleKind::ExactValue
+                && (return_admission.effect_state_carried)(test, assertion)
+                    == EffectObservation::WrittenText;
+            let matched = matched || written_text;
             // A bounded assertion-local implicit witness is a matching
             // observer even beside another assertion. Keep refused kind rows
             // visible without borrowing the admitted assertion's confirmation.
@@ -6190,7 +6196,8 @@ fn analyze_related_assertions(
                                             ))
                                         || (is_effect_family(&probe.family)
                                             && effect_kind_confirms
-                                            && effect_observer_confirms(assertion)
+                                            && (written_text
+                                                || effect_observer_confirms(assertion))
                                             && !effect_side_owner_dependent
                                             && !effect_operands_owner_independent
                                             && effect_observation == EffectObservation::Possible))))))
