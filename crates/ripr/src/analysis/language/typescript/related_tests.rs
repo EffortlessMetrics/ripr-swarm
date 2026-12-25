@@ -10094,7 +10094,7 @@ pub(crate) fn normalized_module_path(path: &Path) -> String {
     strip_typescript_module_extension(&normalized_path(path))
 }
 
-fn strip_typescript_module_extension(path: &str) -> String {
+pub(super) fn strip_typescript_module_extension(path: &str) -> String {
     for suffix in [".tsx", ".mts", ".cts", ".ts", ".jsx", ".mjs", ".cjs", ".js"] {
         if let Some(stripped) = path.strip_suffix(suffix) {
             return stripped.to_string();
