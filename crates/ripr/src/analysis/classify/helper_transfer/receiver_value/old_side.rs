@@ -210,6 +210,7 @@ impl ReceiverSides {
         let mut outside_traits = now.implemented;
         outside_traits.extend(before.implemented);
         outside_traits.extend(before.derived.difference(&now.derived).cloned());
+        add_renamed(&mut outside_traits, &now.renames);
 
         let mut names = Names::from([self_ty.clone()]);
         names.extend(identifiers(new_owner.syntax()));
@@ -526,17 +527,6 @@ impl<'a> SideReader<'a> {
         for alias in file.syntax().descendants().filter_map(ast::TypeAlias::cast) {
             if identifiers(alias.syntax()).any(|name| self.spellings.contains(&name)) {
                 self.aliases.extend(name_of(&alias));
-            }
-        }
-        // `pub use crate::Quota as Held;` gives other files a name too.
-        for import in file.syntax().descendants().filter_map(ast::Use::cast) {
-            if import.visibility().is_some() {
-                let names = imported(&import).into_iter();
-                self.aliases.extend(
-                    names
-                        .filter(|(_, path)| self.spellings.contains(last_segment(path)))
-                        .map(|(name, _)| name),
-                );
             }
         }
         self.spellings.extend(self.aliases.iter().cloned());
@@ -886,6 +876,8 @@ impl<'a> SideReader<'a> {
 struct OutsideTraits {
     /// The type's name and its aliases in any file.
     aliases: Names,
+    /// Each other name an import gives an item, with the item's own.
+    renames: Vec<(String, String)>,
     implemented: Names,
     derived: Names,
 }
@@ -904,11 +896,23 @@ impl OutsideTraits {
             ..Self::default()
         };
         found.aliases.insert(self_ty.to_string());
+        for source in sources.iter().filter(|source| source.contains(" as ")) {
+            if let Some(parse) = parse_clean_source_file(source) {
+                let file = parse.tree();
+                let uses = file.syntax().descendants().filter_map(ast::Use::cast);
+                found.renames.extend(
+                    uses.flat_map(|import| imported(&import))
+                        .map(|(name, path)| (name, last_segment(&path).to_string()))
+                        .filter(|(name, original)| name != original),
+                );
+            }
+        }
         // An alias may be declared in a file read after one that uses it.
         loop {
             let known = found.aliases.len();
+            add_renamed(&mut found.aliases, &found.renames);
             for source in sources {
-                let gives = ["impl", "derive", "type ", "use "];
+                let gives = ["impl", "derive", "type "];
                 if !gives.iter().any(|word| source.contains(word))
                     || !found.aliases.iter().any(|name| source.contains(name))
                 {
@@ -965,6 +969,21 @@ const STANDARD_DERIVES: [&str; 11] = [
     "PartialOrd",
     "Serialize",
 ];
+
+/// Takes in the names that imports give to one of `names`, in any file.
+fn add_renamed(names: &mut Names, renames: &[(String, String)]) {
+    loop {
+        let known = names.len();
+        for (name, original) in renames {
+            if names.contains(original) {
+                names.insert(name.clone());
+            }
+        }
+        if names.len() == known {
+            return;
+        }
+    }
+}
 
 /// The name of each macro in the item's `derive` attributes, without its path.
 fn derives(item: &ast::Struct) -> Names {
