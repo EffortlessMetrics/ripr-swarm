@@ -258,6 +258,12 @@ where
     let mut escaping: Option<Option<EscapingReach>> = None;
     let mut resolved_escaping: Option<Option<EscapingReach>> = None;
     for candidate in candidates {
+        // #20439: a cancelled run stops asking. Every caller reaches another
+        // checkpoint before it uses the evidence, so the missing answers are
+        // never read.
+        if crate::analysis::cancellation::checkpoint().is_err() {
+            break;
+        }
         if candidate.extension().and_then(|ext| ext.to_str()) != Some("rs") {
             continue;
         }
@@ -906,6 +912,7 @@ impl EscapingReach {
         let mut package_walks = BTreeMap::new();
         let mut external_declarers = None;
         for file in &listing.rust_files {
+            crate::analysis::cancellation::checkpoint().ok()?;
             let source = match read_source(workspace_root, file) {
                 SourceRead::Text(source) => source,
                 // rustc refuses a source file that is not UTF-8, so the file
@@ -2208,6 +2215,11 @@ impl PackageWalk {
         let evidence_first = self.begin_evidence_first_if_applicable(&direction);
         let mut confirm_production = false;
         loop {
+            // #20439: a walk stopped here is incomplete, so it proves nothing.
+            if crate::analysis::cancellation::checkpoint().is_err() {
+                self.complete = false;
+                return None;
+            }
             if let Some(origin) = targets
                 .iter()
                 .find_map(|target| self.reached.get(target).copied())

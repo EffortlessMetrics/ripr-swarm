@@ -283,6 +283,9 @@ fn selection_with_open_files(selected: &[PathBuf], open: &BTreeSet<PathBuf>) -> 
 /// package outside the analyzed root that reaches in through `#[path]` or a
 /// `[[test]] path`, and `mod Foo;` resolving to `foo.rs` on a
 /// case-insensitive file system. Either can cost a compiled test its credit.
+///
+/// A cancelled run stops early (#20439) and may then return any subset, so
+/// the caller checks the token before it uses the files.
 fn drop_unreached_test_files(
     root: &Path,
     source_role_context: &workspace::SourceRoleContext,
@@ -335,6 +338,7 @@ fn drop_unreached_test_files(
                 root,
                 loaded_files
                     .iter()
+                    .take_while(|_| cancellation::checkpoint().is_ok())
                     .filter(|(path, _)| !in_shadowed_tree(path)),
                 &mut manifests,
             )
@@ -349,7 +353,13 @@ fn drop_unreached_test_files(
     let mut asked_without_trees = |path: &PathBuf| {
         shadowed_trees.is_empty() || {
             let mentioned = all_mentioned.get_or_insert_with(|| {
-                mentioned_module_names(root, loaded_files.iter(), &mut all_manifests)
+                mentioned_module_names(
+                    root,
+                    loaded_files
+                        .iter()
+                        .take_while(|_| cancellation::checkpoint().is_ok()),
+                    &mut all_manifests,
+                )
             });
             may_be_unreached(
                 root,
@@ -368,6 +378,9 @@ fn drop_unreached_test_files(
     // root alone brings in is not read.
     let mut tree_only_suspects = Vec::new();
     for (path, bytes) in &loaded_files {
+        if cancellation::checkpoint().is_err() {
+            break;
+        }
         let plain = plain_suspect(path, bytes);
         if plain {
             plain_suspects.insert(workspace::normalize_path(path));
@@ -522,6 +535,9 @@ fn cargo_skipped_test_files(
     let mut mentioned = None;
     let mut package_manifests = BTreeMap::new();
     for (path, bytes) in loaded_files {
+        if cancellation::checkpoint().is_err() {
+            break;
+        }
         if !holds_tests(bytes) {
             continue;
         }
@@ -557,7 +573,13 @@ fn cargo_skipped_test_files(
         let declared_module = stem.is_some_and(|stem| {
             mentioned
                 .get_or_insert_with(|| {
-                    mentioned_module_names(root, loaded_files, &mut package_manifests)
+                    mentioned_module_names(
+                        root,
+                        loaded_files
+                            .iter()
+                            .take_while(|_| cancellation::checkpoint().is_ok()),
+                        &mut package_manifests,
+                    )
                 })
                 .mentions(&Some(package.clone()), stem)
         });
@@ -3684,6 +3706,7 @@ impl RustAdapter {
             &options.test_harnesses,
             loaded_files,
         );
+        cancellation::checkpoint()?;
         trace_latency_phase(
             "diff_drop_unreached_test_files",
             &format!("loaded_files_{}", loaded_files.len()),

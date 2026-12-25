@@ -49,6 +49,7 @@
 //! answered from the caches.
 
 use super::model::{ModulePathTarget, RustIndex};
+use crate::analysis::cancellation;
 use crate::analysis::committed_source::{self, CommittedSourceRead};
 use crate::analysis::extract::mask_comments_and_strings;
 use rayon::prelude::*;
@@ -147,6 +148,9 @@ impl<'index> InvisibleOwners<'index> {
             })
             .collect();
         for file in spelling {
+            if cancellation::checkpoint().is_err() {
+                return false;
+            }
             let Some(facts) = index.files.get(&file) else {
                 return false;
             };
@@ -238,6 +242,7 @@ impl<'index> InvisibleOwners<'index> {
             crate::analysis::workspace::discover_rust_files(&root.join(package)).ok()?;
         let mut unindexed = Vec::new();
         for relative in discovered {
+            cancellation::checkpoint().ok()?;
             let file = package.join(relative);
             if self.package_of(&file).as_deref() != Some(package) || index.files.contains_key(&file)
             {
@@ -259,6 +264,7 @@ impl<'index> InvisibleOwners<'index> {
         let hidden = hidden_entries(root, package)?;
         let mut hidden_targets = Vec::new();
         for file in &files {
+            cancellation::checkpoint().ok()?;
             let facts = index.files.get(file)?;
             if facts.used_lexical_fallback
                 || facts

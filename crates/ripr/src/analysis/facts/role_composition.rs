@@ -37,6 +37,7 @@ use super::model::{
 };
 use super::stray_files;
 use super::{SourceRoleProvenanceEdge, SourceRoleProvenanceEdgeKind};
+use crate::analysis::cancellation;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
@@ -109,7 +110,15 @@ impl Context {
 /// Composes contextual source roles across the include and module edges of a
 /// fully parsed, normalized index. Deterministic: all intermediate maps are
 /// ordered, so grants and provenance are byte-identical across runs.
-pub(super) fn compose_index_source_roles(index: &mut RustIndex, workspace_root: &Path) {
+///
+/// The scans below read every source of a package, which took up to 17 s on a
+/// large workspace, so they stop at a cancelled token (#20439). A stopped scan
+/// answers its conservative default, and the checkpoint after each one returns
+/// the abort before that answer can reach the index's consumers.
+pub(super) fn compose_index_source_roles(
+    index: &mut RustIndex,
+    workspace_root: &Path,
+) -> Result<(), String> {
     let mut execution_parents = BTreeMap::new();
     let mut unresolved_declaration = false;
     let module_edges = resolved_module_edges(
@@ -118,6 +127,7 @@ pub(super) fn compose_index_source_roles(index: &mut RustIndex, workspace_root: 
         &mut execution_parents,
         &mut unresolved_declaration,
     );
+    cancellation::checkpoint()?;
     index.execution_module_parents = Some(execution_parents);
     index.unresolved_module_declaration = unresolved_declaration;
     // #20044 row 3: keep each unindexed fragment's text on the index. Its
@@ -148,21 +158,26 @@ pub(super) fn compose_index_source_roles(index: &mut RustIndex, workspace_root: 
             .keys()
             .cloned()
             .map(|file| {
+                cancellation::checkpoint()?;
                 let (context, provenance) = resolver.context_with_provenance(&file);
-                (file, context, provenance)
+                Ok((file, context, provenance))
             })
-            .collect::<Vec<_>>();
-        cfg_kani_files = index
-            .files
-            .keys()
-            .filter(|file| resolver.cfg_kani_only(file, 0))
-            .cloned()
-            .collect::<BTreeSet<_>>();
+            .collect::<Result<Vec<_>, String>>()?;
+        let mut kani_only = BTreeSet::new();
+        for file in index.files.keys() {
+            cancellation::checkpoint()?;
+            if resolver.cfg_kani_only(file, 0) {
+                kani_only.insert(file.clone());
+            }
+        }
+        cancellation::checkpoint()?;
+        cfg_kani_files = kani_only;
         resolutions
     };
     index.cfg_kani_module_files = cfg_kani_files;
 
     let outside_module_tree = files_outside_module_tree(index, workspace_root, &resolutions);
+    cancellation::checkpoint()?;
 
     // Phase 2 (mutable): record provenance and grant evidence roles.
     let mut granted: BTreeSet<PathBuf> = BTreeSet::new();
@@ -184,12 +199,13 @@ pub(super) fn compose_index_source_roles(index: &mut RustIndex, workspace_root: 
     }
     withhold_tests_outside_module_tree(index, &outside_module_tree);
     let skipped_unit_tests = files_in_skipped_unit_test_targets(index, workspace_root);
+    cancellation::checkpoint()?;
     withhold_tests_outside_module_tree(index, &skipped_unit_tests);
     index.cargo_test_skipped_files = skipped_unit_tests;
-    if granted.is_empty() {
-        return;
+    if !granted.is_empty() {
+        apply_cfg_test_module_grants(index, &granted);
     }
-    apply_cfg_test_module_grants(index, &granted);
+    Ok(())
 }
 
 /// Drops the executable tests of files that no Cargo target compiles (#8999):
@@ -314,6 +330,9 @@ fn files_in_skipped_unit_test_targets(
     let mut scanned_roots: BTreeSet<PathBuf> = BTreeSet::new();
     let mut mounts: Option<Option<WorkspaceMountScan>> = None;
     for file in holders {
+        if cancellation::checkpoint().is_err() {
+            return BTreeSet::new();
+        }
         // The cheap manifest premise first: a holder whose own package
         // switches no target off skips no ancestry walk.
         let holder_premise =
@@ -859,6 +878,7 @@ impl WorkspaceMountScan {
             }
             let entries = std::fs::read_dir(&dir).ok()?;
             for entry in entries {
+                cancellation::checkpoint().ok()?;
                 let entry = entry.ok()?;
                 let path = entry.path();
                 let name = entry.file_name();
@@ -890,6 +910,7 @@ impl WorkspaceMountScan {
         }
         let mut sources = Vec::with_capacity(files.len());
         for path in files {
+            cancellation::checkpoint().ok()?;
             // The walk keeps any non-directory named `*.rs` or `Cargo.toml`,
             // a FIFO or device included: read regular files only, bounded
             // (#17514).
@@ -913,6 +934,7 @@ impl WorkspaceMountScan {
         let mut lowered = Vec::with_capacity(sources.len());
         let mut forwarding_sources = Vec::new();
         for (path, text, manifest) in sources {
+            cancellation::checkpoint().ok()?;
             if stray_files::spells_a_path_with_escapes(&text) {
                 return None;
             }
@@ -1113,6 +1135,9 @@ fn files_outside_module_tree(
     let mut stray_candidates = Vec::new();
     let mut manifest_dirs: BTreeSet<PathBuf> = BTreeSet::new();
     for file in unlinked {
+        if cancellation::checkpoint().is_err() {
+            return BTreeSet::new();
+        }
         let Some(package_dir) = crate_roots.package_manifest_dir(workspace_root, file) else {
             continue;
         };
@@ -1215,6 +1240,9 @@ fn module_may_be_declared_invisibly(
         .collect();
     sources.push(package_dir.join("build.rs"));
     sources.iter().any(|source| {
+        if cancellation::checkpoint().is_err() {
+            return true;
+        }
         let full = workspace_root.join(source);
         match std::fs::read_to_string(&full) {
             Ok(text) => {
