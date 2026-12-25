@@ -1499,9 +1499,18 @@ fn may_call_through_a_macro(test: &TestSummary, macros: ProximityMacros<'_>) -> 
     let Some(file) = index.files().get(&test.file) else {
         return true;
     };
+    // An unread item macro elsewhere (`quickcheck! { .. }` in `tests/`) could
+    // bind any name, but only where the test can see it.
+    let rebound = |name: &str| {
+        (macros.0)(name)
+            && super::activation::macro_names_rebound_for(index, &[name], std::iter::once(test))
+    };
+    if !invokes_unestablished_macro(&test.body, &rebound) {
+        return false;
+    }
     let source = &file.data().source;
     let closed = closed_local_macros(source, TRANSPARENT_TEST_MACROS);
-    if !closed.is_empty() && !invokes_macro_outside(&test.body, macros.0, &closed) {
+    if !closed.is_empty() && !invokes_macro_outside(&test.body, &rebound, &closed) {
         return false;
     }
     // #21279: a macro the file sees from its crate's other files hides
@@ -1516,7 +1525,7 @@ fn may_call_through_a_macro(test: &TestSummary, macros: ProximityMacros<'_>) -> 
                 TRANSPARENT_TEST_MACROS,
             )
         });
-    closed.is_empty() || invokes_macro_outside(&test.body, macros.0, &closed)
+    closed.is_empty() || invokes_macro_outside(&test.body, &rebound, &closed)
 }
 
 /// [`invokes_opaque_macro`] that also reads a [`LITERAL_BUILTIN_MACROS`]

@@ -33,6 +33,8 @@ fn class_of(macros: &str, imports: &str) -> Result<ExposureClass, String> {
             SEQUENCE.fetch_add(1, Ordering::Relaxed)
         )),
     };
+    std::fs::create_dir_all(repo.root.join("tests"))
+        .map_err(|error| format!("create test directory failed: {error}"))?;
     std::fs::create_dir_all(repo.root.join("src/bag"))
         .map_err(|error| format!("create source directory failed: {error}"))?;
     let write = |path: &str, text: &str| {
@@ -48,9 +50,15 @@ fn class_of(macros: &str, imports: &str) -> Result<ExposureClass, String> {
         "#[macro_use]\nmod macros;\npub mod bag;\npub use crate::bag::Bag;\n",
     )?;
     write("src/macros.rs", macros)?;
+    // An item macro ripr does not read, in another test crate: it cannot
+    // rebind the `cfg!` that `src/bag/tests.rs` calls.
+    write(
+        "tests/quick.rs",
+        "quickcheck::quickcheck! {\n    fn prop(value: u32) -> bool {\n        value == value\n    }\n}\n",
+    )?;
     write(
         "src/bag/tests.rs",
-        "use super::*;\n\n#[test]\nfn a_bag_has_a_length() {\n    assert_eq!(bag![1, 2].len(), 2);\n}\n",
+        "use super::*;\n\n#[test]\nfn a_bag_has_a_length() {\n    let last = if cfg!(miri) { 2 } else { 3 };\n    assert_eq!(bag![1, last].len(), 2);\n}\n",
     )?;
     let before = format!(
         "{imports}pub struct Bag(pub Vec<u32>);\nimpl Bag {{\n    pub fn len(&self) -> usize {{\n        self.0.len()\n    }}\n    pub fn nth(&self) -> usize {{\n"
@@ -81,7 +89,7 @@ fn class_of(macros: &str, imports: &str) -> Result<ExposureClass, String> {
     }
 }
 
-const BAG: &str = "/// Builds a bag.\n#[cfg(feature = \"std\")]\n#[macro_export]\nmacro_rules! bag {\n    ($($value:expr),*) => {{\n        let mut values = Vec::new();\n        // One push per value.\n        $(values.push($value);)*\n        $crate::Bag(values)\n    }};\n}\n";
+const BAG: &str = "/// Builds a bag.\n#[cfg(feature = \"std\")]\n#[cfg_attr(docsrs, doc(cfg(feature = \"std\")))]\n#[macro_export]\nmacro_rules! bag {\n    ($($value:expr),*) => {{\n        let mut values = Vec::new();\n        // One push per value.\n        $(values.push($value);)*\n        $crate::Bag(values)\n    }};\n}\n";
 
 #[test]
 fn a_crate_macro_from_another_file_hides_no_call() -> Result<(), String> {

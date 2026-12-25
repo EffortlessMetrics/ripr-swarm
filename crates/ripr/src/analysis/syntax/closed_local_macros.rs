@@ -97,8 +97,33 @@ pub(crate) fn closed_visible_macros(
                 || ["#[cfg(", "#[doc", "#[allow(", "#[warn(", "#[deny("]
                     .iter()
                     .any(|known| text.starts_with(known))
+                || only_adds_docs(&text)
         }) && (cfg_free || !answered_elsewhere())
     })
+}
+
+/// Whether `attr` is a `#[cfg_attr(.., doc(..))]` that can add only docs.
+/// More than one applied attribute is not read.
+fn only_adds_docs(attr: &str) -> bool {
+    let Some(inner) = attr
+        .strip_prefix("#[cfg_attr(")
+        .and_then(|rest| rest.strip_suffix(")]"))
+    else {
+        return false;
+    };
+    let mut depth = 0usize;
+    let commas: Vec<usize> = inner
+        .char_indices()
+        .filter_map(|(at, ch)| {
+            match ch {
+                '(' => depth += 1,
+                ')' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            (ch == ',' && depth == 0).then_some(at)
+        })
+        .collect();
+    matches!(commas.as_slice(), [at] if inner[at + 1..].starts_with("doc("))
 }
 
 fn compact(node: &SyntaxNode) -> String {

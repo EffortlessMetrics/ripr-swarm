@@ -97,6 +97,14 @@ fn a_crate_macro_from_another_file_is_closed() {
     let root = "#[macro_use]\nextern crate std;\n#[macro_use]\nmod macros;\npub mod set;\npub use other::Equivalent;\n";
     let declaring = [test_file, parent, root];
     assert_eq!(visible(INDEXSET, test_file, Some(&declaring)), ["indexset"]);
+    let documented = INDEXSET.replace(
+        "#[macro_export]",
+        "#[cfg_attr(docsrs, doc(cfg(feature = \"std\")))] #[macro_export]",
+    );
+    assert_eq!(
+        visible(&documented, test_file, Some(&declaring)),
+        ["indexset"]
+    );
     // The file's own text alone does not hold the definition.
     assert!(closed(test_file).is_empty());
 
@@ -142,6 +150,14 @@ fn a_crate_macro_that_may_hide_a_call_is_not_closed() {
         test_file,
     );
     refused(&format!("#[generated] {INDEXSET}"), test_file);
+    refused(
+        &format!("#[cfg_attr(docsrs, doc(hidden), generated)] {INDEXSET}"),
+        test_file,
+    );
+    refused(
+        &format!("#[cfg_attr(docsrs, generated)] {INDEXSET}"),
+        test_file,
+    );
     refused(
         &INDEXSET.replace("macro_export", "macro_export(local_inner_macros)"),
         test_file,
