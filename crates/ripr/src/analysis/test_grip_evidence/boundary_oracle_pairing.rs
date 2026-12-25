@@ -168,7 +168,6 @@ pub(super) fn missing(
                     chain,
                     test_activation: &one_test_activation,
                     entry_admitted: &entry_admitted,
-                    entry_carried: &|_, _| false,
                     entry_loan: &loan,
                 },
                 &|test, assertion| {
@@ -211,7 +210,6 @@ pub(super) fn missing(
             chain,
             test_activation: &one_test_activation,
             entry_admitted: &entry_admitted,
-            entry_carried: &|_, _| false,
             entry_loan: &loan,
         }),
         index,

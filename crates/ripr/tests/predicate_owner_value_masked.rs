@@ -1135,7 +1135,7 @@ fn a_primitive_branch_must_change_the_compared_value_on_one_version() -> Result<
         ),
         (
             r#"assert_eq!(if over(10) { let _ = 1; 1 } else { 2 }, 1);"#,
-            "exposed",
+            "weakly_exposed",
         ),
         (
             r#"assert_eq!(match over(10) { true if false => 'y', _ => 'n' }, 'n');"#,

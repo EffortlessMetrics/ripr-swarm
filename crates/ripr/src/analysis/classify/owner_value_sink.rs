@@ -1353,40 +1353,6 @@ impl CarriedValue<'_> {
         }
     }
 
-    /// Whether `operand`, what the assertion expects, is the same on both
-    /// versions: a steady value ([`Self::is_steady`]), or a tuple, an array,
-    /// an option or a string of them. An unread one, such as a helper's result
-    /// or a loop-filled local, may move with the change.
-    pub(super) fn expects_a_steady_value(&self, operand: &str) -> bool {
-        ast::Expr::parse(operand.trim(), ra_ap_syntax::Edition::CURRENT)
-            .ok()
-            .is_ok_and(|expr| self.is_steady_expectation(&expr, 0))
-    }
-
-    fn is_steady_expectation(&self, expr: &ast::Expr, depth: usize) -> bool {
-        let steady = |inner: ast::Expr| depth < 8 && self.is_steady_expectation(&inner, depth + 1);
-        match expr {
-            ast::Expr::ParenExpr(inner) => inner.expr().is_some_and(steady),
-            ast::Expr::RefExpr(inner) => inner.expr().is_some_and(steady),
-            ast::Expr::TupleExpr(tuple) => tuple.fields().all(steady),
-            ast::Expr::ArrayExpr(array) => match array.kind() {
-                ast::ArrayExprKind::ElementList(mut elements) => elements.all(steady),
-                ast::ArrayExprKind::Repeat { .. } => false,
-            },
-            ast::Expr::CallExpr(call) => {
-                let callee = call.expr().map(|callee| callee.syntax().text().to_string());
-                matches!(callee.as_deref(), Some("Some" | "String::from"))
-                    && call.arg_list().is_some_and(|list| list.args().all(steady))
-            }
-            ast::Expr::MethodCallExpr(call) => {
-                call.name_ref()
-                    .is_some_and(|name| matches!(name.text(), "to_string" | "to_owned"))
-                    && call.receiver().is_some_and(steady)
-            }
-            _ => self.is_steady(expr, depth),
-        }
-    }
-
     /// Whether `expr` may read the same for two different owner values: a
     /// branch on the value, a comparison (`owner(1) == 7` is false for both),
     /// a denied pattern, a narrowing or renamed cast.

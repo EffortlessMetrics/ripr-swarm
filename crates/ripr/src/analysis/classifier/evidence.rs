@@ -2167,14 +2167,12 @@ impl ClassifiedProbeEvidence {
             .owner_fn
             .and_then(|owner| context.index.files().get(&owner.file))
             .map(|facts| facts.source.to_string());
-        let glob_root_defeats = |test: &TestSummary| {
-            owner_is_impl_method
-                && context.index.files().get(&test.file).is_some_and(|facts| {
-                    glob_root_may_name_another_crate(&facts.source, owner_source.as_deref())
-                })
-        };
         let glob_import_defeats = |test: &TestSummary, callee: &str| {
-            import_defeats(test, callee) || glob_root_defeats(test)
+            import_defeats(test, callee)
+                || (owner_is_impl_method
+                    && context.index.files().get(&test.file).is_some_and(|facts| {
+                        glob_root_may_name_another_crate(&facts.source, owner_source.as_deref())
+                    }))
         };
         // #18663: only a workspace the index read completely, and an owner
         // whose sole change is a plain `return Err(..)` line, can name the
@@ -2216,105 +2214,6 @@ impl ClassifiedProbeEvidence {
                 )
             })
         };
-        let changed_text = context
-            .probe
-            .before
-            .as_deref()
-            .map(|before| (before, context.probe.expression.as_str()));
-        // The test's file, the owner's and each wrapper's hold the text the
-        // operand reading evaluates.
-        let rebinds_a_read_name = |test: &TestSummary| {
-            context
-                .helper_chain
-                .iter()
-                .flat_map(|chain| chain.hops.iter().map(|hop| &hop.caller.file))
-                .chain([&test.file])
-                .chain(context.owner_fn.map(|owner| &owner.file))
-                .any(|file| {
-                    context.index.files().get(file).is_none_or(|facts| {
-                        crate::analysis::test_grip_evidence::rebinds_a_read_name(
-                            facts.data().source.as_ref(),
-                        )
-                    })
-                })
-        };
-        // #17712: the operand folds the call's value (`.min(95)`) and both
-        // versions, evaluated, still give two values. Asked of the owner's
-        // whole change only: another edited line would make the baseline text
-        // evaluated here one that never ran.
-        let folded_operand_keeps_change = |test: &TestSummary,
-                                           assertion: &OracleFact,
-                                           callee: &FunctionSummary,
-                                           by_wrapper| {
-            context.owner_sole_change.is_some()
-                && crate::analysis::classify::one_operand_calls_free_function(
-                    test,
-                    assertion,
-                    callee,
-                    context.index,
-                )
-                && context.owner_fn.is_some_and(|owner| {
-                    wrapper_operand::operand_keeps_change(
-                        owner,
-                        context.helper_chain.as_ref().filter(|_| by_wrapper),
-                        changed_text,
-                        (test, assertion),
-                        crate::analysis::test_grip_evidence::OperandFiles {
-                            helper_ignores_argument: &|name| helper_ignores_argument(test, name),
-                            rebind_a_read_name: &|| rebinds_a_read_name(test),
-                        },
-                    )
-                })
-        };
-        // #17712: the wrappers whose result is the owner's own. The test must
-        // call one by a name that is settled the way the owner's would be.
-        let forwarding_callers = context
-            .owner_fn
-            .zip(context.helper_chain.as_ref())
-            .map(|(owner, chain)| wrapper_operand::forwarding_callers(owner, chain))
-            .unwrap_or_default();
-        // The two rival checks above, asked of a wrapper: it may live in
-        // another package than the owner, and its own package is the one the
-        // test's name has to mean.
-        let wrapper_import_defeats = |test: &TestSummary, wrapper: &FunctionSummary| {
-            context.index.files().get(&test.file).is_none_or(|facts| {
-                context.test_file_imports_foreign_function(&test.file, &facts.source, wrapper)
-            })
-        };
-        let wrapper_package_defeats = |test: &TestSummary, wrapper: &FunctionSummary| {
-            package_prefix(&test.file)
-                .zip(package_prefix(&wrapper.file))
-                .is_some_and(|(test_package, wrapper_package)| {
-                    test_package != wrapper_package
-                        && context.index.functions().iter().any(|function| {
-                            function.name == wrapper.name
-                                && package_prefix(&function.file).as_deref()
-                                    == Some(test_package.as_str())
-                        })
-                })
-        };
-        let wrapper_carries_owner_value =
-            |test: &TestSummary,
-             assertion: &OracleFact,
-             read_as: crate::analysis::classify::CarriedRead<'_>| {
-                forwarding_callers.iter().any(|wrapper| {
-                    !crate::analysis::classify::test_body_shadows_owner(test, &wrapper.name)
-                        && !wrapper_package_defeats(test, wrapper)
-                        && (crate::analysis::classify::assertion_carries_owner_value(
-                            test,
-                            assertion,
-                            wrapper,
-                            crate::analysis::classify::CarriedRead {
-                                import_is_open: wrapper_import_defeats(test, wrapper)
-                                    || glob_root_defeats(test),
-                                ..read_as
-                            },
-                            &std::cell::OnceCell::new(),
-                            context.index,
-                        ) || !wrapper_import_defeats(test, wrapper)
-                            && folded_operand_keeps_change(test, assertion, wrapper, true))
-                })
-            };
         let reveal = reveal_outcome(
             context.probe,
             reveal_expression,
@@ -2491,8 +2390,28 @@ impl ClassifiedProbeEvidence {
                     let Some(owner) = context.owner_fn else {
                         return false;
                     };
-                    let rebind_a_read_name = || rebinds_a_read_name(test);
-                    changed_text.is_some_and(|(before, after)| {
+                    let change = context
+                        .probe
+                        .before
+                        .as_deref()
+                        .map(|before| (before, context.probe.expression.as_str()));
+                    // The test's file, the owner's and each wrapper's hold the
+                    // text the reading evaluates.
+                    let rebind_a_read_name = || {
+                        context
+                            .helper_chain
+                            .iter()
+                            .flat_map(|chain| chain.hops.iter().map(|hop| &hop.caller.file))
+                            .chain([&test.file, &owner.file])
+                            .any(|file| {
+                                context.index.files().get(file).is_none_or(|facts| {
+                                    crate::analysis::test_grip_evidence::rebinds_a_read_name(
+                                        facts.data().source.as_ref(),
+                                    )
+                                })
+                            })
+                    };
+                    change.is_some_and(|(before, after)| {
                         crate::analysis::test_grip_evidence::asserted_operand_collapses_change(
                             owner,
                             before,
@@ -2505,7 +2424,7 @@ impl ClassifiedProbeEvidence {
                         wrapper_operand::wrapper_result_is_masked(
                             owner,
                             chain,
-                            changed_text,
+                            change,
                             (test, assertion),
                             crate::analysis::test_grip_evidence::OperandFiles {
                                 helper_ignores_argument: &|name| {
@@ -2572,11 +2491,9 @@ impl ClassifiedProbeEvidence {
                             read_as,
                             &default_receivers,
                             context.index,
-                        ) || !import_defeats(test, &owner.name)
-                            && folded_operand_keeps_change(test, assertion, owner, false)
+                        )
                     })
                 },
-                wrapper_carries_owner_value: &wrapper_carries_owner_value,
                 value_observer_identity: &|test, assertion| {
                     context.workspace_complete
                         && pin_syntax.admits(test, assertion, context.index)
@@ -3206,13 +3123,6 @@ impl ClassifiedProbeEvidence {
                     )
                 })
         };
-        let entry_carried = |test: &TestSummary, assertion: &OracleFact| {
-            wrapper_carries_owner_value(
-                test,
-                assertion,
-                crate::analysis::classify::CarriedRead::default(),
-            )
-        };
         let returned_boundary_input = returned_comparison.as_ref().map(|probe| {
             activation_and_boundary_input(
                 probe,
@@ -3512,7 +3422,6 @@ impl ClassifiedProbeEvidence {
                         chain,
                         test_activation: &one_test_activation,
                         entry_admitted: &entry_admitted,
-                        entry_carried: &entry_carried,
                         entry_loan: &entry_loan,
                     }),
                 context.index,

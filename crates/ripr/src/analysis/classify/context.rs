@@ -323,23 +323,6 @@ impl<'a> ProbeContext<'a> {
             )
     }
 
-    /// [`Self::test_file_imports_foreign_callee_name`] for a function other than
-    /// the owner, such as a wrapper of it: the crate that declares `callee` is
-    /// the one an import has to name.
-    pub(in crate::analysis) fn test_file_imports_foreign_function(
-        &self,
-        file: &std::path::Path,
-        source: &str,
-        callee: &FunctionSummary,
-    ) -> bool {
-        let names = owner_import_crate_names(self.index, Some(callee), file, &callee.name);
-        let memo = self
-            .file_use_statements
-            .unwrap_or(&self.index.call_identity_memos.file_use_statements);
-        memo.imports_foreign_callee_name(file, source, &callee.name, &names)
-            || memo.macro_may_define_callee_name(file, source, &callee.name, None)
-    }
-
     /// The start of the owner-macro invocation in `file` that generates the
     /// owner named `callee` (RIPR-SPEC-0197, #9478), so the #7985 gate does
     /// not read the owner's own definition site as a rival definer. Only a

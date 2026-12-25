@@ -199,11 +199,6 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// This is a sink identity: the operand, not a call beside it.
     pub(in crate::analysis) carries_owner_value:
         &'a dyn Fn(&TestSummary, &OracleFact, super::related_tests::CarriedRead<'_>) -> bool,
-    /// The same question of a wrapper's call, where every hop of the owner's
-    /// helper chain returns the owner's result (`chain_forwards_owner_result`):
-    /// an operand that holds the wrapper's value then holds the owner's.
-    pub(in crate::analysis) wrapper_carries_owner_value:
-        &'a dyn Fn(&TestSummary, &OracleFact, super::related_tests::CarriedRead<'_>) -> bool,
     /// RIPR-SPEC-0040 builder override (#6613): whether the owner type's
     /// method `(type, setter, field)` plainly stores its argument in the
     /// field (`builder_override::setter_plainly_writes`). Only a verified
@@ -363,7 +358,6 @@ fn reveal_evidence_with_test_answers(
             effect_observer_identity: &|_, _| false,
             value_observer_identity: identity,
             carries_owner_value: &|_, _, _| false,
-            wrapper_carries_owner_value: &|_, _, _| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
             successful_push_call: &|_, _| false,
@@ -433,7 +427,6 @@ fn reveal_evidence_with_exit(
             effect_observer_identity: &|_, _| false,
             value_observer_identity: &|_, _| false,
             carries_owner_value: &|_, _, _| false,
-            wrapper_carries_owner_value: &|_, _, _| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
             successful_push_call: &|_, _| false,
@@ -523,7 +516,6 @@ fn reveal_evidence_proximity_reach_pinning(
             effect_observer_identity: &|_, _| false,
             value_observer_identity: &|_, _| false,
             carries_owner_value: &|_, _, _| false,
-            wrapper_carries_owner_value: &|_, _, _| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
             successful_push_call: &|_, _| false,
@@ -5559,17 +5551,8 @@ fn analyze_related_assertions(
             && !match_context.owner_shadowed
             && !cross_package_defeats_owner;
         let carries_owner_value = |assertion: &OracleFact| {
-            let reader = if owner_call_is_settled {
-                return_admission.carries_owner_value
-            } else if *reason == RelationReason::HelperOwnerCall && !is_effect_family(&probe.family)
-            {
-                // The wrapper's own name is settled by its reader.
-                return_admission.wrapper_carries_owner_value
-            } else {
-                return false;
-            };
             let read = |kept_field| {
-                reader(
+                (return_admission.carries_owner_value)(
                     test,
                     assertion,
                     super::related_tests::CarriedRead {
@@ -5579,10 +5562,11 @@ fn analyze_related_assertions(
                     },
                 )
             };
-            match changed_record_fields.as_slice() {
-                [] => read(None),
-                fields => fields.iter().any(|field| read(Some(field))),
-            }
+            owner_call_is_settled
+                && match changed_record_fields.as_slice() {
+                    [] => read(None),
+                    fields => fields.iter().any(|field| read(Some(field))),
+                }
         };
         for assertion in assertions {
             let assertion_count = if literal_only > 0

@@ -11495,48 +11495,6 @@ pub(in crate::analysis) fn assertion_carries_owner_value(
         })
 }
 
-/// #17712: whether exactly one compared operand of this assertion may hold a
-/// value of the free function `callee`, called by a bare name nothing in the
-/// test's block takes over, and every other one is steady. The caller has
-/// evaluated the first operand and found two values for the change
-/// (`asserted_operand_keeps_change`), so what is left is whose call it is and
-/// that what the assertion expects does not move with it.
-pub(in crate::analysis) fn one_operand_calls_free_function(
-    test: &TestSummary,
-    assertion: &OracleFact,
-    callee: &FunctionSummary,
-    index: &RustIndex,
-) -> bool {
-    let name = callee.name.as_str();
-    matches!(callee.item.container, FunctionContainer::Free)
-        && compared_in_test(test, assertion, index)
-            .iter()
-            .any(|(anchor, compared)| {
-                let expected = CarriedValue {
-                    test,
-                    owner: name,
-                    kept_field: None,
-                    changes_an_error: false,
-                    anchor,
-                    resolves: &|_, _| false,
-                    rebinds: &|_| true,
-                    computes_constant: &|name| test_file_computes_constant(test, name, index),
-                    helper_forwards: &|_| false,
-                    implicit: None,
-                    scope: std::cell::RefCell::new(anchor.clone()),
-                    limit: std::cell::RefCell::new(None),
-                };
-                let (calling, others): (Vec<_>, Vec<_>) = compared
-                    .iter()
-                    .partition(|operand| operand_may_carry_method_value(operand, name, anchor, 0));
-                !body_imports_name_in_a_block(anchor, name)
-                    && calling.len() == 1
-                    && others
-                        .iter()
-                        .all(|operand| expected.expects_a_steady_value(operand))
-            })
-}
-
 fn test_file_computes_constant(test: &TestSummary, name: &str, index: &RustIndex) -> bool {
     index
         .source_syntax
