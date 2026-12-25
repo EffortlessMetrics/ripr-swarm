@@ -4267,6 +4267,23 @@ nothing. The caller is exported under its own name; a default export, an
 export under another name, a class, an object member and a caller in another
 file keep the class they had. The finding names the caller as well.
 
+The changed line may also stand in a constant of the file (#21439):
+`const PRICES = { a: 1, b: 2 };` with `b` made `3`, read by an exported
+`price(name)`. `expect(price("b")).toBe(2)` settles it and
+`expect(price("a")).toBe(1)` does not. The constant has to be private to the
+file and only read there; one that anything assigns, pushes to, hands on or
+exports as an object or array keeps its class.
+
+An assertion that a call throws settles which version throws (#21437):
+`expect(() => parseAge(-1)).toThrow()` for `if (age < 0) throw ..` made
+`age < -1`. One version throws on the call and the other returns. Read are
+`toThrow` and `toThrowError` with no argument, with a class or with a text, and
+`assert.throws` with the callback alone. A class has to be the one in
+`throw new Class(..)`, or `Error` for a built-in class; a text has to stand in
+the message of a built-in error. A `throw` that is caught, or that rejects the
+promise of an `async` function, an error the engine raises itself (a member of
+`null`), `.not` and a call whose two versions both throw grant nothing.
+
 **Rule 25. A read of an unchanged child of a changed field is not witnessed
 (#14858).** When a changed field's new value is an object literal of simple
 `key: value` members whose values are plain literals (a number, a string,
