@@ -117,7 +117,7 @@ fn classify(length: usize) -> Result<Finding, String> {
 fn the_edit_earns_no_credit_and_asks_for_no_test() -> Result<(), String> {
     let finding = classify(1)?;
     assert_eq!(finding.class, ExposureClass::WeaklyExposed);
-    assert!(finding.missing_discriminators.is_empty());
+    assert!(finding.activation.missing_discriminators.is_empty());
     assert!(
         finding
             .missing
