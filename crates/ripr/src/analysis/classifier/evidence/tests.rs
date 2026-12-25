@@ -991,6 +991,250 @@ fn same_package_harness_and_unscopable_paths_stay_confirmed() {
     );
 }
 
+/// #8116 (review 5817339252): the SCIP lift of the cross-package defeat
+/// reads each test's own calls, so one test's answer must never stand in
+/// for another test in the same file. `owner_only` has one call that SCIP
+/// binds to the changed owner; `mixed` also calls a same-named function of
+/// its own package. Whichever is classified first, the owner-only test
+/// keeps the lifted defeat and a file of only mixed tests keeps the defeat.
+#[test]
+fn scip_defeat_lift_is_decided_per_test_in_either_order() -> Result<(), String> {
+    use crate::analysis::scip::{
+        ScipReferenceBindings,
+        generated::scip::{Document, Index, Occurrence, PositionEncoding, SymbolRole},
+    };
+    use prost::Message;
+    use sha2::{Digest, Sha256};
+
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let root = std::env::temp_dir().join(format!("ripr-evidence-scip-lift-{stamp}"));
+    let write = |relative: &str, text: &str| -> Result<PathBuf, String> {
+        let full = root.join(relative);
+        if let Some(parent) = full.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        std::fs::write(&full, text).map_err(|error| error.to_string())?;
+        Ok(PathBuf::from(relative))
+    };
+    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname='scip-lift'\nversion='0.1.0'\nedition='2024'\n",
+    )
+    .map_err(|error| error.to_string())?;
+    let owner_source = "pub fn expect_response() -> Result<u32, ParseError> { Ok(1) }\n";
+    let beta_source = "pub fn expect_response() -> Result<u32, ParseError> { Ok(2) }\n";
+    let tests_source = "#[test]\nfn owner_only() {\n    let _ = expect_response();\n}\n\n#[test]\nfn mixed() {\n    let _ = expect_response();\n    let _ = expect_response();\n}\n\n#[test]\nfn typed_last() {\n    alpha::expect_response(); let _ = beta::expect_response::<u32>();\n}\n\n#[test]\nfn typed_first() {\n    beta::expect_response::<u32>(); let _ = alpha::expect_response();\n}\n";
+    let files = vec![
+        write("crates/alpha/src/lib.rs", owner_source)?,
+        write("crates/beta/src/lib.rs", beta_source)?,
+        write("crates/beta/tests/protocol.rs", tests_source)?,
+    ];
+    let index = crate::analysis::facts::build_index(&root, &files)?;
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.file == std::path::Path::new("crates/alpha/src/lib.rs"))
+        .ok_or("missing indexed alpha owner")?;
+    let by_name = |name: &str| -> Result<TestSummary, String> {
+        let mut test = index
+            .tests()
+            .iter()
+            .find(|test| test.name == name)
+            .cloned()
+            .ok_or_else(|| format!("missing indexed test {name}"))?;
+        // The guarded match makes the bare owner binding the only
+        // confirmation, so the defeat decides the discriminate stage.
+        test.assertions = vec![guarded_oracle()];
+        Ok(test)
+    };
+    let owner_only = by_name("owner_only")?;
+    let mixed = by_name("mixed")?;
+    let typed_last = by_name("typed_last")?;
+    let typed_first = by_name("typed_first")?;
+    assert_eq!(
+        owner_only
+            .calls
+            .iter()
+            .filter(|call| call.name == "expect_response")
+            .count(),
+        1,
+        "fixture must parse the single owner call"
+    );
+    assert_eq!(
+        mixed
+            .calls
+            .iter()
+            .filter(|call| call.name == "expect_response")
+            .count(),
+        2,
+        "fixture must parse both mixed calls"
+    );
+    for typed in [&typed_last, &typed_first] {
+        assert_eq!(
+            typed
+                .calls
+                .iter()
+                .filter(|call| call.name == "expect_response")
+                .count(),
+            1,
+            "the facts keep one call for a line that holds two: {}",
+            typed.name
+        );
+    }
+
+    let alpha = "scip rust-analyzer cargo alpha 0.1.0 alpha/expect_response().";
+    let beta = "scip rust-analyzer cargo beta 0.1.0 beta/expect_response().";
+    let call_through = |line: usize, path: &str, symbol: &str| -> Result<Occurrence, String> {
+        let text = tests_source
+            .lines()
+            .nth(line)
+            .ok_or("missing fixture line")?;
+        let col = text.find(path).ok_or("missing call column")? + path.len();
+        let col = i32::try_from(col - "expect_response".len()).map_err(|e| e.to_string())?;
+        Ok(Occurrence {
+            symbol: symbol.into(),
+            range: vec![
+                i32::try_from(line).map_err(|e| e.to_string())?,
+                col,
+                col + 15,
+            ],
+            ..Occurrence::default()
+        })
+    };
+    let call_at = |line, symbol| call_through(line, "expect_response", symbol);
+    let scip = Index {
+        documents: vec![
+            Document {
+                relative_path: "crates/alpha/src/lib.rs".into(),
+                position_encoding: PositionEncoding::Utf8CodeUnitOffsetFromLineStart as i32,
+                occurrences: vec![Occurrence {
+                    symbol: alpha.into(),
+                    range: vec![0, 7, 22],
+                    symbol_roles: SymbolRole::Definition as i32,
+                    ..Occurrence::default()
+                }],
+                ..Document::default()
+            },
+            Document {
+                relative_path: "crates/beta/tests/protocol.rs".into(),
+                position_encoding: PositionEncoding::Utf8CodeUnitOffsetFromLineStart as i32,
+                occurrences: vec![
+                    call_at(2, alpha)?,
+                    call_at(7, alpha)?,
+                    call_at(8, beta)?,
+                    call_through(13, "alpha::expect_response", alpha)?,
+                    call_through(13, "beta::expect_response", beta)?,
+                    call_through(18, "beta::expect_response", beta)?,
+                    call_through(18, "alpha::expect_response", alpha)?,
+                ],
+                ..Document::default()
+            },
+        ],
+        ..Index::default()
+    };
+    let bytes = scip.encode_to_vec();
+    let index_path = root.join("index.scip");
+    let manifest_path = root.join("manifest.json");
+    std::fs::write(&index_path, &bytes).map_err(|error| error.to_string())?;
+    let digest = |text: &str| format!("{:x}", Sha256::digest(text.as_bytes()));
+    let manifest = serde_json::json!({
+        "schema_version": "ripr-scip-admission-manifest-v1",
+        "index_sha256": format!("{:x}", Sha256::digest(&bytes)),
+        "producer": {"name": "synthetic-per-test-lift-regression", "version": "1"},
+        "project_root_relative": ".",
+        "source_files": [
+            {"relative_path": "crates/alpha/src/lib.rs", "source_sha256": digest(owner_source)},
+            {"relative_path": "crates/beta/tests/protocol.rs", "source_sha256": digest(tests_source)},
+        ]
+    });
+    std::fs::write(&manifest_path, manifest.to_string()).map_err(|error| error.to_string())?;
+    let mut consumed = crate::analysis::consumed_source::ConsumedRustSources::default();
+    consumed.record(
+        std::path::Path::new("crates/alpha/src/lib.rs"),
+        Some(owner_source.as_bytes()),
+    );
+    consumed.record(
+        std::path::Path::new("crates/beta/tests/protocol.rs"),
+        Some(tests_source.as_bytes()),
+    );
+    let bindings = ScipReferenceBindings::from_admitted_index(
+        &root,
+        &index_path,
+        &manifest_path,
+        &consumed,
+        index
+            .files()
+            .iter()
+            .map(|(path, facts)| (path.as_path(), facts.data().source.as_ref())),
+    )
+    .map_err(|error| error.reason())?;
+
+    let probe = Probe {
+        id: ProbeId("probe:alpha:expect_response".to_string()),
+        location: SourceLocation::new("crates/alpha/src/lib.rs", 1, 2),
+        owner: Some(owner.id.clone()),
+        family: ProbeFamily::ReturnValue,
+        delta: DeltaKind::Value,
+        before: Some("1".to_string()),
+        after: Some("2".to_string()),
+        // No token of this expression appears in the guarded oracle
+        // text, so only the owner binding can confirm.
+        expression: "if trimmed != Some(expected_id.trim()).as_str() {".to_string(),
+        expected_sinks: Vec::new(),
+        required_oracles: Vec::new(),
+        before_condition: None,
+    };
+    let discriminate = |tests: &[&TestSummary]| -> StageState {
+        let related = tests
+            .iter()
+            .map(|test| (*test, RelationReason::DirectOwnerCall))
+            .collect::<Vec<_>>();
+        let context = ProbeContext::new(&probe, Some(owner), related, false, &index, true)
+            .with_scip_authority(&root, Some(&bindings));
+        ClassifiedProbeEvidence::gather(
+            &context,
+            &probe.expression,
+            &crate::analysis::classify::TransitiveReachIndex::new(context.index),
+        )
+        .discriminate
+        .state
+    };
+    assert_eq!(
+        discriminate(&[&mixed]),
+        StageState::Weak,
+        "a test whose other same-named call binds its own package's function keeps the defeat"
+    );
+    for typed in [&typed_last, &typed_first] {
+        assert_eq!(
+            discriminate(&[typed]),
+            StageState::Weak,
+            "a second call with type arguments on the owner call's line keeps the defeat: {}",
+            typed.name
+        );
+    }
+    assert_eq!(
+        discriminate(&[&owner_only]),
+        StageState::Yes,
+        "a test whose every same-named call resolves to the owner lifts the defeat"
+    );
+    assert_eq!(
+        discriminate(&[&mixed, &owner_only]),
+        StageState::Yes,
+        "the mixed test classified first must not withhold the owner-only test's authority"
+    );
+    assert_eq!(
+        discriminate(&[&owner_only, &mixed]),
+        StageState::Yes,
+        "the owner-only test classified first still confirms"
+    );
+    std::fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 #[test]
 fn evidence_summaries_drop_empty_and_deduplicate_in_sorted_order() {
     let stages = [

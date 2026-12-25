@@ -1024,6 +1024,36 @@ fn residual_refusals() -> Vec<Case> {
             UNIT_METHOD_EXIT,
             "S.finish();",
         ),
+        after_halt(
+            "c: exiting method on a let-bound unit struct value",
+            UNIT_METHOD_EXIT,
+            "let s = S;\n        s.finish();",
+        ),
+        after_halt(
+            "c: exiting method on a type-annotated unit struct value",
+            UNIT_METHOD_EXIT,
+            "let s: S = S;\n        s.finish();",
+        ),
+        after_halt(
+            "c: exiting method on an aliased unit struct value",
+            UNIT_METHOD_EXIT,
+            "let s = S;\n        let t = s;\n        t.finish();",
+        ),
+        after_halt(
+            "c: exiting method on a borrowed unit struct value",
+            UNIT_METHOD_EXIT,
+            "let s = &S;\n        s.finish();",
+        ),
+        after_halt(
+            "c: exiting method whose result rebinds the receiver's name",
+            UNIT_METHOD_EXIT,
+            "let s = S;\n        let s = s.finish();\n        let _ = s;",
+        ),
+        after_halt(
+            "c: exiting method whose result destructures over the receiver's name",
+            UNIT_METHOD_EXIT,
+            "let s = S;\n        let (s, _) = (s.finish(), 0);\n        let _ = s;",
+        ),
         after_halt("c: helper in a module of the tests", MODULE_EXIT, "m::f();"),
         // #19988: the bare namesake of the quiet module function still ends
         // the run; only the qualified spelling is quiet.
@@ -1629,6 +1659,36 @@ fn residual_controls() -> Vec<Case> {
             "unit struct method that exits on a branch",
             UNIT_METHOD_GUARDED,
             "S.finish(0);",
+        ),
+        after_halt(
+            "quiet method on a let-bound value of another unit struct",
+            OTHER_UNIT_METHOD,
+            "let t = T;\n        t.finish();",
+        ),
+        after_halt(
+            "quiet method on a let-bound unit struct value",
+            UNIT_METHOD_QUIET,
+            "let s = S;\n        s.quiet();",
+        ),
+        after_halt(
+            "branch-guarded method on a let-bound unit struct value",
+            UNIT_METHOD_GUARDED,
+            "let s = S;\n        s.finish(0);",
+        ),
+        after_halt(
+            "let-bound unit struct value shadowed by a quiet type",
+            OTHER_UNIT_METHOD,
+            "let s = S;\n        let s = T;\n        s.finish();",
+        ),
+        after_halt(
+            "let-bound unit struct value destructured to a quiet type",
+            OTHER_UNIT_METHOD,
+            "let s = S;\n        let (s, _) = (T, 0);\n        s.finish();",
+        ),
+        after_halt(
+            "quiet method whose result rebinds the receiver's name",
+            UNIT_METHOD_QUIET,
+            "let s = S;\n        let s = s.quiet();\n        let _ = s;",
         ),
         after_halt("module helper of another name", TWO_MODULES, "n::f();"),
         // #19988: a quiet `n::finish(0)` beside an exiting top-level
