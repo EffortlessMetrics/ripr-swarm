@@ -17022,7 +17022,7 @@ fn doctor_check_evidence(report: &serde_json::Value, name: &str) -> String {
 /// A Python-only or TypeScript-only root is not a Rust project: doctor must
 /// pass without Cargo.toml, cargo, or rustc, and say why those checks were
 /// skipped instead of reporting them as broken setup.
-#[cfg(unix)]
+#[cfg(all(unix, any(feature = "lang-python", feature = "lang-typescript")))]
 fn assert_doctor_passes_without_rust_toolchain(
     root: &Path,
     path: &str,
@@ -24425,6 +24425,7 @@ fn assert_pilot_does_not_read_as_clean(stdout: &str, md: &str) {
 
 /// #7665: when an enabled supported language has a check route, that route
 /// is the headline, not a Rust-framed "none".
+#[cfg(feature = "lang-typescript")]
 fn assert_pilot_headline_names_supported_check_route(
     stdout: &str,
     md: &str,
@@ -30772,6 +30773,12 @@ fn check_untracked_files_keep_committed_default_and_working_tree_reads_name_them
 /// Default exclusion is unchanged: `target/` stays excluded, only disclosed.
 #[test]
 fn check_gitignored_files_are_disclosed_not_silent() -> Result<(), String> {
+    // A build without a preview adapter refuses a root holding that
+    // language's sources, so those files are planted only when it is built in.
+    let adapter_built = |path: &str| {
+        (cfg!(feature = "lang-python") || !path.ends_with(".py"))
+            && (cfg!(feature = "lang-typescript") || !path.ends_with(".ts"))
+    };
     let root = unique_temp_workspace("ignored-disclosure");
     std::fs::create_dir_all(root.join("crates/alpha/src"))
         .map_err(|err| format!("create alpha src: {err}"))?;
@@ -30865,7 +30872,10 @@ __version__ = version = '1.0'\n",
             "src/pkg/mentions.py",
             "MARKER = \"@generated\"\n\ndef local_helper():\n    return MARKER\n",
         ),
-    ] {
+    ]
+    .into_iter()
+    .filter(|(path, _)| adapter_built(path))
+    {
         std::fs::write(root.join(path), body).map_err(|err| format!("write {path}: {err}"))?;
     }
     // Cargo build output under the root `target/` is noise, not a staging
@@ -30917,7 +30927,10 @@ __version__ = version = '1.0'\n",
         "crates/alpha/target/bgen.rs",
         "src/pkg/mentions.py",
         "src/pkg/hand_note.py",
-    ] {
+    ]
+    .into_iter()
+    .filter(|path| adapter_built(path))
+    {
         if !ignored.iter().any(|path| path == expected) {
             return Err(format!(
                 "JSON must name the ignored file {expected}; got:\n{report}"
@@ -31042,7 +31055,10 @@ __version__ = version = '1.0'\n",
         "crates/alpha/src/ignored_gen.rs",
         "src/pkg/mentions.py",
         "src/pkg/hand_note.py",
-    ] {
+    ]
+    .into_iter()
+    .filter(|path| adapter_built(path))
+    {
         if !dirty_ignored.iter().any(|path| path == expected) {
             return Err(format!(
                 "worktree JSON must name the ignored source {expected}; got:\n{dirty_report}"
