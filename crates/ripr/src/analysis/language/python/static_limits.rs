@@ -340,6 +340,20 @@ pub(super) fn static_limit_for_focused_change(
                     "Static limit `test_activation_unresolved`: a `conftest.py` `collect_ignore` / `collect_ignore_glob` entry (possibly behind a conditional) may exclude related test `{}`, so static evidence does not establish that pytest collects it. Add an independent collected test or inspect the conftest.",
                     test.qualified_name
                 )
+            } else if let Some(guard) =
+                super::body_guard::body_guard(test).filter(|guard| guard.control == decorator)
+            {
+                format!(
+                    "Static limit `test_activation_unresolved`: every assertion of related test `{}` is behind `if {}:` (line {}), {}. Nothing in the test sets that condition, so static evidence does not establish that an assertion runs. Add an independent test without the guard, or inspect when the condition holds.",
+                    test.qualified_name,
+                    guard.condition,
+                    guard.line,
+                    if guard.control == super::body_guard::GUARDED_EXIT {
+                        "which can leave the test early"
+                    } else {
+                        "which may not hold"
+                    }
+                )
             } else {
                 collection_control_missing(&test.qualified_name, decorator).unwrap_or_else(|| {
                     format!(
