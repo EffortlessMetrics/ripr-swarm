@@ -203,7 +203,9 @@ debug = "line-tables-only"
 # 749 MB for the ripr lib-test binary alone; ~43 GB of PDBs across a full
 # local target dir). Dropping test debuginfo shrinks every test artifact
 # and speeds up linking and cache save/restore. Step-debugging a failing
-# test remains available via `CARGO_PROFILE_TEST_DEBUG=line-tables-only`.
+# test remains available via `CARGO_PROFILE_TEST_DEBUG=line-tables-only`
+# together with `CARGO_PROFILE_TEST_STRIP=none`, because the strip setting
+# below removes debuginfo too.
 #
 # Symbol names go too. Each of about 380 integration test programs links the
 # whole library, and names are half of such a program (258 MB against 130 MB
