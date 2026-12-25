@@ -323,6 +323,8 @@ move with them, so the reading stays weak.
 - Positive fixture: `fixtures/python_transitive_reach_positive/` — limitation fires.
 - Negative fixture: `fixtures/python_transitive_reach_negative/` — limitation does not fire
   for a same-named other-module class.
+- Name-dispatch fixture: `fixtures/python_getattr_name_dispatch_reach/` — a
+  called lookup relates weakly, a lookup that only tests for the method does not.
 - Unit tests in `crates/ripr/src/analysis/language/python/transitive_reach.rs`
   covering construction, alias/module import, bound-method alias, classmethod
   `cls.` edges, import-without-construct, other-module class, missing self-path,

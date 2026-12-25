@@ -33,3 +33,6 @@ code = [
   "crates/ripr/src/analysis/language/python/related_tests/same_class_callers.rs",
   "crates/ripr/src/analysis/language/python/same_class_callees.rs",
 ]
+fixtures = [
+  "fixtures/python_getattr_name_dispatch_reach",
+]

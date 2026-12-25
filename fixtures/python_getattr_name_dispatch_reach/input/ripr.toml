@@ -1,0 +1,3 @@
+[languages]
+# Opt the fixture into the Python preview adapter (RIPR-SPEC-0026).
+enabled = ["rust", "python"]

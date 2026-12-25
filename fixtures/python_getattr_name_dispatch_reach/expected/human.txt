@@ -1,0 +1,61 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/python_getattr_name_dispatch_reach/input
+config: <cwd>/fixtures/python_getattr_name_dispatch_reach/input/ripr.toml
+
+Summary: 2 changed behaviors checked: 0 appear noticed by tests, 1 partly noticed (1 only through a test link ripr could not confirm, so no test is known to notice it), 0 reached but not noticed, 1 no test path. 2 found, 0 suppressed by your settings
+
+Changed file(s) by language: python = 1
+
+Analysis outcome: findings below (analysis complete)
+  Counts: 1 changed file(s), 4 changed line(s), 2 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+  Evidence terms:
+    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
+      propagation = changed effect reaches output; observation = related test/assertion evidence;
+      assertion = a test assertion tells intended from wrong behavior
+    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
+      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
+    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
+      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
+      both can rest on a test link ripr could not confirm; the reach stage says which;
+      no test path = no test path found; unclear = analysis limited, not a verdict;
+      found = listed for review; suppressed by your settings = hidden by your suppression policy;
+      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+
+Start here:
+  State: preview language, advisory only
+  Safe next action: this Python preview finding has no repair card (static evidence names the missing check but not enough to build a card from it), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`
+  File: src/parser.py:10
+  Language: python
+  Language status: preview
+  Static exposure: weak (severity: note, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the related-test link is heuristic only. Preview score, not on the same scale as Rust confidence.
+  Why weak: test reach to this change is not established
+  Gap ID (for scripts): gap:python:src/parser.py:Parser._token_led_dot:return_value:return_value:kind+!
+  Changed behavior: return kind + "!"
+  Missing check: No related Python test calls `_token_led_dot` directly; the related tests reach it
+    only through helper calls (for example `test_parse_dot`), and ripr does not grade assertions
+    through that chain (unsupported shape), so no related test is named as an observer of the
+    changed value; add a direct pytest or unittest call to `_token_led_dot` with an exact-value
+    assertion
+  No discriminating test identified: the retained rows do not identify an observer (1 matched before the display limit).
+  Evidence: reach weak · infection yes · propagation yes · observation weak · assertion weak
+    - reach weak: 1 heuristic Python test link(s) found for owner `_token_led_dot`; relation is uncertain
+    - infection yes: Changed Python return expression can alter the owner return value: `return kind + "!"`
+    - 5 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_getattr_name_dispatch_reach/input --diff <cwd>/fixtures/python_getattr_name_dispatch_reach/diff.patch --mode fast probe:src_parser.py:python_preview:ca63bf4a
+  ripr context --root <cwd>/fixtures/python_getattr_name_dispatch_reach/input --diff <cwd>/fixtures/python_getattr_name_dispatch_reach/diff.patch --mode fast --at probe:src_parser.py:python_preview:ca63bf4a
+  no repair start offered: ripr has no startable repair packet for this Python finding yet; add the missing check by hand as the steps above say, then rerun `ripr check`
+
+Hidden:
+  1 lower-priority finding(s) omitted from default human output (Python preview: 1).
+    - src/parser.py:13 (no path); kind: return_value; reason: ripr found no Python test that references `_check_dot(`; a test may still run it through a caller, class or fixture ripr does not trace. Check the existing tests before adding a…
+  Hidden classes:
+    no path = no test path was found
+  Full evidence: rerun with --format human-full
+  Machine data: rerun with --format json
+
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
