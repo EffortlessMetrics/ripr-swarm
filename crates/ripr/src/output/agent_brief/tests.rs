@@ -279,26 +279,20 @@ fn agent_brief_json_renders_ranked_seam_summary() -> Result<(), String> {
             .as_str()
             .is_some_and(|command| command.contains("--format repo-exposure-json"))
     );
-    // A fresh checkout has no target/ripr/workflow, so the first write
-    // must create the directory its redirect targets.
-    let before = value["next"]["before_snapshot_command"]
-        .as_str()
-        .ok_or("before_snapshot_command is missing or not a string")?;
-    let (prepare, check) = before
-        .split_once(" && ")
-        .ok_or_else(|| format!("before command prepares nothing: {before}"))?;
-    let workflow_dir = prepare
-        .strip_prefix("mkdir -p ")
-        .ok_or_else(|| format!("unexpected prepare step: {prepare}"))?;
-    let redirect = check
-        .rsplit_once(" > ")
-        .map(|(_, target)| target)
-        .ok_or_else(|| format!("before command has no redirect: {check}"))?;
-    assert_eq!(
-        Path::new(redirect).parent(),
-        Some(Path::new(workflow_dir)),
-        "{before}"
-    );
+    // Each artifact command is one plain command (#20656): `mkdir -p` and
+    // `&&` do not run on cmd.exe or Windows PowerShell.
+    let next = value["next"]
+        .as_object()
+        .ok_or("next is missing or not an object")?;
+    assert_eq!(next.len(), 4, "{value}");
+    for (field, command) in next {
+        let command = command
+            .as_str()
+            .ok_or_else(|| format!("next.{field} is missing or not a string"))?;
+        assert!(command.starts_with("ripr "), "next.{field}: {command}");
+        assert!(!command.contains("mkdir -p"), "next.{field}: {command}");
+        assert!(!command.contains("&&"), "next.{field}: {command}");
+    }
     Ok(())
 }
 
@@ -334,7 +328,7 @@ fn agent_brief_next_commands_preserve_literal_backslash_unix_root() -> Result<()
     let value = literal_backslash_brief()?;
     assert_eq!(
         value["next"]["inspect_packet"],
-        r"mkdir -p '/tmp/team\repo/target/ripr/workflow' && ripr check --root '/tmp/team\repo' --mode draft --format agent-seam-packets-json > '/tmp/team\repo/target/ripr/workflow/agent-seam-packets.json'"
+        r"ripr check --root '/tmp/team\repo' --mode draft --format agent-seam-packets-json > '/tmp/team\repo/target/ripr/workflow/agent-seam-packets.json'"
     );
     assert_eq!(
         value["next"]["verify_after_edit"],
@@ -350,11 +344,11 @@ fn agent_brief_next_snapshot_commands_preserve_literal_backslash_unix_root() -> 
     let verification = &value["next"];
     assert_eq!(
         verification["before_snapshot_command"],
-        r"mkdir -p '/tmp/team\repo/target/ripr/workflow' && ripr check --root '/tmp/team\repo' --mode draft --format repo-exposure-json > '/tmp/team\repo/target/ripr/workflow/before.repo-exposure.json'"
+        r"ripr check --root '/tmp/team\repo' --mode draft --format repo-exposure-json > '/tmp/team\repo/target/ripr/workflow/before.repo-exposure.json'"
     );
     assert_eq!(
         verification["after_snapshot_command"],
-        r"mkdir -p '/tmp/team\repo/target/ripr/workflow' && ripr check --root '/tmp/team\repo' --mode draft --format repo-exposure-json > '/tmp/team\repo/target/ripr/workflow/after.repo-exposure.json'"
+        r"ripr check --root '/tmp/team\repo' --mode draft --format repo-exposure-json > '/tmp/team\repo/target/ripr/workflow/after.repo-exposure.json'"
     );
     assert_eq!(
         verification["verify_after_edit"],
