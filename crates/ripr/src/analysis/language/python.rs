@@ -306,6 +306,7 @@ const FACT_EXTRACTION_BATCH_FILES: usize = 256;
 mod approx_band;
 mod approx_behind_name;
 mod arm_activation;
+mod body_guard;
 mod bool_oracle;
 mod boundary;
 mod call_chain;
@@ -385,6 +386,7 @@ mod exception_body_call_tests;
 mod exception_variant;
 #[cfg(test)]
 mod exception_variant_tests;
+mod export_list;
 mod forwarded_param;
 mod generated_machine;
 mod hypothesis;
@@ -499,6 +501,8 @@ pub(in crate::analysis::language) use source_utils::is_test_file as is_python_te
 use source_utils::{is_test_file, normalized_path};
 mod callee_patch;
 mod collection_config;
+mod collection_item_filter;
+mod collection_item_keywords;
 mod decorator_guidance;
 mod fixture_substitution;
 mod fixtures;
@@ -542,6 +546,26 @@ use workspace::{line_is_in_ranges, owner_for_changed_line, visit_workspace_with_
 /// Stateless: routing, parsing, and per-file extraction only.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PythonAdapter;
+
+/// Normalize extracted assertions against the same owners and source bytes in both
+/// Python producers. A helper can compare a result to itself, so check derived
+/// expectations after recognizing library equality and boolean calls.
+fn credit_extracted_oracles<'a, 'b, 'o>(
+    root: &Path,
+    tests: &mut [PythonTest],
+    owners: impl IntoIterator<Item = &'o PythonOwner, IntoIter: Clone>,
+    read_source: impl Fn(&Path) -> Option<&'a str> + Sync,
+    stored_bindings: impl Fn(&Path) -> Option<&'b derived_expectation::FileBindings> + Sync,
+) {
+    let owners = owners.into_iter();
+    bool_oracle::credit_bare_bool_asserts(tests, owners.clone(), &read_source);
+    known_equality_helpers::credit_known_equality_helpers(
+        tests,
+        &read_source,
+        known_equality_helpers::workspace_libraries(root),
+    );
+    derived_expectation::demote_derived_expectations(tests, owners, read_source, stored_bindings);
+}
 
 /// Publish one production Python finding after the shared witness retain hook
 /// (#4790 / #6426 parity with the Rust adapter).
@@ -1135,6 +1159,12 @@ struct PythonAssertion {
     /// non-exception assertion or a cached fact written before this field.
     #[serde(default)]
     exception_body_end: Option<usize>,
+    /// Literal members of a rule 14 membership check on `str(N.value)` /
+    /// `str(N.exception)` joined after the `with` item (#17436). Credit
+    /// engages only when the changed raise's old message is one member and
+    /// its new message is not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exception_message_membership: Option<Vec<String>>,
     /// How many items the `with` header that holds this exception assertion
     /// lists (`with pytest.raises(E), open(path):` lists two). Another item
     /// runs before the body and can raise the expected error itself
@@ -2134,22 +2164,17 @@ impl PythonAdapter {
             inventory_complete.then_some(&project_names),
             &workspace_files,
         );
-        bool_oracle::credit_bare_bool_asserts(&mut all_tests, &all_owners, |file| {
-            workspace_read.sources.get(file).map(String::as_str)
-        });
-        bool_oracle::mark_replaced_method_owners(
-            &mut all_owners,
-            |file| changed_paths.contains(&normalized_path(file)),
-            |file| workspace_read.sources.get(file).map(String::as_str),
-        );
-        known_equality_helpers::credit_known_equality_helpers(&mut all_tests, |file| {
-            workspace_read.sources.get(file).map(String::as_str)
-        });
-        derived_expectation::demote_derived_expectations(
+        credit_extracted_oracles(
+            &options.root,
             &mut all_tests,
             &all_owners,
             |file| workspace_read.sources.get(file).map(String::as_str),
             |file| derived_bindings_by_file.get(file),
+        );
+        bool_oracle::mark_replaced_method_owners(
+            &mut all_owners,
+            |file| changed_paths.contains(&normalized_path(file)),
+            |file| workspace_read.sources.get(file).map(String::as_str),
         );
         // Rival src-layout modules are found by path, so an over-cap run still
         // sees every discovered module, read or not.
@@ -2608,7 +2633,7 @@ impl PythonAdapter {
             // and reading the pair as an edit reported the comment text as the
             // changed behavior (#15913). Its lines pair with nothing, so the
             // removed line keeps its own base-side record.
-            let (old_docstring_ranges, old_import_ranges, old_owners) = old_source
+            let (mut old_docstring_ranges, old_import_ranges, old_owners) = old_source
                 .as_deref()
                 .map(|source| {
                     let old_facts = extract_source_facts(&changed.path, source);
@@ -2619,20 +2644,43 @@ impl PythonAdapter {
                     )
                 })
                 .unwrap_or_default();
+            // An `__all__` edit that only lists more names is as quiet as a
+            // docstring on both sides (#20256).
+            let (new_export_ranges, old_export_ranges) = export_list::quiet_export_lines(
+                &changed.path,
+                workspace_read
+                    .sources
+                    .get(&changed.path)
+                    .map(String::as_str),
+                old_source.as_deref(),
+            );
+            let new_docstring_ranges = [new_docstring_ranges, &new_export_ranges].concat();
+            let new_docstring_ranges = new_docstring_ranges.as_slice();
+            old_docstring_ranges.extend(old_export_ranges.iter().cloned());
+            let old_docstring_ranges = old_docstring_ranges;
             let import_ranges = import_ranges_by_file
                 .get(&changed.path)
                 .map(Vec::as_slice)
                 .unwrap_or_default();
             let mut counterparts = changed.aligned_counterparts();
+            // A quiet export line carries no rewrite, as an import does not.
+            let added_quiet = [import_ranges, &new_export_ranges].concat();
+            let removed_quiet = [&old_import_ranges[..], &old_export_ranges].concat();
             no_behavior::unpair_runs_without_code(
                 changed,
                 string_line_ranges.as_deref(),
                 no_behavior::ImportLines {
-                    added: import_ranges,
-                    removed: &old_import_ranges,
+                    added: &added_quiet,
+                    removed: &removed_quiet,
                 },
                 &mut counterparts,
             );
+            // Code that a quiet export line stands on was deleted, not
+            // edited, so it keeps its own base-side record (#20256).
+            counterparts.retain(|added, removed| {
+                line_is_in_ranges(*added, &new_export_ranges)
+                    == line_is_in_ranges(removed.line, &old_export_ranges)
+            });
             let counterparts = counterparts;
             let whole_match_arms = match_alternatives::whole_arm_edits(
                 &changed.path,
@@ -3087,6 +3135,8 @@ mod unreachable_assertion_tests;
 mod wildcard_expected_tests;
 
 #[cfg(test)]
+mod and_short_circuit_tests;
+#[cfg(test)]
 mod arm_activation_tests;
 #[cfg(test)]
 mod enclosing_exit_tests;
@@ -3236,6 +3286,8 @@ mod receiver_attribute_call_tests;
 #[cfg(test)]
 mod same_class_caller_reach_tests;
 
+#[cfg(test)]
+mod body_guard_tests;
 #[cfg(test)]
 mod computed_argument_tests;
 #[cfg(test)]

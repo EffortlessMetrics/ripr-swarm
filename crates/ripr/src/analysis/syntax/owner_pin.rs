@@ -9,7 +9,11 @@
 mod always_failing;
 mod fallible_check;
 mod literal_json;
+mod literal_range;
 mod panic_guard;
+pub(crate) use literal_range::{
+    LiteralRangeInputs, literal_range_inputs_at, names_bound_in_literal_range_loops,
+};
 mod scan_memo;
 use literal_json::{
     crate_namespace_rebound, json_namespace_rebound, literal_json_import_visible_among,
@@ -8157,6 +8161,7 @@ fn local_helper_assertions(
         };
         if !bound.contains(&name)
             && evaluated.is_some_and(|node| eager_path(node, test, false, first_return).is_ok())
+            && !literal_range::call_passes_varying_argument(&call, test)
         {
             if !propagated {
                 unpropagated.insert(name.clone());
@@ -10906,13 +10911,16 @@ fn eager_path(
         } else if let Some(table) = ast::ForExpr::cast(parent.clone()) {
             // A `for` over a non-empty array runs its body at least once,
             // like `loop` above (RIPR-SPEC-0197 rule 8), unless a row exits
-            // the process first ([`rows_reach_the_loop`]). Any other iterable
-            // may be empty and stays refused. This admits execution only: an
-            // expected value read from rows that are not constant is refused
-            // through [`opaque_row_names`] (#14116).
+            // the process first ([`rows_reach_the_loop`]). So does a `for`
+            // over a non-empty range of integer literals (#17829). Any other
+            // iterable may be empty and stays refused. This admits execution
+            // only: an expected value read from rows that are not constant,
+            // or from a range, is refused through [`opaque_row_names`]
+            // (#14116).
             if table.loop_body().is_none_or(|body| body.syntax() != &node)
                 || table.label().is_some()
-                || row_array(&table, function, rows_reach_the_loop).is_none()
+                || (row_array(&table, function, rows_reach_the_loop).is_none()
+                    && !literal_range::iterates_non_empty_literal_range(&table))
             {
                 return Err(conditional_construct(&parent, &node));
             }
@@ -11773,6 +11781,54 @@ pub(crate) fn constant_table_column_around(
     column.cells.into_iter().collect()
 }
 
+/// [`constant_table_column`] for a reading that only asks which values each
+/// row gives the call, not how often it runs (#20229): the loop body may
+/// also hold `for _ in [<literals>] { .. }` loops around the call. Such a
+/// loop binds nothing and runs its body once or more for every row, so the
+/// call still sees every row's cell and no other value.
+pub(crate) fn repeated_table_column(fn_text: &str, name: &str) -> Option<Vec<String>> {
+    table_column_with(fn_text, name, None, constant_rows, true)?
+        .cells
+        .into_iter()
+        .collect()
+}
+
+/// The header of each unlabeled `for _ in [<literals>]` loop inside `body`,
+/// from its `for` to the end of the array: a loop that binds no name and
+/// whose non-empty array of plain literals runs the body at least once.
+/// What the loop's own body holds is not covered.
+fn repeat_loop_headers(body: &ast::Expr) -> Vec<ra_ap_syntax::TextRange> {
+    body.syntax()
+        .descendants()
+        .filter_map(ast::ForExpr::cast)
+        .filter_map(|repeat| {
+            if repeat.label().is_some() || !matches!(repeat.pat()?, ast::Pat::WildcardPat(_)) {
+                return None;
+            }
+            let ast::Expr::ArrayExpr(array) = repeat.iterable()? else {
+                return None;
+            };
+            let mut cells = array.exprs().peekable();
+            cells.peek()?;
+            // `[#[cfg(any())] 0]` is empty once compiled.
+            let attributed = array
+                .syntax()
+                .descendants()
+                .any(|node| ast::Attr::can_cast(node.kind()));
+            if attributed
+                || array.semicolon_token().is_some()
+                || !cells.all(|cell| matches!(cell, ast::Expr::Literal(_)))
+            {
+                return None;
+            }
+            Some(ra_ap_syntax::TextRange::new(
+                repeat.for_token()?.text_range().start(),
+                array.syntax().text_range().end(),
+            ))
+        })
+        .collect()
+}
+
 /// Cells supplied to an input, including opaque rows alongside readable
 /// ones. An opaque tuple supplies no readable cell at the requested position.
 pub(crate) fn table_input_column_around<'a>(
@@ -12002,6 +12058,18 @@ fn table_column(
     module_source: Option<&str>,
     rows_hold: impl Fn(&ast::ArrayExpr) -> bool,
 ) -> Option<TableColumn> {
+    table_column_with(fn_text, name, module_source, rows_hold, false)
+}
+
+/// [`table_column`], with `repeats` admitting inner loops that run their
+/// body at least once for every row ([`repeat_loop_headers`]).
+fn table_column_with(
+    fn_text: &str,
+    name: &str,
+    module_source: Option<&str>,
+    rows_hold: impl Fn(&ast::ArrayExpr) -> bool,
+    repeats: bool,
+) -> Option<TableColumn> {
     // Most tests hold no `for` at all; skip the parse for them.
     // A closure bound with `let` and called with literal rows holds a `|`.
     if !(fn_text.contains("for") || fn_text.contains('|')) || !fn_text.contains(name) {
@@ -12077,11 +12145,21 @@ fn table_column(
         _ => None,
     };
     let guard_range = guard.as_ref().map(|found| found.range);
+    let repeat_headers = if repeats {
+        repeat_loop_headers(&body)
+    } else {
+        Vec::new()
+    };
     if body
         .syntax()
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
         .filter(|token| !guard_range.is_some_and(|range| range.contains_range(token.text_range())))
+        .filter(|token| {
+            !repeat_headers
+                .iter()
+                .any(|range| range.contains_range(token.text_range()))
+        })
         .any(|token| {
             matches!(
                 token.text(),
@@ -12515,7 +12593,8 @@ pub(crate) fn opaque_row_names(fn_text: &str) -> Vec<String> {
         .descendants()
         .filter_map(ast::ForExpr::cast)
     {
-        if row_array(&table, &function, rows_reach_the_loop).is_none()
+        if (row_array(&table, &function, rows_reach_the_loop).is_none()
+            && !literal_range::iterates_non_empty_literal_range(&table))
             || row_array(&table, &function, constant_rows).is_some()
         {
             continue;
