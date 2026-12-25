@@ -20874,6 +20874,10 @@ fields described above. When present, `data.command_specs.verify` and `.receipt`
 `CommandSpec` objects. The `first_repair_packet` and `gap_repair_packet` code
 action payloads carry the same validated objects for machine-facing clients;
 legacy display command fields remain for human and compatibility consumers.
+In these payloads and in the `ripr.collectContext` gap packet, `human_display`
+names the selected workspace root, while `args`, `working_directory` and
+`expected_writes` stay root-relative. If one display cannot be bound to that
+root, `command_specs` is omitted (#4001).
 The action projection never reconstructs typed argv from a display string and
 does not execute either route.
 

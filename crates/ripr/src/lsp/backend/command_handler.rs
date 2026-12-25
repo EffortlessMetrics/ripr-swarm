@@ -118,8 +118,10 @@ pub(super) fn collect_gap_record_context_packet(
 /// The record with its verify and receipt commands bound to `root` through
 /// the shared binder, or `None` when one of them names a root the editor
 /// cannot bind. Commands without `--root` are workspace-relative runners and
-/// stay as recorded.
-fn record_with_bound_commands(root: &Path, record: &GapRecord) -> Option<GapRecord> {
+/// stay as recorded. The typed routes get the same bound displays; when one of
+/// them cannot be bound the packet carries no typed routes, like a record that
+/// never had them.
+pub(super) fn record_with_bound_commands(root: &Path, record: &GapRecord) -> Option<GapRecord> {
     let bind = |command: &String| crate::lsp::gap_artifacts::bind_portable_command(root, command);
     let mut bound = record.clone();
     bound.verification_commands = record
@@ -131,6 +133,14 @@ fn record_with_bound_commands(root: &Path, record: &GapRecord) -> Option<GapReco
         Some(command) => Some(bind(command)?),
         None => None,
     };
+    bound.command_specs = record.command_specs.as_ref().and_then(|specs| {
+        let bind = |specs| crate::lsp::gap_artifacts::bound_command_specs(root, specs);
+        Some(crate::output::gap_decision_ledger::GapRecordCommandSpecs {
+            verify: bind(&specs.verify)?,
+            receipt: bind(&specs.receipt)?,
+            ..specs.clone()
+        })
+    });
     Some(bound)
 }
 

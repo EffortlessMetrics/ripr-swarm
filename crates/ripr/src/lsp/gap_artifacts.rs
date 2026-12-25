@@ -1580,8 +1580,12 @@ fn command_specs_from_value(
 }
 
 /// Return only the typed routes already validated from the matched snapshot
-/// artifact. Request-side diagnostic data is never authoritative here.
-pub(super) fn command_specs_for_projection(artifact: &ValidatedGapArtifact) -> Option<Value> {
+/// artifact, with their displays bound to `root` (#4001). Request-side
+/// diagnostic data is never authoritative here.
+pub(super) fn command_specs_for_projection(
+    root: &Path,
+    artifact: &ValidatedGapArtifact,
+) -> Option<Value> {
     let verify = artifact.verify_command_specs();
     let receipt = artifact.receipt_command_specs();
     validate_typed_command_specs(verify, crate::domain::CommandRole::Verify).ok()?;
@@ -1589,10 +1593,40 @@ pub(super) fn command_specs_for_projection(artifact: &ValidatedGapArtifact) -> O
     if verify.is_empty() || receipt.is_empty() {
         return None;
     }
+    let verify = bound_command_specs(root, verify)?;
+    let receipt = bound_command_specs(root, receipt)?;
     Some(serde_json::json!({
-        "verify": command_spec_collection_value(verify),
-        "receipt": command_spec_collection_value(receipt),
+        "verify": command_spec_collection_value(&verify),
+        "receipt": command_spec_collection_value(&receipt),
     }))
+}
+
+/// Bind one recorded command to the selected root (#4001), or `None` when it
+/// is unsafe or names another root. The binder returns an unsafe payload
+/// unchanged, so safety is checked first.
+pub(super) fn bound_editor_command(root: &Path, command: &str) -> Option<String> {
+    editor_command_is_safe(root, command)
+        .then(|| bind_portable_command(root, command))
+        .flatten()
+}
+
+/// One typed route with its display bound to `root` (#4001). Only the display
+/// changes: the argv, working directory and expected writes stay portable, so
+/// relocated checkouts keep one route identity. `None` when the display cannot
+/// be bound, or the spec no longer validates once bound.
+pub(super) fn bound_command_spec(root: &Path, spec: &CommandSpec) -> Option<CommandSpec> {
+    let mut bound = spec.clone();
+    bound.display = bound_editor_command(root, &spec.display)?;
+    bound.validate().is_ok().then_some(bound)
+}
+
+/// Every route bound to `root`, or `None` when one of them cannot be: a
+/// partial set would read as the whole recorded route.
+pub(super) fn bound_command_specs(root: &Path, specs: &[CommandSpec]) -> Option<Vec<CommandSpec>> {
+    specs
+        .iter()
+        .map(|spec| bound_command_spec(root, spec))
+        .collect()
 }
 
 fn command_spec_collection_value(specs: &[CommandSpec]) -> Value {

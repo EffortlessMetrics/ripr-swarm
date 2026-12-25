@@ -2,8 +2,8 @@ use super::component_outcome::{AnalysisComponent, ComponentOutcome};
 use super::config::LspAnalysisConfig;
 use super::gap_artifacts::{
     GapArtifactKind, GapArtifactRejection, GapArtifactValidationContext, bind_portable_command,
-    editor_command_is_safe, validate_gap_artifact, validate_workspace_gap_artifact_report,
-    workspace_path_is_safe,
+    bound_command_spec, bound_editor_command, validate_gap_artifact,
+    validate_workspace_gap_artifact_report, workspace_path_is_safe,
 };
 use super::state::{
     AnalysisFailureKind, AnalysisSnapshot, CommittedDiagnostics, DocumentStalenessReason,
@@ -29,9 +29,7 @@ use crate::config::{ConfigSeverity, LspDiagnosticProfile, SeverityConfig};
 use crate::core_error::{CheckFailureKind, CoreError};
 #[cfg(test)]
 use crate::domain::RelatedTest;
-use crate::domain::{
-    CommandSpec, DiagnosticWitness, ExposureClass, Finding, LanguageId, LanguageStatus,
-};
+use crate::domain::{DiagnosticWitness, ExposureClass, Finding, LanguageId, LanguageStatus};
 use crate::output::gap_decision_ledger::{
     DEFAULT_GAP_DECISION_LEDGER_OUT, GapRecord, projection_eligible,
 };
@@ -4293,30 +4291,6 @@ fn regeneration_specs_payload<S: serde::Serialize>(
     }
 }
 
-/// Bind one regeneration command to the selected root (#4001), or `None` when
-/// it is unsafe or names another root. The binder returns an unsafe payload
-/// unchanged, so safety is checked first.
-fn bound_regeneration_command(root: &Path, command: &str) -> Option<String> {
-    editor_command_is_safe(root, command)
-        .then(|| bind_portable_command(root, command))
-        .flatten()
-}
-
-/// The typed regeneration routes with their displays bound to `root` (#4001).
-/// Only the display changes: the argv, working directory and expected writes
-/// stay portable, so relocated checkouts keep one route identity. A spec whose
-/// display cannot be bound, or no longer validates once bound, is left out.
-fn bound_regeneration_specs(root: &Path, specs: &[CommandSpec]) -> Vec<CommandSpec> {
-    specs
-        .iter()
-        .filter_map(|spec| {
-            let mut bound = spec.clone();
-            bound.display = bound_regeneration_command(root, &spec.display)?;
-            bound.validate().is_ok().then_some(bound)
-        })
-        .collect()
-}
-
 fn gap_record_diagnostic_data_with_causal(
     root: &Path,
     ledger_path: &Path,
@@ -4340,11 +4314,14 @@ fn gap_record_diagnostic_data_with_causal(
         .as_ref()
         .map(|specs| specs.regeneration.as_slice())
         .unwrap_or(&[]);
-    let bound_specs = bound_regeneration_specs(root, recorded_specs);
+    let bound_specs = recorded_specs
+        .iter()
+        .filter_map(|spec| bound_command_spec(root, spec))
+        .collect::<Vec<_>>();
     let regeneration_commands = record
         .regeneration_commands
         .iter()
-        .filter_map(|command| bound_regeneration_command(root, command))
+        .filter_map(|command| bound_editor_command(root, command))
         .collect::<Vec<_>>();
     let regeneration_withheld = bound_specs.len() < recorded_specs.len()
         || regeneration_commands.len() < record.regeneration_commands.len();

@@ -6,7 +6,9 @@ use crate::analysis::seams::{
 use crate::analysis::test_grip_evidence::{
     RelatedTestGrip, RelationConfidence, RelationReason, TestGripEvidence, TestTargetEvidence,
 };
-use crate::domain::{Confidence, OracleKind, OracleStrength, StageEvidence, StageState};
+use crate::domain::{
+    CommandSpec, Confidence, OracleKind, OracleStrength, StageEvidence, StageState,
+};
 use crate::output::gap_decision_ledger::{GapAnchor, GapRepairRoute, ProjectionEligibility};
 use std::collections::BTreeMap;
 use std::fs;
@@ -1428,6 +1430,11 @@ fn gap_diagnostic_commands_bind_the_selected_root_not_the_server_cwd() -> Result
         {
             return Err(format!("commands did not bind the selected root: {data_a}"));
         }
+        // The gap's own hover shows the verify command its data carries.
+        let hover = gap_data_hover(data_a.clone())?;
+        if !hover.contains(&format!("- verify: `{expected_verify}`")) {
+            return Err(format!("the hover must show {expected_verify:?}:\n{hover}"));
+        }
 
         // Relocated checkout: a different display, the same identity.
         let (_, data_b) = render(&root_b);
@@ -1484,7 +1491,7 @@ fn regeneration_data(root: &Path, record: &GapRecord) -> serde_json::Value {
     )
 }
 
-fn regeneration_diagnostic(data: serde_json::Value) -> Diagnostic {
+fn gap_data_diagnostic(data: serde_json::Value) -> Diagnostic {
     Diagnostic {
         range: Range::default(),
         message: "gap".to_string(),
@@ -1495,8 +1502,8 @@ fn regeneration_diagnostic(data: serde_json::Value) -> Diagnostic {
     }
 }
 
-fn regeneration_hover(data: serde_json::Value) -> Result<String, String> {
-    let hover = crate::lsp::hover::diagnostic_hover_response(&regeneration_diagnostic(data));
+fn gap_data_hover(data: serde_json::Value) -> Result<String, String> {
+    let hover = crate::lsp::hover::diagnostic_hover_response(&gap_data_diagnostic(data));
     match hover.contents {
         tower_lsp_server::ls_types::HoverContents::Markup(markup) => Ok(markup.value),
         other => Err(format!("expected markup hover, got {other:?}")),
@@ -1531,7 +1538,7 @@ fn regeneration_displays_bind_the_selected_root_and_keep_a_portable_route() -> R
         assert!(projected.same_route(recorded), "{projected:?}");
         assert!(data.get("regeneration_commands_withheld").is_none());
 
-        let hover = regeneration_hover(data.clone())?;
+        let hover = gap_data_hover(data.clone())?;
         for line in [
             format!("- regenerate (shell_required): `{expected}`"),
             format!("- regenerate: `{expected}`"),
@@ -1545,7 +1552,7 @@ fn regeneration_displays_bind_the_selected_root_and_keep_a_portable_route() -> R
         }
         digests.push(normalized_diagnostic_payload_digest(
             root,
-            &[regeneration_diagnostic(data)],
+            &[gap_data_diagnostic(data)],
         ));
     }
     assert_eq!(
@@ -1572,7 +1579,7 @@ fn unbindable_regeneration_commands_are_withheld_with_a_reason() -> Result<(), S
         assert_eq!(data["regeneration_commands"], serde_json::json!([sibling]));
         assert_eq!(data["regeneration_command_specs"], serde_json::json!([]));
         assert_eq!(data["regeneration_commands_withheld"], true);
-        let hover = regeneration_hover(data)?;
+        let hover = gap_data_hover(data)?;
         if !hover.contains(withheld) || !hover.contains(&format!("- regenerate: `{sibling}`")) {
             return Err(format!(
                 "{refused:?} was not withheld with a reason:\n{hover}"
@@ -1586,7 +1593,7 @@ fn unbindable_regeneration_commands_are_withheld_with_a_reason() -> Result<(), S
         // withheld spec is still disclosed.
         let data = regeneration_data(root, &regeneration_record(&[sibling], refused)?);
         assert_eq!(data["regeneration_command_specs"], serde_json::json!([]));
-        assert!(regeneration_hover(data)?.contains(withheld));
+        assert!(gap_data_hover(data)?.contains(withheld));
     }
     Ok(())
 }
