@@ -1,0 +1,9 @@
+diff --git a/src/total.ts b/src/total.ts
+index 07d63bc..38e7bae 100644
+--- a/src/total.ts
++++ b/src/total.ts
+@@ -1,3 +1,3 @@
+ export function total(prices: number[], shipping: number) {
+-  return prices.reduce((sum, price) => sum + price, 0) + shipping
++  return prices.reduce((sum, price) => sum + price, 0) - shipping
+ }

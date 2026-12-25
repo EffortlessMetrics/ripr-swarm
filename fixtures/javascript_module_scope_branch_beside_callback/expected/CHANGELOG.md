@@ -25,3 +25,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — javascript_module_scope_branch_beside_callback (3)
+
+Reason:
+RIPR-SPEC-0243: an owner shape ripr does not read is checked separately, not retried (#20705)
+
+Command:
+`cargo xtask goldens bless javascript_module_scope_branch_beside_callback --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

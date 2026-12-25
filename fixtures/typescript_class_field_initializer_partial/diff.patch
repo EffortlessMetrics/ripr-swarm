@@ -1,0 +1,12 @@
+diff --git a/src/history.ts b/src/history.ts
+index b4ac073..ed5b952 100644
+--- a/src/history.ts
++++ b/src/history.ts
+@@ -1,6 +1,6 @@
+ export class History {
+   log: number[] = []
+-  readonly limit = this.log.length > 1 ? 10 : 20
++  readonly limit = this.log.length >= 0 ? 10 : 20
+ 
+   push(entry: number): void {
+     this.log.push(entry)
