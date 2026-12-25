@@ -106,6 +106,7 @@ pub(in crate::analysis) use activation::{
     call_parameter_names, case_table_budget_exhausted, case_table_budget_reason,
     chain_row_transfer_stop, changed_comparison_conjunct, comparison_operands,
     computed_input_parameters, function_parameters as whole_signature_parameters,
+    guarded_boundary_argument_on_boundary, guarded_boundary_argument_resolved,
     guarded_boundary_row_reaches, literal_operand_value, local_boundary, macro_names_rebound,
     moved_threshold_boundary_probe, owner_plain_written_value, owner_receiver_borrow,
     owner_writes_field_only_at_probe, predicate_line_bool_guards, pushed_collection_compared_whole,
@@ -124,7 +125,7 @@ pub(in crate::analysis) use arm_selection::{
 };
 pub(in crate::analysis) use binding_return_flow::{
     BindingReturnFlow, TupleFlowContext, binding_return_assertion_runs,
-    evaluate_binding_return_flow, same_file_binding_helpers,
+    evaluate_binding_return_flow, same_file_binding_helpers, same_file_functions_named,
 };
 pub(in crate::analysis) use boundary_pairing::{
     WrapperEntryPairing, adaptor_tail_return_pairing_probe, assertion_is_discriminating,
@@ -139,17 +140,18 @@ pub(in crate::analysis) use builder_override::{
 };
 pub(in crate::analysis) use call_identity::{
     CallIdentityMemos, CallTarget, OwnerCallIdentity, SpelledPathIdentities, TestFileRootBinding,
-    bare_owner_call_settles_on_owner, bound_free_owner_calls, integration_test_root,
-    owner_or_solo_call_identity, prime_call_identity_shapes, qualified_owner_calls_resolve,
-    shared_owner_call_identity, test_call_settles_on_owner, test_calls_only_a_local_binding,
-    test_calls_only_a_local_value_item, test_calls_only_a_renamed_other_function,
-    test_calls_only_through_local_rival_module, text_calls_owner,
+    bare_owner_call_settles_on_owner, bound_free_owner_calls, calls_only_a_module_function,
+    integration_test_root, owner_or_solo_call_identity, prime_call_identity_shapes,
+    qualified_owner_calls_resolve, shared_owner_call_identity, test_call_settles_on_owner,
+    test_calls_only_a_local_binding, test_calls_only_a_local_value_item,
+    test_calls_only_a_renamed_other_function, test_calls_only_through_local_rival_module,
+    text_calls_owner,
 };
 pub(in crate::analysis) use caller_loop_selector::withhold_caller_loop_selector_gap;
 pub(in crate::analysis) use compile_time_guard::constrained_by_compile_time_assertion;
 pub(in crate::analysis) use const_flow::{
     ChangedConsts, ConstFlow, associated_const_binding, const_value_changes, evaluate_const_flow,
-    shares_module_scope,
+    module_scopes, shares_module_scope,
 };
 pub(in crate::analysis) use const_readers::{const_reader_returns, same_file_const_readers};
 pub(in crate::analysis) use context::{ProbeContext, owner_import_crate_names};
@@ -270,7 +272,8 @@ pub(in crate::analysis) use propagation_witness::{
     test_count_pins_pushed_collection, test_counts_pushed_collection_argument,
 };
 pub(in crate::analysis) use propagation_witness::{
-    changes_constant_owner_tail, constant_tail_change_witness, constant_tail_witness,
+    changes_computed_whole_body_tail, changes_constant_owner_tail,
+    changes_sibling_direct_return_tail_probe, constant_tail_change_witness, constant_tail_witness,
     early_return_literal_witness, fallible_literal_witness, format_tail_witness,
     result_map_witness,
 };
@@ -355,3 +358,7 @@ pub(in crate::analysis) use transitive_reach::{
 };
 
 pub(in crate::analysis) use targeted_calls::{TargetedCallShape, TargetedCallSyntax};
+
+pub(in crate::analysis) use call_identity::{call_sits_in_an_unsettled_macro, cfg_predicate};
+pub(in crate::analysis) use related_tests::call_text_spells_bare_free_call;
+pub(in crate::analysis) use related_tests::free_function_call_text;

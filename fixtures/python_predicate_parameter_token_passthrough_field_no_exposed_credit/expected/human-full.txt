@@ -54,7 +54,8 @@ Repair placement
   suggested file: tests/test_err.py
   suggested test: test_fields
   pytest node: tests/test_err.py::test_fields
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_predicate_parameter_token_passthrough_field_no_exposed_credit/input && python -m pytest tests/test_err.py::test_fields) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_predicate_parameter_token_passthrough_field_no_exposed_credit/input && python -m pytest tests/test_err.py::test_fields)
+  verify confidence: high
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_predicate_parameter_token_passthrough_field_no_exposed_credit/input --diff <cwd>/fixtures/python_predicate_parameter_token_passthrough_field_no_exposed_credit/diff.patch --mode fast probe:src_err.py:python_preview:0368cf8c

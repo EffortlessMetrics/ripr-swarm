@@ -1237,6 +1237,18 @@ fn preferred_refusal_note_puts_a_non_limit_owner_call_first() {
 
 // --- #5830 review (A1): the caller walk names the owner by syntax ---
 
+/// `source` indexed as `src/lib.rs`, with its functions in the arena.
+fn indexed_source(source: &str) -> Result<RustIndex, String> {
+    use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
+    let path = PathBuf::from("src/lib.rs");
+    let facts = RaRustSyntaxAdapter.summarize_file(&path, source)?;
+    let functions = facts.functions.clone();
+    let mut index = RustIndex::default();
+    index.insert_file_only(path, facts);
+    index.extend_functions(functions);
+    Ok(index)
+}
+
 fn caller_names_for(source: &str, owner: &str) -> Result<Vec<String>, String> {
     use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
     let path = PathBuf::from("src/lib.rs");
@@ -1367,16 +1379,6 @@ fn caller_walk_names_a_free_owner_by_bare_or_module_path_only() -> Result<(), St
 
 #[test]
 fn owner_caller_memo_agrees_with_the_walk_and_never_crosses_indexes() -> Result<(), String> {
-    use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
-    fn indexed_source(source: &str) -> Result<RustIndex, String> {
-        let path = PathBuf::from("src/lib.rs");
-        let facts = RaRustSyntaxAdapter.summarize_file(&path, source)?;
-        let functions = facts.functions.clone();
-        let mut index = RustIndex::default();
-        index.insert_file_only(path, facts);
-        index.extend_functions(functions);
-        Ok(index)
-    }
     // Borrowed from the arena, like `resolve_owner_function` in
     // production: a clone is not an arena element, so the memo's
     // pointer-based slot key would never resolve and the test would
@@ -1726,4 +1728,130 @@ fn other_holder_scan_pays_membership_only_for_functions_naming_the_owner() -> Re
     assert!(super::other_function_holds_owner(&index, owner, &[]));
     assert_eq!(super::MEMBERSHIP_CHECKS.with(std::cell::Cell::get), naming);
     Ok(())
+}
+
+#[test]
+fn caller_walk_reverse_index_lists_each_caller_once_in_index_order() -> Result<(), String> {
+    // #13754: the run-wide reverse index replaces a scan of every function
+    // at each depth. It must name each calling function once, ascending,
+    // and every owner's walk through the shared map must equal the plain
+    // walk, including owners served after the map was cached.
+    // `twice` calls `base` on two lines, so it holds two `base` call facts.
+    let source = "pub fn base(x: u32) -> u32 { x + 1 }\n\
+            pub fn twice(x: u32) -> u32 {\n\
+                let first = base(x);\n\
+                first + base(x)\n\
+            }\n\
+            pub fn other(x: u32) -> u32 { x }\n\
+            pub fn once(x: u32) -> u32 { base(x) }\n\
+            pub struct A;\n\
+            impl A { pub fn once(x: u32) -> u32 { other(x) } }\n\
+            pub fn chain(x: u32) -> u32 { twice(x) + once(x) + A::once(x) }\n\
+            pub fn top(x: u32) -> u32 { chain(x) }\n";
+    let index = indexed_source(source)?;
+    let position_of = |name: &str| {
+        index
+            .functions()
+            .iter()
+            .position(|function| function.name == name)
+            .ok_or_else(|| format!("{name} indexed"))
+    };
+    let by_call_name = super::callers_by_call_name(&index);
+    let twice = index
+        .functions()
+        .get(position_of("twice")?)
+        .ok_or("twice in the arena")?;
+    assert_eq!(
+        twice
+            .calls
+            .iter()
+            .filter(|call| call.name == "base")
+            .count(),
+        2,
+        "the fixture gives `twice` two `base` call facts"
+    );
+    // The extractor reads the callee name in a function's own header
+    // (`fn base(`) as a call fact, so `base` also lists itself. The walk
+    // never revisits its owner, so only the other functions are callers.
+    let callers_of = |name: &str| -> Result<Vec<usize>, String> {
+        let own = position_of(name)?;
+        let listed = by_call_name.get(name).cloned().unwrap_or_default();
+        Ok(listed.into_iter().filter(|at| *at != own).collect())
+    };
+    let mut expected = vec![position_of("twice")?, position_of("once")?];
+    expected.sort_unstable();
+    assert_eq!(
+        callers_of("base")?,
+        expected,
+        "two `base` calls in `twice` list it once, before `once`"
+    );
+    assert_eq!(
+        callers_of("top")?,
+        Vec::<usize>::new(),
+        "a function nobody calls has no caller"
+    );
+    assert_eq!(
+        callers_of("other")?.len(),
+        1,
+        "only `A::once` calls `other`"
+    );
+    let memo = super::OwnerCallerNames::default();
+    for owner in index.functions() {
+        assert_eq!(
+            super::transitive_caller_names(owner, &index),
+            full_scan_caller_names(owner, &index),
+            "the reverse-index walk matches a scan of every function for {}",
+            owner.name
+        );
+        assert_eq!(
+            memo.callers_for(&index, owner),
+            super::transitive_caller_names(owner, &index),
+            "the memo walk over the shared reverse index matches the plain \
+                 walk for {}",
+            owner.name
+        );
+    }
+    assert_eq!(
+        memo.walks_for_test(),
+        index.functions().len(),
+        "every owner walked once over the one cached reverse index"
+    );
+    Ok(())
+}
+
+/// The caller walk without the reverse index: every function is tried at
+/// every depth. An independent oracle for the indexed walk (#13754).
+fn full_scan_caller_names(
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> std::collections::BTreeSet<(Option<String>, String)> {
+    let mut callers = std::collections::BTreeSet::new();
+    let mut visited = std::collections::HashSet::from([&owner.id]);
+    let mut frontier = vec![owner];
+    for _ in 0..super::MAX_CALLER_DEPTH {
+        let mut next = Vec::new();
+        for function in index.functions().iter() {
+            if visited.contains(&function.id) {
+                continue;
+            }
+            let reaches = function.calls.iter().any(|call| {
+                frontier
+                    .iter()
+                    .any(|callee| super::call_names_function(call, callee, function))
+            });
+            if reaches {
+                visited.insert(&function.id);
+                callers.insert((
+                    crate::analysis::classify::impl_self_type_name(&function.id.0),
+                    function.name.clone(),
+                ));
+                next.push(function);
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+    callers
 }

@@ -32,7 +32,9 @@
 //! one answers unknown and the mock is kept.
 
 use super::paths::{is_relative_specifier, normalized_path};
-use super::related_tests::{normalized_module_path, normalized_relative_import_module};
+use super::related_tests::{
+    normalized_module_path, normalized_relative_import_module, specifier_mocks_module,
+};
 use super::static_limit::{mock_names_import_module, unresolved_specifier_tail_matches};
 use super::tests_extract::UNRESOLVED_MOCK_SPECIFIER;
 use super::tsconfig::TsAliasMap;
@@ -101,6 +103,78 @@ pub(crate) fn retain_owner_path_mocks(
         .collect()
 }
 
+/// Adds to `mock_paths` each mock a test inherits from runner setup that bears
+/// on `owner` (#18083). Unlike a mock the test file declares, an inherited one
+/// reaches every test, so it is added only when
+///
+/// - it names the owner's own module, or its specifier cannot be read;
+/// - the owner's file imports the module it names, statically or by a literal
+///   `import(..)` / `require(..)`; or
+/// - it names a workspace module, and the owner module's import closure
+///   reaches that module or cannot be read completely (a barrel, another
+///   module on the way).
+///
+/// A package that only another module imports is not added: most apps load a
+/// shared package somewhere below every component, and the limit would return
+/// to all of them.
+pub(crate) fn add_inherited_owner_mocks(
+    mock_paths: &mut Vec<String>,
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    inputs: &ModuleGraphInputs<'_>,
+) {
+    if candidates
+        .iter()
+        .all(|candidate| candidate.local_mock_count >= candidate.test.mocks_in_file.len())
+    {
+        return;
+    }
+    let graph = ModuleGraph::new(inputs);
+    let owner_module = normalized_module_path(&owner.file);
+    let owner_specifiers = graph
+        .sources
+        .get(&normalized_path(&owner.file))
+        .map(|source| import_specifiers(source))
+        .unwrap_or_default();
+    // Tests of one file share its mocks.
+    let mut read: HashSet<(&Path, &str)> = HashSet::new();
+    for candidate in candidates {
+        let test_file = candidate.test.file.as_path();
+        let inherited = candidate.test.mocks_in_file.iter();
+        for mock in inherited.skip(candidate.local_mock_count) {
+            let path = mock.specifier();
+            if !read.insert((test_file, path)) || mock_paths.iter().any(|kept| kept == path) {
+                continue;
+            }
+            let bears = specifier_mocks_module(
+                path,
+                test_file,
+                &owner_module,
+                inputs.alias_map,
+                inputs.workspace_root,
+            ) || owner.imports.iter().any(|import| {
+                mock_names_import_module(
+                    path,
+                    test_file,
+                    import,
+                    &owner.file,
+                    inputs.alias_map,
+                    inputs.workspace_root,
+                    false,
+                )
+            }) || match graph.resolve(test_file, path) {
+                Edge::Module(mocked) => graph.reaches(&owner_module, &mocked) != Reach::No,
+                Edge::Outside | Edge::Opaque(_) => {
+                    owner_specifiers.iter().any(|specifier| specifier == path)
+                }
+            };
+            if bears {
+                mock_paths.push(path.to_string());
+            }
+        }
+    }
+}
+
 /// `true` only when `mock`, declared in `test_file`, is shown to name a
 /// workspace module off the owner's path.
 fn mock_is_off_owner_path(
@@ -129,6 +203,7 @@ fn mock_is_off_owner_path(
             &owner.file,
             graph.inputs.alias_map,
             graph.inputs.workspace_root,
+            true,
         )
     }) {
         return false;

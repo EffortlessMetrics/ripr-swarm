@@ -1156,7 +1156,9 @@ impl ClassifiedProbeEvidence {
         // #15104: the changed whole-body constant tail is the owner's return,
         // but a `cfg` gate may compile this owner out for a twin the tests
         // run instead (the shared owner's gate decision). No direct-return
-        // edge on it completes, whichever witness proposed one.
+        // edge on it completes, whichever witness proposed one. #15198: the
+        // same gate covers sibling whole-body direct-return tails (`format!`,
+        // `concat!`, `Ok(..)`, admitted `Result::map`, scalar early returns).
         // #13037: the bare-name tail sink reads only the new-side owner too,
         // so its direct return does not complete when the diff removes more
         // of the owner than the tail line; an old owner that held more (a
@@ -1351,6 +1353,7 @@ impl ClassifiedProbeEvidence {
                     context.index,
                     old,
                     context.owner_file_changed_lines.as_deref(),
+                    context.owner_old_body.as_deref(),
                 )?
                 .with_float_tail_sole_change(
                     context
@@ -1375,17 +1378,21 @@ impl ClassifiedProbeEvidence {
                     context.owner_suffix_unchanged,
                 )
             })
-            .filter(|pin| {
-                // #17305: the new text of the owner's only changed line.
+            .and_then(|pin| {
+                // #17305: the old text and position of the owner's only changed line.
                 let sole_change = context
                     .owner_sole_change
                     .as_deref()
                     .zip(context.owner_fn)
                     .and_then(|(old, owner)| {
                         let line = context.probe.location.line.checked_sub(owner.start_line)?;
-                        Some((old, owner.body.lines().nth(line)?))
+                        Some((owner, line, old))
                     });
-                pin.err_variant_old_owner_established(context.owner_removes_unpaired, sole_change)
+                pin.with_err_variant_old_owner(
+                    context.owner_removes_unpaired,
+                    sole_change,
+                    context.index,
+                )
             });
         // RIPR-SPEC-0229: which owner-call input selects a changed arm.
         // A same-named function elsewhere (a trait method on another enum
@@ -2666,12 +2673,22 @@ impl ClassifiedProbeEvidence {
             })
             .flatten();
         // #19139: a moved threshold pairs at its separating input, not at
-        // the new threshold; the two pairing views above are `return_value`
-        // probes, which have no moved-threshold stand-in.
-        let pairing_probe = returned_comparison_pairing
+        // the new threshold. #19799: the returned-comparison view pairs at
+        // the stand-in the classifier built from it.
+        let moved_return_view = returned_comparison_pairing
             .as_ref()
-            .or(adaptor_return_pairing.as_ref())
-            .unwrap_or(context.boundary_probe());
+            .and(context.moved_threshold_probe.as_ref())
+            .and_then(returned_comparison_view)
+            .map(|mut view| {
+                view.family = ProbeFamily::Predicate;
+                view
+            });
+        let pairing_probe = match &returned_comparison_pairing {
+            Some(view) => moved_return_view.as_ref().unwrap_or(view),
+            None => adaptor_return_pairing
+                .as_ref()
+                .unwrap_or(context.boundary_probe()),
+        };
         let discriminate = if (matches!(context.probe.family, ProbeFamily::Predicate)
             || returned_comparison_pairing.is_some()
             || adaptor_return_pairing.is_some())
@@ -3966,6 +3983,38 @@ fn transitive_caller_names(
     owner: &FunctionSummary,
     index: &crate::analysis::facts::RustIndex,
 ) -> std::collections::BTreeSet<(Option<String>, String)> {
+    transitive_caller_names_with(owner, index, &callers_by_call_name(index))
+}
+
+/// Positions in `index.functions()` of the functions holding a call fact of
+/// each name, ascending. `call_names_function` is false unless the call's
+/// name equals the callee's, so only these functions can reach a callee of
+/// that name. Built once per index and shared by every owner's walk (#13754).
+type CallersByCallName = std::collections::HashMap<String, Vec<usize>>;
+
+fn callers_by_call_name(index: &RustIndex) -> CallersByCallName {
+    let mut by_name = CallersByCallName::new();
+    for (position, function) in index.functions().iter().enumerate() {
+        for call in &function.calls {
+            let positions = by_name.entry(call.name.clone()).or_default();
+            if positions.last() != Some(&position) {
+                positions.push(position);
+            }
+        }
+    }
+    by_name
+}
+
+/// [`transitive_caller_names`] over a prebuilt [`callers_by_call_name`] of
+/// the same `index`. Each depth visits only functions that hold a call
+/// named like a frontier function, in index order, so the callers and the
+/// order they are found in match a scan of every function.
+fn transitive_caller_names_with(
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    by_call_name: &CallersByCallName,
+) -> std::collections::BTreeSet<(Option<String>, String)> {
+    let functions = index.functions();
     let mut callers = std::collections::BTreeSet::new();
     let mut visited = std::collections::HashSet::from([&owner.id]);
     let mut frontier = vec![owner];
@@ -3982,8 +4031,19 @@ fn transitive_caller_names(
                 .or_default()
                 .push(callee);
         }
+        let mut candidates = frontier_by_name
+            .keys()
+            .filter_map(|name| by_call_name.get(*name))
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>();
+        candidates.sort_unstable();
+        candidates.dedup();
         let mut next = Vec::new();
-        for function in index.functions().iter() {
+        for function in candidates
+            .into_iter()
+            .filter_map(|position| functions.get(position))
+        {
             if visited.contains(&function.id) {
                 continue;
             }
@@ -4049,6 +4109,9 @@ impl CallersByName {
 pub(in crate::analysis) struct OwnerCallerNames {
     index_identity: SyncMemo<Option<(usize, usize, u64)>>,
     by_owner_slot: SyncMemo<OwnerCallerSets>,
+    /// [`callers_by_call_name`] of the bound index, built on the first walk
+    /// and shared by every later walk against that index (#13754).
+    by_call_name: SyncMemo<Option<std::sync::Arc<CallersByCallName>>>,
     /// Walks the memo ran, so a test can tell a hit from a recompute.
     #[cfg(test)]
     walks: SyncMemo<usize>,
@@ -4116,7 +4179,20 @@ impl OwnerCallerNames {
         {
             *self.walks.borrow_mut() += 1;
         }
-        transitive_caller_names(owner, index)
+        // Only reached after `slot_key` bound this memo to `index`, so the
+        // shared reverse map always describes the index being walked.
+        let cached = self.by_call_name.borrow().clone();
+        let by_call_name = match cached {
+            Some(by_call_name) => by_call_name,
+            None => {
+                let built = std::sync::Arc::new(callers_by_call_name(index));
+                self.by_call_name
+                    .borrow_mut()
+                    .get_or_insert_with(|| std::sync::Arc::clone(&built))
+                    .clone()
+            }
+        };
+        transitive_caller_names_with(owner, index, &by_call_name)
     }
 
     /// How many times the memo walked callers instead of serving a hit.

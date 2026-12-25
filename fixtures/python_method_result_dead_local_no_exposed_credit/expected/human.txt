@@ -28,7 +28,8 @@ Start here:
   Suggested test file: tests/test_counter.py
   Suggested test: test_bump
   Test node: tests/test_counter.py::test_bump
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_method_result_dead_local_no_exposed_credit/input && python -m pytest tests/test_counter.py::test_bump) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_method_result_dead_local_no_exposed_credit/input && python -m pytest tests/test_counter.py::test_bump)
+  Verify confidence: high
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
     - reach yes: 1 related Python test(s) found for owner `bump`
     - infection yes: Changed Python expression can alter preview-classified predicate behavior: `tmp = self.v * 4`
