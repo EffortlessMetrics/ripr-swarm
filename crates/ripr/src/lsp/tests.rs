@@ -11113,8 +11113,9 @@ fn diagnostic_severity_tracks_static_exposure_class() {
 /// #17756: the editor shows an unconfirmed-reach `weakly_exposed` /
 /// `reachable_unrevealed` finding at the same effective level as the human
 /// report, GitHub (`notice`) and SARIF (`note`): Information, not Warning.
-/// Base-side evidence is lowered the same way. Reach `yes` (from
-/// `sample_finding`) is the control that keeps Warning.
+/// Base-side evidence goes one step further, to Hint: it asks for no change, so
+/// it must not stand above a current finding in the Problems list (#21212).
+/// Reach `yes` (from `sample_finding`) is the control that keeps Warning.
 #[test]
 fn unconfirmed_reach_finding_diagnostic_is_information_like_ci() {
     use crate::domain::{Confidence, StageEvidence, StageState};
@@ -11154,7 +11155,7 @@ fn unconfirmed_reach_finding_diagnostic_is_information_like_ci() {
         base_side.source_currentness = crate::domain::SourceCurrentness::BaseDeleted;
         assert_eq!(
             diagnostic_for_finding(root, &base_side).severity,
-            Some(DiagnosticSeverity::INFORMATION),
+            Some(DiagnosticSeverity::HINT),
             "{class:?}: base-side evidence"
         );
     }

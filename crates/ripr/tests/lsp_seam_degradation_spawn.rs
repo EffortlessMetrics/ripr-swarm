@@ -1462,7 +1462,7 @@ fn withheld_unknown_finding_gets_a_passive_file_marker_under_the_actionable_prof
 /// A committed crate whose edit adds a `let mut` line ripr cannot classify
 /// above a changed comparison, and deletes a guard from another function. The
 /// topmost row is neither the finding to look at first nor, for the deleted
-/// guard, one that asks for a change (the axum #3926 shape, #21212).
+/// guard, one that asks for a change (a real merged change has this shape, #21212).
 fn lead_below_topmost_fixture_root(name: &str) -> Result<FixtureRoot, String> {
     let fixture = unknown_boundary_fixture_root(name)?;
     let lib = "pub fn fee(points: u32) -> u32 {\n    if points > 7 {\n        return 1;\n    }\n    0\n}\n\npub fn bonus(points: u32) -> u32 {\n    points * 3\n}\n";

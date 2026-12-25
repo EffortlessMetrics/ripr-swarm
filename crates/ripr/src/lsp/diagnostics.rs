@@ -4811,7 +4811,7 @@ fn diagnostic_for_finding_with_causal(
             config.for_exposure_in(&finding.class, &finding.probe.location.file),
             finding,
         ))
-        // Editors sort the Problems list by severity, then line. Evidence from
+        // VS Code sorts the Problems list by severity, then line. Evidence from
         // removed code asks for no change, so it is a Hint: it stays readable
         // in the file without standing above a live finding (#21212).
         .map(|severity| {

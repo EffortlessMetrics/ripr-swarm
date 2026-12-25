@@ -1,21 +1,9 @@
-[[behavior]]
-id = "RIPR-SPEC-0069-EDITOR-START-HERE"
-name = "The editor points at the finding ripr check leads with"
-spec = "docs/specs/RIPR-SPEC-0069-lsp-agent-feedback-use-case.md"
+[[extend]]
+id = "RIPR-SPEC-0069"
 tests = [
   "crates/ripr/tests/lsp_seam_degradation_spawn.rs::editor_points_at_the_finding_ripr_check_leads_with",
-  "crates/ripr/src/output/human/triage/tests.rs::start_here_prefers_a_limited_weak_finding_over_an_unclassified_change",
 ]
 code = [
   "crates/ripr/src/lsp/start_here.rs",
-  "crates/ripr/src/lsp/diagnostics.rs",
   "crates/ripr/src/output/human/triage.rs",
-  "editors/vscode/src/client.ts",
-]
-outputs = [
-  "docs/specs/RIPR-SPEC-0069-lsp-agent-feedback-use-case.md",
-  "docs/specs/RIPR-SPEC-0076-lsp-diagnostics-policy.md",
-]
-metrics = [
-  "unit_test_pass_rate",
 ]
