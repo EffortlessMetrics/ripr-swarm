@@ -517,9 +517,10 @@ fn operator_namespace_mutations_withhold_only_possible_port_writes() -> Result<(
     Ok(())
 }
 
-// #11890 step (a): a compound with two swapped operands is not a single-test swap.
+// Two swapped operands are not a single-test swap (#11890); the whole-condition
+// reading (#20393) finds that both calls give either condition one result.
 #[test]
-fn compound_truthiness_swap_stays_exposed_when_two_operands_differ() -> Result<(), String> {
+fn two_swapped_operands_no_call_separates_are_weakly_exposed() -> Result<(), String> {
     let source = concat!(
         "def pick(x, y, d):\n",
         "    if x is not None and y is not None:\n",
@@ -541,7 +542,7 @@ fn compound_truthiness_swap_stays_exposed_when_two_operands_differ() -> Result<(
         "src/lib.py",
         "tests/test_lib.py",
     )?;
-    assert_ne!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
     Ok(())
 }
 

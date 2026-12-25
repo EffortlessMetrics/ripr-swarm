@@ -9,7 +9,7 @@ use super::{
     strong_owner_call_rows_with_gaps, unrebound_constants,
 };
 use crate::analysis::language::python::{
-    connective_swap, guard_activation, guard_atoms, source_facts,
+    connective_swap, guard_activation, guard_atoms, source_facts, truthiness_swap,
 };
 use rustpython_parser::ast::{Mod, Ranged, Stmt};
 
@@ -123,6 +123,14 @@ pub(in crate::analysis::language::python) fn whole_condition_gap(
     focus: &PythonAssertionFocus,
 ) -> Option<PythonBoundaryEvidence> {
     let (_, new, old) = change;
+    // The truthiness-swap rule read a plain swap already, and its refusals
+    // (a rebound name, a doctest) stand. An input that no row holds, such as
+    // the inner call of `pick(None, pick(0, 7))`, leaves the edit undecided.
+    if truthiness_swap::is_truthiness_swap(branch_condition(old)?, branch_condition(new)?)
+        || truthiness_swap::owner_reached_indirectly(owner, candidates, &[])
+    {
+        return None;
+    }
     agreeing_gap(change, owner, candidates, focus, |rows| {
         condition_truth::rows_agree(branch_condition(old)?, branch_condition(new)?, owner, rows)
     })
