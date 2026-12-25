@@ -1,0 +1,10 @@
+# The digest names the boundary case ripr cannot place (#20297).
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/src/output/human/boundary_case/tests.rs::one_plain_comparison_names_its_boundary",
+  "crates/ripr/src/output/human/boundary_case/tests.rs::a_condition_without_one_plain_boundary_names_none",
+  "crates/ripr/src/output/human/boundary_case/tests.rs::the_line_names_the_case_and_how_to_tell_that_a_test_has_it",
+  "crates/ripr/src/output/human/boundary_case/tests.rs::a_case_already_settled_or_named_prints_no_line",
+  "crates/ripr/src/output/human/boundary_case/tests.rs::a_changed_loop_over_a_length_prints_no_line",
+]

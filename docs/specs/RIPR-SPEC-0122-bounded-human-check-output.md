@@ -943,6 +943,26 @@ with type or const generics, impls local to a block, owners behind a cfg in
 their own file that a plain `cargo test` build may not enable, and fields of a
 literal the owner does not return are refused by name.
 
+### The boundary case of the selected finding
+
+A changed `<`, `<=`, `>` or `>=` comparison differs from its neighbour on one
+input. When ripr cannot tell whether a test has that input, the digest names it
+below the Next step (#20297): ``Case to check: `self.minor == 0`; a test has it if
+it fails with `>` and `>=` swapped there``.
+
+- The line needs a plain comparison in the condition of an `if`, `elif`, `while`
+  or `a ? b : c`, or in a returned or asserted value. Each side of an `and` or
+  `or` is read on its own; two cases make it `Cases to check: ... and ...`. A
+  side with a second comparison, text or two numbers names none.
+- A noticed finding, old code, a boundary a test already sits on and a case the
+  Missing check names print no line. A changed `while` bounded by a collection's
+  length prints none either: a wrong operator there runs past the end in any
+  test that enters the loop.
+- The line gives no verdict on the tests. Only the selected finding carries it.
+  A list with the hidden findings' cases was measured on 45 real pull requests
+  and named five cases, all tested already (#21432). `human-full`, JSON, SARIF
+  and agent output do not carry it.
+
 ### Triage states
 
 | State | Meaning |
