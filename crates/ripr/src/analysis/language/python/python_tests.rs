@@ -3059,12 +3059,32 @@ fn analyze_diff_scans_related_tests_once_per_owner() -> Result<(), String> {
 
 #[test]
 fn analyze_diff_suppresses_multiline_docstring_interior_change() -> Result<(), String> {
+    let line_4 = "    Cuts the running total by exactly ten units.";
+    for source in [
+        "def apply_discount(amount):\n    \"\"\"Apply the standard discount.\n\n    Cuts the running total by exactly ten units.\n    \"\"\"\n    if amount >= 100:\n        return amount - 10\n    return amount\n",
+        // A string that follows a statement is no docstring, and does as little.
+        "def apply_discount(amount):\n    cut = 10 if amount >= 100 else 0\n    \"\"\"\n    Cuts the running total by exactly ten units.\n    \"\"\"\n    return amount - cut\n",
+    ] {
+        let findings = findings_of_line_4_edit(source, line_4)?;
+        if findings != 0 {
+            return Err(format!(
+                "an edit inside a string statement must emit no probe, got {findings} findings:\n{source}"
+            ));
+        }
+    }
+    // The same text in an assigned string is a value.
+    let assigned = "def apply_discount(amount):\n    cut = 10 if amount >= 100 else 0\n    note = \"\"\"\n    Cuts the running total by exactly ten units.\n    \"\"\"\n    return amount - cut, note\n";
+    if findings_of_line_4_edit(assigned, line_4)? == 0 {
+        return Err("an edit inside an assigned string must stay analyzable".to_string());
+    }
+    Ok(())
+}
+
+/// How many findings an edit of line 4 of `source`, which holds `text`, gives.
+fn findings_of_line_4_edit(source: &str, text: &str) -> Result<usize, String> {
     let root = unique_tempdir("analyze-diff-docstring-interior")?;
     let production_rel = PathBuf::from("src/pricing.py");
-    write_file(
-        &root.join(&production_rel),
-        "def apply_discount(amount):\n    \"\"\"Apply the standard discount.\n\n    Cuts the running total by exactly ten units.\n    \"\"\"\n    if amount >= 100:\n        return amount - 10\n    return amount\n",
-    )?;
+    write_file(&root.join(&production_rel), source)?;
     write_file(
         &root.join("tests/test_pricing.py"),
         "from src.pricing import apply_discount\n\ndef test_apply_discount():\n    assert apply_discount(100) == 90\n",
@@ -3094,7 +3114,7 @@ fn analyze_diff_suppresses_multiline_docstring_interior_change() -> Result<(), S
         added_lines: vec![crate::analysis::diff::ChangedLine {
             line: 4,
             new_side_line: 4,
-            text: "    Cuts the running total by exactly ten units.".to_string(),
+            text: text.to_string(),
         }],
         removed_lines: vec![crate::analysis::diff::ChangedLine {
             line: 4,
@@ -3108,13 +3128,7 @@ fn analyze_diff_suppresses_multiline_docstring_interior_change() -> Result<(), S
     let result = result?;
     cleanup.map_err(|err| format!("remove_dir_all({}): {err}", root.display()))?;
 
-    if !result.findings.is_empty() {
-        return Err(format!(
-            "a docstring-interior-only change must emit no probe, got {} findings",
-            result.findings.len()
-        ));
-    }
-    Ok(())
+    Ok(result.findings.len())
 }
 
 #[test]
@@ -3272,19 +3286,19 @@ fn docstring_ranges_include_attribute_docstrings() {
         "    size = 1\n",
         "    \"\"\"Size docs.\"\"\"\n",
         "    f(1)\n",
-        "    \"\"\"Not after a call statement.\"\"\"\n",
+        "    \"\"\"After a call statement.\"\"\"\n",
     );
     let facts = extract_source_facts(Path::new("src/box.py"), source);
 
     assert_eq!(
         facts.docstring_line_ranges,
-        vec![3..=5, 7..=7],
-        "a plain string right after an assignment is an attribute docstring"
+        vec![3..=5, 7..=7, 9..=9],
+        "a plain string statement of a class body has no runtime effect"
     );
 }
 
 #[test]
-fn attribute_docstring_ranges_cover_module_and_stay_conservative() {
+fn docstring_ranges_cover_every_plain_string_statement() {
     let source = concat!(
         "LIMIT = 1\n",
         "\"\"\"Module attribute docs.\n",
@@ -3295,16 +3309,21 @@ fn attribute_docstring_ranges_cover_module_and_stay_conservative() {
         "c = 3\n",
         "b\"bytes\"\n",
         "def fn():\n",
-        "    v = 1\n",
-        "    \"\"\"second string\"\"\"\n",
-        "    return v\n",
+        "    var = 1\n",
+        "    \"\"\"second string\n",
+        "    if var is one it applies.\"\"\"\n",
+        "    if var:\n",
+        "        \"\"\"in a block\"\"\"\n",
+        "        var = \"\"\"assigned\n",
+        "        text\"\"\"\n",
+        "    return var\n",
     );
     let facts = extract_source_facts(Path::new("src/mod.py"), source);
 
     assert_eq!(
         facts.docstring_line_ranges,
-        vec![2..=3],
-        "only the plain string after a module assignment counts"
+        vec![2..=3, 11..=12, 14..=14],
+        "a string that shares its line with code, an f-string, bytes and an assigned string stay code"
     );
 }
 

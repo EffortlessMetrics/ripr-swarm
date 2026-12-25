@@ -1,0 +1,9 @@
+diff --git a/src/lib.py b/src/lib.py
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -6,4 +6,4 @@ def distance(value):
+         warnings.warn(
+-            "negative values are deprecated",
++            "negative values will raise",
+             DeprecationWarning,
+         )

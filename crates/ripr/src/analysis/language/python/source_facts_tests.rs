@@ -175,8 +175,17 @@ fn docstring_ranges_cover_nested_scopes_and_skip_non_docstrings() {
     assert!(facts.limitations.is_empty(), "{:?}", facts.limitations);
     assert_eq!(
         spans(&facts.docstring_line_ranges),
-        vec![(2, 2), (4, 4), (7, 7), (10, 10), (13, 13), (16, 16)],
-        "only first plain strings of def/class scopes are docstring lines"
+        vec![
+            (2, 2),
+            (4, 4),
+            (7, 7),
+            (10, 10),
+            (13, 13),
+            (16, 16),
+            // A string that follows a statement does as little (#21335).
+            (19, 19),
+        ],
+        "every plain string statement is a docstring line, and bytes are not"
     );
 }
 

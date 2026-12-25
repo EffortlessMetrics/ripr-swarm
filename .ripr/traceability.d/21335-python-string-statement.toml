@@ -1,0 +1,10 @@
+# A plain string statement carries no behavior, wherever it stands (#21335).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/python_tests.rs::analyze_diff_suppresses_multiline_docstring_interior_change",
+  "crates/ripr/src/analysis/language/python/python_tests.rs::docstring_ranges_cover_every_plain_string_statement",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/source_facts.rs",
+]
