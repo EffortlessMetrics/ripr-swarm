@@ -600,18 +600,32 @@ fn metadata_probe(root: &Path) -> Option<Vec<u8>> {
     metadata_probe_result(root).ok()
 }
 
-fn metadata_command(root: &Path, output: std::fs::File) -> std::process::Command {
+/// The one full-metadata argv. `platform` narrows the resolved graph to one
+/// target triple and changes nothing else.
+fn metadata_command(
+    root: &Path,
+    platform: Option<&str>,
+    output: std::fs::File,
+) -> std::process::Command {
+    let mut command = cargo_command(root, output);
+    command.args([
+        "metadata",
+        "--offline",
+        "--locked",
+        "--format-version",
+        "1",
+        "--manifest-path",
+        "Cargo.toml",
+    ]);
+    if let Some(platform) = platform {
+        command.args(["--filter-platform", platform]);
+    }
+    command
+}
+
+fn cargo_command(root: &Path, output: std::fs::File) -> std::process::Command {
     let mut command = std::process::Command::new("cargo");
     command
-        .args([
-            "metadata",
-            "--offline",
-            "--locked",
-            "--format-version",
-            "1",
-            "--manifest-path",
-            "Cargo.toml",
-        ])
         .current_dir(root)
         .stdin(std::process::Stdio::null())
         .stdout(output)
@@ -660,6 +674,103 @@ fn read_metadata_probe_output(path: &Path) -> Result<Vec<u8>, MetadataProbeFailu
 }
 
 fn metadata_probe_result(root: &Path) -> Result<Vec<u8>, MetadataProbeFailure> {
+    metadata_probe_answer(root).map(|answer| answer.bytes)
+}
+
+/// A resolved graph and the platform it was narrowed to, if any. A confirming
+/// probe repeats exactly this question, so equal bytes confirm the answer.
+#[derive(Debug, PartialEq, Eq)]
+struct MetadataAnswer {
+    bytes: Vec<u8>,
+    platform: Option<String>,
+}
+
+fn metadata_probe_answer(root: &Path) -> Result<MetadataAnswer, MetadataProbeFailure> {
+    metadata_with_host_fallback(
+        |platform| platform_metadata_probe(root, platform),
+        || {
+            let version = cargo_probe(root, |output| {
+                let mut command = cargo_command(root, output);
+                command.arg("-vV");
+                command
+            })
+            .ok()?;
+            host_platform(&version)
+        },
+    )
+}
+
+/// The resolved graph for one platform, or for every platform, with no
+/// fallback.
+fn platform_metadata_probe(
+    root: &Path,
+    platform: Option<&str>,
+) -> Result<Vec<u8>, MetadataProbeFailure> {
+    cargo_probe(root, |output| metadata_command(root, platform, output))
+}
+
+/// The workspace members alone: their manifests, read by Cargo, with no
+/// resolved graph and so no need for any downloaded package.
+fn workspace_metadata_probe(root: &Path) -> Result<Vec<u8>, MetadataProbeFailure> {
+    cargo_probe(root, |output| {
+        let mut command = metadata_command(root, None, output);
+        command.arg("--no-deps");
+        command
+    })
+}
+
+/// Ask for every platform first, then for the host alone when Cargo itself
+/// refuses. Unfiltered offline metadata needs each locked package on disk,
+/// including those only another platform uses, and a build never downloads
+/// them. So a project that builds and tests offline can still be refused.
+///
+/// The narrower graph drops only edges and packages no host build uses. The
+/// identity checks that follow are unchanged: the lockfile entry and checksum,
+/// the owner's own declarations (listed for every platform either way, and
+/// refused when conditional) and its resolved edge. When the host answer is
+/// missing too, the first refusal is the one reported.
+fn metadata_with_host_fallback(
+    mut probe: impl FnMut(Option<&str>) -> Result<Vec<u8>, MetadataProbeFailure>,
+    host: impl FnOnce() -> Option<String>,
+) -> Result<MetadataAnswer, MetadataProbeFailure> {
+    let refused = match probe(None) {
+        Err(failure @ MetadataProbeFailure::UnsuccessfulExit(Some(_))) => failure,
+        settled => {
+            return settled.map(|bytes| MetadataAnswer {
+                bytes,
+                platform: None,
+            });
+        }
+    };
+    host()
+        .and_then(|host| {
+            Some(MetadataAnswer {
+                bytes: probe(Some(&host)).ok()?,
+                platform: Some(host),
+            })
+        })
+        .ok_or(refused)
+}
+
+/// The `host:` line of `cargo -vV`, when it reads as one target triple.
+fn host_platform(version: &[u8]) -> Option<String> {
+    let host = std::str::from_utf8(version)
+        .ok()?
+        .lines()
+        .find_map(|line| line.strip_prefix("host: "))?
+        .trim();
+    (host.starts_with(|first: char| first.is_ascii_alphanumeric())
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+    .then(|| host.to_string())
+}
+
+/// Run one bounded Cargo query and return its captured stdout.
+fn cargo_probe(
+    root: &Path,
+    command: impl FnOnce(std::fs::File) -> std::process::Command,
+) -> Result<Vec<u8>, MetadataProbeFailure> {
     if crate::config::repository_toolchain_path_pin(root).is_some() {
         return Err(MetadataProbeFailure::ToolchainPathPin);
     }
@@ -674,8 +785,7 @@ fn metadata_probe_result(root: &Path) -> Result<Vec<u8>, MetadataProbeFailure> {
         .open(&path)
         .map_err(|error| MetadataProbeFailure::CaptureCreate(error.kind()))?;
     let result = (|| {
-        let command = metadata_command(root, output);
-        let mut child = crate::process_owner::OwnedProcess::spawn(command)
+        let mut child = crate::process_owner::OwnedProcess::spawn(command(output))
             .map_err(|error| MetadataProbeFailure::Launch(error.kind()))?;
         let start = std::time::Instant::now();
         loop {
