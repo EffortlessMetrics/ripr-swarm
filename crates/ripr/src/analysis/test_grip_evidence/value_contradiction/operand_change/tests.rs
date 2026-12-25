@@ -47,6 +47,7 @@ fn hides(forwarders: &[&str], test_body: &str) -> Result<bool, String> {
             returned_value_change: false,
             old_owner: None,
             owner_source: None,
+            owner_file_changed_lines: None,
         },
     ))
 }

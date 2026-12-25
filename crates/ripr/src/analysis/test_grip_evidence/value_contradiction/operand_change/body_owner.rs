@@ -551,12 +551,38 @@ fn end(
         ast::Expr::MatchExpr(choice) => {
             let value = eval(&choice.expr()?, names)?;
             for arm in choice.match_arm_list()?.arms() {
-                if arm.guard().is_some() {
-                    return None;
+                let pattern = arm.pat()?;
+                // #21014: `x if x > 5` binds the whole value.
+                let bound = match &pattern {
+                    ast::Pat::IdentPat(pattern) => Some(bound_whole(pattern)?),
+                    _ => None,
+                };
+                if bound.is_none() && !pattern_takes(&pattern, &value)? {
+                    continue;
                 }
-                if pattern_takes(&arm.pat()?, &value)? {
+                let mut inner = names.clone();
+                if let Some(name) = &bound {
+                    inner.insert(name.clone(), value.clone());
+                }
+                if let Some(guard) = arm.guard() {
+                    match eval(&guard.condition()?, &inner)? {
+                        Operand::Bool(true) => {}
+                        Operand::Bool(false) => continue,
+                        _ => return None,
+                    }
+                }
+                let Some(name) = bound else {
                     return end(reading, version, &arm.expr()?, names);
-                }
+                };
+                let exit = end(reading, version, &arm.expr()?, &mut inner)?;
+                // What the arm writes stays, the name it binds does not.
+                let outer = names.get(&name).cloned();
+                *names = inner;
+                match outer {
+                    Some(outer) => names.insert(name, outer),
+                    None => names.remove(&name),
+                };
+                return Some(exit);
             }
             None
         }
@@ -687,6 +713,12 @@ fn place_in<'a>(
     Some(held)
 }
 
+/// The name of an arm's pattern that takes every value. A name that may be a
+/// constant or a variant (`LIMIT`, `None`) takes one.
+fn bound_whole(pattern: &ast::IdentPat) -> Option<String> {
+    plain_binding(pattern).filter(|name| name.starts_with(|first: char| first.is_ascii_lowercase()))
+}
+
 /// Whether a pattern of literals, `|` and `_` takes `value`. `None` for any
 /// other pattern: a name binds, or is a constant.
 fn pattern_takes(pattern: &ast::Pat, value: &Operand) -> Option<bool> {
@@ -726,7 +758,7 @@ pub(super) fn standard_value(
             } else if text.contains("::") && !text.contains('<') {
                 // A constant or a unit variant: one value wherever it is
                 // spelled the same way.
-                Some(Some(Operand::Path(text)))
+                Some(Some(limit(&text).unwrap_or(Operand::Path(text))))
             } else {
                 None
             }
@@ -770,6 +802,20 @@ pub(super) fn standard_value(
                 _ => None,
             })
         }
+        _ => None,
+    }
+}
+
+/// #21014: the value of `u64::MAX` or `i32::MIN`.
+fn limit(path: &str) -> Option<Operand> {
+    let (ty, name) = path.split_once("::")?;
+    let Scalar::Int(ty) = Scalar::named(ty)? else {
+        return None;
+    };
+    let (low, high) = super::exact_range(Some(ty))?;
+    match name {
+        "MIN" => integer(low, Some(ty)),
+        "MAX" => integer(high, Some(ty)),
         _ => None,
     }
 }

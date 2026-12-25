@@ -6449,6 +6449,18 @@ does not change.
 
 The tests are `crates/ripr/tests/condition_same_result_21006.rs`.
 
+### Constants and guarded arms (#21014)
+
+The evaluation reads a constant by its value: `f(TWO)` is `f(2)` beside
+`const TWO: u64 = 2;`. The owner's file or the test's body has to declare the
+name once, with a number, a `bool`, a text or a list of these as its type. A
+constant whose lines the diff changes is not read, since the old version has
+another value. A constant of the test's body is not read when the owner spells
+the same name. `u64::MAX`, `i32::MIN` and the other integer limits are read too,
+and so is a guarded `match` arm (`x if x > 5 => ..`).
+
+The tests are `crates/ripr/tests/constant_inputs_21014.rs`.
+
 ### An asserted operand that reads the owner's value through other code (#17872)
 
 For a changed comparison, an equality whose operand holds the owner call

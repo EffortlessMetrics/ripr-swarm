@@ -37,12 +37,14 @@ use std::rc::Rc;
 
 mod agreement;
 mod body_owner;
+mod constants;
 mod float;
 mod receiver;
 mod written;
 
 pub(in crate::analysis) use agreement::tests_agree_on_the_change;
 use body_owner::BodyOwner;
+use constants::Constants;
 use float::Float;
 use receiver::Receiver;
 
@@ -71,6 +73,9 @@ pub(in crate::analysis) struct OperandFiles<'a> {
     /// The owner's file, which declares the type a changed method reads as
     /// `self` (#20969).
     pub(in crate::analysis) owner_source: Option<&'a str>,
+    /// The lines the diff adds or removes in the owner's file. `None` when the
+    /// diff is not at hand, and no constant of the file is read then (#21014).
+    pub(in crate::analysis) owner_file_changed_lines: Option<&'a [usize]>,
 }
 
 /// Whether the one compared operand of `oracle_text` that calls `owner` or one
@@ -105,6 +110,7 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
     if files.returned_value_change
         && let Some(baseline) = &baseline
     {
+        reading.constants = Rc::new(Constants::read(owner, baseline, test, files));
         reading.receiver = files
             .owner_source
             .and_then(|source| Receiver::read(owner, source))
@@ -472,6 +478,7 @@ struct Reading<'a> {
     /// Each local's initializer, read once.
     initializers: RefCell<BTreeMap<String, Option<String>>>,
     helper_ignores_argument: &'a dyn Fn(&str) -> bool,
+    constants: Rc<Constants>,
 }
 
 impl<'a> Reading<'a> {
@@ -513,6 +520,7 @@ impl<'a> Reading<'a> {
             assertion_at: single_occurrence(test.body.as_str(), oracle_text.trim()),
             initializers: RefCell::default(),
             helper_ignores_argument: files.helper_ignores_argument,
+            constants: Rc::default(),
         })
     }
 }
@@ -668,8 +676,15 @@ impl Reading<'_> {
             ast::Expr::PathExpr(_) => {
                 let name = plain_name(expr)?;
                 match scope {
-                    Scope::Test => eval(parse_operand(&self.initializer(&name)?)),
-                    Scope::Wrapper(_, names) | Scope::Owner(names) => names.get(&name).cloned(),
+                    Scope::Test => match self.initializer(&name) {
+                        Some(initializer) => eval(parse_operand(&initializer)),
+                        None => self.constant(&name, version, depth),
+                    },
+                    Scope::Wrapper(_, names) => names.get(&name).cloned(),
+                    Scope::Owner(names) => names
+                        .get(&name)
+                        .cloned()
+                        .or_else(|| self.constant(&name, version, depth)),
                 }
             }
             ast::Expr::PrefixExpr(prefix) => negate(prefix.op_kind()?, eval(prefix.expr())?),

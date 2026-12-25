@@ -133,6 +133,7 @@ pub(in crate::analysis) fn related_tests_agree(context: &ProbeContext<'_>) -> bo
                 .files()
                 .get(&owner.file)
                 .map(|facts| facts.data().source.as_ref()),
+            owner_file_changed_lines: context.owner_file_changed_lines.as_deref(),
         },
     )
 }
@@ -2339,6 +2340,7 @@ impl ClassifiedProbeEvidence {
                             .files()
                             .get(&owner.file)
                             .map(|facts| facts.data().source.as_ref()),
+                        owner_file_changed_lines: context.owner_file_changed_lines.as_deref(),
                     };
                     change.is_some_and(|(before, after)| {
                         crate::analysis::test_grip_evidence::asserted_operand_collapses_change(

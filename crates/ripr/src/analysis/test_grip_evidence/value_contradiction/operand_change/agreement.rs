@@ -15,7 +15,7 @@
 use super::Operand;
 use super::float::{Float, Width};
 use super::{
-    BodyOwner, OperandFiles, Reading, Receiver, baseline_text, invisibility_operands,
+    BodyOwner, Constants, OperandFiles, Reading, Receiver, baseline_text, invisibility_operands,
     mask_comments_and_strings, parse_clean_source_file_memoized,
 };
 use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
@@ -24,6 +24,7 @@ use ra_ap_syntax::{
     AstNode, AstToken, SyntaxKind, SyntaxToken, ast,
     ast::{HasAttrs, HasName},
 };
+use std::cell::OnceCell;
 use std::rc::Rc;
 
 /// How many inputs an owner is tried on.
@@ -55,6 +56,8 @@ pub(in crate::analysis) fn tests_agree_on_the_change<'a>(
         .map(Rc::new);
     let mut agreeing = None;
     for test in tests {
+        // Read with the first assertion that needs them.
+        let constants = OnceCell::new();
         for assertion in &test.assertions {
             let Some(mut reading) = Reading::of(owner, forwarders, test, &assertion.text, files)
             else {
@@ -71,6 +74,9 @@ pub(in crate::analysis) fn tests_agree_on_the_change<'a>(
             }
             reading.body_owner = Some(Rc::clone(&body));
             reading.receiver = receiver.clone();
+            reading.constants = Rc::clone(
+                constants.get_or_init(|| Rc::new(Constants::read(owner, &baseline, test, files))),
+            );
             let agrees = if holds_call {
                 reading.agree(&operands).filter(|_| !operands.is_empty())
             } else {
