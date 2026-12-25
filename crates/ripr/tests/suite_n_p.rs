@@ -3,7 +3,8 @@
 //! Each file below is a module here and is not built as its own program,
 //! because `crates/ripr/Cargo.toml` lists it with `test = false`. Run one
 //! file's tests with `cargo test -p ripr --test suite_n_p <file>::`.
-//! `tests/README.md` says how to add a file and when one must stay alone.
+//! `docs/TESTING.md` ("Integration test suites") says how to add a file
+//! and which files stay their own program.
 
 #[path = "name_only_related_test_miss.rs"]
 mod name_only_related_test_miss;

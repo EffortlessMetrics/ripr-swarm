@@ -1,0 +1,2 @@
+<!-- section: Internal -->
+- Tests: 648 integration test files under `crates/ripr/tests/` are now modules of eleven `suite_*` test programs instead of one program each, which removes about 640 links and about 160 GB of test executables from every full build. Files stay where they are, `cargo test -p ripr --test <file>` still builds one file alone, and `docs/TESTING.md` ("Integration test suites") says how to add a file to a suite (#12914).

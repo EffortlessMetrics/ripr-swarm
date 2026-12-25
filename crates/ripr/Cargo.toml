@@ -1,10 +1,13 @@
 # BEGIN suite members (#12914). Each integration test file listed here is
-# a module of one `tests/suite_*.rs` program, so Cargo does not build it as
-# its own program: 650 separate programs cost about 280 MB of disk and one
-# link each. `test = false` keeps `cargo test -p ripr --test <name>` working
-# for one file. A file under `tests/` that is not listed still builds and
-# runs alone. `tests/README.md` has the rules; the `suite_membership` test
-# checks that this list and the suite roots agree.
+# a module of one `tests/suite_*.rs` program, so Cargo does not also build it
+# as its own program: one program per file cost about 250 MB of disk and one
+# link each, for more than 640 files. `test = false` keeps
+# `cargo test -p ripr --test <name>` working for one file. A file under
+# `tests/` that is not listed here still builds and runs as its own program.
+# `docs/TESTING.md` ("Integration test suites") has the rules, and
+# `tests/integration_suite_membership.rs` checks that this list and the suite
+# roots agree. This array is a key of the root table, so it has to come
+# before `[package]`.
 test = [
   { name = "actix_async_test_attribute", path = "tests/actix_async_test_attribute.rs", test = false },
   { name = "agent_command_journey", path = "tests/agent_command_journey.rs", test = false },
@@ -239,6 +242,7 @@ test = [
   { name = "inline_tail_if_qualified_pin_16968", path = "tests/inline_tail_if_qualified_pin_16968.rs", test = false },
   { name = "inline_tail_if_repeated_name_17463", path = "tests/inline_tail_if_repeated_name_17463.rs", test = false },
   { name = "installed_python_typescript_journeys", path = "tests/installed_python_typescript_journeys.rs", test = false },
+  { name = "integration_suite_membership", path = "tests/integration_suite_membership.rs", test = false },
   { name = "invisible_change", path = "tests/invisible_change.rs", test = false },
   { name = "invisible_change_let_bound_argument", path = "tests/invisible_change_let_bound_argument.rs", test = false },
   { name = "invisible_change_prose_mentions", path = "tests/invisible_change_prose_mentions.rs", test = false },

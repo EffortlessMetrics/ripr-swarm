@@ -1,0 +1,459 @@
+//! The suite programs and the member list in `Cargo.toml` must agree (#12914).
+//!
+//! Most integration test files are modules of one `tests/suite_*.rs` program.
+//! Two lists hold that: the `mod` lines in the suite roots, and the
+//! `test = false` member lines in `crates/ripr/Cargo.toml`. A file in only the
+//! first list is built twice. A file in only the second list is never built by
+//! `cargo test`, so its tests stop running without any failure. The tests
+//! below refuse both, and refuse a file placed in the wrong suite.
+//!
+//! A file under `tests/` that is in neither list is still its own program and
+//! still runs. `docs/TESTING.md` ("Integration test suites") has the steps for
+//! adding a file to a suite.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+
+/// Files that must stay their own program. The suite check refuses a member
+/// line for any of them.
+const STANDALONE: &[(&str, &str)] = &[
+    (
+        "arbitrary_generator_shapes",
+        "mounts a module that writes process environment variables",
+    ),
+    (
+        "boundary_gap_closure",
+        "one of its modules changes the process environment",
+    ),
+    ("call_budget_limit", "runs its own test program again"),
+    ("chaos_interrupted_runs", "runs its own test program again"),
+    (
+        "cli_smoke",
+        "already one large program, and it runs its own test program again",
+    ),
+    (
+        "diff_file_contracts",
+        "its inventory lists this program's own tests",
+    ),
+    ("expect_test_owner_pins", "runs its own test program again"),
+    (
+        "first_pr_check_output_currentness",
+        "its modules name items from the program root",
+    ),
+    ("framework_oracle_limit", "runs its own test program again"),
+    ("lsp_lifecycle", "its modules name items from the program root"),
+    (
+        "lsp_seam_degradation_spawn",
+        "runs its own test program again",
+    ),
+    (
+        "packaged_repair_cli",
+        "its modules name items from the program root",
+    ),
+    (
+        "predicate_assertion_strength",
+        "its inventory lists this program's own tests",
+    ),
+    (
+        "printed_command_paste",
+        "its shell helper runs its own test program again",
+    ),
+    (
+        "quickcheck_generator_rendered",
+        "mounts a module that writes process environment variables",
+    ),
+    (
+        "receiver_reach",
+        "its inventory lists this program's own tests",
+    ),
+    (
+        "registered_proptest_profile",
+        "runs its own test program again",
+    ),
+    (
+        "rust_test_attribute_contracts",
+        "its inventory lists this program's own tests",
+    ),
+    (
+        "wrapped_owner_pins",
+        "its inventory lists this program's own tests",
+    ),
+];
+
+const BEGIN: &str = "# BEGIN suite members";
+const END: &str = "# END suite members";
+
+/// The suite a file name selects. Language suites come first; every other
+/// file goes by its first letter.
+fn suite_for(file: &str) -> Option<&'static str> {
+    if file.starts_with("typescript") || file.starts_with("javascript") {
+        return Some("suite_typescript");
+    }
+    if file.starts_with("python") {
+        return Some("suite_python");
+    }
+    match file.chars().next()? {
+        'a' | 'b' => Some("suite_a_b"),
+        'c' => Some("suite_c"),
+        'd'..='f' => Some("suite_d_f"),
+        'g'..='i' => Some("suite_g_i"),
+        'j'..='l' => Some("suite_j_l"),
+        'm' => Some("suite_m"),
+        'n'..='p' => Some("suite_n_p"),
+        'q' | 'r' => Some("suite_q_r"),
+        's'..='z' => Some("suite_s_z"),
+        _ => None,
+    }
+}
+
+/// Member names from the manifest block, in file order.
+fn manifest_members(manifest: &str) -> Result<Vec<String>, String> {
+    let mut inside = false;
+    let mut closed = false;
+    let mut members = Vec::new();
+    for line in manifest.lines() {
+        if line.starts_with(BEGIN) {
+            inside = true;
+            continue;
+        }
+        if line.starts_with(END) {
+            closed = inside;
+            break;
+        }
+        if !inside || line.starts_with('#') || line == "test = [" || line == "]" {
+            continue;
+        }
+        let name = line
+            .strip_prefix("  { name = \"")
+            .and_then(|rest| rest.split_once("\", path = \"tests/"))
+            .and_then(|(name, rest)| {
+                (rest == format!("{name}.rs\", test = false }},")).then_some(name)
+            })
+            .ok_or_else(|| format!("member line has another shape: {line}"))?;
+        members.push(name.to_string());
+    }
+    if !closed {
+        return Err(format!("Cargo.toml has no `{BEGIN}` ... `{END}` block"));
+    }
+    Ok(members)
+}
+
+/// Module names a suite root mounts, in file order.
+fn suite_modules(suite: &str, source: &str) -> Result<Vec<String>, String> {
+    let mut modules = Vec::new();
+    let mut pending: Option<String> = None;
+    for line in source.lines() {
+        if line.is_empty() || line.starts_with("//!") {
+            continue;
+        }
+        if let Some(file) = line
+            .strip_prefix("#[path = \"")
+            .and_then(|rest| rest.strip_suffix(".rs\"]"))
+        {
+            if pending.replace(file.to_string()).is_some() {
+                return Err(format!("{suite}: two `#[path]` lines in a row before {file}"));
+            }
+            continue;
+        }
+        let module = line
+            .strip_prefix("mod ")
+            .and_then(|rest| rest.strip_suffix(';'))
+            .ok_or_else(|| format!("{suite}: only `#[path]` and `mod` lines belong here: {line}"))?;
+        if pending.take().as_deref() != Some(module) {
+            return Err(format!(
+                "{suite}: `mod {module};` needs `#[path = \"{module}.rs\"]` on the line above"
+            ));
+        }
+        modules.push(module.to_string());
+    }
+    if let Some(file) = pending {
+        return Err(format!("{suite}: `#[path = \"{file}.rs\"]` has no `mod` line"));
+    }
+    Ok(modules)
+}
+
+fn sorted_without_repeats(what: &str, names: &[String]) -> Option<String> {
+    names
+        .windows(2)
+        .find(|pair| pair.first() >= pair.get(1))
+        .and_then(|pair| pair.get(1))
+        .map(|name| format!("{what}: {name} is out of order or repeated; keep the list sorted"))
+}
+
+/// Every disagreement between the member list, the suite roots, the files on
+/// disk and the standalone list.
+fn problems(
+    members: &[String],
+    suites: &BTreeMap<String, Vec<String>>,
+    files: &BTreeSet<String>,
+) -> Vec<String> {
+    let mut found = Vec::new();
+    found.extend(sorted_without_repeats("Cargo.toml member list", members));
+    let member_set: BTreeSet<&str> = members.iter().map(String::as_str).collect();
+    let mut mounted: BTreeMap<&str, &str> = BTreeMap::new();
+    for (suite, modules) in suites {
+        found.extend(sorted_without_repeats(suite, modules));
+        for module in modules {
+            if let Some(first) = mounted.insert(module, suite)
+                && first != suite
+            {
+                found.push(format!("{module} is a module of both {first} and {suite}"));
+            }
+            if !member_set.contains(module.as_str()) {
+                found.push(format!(
+                    "{module} is a module of {suite} but has no `test = false` line in Cargo.toml, so it is built twice"
+                ));
+            }
+            if suite_for(module) != Some(suite.as_str()) {
+                found.push(format!(
+                    "{module} is in {suite}; its name selects {}",
+                    suite_for(module).unwrap_or("no suite")
+                ));
+            }
+        }
+    }
+    for member in members {
+        if !mounted.contains_key(member.as_str()) {
+            found.push(format!(
+                "{member} has a `test = false` line in Cargo.toml but no suite mounts it, so its tests never run; add it to {}",
+                suite_for(member).unwrap_or("a suite")
+            ));
+        }
+        if !files.contains(member) {
+            found.push(format!("Cargo.toml lists tests/{member}.rs, which does not exist"));
+        }
+    }
+    for (standalone, reason) in STANDALONE {
+        if member_set.contains(standalone) || mounted.contains_key(standalone) {
+            found.push(format!(
+                "{standalone} must stay its own program ({reason}); remove it from the suite lists"
+            ));
+        }
+    }
+    found
+}
+
+fn read(path: &Path) -> Result<String, String> {
+    fs::read_to_string(path).map_err(|error| format!("read {}: {error}", path.display()))
+}
+
+#[test]
+fn suite_roots_and_manifest_member_list_agree() -> Result<(), String> {
+    let package = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let members = manifest_members(&read(&package.join("Cargo.toml"))?)?;
+    let tests = package.join("tests");
+    let mut suites = BTreeMap::new();
+    let mut files = BTreeSet::new();
+    let entries = fs::read_dir(&tests).map_err(|error| format!("list {}: {error}", tests.display()))?;
+    for entry in entries {
+        let path = entry.map_err(|error| format!("list tests: {error}"))?.path();
+        let Some(stem) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(".rs"))
+        else {
+            continue;
+        };
+        if stem.starts_with("suite_") {
+            suites.insert(stem.to_string(), suite_modules(stem, &read(&path)?)?);
+        } else {
+            files.insert(stem.to_string());
+        }
+    }
+    if members.len() < 600 || suites.len() < 11 {
+        return Err(format!(
+            "read {} members and {} suites; the lists were not read whole",
+            members.len(),
+            suites.len()
+        ));
+    }
+    for (standalone, _) in STANDALONE {
+        if !files.contains(*standalone) {
+            return Err(format!(
+                "tests/{standalone}.rs is gone; remove it from STANDALONE in this file"
+            ));
+        }
+    }
+    let found = problems(&members, &suites, &files);
+    if found.is_empty() {
+        Ok(())
+    } else {
+        Err(found.join("\n"))
+    }
+}
+
+fn names(list: &[&str]) -> Vec<String> {
+    list.iter().map(|name| (*name).to_string()).collect()
+}
+
+fn one_suite(suite: &str, modules: &[&str]) -> BTreeMap<String, Vec<String>> {
+    BTreeMap::from([(suite.to_string(), names(modules))])
+}
+
+#[test]
+fn an_agreeing_layout_has_no_problems() {
+    let members = names(&["alpha", "beta"]);
+    let files: BTreeSet<String> = members.iter().cloned().collect();
+    assert_eq!(
+        problems(&members, &one_suite("suite_a_b", &["alpha", "beta"]), &files),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_member_no_suite_mounts_is_refused_because_its_tests_would_not_run() {
+    let members = names(&["alpha", "beta"]);
+    let files: BTreeSet<String> = members.iter().cloned().collect();
+    assert_eq!(
+        problems(&members, &one_suite("suite_a_b", &["alpha"]), &files),
+        vec![
+            "beta has a `test = false` line in Cargo.toml but no suite mounts it, so its tests never run; add it to suite_a_b"
+                .to_string()
+        ]
+    );
+}
+
+#[test]
+fn a_suite_module_without_a_member_line_is_refused_because_it_builds_twice() {
+    let members = names(&["alpha"]);
+    let files: BTreeSet<String> = names(&["alpha", "beta"]).into_iter().collect();
+    assert_eq!(
+        problems(&members, &one_suite("suite_a_b", &["alpha", "beta"]), &files),
+        vec![
+            "beta is a module of suite_a_b but has no `test = false` line in Cargo.toml, so it is built twice"
+                .to_string()
+        ]
+    );
+}
+
+#[test]
+fn a_module_in_two_suites_or_the_wrong_suite_is_refused() {
+    let members = names(&["alpha"]);
+    let files: BTreeSet<String> = members.iter().cloned().collect();
+    let mut suites = one_suite("suite_a_b", &["alpha"]);
+    suites.insert("suite_c".to_string(), names(&["alpha"]));
+    assert_eq!(
+        problems(&members, &suites, &files),
+        vec![
+            "alpha is a module of both suite_a_b and suite_c".to_string(),
+            "alpha is in suite_c; its name selects suite_a_b".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn a_member_without_a_file_and_a_standalone_member_are_refused() {
+    let members = names(&["alpha", "cli_smoke"]);
+    let files: BTreeSet<String> = names(&["cli_smoke"]).into_iter().collect();
+    let mut suites = one_suite("suite_a_b", &["alpha"]);
+    suites.insert("suite_c".to_string(), names(&["cli_smoke"]));
+    assert_eq!(
+        problems(&members, &suites, &files),
+        vec![
+            "Cargo.toml lists tests/alpha.rs, which does not exist".to_string(),
+            "cli_smoke must stay its own program (already one large program, and it runs its own test program again); remove it from the suite lists"
+                .to_string(),
+        ]
+    );
+}
+
+#[test]
+fn an_unsorted_or_repeated_list_is_refused() {
+    let members = names(&["beta", "alpha", "alpha"]);
+    let files: BTreeSet<String> = members.iter().cloned().collect();
+    let found = problems(&members, &one_suite("suite_a_b", &["alpha", "beta"]), &files);
+    assert_eq!(
+        found,
+        vec![
+            "Cargo.toml member list: alpha is out of order or repeated; keep the list sorted"
+                .to_string()
+        ]
+    );
+}
+
+#[test]
+fn the_manifest_reader_refuses_another_line_shape_and_a_missing_block() {
+    let block = |line: &str| format!("{BEGIN} (#12914).\ntest = [\n{line}\n]\n{END}\n");
+    assert_eq!(
+        manifest_members(&block(
+            "  { name = \"alpha\", path = \"tests/alpha.rs\", test = false },"
+        )),
+        Ok(names(&["alpha"]))
+    );
+    assert_eq!(
+        manifest_members(&block(
+            "  { name = \"alpha\", path = \"tests/other.rs\", test = false },"
+        )),
+        Err(
+            "member line has another shape:   { name = \"alpha\", path = \"tests/other.rs\", test = false },"
+                .to_string()
+        )
+    );
+    assert_eq!(
+        manifest_members(&block(
+            "  { name = \"alpha\", path = \"tests/alpha.rs\", test = true },"
+        ))
+        .map_err(|error| error.starts_with("member line has another shape")),
+        Err(true)
+    );
+    assert_eq!(
+        manifest_members("[package]\n"),
+        Err(format!("Cargo.toml has no `{BEGIN}` ... `{END}` block"))
+    );
+}
+
+#[test]
+fn the_suite_reader_refuses_a_mount_that_names_another_file_and_other_items() {
+    assert_eq!(
+        suite_modules("suite_a_b", "//! Doc.\n\n#[path = \"alpha.rs\"]\nmod alpha;\n"),
+        Ok(names(&["alpha"]))
+    );
+    assert_eq!(
+        suite_modules("suite_a_b", "#[path = \"beta.rs\"]\nmod alpha;\n"),
+        Err("suite_a_b: `mod alpha;` needs `#[path = \"alpha.rs\"]` on the line above".to_string())
+    );
+    assert_eq!(
+        suite_modules("suite_a_b", "mod alpha;\n"),
+        Err("suite_a_b: `mod alpha;` needs `#[path = \"alpha.rs\"]` on the line above".to_string())
+    );
+    assert_eq!(
+        suite_modules("suite_a_b", "#[test]\nfn stray() {}\n"),
+        Err("suite_a_b: only `#[path]` and `mod` lines belong here: #[test]".to_string())
+    );
+    assert_eq!(
+        suite_modules("suite_a_b", "#[path = \"alpha.rs\"]\n"),
+        Err("suite_a_b: `#[path = \"alpha.rs\"]` has no `mod` line".to_string())
+    );
+}
+
+#[test]
+fn each_name_selects_one_suite() {
+    let cases = [
+        ("typescript_guard", "suite_typescript"),
+        ("javascript_field", "suite_typescript"),
+        ("python_raise", "suite_python"),
+        ("agent_stub", "suite_a_b"),
+        ("block_tail", "suite_a_b"),
+        ("check_json", "suite_c"),
+        ("doctor_root", "suite_d_f"),
+        ("fmt_width", "suite_d_f"),
+        ("guarded_pin", "suite_g_i"),
+        ("integration_suite_membership", "suite_g_i"),
+        ("json_field", "suite_j_l"),
+        ("literal_pin", "suite_j_l"),
+        ("mcp_stdio", "suite_m"),
+        ("nested_owner", "suite_n_p"),
+        ("pilot_rank", "suite_n_p"),
+        ("quiet_mode", "suite_q_r"),
+        ("rust_macro", "suite_q_r"),
+        ("slice_pin", "suite_s_z"),
+        ("tier_boundary", "suite_s_z"),
+        ("zero_factor", "suite_s_z"),
+    ];
+    for (file, suite) in cases {
+        assert_eq!(suite_for(file), Some(suite), "{file}");
+    }
+    assert_eq!(suite_for(""), None);
+    assert_eq!(suite_for("9lives"), None);
+}
