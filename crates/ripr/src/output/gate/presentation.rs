@@ -183,6 +183,7 @@ fn snapshot_commands_for_verify(verify: &str) -> Option<(String, String)> {
         command(WORKFLOW_AFTER_SNAPSHOT_ARTIFACT),
     ))
 }
+
 /// The first line of the Markdown report.
 pub(crate) const GATE_DECISION_MARKDOWN_TITLE: &str = "# RIPR Gate Decision";
 
