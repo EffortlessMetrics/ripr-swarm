@@ -447,7 +447,10 @@ pub(crate) fn empty_enabled_languages_advisory(config: &RiprConfig, root: &Path)
     }
     let detected = language_detection::detect_languages_with_outcome(root).languages;
     let mut suggested: Vec<LanguageId> = Vec::new();
-    if detected.contains(&LanguageId::Rust) || crate::domain::enablement_tip_keeps_rust(root) {
+    // Never suggest an entry this binary would refuse.
+    let rust_found =
+        detected.contains(&LanguageId::Rust) || crate::domain::enablement_tip_keeps_rust(root);
+    if rust_found && LanguageId::Rust.is_available() {
         suggested.push(LanguageId::Rust);
     }
     for language in detected {
@@ -461,8 +464,14 @@ pub(crate) fn empty_enabled_languages_advisory(config: &RiprConfig, root: &Path)
             suggested.push(entry);
         }
     }
-    if suggested.is_empty() {
+    if suggested.is_empty() && LanguageId::Rust.is_available() {
         suggested.push(LanguageId::Rust);
+    }
+    if suggested.is_empty() {
+        return Some(
+            "`[languages] enabled` is empty in ripr.toml, so `ripr check` analyzes no file; list the languages to analyze or remove the `enabled` line to get the built-in detection"
+                .to_string(),
+        );
     }
     let names: Vec<&str> = suggested.iter().map(LanguageId::as_str).collect();
     let example = crate::domain::format_languages_enabled_toml(&names);

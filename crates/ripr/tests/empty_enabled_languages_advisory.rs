@@ -65,7 +65,16 @@ fn rust_repo(name: &str, config: Option<&str>) -> Result<Fixture, String> {
     for args in [
         &["init", "-q", "-b", "main"][..],
         &["add", "-A"][..],
-        &["commit", "-q", "-m", "init"][..],
+        &[
+            "-c",
+            "commit.gpgSign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ][..],
     ] {
         let (code, _) = run("git", &dir.0, args)?;
         if code != 0 {
