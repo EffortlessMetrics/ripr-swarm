@@ -50,9 +50,9 @@ fn branch(comparison: &str) -> String {
     format!("def f(level):\n    if {comparison}:\n        return 1\n    return 2\n")
 }
 
-const ENUM: &str = "from enum import Enum\n\n\nclass Unit(Enum):\n    A = 1\n    B = 2\n\n\ndef f(u):\n    if u is Unit.A:\n        return 1\n    return 2\n";
+const ENUM: &str = "from enum import Enum\n\n\nclass Unit(Enum):\n    ONE = 1\n    TWO = 2\n\n\ndef f(u):\n    if u is Unit.ONE:\n        return 1\n    return 2\n";
 
-const FLAGS: &str = "A, B, C = range(3)\n\n\ndef kind(x):\n    return A if isinstance(x, int) else B\n\n\ndef f(x):\n    k = kind(x)\n    if k is A:\n        return 1\n    return 2\n";
+const FLAGS: &str = "ONE, TWO, SIX = range(3)\n\n\ndef kind(x):\n    return ONE if isinstance(x, int) else TWO\n\n\ndef f(x):\n    k = kind(x)\n    if k is ONE:\n        return 1\n    return 2\n";
 
 #[test]
 fn one_shared_object_does_not_tell_identity_from_equality() -> Result<(), String> {
@@ -63,10 +63,13 @@ fn one_shared_object_does_not_tell_identity_from_equality() -> Result<(), String
         (branch("level is int"), "assert f(int) == 1"),
         (branch("level[0] is \"#\""), "assert f(\"#x\") == 1"),
         (branch("level[-1:] is \"\\n\""), "assert f(\"x\\n\") == 1"),
-        (ENUM.to_string(), "assert f(Unit.A) == 1"),
+        (ENUM.to_string(), "assert f(Unit.ONE) == 1"),
         (
-            ENUM.replace("    if u is Unit.A", "    A = Unit.A\n    if u is A"),
-            "assert f(Unit.A) == 1",
+            ENUM.replace(
+                "    if u is Unit.ONE",
+                "    ONE = Unit.ONE\n    if u is ONE",
+            ),
+            "assert f(Unit.ONE) == 1",
         ),
         (FLAGS.to_string(), "assert f(3) == 1"),
         (
@@ -101,8 +104,8 @@ fn an_equal_value_that_may_be_another_object_keeps_the_credit() -> Result<(), St
         (ENUM.replace("Enum", "IntEnum"), "assert f(1) == 1"),
         (
             ENUM.replace(
-                "    B = 2\n",
-                "    B = 2\n\n    def __eq__(self, other):\n        return self.value == other\n",
+                "    TWO = 2\n",
+                "    TWO = 2\n\n    def __eq__(self, other):\n        return self.value == other\n",
             ),
             "assert f(1) == 1",
         ),
@@ -112,7 +115,8 @@ fn an_equal_value_that_may_be_another_object_keeps_the_credit() -> Result<(), St
             "assert f(1000) == 1",
         ),
         (
-            "def f(a, b):\n    if a is b:\n        return 1\n    return 2\n".to_string(),
+            "def f(left, right):\n    if left is right:\n        return 1\n    return 2\n"
+                .to_string(),
             "assert f([1], [1]) == 1",
         ),
         (
@@ -135,9 +139,9 @@ fn a_run_that_fails_on_warnings_keeps_the_credit_of_a_literal() -> Result<(), St
     let literal = branch("level is \"build\"");
     let body = "assert f(\"build\") == 1";
     assert_eq!(classify_run(&literal, body, true)?, ExposureClass::Exposed);
-    // `is Unit.A` raises no warning.
+    // `is Unit.ONE` raises no warning.
     assert_eq!(
-        classify_run(ENUM, "assert f(Unit.A) == 1", true)?,
+        classify_run(ENUM, "assert f(Unit.ONE) == 1", true)?,
         ExposureClass::WeaklyExposed
     );
     Ok(())

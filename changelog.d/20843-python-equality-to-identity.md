@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: changing `==` to `is`, or `!=` to `is not`, no longer reads `exposed` from a test that passes the same object. `if level is "build":` answers like `if level == "build":` for `truncate("build")`, for a type, an `Enum` member, an `object()` sentinel or one character, so the test passes on both versions, and the finding now reads `weakly_exposed`. A computed string, `1000`, an `IntEnum`, two plain names, and a string or number under pytest's `filterwarnings = error` keep `exposed` (#20843).

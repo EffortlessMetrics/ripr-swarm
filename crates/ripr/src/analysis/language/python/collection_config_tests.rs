@@ -961,6 +961,59 @@ fn runxfail_in_addopts_keeps_an_xfail_table_unread() -> Result<(), String> {
     Ok(())
 }
 
+/// #20843: a `SyntaxWarning` fails the run only when the configuration turns
+/// warnings into errors, or is not read whole.
+#[test]
+fn a_configuration_that_may_fail_on_warnings_is_recorded_on_the_test() -> Result<(), String> {
+    let test_file = "tests/test_calc.py";
+    for (label, path, text, expected) in [
+        ("warn-none", "pytest.ini", "[pytest]\naddopts = -q\n", false),
+        (
+            "warn-ignore",
+            "pytest.ini",
+            "[pytest]\nfilterwarnings =\n    ignore::DeprecationWarning\n",
+            false,
+        ),
+        (
+            "warn-ini",
+            "pytest.ini",
+            "[pytest]\nfilterwarnings =\n    error\n    ignore::DeprecationWarning\n",
+            true,
+        ),
+        (
+            "warn-toml",
+            "pyproject.toml",
+            "[tool.pytest.ini_options]\nfilterwarnings = [\"error\", \"ignore:x:UserWarning\"]\n",
+            true,
+        ),
+        (
+            "warn-addopts",
+            "pytest.ini",
+            "[pytest]\naddopts = -W error\n",
+            true,
+        ),
+        (
+            "warn-override",
+            "pytest.ini",
+            "[pytest]\naddopts = -o filterwarnings=error\n",
+            true,
+        ),
+    ] {
+        let root = scratch(label)?;
+        write(&root, test_file, TEST_BODY)?;
+        write(&root, path, text)?;
+        let mut tests = extract_source_facts(Path::new(test_file), TEST_BODY).tests;
+        apply_collection_config(&mut tests, &HashMap::new(), &root);
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(!tests.is_empty(), "{label}");
+        assert!(
+            tests.iter().all(|test| test.warning_may_fail == expected),
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
 type PythonParametrizeCasesView = (Vec<String>, bool);
 
 /// The editor server refreshes on exactly the files this pass reads: a name
