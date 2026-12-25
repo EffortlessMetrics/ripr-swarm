@@ -6329,6 +6329,63 @@ fn a_changed_orphan_opted_in_as_production_like_stays_indexed() {
 }
 
 #[test]
+fn the_unreached_test_file_pass_stores_its_module_scans() -> Result<(), String> {
+    // #11613: the pass parsed every file that declares a module on every
+    // check. The next check finds each unchanged one in the stored bundle.
+    use crate::analysis::seam_cache::{RepoModuleTreeScanCache, module_tree_scan_key};
+    let root = std::env::temp_dir().join(format!(
+        "ripr-mention-scans-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos()
+    ));
+    let files = [
+        (
+            "Cargo.toml",
+            "[package]\nname = \"x\"\nversion = \"0.1.0\"\n",
+        ),
+        ("src/lib.rs", "mod a;\n"),
+        ("src/a.rs", "#[test]\nfn check() {}\n"),
+        // No target reaches these two, so only this pass reads them.
+        ("src/lost.rs", "mod gone;\n#[test]\nfn lost() {}\n"),
+        ("src/plain.rs", "#[test]\nfn plain() {}\n"),
+    ];
+    fs::create_dir_all(root.join("src")).map_err(|error| error.to_string())?;
+    for (path, text) in files {
+        fs::write(root.join(path), text).map_err(|error| error.to_string())?;
+    }
+    let loaded = files[1..]
+        .iter()
+        .map(|(path, text)| (PathBuf::from(path), text.as_bytes().to_vec()))
+        .collect::<Vec<_>>();
+    let kept = super::drop_unreached_test_files(
+        &root,
+        &crate::analysis::workspace::SourceRoleContext::empty(),
+        &[],
+        &[],
+        loaded,
+    );
+    let stored = RepoModuleTreeScanCache::at(&root).load();
+    let _ = fs::remove_dir_all(&root);
+    // Control: the pass read the declarations.
+    let kept = kept
+        .iter()
+        .map(|(path, _)| path.to_string_lossy().replace('\\', "/"))
+        .collect::<Vec<_>>();
+    assert_eq!(kept, ["src/lib.rs", "src/a.rs"]);
+    let (_, declares) = files[3];
+    assert_eq!(
+        stored.get(&module_tree_scan_key(declares)),
+        Some(&crate::analysis::syntax::rust_module_tree_scan(declares))
+    );
+    // A file that spells no module edge needs no scan and stores none.
+    assert_eq!(stored.get(&module_tree_scan_key(files[4].1)), None);
+    Ok(())
+}
+
+#[test]
 fn an_unreached_file_of_quickcheck_tests_drops() {
     // #6984 review: `#[quickcheck]` is a built-in test attribute that
     // never spells `test`. A file without any test attribute stays.
@@ -7589,8 +7646,9 @@ fn mention_read_fixture(count: usize) -> Vec<(PathBuf, Vec<u8>)> {
 fn parallel_mention_reads_equal_the_in_line_reads() {
     let loaded = mention_read_fixture(96);
     let files: Vec<&(PathBuf, Vec<u8>)> = loaded.iter().collect();
-    let in_line = super::read_file_mentions(&files, false);
-    assert_eq!(super::read_file_mentions(&files, true), in_line);
+    let root = Path::new("/nonexistent-ripr-root");
+    let in_line = super::read_file_mentions(root, &files, false);
+    assert_eq!(super::read_file_mentions(root, &files, true), in_line);
     assert_eq!(in_line.len(), 96);
     assert_eq!(in_line[0], super::FileMentions::default());
     assert_eq!(in_line[1].declared, ["child_1", "moved_1"]);
