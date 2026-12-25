@@ -32,7 +32,9 @@ impl Reading<'_> {
             return None;
         }
         operands.iter().try_fold(true, |alike, operand| {
-            let operand = parse_operand(&operand.text)?;
+            // A local's text is its initializer: the value before the owner ran.
+            let compared = operand.binding.as_deref().unwrap_or(&operand.text);
+            let operand = parse_operand(compared)?;
             let read = |version, names| self.eval(&operand, version, Scope::Owner(names), 0);
             let changed = read(Version::Current, &current)?;
             Some(alike && changed.same(&read(Version::Baseline, &baseline)?))

@@ -111,6 +111,34 @@ const ROWS: &[Row] = &[
         ["self.k *= 2", "self.k += 2"],
         "let mut c = C { k: 2, log: vec![] };\n        c.F();\n        assert_eq!(c.k, 4);\n        c.F();\n        assert_eq!(c.k, 6);",
     ),
+    (
+        Alike,
+        "(&mut self, n: u64)",
+        "self.log.push(@);",
+        ["n * 2", "n + 2"],
+        "let mut c = C { k: 0, log: vec![] };\n        c.F(2);\n        assert_eq!(c, C { k: 0, log: vec![4] });",
+    ),
+    (
+        Apart,
+        "(&mut self, n: u64)",
+        "self.log.push(@);",
+        ["n * 2", "n + 2"],
+        "let mut c = C { k: 0, log: vec![] };\n        c.F(5);\n        assert_eq!(c, C { k: 0, log: vec![7] });",
+    ),
+    (
+        Apart,
+        "(&mut self, n: u64)",
+        "self.log.push(@);",
+        ["n * 2", "n + 2"],
+        "let mut c = C { k: 0, log: vec![] };\n        c.F(5);\n        assert_eq!(C { k: 0, log: vec![7] }, c);",
+    ),
+    (
+        Apart,
+        "free (c: &mut C, n: u64)",
+        "c.log.push(@);",
+        ["n * 2", "n + 2"],
+        "let mut c = C { k: 0, log: vec![] };\n        F(&mut c, 5);\n        assert_eq!(c, C { k: 0, log: vec![7] });",
+    ),
 ];
 
 const TYPES: &str = "#[derive(Clone, Debug, PartialEq)]
