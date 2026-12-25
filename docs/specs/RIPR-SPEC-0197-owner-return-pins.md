@@ -6335,6 +6335,24 @@ helper whose parameter or return type differs from the owner's return type, an
 glob and a helper another module imports by name all keep `weakly_exposed`.
 The tests are `crates/ripr/tests/owner_pin_helper_wrapped_call.rs`.
 
+### An operator that is neutral at a zero state local (#20727)
+
+`idx * 64` and `idx / 64` agree when `idx` is 0. ripr compares the two
+versions at a test's literal inputs, but it cannot read a local that the owner
+binds from `self` (`let (idx, block) = self.blocks.iter().enumerate()...`). An
+exact pin there passes on both versions when the state gives 0, so it is not
+credited as `exposed`.
+
+This applies when the whole change is one operator, both operators agree at a
+zero operand, and that operand is such a local: the left operand of `*`, `/`
+and `%`, the right operand of `+` and `-`, and either operand of `<<` and `>>`.
+An operand that is zero when the local is zero counts too: a product with the
+local as a factor (`max - idx * 64`), or the local behind a cast. Any other
+operand keeps its earlier reading, including a literal, a parameter
+and a local the owner binds without `self`.
+
+The tests are `crates/ripr/tests/neutral_state_operand_pin.rs`.
+
 ### The operand reads a wrapper's result (#20202)
 
 `fn checkout(price: u32) -> u32 { discount(price) }` returns `discount`'s

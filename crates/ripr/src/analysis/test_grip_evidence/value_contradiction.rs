@@ -3614,6 +3614,7 @@ pub(in crate::analysis) use literal_range_input::{
     literal_range_call_may_pin, literal_range_operands_vary,
 };
 mod module_const_inline;
+mod neutral_operand;
 mod operand_change;
 mod owner_fold;
 mod row_argument;
@@ -3622,6 +3623,7 @@ mod tuple_guard;
 mod tuple_pair;
 mod zero_factor;
 pub(in crate::analysis) use branch_line::skipped_branch_change;
+pub(in crate::analysis) use neutral_operand::a_state_local_may_hide_the_operator;
 pub(in crate::analysis) use operand_change::{
     OperandFiles, asserted_operand_hides_change, rebinds_a_read_name,
 };

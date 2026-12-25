@@ -64,6 +64,8 @@ pub(in crate::analysis) use value_contradiction::{
 pub(in crate::analysis) use value_contradiction::FoldHelpers;
 use whole_value_field_pin::WholeValueFieldPin;
 
+pub(in crate::analysis) use value_contradiction::a_state_local_may_hide_the_operator;
+
 pub(in crate::analysis) use value_contradiction::{
     OperandFiles, asserted_operand_hides_change, rebinds_a_read_name,
 };
