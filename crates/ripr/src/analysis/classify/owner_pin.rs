@@ -17639,15 +17639,16 @@ thread_local! {
 /// without its `r#`. Read from the raw source, so it also holds words from
 /// comments and strings: a name that is absent is aliased and renamed to
 /// nowhere, a name that is present may be.
+///
+/// A probe being classified fills this memo, so the scan goes through
+/// [`map_scans`]: a nested fan-out there could steal a sibling probe that
+/// waits for the same memo (#8756).
 fn names_after_type_or_as(index: &RustIndex) -> BTreeSet<String> {
     let files: Vec<_> = index.files().values().collect();
-    files
-        .into_par_iter()
-        .map(|facts| identifiers_after_type_or_as(&facts.source))
-        .reduce(BTreeSet::new, |mut all, more| {
-            all.extend(more);
-            all
-        })
+    map_scans(&files, |facts| identifiers_after_type_or_as(&facts.source))
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 fn identifiers_after_type_or_as(source: &str) -> BTreeSet<String> {

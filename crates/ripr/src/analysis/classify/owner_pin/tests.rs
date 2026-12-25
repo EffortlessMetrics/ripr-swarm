@@ -16813,6 +16813,47 @@ fn a_guard_return_literal_beside_a_parameter_tail_reads_through_the_closed_subse
     ));
 }
 
+/// #11613: a probe on a classify worker may be the first to ask which names
+/// follow a `type` or an `as`. That scan fills a memo its siblings wait for,
+/// so it must not fan out over the pool (#8756), and it finds the same names.
+#[test]
+fn names_after_type_or_as_are_scanned_in_line_on_a_classify_worker() -> Result<(), String> {
+    let index_of = || {
+        let mut index = RustIndex::default();
+        for (path, source) in [
+            ("src/a.rs", "type Square = u8;\n"),
+            ("src/b.rs", "use crate::Line as Row;\n"),
+            ("src/c.rs", "pub struct Plain;\n"),
+        ] {
+            let path = PathBuf::from(path);
+            let facts = summarize_file(path.clone(), source.to_string());
+            index.insert_file_only(path, facts);
+        }
+        index
+    };
+    let ask = |index: &RustIndex| {
+        LAST_SCAN_FAN_OUT.with(|last| last.set(None));
+        let answers =
+            ["Square", "Row", "Plain"].map(|name| workspace_rebinds_type_name(name, index));
+        let names = index.call_identity_memos.names_after_type_or_as.get();
+        (
+            answers,
+            names.cloned(),
+            LAST_SCAN_FAN_OUT.with(std::cell::Cell::get),
+        )
+    };
+    let (answers, names, fanned_out) = ask(&index_of());
+    assert_eq!(answers, [true, true, false]);
+    assert_eq!(fanned_out, Some(true), "off the pool the scan may fan out");
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let on_worker = pool.install(|| ask(&index_of()));
+    assert_eq!(on_worker, (answers, names, Some(false)));
+    Ok(())
+}
+
 /// #11613: a method name can be defined on hundreds of types, and each asks
 /// whether its type's name is aliased. One pass over the files answers for a
 /// name that follows no `type` or `as`; the rest read each file as before.
