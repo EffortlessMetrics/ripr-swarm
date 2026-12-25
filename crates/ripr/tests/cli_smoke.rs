@@ -23925,7 +23925,7 @@ fn python_mixed_boundary_calls_do_not_invent_a_missing_discriminator() -> Result
             ),
             (
                 "tests/test_pricing.py",
-                "from pricing import eligible\n\ndef test_off():\n    assert eligible(5) == True\n\ndef test_unknown():\n    value = int(\"3\")\n    assert eligible(value) == True\n",
+                "from pricing import eligible\n\ndef test_off():\n    assert eligible(5) == True\n\ndef test_unknown():\n    value = int(\"3\", 10)\n    assert eligible(value) == True\n",
             ),
         ],
         (

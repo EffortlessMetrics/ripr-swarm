@@ -1,10 +1,10 @@
-//! Runs a function on the calls its tests make, once per version (#21137).
+//! Runs a function on the calls its tests make, once per version (#21049).
 //!
 //! `text = value.strip()` and then `if len(text) <= 3:` compares nothing the
 //! call spells, so no textual rule ties `assert label(" abc ") == "short"` to
 //! it. This module is a small interpreter: it runs the owner's straight-line
 //! code, `if` statements and expressions over plain values, and [`witness`]
-//! gives it a test's calls.
+//! asks which assertion passes on only one of the two versions.
 //!
 //! Everything outside the model is `None`: a loop, a comprehension, `try`,
 //! `with`, `raise`, an attribute, an import, a write to anything but a local
@@ -19,11 +19,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 mod builtins;
 mod equal_answers;
+mod shared;
 mod telling_input;
 mod witness;
 
 pub(super) use equal_answers::equal_answers;
-pub(super) use witness::WitnessSite;
+pub(super) use witness::{WitnessSite, separating_assertion};
 
 /// Expressions and statements one version may run for one test.
 const STEP_LIMIT: usize = 20_000;
@@ -223,6 +224,8 @@ struct Module<'a> {
     /// Names the module binds once, to an expression.
     constants: BTreeMap<&'a str, &'a Expr>,
     names: ModuleBindingFacts,
+    /// Names whose list or dict the module may change after defining it.
+    changeable: BTreeSet<String>,
 }
 
 impl<'a> Module<'a> {
@@ -258,6 +261,7 @@ impl<'a> Module<'a> {
         Self {
             functions,
             constants,
+            changeable: shared::changeable_names(body, &names),
             names,
         }
     }
@@ -281,10 +285,14 @@ struct Run<'m, 'a> {
     /// The constants, functions and built-ins read so far; the caller asks
     /// whether a test changes one.
     read: BTreeSet<String>,
+    /// The ones of these that hold a list or dict.
+    changeable: BTreeSet<String>,
+    /// In a test's run, the changed function.
+    subject: Option<witness::Subject<'m, 'a>>,
 }
 
 impl<'m, 'a> Run<'m, 'a> {
-    fn new(module: &'m Module<'a>) -> Self {
+    fn new(module: &'m Module<'a>, subject: Option<witness::Subject<'m, 'a>>) -> Self {
         Self {
             module,
             steps: 0,
@@ -292,6 +300,8 @@ impl<'m, 'a> Run<'m, 'a> {
             nesting: 0,
             copied: 0,
             read: BTreeSet::new(),
+            changeable: BTreeSet::new(),
+            subject,
         }
     }
 
@@ -459,9 +469,14 @@ impl<'m, 'a> Run<'m, 'a> {
                 let constant = *self.module.constants.get(name)?;
                 self.read.insert(name.to_string());
                 let value = self.value(constant, &Names::new())?;
-                // Any code may change a module's list or dict after its definition.
-                if value.holds_container() {
+                if shared::holds_changeable(&value) {
                     return None;
+                }
+                if shared::is_changeable(&value) {
+                    if self.module.changeable.contains(name) {
+                        return None;
+                    }
+                    self.changeable.insert(name.to_string());
                 }
                 Some(value)
             }
@@ -607,11 +622,31 @@ impl<'m, 'a> Run<'m, 'a> {
     }
 
     fn call_expression(&mut self, call: &ast::ExprCall, names: &Names) -> Option<Value> {
+        if let Some(subject) = self.subject
+            && subject.is_called(call, names)
+        {
+            let positional = self.values(&call.args, names)?;
+            let keywords = self.keywords(call, names)?;
+            let (value, read, changeable) = subject.answer(positional, keywords)?;
+            self.read.extend(read);
+            self.changeable.extend(changeable);
+            return Some(value);
+        }
         match call.func.as_ref() {
             Expr::Name(name) => {
                 let name = name.id.as_str();
                 if names.contains_key(name) {
                     return None;
+                }
+                if name == "isinstance" && self.module.names.unbound(name) {
+                    let [value, kinds] = call.args.as_slice() else {
+                        return None;
+                    };
+                    if !call.keywords.is_empty() {
+                        return None;
+                    }
+                    let value = self.value(value, names)?;
+                    return self.is_instance(&value, kinds, names).map(Value::Bool);
                 }
                 let arguments = self.values(&call.args, names)?;
                 if self.module.functions.contains_key(name) {
@@ -629,6 +664,37 @@ impl<'m, 'a> Run<'m, 'a> {
                 let receiver = self.value(&method.value, names)?;
                 let arguments = self.values(&call.args, names)?;
                 builtins::method(&receiver, method.attr.as_str(), &arguments)
+            }
+            _ => None,
+        }
+    }
+
+    /// `isinstance(value, kinds)` for the built-in types.
+    fn is_instance(&self, value: &Value, kinds: &Expr, names: &Names) -> Option<bool> {
+        match kinds {
+            Expr::Tuple(kinds) => {
+                let mut any = false;
+                for kind in &kinds.elts {
+                    any |= self.is_instance(value, kind, names)?;
+                }
+                Some(any)
+            }
+            Expr::Name(kind) => {
+                let kind = kind.id.as_str();
+                if names.contains_key(kind) || !self.module.names.unbound(kind) {
+                    return None;
+                }
+                Some(match kind {
+                    "str" => matches!(value, Value::Str(_)),
+                    "int" => matches!(value, Value::Int(_) | Value::Bool(_)),
+                    "bool" => matches!(value, Value::Bool(_)),
+                    "float" => matches!(value, Value::Float(_)),
+                    "list" => matches!(value, Value::List(_)),
+                    "tuple" => matches!(value, Value::Tuple(_)),
+                    "dict" => matches!(value, Value::Dict(_)),
+                    "bytes" | "set" | "complex" => false,
+                    _ => return None,
+                })
             }
             _ => None,
         }

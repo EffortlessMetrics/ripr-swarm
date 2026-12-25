@@ -1,22 +1,36 @@
-//! How a test calls the changed function, and both versions of its module.
+//! Finds an assertion that passes on one version of a function and fails on
+//! the other (#21049).
 //!
-//! A call counts as the function's only under a name or a module that the test
-//! imports from the function's own file, and only where nothing but the test's
-//! body and its literal parametrize rows decides what the call is given.
+//! The test's own statements run twice, once with calls of the function
+//! answered by its old text and once by its new text. An `==`, `is` or
+//! `assertEqual` counts when one side has the same value both times and the
+//! other side equals it exactly once: what the test states is one version's
+//! result, so a wrong reading of the function would have to agree with what
+//! the test's author wrote down. Reading stops at the first statement that
+//! could leave the test, so every assertion it finds runs with its test.
 
 use super::super::module_parse::parse_module_shared;
+use super::super::owner_result_field::dedent;
+use super::super::owners_tests::import_source_module;
 use super::super::related_tests::{
-    import_source_module_matches_owner, module_name_identifies_owner_for, owner_import_modules_for,
+    PythonRelatedCandidate, PythonRelationKind, import_source_module_matches_owner,
+    module_name_identifies_owner_for, owner_import_modules_for,
 };
 use super::super::test_activation::has_activation_control;
-use super::super::{PythonImport, PythonOwner, PythonTest};
-use super::{BTreeSet, Module, Names, Run, Value};
+use super::super::{PythonFramework, PythonImport, PythonOwner, PythonTest};
+use super::{BTreeSet, Module, Names, Run, Value, bind, builtins};
+use crate::analysis::stable_path_text;
 use crate::domain::OwnerKind;
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use std::path::Path;
 
 /// Files longer than this are not run.
 const MAX_SOURCE: usize = 400_000;
+/// Parametrized rows and assertions read per finding.
+const MAX_ROWS: usize = 64;
+const MAX_ASSERTIONS: usize = 200;
+/// The longest value a message shows.
+const SHOWN: usize = 60;
 
 /// Calls of the owner in a test, answered by one version of its module.
 #[derive(Clone, Copy)]
@@ -46,15 +60,16 @@ impl<'m, 'a> Subject<'m, 'a> {
         }
     }
 
-    /// The result and the module's names the call read.
+    /// The result, the module's names the call read, and the ones of these
+    /// that hold a list or dict.
     pub(super) fn answer(
         &self,
         positional: Vec<Value>,
         keywords: Vec<(String, Value)>,
-    ) -> Option<(Value, BTreeSet<String>)> {
-        let mut run = Run::new(self.module);
+    ) -> Option<(Value, BTreeSet<String>, BTreeSet<String>)> {
+        let mut run = Run::new(self.module, None);
         let value = run.call(self.owner, positional, keywords)?;
-        Some((value, run.read))
+        Some((value, run.read, run.changeable))
     }
 }
 
@@ -100,6 +115,26 @@ pub(super) fn with_versions<R>(
         return None;
     }
     read(&old, &new)
+}
+
+/// The sentence that names an assertion only one version passes.
+pub(in super::super) fn separating_assertion(
+    owner: &PythonOwner,
+    site: WitnessSite<'_>,
+    candidates: &[PythonRelatedCandidate<'_>],
+) -> Option<String> {
+    with_versions(owner, site, |old, new| {
+        candidates
+            .iter()
+            .filter(|candidate| {
+                candidate.forwarder.is_none()
+                    && matches!(
+                        candidate.relation,
+                        PythonRelationKind::SyntacticCall | PythonRelationKind::ImportAliasCall
+                    )
+            })
+            .find_map(|candidate| in_test(owner, candidate.test, old, new))
+    })
 }
 
 /// How a test spells the changed function.
@@ -214,6 +249,97 @@ pub(super) fn may_replace(test: &PythonTest, name: &str) -> bool {
         || test.imports.iter().any(|import| import.alias == name)
 }
 
+fn in_test(
+    owner: &PythonOwner,
+    test: &PythonTest,
+    old: &Module<'_>,
+    new: &Module<'_>,
+) -> Option<String> {
+    let spelled = spellings(owner, test)?;
+    let body_text = dedent(&test.body_text);
+    let parsed = parse_module_shared(&test.file, &body_text).ok()?;
+    let Mod::Module(module) = parsed.as_ref() else {
+        return None;
+    };
+    let [Stmt::FunctionDef(function)] = module.body.as_slice() else {
+        return None;
+    };
+    let nothing = Module::read("", &[]);
+    rows(test, MAX_ROWS).into_iter().find_map(|row| {
+        let watch = |module| {
+            let mut watcher = Watcher {
+                run: Run::new(&nothing, Some(spelled.subject(owner, module))),
+                unittest: test.framework == PythonFramework::Unittest,
+                body_text: &body_text,
+                owner,
+                file: &test.file,
+                unread: BTreeSet::new(),
+                seen: Vec::new(),
+            };
+            watcher.block(&function.body, &mut row.clone());
+            watcher
+        };
+        let (before, after) = (watch(old), watch(new));
+        // Something may give a name the reading used another value.
+        if before
+            .run
+            .read
+            .union(&after.run.read)
+            .any(|name| may_replace(test, name))
+        {
+            return None;
+        }
+        // A list or dict can also be changed in place, by code of the test's
+        // file or of a `conftest.py`.
+        if before
+            .run
+            .changeable
+            .union(&after.run.changeable)
+            .any(|name| {
+                test.constant_rebinding.setup_may_change(name) || test.body_text.contains(name)
+            })
+        {
+            return None;
+        }
+        // A test that fails whichever version runs tells nothing apart.
+        let fails = |watcher: &Watcher<'_, '_, '_>| {
+            watcher
+                .seen
+                .iter()
+                .flatten()
+                .any(|seen| passes(seen) == Some(false))
+        };
+        if fails(&before) && fails(&after) {
+            return None;
+        }
+        before
+            .seen
+            .iter()
+            .zip(&after.seen)
+            .find_map(|(before, after)| {
+                let (line, old, new) = separated(before.as_ref()?, after.as_ref()?)?;
+                let line = test.line.checked_add(line)?.checked_sub(1)?;
+                // The extractor has to know the assertion too.
+                test.assertions
+                    .iter()
+                    .any(|known| known.line == line)
+                    .then(|| {
+                        let place = format!(
+                            "The exact assertion at {}:{line} tells the two versions of `{}` apart",
+                            stable_path_text(&test.file),
+                            owner.name
+                        );
+                        match old.zip(new) {
+                            Some((old, new)) => format!(
+                                "{place}: `{old}` with the old line and `{new}` with the new one."
+                            ),
+                            None => format!("{place}."),
+                        }
+                    })
+            })
+    })
+}
+
 /// What an import of the owner gives its alias.
 #[derive(Clone, Copy, PartialEq)]
 enum Binds {
@@ -258,5 +384,278 @@ fn literal(text: &str, nothing: &Module<'_>) -> Option<Value> {
     let [Stmt::Expr(expression)] = module.body.as_slice() else {
         return None;
     };
-    Run::new(nothing).value(&expression.value, &Names::new())
+    Run::new(nothing, None).value(&expression.value, &Names::new())
+}
+
+/// How an assertion compares.
+#[derive(Clone, Copy, PartialEq)]
+enum Check {
+    Equal,
+    Identical,
+}
+
+/// A check with its left and right side.
+type Sides = (Check, Value, Value);
+
+/// The two sides of one assertion that ran.
+struct Seen {
+    /// Counted from the test's first line.
+    line: usize,
+    check: Check,
+    left: Value,
+    right: Value,
+}
+
+struct Watcher<'m, 'a, 't> {
+    run: Run<'m, 'a>,
+    unittest: bool,
+    body_text: &'t str,
+    owner: &'t PythonOwner,
+    /// The test's file.
+    file: &'t Path,
+    /// Names the test bound to something that is not read.
+    unread: BTreeSet<String>,
+    /// One entry per assertion that ran; `None` for one that is not read.
+    seen: Vec<Option<Seen>>,
+}
+
+impl Watcher<'_, '_, '_> {
+    /// The value of `expression`, unless it reads a name the test gave
+    /// something that is not read.
+    fn value(&mut self, expression: &Expr, names: &Names) -> Option<Value> {
+        let mut known = true;
+        super::walk_expr(expression, &mut |part| {
+            if let Expr::Name(name) = part {
+                known &=
+                    names.contains_key(name.id.as_str()) || !self.unread.contains(name.id.as_str());
+            }
+        });
+        if known {
+            self.run.value(expression, names)
+        } else {
+            None
+        }
+    }
+
+    /// An import in the test, which has to load the owner for calls through
+    /// it to be read.
+    fn imported(&mut self, alias: &ast::Alias, source_module: String) {
+        let bound = alias.asname.as_ref().unwrap_or(&alias.name).to_string();
+        let import = PythonImport {
+            imported: alias.name.to_string(),
+            alias: bound.clone(),
+            source_module,
+        };
+        if binds(&import, self.owner, self.file).is_none() {
+            self.unread.insert(bound);
+        }
+    }
+
+    /// Drops the names `target` binds.
+    fn forget(&mut self, target: &Expr, names: &mut Names) -> Option<()> {
+        match target {
+            Expr::Name(name) => {
+                names.remove(name.id.as_str());
+                self.unread.insert(name.id.to_string());
+                Some(())
+            }
+            Expr::Tuple(tuple) => tuple
+                .elts
+                .iter()
+                .try_for_each(|target| self.forget(target, names)),
+            _ => None,
+        }
+    }
+
+    /// `None` at the first statement that may leave the test.
+    fn block(&mut self, body: &[Stmt], names: &mut Names) -> Option<()> {
+        for statement in body {
+            if self.seen.len() >= MAX_ASSERTIONS {
+                return None;
+            }
+            match statement {
+                Stmt::Assert(assertion) => {
+                    let sides = self.condition(&assertion.test, names);
+                    self.saw(statement, sides);
+                }
+                Stmt::Expr(expression) => match expression.value.as_ref() {
+                    Expr::Constant(_) => {}
+                    Expr::Call(call) => {
+                        let sides = self.unittest_call(call, names)?;
+                        self.saw(statement, sides);
+                    }
+                    _ => return None,
+                },
+                Stmt::Assign(assign) => {
+                    let value = self.value(&assign.value, names);
+                    if value.is_none() && !self.stays(&assign.value, names) {
+                        return None;
+                    }
+                    for target in &assign.targets {
+                        let bound = value
+                            .clone()
+                            .is_some_and(|value| bind(target, value, names).is_some());
+                        if !bound {
+                            self.forget(target, names)?;
+                        }
+                    }
+                }
+                Stmt::For(each) if each.orelse.is_empty() => {
+                    let (Value::List(items) | Value::Tuple(items)) =
+                        self.value(&each.iter, names)?
+                    else {
+                        return None;
+                    };
+                    for item in items.into_iter().take(MAX_ROWS) {
+                        bind(&each.target, item, names)?;
+                        self.block(&each.body, names)?;
+                    }
+                }
+                Stmt::Import(import) => {
+                    for alias in &import.names {
+                        self.imported(alias, String::new());
+                    }
+                }
+                Stmt::ImportFrom(import) => {
+                    let module = import_source_module(self.file, import);
+                    for alias in &import.names {
+                        self.imported(alias, module.clone());
+                    }
+                }
+                Stmt::Pass(_) => {}
+                _ => return None,
+            }
+        }
+        Some(())
+    }
+
+    fn saw(&mut self, statement: &Stmt, sides: Option<Sides>) {
+        let line = line_at(self.body_text, usize::from(statement.range().start()));
+        self.seen
+            .push(sides.zip(line).map(|((check, left, right), line)| Seen {
+                line,
+                check,
+                left,
+                right,
+            }));
+    }
+
+    /// Whether an unread `expression` still returns to the test: it calls
+    /// nothing but the changed function.
+    fn stays(&self, expression: &Expr, names: &Names) -> bool {
+        let mut stays = true;
+        super::walk_expr(expression, &mut |part| {
+            if let Expr::Call(call) = part {
+                stays &= !matches!(call.func.as_ref(), Expr::Name(name)
+                    if self.unread.contains(name.id.as_str()))
+                    && self
+                        .run
+                        .subject
+                        .is_some_and(|subject| subject.is_called(call, names));
+            }
+        });
+        stays
+    }
+
+    /// The sides of `a == b` and `a is b`, or a boolean result and the one
+    /// that passes.
+    fn condition(&mut self, test: &Expr, names: &Names) -> Option<Sides> {
+        match test {
+            Expr::Compare(compare) => {
+                let ([op], [right]) = (compare.ops.as_slice(), compare.comparators.as_slice())
+                else {
+                    return None;
+                };
+                let check = match op {
+                    ast::CmpOp::Eq => Check::Equal,
+                    ast::CmpOp::Is => Check::Identical,
+                    _ => return None,
+                };
+                Some((
+                    check,
+                    self.value(&compare.left, names)?,
+                    self.value(right, names)?,
+                ))
+            }
+            Expr::UnaryOp(unary) if matches!(unary.op, ast::UnaryOp::Not) => {
+                self.boolean(&unary.operand, names, false)
+            }
+            other => self.boolean(other, names, true),
+        }
+    }
+
+    /// A call or a local that gives `True` or `False`.
+    fn boolean(&mut self, of: &Expr, names: &Names, passes: bool) -> Option<Sides> {
+        if !matches!(of, Expr::Call(_) | Expr::Name(_)) {
+            return None;
+        }
+        match self.value(of, names)? {
+            value @ Value::Bool(_) => Some((Check::Identical, value, Value::Bool(passes))),
+            _ => None,
+        }
+    }
+
+    /// `self.assertEqual(a, b)` and its kind. The outer `None` is a call that
+    /// may leave the test.
+    fn unittest_call(&mut self, call: &ast::ExprCall, names: &Names) -> Option<Option<Sides>> {
+        let Expr::Attribute(method) = call.func.as_ref() else {
+            return None;
+        };
+        let on_self = matches!(method.value.as_ref(), Expr::Name(name)
+            if name.id.as_str() == "self" && !names.contains_key("self"));
+        let method = method.attr.as_str();
+        if !self.unittest || !on_self || !method.starts_with("assert") {
+            return None;
+        }
+        let mut read = || match (method, call.args.as_slice()) {
+            ("assertEqual" | "assertEquals", [left, right] | [left, right, _]) => Some((
+                Check::Equal,
+                self.value(left, names)?,
+                self.value(right, names)?,
+            )),
+            ("assertIs", [left, right] | [left, right, _]) => Some((
+                Check::Identical,
+                self.value(left, names)?,
+                self.value(right, names)?,
+            )),
+            ("assertIsNone", [of] | [of, _]) => {
+                Some((Check::Identical, self.value(of, names)?, Value::None))
+            }
+            ("assertTrue", [of] | [of, _]) => self.boolean(of, names, true),
+            ("assertFalse", [of] | [of, _]) => self.boolean(of, names, false),
+            _ => None,
+        };
+        Some(read())
+    }
+}
+
+fn passes(seen: &Seen) -> Option<bool> {
+    let op = match seen.check {
+        Check::Equal => ast::CmpOp::Eq,
+        Check::Identical => ast::CmpOp::Is,
+    };
+    builtins::compare(&op, &seen.left, &seen.right)
+}
+
+type Shown = (usize, Option<String>, Option<String>);
+
+/// The assertion's line and both observed values, when it passes on exactly
+/// one version and one side is the same on both.
+fn separated(before: &Seen, after: &Seen) -> Option<Shown> {
+    if before.line != after.line || before.check != after.check {
+        return None;
+    }
+    if passes(before)? == passes(after)? {
+        return None;
+    }
+    let (old, new) = match (
+        before.left.equals(&after.left)?,
+        before.right.equals(&after.right)?,
+    ) {
+        (false, true) => (&before.left, &after.left),
+        (true, false) => (&before.right, &after.right),
+        _ => return None,
+    };
+    let shown = |value: &Value| value.repr().filter(|text| text.len() <= SHOWN);
+    Some((before.line, shown(old), shown(new)))
 }

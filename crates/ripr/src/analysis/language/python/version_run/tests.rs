@@ -65,19 +65,38 @@ const EXPRESSIONS: &[(&str, &str)] = &[
     ("min(3, 1, 2)", "1"),
     ("max([1, 3, 2])", "3"),
     ("sum([1, 2, 3])", "6"),
+    ("sorted([3, 1, 2])", "[1, 2, 3]"),
     (r#"list("ab")"#, "['a', 'b']"),
     ("tuple([1, 2])", "(1, 2)"),
+    (r#"any([0, "", 3])"#, "True"),
+    ("all([])", "True"),
+    ("isinstance(True, int)", "True"),
+    (r#"isinstance("a", (int, str))"#, "True"),
     (r#""aB c".lower()"#, "'ab c'"),
     (r#""aB".upper()"#, "'AB'"),
+    (r#""hELLO wORLD".capitalize()"#, "'Hello world'"),
     (r#"" a ".strip()"#, "'a'"),
+    (r#""xxaxx".strip("x")"#, "'a'"),
+    (r#""xxaxx".lstrip("x")"#, "'axx'"),
+    (r#""abc".removeprefix("ab")"#, "'c'"),
+    (r#""abc".removesuffix("bc")"#, "'a'"),
+    (r#""abc".startswith(("x", "ab"))"#, "True"),
     (r#""abc".endswith("bc")"#, "True"),
     (r#""a-b-c".replace("-", "")"#, "'abc'"),
     (r#"" a  b ".split()"#, "['a', 'b']"),
     (r#""a,b,,c".split(",")"#, "['a', 'b', '', 'c']"),
     (r#""a,b,c".split(",", 1)"#, "['a', 'b,c']"),
+    (r#""a:b:c".partition(":")"#, "('a', ':', 'b:c')"),
+    (r#""a:b:c".rpartition(":")"#, "('a:b', ':', 'c')"),
+    (r#""abc".rpartition(":")"#, "('', '', 'abc')"),
     (r#""-".join(["a", "b"])"#, "'a-b'"),
+    (r#""abcabc".find("c")"#, "2"),
+    (r#""abcabc".rfind("c")"#, "5"),
+    (r#""abc".find("z")"#, "-1"),
+    (r#""banana".count("an")"#, "2"),
     (r#""12".isdigit()"#, "True"),
     (r#""".isalpha()"#, "False"),
+    (r#""7".zfill(3)"#, "'007'"),
     (r#"{"a": 1}.get("b")"#, "None"),
     (r#"{"a": 1}.get("b", 2)"#, "2"),
     (r#"f"{1 + 1}-{'x'}""#, "'2-x'"),
@@ -163,7 +182,9 @@ fn answer(body: &str) -> Option<String> {
         return None;
     };
     let module = Module::read(&source, &tree.body);
-    Run::new(&module).call("f", Vec::new(), Vec::new())?.repr()
+    Run::new(&module, None)
+        .call("f", Vec::new(), Vec::new())?
+        .repr()
 }
 
 fn wrong<'r>(rows: impl IntoIterator<Item = (String, Option<&'r str>)>) -> Vec<String> {

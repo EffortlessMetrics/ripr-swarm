@@ -253,6 +253,19 @@ pub(super) fn function(name: &str, arguments: &[Value]) -> Option<Value> {
             }
             Some(total)
         }
+        ("sorted", [Value::List(items) | Value::Tuple(items)]) => {
+            let mut sorted: Vec<Value> = Vec::new();
+            for item in items {
+                let mut at = sorted.len();
+                for (position, known) in sorted.iter().enumerate() {
+                    if order(item, known)?.is_lt() {
+                        at = at.min(position);
+                    }
+                }
+                sorted.insert(at, item.clone());
+            }
+            Some(Value::List(sorted))
+        }
         ("list", [Value::List(items) | Value::Tuple(items)]) => Some(Value::List(items.clone())),
         ("tuple", [Value::List(items) | Value::Tuple(items)]) => Some(Value::Tuple(items.clone())),
         ("list", [Value::Str(text)]) => Some(Value::List(
@@ -260,6 +273,13 @@ pub(super) fn function(name: &str, arguments: &[Value]) -> Option<Value> {
                 .map(|letter| Value::Str(letter.to_string()))
                 .collect(),
         )),
+        ("any" | "all", [Value::List(items) | Value::Tuple(items)]) => {
+            Some(Value::Bool(if name == "any" {
+                items.iter().any(Value::truth)
+            } else {
+                items.iter().all(Value::truth)
+            }))
+        }
         _ => None,
     }
 }
@@ -312,11 +332,45 @@ pub(super) fn method(receiver: &Value, name: &str, arguments: &[Value]) -> Optio
     match (name, arguments) {
         ("lower" | "casefold", []) => string(&text.to_ascii_lowercase()),
         ("upper", []) => string(&text.to_ascii_uppercase()),
+        ("capitalize", []) => {
+            let lower = text.to_ascii_lowercase();
+            let (first, rest) = lower.split_at_checked(1).unwrap_or(("", ""));
+            string(&format!("{}{rest}", first.to_ascii_uppercase()))
+        }
         ("strip", []) => string(text.trim_matches(SPACE)),
         ("lstrip", []) => string(text.trim_start_matches(SPACE)),
         ("rstrip", []) => string(text.trim_end_matches(SPACE)),
-        ("startswith", [Value::Str(part)]) => Some(Value::Bool(text.starts_with(part.as_str()))),
-        ("endswith", [Value::Str(part)]) => Some(Value::Bool(text.ends_with(part.as_str()))),
+        ("strip" | "lstrip" | "rstrip", [Value::Str(set)]) => {
+            let set: Vec<char> = set.chars().collect();
+            string(match name {
+                "strip" => text.trim_matches(set.as_slice()),
+                "lstrip" => text.trim_start_matches(set.as_slice()),
+                _ => text.trim_end_matches(set.as_slice()),
+            })
+        }
+        ("removeprefix", [Value::Str(part)]) => {
+            string(text.strip_prefix(part.as_str()).unwrap_or(text))
+        }
+        ("removesuffix", [Value::Str(part)]) => {
+            string(text.strip_suffix(part.as_str()).unwrap_or(text))
+        }
+        ("startswith" | "endswith", [parts]) => {
+            let matches = |part: &Value| match part {
+                Value::Str(part) if name == "startswith" => Some(text.starts_with(part.as_str())),
+                Value::Str(part) => Some(text.ends_with(part.as_str())),
+                _ => None,
+            };
+            match parts {
+                Value::Tuple(parts) => {
+                    let mut any = false;
+                    for part in parts {
+                        any |= matches(part)?;
+                    }
+                    Some(Value::Bool(any))
+                }
+                part => matches(part).map(Value::Bool),
+            }
+        }
         ("replace", [Value::Str(old), Value::Str(new)]) => {
             // `"".replace("", x)` puts `x` between the characters.
             (!old.is_empty() && text.len().checked_mul(new.len().max(1))? <= MAX_SIZE)
@@ -336,6 +390,23 @@ pub(super) fn method(receiver: &Value, name: &str, arguments: &[Value]) -> Optio
             let parts = usize::try_from(*most).ok()?.checked_add(1)?;
             strings(text.splitn(parts, at.as_str()).collect())
         }
+        ("partition" | "rpartition", [Value::Str(at)]) if !at.is_empty() => {
+            let found = if name == "partition" {
+                text.split_once(at.as_str())
+            } else {
+                text.rsplit_once(at.as_str())
+            };
+            let (left, middle, right) = match found {
+                Some((left, right)) => (left, at.as_str(), right),
+                None if name == "partition" => (text.as_str(), "", ""),
+                None => ("", "", text.as_str()),
+            };
+            Some(Value::Tuple(
+                [left, middle, right]
+                    .map(|part| Value::Str(part.to_string()))
+                    .to_vec(),
+            ))
+        }
         ("join", [Value::List(items) | Value::Tuple(items)]) => {
             let parts = items
                 .iter()
@@ -346,9 +417,27 @@ pub(super) fn method(receiver: &Value, name: &str, arguments: &[Value]) -> Optio
                 .collect::<Option<Vec<_>>>()?;
             Some(Value::Str(parts.join(text)))
         }
+        ("find" | "rfind", [Value::Str(part)]) => {
+            let found = if name == "find" {
+                text.find(part.as_str())
+            } else {
+                text.rfind(part.as_str())
+            };
+            match found {
+                Some(at) => length(at),
+                None => Some(Value::Int(-1)),
+            }
+        }
+        ("count", [Value::Str(part)]) if !part.is_empty() => {
+            length(text.matches(part.as_str()).count())
+        }
         ("isdigit" | "isdecimal" | "isnumeric", []) => kind(u8::is_ascii_digit),
         ("isalpha", []) => kind(u8::is_ascii_alphabetic),
         ("isalnum", []) => kind(u8::is_ascii_alphanumeric),
+        ("zfill", [Value::Int(width)]) if !text.starts_with(['-', '+']) => {
+            let width = usize::try_from(*width).ok()?;
+            (width <= MAX_SIZE).then(|| Value::Str(format!("{text:0>width$}")))
+        }
         _ => None,
     }
 }

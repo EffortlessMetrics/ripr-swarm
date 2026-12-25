@@ -3308,9 +3308,12 @@ mutant calibrates the rule; ripr reports only the static shape.
 
     The function's assignments, `if` statements and expressions over numbers,
     ASCII text, lists, tuples and dicts are run, with calls of plain functions of
-    its module. The credit stays when any call, argument or statement is not read
-    (a loop of the function, a list or dict of its module, a method, an imported
-    call), when the function may be reached another way (a
+    its module. A module's list or dict is read only when each other mention of
+    its name there reads it (`X[i]`, `len(X)`, `a in X`, `for a in X`) and neither
+    the test file nor a `conftest.py` on its path names it, as code or as text.
+    One inside another list, tuple or dict is not read. The credit stays when any
+    call, argument or statement is not read (a loop of the function, a method, an
+    imported call), when the function may be reached another way (a
     helper, a fixture, a module-level call, another function of its module), when
     a test may replace a name the function reads, and when a test could tell
     equal values apart: `2` and `2.0` are one value only to `==`, and a list and
@@ -3318,6 +3321,21 @@ mutant calibrates the rule; ripr reports only the static shape.
     a comparison on every integer (`x >= 3` made `x > 2`) follows the pinned-bound
     rule of RIPR-SPEC-0028 instead. The tests are
     `crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs`.
+
+38. **An assertion that only one version passes is credited** (#21049). The
+    evaluation of rule 37 also reads the other way. When a one-line edit of a
+    module-level, undecorated function would stay `weakly_exposed` although an
+    assertion on its result reaches it, the finding becomes `exposed`, with every
+    stage yes, when one `assert` of `==`, `is` or a bare truth value, or one
+    `assertEqual`, `assertIs`, `assertIsNone`, `assertTrue` or `assertFalse`,
+    holds for exactly one version while its other side has the same value on both.
+    So after `text = value.strip()`, `assert f(" abc ") == "short"` is credited
+    for `len(text) <= 3` made `len(text) < 3`, and `f(" ab ")` is not. The test's
+    statements are read in order, through literal locals, parametrize rows and
+    `for` over a literal table, up to the first one that may leave the test; a
+    name the test binds to something unread has no value. The finding names the
+    assertion and both results. The tests are
+    `crates/ripr/tests/python_computed_value_21049.rs`.
 
 ### Verdict ladder
 
