@@ -1718,7 +1718,7 @@ exit 66
         // first attempt times out. The first attempt has to finish its
         // analysis and be checked inside that time. With a 3 s budget and a
         // 1.5 s start, a host with four busy processes missed it on every run
-        // (#21003). The exporter's own 8 s safety exit still bounds a broken
+        // (#21233). The exporter's own 8 s safety exit still bounds a broken
         // timeout.
         write(
             &config,
