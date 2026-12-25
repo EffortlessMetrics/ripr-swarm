@@ -390,3 +390,33 @@ fn a_new_case_label_is_unknown_only_when_a_test_names_it() -> Result<(), String>
         Err(format!("named {named}, not named {unnamed}"))
     }
 }
+
+/// A list no test fills never enters the loop, whichever way its header is
+/// written, so a line of its body is a gap. A filled one runs the line.
+#[test]
+fn an_empty_list_enters_no_kind_of_loop() -> Result<(), String> {
+    let mut misses = Vec::new();
+    for header in [
+        "for (const value of values) {",
+        "for (let i = 0; i < values.length; i++) {\n    const value = values[i];",
+        "for (let i = 0, of = () => { log(i); return values[i]; }; i < values.length; i++) {\n    const value = of();",
+        "for (const { value } of values.map((value) => ({ value }))) {",
+        "for (const value of values.filter((one) => { return one > 0; })) {",
+    ] {
+        let new = NEW.replace("for (const value of values) {", header);
+        for (assertion, expected) in [
+            ("expect(runs([], 5)).toEqual([]);", "weakly_exposed"),
+            (WHOLE, "infection_unknown"),
+        ] {
+            let class = class_of(OLD, &new, assertion, "if (last ===")?;
+            if class != expected {
+                misses.push(format!("{header}: {assertion}: {class}"));
+            }
+        }
+    }
+    if misses.is_empty() {
+        Ok(())
+    } else {
+        Err(misses.join("; "))
+    }
+}

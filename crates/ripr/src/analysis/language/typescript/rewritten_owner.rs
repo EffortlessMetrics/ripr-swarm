@@ -336,7 +336,9 @@ fn runs_whenever_called(masked: &str, offset: usize) -> Option<bool> {
     }
     // What stands in front of each block that is open at the line. The braces
     // the line starts with belong to the block it closes.
-    let mut open: Vec<&str> = Vec::new();
+    // A `;`, a pattern or a callback inside `for (..)` is part of that header.
+    let mut open: Vec<(&str, usize, usize)> = Vec::new();
+    let mut parens = 0usize;
     let before: usize = masked
         .split_inclusive('\n')
         .take(offset)
@@ -348,11 +350,34 @@ fn runs_whenever_called(masked: &str, offset: usize) -> Option<bool> {
     let mut from = 0usize;
     for (at, ch) in masked.get(..end).unwrap_or_default().char_indices() {
         match ch {
-            '{' => open.push(masked.get(from..at).unwrap_or_default().trim()),
-            '}' => {
-                open.pop();
+            '{' => {
+                let header = masked.get(from..at).unwrap_or_default().trim();
+                open.push((header, from, parens));
+                parens = 0;
             }
-            ';' => {}
+            '}' => {
+                let Some((header, start, outer)) = open.pop() else {
+                    from = at + 1;
+                    continue;
+                };
+                parens = outer;
+                let in_header = ["for", "while", "if", "else", "switch"]
+                    .contains(&header.split(|ch| !is_word(ch)).next().unwrap_or_default());
+                let is_pattern = !header.ends_with("=>") && !header.ends_with(')');
+                if outer > 0 && (in_header || is_pattern) {
+                    from = start;
+                    continue;
+                }
+            }
+            '(' => {
+                parens += 1;
+                continue;
+            }
+            ')' => {
+                parens = parens.saturating_sub(1);
+                continue;
+            }
+            ';' if parens == 0 => {}
             _ => continue,
         }
         from = at + 1;
@@ -360,7 +385,7 @@ fn runs_whenever_called(masked: &str, offset: usize) -> Option<bool> {
     let is_label = |text: &str| text.starts_with("case ") || text.starts_with("default");
     // The first block is the body of the owner itself.
     let blocks = open.get(1..).unwrap_or_default();
-    let conditional = blocks.iter().any(|header| {
+    let conditional = blocks.iter().any(|(header, ..)| {
         if_condition(header).is_some()
             || header.starts_with("else")
             || header.starts_with("catch")
@@ -368,7 +393,7 @@ fn runs_whenever_called(masked: &str, offset: usize) -> Option<bool> {
             || (header.starts_with("switch") && !is_label(line))
     });
     (!conditional).then(|| {
-        blocks.iter().any(|header| {
+        blocks.iter().any(|(header, ..)| {
             header.ends_with("=>")
                 || header
                     .split(|ch| !is_word(ch))
