@@ -533,8 +533,11 @@ fn wrong_shape_config_values_say_what_to_write() -> Result<(), String> {
     for (config, reason, next) in CONFIGS {
         std::fs::write(dir.join("ripr.toml"), config)
             .map_err(|error| format!("write ripr.toml: {error}"))?;
+        // `--root .` pins the scratch directory: cargo points TMPDIR at
+        // target/, so an untyped root would widen to this repository's
+        // workspace and validate its ripr.toml instead (#20508).
         let validate = ripr_in(&dir)
-            .args(["config", "validate"])
+            .args(["config", "validate", "--root", "."])
             .env("GIT_CEILING_DIRECTORIES", &ceiling)
             .output()
             .map_err(|error| format!("run ripr config validate: {error}"))?;
