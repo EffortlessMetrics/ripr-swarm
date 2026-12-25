@@ -2546,6 +2546,7 @@ fn a_reported_gap_reads_judged_policy_omissions_as_evaluated_and_nothing_else() 
         reported_gap_absence_not_evaluated_reason(
             &PreparedAnalysisScope::new(Some(scope)),
             "src/a.rs",
+            12,
         )
     };
     let judged = scope(|_| {});
@@ -2571,8 +2572,12 @@ fn a_reported_gap_reads_judged_policy_omissions_as_evaluated_and_nothing_else() 
     }
     assert!(reported(&undisclosed).is_some());
     assert!(
-        reported_gap_absence_not_evaluated_reason(&PreparedAnalysisScope::new(None), "src/a.rs")
-            .is_some()
+        reported_gap_absence_not_evaluated_reason(
+            &PreparedAnalysisScope::new(None),
+            "src/a.rs",
+            12
+        )
+        .is_some()
     );
 }
 
@@ -2614,4 +2619,65 @@ fn baseline_causal_subject_reads_the_gate_decision_producer_subject() {
         super::baseline_causal_subject(root, Err(&unreadable)),
         fallback
     );
+}
+
+/// #20321: an unjudged seam holds a comment unless the scope lists the
+/// comment's line in a fully judged changed function. A baseline entry keeps
+/// refusing on the count whatever the list says.
+#[test]
+fn an_unjudged_seam_elsewhere_releases_only_a_line_in_a_fully_judged_function() {
+    let scope = |functions: Value| {
+        json!({
+            "scope": "diff_scoped_changed_files",
+            "cap_omitted_seams": 0,
+            "omitted_by_policy": 2,
+            "static_limited_omitted_seams": 1,
+            "changed_files": ["src/a.rs"],
+            "changed_production_files": ["src/a.rs"],
+            "fully_judged_changed_functions": functions
+        })
+    };
+    let reason = |scope: &Value, line: u64| {
+        reported_gap_absence_not_evaluated_reason(
+            &PreparedAnalysisScope::new(Some(scope)),
+            "src/a.rs",
+            line,
+        )
+    };
+    let listed = scope(json!([
+        {"file": "src/a.rs", "owner": "f", "start_line": 10, "end_line": 20}
+    ]));
+    for line in [10, 15, 20] {
+        assert_eq!(reason(&listed, line), None, "{line}");
+    }
+    for line in [0, 9, 21] {
+        assert!(reason(&listed, line).is_some(), "{line}");
+    }
+    assert!(
+        absence_not_evaluated_reason(&PreparedAnalysisScope::new(Some(&listed)), Some("src/a.rs"))
+            .is_some()
+    );
+    for functions in [
+        json!([]),
+        json!("src/a.rs"),
+        json!([{"file": "src/b.rs", "owner": "f", "start_line": 10, "end_line": 20}]),
+        json!([{"file": "src/a.rs", "owner": "f", "start_line": 10}]),
+        json!([{"file": "src/a.rs", "owner": "f", "start_line": 0, "end_line": 20}]),
+        json!([{"file": "src/a.rs", "owner": "f", "start_line": "10", "end_line": 20}]),
+    ] {
+        let scope = scope(functions);
+        assert!(reason(&scope, 15).is_some(), "{scope}");
+    }
+    // The list answers only the static-limited count.
+    for (key, value) in [
+        ("static_limited_omitted_seams", json!("1")),
+        ("cap_omitted_seams", json!(1)),
+        ("unevaluated_seams", json!(1)),
+        ("budget_stopped_seams", json!(1)),
+        ("parser_declined_files", json!(["src/a.rs"])),
+    ] {
+        let mut scope = listed.clone();
+        scope[key] = value;
+        assert!(reason(&scope, 15).is_some(), "{key}");
+    }
 }

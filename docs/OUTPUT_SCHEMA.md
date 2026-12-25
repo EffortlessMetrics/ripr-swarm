@@ -11895,6 +11895,12 @@ Field contract:
   changed line and no retention overflow happened; the PR summary comment and
   job-summary headline then do not call the list incomplete), the optional `static_limited_omitted_seams` (present only when
   nonzero; #14082) counts the static-limitation part of `omitted_by_policy`,
+  the optional `fully_judged_changed_functions` (present only beside that
+  count; #20321) lists the changed production functions, each as `file`,
+  `owner`, `start_line` and `end_line`, whose span holds none of those seams
+  and overlaps no function that holds one, so the inline-comment plan can tell
+  whether an unjudged seam may sit in a comment's own function (a missing list
+  establishes nothing),
   the optional `strongly_gripped_omitted_seams` (present only when nonzero;
   #18050) counts its `strongly_gripped` part, which ripr evaluated and which
   baseline diff therefore does not count as dropped,
@@ -12250,8 +12256,9 @@ Field contract:
   `dedupe_key` or its path, line and side, and the guidance `analysis_scope`
   lets absence be read as resolved for the comment's file (the baseline
   delta's rule in its form for a reported gap: `cap_omitted_seams` disclosed
-  as 0, `omitted_by_policy` disclosed, no `static_limited_omitted_seams`,
-  `unevaluated_seams` or `budget_stopped_seams`, the file in
+  as 0, `omitted_by_policy` disclosed, no `unevaluated_seams` or
+  `budget_stopped_seams`, either no `static_limited_omitted_seams` or the
+  comment's line inside a `fully_judged_changed_functions` entry, the file in
   `changed_production_files` and neither parser-declined nor absent);
   otherwise the comment stays a `delete`. A comment already rewritten (`resolved: true` in the
   existing-comment metadata, set when the comment's last line is the

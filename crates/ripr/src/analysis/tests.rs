@@ -1010,6 +1010,15 @@ pub fn unrelated() -> i32 {
         owners_at(&ownership.enclosing_owners, 10),
         vec!["unrelated"]
     );
+    // #20321: each entry carries its function's whole span, not the changed
+    // line alone.
+    let mut spans = ownership
+        .enclosing_owners
+        .iter()
+        .map(|owner| (owner.line, owner.owner_lines))
+        .collect::<Vec<_>>();
+    spans.sort_unstable();
+    assert_eq!(spans, vec![(4, (2, 7)), (4, (3, 5)), (10, (9, 11))]);
     Ok(())
 }
 
