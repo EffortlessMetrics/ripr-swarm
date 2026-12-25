@@ -2018,12 +2018,23 @@ fn unconfirmed_reach_severity_agrees_across_human_json_github_and_sarif() -> Res
     assert_eq!(json_severity(&unconfirmed.id).as_deref(), Some("note"));
 
     let github = render_check_with_config(&output, &OutputFormat::Github, &config)?;
-    assert!(
-        github.contains("::warning file=src/lib.rs,line=10"),
+    // The annotation path is repo-root-relative, so match on its tail.
+    let annotation_level = |location: &str| {
+        github
+            .lines()
+            .find(|line| line.contains(location))
+            .and_then(|line| line.strip_prefix("::"))
+            .and_then(|line| line.split_once(' '))
+            .map(|(level, _)| level.to_string())
+    };
+    assert_eq!(
+        annotation_level("src/lib.rs,line=10").as_deref(),
+        Some("warning"),
         "{github}"
     );
-    assert!(
-        github.contains("::notice file=src/other.rs,line=20"),
+    assert_eq!(
+        annotation_level("src/other.rs,line=20").as_deref(),
+        Some("notice"),
         "{github}"
     );
 
@@ -2039,7 +2050,9 @@ fn unconfirmed_reach_severity_agrees_across_human_json_github_and_sarif() -> Res
             .into_iter()
             .flatten()
             .find(|result| {
-                result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == uri
+                result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+                    .as_str()
+                    .is_some_and(|found| found.ends_with(uri))
             })
             .and_then(|result| result["level"].as_str())
             .map(str::to_string)
