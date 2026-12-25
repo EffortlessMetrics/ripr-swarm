@@ -2943,6 +2943,19 @@ prove its condition costs an abstention or a gap, never a credit.
    function is another scalar literal. The limits of item 6 on kept state,
    loops and imported calls hold for a negated condition. A callback inside
    the owner, a generator and a `.rejects` assertion are refused.
+8. **Text only one version writes (#NNNNN).** A line that was added or
+   deleted, or replaced in an edit that items 5 to 7 do not read, writes a
+   literal piece of text on every run of the line (`text += "; HttpOnly";`).
+   A strict equality assertion on the owner's whole result whose expected
+   literal holds that text credits the line, under the conditions item 5 puts
+   on the text and on the test. An added line is read in the new module and a
+   deleted line in the old one. The changed lines of the other version, in
+   every changed file that is not a test, must not hold the text, quote a word
+   of it of three letters or more, load a module, or use a name the module
+   imports: each may mean that the edit only moved the text. A row that also
+   starts an `if`, a loop, a `switch`, a `case` or a function is refused, and
+   so is a piece inside `?:`, `&&`, `||` or `??`, because one test shows only
+   one way. An added condition keeps its own reading.
 
 **Rule 16. Playwright Test specs of pure functions (#9434, #9651, #9652).** A spec
 that imports `expect` and `test` from `@playwright/test` reads like its

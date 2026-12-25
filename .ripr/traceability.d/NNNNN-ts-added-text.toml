@@ -1,0 +1,20 @@
+# Registers the added and deleted text tests and fixtures (#NNNNN) under RIPR-SPEC-0243 and the honesty corpus (RIPR-SPEC-0108).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/one_side_text_tests.rs::a_line_that_writes_new_text_is_credited_by_the_test_that_expects_it",
+  "crates/ripr/src/analysis/language/typescript/tests/one_side_text_tests.rs::the_added_condition_keeps_its_own_reading",
+  "crates/ripr/src/analysis/language/typescript/tests/one_side_text_tests.rs::text_that_can_come_from_elsewhere_is_not_credited",
+  "crates/ripr/src/analysis/language/typescript/tests/one_side_text_tests.rs::text_a_changed_line_of_another_module_held_is_not_credited",
+]
+fixtures = [
+  "fixtures/typescript_added_text_expected",
+  "fixtures/typescript_added_text_inlined",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_added_text_expected",
+  "fixtures/typescript_added_text_inlined",
+]

@@ -15,8 +15,9 @@
 //!
 //! The text must be written whenever the line runs. A line that also decides
 //! something (`if (x) return "one";`, `a ? "one" : b`) is refused, because one
-//! test shows only one way. So is text that the other side spells in part
-//! (`attr("HttpOnly")`), since the edit may have only moved it.
+//! test shows only one way. So is text of which the other side quotes a word
+//! (`attr("HttpOnly")`), since the edit may have only moved it, and every text
+//! when the other side uses an imported name, which may have supplied it.
 
 use super::*;
 use crate::analysis::diff::ChangedFile;
@@ -27,8 +28,88 @@ const MIN_WORD: usize = 3;
 /// Every added and every removed line of the given files, in lower case.
 #[derive(Debug, Default)]
 pub(crate) struct ChangedText {
-    added: String,
-    removed: String,
+    added: SideText,
+    removed: SideText,
+}
+
+/// The changed lines of one side.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SideText {
+    lines: String,
+    /// What the lines hold between quotes or backticks.
+    quoted: String,
+}
+
+impl SideText {
+    fn push(&mut self, line: &str) {
+        let line = line.to_lowercase();
+        // A whole `case "low":` row compares its text and writes none.
+        let label = line.trim().starts_with("case ") && line.trim().ends_with(':');
+        let mut open = None;
+        for c in line.chars().filter(|_| !label) {
+            match open {
+                Some(quote) if quote == c => {
+                    open = None;
+                    self.quoted.push('\n');
+                }
+                Some(_) => self.quoted.push(c),
+                None if matches!(c, '"' | '\'' | '`') => open = Some(c),
+                None => {}
+            }
+        }
+        self.quoted.push('\n');
+        self.lines.push_str(&line);
+        self.lines.push('\n');
+    }
+
+    /// Whether the side holds the text, or quotes a word of it.
+    fn knows(&self, text: &str) -> bool {
+        let text = text.to_lowercase();
+        self.lines.contains(&text)
+            || text
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|word| word.chars().count() >= MIN_WORD)
+                .any(|word| self.quoted.contains(word))
+    }
+
+    /// Whether the side loads a module or uses a name in `imported`: another
+    /// module may have written the text there.
+    fn asks_another_module(&self, imported: &str) -> bool {
+        let loads =
+            |line: &str| line.trim_start().starts_with("import") || line.contains("require(");
+        let imported: Vec<&str> = words(imported)
+            .filter(|word| !SYNTAX_WORDS.contains(word))
+            .collect();
+        self.lines.lines().any(loads) || words(&self.lines).any(|word| imported.contains(&word))
+    }
+}
+
+/// The words of an import row that name nothing.
+const SYNTAX_WORDS: [&str; 7] = ["import", "type", "as", "const", "let", "var", "require"];
+
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+        .filter(|word| !word.is_empty())
+}
+
+/// What the module names on its import rows, in lower case like the changed
+/// lines: everything before the module path.
+fn imported_names(program: &oxc_ast::ast::Program<'_>, source: &str) -> String {
+    let mut names = String::new();
+    for statement in &program.body {
+        let span = statement.span();
+        let Some(text) = source.get(span.start as usize..span.end as usize) else {
+            continue;
+        };
+        if matches!(statement, Statement::ImportDeclaration(_))
+            || matches!(statement, Statement::VariableDeclaration(_)) && text.contains("require(")
+        {
+            let path = text.find(['"', '\'']).unwrap_or(text.len());
+            names.push_str(&text[..path].to_lowercase().replace(" from ", " "));
+            names.push(' ');
+        }
+    }
+    names
 }
 
 impl ChangedText {
@@ -40,19 +121,18 @@ impl ChangedText {
                 (&mut text.removed, &changed.removed_lines),
             ] {
                 for line in lines {
-                    side.push_str(&line.text.to_lowercase());
-                    side.push('\n');
+                    side.push(&line.text);
                 }
             }
         }
         text
     }
 
-    pub(crate) fn added(&self) -> &str {
+    pub(crate) fn added(&self) -> &SideText {
         &self.added
     }
 
-    pub(crate) fn removed(&self) -> &str {
+    pub(crate) fn removed(&self) -> &SideText {
         &self.removed
     }
 }
@@ -71,7 +151,7 @@ pub(in super::super) fn observer(
     owner: &TypeScriptOwner,
     (line, text): (usize, &str),
     source: &str,
-    other_side: &str,
+    other_side: &SideText,
     candidates: &[TypeScriptRelatedCandidate<'_>],
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
@@ -105,17 +185,20 @@ pub(in super::super) fn written_texts(
     source: &str,
     line: usize,
     text: &str,
-    other_side: &str,
+    other_side: &SideText,
 ) -> Option<Vec<String>> {
     let (start, current) = row(source, line)?;
     if current != text.trim() {
         return None;
     }
     let end = start + current.len();
-    let other_side = other_side.to_string();
+    let other_side = other_side.clone();
     parse_on_worker(file, source, move |file, source, allocator| {
         let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
         if parsed.panicked || !parsed.errors.is_empty() {
+            return None;
+        }
+        if other_side.asks_another_module(&imported_names(&parsed.program, source)) {
             return None;
         }
         let mut texts = Texts::default();
@@ -142,7 +225,7 @@ pub(in super::super) fn written_texts(
             })
             .filter_map(|piece| {
                 let text = source.get(piece.start as usize..piece.end as usize)?;
-                (only_literal(&texts, source, text, *piece) && unknown_to(&other_side, text))
+                (only_literal(&texts, source, text, *piece) && !other_side.knows(text))
                     .then(|| text.to_string())
             })
             .collect();
@@ -150,16 +233,6 @@ pub(in super::super) fn written_texts(
     })
     .ok()
     .flatten()
-}
-
-/// Neither the text nor any word of it stands on the other side.
-fn unknown_to(other_side: &str, text: &str) -> bool {
-    let text = text.to_lowercase();
-    !other_side.contains(&text)
-        && text
-            .split(|c: char| !c.is_alphanumeric())
-            .filter(|word| word.chars().count() >= MIN_WORD)
-            .all(|word| !other_side.contains(word))
 }
 
 /// Where the module chooses between values, and whether the row starts a

@@ -22790,6 +22790,7 @@ mod nullish_chain_tests;
 mod object_key_change_tests;
 mod object_row_callback_comment_tests;
 mod object_row_tests;
+mod one_side_text_tests;
 mod oracle_disclosure_tests;
 mod out_dir_specifier_tests;
 mod overloaded_method_factory_tests;
