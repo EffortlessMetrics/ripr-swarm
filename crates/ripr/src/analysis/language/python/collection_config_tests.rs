@@ -523,6 +523,85 @@ fn testpaths_and_ignore_options_withhold_credit() -> Result<(), String> {
     )
 }
 
+/// Every row but the made-up options was run with pytest: the credited rows run the test, the
+/// withheld rows leave it out or stop with a usage error (#20399).
+#[test]
+fn a_path_in_addopts_is_a_collection_root() -> Result<(), String> {
+    let files = |addopts: &str| {
+        [
+            ("pytest.ini", format!("[pytest]\naddopts = {addopts}\n")),
+            ("tests/test_calc.py", TEST_BODY.to_string()),
+            (
+                "other/test_other.py",
+                "def test_o():\n    pass\n".to_string(),
+            ),
+        ]
+    };
+    for addopts in [
+        "tests/",
+        "tests",
+        "./tests",
+        ".",
+        "tests/test_calc.py",
+        "other tests",
+        "--strict-markers --maxfail 1 tests/",
+        "--maxfail=1 --no-header tests",
+        "-ra -q -m \"not slow\" tests",
+        "-xvs tests/",
+        "--cov other tests",
+        "--cov other",
+        "--tb short",
+    ] {
+        let files = files(addopts);
+        let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+        assert_credited(&addopts.replace('/', "-"), &files)?;
+    }
+    for (addopts, control) in [
+        ("other", "pytest.collection(addopts path)"),
+        ("-q other/", "pytest.collection(addopts path)"),
+        ("--maxfail 1 other", "pytest.collection(addopts path)"),
+        ("other/test_other.py", "pytest.collection(addopts path)"),
+        ("tests missing", "pytest.collection(unevaluated config)"),
+        (
+            "tests/test_calc.py::test_other",
+            "pytest.collection(unevaluated config)",
+        ),
+        // Which option owns the path is not known.
+        (
+            "--plugin-option tests/",
+            "pytest.collection(unevaluated config)",
+        ),
+        ("-Z tests/", "pytest.collection(unevaluated config)"),
+    ] {
+        let files = files(addopts);
+        let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+        assert_withheld(&addopts.replace('/', "-"), &files, control)?;
+    }
+    // A path in `addopts` replaces `testpaths`, whichever way they differ.
+    assert_credited(
+        "over-testpaths",
+        &[
+            (
+                "pytest.ini",
+                "[pytest]\ntestpaths = other\naddopts = tests\n",
+            ),
+            ("tests/test_calc.py", TEST_BODY),
+        ],
+    )?;
+    assert_withheld(
+        "under-testpaths",
+        &[
+            (
+                "pytest.ini",
+                "[pytest]\ntestpaths = tests\naddopts = other\n",
+            ),
+            ("tests/test_calc.py", TEST_BODY),
+            ("other/test_other.py", "def test_o():\n    pass\n"),
+        ],
+        "pytest.collection(addopts path)",
+    )
+}
+
 #[test]
 fn norecursedirs_trailing_slash_names_the_directory() -> Result<(), String> {
     let ini = "[pytest]\nnorecursedirs = .git build .env/ env/ .pyenv/ .tmp/ .eggs/ venv/\n";

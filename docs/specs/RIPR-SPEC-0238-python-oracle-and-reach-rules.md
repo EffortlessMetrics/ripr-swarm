@@ -2475,6 +2475,12 @@ mutant calibrates the rule; ripr reports only the static shape.
     class, an unparsable or unreadable file, `-o`, `-c` or `--rootdir` in
     `addopts`) withholds credit for its scope. The detailed report directs the
     reader to check collection with `python -m pytest --collect-only -q`.
+    A path in `addopts` is where collection starts, in place of `testpaths`
+    (#20399): a test file under one of the paths is collected and any other is
+    not. A word counts as a path when it comes first, or follows a flag, an
+    inline value or a value that a listed option takes (`--maxfail 1 tests/`).
+    A path-like word after an option the adapter does not know, a node id
+    (`test_a.py::test_b`) and a path that does not exist withhold credit.
     With no `python_files` option, the module's own name decides (#20122):
     pytest selects `test_*.py` and `*_test.py`, and unittest also selects a
     class in `test*.py` or a package's `__init__.py`, unless every base of
