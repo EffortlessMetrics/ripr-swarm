@@ -3226,3 +3226,42 @@ fn a_call_with_equal_arguments_does_not_expose_swapped_format_arguments() -> Res
     }
     Ok(())
 }
+
+/// #21459: a `format!` that another macro's arguments hold defines no
+/// `format`, so it does not stop the reading. A `macro_rules!` does.
+#[test]
+fn a_format_call_inside_an_assertion_keeps_the_reading_of_equal_arguments() -> Result<(), String> {
+    let f = "pub fn f(a: i32, n: i32) -> String {\n    format!(\"{a}-{n}\")\n}\n";
+    let other = "pub fn other(x: i32) -> String {\n    x.to_string()\n}\n";
+    let pinned = "use invisible::{f, other};\n\n#[test]\nfn pinned() {\n    assert_eq!(f(0, 0), \"0-0\");\n}\n";
+    let beside = "#[test]\nfn unrelated() {\n    let x = 3;\n    assert_eq!(other(x), format!(\"{x}\"));\n}\n";
+    let unit = format!("#[cfg(test)]\nmod tests {{\n    use super::other;\n    {beside}}}\n");
+    let own = "macro_rules! format {\n    ($($part:tt)*) => { String::new() };\n}\n";
+    for (lib, test, expected) in [
+        (
+            format!("{f}{other}"),
+            format!("{pinned}\n{beside}"),
+            StageState::Weak,
+        ),
+        (
+            format!("{f}{other}{unit}"),
+            pinned.to_string(),
+            StageState::Weak,
+        ),
+        (
+            format!("{own}{f}{other}"),
+            pinned.to_string(),
+            StageState::Yes,
+        ),
+    ] {
+        let line = if lib.starts_with(own) { 5 } else { 2 };
+        let findings = findings_at(&lib, line, "    format!(\"{n}-{a}\")", &test)?;
+        let state = findings
+            .iter()
+            .find(|finding| finding.probe.family == ripr::domain::ProbeFamily::ReturnValue)
+            .map(|finding| finding.ripr.infect.state.clone())
+            .ok_or_else(|| format!("premise: a return finding: {findings:?}"))?;
+        assert_eq!(state, expected, "{lib}{test}");
+    }
+    Ok(())
+}

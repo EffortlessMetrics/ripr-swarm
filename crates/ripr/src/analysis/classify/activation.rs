@@ -7942,6 +7942,18 @@ pub(in crate::analysis) fn macro_names_rebound_for<'a>(
     names_rebound_sites(index, names, true).reach_any(index, tests)
 }
 
+/// #21459: whether an item of the workspace itself binds one of `names`: a
+/// `macro_rules!`, an import, a glob or a `#[macro_use]`. A name that only
+/// stands in the arguments of another macro, as in
+/// `assert_eq!(label(x), format!("{x}"))`, binds nothing, and a reading that
+/// withholds credit must not stand down for such a line.
+pub(super) fn macro_names_bound_by_an_item(
+    index: &crate::analysis::rust_index::RustIndex,
+    names: &[&str],
+) -> bool {
+    names_rebound_sites(index, names, true).anywhere
+}
+
 /// Whether an unread macro expansion could bind one of the assertion macros
 /// but reaches none of `tests`, so the owner-value pin looks past it
 /// ([`macro_names_rebound_for`]).

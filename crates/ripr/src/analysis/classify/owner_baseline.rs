@@ -106,7 +106,7 @@ pub(in crate::analysis) fn sole_line_owner_baseline(
             Some(index),
             &|name| unchanged_constant(name, owner, changed, index),
         )?)
-    } else if super::activation::macro_names_rebound(index, &["format"]) {
+    } else if super::activation::macro_names_bound_by_an_item(index, &["format"]) {
         return None;
     } else {
         OwnerBaseline::AgreeingFormat(format_agrees_at_every_call(
