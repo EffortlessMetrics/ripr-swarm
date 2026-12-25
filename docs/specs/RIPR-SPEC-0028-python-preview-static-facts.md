@@ -173,24 +173,28 @@ or decorator that names it (`monkeypatch.setattr(sys, ..)`,
 `patch.dict(os.environ, ..)`), or an attribute or item write
 (`sys.platform = ..`). A write after the guard, in one `if` arm only, in an
 `except` handler, or in a `with` item whose block has ended does not count; a
-write in a loop, `try` or `with` body, in both arms of an `if`, or in one arm
-whose other arm returns, skips, raises or calls `pytest.fail`, does.
+write in a loop, `try` or `with` body, in both arms of an `if`, in one arm
+whose other arm returns, skips, raises or calls `pytest.fail`, or in an arm
+chosen by something the test supplies, does. So does the write that fills in a
+key its own `if` found missing (`if "K" not in os.environ:`).
 `setenv`/`delenv`, `os.environ["K"] = ..`, `os.environ.pop("K")`,
 `.setdefault("K", ..)`, `.update({"K": ..})`, `monkeypatch.setitem(os.environ,
 "K", ..)` and `patch.dict(os.environ, {"K": ..})` set only their literal key
 `K`, which a later `os.environ.get("K")`, `os.getenv("K")`, `os.environ["K"]` or
 `"K" in os.environ` reads; a key the write does not name as a literal sets any
-key, and a read whose key the reader cannot name counts as set once any key is.
+key, and a read whose key the reader cannot name, or any other use of `os` but
+`os.name`, counts as set once any key is.
 An exiting branch asserts first only when the assertion's block cannot
 swallow it: a `with` body counts under `pytest.raises`-style blocks, `open`, the
 `mock.patch` family, `tempfile` handles, `warnings.catch_warnings`, and calls
 whose method name is `open`, `at_level`, `disabled`, `subTest` or `freeze_time`
-(`path.open(..)`, `caplog.at_level(..)`, `capsys.disabled()`), and not under
+(`path.open(..)`, `caplog.at_level(..)`, `capsys.disabled()`), or
+`monkeypatch.context()`, and not under
 `contextlib.suppress` or any other context manager, which may swallow it. An
 assertion under `contextlib.suppress` of `AssertionError`, `Exception`,
-`BaseException` or an exception it cannot name, or in a `try` with a bare
-`except:` or a handler catching one of these (alone or in a tuple) that neither
-raises, asserts nor calls `pytest.fail`, outside the guard does not keep the
+`BaseException` or an argument that is not a plain name, or in a `try` with a
+bare `except:` or a handler catching one of these three (alone or in a tuple)
+that only passes, returns, skips or prints, outside the guard does not keep the
 test active. An arm of an `if`/`else` chain asserts only when an assertion
 (including `raise AssertionError` and `pytest.fail`) runs on every path through
 it: one nested under another outside condition counts only when that `if`

@@ -417,7 +417,7 @@ fn function_with(params: &str, body: &str) -> String {
 /// #19466: shapes the #18189 reading let through. Each is a guard nothing
 /// in the test sets before it runs, so the test alone does not credit the
 /// edit.
-const MISSED_GUARDS: [(&str, &str, &str, &str); 20] = [
+const MISSED_GUARDS: [(&str, &str, &str, &str); 24] = [
     // 1. A write after the guard does not set what the guard reads.
     (
         "monkeypatch",
@@ -552,6 +552,34 @@ const MISSED_GUARDS: [(&str, &str, &str, &str); 20] = [
         GUARDED_ASSERTIONS,
         "os.environ.get(\"CI\")",
     ),
+    // Publication review: an assertion that a block inside the guard
+    // swallows is still one the guard can keep from running.
+    (
+        "",
+        "    if os.environ.get(\"RUN_SLOW\"):\n        with contextlib.suppress(AssertionError):\n            assert is_adult(18) is True",
+        GUARDED_ASSERTIONS,
+        "os.environ.get(\"RUN_SLOW\")",
+    ),
+    (
+        "",
+        "    if os.environ.get(\"RUN_SLOW\"):\n        try:\n            assert is_adult(18) is True\n        except AssertionError as error:\n            tools.fail(str(error))",
+        GUARDED_ASSERTIONS,
+        "os.environ.get(\"RUN_SLOW\")",
+    ),
+    // ... a write that only runs when the key is there does not fill it in,
+    // nor does one under a condition on another key.
+    (
+        "monkeypatch",
+        "    if \"RUN_SLOW\" in os.environ:\n        monkeypatch.setenv(\"RUN_SLOW\", \"1\")\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "not os.environ.get(\"RUN_SLOW\")",
+    ),
+    (
+        "monkeypatch",
+        "    if \"CI\" not in os.environ:\n        monkeypatch.setenv(\"RUN_SLOW\", \"1\")\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "not os.environ.get(\"RUN_SLOW\")",
+    ),
 ];
 
 #[test]
@@ -567,6 +595,34 @@ fn a_guard_the_test_sets_too_late_or_elsewhere_stays_a_guard() -> Result<(), Str
             ExposureClass::StaticUnknown,
             "{params}: {body}"
         );
+    }
+    Ok(())
+}
+
+/// The key a test sets is its own however the file imports `os`.
+#[test]
+fn an_environment_key_is_read_through_every_import_of_os() -> Result<(), String> {
+    for (import, environ) in [
+        ("import os.path", "os.environ"),
+        ("import os as system", "system.environ"),
+        ("from os import environ", "environ"),
+        ("from os import environ as env", "env"),
+        ("from tools import os", "os.environ"),
+    ] {
+        for (key, expected) in [
+            ("RUN_SLOW", ExposureClass::Exposed),
+            ("OTHER_FLAG", ExposureClass::StaticUnknown),
+        ] {
+            // Only a name known to be `os.environ` tells one key from another.
+            let known = import != "import os.path" && import != "from tools import os";
+            if !known && key == "OTHER_FLAG" {
+                continue;
+            }
+            let source = format!(
+                "{import}\nfrom src.ages import is_adult\n\n\ndef test_threshold(monkeypatch):\n    monkeypatch.setenv(\"{key}\", \"1\")\n    if not {environ}.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True\n"
+            );
+            assert_eq!(class_with_tests(&source)?, expected, "{source}");
+        }
     }
     Ok(())
 }
@@ -680,6 +736,47 @@ fn what_the_test_sets_first_or_asserts_on_every_path_keeps_credit() -> Result<()
         (
             "monkeypatch, first, second",
             "    if first:\n        monkeypatch.setenv(\"RUN_SLOW\", \"1\")\n    elif second:\n        pytest.skip(\"no\")\n    else:\n        pytest.fail(\"no\")\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        ),
+        // Publication review: the mapping's own parameter name is not a key;
+        // a missing key is filled in; an arm a test input chooses runs for
+        // one of the rows; `os.path` reads the environment too; pytest's own
+        // patch block and `pytest.raises` keep an arm's assertion certain;
+        // a handler that keeps the error may still fail the test.
+        (
+            "",
+            "    with mock.patch.dict(os.environ, values={\"RUN_SLOW\": \"1\"}):\n        if os.environ.get(\"RUN_SLOW\"):\n            assert is_adult(18) is True",
+        ),
+        (
+            "",
+            "    if \"RUN_SLOW\" not in os.environ:\n        os.environ[\"RUN_SLOW\"] = \"1\"\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        ),
+        (
+            "monkeypatch",
+            "    if not os.environ.get(\"RUN_SLOW\"):\n        monkeypatch.setenv(\"RUN_SLOW\", \"1\")\n    if os.getenv(\"RUN_SLOW\"):\n        assert is_adult(18) is True",
+        ),
+        (
+            "monkeypatch",
+            "    if os.getenv(\"RUN_SLOW\") is not None:\n        pass\n    else:\n        monkeypatch.setenv(\"RUN_SLOW\", \"1\")\n    if os.getenv(\"RUN_SLOW\"):\n        assert is_adult(18) is True",
+        ),
+        (
+            "monkeypatch, slow",
+            "    if slow:\n        monkeypatch.setenv(\"RUN_SLOW\", \"1\")\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        ),
+        (
+            "monkeypatch",
+            "    monkeypatch.setenv(\"HOME\", \"/tmp\")\n    if os.path.expanduser(\"~\") != \"/tmp\":\n        return\n    assert is_adult(18) is True",
+        ),
+        (
+            "monkeypatch",
+            "    if sys.platform == \"win32\":\n        with monkeypatch.context() as patch:\n            patch.setenv(\"A\", \"1\")\n            assert is_adult(18) is True\n        return\n    assert is_adult(18) is True",
+        ),
+        (
+            "",
+            "    if sys.platform == \"win32\":\n        if sys.maxsize > 2**32:\n            with pytest.raises(TypeError):\n                is_adult(None)\n            return\n        assert is_adult(18) is True\n    else:\n        assert is_adult(18) is True",
+        ),
+        (
+            "",
+            "    failed = None\n    try:\n        assert is_adult(18) is True\n    except AssertionError as error:\n        failed = error\n    if sys.platform == \"win32\":\n        assert is_adult(17) is False\n    if failed:\n        raise failed",
         ),
     ] {
         assert_eq!(guard_of(params, body)?, None, "{params}: {body}");
