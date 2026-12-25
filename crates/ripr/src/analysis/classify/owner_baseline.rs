@@ -31,7 +31,7 @@ use crate::analysis::facts::TestFact as TestSummary;
 use crate::analysis::facts::{FunctionImplContext, FunctionSummary};
 use crate::analysis::rust_index::RustIndex;
 use crate::analysis::test_grip_evidence::{
-    RangeChangeVisibility, ReceiverConstructors, condition_agrees_at_every_call,
+    RangeChangeVisibility, ReceiverConstructors, UnseenCondition, condition_agrees_at_every_call,
     owner_change_visibility_at_receiver, same_wrapped_literal_count,
 };
 use crate::domain::{Confidence, Probe, ProbeFamily, StageEvidence, StageState};
@@ -41,7 +41,7 @@ pub(in crate::analysis) enum OwnerBaseline {
     AgreeingInputs(String),
     /// #21311: the changed condition gives one answer on both versions at every
     /// call the tests make. Carries one such call.
-    AgreeingCondition(String),
+    AgreeingCondition(UnseenCondition),
     EquivalentRangeCount,
 }
 
@@ -272,7 +272,14 @@ pub(in crate::analysis) fn agreeing_inputs_infection(
         OwnerBaseline::EquivalentRangeCount if !owner_has_other_callers => {
             "Both versions count the same primitive range after the endpoint literals are converted to their element type, so the return value is unchanged".to_owned()
         }
-        OwnerBaseline::AgreeingCondition(call) if !owner_has_other_callers => {
+        OwnerBaseline::AgreeingCondition(UnseenCondition::SameResult(call))
+            if !owner_has_other_callers =>
+        {
+            format!("Every related test expects a value that the owner returns with the changed condition and with its baseline (for example `{call}`), so no test input shows the difference")
+        }
+        OwnerBaseline::AgreeingCondition(UnseenCondition::SameAnswer(call))
+            if !owner_has_other_callers =>
+        {
             format!("Every related test calls the owner only with literal inputs at which the changed condition and its baseline give the same answer (for example `{call}`), so no test input reaches a difference")
         }
         OwnerBaseline::EquivalentRangeCount | OwnerBaseline::AgreeingCondition(_) => return None,

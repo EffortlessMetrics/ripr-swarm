@@ -32,8 +32,8 @@ use crate::analysis::extract::{equality_assertion_arguments, outer_assertion_con
 use crate::analysis::facts::TestFact as TestSummary;
 use crate::analysis::facts::{FunctionSummary, SourceText};
 use crate::analysis::rust_index::RustIndex;
-use crate::analysis::syntax::{parse_clean_source_file, parse_clean_source_file_memoized};
 use crate::analysis::syntax::run_memo::{self, Product};
+use crate::analysis::syntax::{parse_clean_source_file, parse_clean_source_file_memoized};
 use ra_ap_syntax::{
     AstNode, ast, ast::HasArgList, ast::HasAttrs, ast::HasGenericArgs, ast::HasGenericParams,
     ast::HasName, ast::RangeItem,
@@ -3643,7 +3643,8 @@ mod call_wrapper_peel;
 mod changed_condition;
 mod char_literal;
 pub(in crate::analysis) use changed_condition::{
-    call_that_separates_the_edit, condition_agrees_at_every_call, condition_edit_separates_at,
+    UnseenCondition, call_that_separates_the_edit, condition_agrees_at_every_call,
+    condition_edit_separates_at,
 };
 mod const_argument;
 mod constructor_receiver;

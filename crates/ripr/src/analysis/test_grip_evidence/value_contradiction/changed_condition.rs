@@ -43,9 +43,18 @@ use ra_ap_syntax::{
 };
 use std::ops::Range;
 
-/// One call at which the changed condition of `owner` gives the same answer as
-/// in `baseline`, its text on the base side, when it does at every call that
-/// `tests` make. `None` when a call separates them or anything is not read.
+/// What no call of the related tests shows of a changed condition, with one
+/// such call.
+pub(in crate::analysis) enum UnseenCondition {
+    /// The condition gives one answer on both versions at every call.
+    SameAnswer(String),
+    /// The answers differ at this call, but the test passes on both versions.
+    SameResult(String),
+}
+
+/// Whether the edit of the changed condition of `owner`, from its text in
+/// `baseline`, stays unseen at every call that `tests` make. `None` when a call
+/// shows it ([`call_shows_the_edit`]) or anything is not read.
 /// `constant` gives the value a named constant has on both versions.
 pub(in crate::analysis) fn condition_agrees_at_every_call(
     owner: &FunctionSummary,
@@ -53,7 +62,7 @@ pub(in crate::analysis) fn condition_agrees_at_every_call(
     tests: &[&TestSummary],
     index: Option<&RustIndex>,
     constant: &dyn Fn(&str) -> Option<String>,
-) -> Option<String> {
+) -> Option<UnseenCondition> {
     // A recursive owner reads the condition again, at arguments of its own.
     if code_name_tokens(owner.body.as_str(), &owner.name) != 1 {
         return None;
@@ -74,10 +83,15 @@ pub(in crate::analysis) fn condition_agrees_at_every_call(
         }
         let calls = owner_calls(test.body.as_str(), &owner.name)?;
         for (call, arguments) in calls {
-            if !change.agrees_at(test, &arguments)? {
+            if change.agrees_at(test, &arguments)? {
+                example.get_or_insert(UnseenCondition::SameAnswer(call));
+                continue;
+            }
+            let versions = (owner.body.as_str(), baseline);
+            if call_shows_the_edit(owner, versions, test, &arguments, index, constant)? {
                 return None;
             }
-            example.get_or_insert(call);
+            example = Some(UnseenCondition::SameResult(call));
         }
     }
     // #20206: a guard on a `bool` parameter keeps its credit when another call
@@ -115,10 +129,29 @@ pub(in crate::analysis) fn condition_edit_separates_at(
         return None;
     }
     let baseline = current.replacen(after, before, 1);
-    if let Some(agrees) = result_agrees(current, &baseline, test, arguments, constant) {
+    call_shows_the_edit(
+        owner,
+        (current, &baseline),
+        test,
+        arguments,
+        index,
+        constant,
+    )
+}
+
+/// [`condition_edit_separates_at`] for the two texts of the owner.
+fn call_shows_the_edit(
+    owner: &FunctionSummary,
+    (current, baseline): (&str, &str),
+    test: &TestSummary,
+    arguments: &[String],
+    index: Option<&RustIndex>,
+    constant: &dyn Fn(&str) -> Option<String>,
+) -> Option<bool> {
+    if let Some(agrees) = result_agrees(current, baseline, test, arguments, constant) {
         return Some(!agrees);
     }
-    let (new, old) = sole_changed_ranges(current, &baseline)?;
+    let (new, old) = sole_changed_ranges(current, baseline)?;
     let changed = new.start;
     let reached = reaching_conditions(current, changed)?;
     let (new, old) = (current.get(new)?, baseline.get(old)?);
