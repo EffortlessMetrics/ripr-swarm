@@ -48,6 +48,7 @@ mod offset_core;
 pub(in crate::analysis) use offset_core::offset_core_is_primitive_integer;
 pub(super) mod closed_dispatch;
 pub(super) mod closure_adaptor;
+mod converting_exit;
 pub(in crate::analysis::classify) mod deref_receiver;
 pub(super) mod dyn_box;
 mod exit_record_types;
@@ -1222,6 +1223,16 @@ impl OwnerPinSyntax {
         index: &RustIndex,
         matches_context: bool,
     ) -> Option<AssertionRefusal> {
+        // Match-arm equalities share the repository grip's binding rule. Keep
+        // the execution rules for plain `assert!` and other families separate.
+        if family == ProbeFamily::MatchArm
+            && matches!(
+                Self::assertion_macro_name(&assertion.text).as_deref(),
+                Some("assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne")
+            )
+        {
+            return self.rebound_assertion_macro_refusal(test, assertion, index);
+        }
         let refusal = if matches_context {
             self.context_refusal(test, assertion, index, true)
         } else {
@@ -1346,17 +1357,23 @@ impl OwnerPinSyntax {
             Some("assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne") => matches!(
                 family,
                 ProbeFamily::ReturnValue
+                    | ProbeFamily::MatchArm
                     | ProbeFamily::FieldConstruction
                     | ProbeFamily::ErrorPath
                     | ProbeFamily::Predicate
                     | ProbeFamily::SideEffect
                     | ProbeFamily::CallDeletion
             ),
+            // #19988: a changed condition's bare `assert!` takes the same
+            // run-context gate as its `assert_eq!`, so an assertion an
+            // earlier conditional `return` can skip earns no weak credit
+            // whose next step asks for an `assert_eq!` the gate refuses too.
             Some("assert" | "debug_assert") => {
                 matches!(
                     family,
                     ProbeFamily::ReturnValue
                         | ProbeFamily::MatchArm
+                        | ProbeFamily::Predicate
                         | ProbeFamily::SideEffect
                         | ProbeFamily::CallDeletion
                 ) || matches_context
@@ -1374,8 +1391,35 @@ impl OwnerPinSyntax {
             index,
             matches_context,
         );
+        // Gated only since #19988: a bare `assert!` on a changed condition
+        // outside the return-value context.
+        let bare_predicate = family == ProbeFamily::Predicate
+            && !matches_context
+            && matches!(outer.as_deref(), Some("assert" | "debug_assert"));
         match refusal {
             None => true,
+            // #19988 review: the bare-`assert!` predicate gate targets an
+            // assertion that an earlier exit can skip (`GuardedReturn`,
+            // closures, opaque macros, attributes). An assertion inside an
+            // `if` branch or `match` arm (`if let Ok(_) = g(2) {
+            // assert!(false) }`) is the test's own check of the result that
+            // chose the branch, so it keeps the reading it had before this
+            // gate, but only in a body with no `return`, `?`, `break` or
+            // `continue` that could skip the branch first (the walk names
+            // the branch before it looks for an earlier exit). The
+            // return-value context (`matches_context`) keeps refusing.
+            Some(AssertionRefusal::Syntax(AssertionContextRefusal::ConditionalPath(
+                "an `if` branch" | "a `match` arm",
+            ))) if bare_predicate && body_has_no_early_exit(test.body.as_str()) => true,
+            // #19988 review: the bare-`assert!` predicate gate is about
+            // whether the assertion runs. A macro name some file may rebind
+            // (`#[macro_use] extern crate`) keeps the reading it had before
+            // this gate; the `assert_eq!` beside it keeps its own refusal.
+            Some(AssertionRefusal::Syntax(AssertionContextRefusal::MacroBinding(_)))
+                if bare_predicate =>
+            {
+                true
+            }
             // Identical spellings on one line, one of which provably runs
             // (`A; return; A;`): the effect oracle is that same check, so it
             // keeps its credit. The return family keeps refusing (#8927).
@@ -1433,15 +1477,13 @@ impl OwnerPinSyntax {
     /// extracted strength is not evidence. A site that only may rebind the
     /// name (a foreign glob, an unresolved `#[macro_use]`) is not counted
     /// here. Withholds only; it never grants credit.
-    pub(in crate::analysis) fn assertion_macro_rebound(
+    pub(in crate::analysis) fn rebound_assertion_macro_refusal(
         &self,
         test: &TestSummary,
         assertion: &OracleFact,
         index: &RustIndex,
-    ) -> bool {
-        let Some(path) = outer_macro_path(&assertion.text) else {
-            return false;
-        };
+    ) -> Option<AssertionRefusal> {
+        let path = outer_macro_path(&assertion.text)?;
         let name = path.strip_prefix("r#").unwrap_or(&path);
         // The memoized whole-index binding question answers the common
         // workspace that binds none of these names without the per-test site
@@ -1452,11 +1494,19 @@ impl OwnerPinSyntax {
         // not rebind this assertion; the lookup then still reads every other
         // covering or workspace site.
         let in_scope = |site: &MacroBindingSite| !defined_after(site, assertion.line);
-        ADMITTED_ASSERTION_MACROS.contains(&name)
-            && super::activation::macro_names_rebound(index, &ADMITTED_ASSERTION_MACROS)
-            && self
-                .macro_binding_site_accepting(test, assertion.line, name, index, &in_scope)
-                .is_some_and(|(_, site)| rebinds(&site))
+        if !ADMITTED_ASSERTION_MACROS.contains(&name)
+            || !super::activation::macro_names_rebound(index, &ADMITTED_ASSERTION_MACROS)
+        {
+            return None;
+        }
+        let site = self
+            .macro_binding_site_accepting(test, assertion.line, name, index, &in_scope)
+            .filter(|(_, site)| rebinds(site))?;
+        Some(AssertionRefusal::MacroBinding {
+            name: name.to_owned(),
+            site: Some(site),
+            placement_include: None,
+        })
     }
 
     /// The outer assertion's identity, shared by admission and its refusal note.
@@ -1791,7 +1841,8 @@ impl OwnerPinSyntax {
         assertion: &OracleFact,
         index: &RustIndex,
     ) -> bool {
-        self.context_ambiguities(test, assertion.line, index, None)
+        let facts = index.files().get(&test.file);
+        self.context_ambiguities(test, facts.as_ref(), assertion.line, index, None)
             .is_ok_and(|ambiguous| {
                 !["assert", "assert_ne", "matches"]
                     .iter()
@@ -1809,7 +1860,8 @@ impl OwnerPinSyntax {
         assertion: &OracleFact,
         index: &RustIndex,
     ) -> bool {
-        self.context_ambiguities(test, assertion.line, index, None)
+        let facts = index.files().get(&test.file);
+        self.context_ambiguities(test, facts.as_ref(), assertion.line, index, None)
             .is_ok_and(|ambiguous| {
                 !["assert_eq", "debug_assert_eq"]
                     .iter()
@@ -1933,15 +1985,13 @@ impl OwnerPinSyntax {
         index: &RustIndex,
         skip_module_child: Option<&Path>,
     ) -> bool {
+        let facts = index.files().get(&test.file);
         if self
-            .source_provenance_refusal(test, index, skip_module_child)
+            .source_provenance_refusal(test, facts.as_ref(), index, skip_module_child)
             .is_some()
         {
             return false;
         }
-        let Some(_facts) = index.files().get(&test.file) else {
-            return false;
-        };
         let context = self.execution_context(&test.file, index);
         let Some(context) = context.as_ref() else {
             return false;
@@ -2538,17 +2588,17 @@ impl OwnerPinSyntax {
     /// File composition authority shared by assertion admission and targeted
     /// assertion operands. Syntax in an included or unadmitted module cannot
     /// borrow a standard macro binding from an incomplete scope view.
+    /// `test_facts` is the index's entry for the test file, read once by the
+    /// caller: every assertion pays this gate, so a read here is a read per
+    /// assertion.
     fn source_provenance_refusal(
         &self,
         test: &TestSummary,
+        test_facts: Option<&crate::analysis::rust_index::FileFactsView<'_>>,
         index: &RustIndex,
         skip_module_child: Option<&Path>,
     ) -> Option<AssertionRefusal> {
-        let Some(facts) = index
-            .files()
-            .get(&test.file)
-            .filter(|facts| !facts.used_lexical_fallback)
-        else {
+        let Some(facts) = test_facts.filter(|facts| !facts.used_lexical_fallback) else {
             return Some(AssertionRefusal::LexicalFallback);
         };
         if let Some(reason) = &facts.role_provenance.earliest_unresolved_reason {
@@ -2625,15 +2675,19 @@ impl OwnerPinSyntax {
     /// The gates every assertion of `test` shares, whatever its macro: a
     /// parser-backed file, resolved module composition, and each module
     /// declaration on the chain admitted. `Ok` holds the macro names some
-    /// visible binding may rebind for an assertion on `line`.
+    /// visible binding may rebind for an assertion on `line`. `test_facts` is
+    /// as in [`Self::source_provenance_refusal`].
     fn context_ambiguities(
         &self,
         test: &TestSummary,
+        test_facts: Option<&crate::analysis::rust_index::FileFactsView<'_>>,
         line: usize,
         index: &RustIndex,
         skip_module_child: Option<&Path>,
     ) -> Result<BTreeSet<String>, Box<AssertionRefusal>> {
-        if let Some(refusal) = self.source_provenance_refusal(test, index, skip_module_child) {
+        if let Some(refusal) =
+            self.source_provenance_refusal(test, test_facts, index, skip_module_child)
+        {
             return Err(Box::new(refusal));
         }
         if index.proptest_source(test).is_some() {
@@ -2646,11 +2700,7 @@ impl OwnerPinSyntax {
             module_declaration_resolved(resolved_modules, index, file, line, declaration)
         };
         let ambiguous = self.trusted_macro_ambiguities(index);
-        let Some(facts) = index
-            .files()
-            .get(&test.file)
-            .filter(|facts| !facts.used_lexical_fallback)
-        else {
+        let Some(facts) = test_facts.filter(|facts| !facts.used_lexical_fallback) else {
             return Err(Box::new(AssertionRefusal::LexicalFallback));
         };
         let empty_ambiguities = self.empty_macro_ambiguities.get_or_build(&test.file, || {
@@ -2728,7 +2778,7 @@ impl OwnerPinSyntax {
             .clone()
         };
         let ambiguous = self
-            .context_ambiguities(test, assertion.line, index, None)
+            .context_ambiguities(test, Some(&facts), assertion.line, index, None)
             .ok()?;
         pin.macros.is_disjoint(&ambiguous).then_some(pin.value)
     }
@@ -2805,7 +2855,9 @@ impl OwnerPinSyntax {
         let Some(facts) = index.files().get(&test.file) else {
             return Some(AssertionContextRefusal::UnidentifiedTest);
         };
-        let Ok(ambiguous) = self.context_ambiguities(test, assertion.line, index, None) else {
+        let Ok(ambiguous) =
+            self.context_ambiguities(test, Some(&facts), assertion.line, index, None)
+        else {
             return Some(AssertionContextRefusal::UnidentifiedTest);
         };
         self.by_file
@@ -2994,8 +3046,11 @@ impl OwnerPinSyntax {
         matches_context: bool,
         skip_module_child: Option<&Path>,
     ) -> Option<AssertionRefusal> {
+        let facts = index.files().get(&test.file);
         if let Some((source, offset)) = index.proptest_source(test) {
-            if let Some(refusal) = self.source_provenance_refusal(test, index, skip_module_child) {
+            if let Some(refusal) =
+                self.source_provenance_refusal(test, facts.as_ref(), index, skip_module_child)
+            {
                 return Some(refusal);
             }
             let (Some(start), Some(end), Some(line)) = (
@@ -3020,12 +3075,17 @@ impl OwnerPinSyntax {
                 )
                 .map(AssertionRefusal::Syntax);
         }
-        let mut ambiguous =
-            match self.context_ambiguities(test, assertion.line, index, skip_module_child) {
-                Ok(ambiguous) => ambiguous,
-                Err(refusal) => return Some(*refusal),
-            };
-        let Some(facts) = index.files().get(&test.file) else {
+        let mut ambiguous = match self.context_ambiguities(
+            test,
+            facts.as_ref(),
+            assertion.line,
+            index,
+            skip_module_child,
+        ) {
+            Ok(ambiguous) => ambiguous,
+            Err(refusal) => return Some(*refusal),
+        };
+        let Some(facts) = facts else {
             return Some(AssertionRefusal::LexicalFallback);
         };
         // #6648 (RIPR-SPEC-0279): a doc example is its own crate, so its
@@ -3771,6 +3831,12 @@ struct TargetRoots {
     /// Every indexed `<package>/src` directory, for the `tests/`, `benches/`,
     /// `examples/` and `build.rs` roots beside one.
     src_dirs: BTreeSet<PathBuf>,
+    /// #18314: some file may mount a module the module index cannot read (a
+    /// `mod name;` spelled in any macro body, so more lexical `mod name;` than
+    /// parsed declarations, a `cfg_attr(.., path = ..)` or an inner
+    /// `#![path]`), so no undeclared file is known to be unmountable. A
+    /// workspace-wide fallback, not per file.
+    unreadable_mounts: bool,
     /// Per-file answers, so repeated admissions do not recompute them.
     memo: SyncMemo<BTreeMap<PathBuf, Option<BTreeSet<PathBuf>>>>,
     /// #10191: all contexts must be non-importable binary crates before
@@ -3995,17 +4061,29 @@ fn root_is_unimportable_target(index: &RustIndex, root: &Path) -> bool {
 /// Whether source text may hold an out-of-line `mod name;`, read lexically
 /// so a declaration inside a macro body counts too.
 fn source_may_declare_file_module(source: &str) -> bool {
+    lexical_file_module_count(source) > 0
+}
+
+/// How many `mod name;` spellings `source` holds lexically (comments and
+/// strings masked), whether or not the module index parsed them. A name
+/// spelled `$name`, `$ name` or `r#name` counts.
+fn lexical_file_module_count(source: &str) -> usize {
     let masked = mask_comments_and_strings(source);
     whole_word_offsets(&masked, "mod")
         .into_iter()
-        .any(|offset| {
+        .filter(|offset| {
             masked.get(offset + "mod".len()..).is_some_and(|rest| {
-                rest.trim_start()
-                    .trim_start_matches(|ch: char| ch.is_alphanumeric() || ch == '_' || ch == '#')
+                let rest = rest.trim_start();
+                // A macro metavariable may put trivia between `$` and its
+                // name (`mod $ module;`), which Rust accepts; a nested
+                // macro's `$$` escape counts too.
+                let rest = rest.trim_start_matches(|ch: char| ch == '$' || ch.is_whitespace());
+                rest.trim_start_matches(|ch: char| ch.is_alphanumeric() || ch == '_' || ch == '#')
                     .trim_start()
                     .starts_with(';')
             })
         })
+        .count()
 }
 
 impl TargetRoots {
@@ -4042,7 +4120,25 @@ impl TargetRoots {
                         .iter()
                         .any(|declaration| declaration.path_target == ModulePathTarget::Unknown)
             });
+        // #18314 review: an `include!` the include pass could not place (one
+        // nested in an inline module or fn body, a dynamic path) and a
+        // parsed `mod` whose child the index does not hold both reach files
+        // without a module edge, so neither lets a file read as an orphan.
+        let unreadable_mounts = !index.include_limitations.is_empty()
+            || index.unresolved_module_declaration
+            || index.files().iter().any(|(_, facts)| {
+                let masked = mask_comments_and_strings(&facts.source);
+                let compact: String = masked.chars().filter(|ch| !ch.is_whitespace()).collect();
+                compact.contains("#![path")
+                || cfg_attr_may_introduce_path(&compact)
+                // A `mod name;` the module index did not parse sits inside a
+                // macro body (`cfg_if! { .. }`, an external `items! { .. }`,
+                // `macro_rules!`): its edge is unknown, so the file it mounts
+                // looks orphaned.
+                || lexical_file_module_count(&facts.source) > facts.module_declarations.len()
+            });
         Self {
+            unreadable_mounts,
             disabled: include_reaches_workspace || non_include_disabled,
             non_include_disabled,
             workspace_include,
@@ -4143,8 +4239,42 @@ impl TargetRoots {
     }
 
     fn may_belong(&self, file: &Path, root: &Path, index: &RustIndex) -> bool {
-        self.roots(file, index)
-            .is_none_or(|roots| roots.contains(root))
+        self.roots(file, index).map_or_else(
+            || !self.is_unmountable_orphan(file, index),
+            |roots| roots.contains(root),
+        )
+    }
+
+    /// #18314: whether `file`, under a crate `src/` tree, is mounted by no
+    /// `mod` declaration or `#[path]` and is not a Cargo target root, so no
+    /// crate compiles it and it cannot define or rebind an owner. Fail
+    /// closed: every unresolved include, unresolvable `#[path]`, unindexed
+    /// mount, lexical fallback and unreadable mount spelling answers no,
+    /// as does an `include!` fragment or parent (the module composition
+    /// answers no context for them) and a file without a readable package
+    /// manifest.
+    fn is_unmountable_orphan(&self, file: &Path, index: &RustIndex) -> bool {
+        if self.disabled
+            || self.unreadable_mounts
+            || self.is_mounted(file)
+            || !file
+                .ancestors()
+                .skip(1)
+                .any(|dir| self.src_dirs.contains(dir))
+        {
+            return false;
+        }
+        index.execution_context(file).is_some_and(|context| {
+            context.edges.is_empty()
+                && context.roots.len() == 1
+                && context.roots.contains(file)
+                && !recognized_target_root(file, &self.src_dirs)
+                // Without a readable package manifest the two target-root
+                // answers below are "no" by default, not by reading.
+                && index.member_crates.has_readable_package_manifest(file)
+                && !index.member_crates.is_custom_lib_path_root(file)
+                && !index.member_crates.is_declared_target_entry(file)
+        })
     }
 
     /// #11123: whether `file` composes, through established module edges,
@@ -5800,9 +5930,13 @@ enum ReturnPathGate {
     /// ([`error_enum_admits_variant_pin`]), so an associated constant
     /// (`Type::NO_EQUALS`) never passes for a sibling.
     ErrVariant {
+        /// #15274: the remaining exits that end in `map_err`, `ok_or` or
+        /// `ok_or_else` ([`converting_exit`]).
+        converters: Vec<converting_exit::ConvertedExit>,
         qualifier: String,
         variant: String,
         siblings: Vec<String>,
+        selected_change: Option<Box<super::owner_value::ClosedChange>>,
     },
     /// #6692: a field of a hand-written `Clone::clone`'s returned struct
     /// literal. The pinned value must be the clone's own receiver
@@ -6449,8 +6583,7 @@ impl OwnerReturnPin {
         Some(self)
     }
 
-    /// #15274 (#17301 review 7491260436): whether an error-variant pin
-    /// ([`ReturnPathGate::ErrVariant`]) may read the new owner alone. Its
+    /// Validate the old owner for an error-variant pin (#15274). Its
     /// gate shows the changed arm is the new owner's only source of the
     /// variant; when the diff also removes other lines of the owner
     /// (`removes_unpaired`), a removed arm or early return may have built
@@ -6459,22 +6592,48 @@ impl OwnerReturnPin {
     /// (`sole_change`, its old and new text), the edit must stay inside one
     /// `Err(..)` payload of that line (#17305): a one-line reroute that also
     /// changed a condition or another arm is the same unestablished old
-    /// owner. Every other gate answers `true`.
-    pub(in crate::analysis) fn err_variant_old_owner_established(
-        &self,
+    /// owner. A readable scalar payload also retains its two selected
+    /// outcomes when the shared input grid finds a real difference (#17309).
+    /// Other gates keep their existing old-owner authority.
+    pub(in crate::analysis) fn with_err_variant_old_owner(
+        mut self,
         removes_unpaired: bool,
-        sole_change: Option<(&str, &str)>,
-    ) -> bool {
-        if !matches!(self.path, ReturnPathGate::ErrVariant { .. }) {
-            return true;
-        }
+        sole_change: Option<(&FunctionSummary, usize, &str)>,
+        index: &RustIndex,
+    ) -> Option<Self> {
+        let ReturnPathGate::ErrVariant {
+            qualifier,
+            variant,
+            selected_change,
+            ..
+        } = &mut self.path
+        else {
+            return Some(self);
+        };
         if removes_unpaired {
-            return false;
+            return None;
         }
-        sole_change.is_none_or(|(old, new)| {
-            edit_inside_one_err_payload(old, new)
-                || self.err_payload_line && payload_line_edit_stays_inside(old, new)
-        })
+        if let Some((owner, line, old)) = sole_change {
+            let new = owner.body.lines().nth(line)?;
+            if !(edit_inside_one_err_payload(old, new)
+                || self.err_payload_line && payload_line_edit_stays_inside(old, new))
+            {
+                return None;
+            }
+            if matches!(self.call, PinCall::Bare) && !owner_uses_rebound_integer_name(owner, index)
+            {
+                *selected_change = super::owner_value::ClosedChange::selected_err(
+                    &owner.body,
+                    &owner.name,
+                    line,
+                    old,
+                    qualifier,
+                    variant,
+                )
+                .map(Box::new);
+            }
+        }
+        Some(self)
     }
 
     /// #16968: whether this is a guard-return / tail-branch pin
@@ -6530,8 +6689,9 @@ impl OwnerReturnPin {
             return if owner.name == "clone" {
                 Self::establish_clone_field(probe, owner, index)
             } else {
-                Self::establish_whole_value_field(probe, owner, index)
-                    .or_else(|| Self::establish_err_variant_field(probe, owner, index))
+                Self::establish_whole_value_field(probe, owner, index).or_else(|| {
+                    Self::establish_err_variant_field(probe, owner, index, owner_file_changed_lines)
+                })
             };
         }
         if !owner.item.has_body {
@@ -6737,20 +6897,30 @@ impl OwnerReturnPin {
                 workspace_enum_declares_variant(qualifier, variant, index)
             }) {
                 Some((qualifier, variant)) => ReturnPathGate::ErrVariant {
+                    converters: Vec::new(),
                     qualifier,
                     variant,
                     siblings: Vec::new(),
+                    selected_change: None,
                 },
                 None => ReturnPathGate::Head("Err"),
             },
             other => other,
         };
         if let ReturnPathGate::ErrVariant {
+            converters,
             qualifier,
             variant,
             siblings,
+            ..
         } = &path
-            && !error_enum_admits_variant_pin(qualifier, variant, siblings, owner, index)
+            && (!error_enum_admits_variant_pin(qualifier, variant, siblings, owner, index)
+                || !converting_exit::exits_established(
+                    converters,
+                    owner,
+                    owner_file_changed_lines,
+                    index,
+                ))
         {
             return None;
         }
@@ -7197,6 +7367,7 @@ impl OwnerReturnPin {
         probe: &Probe,
         owner: &FunctionSummary,
         index: &RustIndex,
+        owner_file_changed_lines: Option<&[usize]>,
     ) -> Option<Self> {
         if !owner.item.has_body
             || index
@@ -7235,18 +7406,32 @@ impl OwnerReturnPin {
         if !names_field {
             return None;
         }
-        let siblings = match return_path_gate_from(&owner.body, statement, None, changed_line)? {
-            ReturnPathGate::Head("Err") => Vec::new(),
-            ReturnPathGate::ErrVariant { siblings, .. } => siblings,
-            _ => return None,
-        };
-        if !error_enum_admits_variant_pin(&qualifier, &variant, &siblings, owner, index) {
+        let (siblings, converters) =
+            match return_path_gate_from(&owner.body, statement, None, changed_line)? {
+                ReturnPathGate::Head("Err") => (Vec::new(), Vec::new()),
+                ReturnPathGate::ErrVariant {
+                    siblings,
+                    converters,
+                    ..
+                } => (siblings, converters),
+                _ => return None,
+            };
+        if !error_enum_admits_variant_pin(&qualifier, &variant, &siblings, owner, index)
+            || !converting_exit::exits_established(
+                &converters,
+                owner,
+                owner_file_changed_lines,
+                index,
+            )
+        {
             return None;
         }
         let path = ReturnPathGate::ErrVariant {
+            selected_change: None,
             qualifier,
             variant,
             siblings,
+            converters,
         };
         if path.prelude_names().iter().any(|name| {
             index
@@ -8649,6 +8834,19 @@ impl OwnerReturnPin {
                 self.closed_call_text(&call).trim_end_matches(".await"),
                 expected,
             )
+        {
+            return false;
+        }
+        // A real payload edit can coincide at this test's input. The stored
+        // change already has a different payload in the same reachable arm.
+        if let ReturnPathGate::ErrVariant {
+            selected_change: Some(change),
+            ..
+        } = &self.path
+            && helper.is_none()
+            && substituted.is_none()
+            && let Some(call) = call_text
+            && change.selected_err_agrees_at(&self.name, call)
         {
             return false;
         }
@@ -11689,13 +11887,16 @@ fn return_path_gate_from(
     if changed.is_empty() {
         return None;
     }
-    let spans_changed_line = |start: usize, end: usize| {
+    // The body lines an exit's own text sits on, counted from the first.
+    let exit_lines = |start: usize, end: usize| {
         let line_of = |offset: usize| body[..open + 1 + offset].matches('\n').count();
         let text = &inner_text[start..end];
         let first = start + (text.len() - text.trim_start().len());
         let last = start + text.trim_end().len();
-        (line_of(first)..=line_of(last)).contains(&changed_line)
+        line_of(first)..=line_of(last)
     };
+    let spans_changed_line =
+        |start: usize, end: usize| exit_lines(start, end).contains(&changed_line);
     let (after_semicolon, after_brace) = top_level_tail_starts(inner);
     // Comments between the last statement and the tail (`// SAFETY: ..`
     // before an `unsafe` block) are not part of the tail, so the tail is
@@ -11736,7 +11937,9 @@ fn return_path_gate_from(
             return None;
         }
         return early_return_gate(body, inner, inner_text, changed, &spans_changed_line)
-            .or_else(|| err_variant_gate(body, inner, inner_text, changed, &spans_changed_line))
+            .or_else(|| {
+                err_variant_gate(body, inner, inner_text, changed, changed_line, &exit_lines)
+            })
             .or_else(|| {
                 scalar_early_return_gate(body, inner, inner_text, changed, &spans_changed_line)
             });
@@ -12050,12 +12253,15 @@ fn err_variant_gate(
     inner: &str,
     inner_text: &str,
     changed: &str,
-    spans_changed_line: &dyn Fn(usize, usize) -> bool,
+    changed_line: usize,
+    exit_lines: &dyn Fn(usize, usize) -> std::ops::RangeInclusive<usize>,
 ) -> Option<ReturnPathGate> {
     // #18602: rustfmt spells a long exit over several lines
     // (`Err(\n    E::V(8),\n)`); every exit and the changed value are read
     // in their one-line form, so the trailing comma does not hide a variant.
     let one_line = super::text::one_line_call_text;
+    let spans_changed_line =
+        |start: usize, end: usize| exit_lines(start, end).contains(&changed_line);
     let changed = one_line(changed);
     let changed = changed.as_str();
     constructor_call_span(changed, "Err")?;
@@ -12069,13 +12275,39 @@ fn err_variant_gate(
     // `Some` when `value` is an exit that cannot build the changed variant,
     // `None` when it may.
     let siblings = std::cell::RefCell::new(BTreeSet::new());
-    let other_exit = |value: &str| {
+    let converters = std::cell::RefCell::new(Vec::new());
+    let other_exit = |value: &str, (start, end): (usize, usize)| {
+        // On one line a `//` hides the code of the lines below it (`Err(E::A)
+        // // note` over `.or(retry())`), so the exit must read the same with
+        // its comments blanked first.
+        let text = inner_text[start..end].trim();
+        let Some(code) = super::arm_selection::without_comments(text) else {
+            return false;
+        };
+        let code = one_line(&code);
         if constructor_call_span(value, "Ok").is_some() {
-            return true;
+            return constructor_call_span(code.trim(), "Ok").is_some();
         }
-        match error_variant_key(value) {
-            Some((q, v)) if q == qualifier && v != variant => {
+        if let Some((q, v)) = error_variant_key(value) {
+            let agrees = q == qualifier
+                && v != variant
+                && error_variant_key(code.trim()).is_some_and(|key| key == (q, v.clone()));
+            if agrees {
                 siblings.borrow_mut().insert(v);
+            }
+            return agrees;
+        }
+        // #15274: `x.map_err(|_| Type::Sibling)` builds `Ok(..)` or that one
+        // sibling, so it is read as the `Err(Type::Sibling)` it converts to.
+        match converting_exit::converted_variant(text) {
+            Some((receiver, (q, v))) if q == qualifier && v != variant => {
+                siblings.borrow_mut().insert(v);
+                converters
+                    .borrow_mut()
+                    .push(converting_exit::ConvertedExit {
+                        receiver,
+                        lines: exit_lines(start, end),
+                    });
                 true
             }
             _ => false,
@@ -12087,7 +12319,7 @@ fn err_variant_gate(
         let value_end = value_start + inner[value_start..].find(';')?;
         let value = one_line(&inner_text[value_start..value_end]);
         let value = value.trim();
-        if other_exit(value) {
+        if other_exit(value, (value_start, value_end)) {
             continue;
         }
         if value != changed || !spans_changed_line(offset, value_end) {
@@ -12096,7 +12328,8 @@ fn err_variant_gate(
         changed_returns += 1;
     }
     let (after_semicolon, after_brace) = top_level_tail_starts(inner);
-    let tail = one_line(&inner_text[after_semicolon.max(after_brace)..]);
+    let tail_span = (after_semicolon.max(after_brace), inner_text.len());
+    let tail = one_line(&inner_text[tail_span.0..]);
     // #15274: the changed `Err(Type::Variant ..)` is one arm of the owner's
     // tail `if C1 { A } else if C2 { B } .. else { Z }`, and no `return`
     // builds it. Every other arm must then be an exit that cannot build the
@@ -12108,7 +12341,7 @@ fn err_variant_gate(
         let mut changed_arms = 0usize;
         for span in arms {
             let value = arm(span);
-            if other_exit(value.trim()) {
+            if other_exit(value.trim(), span) {
                 continue;
             }
             if value != changed || !spans_changed_line(span.0, span.1) {
@@ -12119,14 +12352,16 @@ fn err_variant_gate(
         (changed_arms == 1).then_some(())
     };
     let exits_agree = match changed_returns {
-        1 => other_exit(tail.trim()),
+        1 => other_exit(tail.trim(), tail_span),
         0 => tail_arm().is_some(),
         _ => false,
     };
     exits_agree.then(|| ReturnPathGate::ErrVariant {
+        selected_change: None,
         qualifier,
         variant,
         siblings: siblings.into_inner().into_iter().collect(),
+        converters: converters.into_inner(),
     })
 }
 
@@ -14369,10 +14604,17 @@ fn library_export_summary(index: &RustIndex, owner_root: &Path) -> LibraryExport
     let src_dirs = BTreeSet::new();
     let mut library = Vec::new();
     let mut public_uses = Vec::new();
+    // #18314: built only when a file without a placed root appears.
+    let placement = OnceCell::new();
     for (path, facts) in index.files().iter() {
         let root = target_root(path, index, &src_dirs);
         if path.starts_with(source_dir) {
             match root.as_deref() {
+                // An undeclared file no `mod` or `#[path]` mounts is compiled
+                // into no crate, so it exports nothing (#18314).
+                None if placement
+                    .get_or_init(|| TargetRoots::new(index))
+                    .is_unmountable_orphan(path, index) => {}
                 None => return always,
                 Some(root) if root == owner_root => {
                     let masked = mask_comments_and_strings(&facts.source);
@@ -23245,3 +23487,14 @@ fn mask_string_bodies(line: &str) -> Option<String> {
 
 #[cfg(test)]
 mod stored_constant_syntax_tests;
+
+/// Whether a test body holds no `return`, `?`, `break` or `continue` outside
+/// comments and strings (#19988 review): nothing in it can leave the body or
+/// a loop before a branch that holds an assertion runs.
+fn body_has_no_early_exit(body: &str) -> bool {
+    let masked = mask_comments_and_strings(body);
+    !masked.contains('?')
+        && ["return", "break", "continue"]
+            .iter()
+            .all(|word| whole_word_offsets(&masked, word).is_empty())
+}
