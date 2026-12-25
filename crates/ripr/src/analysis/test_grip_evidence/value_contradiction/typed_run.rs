@@ -97,14 +97,16 @@ pub(in crate::analysis) fn tests_pass_on_both_versions(
         Program::read(&baseline, &context, &bodies)?,
     );
     let mut called = false;
+    let mut asserted = false;
     let mut same_values = true;
     for body in bodies {
         let returned = |program: &Program| {
             let test = program.read_test(body, &context)?;
             Machine::passing_test(program, &test)
         };
-        let (new, old) = (returned(&current.1)?, returned(&baseline.1)?);
+        let ((new, asserts), (old, _)) = (returned(&current.1)?, returned(&baseline.1)?);
         called |= !new.is_empty();
+        asserted |= asserts && !new.is_empty();
         same_values &=
             new.len() == old.len() && new.iter().zip(&old).all(|(new, old)| new.same(old));
     }
@@ -113,11 +115,12 @@ pub(in crate::analysis) fn tests_pass_on_both_versions(
     if !called || !versions_differ(&current, &baseline, &context) {
         return None;
     }
-    Some(if same_values {
-        InvisibilityReason::SameValueAtEveryAssertedInput
-    } else {
-        InvisibilityReason::RelationalTruthUnchanged
-    })
+    if same_values {
+        return Some(InvisibilityReason::SameValueAtEveryAssertedInput);
+    }
+    // Tests that assert nothing reach a difference; what they lack is an
+    // assertion, not another input.
+    asserted.then_some(InvisibilityReason::RelationalTruthUnchanged)
 }
 
 /// Whether the harness runs the test once, as its body is written, and the

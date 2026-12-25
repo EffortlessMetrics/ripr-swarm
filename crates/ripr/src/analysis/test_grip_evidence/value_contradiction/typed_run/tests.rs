@@ -174,3 +174,49 @@ fn the_deepest_read_and_run_fit_a_small_stack() -> Result<(), String> {
     assert_eq!(deepest, (true, false, false));
     Ok(())
 }
+
+/// `use m::x;` in a block hides the `x` of the block around it.
+#[test]
+fn an_import_in_a_test_is_read_only_for_types() -> Result<(), String> {
+    let context = Context::alone();
+    let program = Program::read("fn f() -> i32 { 1 }", &context, &[]).ok_or("the owner is read")?;
+    for (import, read) in [
+        ("use m::Row;", true),
+        ("use m::{Row, Other as Kept};", true),
+        ("use m::x;", false),
+        ("use m::{Row, x};", false),
+        ("use m::Row as x;", false),
+        ("use m::*;", false),
+        ("use m::{self};", false),
+        ("#[cfg(any())] use m::Row;", false),
+    ] {
+        let test = format!("fn t() {{ let x = 1; {{ {import} assert_eq!(x, 1); }} }}");
+        let found = program.read_test(&test, &context).is_some();
+        assert_eq!(found, read, "{import}");
+    }
+    Ok(())
+}
+
+/// Both panic in the least value by -1, where a wider reading finds 0, and a
+/// literal past its type wraps under `allow(overflowing_literals)`.
+#[test]
+fn a_value_past_its_type_gives_no_answer() {
+    let least = i128::from(i32::MIN);
+    for text in [
+        "fn f(a: i32, b: i32) -> i32 { a % b }",
+        "fn f(a: i32, b: i32) -> i32 { a / b }",
+        "fn f(a: i32, b: i32) -> i32 { let mut c = a; c %= b; c }",
+        "fn f(a: i32, b: i32) -> i32 { match a { 4_000_000_000 => 1, _ => b } }",
+        "fn f(a: i32, b: i32) -> i32 { match a { 1..=4_000_000_000 => 1, _ => b } }",
+        "fn f(a: i32, b: i32) -> bool { a + b < 4_000_000_000 || a == 4_000_000_000 }",
+    ] {
+        assert_eq!(run(text, &[least, -1]), None, "{text}");
+        assert!(
+            run(text, &[7, -1]).is_some() || text.contains("4_000"),
+            "{text}"
+        );
+    }
+    let checked = "fn f(a: i32, b: i32) -> Option<i32> { a.checked_rem(b) }";
+    let none = i32::MIN.checked_rem(-1).held();
+    assert!(run(checked, &[least, -1]).is_some_and(|found| found.same(&none)));
+}

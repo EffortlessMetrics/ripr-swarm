@@ -13,7 +13,7 @@ tests = [
   "crates/ripr/tests/invisible_change.rs::a_wrapped_bool_payload_that_overflows_its_operand_width_is_not_read_as_the_same_value",
   "crates/ripr/tests/invisible_change.rs::a_wrapped_bool_payload_whose_product_overflows_is_not_read_as_the_same_value",
   "crates/ripr/tests/invisible_change.rs::a_wrapped_bool_payload_within_its_operand_width_is_read_as_the_same_value",
-  "crates/ripr/tests/invisible_change.rs::a_wrapped_bool_payload_over_mixed_parameter_widths_is_not_read_as_the_same_value",
+  "crates/ripr/tests/invisible_change.rs::a_wrapped_bool_payload_over_mixed_parameter_widths_is_read_in_its_own_width",
   "crates/ripr/tests/invisible_change.rs::an_unsigned_wrapped_bool_payload_that_underflows_is_not_read_as_the_same_value",
   "crates/ripr/tests/invisible_change.rs::a_tuple_bool_component_that_overflows_its_operand_width_is_not_read_as_the_same_value",
   "crates/ripr/tests/invisible_change.rs::a_peeled_tuple_bool_component_that_overflows_is_not_read_as_the_same_value",

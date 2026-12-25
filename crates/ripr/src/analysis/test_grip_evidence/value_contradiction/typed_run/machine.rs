@@ -44,6 +44,7 @@ pub(super) struct Machine<'p> {
     steps: usize,
     /// What the owner returned to the test, call by call.
     returned: Vec<Data>,
+    asserted: bool,
 }
 
 impl<'p> Machine<'p> {
@@ -52,16 +53,17 @@ impl<'p> Machine<'p> {
         Self::new(program).call(program.functions.first()?, arguments)
     }
 
-    /// What the owner returned to the test, call by call, when every
-    /// assertion holds and the test ends without an error. `None` when an
-    /// assertion fails, code panics, or anything is not decided.
-    pub(super) fn passing_test(program: &'p Program, test: &Block) -> Option<Vec<Data>> {
+    /// What the owner returned to the test, call by call, and whether an
+    /// assertion ran, when every assertion holds and the test ends without an
+    /// error. `None` when an assertion fails, code panics, or anything is not
+    /// decided.
+    pub(super) fn passing_test(program: &'p Program, test: &Block) -> Option<(Vec<Data>, bool)> {
         let mut machine = Self::new(program);
         match machine.block(test)? {
             Outcome::Value(value) | Outcome::Return(value)
                 if !matches!(value, Data::Variant("Err", _)) =>
             {
-                Some(machine.returned)
+                Some((machine.returned, machine.asserted))
             }
             _ => None,
         }
@@ -75,6 +77,7 @@ impl<'p> Machine<'p> {
             nesting: 0,
             steps: MAX_STEPS,
             returned: Vec::new(),
+            asserted: false,
         }
     }
 
@@ -220,6 +223,7 @@ impl<'p> Machine<'p> {
                 part(&mut whole, &step)?.clone()
             }
             Expression::Assert(claim) => {
+                self.asserted = true;
                 if !value_of!(self.expression(claim)).truth()? {
                     return None;
                 }
@@ -548,7 +552,15 @@ impl<'p> Machine<'p> {
                 self.locals.push((name.clone(), value.clone()));
                 true
             }
-            (Pattern::Range(low, high), Data::Int(value, _)) => (*low..=*high).contains(value),
+            (Pattern::Range(low, high), Data::Int(value, ty)) => {
+                // A bound past the type wraps under `allow(overflowing_literals)`.
+                for bound in [*low, *high] {
+                    if !matches!(bound, i128::MIN | i128::MAX) {
+                        values::fitting(bound, *ty, self.program.unlinked, bound < 0)?;
+                    }
+                }
+                (*low..=*high).contains(value)
+            }
             (Pattern::Exactly(expected), value) => expected.equals(value)?,
             // An alternative that matches in part has bound names already.
             (Pattern::Either(alternatives), value) => {

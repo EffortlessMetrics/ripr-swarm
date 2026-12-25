@@ -229,8 +229,10 @@ impl Data {
             (Data::Int(_, Some(left)), Data::Int(_, Some(right))) => {
                 (left == right).then_some(Some(*left))
             }
-            (Data::Int(_, ty), Data::Int(_, None)) | (Data::Int(_, None), Data::Int(_, ty)) => {
-                Some(*ty)
+            // A literal past its type wraps under `allow(overflowing_literals)`.
+            (Data::Int(_, ty), Data::Int(free, None))
+            | (Data::Int(free, None), Data::Int(_, ty)) => {
+                ty.is_none_or(|ty| ty.holds(*free)).then_some(*ty)
             }
             _ => None,
         }
@@ -298,7 +300,11 @@ pub(super) fn arithmetic(
         ArithOp::Sub => left_value.checked_sub(right_value)?,
         ArithOp::Mul => left_value.checked_mul(right_value)?,
         ArithOp::Div => left_value.checked_div(right_value)?,
-        ArithOp::Rem => left_value.checked_rem(right_value)?,
+        ArithOp::Rem => {
+            // The least signed value by -1 panics here as it does for `/`.
+            arithmetic(ArithOp::Div, left, right, unlinked)?;
+            left_value.checked_rem(right_value)?
+        }
         ArithOp::BitAnd => left_value & right_value,
         ArithOp::BitOr => left_value | right_value,
         ArithOp::BitXor => left_value ^ right_value,
@@ -486,7 +492,8 @@ fn integer_method(name: &str, value: i128, ty: IntType, arguments: &[Data]) -> O
             if let Some(operation) = name.strip_prefix("checked_") {
                 let found = match operation {
                     "div" => value.checked_div(*other),
-                    "rem" => value.checked_rem(*other),
+                    "rem" => (value.checked_div(*other).and_then(exact))
+                        .and_then(|_| value.checked_rem(*other)),
                     _ => Some(limited(binary(operation, *other)?)?),
                 };
                 return Some(match found.and_then(exact) {

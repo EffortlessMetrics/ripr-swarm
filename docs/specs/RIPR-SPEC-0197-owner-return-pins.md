@@ -6113,7 +6113,8 @@ functions of its module. A constant, function or struct counts only when the
 file declares the name once, no `cfg` stands on it, and the diff touches
 neither its lines nor the ones beside them.
 
-It gives no answer for any other call, method or macro, `&mut`, a closure, an
+It gives no answer for a `use` in the test that imports a constant or function,
+any other call, method or macro, `&mut`, a closure, an
 attribute in a body, a valued or labelled `break`, a panic, a failing
 assertion, more than 1,024 steps, or a test with parameters or with an
 attribute other than `#[test]`. No answer keeps the reading the change had. An

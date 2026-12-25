@@ -285,9 +285,8 @@ impl Reader<'_, '_> {
                 ast::Stmt::ExprStmt(statement) => {
                     Statement::Expression(self.expression(&statement.expr()?, depth)?)
                 }
-                // The caller has checked what a `use` in a test can rebind.
                 ast::Stmt::Item(ast::Item::Use(item))
-                    if self.in_test && !has_attribute(item.syntax()) =>
+                    if self.in_test && imports_only_types(&item) =>
                 {
                     continue;
                 }
@@ -763,6 +762,28 @@ impl Reader<'_, '_> {
 fn has_attribute(node: &ra_ap_syntax::SyntaxNode) -> bool {
     node.children()
         .any(|child| ast::Attr::can_cast(child.kind()))
+}
+
+/// Whether each name of `item` is a type's. An imported constant or function
+/// would hide a local of an outer block.
+fn imports_only_types(item: &ast::Use) -> bool {
+    !has_attribute(item.syntax())
+        && item
+            .syntax()
+            .descendants()
+            .filter_map(ast::UseTree::cast)
+            .filter(|tree| tree.use_tree_list().is_none())
+            .all(|tree| {
+                let renamed = tree.rename().map(|rename| rename.name());
+                let name = match renamed {
+                    Some(name) => name.map(|name| name.text().to_string()),
+                    None => tree
+                        .path()
+                        .and_then(|path| path.segment()?.name_ref())
+                        .map(|name| name.text().to_string()),
+                };
+                tree.star_token().is_none() && name.is_some_and(|name| !starts_lower(&name))
+            })
 }
 
 pub(super) fn starts_lower(name: &str) -> bool {
