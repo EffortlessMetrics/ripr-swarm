@@ -6073,6 +6073,21 @@ binds once to one.
 
 The tests are `crates/ripr/tests/constant_body_pin.rs`.
 
+The constant also decides a side check of the owner's own call (#21084).
+`assert!(find("a").is_some())` fails for every input when the whole new body is
+`None`, so an unconditional assertion of that form is credited as `exposed`.
+The checks are `is_some`, `is_none`, `is_ok` and `is_err`, and `is_empty` on a
+returned `String`, `&str`, `Cow`, `Vec` or slice, each plain or negated and
+alone in the `assert!`. When the constant makes the check hold, or a workspace
+trait or a workspace type named like the std one has a method of that name,
+nothing is credited.
+
+A whole body that is `true` or `false` is the returned value, so
+`assert!(owner(..))` against `false` and `assert!(!owner(..))` against `true`
+are credited by the same rule, and by the pin rules for a returned `bool`.
+
+The tests are `crates/ripr/tests/constant_side_check.rs`.
+
 ### A returned bare comparison is read at its boundary (#9094)
 
 A `return_value` probe whose changed expression is one bare relational

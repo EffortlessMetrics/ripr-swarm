@@ -160,6 +160,8 @@ pub(in crate::analysis) struct OwnerReturnPin {
     pointer_return_change: Option<crate::analysis::test_grip_evidence::PointerReturnChange>,
     /// #21004: the constant the owner's whole new body is, if it is one.
     constant_body: Option<constant_body::ConstantBody>,
+    /// The owner's declared return type, read with `constant_body`.
+    returned_type: Option<String>,
     /// The changed tail is the whole value `T(e)` / `Self(e)` of a tuple
     /// struct `T` built from one argument, so `owner(..).0` is exactly `e`
     /// (#12796). The test side still checks that `T` is a plain
@@ -7068,6 +7070,7 @@ impl OwnerReturnPin {
                 &owner.body,
                 index,
             ),
+            returned_type: declared_return_type(&owner.body),
             constant_body: constant_body::ConstantBody::read(
                 &owner.body,
                 probe.before.as_deref(),
@@ -7213,6 +7216,7 @@ impl OwnerReturnPin {
             pointer_mask_gate: super::mask_pin::PointerMaskGate::Refuse,
             pointer_return_change: None,
             constant_body: None,
+            returned_type: None,
             tuple_projection: None,
             tuple_change: None,
             closed_owner: None,
@@ -7357,6 +7361,7 @@ impl OwnerReturnPin {
             pointer_mask_gate: super::mask_pin::PointerMaskGate::Refuse,
             pointer_return_change: None,
             constant_body: None,
+            returned_type: None,
             tuple_projection: None,
             tuple_change: None,
             closed_owner: None,
@@ -7468,6 +7473,7 @@ impl OwnerReturnPin {
             pointer_mask_gate: super::mask_pin::PointerMaskGate::Refuse,
             pointer_return_change: None,
             constant_body: None,
+            returned_type: None,
             tuple_projection: None,
             tuple_change: None,
             closed_owner: None,
@@ -8020,6 +8026,7 @@ impl OwnerReturnPin {
         // source, not the file that holds the comment.
         let doctest = index.doctest_source(test);
         let condition;
+        let side_operand;
         let matches_operands: [String; 2];
         let expect_operands: [String; 2];
         let pointer_call;
@@ -8749,6 +8756,19 @@ impl OwnerReturnPin {
             } else {
                 return false;
             }
+        } else if !is_guard
+            && let Some(operand) = self.constant_body.as_ref().and_then(|body| {
+                body.failing_side_check(&assertion.text, self.returned_type.as_deref(), index)
+            })
+        {
+            side_operand = operand;
+            let Some(call) = self.awaited_call_shape(poll_context, &side_operand, &self.name)
+            else {
+                return false;
+            };
+            // #21084: `assert!(owner(..).is_some())` fails for every input when
+            // the whole new body is `None`.
+            (call, "true", Some(side_operand.as_str()))
         } else {
             return false;
         };

@@ -5452,15 +5452,25 @@ fn analyze_related_assertions(
             // (`expect![["5"]].assert_eq(&owner(..))`), whose kind stays
             // `snapshot` (RIPR-SPEC-0231 step 6); the pin admits no other
             // snapshot spelling.
+            // #21084: `assert!(owner(..).is_some())` is graded a smoke check,
+            // and the pin admits it only when the constant the owner now
+            // returns makes it fail.
+            let side_check = matches!(
+                assertion.kind,
+                OracleKind::SmokeOnly | OracleKind::BroadError | OracleKind::RelationalCheck
+            ) && super::owner_pin::constant_body::SideCheck::read(&assertion.text)
+                .is_some();
             let owner_pinned = match probe.family {
-                ProbeFamily::ReturnValue => matches!(
-                    assertion.kind,
-                    OracleKind::ExactValue
-                        | OracleKind::ExactErrorVariant
-                        | OracleKind::WholeObjectEquality
-                        | OracleKind::RelationalCheck
-                        | OracleKind::Snapshot
-                ),
+                ProbeFamily::ReturnValue => {
+                    matches!(
+                        assertion.kind,
+                        OracleKind::ExactValue
+                            | OracleKind::ExactErrorVariant
+                            | OracleKind::WholeObjectEquality
+                            | OracleKind::RelationalCheck
+                            | OracleKind::Snapshot
+                    ) || side_check
+                }
                 // A changed `return Err(..);` is an `error_path` probe; its
                 // pin compares the owner's whole `Err(..)` result.
                 ProbeFamily::ErrorPath => matches!(assertion.kind, OracleKind::ExactErrorVariant),
@@ -5476,10 +5486,11 @@ fn analyze_related_assertions(
                         | OracleKind::ExactErrorVariant
                 ),
                 _ => false,
-            } && pin_strength_admits(assertion)
+            } && (side_check || pin_strength_admits(assertion))
                 && (return_admission.owner_return_pin)(test, assertion);
             let strength_raising_pin = owner_pinned
                 && (matches!(assertion.kind, OracleKind::RelationalCheck)
+                    || side_check
                     || is_inline_expect_snapshot(assertion));
             let wrapper_pinned = matches!(probe.family, ProbeFamily::ReturnValue)
                 && (return_admission.wrapper_return_pin)(test, assertion);
