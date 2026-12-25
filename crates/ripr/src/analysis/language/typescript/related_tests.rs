@@ -5599,7 +5599,7 @@ fn spies_on_member_named(body_text: &str, name: &str) -> bool {
     })
 }
 
-/// Constructor spellings proven to yield an instance on which the owner's
+/// Constructor spellings established to yield an instance on which the owner's
 /// member still is the owner's implementation. Besides the constructor names
 /// the ordinary receiver relation already resolved (the owner's class and its
 /// non-overriding imported subclasses), follow top-level test-file `extends`
@@ -5679,7 +5679,7 @@ fn pass_through_arguments_are_safe(
 
 /// `true` when `argument` cannot be an object whose own member overrides the
 /// owner's implementation: a primitive literal, an inline construction of a
-/// proven non-overriding class, or an enclosing-scope binding proven to hold
+/// established non-overriding class, or an enclosing-scope binding shown to hold
 /// exactly such a construction. Anything else fails closed.
 fn pass_through_input_is_safe(
     test: &TypeScriptTest,
@@ -5825,7 +5825,7 @@ fn exact_new_expression(expression: &str, constructor: &str) -> bool {
 /// callee(...)` where nothing follows the call's closing parenthesis on its
 /// statement, and the local is never written again or declared twice. For a
 /// pass-through factory the matched call's pass-through argument must be
-/// proven safe; an unknown object may carry an overriding member (#21066).
+/// established safe; an unknown object may carry an overriding member (#21066).
 fn factory_receiver_names(
     body: &str,
     callees: &[FactoryCallee],

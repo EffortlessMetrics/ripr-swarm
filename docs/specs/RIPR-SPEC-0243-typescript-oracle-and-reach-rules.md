@@ -4486,11 +4486,11 @@ the masker.
     may be an instance of a subclass that overrides the member, so a factory
     with a guard refuses when its file writes `extends Class` anywhere, or
     mentions `hasInstance`. At the test's call site (2026-12-25, #21066), the
-    pass-through argument must also be statically proven not to carry an
+    pass-through argument must also be statically shown not to carry an
     overriding member: a missing argument, a primitive literal (`instanceof`
     cannot pass it through), an exact inline `new` of the owner's class or of
-    a subclass already proven to inherit the member unchanged, or an
-    enclosing-scope binding proven to hold exactly such a construction. A
+    a subclass already shown to inherit the member unchanged, or an
+    enclosing-scope binding shown to hold exactly such a construction. A
     top-level test-file `extends` chain is followed under the same member and
     opacity rules as a source-file subclass, so `class Quiet extends Colord
     {}` keeps credit while `class Loud extends Colord { isBig() { ... } }`
