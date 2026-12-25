@@ -516,7 +516,7 @@ source file at the root or under `src/`, `tests/` or `test/`; a symlink does not
 ```text
 Note: this diff contains 1 Python file. The Python adapter is preview and not enabled, so these files were not analyzed — this is not an all-clear. Enable it in ripr.toml [languages] to analyze them.
 
-ripr turns Python on by itself when the root has `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `noxfile.py`, or Python source at the root or under `src/` or `tests/`. It found none of these.
+ripr turns Python on by itself when the root has `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `pytest.ini`, `tox.ini` or `noxfile.py`, or Python source at the root or under `src/`, `tests/` or `test/`. It found none of these.
 
 To enable, add to ripr.toml:
 
