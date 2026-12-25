@@ -724,6 +724,17 @@ fn a_call_that_expects_the_literal_of_the_old_branch_is_not_exposed() -> Result<
         let class = predicate_class(NUMBER, old, new, body)?;
         assert_eq!(class == "exposed", exposed, "{body}: {class}");
     }
+    // The old value where the new version returns another one: the test fails
+    // on the new code, so it does show the edit.
+    let limits =
+        "pub fn f(s: &str) -> u32 {\n    if COND {\n        2\n    } else {\n        1\n    }\n}\n";
+    let class = predicate_class(
+        limits,
+        "s.len() > 3",
+        old,
+        "assert_eq!(app::f(\"abc\"), 1);",
+    )?;
+    assert_eq!(class, "exposed");
     Ok(())
 }
 
