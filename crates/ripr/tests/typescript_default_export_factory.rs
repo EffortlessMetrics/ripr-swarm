@@ -53,8 +53,16 @@ fn read(extension: &str, module: &str, test: &str) -> Result<(String, usize), St
     let path = format!("src/index.{extension}");
     write_file(&root.0, &path, module)?;
     write_file(&root.0, &format!("test/index.test.{extension}"), test)?;
-    write_file(&root.0, "package.json", "{\"devDependencies\":{\"jest\":\"^29\"}}\n")?;
-    write_file(&root.0, "ripr.toml", "[languages]\nenabled = [\"typescript\"]\n")?;
+    write_file(
+        &root.0,
+        "package.json",
+        "{\"devDependencies\":{\"jest\":\"^29\"}}\n",
+    )?;
+    write_file(
+        &root.0,
+        "ripr.toml",
+        "[languages]\nenabled = [\"typescript\"]\n",
+    )?;
     let line = module
         .lines()
         .position(|line| line == CHANGED)
@@ -69,12 +77,19 @@ fn read(extension: &str, module: &str, test: &str) -> Result<(String, usize), St
     )?;
     let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
         .current_dir(&root.0)
-        .args(["check", "--root", ".", "--diff", "change.diff", "--format", "json"])
+        .args([
+            "check",
+            "--root",
+            ".",
+            "--diff",
+            "change.diff",
+            "--format",
+            "json",
+        ])
         .output()
         .map_err(|error| error.to_string())?;
-    let value: Value = serde_json::from_slice(&output.stdout).map_err(|error| {
-        format!("{error}: {}", String::from_utf8_lossy(&output.stderr))
-    })?;
+    let value: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("{error}: {}", String::from_utf8_lossy(&output.stderr)))?;
     let finding = value["findings"]
         .as_array()
         .and_then(|findings| findings.first())
@@ -96,13 +111,41 @@ const CALL: &str = "const b = box(-1); expect(b.toJSON()).toBe(null)";
 fn default_and_whole_exported_factories_relate() -> Result<(), String> {
     let const_factory = format!("{CLASS}const box = v => new Box(v)\n");
     let rows = [
-        ("js", format!("export default (v) => new Box(v)\n{CLASS}"), ES_IMPORT),
-        ("js", format!("export default function (v) {{ return new Box(v) }}\n{CLASS}"), ES_IMPORT),
-        ("js", format!("{const_factory}module.exports = box\n"), REQUIRE),
-        ("js", format!("{const_factory}module.exports = box\n"), ES_IMPORT),
-        ("js", format!("module.exports = v => new Box(v)\n{CLASS}"), REQUIRE),
-        ("js", format!("function box(v) {{ return new Box(v) }}\n{CLASS}module.exports = box\n"), REQUIRE),
-        ("ts", format!("{const_factory}export = box\n"), "import box = require('../src')"),
+        (
+            "js",
+            format!("export default (v) => new Box(v)\n{CLASS}"),
+            ES_IMPORT,
+        ),
+        (
+            "js",
+            format!("export default function (v) {{ return new Box(v) }}\n{CLASS}"),
+            ES_IMPORT,
+        ),
+        (
+            "js",
+            format!("{const_factory}module.exports = box\n"),
+            REQUIRE,
+        ),
+        (
+            "js",
+            format!("{const_factory}module.exports = box\n"),
+            ES_IMPORT,
+        ),
+        (
+            "js",
+            format!("module.exports = v => new Box(v)\n{CLASS}"),
+            REQUIRE,
+        ),
+        (
+            "js",
+            format!("function box(v) {{ return new Box(v) }}\n{CLASS}module.exports = box\n"),
+            REQUIRE,
+        ),
+        (
+            "ts",
+            format!("{const_factory}export = box\n"),
+            "import box = require('../src')",
+        ),
     ];
     for (extension, module, import) in rows {
         let (class, related) = read(extension, &module, &test_file(import, CALL))?;
@@ -130,7 +173,9 @@ fn a_module_that_can_hand_back_something_else_stays_unreached() -> Result<(), St
         assert_eq!((class.as_str(), related), ("no_static_path", 0), "{module}");
     }
     let commonjs = [
-        format!("{const_factory}module.exports = box\nif (process.env.X) {{ module.exports = () => null }}\n"),
+        format!(
+            "{const_factory}module.exports = box\nif (process.env.X) {{ module.exports = () => null }}\n"
+        ),
         format!("{const_factory}if (process.env.X) module.exports = box\n"),
         format!("{const_factory}module.exports = box\nexport const z = 1\n"),
         format!("{const_factory}module.exports = box\nconst m = module\nm.exports = () => null\n"),
@@ -153,7 +198,10 @@ fn a_test_local_that_is_not_the_module_export_stays_unreached() -> Result<(), St
         test_file("const box = require('../other')", CALL),
         test_file("const { box } = require('../src')", CALL),
         test_file("const box = require('../src')\njest.mock('../src')", CALL),
-        test_file("let box = require('../src')\nbox = () => ({ toJSON: () => null })", CALL),
+        test_file(
+            "let box = require('../src')\nbox = () => ({ toJSON: () => null })",
+            CALL,
+        ),
         test_file(REQUIRE, &format!("const box = require('../other'); {CALL}")),
         test_file(REQUIRE, &format!("function box() {{ return {{}} }} {CALL}")),
         format!(

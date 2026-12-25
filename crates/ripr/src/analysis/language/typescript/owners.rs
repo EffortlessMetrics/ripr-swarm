@@ -1187,9 +1187,8 @@ pub(super) fn sole_whole_export_value<'a>(
         .map(|comment| comment.span.start as usize..comment.span.end as usize)
         .collect();
     let visible = super::tests_extract::blank_ranges(source, &comments);
-    let gates = |mask: Option<String>| {
-        mask.is_some_and(|code| commonjs_default_gate(&code, module_writes))
-    };
+    let gates =
+        |mask: Option<String>| mask.is_some_and(|code| commonjs_default_gate(&code, module_writes));
     (gates(super::tests_extract::byte_preserving_code_mask(source))
         && gates(super::tests_extract::byte_preserving_division_mask(source))
         && commonjs_visible_text_gate(&visible, module_writes)
