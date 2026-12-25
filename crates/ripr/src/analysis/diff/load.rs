@@ -2778,16 +2778,22 @@ fn missing_ref_repair(
     {
         return advice;
     }
+    let plain_branch = branch_like && !missing_ref.contains('/');
+    // A clone that fetches one branch never gains another by `git fetch`
+    // alone, so the fetch advice below would repeat itself (#21185). Only a
+    // name that would come from `origin` counts: `origin/<ref>`, or a branch
+    // name when `origin` is the only remote.
+    let qualified = missing_ref.starts_with("origin/");
+    let single_branch = (qualified
+        || (branch_like && matches!(remotes.as_deref(), Some([only]) if only == "origin")))
+        && origin_tracks_a_single_branch(root, git_timeout);
+    if qualified && single_branch {
+        return single_branch_fetch_advice(missing_ref, plain_branch);
+    }
     if let Some(advice) = qualified_remote_advice(missing_ref, remotes.as_deref()) {
         return advice;
     }
-    let plain_branch = branch_like && !missing_ref.contains('/');
-    // A clone that fetches one branch never gains another by `git fetch`
-    // alone, so the fetch advice below would repeat itself (#21185). Only the
-    // remote this name would come from counts, and only `origin` is probed.
-    let from_origin = missing_ref.starts_with("origin/")
-        || (branch_like && matches!(remotes.as_deref(), Some([only]) if only == "origin"));
-    let fetch_advice = if from_origin && origin_tracks_a_single_branch(root, git_timeout) {
+    let fetch_advice = if single_branch {
         single_branch_fetch_advice(missing_ref, plain_branch)
     } else {
         remote_fetch_advice(missing_ref, remotes.as_deref(), plain_branch)
