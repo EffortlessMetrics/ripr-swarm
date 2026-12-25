@@ -2130,14 +2130,28 @@ fn far_above_threshold_discounts() {
     /// targets `trunk`, not `main`, so a step that falls back to a
     /// hardcoded `origin/main` fails here instead of passing by accident.
     pub(super) fn write_pr_fixture(root: &Path) -> TestResult<()> {
+        write_pr_fixture_with(root, "", "")
+    }
+
+    /// [`write_pr_fixture`] with extra source and tests already in the base
+    /// commit, so the pull request does not change them.
+    pub(super) fn write_pr_fixture_with(
+        root: &Path,
+        more_lib: &str,
+        more_tests: &str,
+    ) -> TestResult<()> {
+        let lib = format!("{LIB_BASE}{more_lib}");
         fs::create_dir_all(root.join("src"))?;
         fs::create_dir_all(root.join("tests"))?;
         fs::write(
             root.join("Cargo.toml"),
             "[package]\nname = \"pricing\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n",
         )?;
-        fs::write(root.join("src/lib.rs"), LIB_BASE)?;
-        fs::write(root.join("tests/pricing.rs"), TESTS)?;
+        fs::write(root.join("src/lib.rs"), &lib)?;
+        fs::write(
+            root.join("tests/pricing.rs"),
+            format!("{TESTS}{more_tests}"),
+        )?;
         // Printed repair commands require the adopter's whole Cargo build
         // directory to be effectively ignored before the transaction starts.
         fs::write(root.join(".gitignore"), "/target/\n")?;
@@ -2148,7 +2162,7 @@ fn far_above_threshold_discounts() {
         git(root, &["checkout", "-q", "-b", "feature"])?;
         fs::write(
             root.join("src/lib.rs"),
-            LIB_BASE.replace(
+            lib.replace(
                 "amount > DISCOUNT_THRESHOLD",
                 "amount >= DISCOUNT_THRESHOLD",
             ),
@@ -3822,13 +3836,43 @@ fn a_real_run_rewrites_the_inline_comment_once_the_boundary_test_is_added()
         return Ok(());
     }
     let base = replay::unique_temp_dir("fixed-gap-real")?;
-    let ran = real_fixed_gap_run(&base.join("repo"));
+    let ran = real_fixed_gap_run(&base.join("repo"), None);
     let _ = fs::remove_dir_all(&base);
     ran
 }
 
-fn real_fixed_gap_run(root: &std::path::Path) -> Result<(), Box<dyn Error>> {
-    replay::write_pr_fixture(root)?;
+/// #20321: a function the pull request never touched has a value no test
+/// reaches (`7`), which ripr cannot judge. It sits in the same changed file,
+/// so the run counts it in `static_limited_omitted_seams`, and that count
+/// alone kept the answered comment open.
+#[test]
+fn a_real_run_rewrites_the_inline_comment_beside_an_unjudged_unchanged_function()
+-> Result<(), Box<dyn Error>> {
+    if !replay::tool_available("git") {
+        if std::env::var_os("GITHUB_ACTIONS").is_some() {
+            return Err("`git` is not on PATH under GitHub Actions".into());
+        }
+        eprintln!("SKIPPED a_real_run_rewrites_beside_unjudged: `git` is not on PATH");
+        return Ok(());
+    }
+    let base = replay::unique_temp_dir("fixed-gap-unjudged")?;
+    let ran = real_fixed_gap_run(
+        &base.join("repo"),
+        Some((
+            "\npub fn shipping(total: u32) -> u32 {\n    if total > 50 {\n        0\n    } else {\n        7\n    }\n}\n",
+            "\nuse pricing::shipping;\n\n#[test]\nfn shipping_big() {\n    assert_eq!(shipping(80), 0);\n}\n",
+        )),
+    );
+    let _ = fs::remove_dir_all(&base);
+    ran
+}
+
+fn real_fixed_gap_run(
+    root: &std::path::Path,
+    unjudged: Option<(&str, &str)>,
+) -> Result<(), Box<dyn Error>> {
+    let (more_lib, more_tests) = unjudged.unwrap_or_default();
+    replay::write_pr_fixture_with(root, more_lib, more_tests)?;
     let review = |root: &std::path::Path| -> Result<serde_json::Value, Box<dyn Error>> {
         fs::create_dir_all(root.join("target/ripr/review"))?;
         let output = run_ripr_in(
@@ -3897,6 +3941,12 @@ fn real_fixed_gap_run(root: &std::path::Path) -> Result<(), Box<dyn Error>> {
         second_guidance["analysis_scope"]["omitted_by_policy"]
             .as_u64()
             .is_some_and(|omitted| omitted > 0),
+        "{second_guidance}"
+    );
+    // Precondition for the unjudged case: the count is there to refuse on.
+    assert_eq!(
+        second_guidance["analysis_scope"]["static_limited_omitted_seams"].is_u64(),
+        unjudged.is_some(),
         "{second_guidance}"
     );
     let second = comment_push(root, Some((path, line, card)))?;

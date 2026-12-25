@@ -956,6 +956,31 @@ fn the_fixed_seam_counted_as_a_policy_omission_does_not_hold_its_comment() {
 }
 
 #[test]
+fn an_unjudged_seam_outside_the_fixed_function_does_not_hold_its_comment() {
+    // #20321: the test was added, and the only seam ripr could not judge is
+    // in a function the pull request did not change. The producer lists the
+    // changed function (lines 14 to 20) as fully judged.
+    let planned_for = |start: u64, end: u64| {
+        let guidance = scoped_with(NOTHING_REPORTED, |scope| {
+            scope["omitted_by_policy"] = serde_json::json!(2);
+            scope["static_limited_omitted_seams"] = serde_json::json!(1);
+            scope["fully_judged_changed_functions"] = serde_json::json!([
+                {"file": "src/lib.rs", "owner": "f", "start_line": start, "end_line": end}
+            ]);
+        });
+        let report = plan_for_guidance(&guidance, Some(&existing_fixed_gap(false)));
+        (
+            report.operations[0].operation.clone(),
+            report.summary.safe_to_publish,
+        )
+    };
+    assert_eq!(planned_for(14, 20), ("resolve".to_string(), true));
+    // Control: the listed function is another one, so the unjudged seam may
+    // sit in the comment's own function.
+    assert_eq!(planned_for(17, 30), ("delete".to_string(), false));
+}
+
+#[test]
 fn a_comment_already_marked_as_no_longer_reported_is_kept_not_rewritten_again() {
     let report = plan_for_guidance(&scoped(NOTHING_REPORTED), Some(&existing_fixed_gap(true)));
     assert_eq!(

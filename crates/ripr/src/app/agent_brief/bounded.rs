@@ -49,6 +49,10 @@ pub(crate) struct BoundedAgentBrief<'a> {
     // Changed-scope gap seams withheld as static limitations (#13892);
     // fixed-size identity and message only, bounded by the changed scope.
     withheld_changed_gaps: Vec<AgentBriefWithheldChangedGap>,
+    // Normalized file and line of each static-limited omission (#20321). The
+    // second stage's lines stay after a budget stop: they can only withhold
+    // a function from `fully_judged_changed_functions`.
+    unjudged_lines: BTreeSet<(String, usize)>,
     // Only fixed-size identities, never discarded evidence payloads.
     seen_ids: BTreeSet<String>,
     // #14702 twin keys of visible seams. A key names file, line and
@@ -107,6 +111,7 @@ impl<'a> BoundedAgentBrief<'a> {
             named_omissions: Vec::new(),
             omission_counts: Vec::new(),
             withheld_changed_gaps: Vec::new(),
+            unjudged_lines: BTreeSet::new(),
             seen_ids: BTreeSet::new(),
             visible_error_variants: BTreeSet::new(),
             visible_return_values: BTreeMap::new(),
@@ -356,6 +361,9 @@ impl<'a> BoundedAgentBrief<'a> {
         entry: &ClassifiedSeam,
         kind: AgentBriefOmission,
     ) -> Result<(), String> {
+        if kind.is_static_limited() {
+            self.unjudged_lines.insert(seam_line_key(&entry.seam));
+        }
         let position = self
             .omission_counts
             .iter()
@@ -487,6 +495,10 @@ impl<'a> BoundedAgentBrief<'a> {
                 sort_withheld_changed_gaps(&mut gaps);
                 gaps
             },
+            fully_judged_changed_functions: fully_judged_changed_functions(
+                self.working_set,
+                &self.unjudged_lines,
+            ),
             omitted_static_limited: self
                 .omission_counts
                 .iter()

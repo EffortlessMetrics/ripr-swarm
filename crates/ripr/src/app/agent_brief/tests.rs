@@ -2323,6 +2323,7 @@ fn brief_names_a_head_only_arm_seam_result() -> Result<(), String> {
         omitted_static_limited: 0,
         omitted_strongly_gripped: 0,
         withheld_changed_gaps: Vec::new(),
+        fully_judged_changed_functions: Vec::new(),
     };
     attach_agent_brief_arm_results(&root, &mut selection);
     let results = selection
