@@ -27,6 +27,9 @@
 //! The strip is fail-closed: a file that does not parse before or after the
 //! edit stops the stage, and the rehearsal then compiles the packaged crate.
 
+mod clean_inputs;
+mod clone_path;
+
 use std::fs;
 use std::path::Path;
 use std::process::Command;
@@ -93,11 +96,53 @@ pub(crate) struct StripIdentity {
     pub(crate) digest: String,
 }
 
+/// Cargo 1.95 can omit the dirty bit for a verbatim --manifest-path.
+/// Use the ordinary spelling only for the short ASCII drive case verified
+/// on Windows, when it resolves back to the exact retained manifest.
+#[cfg(windows)]
+pub(crate) fn ordinary_staged_manifest(manifest: &Path) -> Option<&Path> {
+    use std::os::windows::fs::MetadataExt;
+
+    let text = manifest.to_str()?;
+    if !text.is_ascii() || !text.starts_with(r"\\?\") {
+        return None;
+    }
+    let ordinary = Path::new(clone_path::argument(manifest).ok()?);
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    for part in manifest.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        let metadata = fs::symlink_metadata(part).ok()?;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            || (part == manifest && !metadata.is_file())
+        {
+            return None;
+        }
+    }
+    let resolved = fs::canonicalize(ordinary).ok()?;
+    (resolved.as_os_str() == manifest.as_os_str()).then_some(ordinary)
+}
+
 /// Check out `HEAD` of `workspace` into `stage` (which must not exist) as a
 /// sparse local clone, then strip inline test modules from the staged
 /// `crates/ripr/src` and write the marker. Only committed content is staged:
 /// an uncommitted edit in the checkout is not packaged.
 pub(crate) fn stage_workspace(workspace: &Path, stage: &Path) -> Result<StageReport, String> {
+    prepare_workspace(workspace, stage, false)
+}
+
+/// A rehearsal may retain the committed checkout itself when the archive
+/// producer would find no inline test module to strip.
+pub(crate) fn stage_rehearsal_workspace(
+    workspace: &Path,
+    stage: &Path,
+) -> Result<StageReport, String> {
+    prepare_workspace(workspace, stage, true)
+}
+
+fn prepare_workspace(
+    workspace: &Path,
+    stage: &Path,
+    allow_clean: bool,
+) -> Result<StageReport, String> {
     if stage.exists() {
         return Err(format!(
             "publish stage {} already exists; refusing to stage over it",
@@ -105,8 +150,8 @@ pub(crate) fn stage_workspace(workspace: &Path, stage: &Path) -> Result<StageRep
         ));
     }
     let commit = git_output(workspace, &["rev-parse", "--verify", "HEAD"])?;
-    let workspace_arg = workspace.to_string_lossy().into_owned();
-    let stage_arg = stage.to_string_lossy().into_owned();
+    let workspace_arg = clone_path::argument(workspace)?;
+    let stage_arg = clone_path::argument(stage)?;
     let parent = stage
         .parent()
         .ok_or_else(|| format!("publish stage {} has no parent", stage.display()))?;
@@ -127,11 +172,18 @@ pub(crate) fn stage_workspace(workspace: &Path, stage: &Path) -> Result<StageRep
             "core.eol=lf",
             "--shared",
             "--no-checkout",
-            workspace_arg.as_str(),
-            stage_arg.as_str(),
+            workspace_arg,
+            stage_arg,
         ],
     )?;
-    let mut sparse = vec!["sparse-checkout", "set", "--cone"];
+    // Git 2.34 treats `--cone` on `sparse-checkout set` as a path.
+    // Select cone mode for the command so the stage includes root files.
+    let mut sparse = vec![
+        "-c",
+        "core.sparseCheckoutCone=true",
+        "sparse-checkout",
+        "set",
+    ];
     sparse.extend_from_slice(STAGED_DIRECTORIES);
     git_output(stage, &sparse)?;
     git_output(stage, &["checkout", "--quiet", "--detach", commit.as_str()])?;
@@ -142,7 +194,12 @@ pub(crate) fn stage_workspace(workspace: &Path, stage: &Path) -> Result<StageRep
     };
     strip_tree(stage, &stage.join(STRIPPED_SOURCE_ROOT), &mut report)?;
     if report.stripped_files == 0 {
-        // The ripr source always holds inline test modules; staging none
+        if allow_clean {
+            report.strip_digest = clean_digest(&commit);
+            verify_rehearsal_stage(stage, &commit, &report.identity())?;
+            return Ok(report);
+        }
+        // The strict transform API requires something to strip; staging none
         // means the strip did not run on it, not that there was nothing to do.
         return Err(format!(
             "no inline #[cfg(test)] module was stripped under {STRIPPED_SOURCE_ROOT}; the stage would package every test"
@@ -207,11 +264,17 @@ fn git_output(dir: &Path, args: &[&str]) -> Result<String, String> {
 }
 
 /// Run `git` with fixed arguments in `dir` and return its stdout unchanged.
+fn git_raw(dir: &Path, args: &[&str]) -> Result<String, String> {
+    String::from_utf8(git_bytes(dir, args)?)
+        .map_err(|e| format!("git {} printed non-UTF-8 output: {e}", args.join(" ")))
+}
+
+/// Keep Git path records as bytes until their membership in the sparse cone is known.
 /// An inherited `GIT_DIR`-style variable (set by a hook or wrapper) would
 /// point every command here at the caller's repository instead of `dir`, and
 /// the sparse checkout would then rewrite the real checkout, so they are
 /// cleared.
-fn git_raw(dir: &Path, args: &[&str]) -> Result<String, String> {
+fn git_bytes(dir: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let output = Command::new("git")
         .args(args)
         .current_dir(dir)
@@ -229,8 +292,7 @@ fn git_raw(dir: &Path, args: &[&str]) -> Result<String, String> {
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
-    String::from_utf8(output.stdout)
-        .map_err(|e| format!("git {} printed non-UTF-8 output: {e}", args.join(" ")))
+    Ok(output.stdout)
 }
 
 /// Prove that `stage` is its `HEAD` with only the publish-stage edits: every
@@ -329,6 +391,70 @@ pub(crate) fn verify_stage_matches(stage: &Path, expected: &StripIdentity) -> Re
             "publish stage strip is {} modules / {} bytes, the rehearsal recorded {} / {}",
             actual.modules, actual.bytes, expected.modules, expected.bytes
         ));
+    }
+    Ok(())
+}
+
+/// Domain-separate the clean receipt from every digest of transformed files.
+fn clean_digest(commit: &str) -> String {
+    sha256_hex(format!("ripr-clean-source-v1\0{commit}").as_bytes())
+}
+
+/// Revalidate the retained source, not the caller's working tree. A legacy
+/// transformed receipt can only pass the original exact-strip verifier.
+pub(crate) fn verify_rehearsal_stage(
+    stage: &Path,
+    expected_commit: &str,
+    expected: &StripIdentity,
+) -> Result<(), String> {
+    if !git_raw(stage, &["rev-parse", "--show-prefix"])?
+        .trim_end_matches(['\r', '\n'])
+        .is_empty()
+        || git_output(stage, &["rev-parse", "--verify", "HEAD"])? != expected_commit
+    {
+        return Err("retained rehearsal root or commit does not match the receipt".into());
+    }
+    if expected.files != 0 {
+        return verify_stage_matches(stage, expected);
+    }
+    if expected.modules != 0
+        || expected.bytes != 0
+        || expected.digest != clean_digest(expected_commit)
+    {
+        return Err("invalid clean rehearsal identity".into());
+    }
+    let marker = stage.join("crates/ripr").join(PUBLISH_STAGE_MARKER);
+    match fs::symlink_metadata(&marker) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+        _ => return Err("clean rehearsal source must not have a publish-stage marker".into()),
+    }
+    let paths = clean_inputs::verify(stage, expected_commit)?;
+    if !git_raw(
+        stage,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--ignored=matching",
+        ],
+    )?
+    .is_empty()
+    {
+        return Err("retained clean rehearsal checkout has changed".into());
+    }
+    if paths.is_empty() {
+        return Err("clean rehearsal has no committed ripr Rust source".into());
+    }
+    for path in paths {
+        let actual = fs::read_to_string(stage.join(&path))
+            .map_err(|e| format!("cannot read committed {path}: {e}"))?;
+        let stripped = strip_inline_test_modules(&actual).map_err(|e| format!("{path}: {e}"))?;
+        if stripped.modules != 0 {
+            return Err(format!(
+                "retained clean rehearsal source has inline tests: {path}"
+            ));
+        }
     }
     Ok(())
 }
@@ -651,6 +777,277 @@ mod tests {
         );
         let _ = fs::remove_dir_all(&root);
         Ok(())
+    }
+
+    #[test]
+    fn clean_rehearsal_is_bound_to_an_unchanged_marker_free_commit() -> Result<(), String> {
+        let io = |e: std::io::Error| e.to_string();
+        let root =
+            std::env::temp_dir().join(format!("ripr-rehearsal-clean-{}", std::process::id()));
+        let lib = "#[cfg(test)]\nmod tests;\n";
+        let companion = "pub const VERSION: u8 = 3;\n";
+        let workspace = committed_workspace(
+            &root,
+            &[
+                ("crates/ripr/src/lib.rs", lib),
+                ("crates/ripr/src/tests.rs", "#[test] fn works() {}\n"),
+                ("crates/ripr-contract/src/lib.rs", companion),
+            ],
+            &[],
+        )?;
+        let stage = root.join("stage");
+        let report = stage_rehearsal_workspace(&workspace, &stage)?;
+        let id = report.identity();
+        assert_eq!(
+            report.commit,
+            git_output(&workspace, &["rev-parse", "HEAD"])?
+        );
+        assert_eq!((id.files, id.modules, id.bytes), (0, 0, 0));
+        assert_eq!(
+            fs::read(stage.join("crates/ripr-contract/src/lib.rs")).map_err(io)?,
+            companion.as_bytes()
+        );
+        let verify = || verify_rehearsal_stage(&stage, &report.commit, &id);
+        verify()?;
+        assert!(verify_rehearsal_stage(&stage, &"0".repeat(40), &id).is_err());
+        let mut wrong = id.clone();
+        wrong.digest = "0".repeat(64);
+        assert!(verify_rehearsal_stage(&stage, &report.commit, &wrong).is_err());
+        assert!(verify_rehearsal_stage(&stage.join("crates/ripr"), &report.commit, &id).is_err());
+        for path in [
+            stage.join("crates/ripr").join(PUBLISH_STAGE_MARKER),
+            stage.join("crates/ripr/src/untracked.rs"),
+        ] {
+            assert!(!path.exists());
+            fs::write(&path, &report.commit).map_err(io)?;
+            assert!(verify().is_err(), "accepted {}", path.display());
+            fs::remove_file(path).map_err(io)?;
+            verify()?;
+        }
+        let path = stage.join("crates/ripr/src/lib.rs");
+        fs::write(&path, "pub fn changed() {}\n").map_err(io)?;
+        assert!(verify().is_err());
+        fs::write(path, lib).map_err(io)?;
+        verify()?;
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    #[test]
+    fn clean_rehearsal_compares_the_selected_package_inputs() -> Result<(), String> {
+        let io = |e: std::io::Error| e.to_string();
+        let root = std::env::temp_dir().join(format!("ripr-clean-cone-{}", std::process::id()));
+        println!("full-cone fixture: {}", root.display());
+        let inputs = [
+            "Cargo.lock",
+            "crates/notice",
+            "tools/notice",
+            "tools/repo-policy/data/list",
+            "crates/ripr/build.rs",
+            "crates/ripr-contract/examples/input.dat",
+        ];
+        let mut files = vec![
+            ("crates/ripr/src/lib.rs", "pub fn live() {}\n"),
+            ("tools/outside/omitted", "outside\n"),
+        ];
+        files.extend(inputs.iter().map(|name| (*name, "original\n")));
+        let workspace = committed_workspace(&root, &files, &[])?;
+        let stage = root.join("stage");
+        let report = stage_rehearsal_workspace(&workspace, &stage)?;
+        let verify = || verify_rehearsal_stage(&stage, &report.commit, &report.identity());
+        assert!(!stage.join("tools/outside").exists());
+        for name in inputs {
+            let file = stage.join(name);
+            fs::write(&file, "modified\n").map_err(io)?;
+            let err = verify().err().ok_or("expected a refusal")?;
+            assert!(
+                err.contains("bytes differ from Git") && err.contains(name),
+                "{err}"
+            );
+            fs::write(&file, "original\n").map_err(io)?;
+        }
+        let lost = stage.join("Cargo.lock");
+        fs::remove_file(&lost).map_err(io)?;
+        assert!(
+            verify()
+                .err()
+                .ok_or("expected a refusal")?
+                .contains("missing clean stage input: Cargo.lock")
+        );
+        fs::write(lost, "original\n").map_err(io)?;
+        let extra = stage.join("crates/ripr/extra.dat");
+        fs::write(&extra, "extra").map_err(io)?;
+        assert!(
+            verify()
+                .err()
+                .ok_or("expected a refusal")?
+                .contains("unexpected clean stage input")
+        );
+        fs::remove_file(extra).map_err(io)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            let path = stage.join("crates/notice");
+            let old_mode = fs::symlink_metadata(&path).map_err(io)?.permissions();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).map_err(io)?;
+            assert!(
+                verify()
+                    .err()
+                    .ok_or("expected a refusal")?
+                    .contains("executable mode differs")
+            );
+            fs::set_permissions(&path, old_mode).map_err(io)?;
+            fs::remove_file(&path).map_err(io)?;
+            symlink("../Cargo.lock", &path).map_err(io)?;
+            assert!(
+                verify()
+                    .err()
+                    .ok_or("expected a refusal")?
+                    .contains("not a regular file")
+            );
+            fs::remove_file(&path).map_err(io)?;
+            fs::write(path, "original\n").map_err(io)?;
+        }
+        verify()?;
+        fs::remove_dir_all(root).map_err(io)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clean_rehearsal_checks_committed_modes_and_refuses_tracked_links() -> Result<(), String> {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let io = |e: std::io::Error| e.to_string();
+        let root = std::env::temp_dir().join(format!("ripr-clean-modes-{}", std::process::id()));
+        println!("tracked mode fixture: {}", root.display());
+        let work = committed_workspace(
+            &root,
+            &[
+                ("crates/ripr/src/lib.rs", "pub fn live() {}\n"),
+                ("tools/helper", "fixture\n"),
+            ],
+            &[],
+        )?;
+        let commit = || {
+            git_output(
+                &work,
+                &[
+                    "-c",
+                    "user.name=stage-test",
+                    "-c",
+                    "user.email=stage-test@example.invalid",
+                    "commit",
+                    "-qm",
+                    "fixture mode",
+                ],
+            )
+        };
+        git_output(&work, &["update-index", "--chmod=+x", "tools/helper"])?;
+        commit()?;
+        let stage = root.join("stage");
+        let report = stage_rehearsal_workspace(&work, &stage)?;
+        fs::set_permissions(
+            stage.join("tools/helper"),
+            fs::Permissions::from_mode(0o644),
+        )
+        .map_err(io)?;
+        let err = verify_rehearsal_stage(&stage, &report.commit, &report.identity())
+            .err()
+            .ok_or("expected a refusal")?;
+        assert!(err.contains("executable mode differs"), "{err}");
+        symlink("helper", work.join("tools/link")).map_err(io)?;
+        git_output(&work, &["add", "--", "tools/link"])?;
+        commit()?;
+        let err = stage_rehearsal_workspace(&work, &root.join("link-stage"))
+            .err()
+            .ok_or("expected a refusal")?;
+        assert!(
+            err.contains("unsupported tracked input") && err.contains("tools/link"),
+            "{err}"
+        );
+        fs::remove_dir_all(root).map_err(io)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn clean_rehearsal_decodes_only_selected_git_names() -> Result<(), String> {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let root = std::env::temp_dir().join(format!("ripr-cone-name-{}", std::process::id()));
+        println!("filename fixture: {}", root.display());
+        let work = committed_workspace(
+            &root,
+            &[("crates/ripr/src/lib.rs", "pub fn live() {}\n")],
+            &[],
+        )?;
+        let name = OsStr::from_bytes(b"caf\xe9.txt");
+        let commit_file = |dir: &str| -> Result<(), String> {
+            let directory = work.join(dir);
+            fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+            fs::write(directory.join(name), b"fixture\n").map_err(|e| e.to_string())?;
+            git_output(&work, &["add", "--force", "--", dir])?;
+            git_output(
+                &work,
+                &[
+                    "-c",
+                    "user.name=fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                    "commit",
+                    "-qm",
+                    "filename fixture",
+                ],
+            )?;
+            Ok(())
+        };
+        commit_file("docs")?;
+        commit_file("crates/ripr-extra")?;
+        let stage = root.join("excluded");
+        let staged = stage_rehearsal_workspace(&work, &stage);
+        for omitted in ["docs", "crates/ripr-extra"] {
+            assert!(!stage.join(omitted).join(name).exists());
+        }
+        let report = staged?;
+        assert_eq!(report.stripped_files, 0);
+        verify_rehearsal_stage(&stage, &report.commit, &report.identity())?;
+
+        // Direct files of the ancestor crates/ are selected, including this same basename.
+        commit_file("crates")?;
+        let stage = root.join("selected");
+        let error = stage_rehearsal_workspace(&work, &stage)
+            .err()
+            .ok_or("expected a refusal")?;
+        assert!(stage.join("crates").join(name).is_file());
+        assert_eq!(error, r"selected Git path is not UTF-8: crates/caf\xe9.txt");
+        fs::remove_dir_all(root).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn clean_rehearsal_refuses_checkout_conversion_of_selected_data() -> Result<(), String> {
+        let root = std::env::temp_dir().join(format!("ripr-clean-eol-{}", std::process::id()));
+        println!("checkout conversion fixture: {}", root.display());
+        let work = committed_workspace(
+            &root,
+            &[
+                ("crates/ripr/src/lib.rs", "pub fn live() {}\n"),
+                ("crates/ripr/.gitattributes", "*.dat text eol=crlf\n"),
+                ("crates/ripr/data.dat", "one\ntwo\n"),
+            ],
+            &[],
+        )?;
+        let stage = root.join("stage");
+        let err = stage_rehearsal_workspace(&work, &stage)
+            .err()
+            .ok_or("expected a refusal")?;
+        assert_eq!(
+            fs::read(stage.join("crates/ripr/data.dat")).map_err(|e| e.to_string())?,
+            b"one\r\ntwo\r\n"
+        );
+        assert!(
+            err.contains("size differs from Git") && err.contains("data.dat"),
+            "{err}"
+        );
+        fs::remove_dir_all(root).map_err(|e| e.to_string())
     }
 
     #[test]

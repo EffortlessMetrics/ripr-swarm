@@ -1699,10 +1699,9 @@ fn test_result_line(line: &str) -> Option<(String, bool)> {
     let rest = line.strip_prefix("test ")?;
     let (name, failed) = if let Some(name) = rest.strip_suffix(" ... FAILED") {
         (name, true)
-    } else if let Some(name) = rest.strip_suffix(" ... ok") {
-        (name, false)
     } else {
-        return None;
+        let name = rest.strip_suffix(" ... ok")?;
+        (name, false)
     };
     let name = name.trim();
     (!name.is_empty()).then(|| (name.to_string(), failed))
@@ -4335,16 +4334,19 @@ mod tests {
         }
 
         let cli_commands = include_str!("../../crates/ripr/src/cli/commands.rs");
+        let cli_explain = include_str!("../../crates/ripr/src/cli/commands/explain.rs");
         let cli_context = include_str!("../../crates/ripr/src/cli/commands/context.rs");
         let cli_pilot = include_str!("../../crates/ripr/src/cli/commands/pilot.rs");
         let cli_help = include_str!("../../crates/ripr/src/cli/help/core.rs");
-        for source in [cli_commands, cli_context, cli_pilot] {
+        for source in [cli_commands, cli_explain, cli_context, cli_pilot] {
             if !source.contains("--root") {
                 return Err("packaged journey contract sources must retain --root".to_string());
             }
         }
         for flag in ["--from", "--base"] {
-            if !cli_commands.contains(&format!("\"{flag}\"")) {
+            let supported = cli_explain.contains(&format!("\"{flag}\""))
+                || cli_context.contains(&format!("\"{flag}\""));
+            if !supported {
                 return Err(format!("explain/context parser must support {flag}"));
             }
         }

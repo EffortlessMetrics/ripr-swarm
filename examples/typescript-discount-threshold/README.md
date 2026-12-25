@@ -12,7 +12,8 @@ comparison.
 
 ## See the finding
 
-From this directory:
+From this directory of a `ripr-swarm` clone (`examples/typescript-discount-threshold`; see
+[Starter examples](../README.md)):
 
 ```bash
 ripr check --root project --diff change.diff
@@ -52,4 +53,5 @@ cd project && npm install && npm test
 ```
 
 Restore the starting point with
-`git checkout -- project/test/pricing.test.ts`.
+`git checkout -- project/test/pricing.test.ts`. `npm install` also writes
+`project/package-lock.json` and `project/node_modules/`, which Git ignores.

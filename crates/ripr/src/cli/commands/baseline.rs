@@ -14,6 +14,7 @@ use crate::output;
 use std::path::{Path, PathBuf};
 
 use super::{baseline_created_at, non_empty_path_arg, write_text_file};
+use crate::cli::parse::{expect_path_value, reconcile_root};
 
 /// Recovery route for a missing gate-decision input, in the sibling commands'
 /// vocabulary (#9851): `baseline create --from` / `baseline update --current`
@@ -57,7 +58,51 @@ pub(in crate::cli) fn baseline(args: &[String]) -> Result<(), String> {
 }
 
 fn baseline_create(args: &[String]) -> Result<(), String> {
-    let options = parse_baseline_create_options(args)?;
+    let mut options = parse_baseline_create_options(args)?;
+    // #18180: resolve the workspace root the way `ripr check` does (a typed
+    // `--root` is kept) and write the default and relative `--out` under it.
+    // Supplied input paths are read as typed from the current directory.
+    super::resolve_implicit_command_root(&mut options.root, options.root_explicit)?;
+    // The typed spelling and typed root are kept for the rerun hint: a retry
+    // from the same directory must reach the same destination.
+    let typed_out = options.out.clone();
+    let typed_root = options.root_explicit.then(|| options.root.clone());
+    options.out = if options.dry_run {
+        output::path::anchor_under_root(&options.root, &options.out)
+    } else {
+        super::anchor_contained_output(&options.root, &options.out)?
+    };
+    // `--dry-run` prints the baseline and never writes `--out`. Compared as
+    // anchored: the typed spelling is not the file the command writes.
+    if !options.dry_run {
+        let from_flag = if options.from_check {
+            "--from-check"
+        } else {
+            "--from"
+        };
+        super::refuse_output_naming_input(
+            "baseline create",
+            &[("--out", &options.out)],
+            &[(from_flag, Some(&options.from))],
+        )?;
+    }
+    if options.dry_run {
+        // A dry run writes nothing, so only the directory check applies.
+        crate::cli::commands_context::ensure_command_root_dir(&options.root, "baseline create")?;
+    } else {
+        crate::cli::commands_context::ensure_command_root(&options.root, "baseline create")?;
+    }
+    crate::cli::commands_context::note_inputs_found_only_under_root(
+        &options.root,
+        &[(
+            if options.from_check {
+                "--from-check"
+            } else {
+                "--from"
+            },
+            Some(&options.from),
+        )],
+    );
     let (recovery, build_report): (&str, BaselineBuilder) = if options.from_check {
         (
             CHECK_ARTIFACT_RECOVERY,
@@ -87,6 +132,8 @@ fn baseline_create(args: &[String]) -> Result<(), String> {
             &options.from,
             options.from_check,
             &options.out,
+            &typed_out,
+            typed_root.as_deref(),
             cfg!(windows),
         ));
     }
@@ -110,28 +157,63 @@ fn baseline_create(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// The retry command repeats the typed `--from` and `--out` spellings (inputs
+/// are read from, and a relative `--out` is anchored by, the directory and root
+/// the retry runs against) and a typed `--root`; a discovered root is found
+/// again by the retry.
 fn baseline_create_overwrite_error(
     from: &Path,
     from_check: bool,
     out: &Path,
+    typed_out: &Path,
+    typed_root: Option<&Path>,
     windows: bool,
 ) -> String {
     let from_flag = if from_check { "--from-check" } else { "--from" };
     let quoted_from = crate::agent::loop_commands::shell_arg_for(&from.to_string_lossy(), windows);
-    let quoted_out = crate::agent::loop_commands::shell_arg_for(&out.to_string_lossy(), windows);
+    let quoted_out =
+        crate::agent::loop_commands::shell_arg_for(&typed_out.to_string_lossy(), windows);
+    let root_arg = typed_root
+        .map(|root| {
+            format!(
+                " --root {}",
+                crate::agent::loop_commands::shell_arg_for(&root.to_string_lossy(), windows)
+            )
+        })
+        .unwrap_or_default();
     let shell_hint = if windows {
         ". On Windows, use Git Bash (not WSL) if a path contains $, backticks or %, or this command uses printf escape fragments. Command Prompt does not support those forms."
     } else {
         ""
     };
     format!(
-        "{} already exists; rerun `ripr baseline create {from_flag} {quoted_from} --out {quoted_out} --force` to overwrite it{shell_hint}",
+        "{} already exists; rerun `ripr baseline create{root_arg} {from_flag} {quoted_from} --out {quoted_out} --force` to overwrite it{shell_hint}",
         out.display()
     )
 }
 
 fn baseline_diff(args: &[String]) -> Result<(), String> {
-    let options = parse_baseline_diff_options(args)?;
+    let mut options = parse_baseline_diff_options(args)?;
+    // #18180: same root resolution as `baseline create`.
+    super::resolve_implicit_command_root(&mut options.root, options.root_explicit)?;
+    options.out = super::anchor_contained_output(&options.root, &options.out)?;
+    options.out_md = super::anchor_contained_output(&options.root, &options.out_md)?;
+    super::refuse_output_naming_input(
+        "baseline diff",
+        &[("--out", &options.out), ("--out-md", &options.out_md)],
+        &[
+            ("--baseline", Some(&options.baseline)),
+            ("--current", Some(&options.current)),
+        ],
+    )?;
+    crate::cli::commands_context::ensure_command_root(&options.root, "baseline diff")?;
+    crate::cli::commands_context::note_inputs_found_only_under_root(
+        &options.root,
+        &[
+            ("--baseline", Some(&options.baseline)),
+            ("--current", Some(&options.current)),
+        ],
+    );
     let baseline_path = output::baseline_delta::display_path(&options.baseline);
     let current_path = output::baseline_delta::display_path(&options.current);
     let mut reads = super::SuppliedInputReads::default();
@@ -139,7 +221,7 @@ fn baseline_diff(args: &[String]) -> Result<(), String> {
     let current_json = reads.read_json("--current", "current gate-decision", &options.current);
     let report = output::baseline_delta::build_baseline_delta_report(
         output::baseline_delta::BaselineDeltaInput {
-            root: ".".to_string(),
+            root: options.root.display().to_string(),
             baseline_path,
             current_gate_decision_path: current_path,
             baseline_json,
@@ -164,7 +246,36 @@ fn baseline_diff(args: &[String]) -> Result<(), String> {
 }
 
 fn baseline_update(args: &[String]) -> Result<(), String> {
-    let options = parse_baseline_update_options(args)?;
+    let mut options = parse_baseline_update_options(args)?;
+    // #18180: same root resolution as `baseline create`. `--baseline` is an
+    // input and is read as typed, like `baseline diff --baseline`, so one
+    // spelling names one file across the family; without `--out` the update
+    // rewrites that same file in place.
+    super::resolve_implicit_command_root(&mut options.root, options.root_explicit)?;
+    options.out = options
+        .out
+        .as_ref()
+        .map(|out| super::anchor_contained_output(&options.root, out))
+        .transpose()?;
+    // `--out` naming `--baseline` is the documented in-place update (the
+    // default when `--out` is omitted); only `--current` is protected, and
+    // it is checked against the effective destination either way.
+    super::refuse_output_naming_input(
+        "baseline update",
+        &[match options.out.as_deref() {
+            Some(out) => ("--out", out),
+            None => ("--baseline", options.baseline.as_path()),
+        }],
+        &[("--current", Some(&options.current))],
+    )?;
+    crate::cli::commands_context::ensure_command_root(&options.root, "baseline update")?;
+    crate::cli::commands_context::note_inputs_found_only_under_root(
+        &options.root,
+        &[
+            ("--baseline", Some(&options.baseline)),
+            ("--current", Some(&options.current)),
+        ],
+    );
     if !options.remove_resolved && !options.migrate_legacy_identities {
         return Err(crate::cli::usage_refusal::missing_required(
             "--remove-resolved",
@@ -239,6 +350,8 @@ fn parse_baseline_create_options(args: &[String]) -> Result<BaselineCreateOption
 
 #[derive(Debug)]
 struct BaselineCreateParseState {
+    root: PathBuf,
+    root_explicit: bool,
     from: Option<PathBuf>,
     from_check: bool,
     out: PathBuf,
@@ -249,6 +362,8 @@ struct BaselineCreateParseState {
 impl Default for BaselineCreateParseState {
     fn default() -> Self {
         Self {
+            root: PathBuf::from("."),
+            root_explicit: false,
             from: None,
             from_check: false,
             out: PathBuf::from(output::baseline::DEFAULT_BASELINE_OUT),
@@ -261,6 +376,17 @@ impl Default for BaselineCreateParseState {
 impl BaselineCreateParseState {
     fn apply_arg(&mut self, args: &[String], i: &mut usize) -> Result<(), String> {
         match args[*i].as_str() {
+            "--root" => {
+                *i += 1;
+                self.root = reconcile_root(
+                    &self.root,
+                    self.root_explicit,
+                    expect_path_value(args, *i, "--root")?,
+                    "baseline create",
+                )?;
+                self.root_explicit = true;
+                Ok(())
+            }
             "--from" => self.parse_from(args, i, false),
             "--from-check" => self.parse_from(args, i, true),
             "--out" => self.parse_out(args, i),
@@ -307,20 +433,9 @@ impl BaselineCreateParseState {
                 "baseline create requires --from <gate-decision.json> or --from-check <check.json>",
             )
         })?;
-        let from_flag = if self.from_check {
-            "--from-check"
-        } else {
-            "--from"
-        };
-        // `--dry-run` prints the baseline and never writes `--out`.
-        if !self.dry_run {
-            super::refuse_output_naming_input(
-                "baseline create",
-                &[("--out", &self.out)],
-                &[(from_flag, Some(&from))],
-            )?;
-        }
         Ok(BaselineCreateOptions {
+            root: self.root,
+            root_explicit: self.root_explicit,
             from,
             from_check: self.from_check,
             out: self.out,
@@ -331,6 +446,8 @@ impl BaselineCreateParseState {
 }
 
 fn parse_baseline_diff_options(args: &[String]) -> Result<BaselineDiffOptions, String> {
+    let mut root = PathBuf::from(".");
+    let mut root_explicit = false;
     let mut baseline = None;
     let mut current = None;
     let mut out = PathBuf::from(output::baseline_delta::DEFAULT_BASELINE_DELTA_OUT);
@@ -339,6 +456,16 @@ fn parse_baseline_diff_options(args: &[String]) -> Result<BaselineDiffOptions, S
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
+            "--root" => {
+                i += 1;
+                root = reconcile_root(
+                    &root,
+                    root_explicit,
+                    expect_path_value(args, i, "--root")?,
+                    "baseline diff",
+                )?;
+                root_explicit = true;
+            }
             "--baseline" => {
                 i += 1;
                 baseline = Some(baseline_diff_path_arg(args, i, "--baseline")?);
@@ -372,15 +499,9 @@ fn parse_baseline_diff_options(args: &[String]) -> Result<BaselineDiffOptions, S
             "baseline diff requires --current <path>; add `--current <path>` to the command",
         )
     })?;
-    super::refuse_output_naming_input(
-        "baseline diff",
-        &[("--out", &out), ("--out-md", &out_md)],
-        &[
-            ("--baseline", Some(&baseline)),
-            ("--current", Some(&current)),
-        ],
-    )?;
     Ok(BaselineDiffOptions {
+        root,
+        root_explicit,
         baseline,
         current,
         out,
@@ -398,6 +519,8 @@ fn baseline_diff_path_arg(args: &[String], index: usize, flag: &str) -> Result<P
 }
 
 fn parse_baseline_update_options(args: &[String]) -> Result<BaselineUpdateOptions, String> {
+    let mut root = PathBuf::from(".");
+    let mut root_explicit = false;
     let mut baseline = None;
     let mut current = None;
     let mut out = None;
@@ -407,6 +530,16 @@ fn parse_baseline_update_options(args: &[String]) -> Result<BaselineUpdateOption
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
+            "--root" => {
+                i += 1;
+                root = reconcile_root(
+                    &root,
+                    root_explicit,
+                    expect_path_value(args, i, "--root")?,
+                    "baseline update",
+                )?;
+                root_explicit = true;
+            }
             "--baseline" => {
                 i += 1;
                 baseline = Some(non_empty_path_arg(
@@ -443,18 +576,9 @@ fn parse_baseline_update_options(args: &[String]) -> Result<BaselineUpdateOption
             "baseline update requires --current <path>; add `--current <path>` to the command",
         )
     })?;
-    // `--out` naming `--baseline` is the documented in-place update (the
-    // default when `--out` is omitted); only `--current` is protected, and
-    // it is checked against the effective destination either way.
-    super::refuse_output_naming_input(
-        "baseline update",
-        &[match out.as_deref() {
-            Some(out) => ("--out", out),
-            None => ("--baseline", baseline.as_path()),
-        }],
-        &[("--current", Some(&current))],
-    )?;
     Ok(BaselineUpdateOptions {
+        root,
+        root_explicit,
         baseline,
         current,
         out,
@@ -466,510 +590,5 @@ fn parse_baseline_update_options(args: &[String]) -> Result<BaselineUpdateOption
 // ── tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
-mod tests {
-    use super::super::tests::{args, repo_root, unique_command_test_dir};
-    use super::*;
-
-    #[test]
-    fn baseline_create_overwrite_discloses_windows_shell_routing() {
-        for (from, quoted_from) in [
-            (r"fixtures\gate$it's.json", r"'fixtures\gate$it'\''s.json'"),
-            (r"fixtures\gate`it's.json", r"'fixtures\gate`it'\''s.json'"),
-            (r"fixtures\gate%it's.json", r#""fixtures\gate%it's.json""#),
-            (r"fixtures\gate.json", r#""fixtures\gate.json""#),
-            (
-                "fixtures\\gate\u{202e}.json",
-                r#"'fixtures\gate'"$(printf '\342\200\256')"'.json'"#,
-            ),
-        ] {
-            assert_eq!(
-                baseline_create_overwrite_error(
-                    Path::new(from),
-                    false,
-                    Path::new(r"fixtures\chosen baseline.json"),
-                    true,
-                ),
-                format!(
-                    "fixtures\\chosen baseline.json already exists; rerun `ripr baseline create --from {quoted_from} --out \"fixtures\\chosen baseline.json\" --force` to overwrite it. On Windows, use Git Bash (not WSL) if a path contains $, backticks or %, or this command uses printf escape fragments. Command Prompt does not support those forms."
-                )
-            );
-        }
-    }
-
-    #[test]
-    fn baseline_create_overwrite_keeps_posix_retry_without_windows_hint() {
-        assert_eq!(
-            baseline_create_overwrite_error(
-                Path::new("gate $it's.json"),
-                false,
-                Path::new("chosen baseline.json"),
-                false,
-            ),
-            r"chosen baseline.json already exists; rerun `ripr baseline create --from 'gate $it'\''s.json' --out 'chosen baseline.json' --force` to overwrite it"
-        );
-    }
-
-    #[test]
-    fn baseline_create_missing_source_names_path_and_recovery_route() -> Result<(), String> {
-        let err = baseline(&args(&[
-            "create",
-            "--from",
-            "missing-gate-decision.json",
-            "--out",
-            "unused-baseline.json",
-        ]))
-        .err()
-        .ok_or("missing --from source must fail")?;
-        assert!(
-            err.starts_with("read baseline create source missing-gate-decision.json failed:"),
-            "{err}"
-        );
-        assert!(err.contains("not found"), "{err}");
-        assert!(
-            err.contains("ripr gate evaluate --gap-ledger"),
-            "error should name the gate-evaluate recovery route, got: {err}"
-        );
-        assert!(!err.contains("os error"), "{err}");
-        Ok(())
-    }
-
-    #[test]
-    fn baseline_update_missing_current_names_recovery_route() -> Result<(), String> {
-        let dir = unique_command_test_dir("baseline-update-missing-current");
-        std::fs::create_dir_all(&dir).map_err(|error| format!("create dir: {error}"))?;
-        let baseline_path = dir.join("baseline.json");
-        std::fs::write(&baseline_path, "{\"entries\":[]}")
-            .map_err(|error| format!("write baseline: {error}"))?;
-        let err = baseline(&args(&[
-            "update",
-            "--baseline",
-            &baseline_path.to_string_lossy(),
-            "--current",
-            "missing-gate-decision.json",
-            "--remove-resolved",
-        ]))
-        .err()
-        .ok_or("missing --current source must fail")?;
-        assert!(
-            err.starts_with("read baseline update current gate-decision"),
-            "{err}"
-        );
-        assert!(err.contains("not found"), "{err}");
-        assert!(
-            err.contains("ripr gate evaluate --gap-ledger"),
-            "error should name the gate-evaluate recovery route, got: {err}"
-        );
-        assert!(!err.contains("os error"), "{err}");
-        std::fs::remove_dir_all(&dir).map_err(|error| format!("remove dir: {error}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn baseline_update_missing_baseline_points_at_baseline_create() -> Result<(), String> {
-        // #9851 review follow-up: a missing --baseline ledger must name the
-        // command that actually produces the reviewed historical-debt
-        // ledger. The gate-evaluate route hands the caller a gate-decision
-        // artifact whose kind the update consumer still rejects.
-        let dir = unique_command_test_dir("baseline-update-missing-baseline");
-        std::fs::create_dir_all(&dir).map_err(|error| format!("create dir: {error}"))?;
-        let current_path = dir.join("current.json");
-        std::fs::write(&current_path, "{\"entries\":[]}")
-            .map_err(|error| format!("write current: {error}"))?;
-        let err = baseline(&args(&[
-            "update",
-            "--baseline",
-            "missing-baseline.json",
-            "--current",
-            &current_path.to_string_lossy(),
-            "--remove-resolved",
-        ]))
-        .err()
-        .ok_or("missing --baseline source must fail")?;
-        assert!(err.starts_with("read baseline update baseline"), "{err}");
-        assert!(err.contains("not found"), "{err}");
-        assert!(
-            err.contains("ripr baseline create --from"),
-            "error should name the baseline-create recovery route, got: {err}"
-        );
-        assert!(
-            !err.contains("ripr gate evaluate"),
-            "the missing-baseline route must not point at gate evaluate, got: {err}"
-        );
-        assert!(!err.contains("os error"), "{err}");
-        std::fs::remove_dir_all(&dir).map_err(|error| format!("remove dir: {error}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn baseline_diff_missing_inputs_write_report_then_refuse() -> Result<(), String> {
-        // Two missing inputs write the report with its warnings (#9856) and
-        // then refuse with exit 2 (#15254).
-        let dir = unique_command_test_dir("baseline-diff-missing-inputs");
-        std::fs::create_dir_all(&dir).map_err(|error| format!("create dir: {error}"))?;
-        let missing_a = dir.join("missing-a.json");
-        let missing_b = dir.join("missing-b.json");
-        let out = dir.join("baseline-debt-delta.json");
-        let out_md = dir.join("baseline-debt-delta.md");
-        let refusal = baseline(&args(&[
-            "diff",
-            "--baseline",
-            &missing_a.display().to_string(),
-            "--current",
-            &missing_b.display().to_string(),
-            "--out",
-            &out.display().to_string(),
-            "--out-md",
-            &out_md.display().to_string(),
-        ]))
-        .err()
-        .ok_or("missing-input baseline diff must refuse (exit 2)")?;
-        assert!(
-            refusal.contains("--baseline") && refusal.contains("--current"),
-            "{refusal}"
-        );
-        let json = std::fs::read_to_string(&out)
-            .map_err(|error| format!("read baseline delta JSON: {error}"))?;
-        let value: serde_json::Value = serde_json::from_str(&json)
-            .map_err(|error| format!("baseline delta JSON must parse: {error}"))?;
-        let warnings = value
-            .get("warnings")
-            .and_then(serde_json::Value::as_array)
-            .ok_or("baseline delta JSON must carry a warnings array")?;
-        assert!(!warnings.is_empty(), "warnings must not be empty: {json}");
-        for missing in [&missing_a, &missing_b] {
-            let missing_display = output::baseline_delta::display_path(missing);
-            assert!(
-                warnings.iter().any(|warning| warning
-                    .as_str()
-                    .is_some_and(|text| text.contains(&missing_display))),
-                "warnings must name the missing input {missing_display}: {json}"
-            );
-        }
-        // The stderr surface renders the same warnings: non-empty and naming
-        // the missing inputs.
-        let rendered = super::super::render_report_warnings(
-            &warnings
-                .iter()
-                .filter_map(serde_json::Value::as_str)
-                .map(str::to_string)
-                .collect::<Vec<_>>(),
-        );
-        assert!(!rendered.is_empty(), "stderr warnings must be non-empty");
-        assert!(
-            rendered.contains(&output::baseline_delta::display_path(&missing_a)),
-            "{rendered}"
-        );
-        std::fs::remove_dir_all(&dir).map_err(|error| format!("remove dir: {error}"))?;
-        Ok(())
-    }
-
-    #[test]
-    fn baseline_create_parses_option_surface() {
-        assert_eq!(
-            parse_baseline_create_options(&args(&[
-                "--from",
-                "target/ripr/reports/gate-decision.json",
-                "--out",
-                ".ripr/gate-baseline.json",
-                "--dry-run",
-                "--force",
-            ])),
-            Ok(BaselineCreateOptions {
-                from: PathBuf::from("target/ripr/reports/gate-decision.json"),
-                from_check: false,
-                out: PathBuf::from(".ripr/gate-baseline.json"),
-                dry_run: true,
-                force: true,
-            })
-        );
-        assert_eq!(
-            parse_baseline_create_options(&args(&["--from", "gate.json"])),
-            Ok(BaselineCreateOptions {
-                from: PathBuf::from("gate.json"),
-                from_check: false,
-                out: PathBuf::from(".ripr/gate-baseline.json"),
-                dry_run: false,
-                force: false,
-            })
-        );
-    }
-
-    #[test]
-    fn baseline_create_from_check_parses_and_names_its_own_flag() {
-        assert_eq!(
-            parse_baseline_create_options(&args(&["--from-check", "check.json"])),
-            Ok(BaselineCreateOptions {
-                from: PathBuf::from("check.json"),
-                from_check: true,
-                out: PathBuf::from(".ripr/gate-baseline.json"),
-                dry_run: false,
-                force: false,
-            })
-        );
-        assert_eq!(
-            parse_baseline_create_options(&args(&["--from-check", ""])),
-            Err("baseline create --from-check requires a non-empty value".to_string())
-        );
-        assert_eq!(
-            baseline_create_overwrite_error(
-                Path::new("check.json"),
-                true,
-                Path::new("b.json"),
-                false
-            ),
-            "b.json already exists; rerun `ripr baseline create --from-check check.json --out b.json --force` to overwrite it"
-        );
-    }
-
-    #[test]
-    fn baseline_create_takes_exactly_one_source() {
-        for argv in [
-            ["--from", "a.json", "--from-check", "b.json"],
-            ["--from-check", "b.json", "--from", "a.json"],
-            ["--from", "a.json", "--from", "b.json"],
-            ["--from-check", "a.json", "--from-check", "b.json"],
-        ] {
-            let error = parse_baseline_create_options(&args(&argv)).err();
-            assert!(
-                error
-                    .as_deref()
-                    .is_some_and(|text| text.contains("exactly one source")),
-                "{argv:?} -> {error:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn baseline_create_requires_source_and_rejects_unknown_args() {
-        assert_eq!(baseline(&args(&[])), Ok(()));
-        assert_eq!(
-            baseline(&args(&["unknown"])),
-            Err(
-                "unknown baseline subcommand \"unknown\". Accepted: create, diff, update."
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            parse_baseline_create_options(&args(&[])),
-            Err(
-                "baseline create requires --from <gate-decision.json> or --from-check <check.json>"
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            parse_baseline_create_options(&args(&["--from", ""])),
-            Err("baseline create --from requires a non-empty value".to_string())
-        );
-        assert_eq!(
-            parse_baseline_create_options(&args(&["--bad"])),
-            Err(
-                "unknown baseline create argument \"--bad\". Run `ripr baseline create --help`."
-                    .to_string()
-            )
-        );
-    }
-
-    #[test]
-    fn unknown_baseline_subcommand_suggests_create_for_creat() {
-        assert_eq!(
-            baseline(&args(&["creat"])),
-            Err(
-                "unknown baseline subcommand \"creat\". Did you mean `create`? Accepted: create, diff, update."
-                    .to_string()
-            )
-        );
-    }
-
-    #[test]
-    fn baseline_diff_parses_option_surface() {
-        assert_eq!(
-            parse_baseline_diff_options(&args(&[
-                "--baseline",
-                ".ripr/gate-baseline.json",
-                "--current",
-                "target/ripr/reports/gate-decision.json",
-                "--out",
-                "target/ripr/reports/baseline-debt-delta.json",
-                "--out-md",
-                "target/ripr/reports/baseline-debt-delta.md",
-            ])),
-            Ok(BaselineDiffOptions {
-                baseline: PathBuf::from(".ripr/gate-baseline.json"),
-                current: PathBuf::from("target/ripr/reports/gate-decision.json"),
-                out: PathBuf::from("target/ripr/reports/baseline-debt-delta.json"),
-                out_md: PathBuf::from("target/ripr/reports/baseline-debt-delta.md"),
-            })
-        );
-    }
-
-    #[test]
-    fn baseline_diff_requires_inputs_and_rejects_unknown_args() {
-        assert_eq!(
-            parse_baseline_diff_options(&args(&[])),
-            Err(
-                "baseline diff requires --baseline <path>; add `--baseline <path>` to the command"
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            parse_baseline_diff_options(&args(&["--baseline", ".ripr/gate-baseline.json"])),
-            Err(
-                "baseline diff requires --current <path>; add `--current <path>` to the command"
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            parse_baseline_diff_options(&args(&["--baseline", ""])),
-            Err("baseline diff --baseline requires a non-empty value".to_string())
-        );
-        assert_eq!(
-            parse_baseline_diff_options(&args(&["--bad"])),
-            Err(
-                "unknown baseline diff argument \"--bad\". Run `ripr baseline diff --help`."
-                    .to_string()
-            )
-        );
-    }
-
-    #[test]
-    fn baseline_update_parses_option_surface() {
-        assert_eq!(
-            parse_baseline_update_options(&args(&[
-                "--baseline",
-                ".ripr/gate-baseline.json",
-                "--current",
-                "target/ripr/reports/gate-decision.json",
-                "--remove-resolved",
-                "--out",
-                ".ripr/gate-baseline.updated.json",
-            ])),
-            Ok(BaselineUpdateOptions {
-                baseline: PathBuf::from(".ripr/gate-baseline.json"),
-                current: PathBuf::from("target/ripr/reports/gate-decision.json"),
-                out: Some(PathBuf::from(".ripr/gate-baseline.updated.json")),
-                remove_resolved: true,
-                migrate_legacy_identities: false,
-            })
-        );
-        assert_eq!(
-            parse_baseline_update_options(&args(&[
-                "--baseline",
-                ".ripr/gate-baseline.json",
-                "--current",
-                "target/ripr/reports/gate-decision.json",
-                "--migrate-legacy-identities",
-            ])),
-            Ok(BaselineUpdateOptions {
-                baseline: PathBuf::from(".ripr/gate-baseline.json"),
-                current: PathBuf::from("target/ripr/reports/gate-decision.json"),
-                out: None,
-                remove_resolved: false,
-                migrate_legacy_identities: true,
-            })
-        );
-        assert_eq!(
-            parse_baseline_update_options(&args(&[
-                "--baseline",
-                ".ripr/gate-baseline.json",
-                "--current",
-                "target/ripr/reports/gate-decision.json",
-            ])),
-            Ok(BaselineUpdateOptions {
-                baseline: PathBuf::from(".ripr/gate-baseline.json"),
-                current: PathBuf::from("target/ripr/reports/gate-decision.json"),
-                out: None,
-                remove_resolved: false,
-                migrate_legacy_identities: false,
-            })
-        );
-    }
-
-    #[test]
-    fn baseline_update_requires_inputs_remove_resolved_and_rejects_unknown_args() {
-        assert_eq!(
-            parse_baseline_update_options(&args(&[])),
-            Err("baseline update requires --baseline <path>; add `--baseline <path>` to the command".to_string())
-        );
-        assert_eq!(
-            parse_baseline_update_options(&args(&["--baseline", ".ripr/gate-baseline.json"])),
-            Err(
-                "baseline update requires --current <path>; add `--current <path>` to the command"
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            parse_baseline_update_options(&args(&["--baseline", ""])),
-            Err("baseline update --baseline requires a non-empty value".to_string())
-        );
-        assert_eq!(
-            parse_baseline_update_options(&args(&["--bad"])),
-            Err(
-                "unknown baseline update argument \"--bad\". Run `ripr baseline update --help`."
-                    .to_string()
-            )
-        );
-        assert_eq!(
-            parse_baseline_update_options(&args(&["--adopt-new"])),
-            Err("unknown baseline update argument \"--adopt-new\". Run `ripr baseline update --help`.".to_string())
-        );
-        assert_eq!(
-            baseline(&args(&[
-                "update",
-                "--baseline",
-                ".ripr/gate-baseline.json",
-                "--current",
-                "target/ripr/reports/gate-decision.json",
-            ])),
-            Err(
-                "baseline update requires --remove-resolved or --migrate-legacy-identities; adopting new debt is not supported; pass `--remove-resolved` or `--migrate-legacy-identities`"
-                    .to_string()
-            )
-        );
-    }
-
-    #[test]
-    fn baseline_create_writes_baseline_without_overwriting_by_default() -> Result<(), String> {
-        let dir = unique_command_test_dir("baseline-create");
-        std::fs::create_dir_all(&dir).map_err(|err| format!("create baseline dir: {err}"))?;
-        let out = dir.join("gate-baseline.json");
-        let from = repo_root().join(
-            "fixtures/boundary_gap/expected/calibrated-gate/visible-only-advisory/gate-decision.json",
-        );
-        baseline(&args(&[
-            "create",
-            "--from",
-            &from.display().to_string(),
-            "--out",
-            &out.display().to_string(),
-        ]))?;
-
-        let json_text =
-            std::fs::read_to_string(&out).map_err(|err| format!("read baseline json: {err}"))?;
-        assert!(json_text.contains("\"kind\": \"gate_baseline\""));
-        assert!(json_text.contains("\"reviewed\": false"));
-        assert!(json_text.contains("\"source_report\""));
-        assert!(json_text.contains("\"seam_id\": \"8f7fa8644fd12280\""));
-        assert!(json_text.contains("\"entries\": 1"));
-
-        let second = baseline(&args(&[
-            "create",
-            "--from",
-            &from.display().to_string(),
-            "--out",
-            &out.display().to_string(),
-        ]));
-        assert!(matches!(second, Err(message) if message.contains("--force")));
-
-        baseline(&args(&[
-            "create",
-            "--from",
-            &from.display().to_string(),
-            "--out",
-            &out.display().to_string(),
-            "--force",
-        ]))?;
-
-        std::fs::remove_dir_all(&dir).map_err(|err| format!("remove baseline dir: {err}"))?;
-        Ok(())
-    }
-}
+#[path = "baseline_tests.rs"]
+mod tests;

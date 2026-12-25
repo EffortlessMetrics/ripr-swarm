@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0094"
+code = ["crates/ripr/src/analysis/classify/effect_carrier/initializers.rs"]
+tests = [
+  "crates/ripr/src/analysis/classify/effect_carrier/tests.rs::whole_object_admits_indexes_let_bindings_once_per_test_body",
+  "crates/ripr/src/analysis/classify/effect_carrier/tests.rs::initializer_lookup_preserves_unique_slices_and_conservative_refusals",
+]

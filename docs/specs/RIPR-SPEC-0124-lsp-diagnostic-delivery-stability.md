@@ -114,13 +114,13 @@ continues to count per-refresh plan clears only.
   pull client (#5202).
 - `crates/ripr/tests/lsp_lifecycle.rs::shutdown_with_zero_tracked_uris_sends_no_publishes`
   — shutdown with nothing tracked stays silent (#5202).
-- `crates/ripr/src/lsp/tests/shutdown_clear_tests.rs::shutdown_during_refresh_publication_clears_last`
+- `crates/ripr/src/lsp/tests.rs::shutdown_clear_tests::shutdown_during_refresh_publication_clears_last`
   — shutdown serializes behind an in-flight refresh publication, so the
   empties are terminal (#5202).
-- `crates/ripr/src/lsp/tests/shutdown_clear_tests.rs::shutdown_before_refresh_publication_suppresses_rollback`
+- `crates/ripr/src/lsp/tests.rs::shutdown_clear_tests::shutdown_before_refresh_publication_suppresses_rollback`
   — a refresh cancelled before publication does not roll back previous
   diagnostics after the shutdown clear (#5202).
-- `crates/ripr/src/lsp/tests/shutdown_clear_tests.rs::shutdown_after_root_change_publishes_no_duplicates`
+- `crates/ripr/src/lsp/tests.rs::shutdown_clear_tests::shutdown_after_root_change_publishes_no_duplicates`
   — a root change drains tracking, so a later shutdown republishes
   nothing (#5202).
 - `crates/ripr/src/lsp/tests.rs::framed_pull_client_queued_refresh_answers_without_answering_diagnostic_refresh`
@@ -138,7 +138,10 @@ analysis latency, runtime mutation outcomes, test adequacy, or correctness.
 | Surface | Responsibility |
 | --- | --- |
 | `crates/ripr/src/lsp/diagnostics.rs` | identity, canonicalization, normalized digest |
-| `crates/ripr/src/lsp/backend.rs` | per-URI refresh comparison and telemetry |
+| `crates/ripr/src/lsp/backend.rs` | session state and client telemetry |
+| `crates/ripr/src/lsp/backend/refresh_orchestrator.rs` | accepted refresh attempts, pending handoff and cancellation on drop |
+| `crates/ripr/src/lsp/backend/refresh_orchestrator/execution.rs` | per-attempt analysis, publication eligibility and generation/root checks |
+| `crates/ripr/src/lsp/backend/refresh_orchestrator/transaction.rs` | snapshot preparation, diagnostic delivery plans, commit and rollback |
 | `crates/ripr/src/lsp/tests.rs` | publication-plan regression coverage |
 | `fixtures/boundary_gap/expected/lsp-diagnostics.json` | wire-shape fixture |
 

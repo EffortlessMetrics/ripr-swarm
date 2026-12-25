@@ -2,25 +2,11 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/rust_diverging_call_error_side/input
 
-Summary: 1 changed behavior checked: 0 appear noticed by tests, 1 partly noticed, 0 reached but not noticed, 0 no test path. 1 found, 0 suppressed by your settings
+Summary: 1 changed behavior checked: 0 appear noticed by tests, 0 partly noticed, 1 reached but not noticed, 0 no test path. 1 found, 0 suppressed by your settings
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
-
-Start here:
-  State: a test gap to inspect or repair
-  Safe next action: follow the Next step below; this is static advisory evidence only
-  File: ./src/lib.rs:10
-  Static exposure: weak (severity: warning, confidence 0.92)
-  Why weak: a related test reaches this change but does not observe the exact changed value
-  Gap ID (for scripts): gap:rust:src/lib.rs:total:error_variant:error_path:let_d=digit_c
-  Changed behavior: let d = digit(c)?;
-  Missing check: No exact error variant discriminator was detected
-  Related test: tests/api.rs:8 bad_digit_is_rejected (ripr could not confirm that this assertion observes the changed behavior)
-  Next step: The related test `bad_digit_is_rejected` already asserts an exact value; the gap is not
-    the assertion shape. Add a test input that executes the changed error arm and assert the exact
-    variant or payload it produces
-  Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
+  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -32,9 +18,27 @@ Start here:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+
+Start here:
+  State: a test gap to inspect or repair
+  Safe next action: follow the Next step below; this is static advisory evidence only
+  File: ./src/lib.rs:10
+  Static exposure: unrevealed (severity: warning, confidence 0.79)
+  Why unrevealed: a related test asserts here, but ripr could not establish that the assertion runs and is the standard `assert_eq!`
+  Not credited: `assert_eq!` in bad_digit_is_rejected at tests/api.rs:9: an argument of `assert_eq!`
+    contains a `return`, `?` or nested macro that may leave the test before the comparison
+  Gap ID (for scripts): gap:rust:src/lib.rs:total:error_variant:error_path:let_d=digit_c
+  Changed behavior: let d = digit(c)?;
+  Missing check (1 of 2): No assertion of the exact error variant was detected
+  Related test: tests/api.rs:8 bad_digit_is_rejected (assertion inert: this test's assertion has a shape that can keep it from running as a standard check here)
+  Next step: ripr did not credit the `assert_eq!` in bad_digit_is_rejected at tests/api.rs:9; the
+    "not credited" note says why. That shape can keep the assertion from checking the change, so
+    this is not a static limit: make the check run on every default test run, as the standard
+    `assert_eq!`, in a test expected to pass
+  Evidence: reach yes · infection yes · propagation yes · observation no · assertion no
     - reach yes: Related tests appear to reach total: bad_digit_is_rejected
     - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 5 more detail line(s) in --format human-full
+    - 6 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)

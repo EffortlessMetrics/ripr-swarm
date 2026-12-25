@@ -70,7 +70,7 @@ parsing command construction.
 
 ## Test Mapping
 
-`cli/commands/check.rs` `candidate_tree_tests`; the R2
+`crates/ripr/src/cli/commands/check_candidate_tree_tests.rs`; the R2
 `git_candidate_execution` tests; the schema doc entry in
 `docs/OUTPUT_SCHEMA.md`.
 
@@ -82,10 +82,10 @@ parsing command construction.
 
 ## Implementation Mapping
 
-- `cli/commands/check.rs` — the flags and the binding call.
-- `analysis/pipeline.rs` — the resolved identity on the internal
+- `crates/ripr/src/cli/commands/check.rs` — the flags and the binding call.
+- `crates/ripr/src/analysis/pipeline.rs` — the resolved identity on the internal
   options clone.
-- `analysis_outcome.rs` — the `GitCandidateSubjectIdentity` model.
+- `crates/ripr-contract/src/analysis_outcome.rs` — the `GitCandidateSubjectIdentity` model.
 
 ## Metrics
 

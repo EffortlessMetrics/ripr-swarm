@@ -32,7 +32,12 @@ jobs:
   rust-test-shard:
     name: Rust tests shard ${{ matrix.shard }} of 2
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # 154 merge-group runs on 2026-12-17: a green shard took a median 48 and at
+    # most 59.2 minutes, so the former 60 minute limit sat on the slowest green
+    # run. 90 covers the build step's 45 plus the slowest observed test step
+    # (24.5) and the remaining steps (at most 10.8) with margin, and stays
+    # under the hosted gates job's 120 (#19632).
+    timeout-minutes: 90
     permissions:
       contents: read
       actions: read
@@ -46,7 +51,14 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: "0"
       RIPR_GUIDE_PREPARED_HELP: "1"
     strategy:
-      fail-fast: false
+      # Queue runs stop the sibling shard as soon as one shard fails. A failed
+      # shard already makes the group's Result red, and the hosted stop job in
+      # routed-rust.yml can cancel the gates only once this whole workflow has
+      # failed. Without fail-fast that waited a median 8.3 and up to 24.6
+      # minutes after the first failed test step (33 merge-group runs on
+      # 2026-12-07/08), holding every queue entry behind the doomed one.
+      # PR and manual runs keep both shards for complete diagnostics.
+      fail-fast: ${{ github.event_name == 'merge_group' }}
       matrix:
         shard: [1, 2]
     steps:
@@ -64,9 +76,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4 # 1.95
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: 1.95.0
+          toolchain: 1.100.0
           components: llvm-tools-preview
         id: rust_toolchain
 
@@ -79,6 +91,8 @@ jobs:
         uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
         with:
           tool: nextest@0.9.149
+          # The pinned prebuilt archive only; never fall back to cargo-binstall.
+          fallback: none
 
       # Separate dependency cache from the gates job; the action defaults exclude
       # workspace test binaries. Existing default-branch entries are best-effort
@@ -108,6 +122,18 @@ jobs:
           cargo fetch --locked --manifest-path fixtures/owner_return_pin_fallible_literal/input/Cargo.toml
           cargo fetch --locked --manifest-path fixtures/owner_return_pin_json_real_literal/input/Cargo.toml
           cargo fetch --locked --manifest-path crates/ripr/tests/fixtures/proptest_singleton/input/Cargo.toml
+
+      # #19809: on runner image 20261214 shard 1 ran out of disk. Its test
+      # build, guide help, xtask copy and the separate lang-perl library build
+      # left 51 MB free, and the linker died with SIGBUS or the runner agent
+      # could not write its own log. Remove preinstalled SDKs no step here
+      # uses (Android, .NET, Haskell, Swift, CodeQL). It only adds disk; every
+      # build and test stays as it is, and a failed removal only warns.
+      - name: Free runner disk for the test build
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL || echo "::warning::could not remove every unused preinstalled SDK (#19809)"
+          df -h /
 
       # Hosted shard losses ("runner received a shutdown signal", exit 143, or "lost
       # communication") happened inside the test-profile compile of
@@ -146,10 +172,19 @@ jobs:
       - name: Check native queue group before test build
         id: queue-build-current
         uses: ./.github/actions/queue-group-current
+        with:
+          predecessors: 'true'
 
+      # The limit is a hang guard, not a budget. 116 green builds in 154
+      # merge-group runs on 2026-12-17 took 16.6 to 27.8 minutes (median 22.4, 95th
+      # percentile 27.2), and a build that reached the former 30 minute limit
+      # ejected its queue entry with no source failure (#19632): the same
+      # composition's sibling shard built in 22 to 26 minutes in each of the three
+      # recorded cases. The job
+      # limit above moves with this one.
       - name: Build the test binaries one memory-heavy crate at a time
         id: dependency-build
-        timeout-minutes: 30
+        timeout-minutes: 45
         env:
           CARGO_BUILD_JOBS: "3"
         run: |
@@ -273,17 +308,38 @@ jobs:
       - name: Check native queue group before required tests
         id: queue-test-current
         uses: ./.github/actions/queue-group-current
+        with:
+          predecessors: 'true'
 
       - name: Required Rust tests (shard ${{ matrix.shard }} of 2)
         id: rust-test-shard
         timeout-minutes: 40
         run: |
+          set -o pipefail
           mkdir -p target/nextest/ci
+          rm -rf -- target/nextest/ci/discovery
           rm -f target/nextest/ci/junit.xml target/nextest/ci/run-context.txt target/nextest/ci/shard-*.status target/nextest/ci/list-*.txt
           checkout_sha="$(git rev-parse HEAD)"
+          # The four authenticated inputs include this exact literal configuration.
+          # It activates listing supervision only for these native calls.
+          tool_config="$(mktemp "$RUNNER_TEMP/ripr-nextest-list.XXXXXX")"
+          trap 'rm -f "$tool_config"' EXIT
+          cat > "$tool_config" <<'NEXTEST_LIST_CONFIG'
+          [scripts.wrapper."@tool:ripr-ci:list-deadline"]
+          command = { command-line = ["target/debug/xtask", "native-libtest", "nextest-list", "--"], relative-to = "workspace-root" }
+          target-runner = "within-wrapper"
+
+          [[profile.ci.scripts]]
+          platform = { host = 'cfg(target_os = "linux")', target = 'cfg(target_os = "linux")' }
+          filter = 'all()'
+          list-wrapper = "@tool:ripr-ci:list-deadline"
+          NEXTEST_LIST_CONFIG
+          cp -- "$tool_config" target/nextest/ci/nextest-list-tool-config.toml
+          rm -f target/nextest/ci/native-argv-*.bin
           {
             printf 'repository=%s\ncheckout_sha=%s\nrun_id=%s\nrun_attempt=%s\n' "$GITHUB_REPOSITORY" "$checkout_sha" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
             printf 'profile=ci\nshard=%s/2\ncommand=cargo nextest run --workspace --profile ci --partition hash:%s/2\n' "${{ matrix.shard }}" "${{ matrix.shard }}"
+            printf 'command_semantics=normalized-test-selection\nnative_list_supervision=native-list-v1\n'
             cargo nextest --version
             rustc --version
             cargo --version
@@ -296,12 +352,15 @@ jobs:
           # the run executes: taken after it, shard 4 spent 4.3 to 6.1 minutes here
           # on every run (4 to 16 seconds on the other shards), with the cause
           # hidden by the discarded stderr (#12915).
-          cargo nextest list --workspace --profile ci --partition hash:${{ matrix.shard }}/2 --color never --message-format oneline 2> /dev/null | sort > target/nextest/ci/list-${{ matrix.shard }}.txt
+          printf '%s\0' cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace --profile ci --partition hash:${{ matrix.shard }}/2 --color never --message-format oneline > target/nextest/ci/native-argv-partition.bin
+          cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace --profile ci --partition hash:${{ matrix.shard }}/2 --color never --message-format oneline | sort > target/nextest/ci/list-${{ matrix.shard }}.txt
           if [ "${{ matrix.shard }}" = 1 ]; then
-            cargo nextest list --workspace --profile ci --color never --message-format oneline 2> /dev/null | sort > target/nextest/ci/list-all.txt
+            printf '%s\0' cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace --profile ci --color never --message-format oneline > target/nextest/ci/native-argv-full.bin
+            cargo nextest --tool-config-file "ripr-ci:$tool_config" list --workspace --profile ci --color never --message-format oneline | sort > target/nextest/ci/list-all.txt
           fi
+          printf '%s\0' cargo nextest --tool-config-file "ripr-ci:$tool_config" run --workspace --profile ci --partition hash:${{ matrix.shard }}/2 > target/nextest/ci/native-argv-run.bin
           set +e
-          cargo nextest run --workspace --profile ci --partition hash:${{ matrix.shard }}/2
+          cargo nextest --tool-config-file "ripr-ci:$tool_config" run --workspace --profile ci --partition hash:${{ matrix.shard }}/2
           test_exit=$?
           set -e
           printf 'nextest_exit=%s\n' "$test_exit" >> target/nextest/ci/run-context.txt
@@ -325,6 +384,9 @@ jobs:
             target/nextest/ci/build-metrics/
             target/nextest/ci/shard-${{ matrix.shard }}.status
             target/nextest/ci/list-*.txt
+            target/nextest/ci/native-argv-*.bin
+            target/nextest/ci/nextest-list-tool-config.toml
+            target/nextest/ci/discovery/
             target/ripr/reports/discarded-matcher-cli-5713/
             target/nextest/ci/python-symlink-source-admission-cli-${{ github.run_id }}-${{ github.run_attempt }}.txt
             target/ripr/reports/repair-card-usability.json
@@ -333,6 +395,29 @@ jobs:
             target/ripr/reports/blind-journey-execute.md
           if-no-files-found: warn
           retention-days: 5
+
+      # #17207: the Perl adapter is behind the non-default `lang-perl` feature,
+      # which no required test command enables, so its library tests went
+      # unexecuted until a full-feature Coverage run found four digest controls
+      # failing. Shard 1 runs every library test whose path names `perl` (the
+      # adapter module plus the Perl output, config, doctor and check controls,
+      # about 310 tests) after its results are uploaded, because shard 1
+      # finishes well before the gates job. The whole library is not run here:
+      # its process-sensitive tests belong to nextest in the shards above. The
+      # feature build is separate from the shard's own; a failure still fails
+      # this job and the caller's result.
+      # Queue-only fail-fast can stop the peer after shard 1 finishes. Keep the
+      # failed Rust evidence above and retain Perl diagnostics on PR/manual runs.
+      - name: Check native queue group before Perl library tests
+        id: queue-perl-current
+        if: ${{ matrix.shard == 1 && !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && (github.event_name != 'merge_group' || steps.rust-test-shard.outcome == 'success') }}
+        uses: ./.github/actions/queue-group-current
+
+      - name: Perl adapter library tests (lang-perl)
+        id: perl-lib-tests
+        if: ${{ matrix.shard == 1 && !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && (github.event_name != 'merge_group' || steps.rust-test-shard.outcome == 'success') && steps.queue-perl-current.outcome == 'success' }}
+        timeout-minutes: 20
+        run: cargo test -p ripr --lib --locked --features lang-perl -- perl
 
       # #14263: the Rust-only library lint that rust-gates.yml runs itself when
       # it owns the tests. Shard 2 carries it here because the gates job is the
@@ -379,6 +464,53 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+          # Only the launcher needs a working file. The verifier reads the four
+          # protected input blob IDs from the checked-out commit with git ls-tree.
+          sparse-checkout: /tools/ci/shard-verifier-artifact.py
+          sparse-checkout-cone-mode: false
+
+      - name: Classify shards never started after queue supersession
+        id: shards-never-started
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          state=unknown
+          frame=$(mktemp "${RUNNER_TEMP:-/tmp}/ripr-shard-jobs.XXXXXX" 2>/dev/null) || frame=
+          if [ -n "$frame" ]; then
+            if timeout --kill-after=1s 10s gh api --hostname github.com \
+              "repos/$REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" > "$frame" 2>/dev/null; then
+              bytes=$(wc -c < "$frame" 2>/dev/null) || bytes=999999999
+              [ "$bytes" -le 1048576 ] && observed=$(jq -r '
+                def invalid_job:
+                  type != "object" or
+                  (.name | type) != "string" or
+                  (.steps | type) != "array" or
+                  any(.steps[]; type != "object" or (.name | type) != "string" or (has("conclusion") | not) or (.conclusion != null and (.conclusion | type) != "string"));
+                def guard_failed:
+                  any(.steps[]; ((.name | startswith("Check native queue group")) and .conclusion == "failure"));
+                def test_steps:
+                  [.steps[] | select(.name | startswith("Required Rust tests (shard"))];
+                if (.total_count | type) != "number" or
+                  (.jobs | type) != "array" or
+                  .total_count > (.jobs | length) or
+                  any(.jobs[]; invalid_job)
+                then "unknown"
+                else
+                  [.jobs[] | select(.name | test("Rust tests shard [12] of 2$"))] as $shards |
+                  if ($shards | length) != 2 then "unknown"
+                  elif all($shards[]; guard_failed and ((test_steps | length) == 0 or all(test_steps[]; .conclusion == "skipped"))) then "never_started"
+                  else "started_or_unproven" end
+                end
+              ' "$frame" 2>/dev/null) || observed=
+              [ -z "$observed" ] || state=$observed
+            fi
+            rm -f -- "$frame" 2>/dev/null || true
+          fi
+          printf 'state=%s\n' "$state" >> "$GITHUB_OUTPUT"
+          if [ "$state" = never_started ]; then
+            echo 'Both shard producers were withheld by the native queue supersession guard before the required test step; missing shard artifacts are not a shard-cover failure.' >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       # No toolchain or cache here: the verifier is the xtask binary shard 1 built
       # from this same checkout, so this job never compiles anything.
@@ -389,6 +521,7 @@ jobs:
       # verifying one (its run-context check binds the choice to this run,
       # checkout, and partition).
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        if: ${{ steps.shards-never-started.outputs.state != 'never_started' }}
         with:
           pattern: ${{ inputs.artifact-name }}-nextest-shard-*
           path: shards
@@ -409,6 +542,7 @@ jobs:
       # files; a partial re-run is disclosed as `verified_attempts` in the
       # combined context.
       - name: Check the shards are a complete, disjoint, green cover
+        if: ${{ steps.shards-never-started.outputs.state != 'never_started' }}
         env:
           GH_TOKEN: ${{ github.token }}
           ARTIFACT_PREFIX: ${{ inputs.artifact-name }}
@@ -419,6 +553,7 @@ jobs:
             --prefix "$ARTIFACT_PREFIX" --runner-temp "$RUNNER_TEMP" \
             --provenance target/nextest/ci/verifier-artifact.json \
             -- verify-test-shards \
+            --require-native-list-supervision \
             --dir shards \
             --artifact "$ARTIFACT_PREFIX" \
             --attempt "$GITHUB_RUN_ATTEMPT" \
@@ -430,7 +565,7 @@ jobs:
           cat target/nextest/ci/shards-summary.txt >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload combined test results
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.shards-never-started.outputs.state != 'never_started' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.artifact-name }}-nextest-${{ github.run_attempt }}

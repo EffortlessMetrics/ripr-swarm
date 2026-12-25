@@ -8,7 +8,7 @@
 
 use super::TestGripEvidence;
 use crate::analysis::classify::{insta_field_snapshot_limitation, is_ignored};
-use crate::analysis::rust_index::{FunctionSummary, TestSummary};
+use crate::analysis::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use crate::analysis::seam_classification::classify_seam;
 use crate::analysis::seams::{RepoSeam, SeamGripClass, SeamKind};
 use crate::domain::StaticLimitKind;
@@ -22,6 +22,7 @@ pub(super) fn withhold<'a>(
     seam: &RepoSeam,
     evidence: &mut TestGripEvidence,
     owner: Option<&FunctionSummary>,
+    index: &RustIndex,
     direct_related: impl IntoIterator<Item = &'a TestSummary>,
 ) -> bool {
     // Panic uncertainty is established first by both producers. Preserve
@@ -52,7 +53,8 @@ pub(super) fn withhold<'a>(
         .into_iter()
         .filter(|test| !is_ignored(test))
         .find_map(|test| {
-            let advice = insta_field_snapshot_limitation(test, changed_text, &owner.name)?;
+            let advice =
+                insta_field_snapshot_limitation(test, changed_text, owner, changed_line, index)?;
             Some(format!(
                 "`{}` ({}:{}) {advice}",
                 test.name,

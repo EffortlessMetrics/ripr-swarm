@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::facts"))]
 use super::super::model::RustIndex;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,10 +9,7 @@ const LIB: &str = "pub fn discount(q: u32) -> u32 { q }\n";
 const MANIFEST: &str = "[package]\nname='demo'\nversion='0.1.0'\nedition='2021'\n";
 
 fn fixture(name: &str, extra: &[(&str, &str)]) -> Result<(PathBuf, Vec<PathBuf>), String> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
+    let stamp = crate::testing::unique_temp_suffix();
     let root = std::env::temp_dir().join(format!("ripr-stray-{name}-{stamp}"));
     let mut files = Vec::new();
     let mut manifest = MANIFEST.to_string();

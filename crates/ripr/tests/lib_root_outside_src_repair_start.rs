@@ -1,4 +1,4 @@
-//! #16045: a library root outside `src/`, declared by `[lib] path` or reached
+//! #16045, #16093: a library root outside `src/`, declared by `[lib] path` or reached
 //! through a symlinked `src` or crate root, gets the repair start the default
 //! `src/lib.rs` layout gets. `ripr check` offers a start only for a spot the
 //! repo spot inventory lists, and `ripr repair <id>` resolves the id there,
@@ -209,6 +209,172 @@ fn a_root_outside_src_gets_the_repair_start_its_src_layout_gets() -> Result<(), 
 }
 
 #[test]
+fn a_module_declared_by_a_manifest_side_library_gets_a_repair_start() -> Result<(), String> {
+    assert_repair_starts(
+        "manifest-side",
+        &[
+            file("Cargo.toml", format!("{PACKAGE}\n[lib]\npath = 'lib.rs'\n")),
+            file("lib.rs", "pub mod pricing;"),
+            file("tests/d.rs", weak_test("my_pkg::pricing::discount")),
+        ],
+        "pricing.rs",
+    )
+}
+
+#[test]
+fn the_manifest_side_inventory_follows_only_declared_modules() -> Result<(), String> {
+    let repo = repo(
+        "manifest-side-inventory",
+        &[
+            file(
+                "Cargo.toml",
+                format!("{PACKAGE}\n[lib]\npath = './lib.rs'\n"),
+            ),
+            file(
+                "lib.rs",
+                r#"pub mod pricing;
+#[path = "renamed.rs"] mod extra;
+#[cfg(any())] mod disabled;
+#[cfg(test)] mod helpers;
+// mod orphan;
+"#,
+            ),
+            file("renamed.rs", OLD),
+            file("disabled.rs", OLD),
+            file("helpers.rs", OLD),
+            file("pricing/mod.rs", "pub mod rates;"),
+            file("pricing/loose.rs", OLD),
+            file("orphan.rs", format!("mod other;\n{OLD}")),
+            file("orphan/other.rs", OLD),
+            file("build.rs", format!("{OLD}fn main() {{}}")),
+            file("tests/check.rs", OLD),
+            file("benches/perf.rs", OLD),
+            file("examples/demo.rs", format!("{OLD}fn main() {{}}")),
+        ],
+        "pricing/rates.rs",
+    )?;
+    let files = [
+        "pricing/rates.rs",
+        "pricing/loose.rs",
+        "renamed.rs",
+        "disabled.rs",
+        "helpers.rs",
+        "orphan.rs",
+        "orphan/other.rs",
+        "build.rs",
+        "tests/check.rs",
+        "benches/perf.rs",
+        "examples/demo.rs",
+    ];
+    let (listed, _) = repo_exposure(&repo.root, &repo.root.join("target/test-cache"), &files)?;
+    assert_eq!(listed, ["pricing/rates.rs", "renamed.rs"]);
+    Ok(())
+}
+
+#[test]
+fn nested_module_paths_require_a_known_production_directory() -> Result<(), String> {
+    let repo = repo(
+        "nested-declarations",
+        &[
+            file("Cargo.toml", format!("{PACKAGE}\n[lib]\npath = 'lib.rs'\n")),
+            file(
+                "lib.rs",
+                r#"mod ordinary;
+#[cfg_attr(unix, path = "alternate")] mod uncertain { mod leaf; }
+#[path = "missing/../phantom.rs"] mod phantom;
+#[path = "remapped.rs"] mod sibling;
+#[cfg(feature = "optional")] mod optional;
+mod test_only { #![cfg(test)] mod child; }
+"#,
+            ),
+            file(
+                "ordinary.rs",
+                r#"#[path = "mapped"] mod renamed { mod child; }
+mod inline { #[path = "different.rs"] mod literal; }
+"#,
+            ),
+            file("mapped/child.rs", OLD),
+            file("ordinary/renamed/child.rs", OLD),
+            file("ordinary/inline/different.rs", OLD),
+            file("remapped.rs", "mod child;"),
+            file("child.rs", OLD),
+            file("remapped/child.rs", OLD),
+            file("uncertain/leaf.rs", OLD),
+            file("alternate/leaf.rs", OLD),
+            file("phantom.rs", OLD),
+            file("optional.rs", OLD),
+            file("test_only/child.rs", OLD),
+        ],
+        "ordinary/unused.rs",
+    )?;
+    let files = [
+        "alternate/leaf.rs",
+        "child.rs",
+        "mapped/child.rs",
+        "optional.rs",
+        "ordinary/inline/different.rs",
+        "ordinary/renamed/child.rs",
+        "ordinary/unused.rs",
+        "phantom.rs",
+        "remapped/child.rs",
+        "uncertain/leaf.rs",
+        "test_only/child.rs",
+    ];
+    let (listed, _) = repo_exposure(&repo.root, &repo.root.join("target/test-cache"), &files)?;
+    assert_eq!(
+        listed,
+        [
+            "child.rs",
+            "mapped/child.rs",
+            "ordinary/inline/different.rs"
+        ]
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_module_path_cannot_erase_a_directory_alias() -> Result<(), String> {
+    let repo = repo(
+        "module-directory-alias",
+        &[
+            file("Cargo.toml", format!("{PACKAGE}\n[lib]\npath = 'lib.rs'\n")),
+            file(
+                "lib.rs",
+                r#"mod good;
+#[path = "alias/../price.rs"] mod via_alias;"#,
+            ),
+            Entry::Link("alias", "other/sub"),
+            file("other/sub/unused.rs", OLD),
+            file("price.rs", OLD),
+            file("other/price.rs", OLD),
+        ],
+        "good.rs",
+    )?;
+    let files = [
+        "good.rs",
+        "other/price.rs",
+        "other/sub/unused.rs",
+        "price.rs",
+    ];
+    let cache = repo.root.join("target/test-cache");
+    let first = repo_exposure(&repo.root, &cache, &files)?;
+    assert_eq!(first, (vec!["good.rs".to_owned()], true));
+    assert!(!repo_exposure(&repo.root, &cache, &files)?.1);
+    // A competing module file that is itself a link is absent from the
+    // discovered corpus, but it makes the default declaration ambiguous.
+    std::fs::create_dir(repo.root.join("good")).map_err(|e| e.to_string())?;
+    std::os::unix::fs::symlink("../price.rs", repo.root.join("good/mod.rs"))
+        .map_err(|e| e.to_string())?;
+    let (listed, missed) = repo_exposure(&repo.root, &cache, &files)?;
+    assert!(
+        missed && listed.is_empty(),
+        "ambiguous module after warm hit: {listed:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn an_undeclared_twin_of_the_library_gets_no_start() -> Result<(), String> {
     // `real/lib.rs` beside a default `src/lib.rs`: no manifest and no link
     // names it, so no target compiles the change and nothing may start.
@@ -314,7 +480,6 @@ fn a_linked_binary_cargo_does_not_build_lists_no_spots() -> Result<(), String> {
 
 /// Which of `files` a cached `repo-exposure-json` run lists, and whether the
 /// run missed the classified-seam cache.
-#[cfg(unix)]
 fn repo_exposure(root: &Path, cache: &Path, files: &[&str]) -> Result<(Vec<String>, bool), String> {
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
         .current_dir(root)
@@ -327,9 +492,18 @@ fn repo_exposure(root: &Path, cache: &Path, files: &[&str]) -> Result<(Vec<Strin
     if output.status.code() != Some(0) {
         return Err(format!("repo-exposure-json failed:\n{out}\n{err}"));
     }
+    let json: serde_json::Value =
+        serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+    let seams = json["seams"]
+        .as_array()
+        .ok_or("missing repo seam inventory")?;
     let mut files = files
         .iter()
-        .filter(|file| out.contains(&format!("\"{file}\"")))
+        .filter(|file| {
+            seams
+                .iter()
+                .any(|seam| seam["file"].as_str() == Some(**file))
+        })
         .map(|file| file.to_string())
         .collect::<Vec<_>>();
     files.sort();

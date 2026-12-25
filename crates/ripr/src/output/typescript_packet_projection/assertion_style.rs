@@ -1,0 +1,368 @@
+//! Spell a TypeScript repair shape in the related test's own assertion style
+//! (#17346).
+//!
+//! Every target shape is built as a Jest/Vitest matcher
+//! (`expect(clamp(10)).toBe(expected)`, `expect(parse(x)).toThrow(Err)`).
+//! `node:test` has no `expect`, AVA asserts through `t`, and mocha suites
+//! usually use `node:assert` or chai, so that spelling cannot be pasted into
+//! their tests. The style comes first from the related test's own assertion
+//! (the file the shape is pasted into), then from the detected runner; an
+//! unknown style keeps the matcher spelling unchanged.
+
+use crate::domain::Finding;
+
+/// How the related test spells an assertion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AssertionStyle {
+    /// Jest, Vitest and `bun:test`: `expect(x).toBe(y)`; kept as built.
+    Matcher,
+    /// `node:assert`: `assert.strictEqual(x, y)`.
+    NodeAssert,
+    /// `node:test`'s test-context assertions (Node 22.2+), reached through
+    /// the callback's context: `t.assert.strictEqual(x, y)` (#17407).
+    NodeTestContext,
+    /// AVA: `t.is(x, y)`.
+    Ava,
+    /// chai: `expect(x).to.equal(y)`.
+    Chai,
+}
+
+/// The style for `finding`'s related test, whose assertion is `oracle`.
+pub(super) fn assertion_style(finding: &Finding, oracle: Option<&str>) -> AssertionStyle {
+    if let Some(style) = oracle.and_then(style_of_assertion) {
+        return style;
+    }
+    let runner = finding
+        .evidence
+        .iter()
+        .find_map(|line| line.strip_prefix("typescript_test_runner: "))
+        .map(str::trim);
+    match runner {
+        // Both run tests that assert through the built-in module.
+        Some("node_test" | "mocha") => AssertionStyle::NodeAssert,
+        Some("ava") => AssertionStyle::Ava,
+        _ => AssertionStyle::Matcher,
+    }
+}
+
+fn style_of_assertion(text: &str) -> Option<AssertionStyle> {
+    let mut text = text.trim_start();
+    // `await expect(p).rejects.toThrow()` and `return expect(..)` are still the
+    // matcher's spelling; without this they fall back to the runner's style.
+    for keyword in ["await ", "return "] {
+        if let Some(rest) = text.strip_prefix(keyword) {
+            text = rest.trim_start();
+        }
+    }
+    if text.starts_with("assert.") || text.starts_with("assert(") {
+        Some(AssertionStyle::NodeAssert)
+    } else if text.starts_with("t.assert.") {
+        // node:test's `TestContext.assert` is an object of `node:assert`
+        // methods; AVA's `t.assert(value)` is a call and stays AVA (#17407).
+        Some(AssertionStyle::NodeTestContext)
+    } else if text.starts_with("t.") {
+        Some(AssertionStyle::Ava)
+    } else if text.starts_with("expect(") {
+        Some(if text.contains(").to.") || text.contains(").not.to.") {
+            AssertionStyle::Chai
+        } else {
+            AssertionStyle::Matcher
+        })
+    } else {
+        None
+    }
+}
+
+/// `shape` respelled for `style`. A shape that is not one whole
+/// `expect(<value>).toBe(..)` or `.toThrow(..)` matcher is returned unchanged.
+pub(super) fn respell(shape: &str, style: AssertionStyle) -> String {
+    if style == AssertionStyle::Matcher {
+        return shape.to_string();
+    }
+    let Some((value, matcher, argument)) = matcher_parts(shape) else {
+        return shape.to_string();
+    };
+    let argument = argument.trim();
+    let thunk = || throwing_function(value);
+    match (style, matcher) {
+        (AssertionStyle::NodeAssert, Matcher::ToBe) => {
+            format!("assert.strictEqual({value}, {argument})")
+        }
+        (AssertionStyle::NodeAssert, Matcher::ToThrow) if argument.is_empty() => {
+            format!("assert.throws({})", thunk())
+        }
+        (AssertionStyle::NodeAssert, Matcher::ToThrow) => match node_throws_matcher(argument) {
+            Some(expectation) => format!("assert.throws({}, {expectation})", thunk()),
+            None => shape.to_string(),
+        },
+        (AssertionStyle::NodeTestContext, Matcher::ToBe) => {
+            format!("t.assert.strictEqual({value}, {argument})")
+        }
+        (AssertionStyle::NodeTestContext, Matcher::ToThrow) if argument.is_empty() => {
+            format!("t.assert.throws({})", thunk())
+        }
+        (AssertionStyle::NodeTestContext, Matcher::ToThrow) => {
+            match node_throws_matcher(argument) {
+                Some(expectation) => format!("t.assert.throws({}, {expectation})", thunk()),
+                None => shape.to_string(),
+            }
+        }
+        (AssertionStyle::Ava, Matcher::ToBe) => format!("t.is({value}, {argument})"),
+        (AssertionStyle::Ava, Matcher::ToThrow) if argument.is_empty() => {
+            format!("t.throws({})", thunk())
+        }
+        // AVA's expectation is an object, not the matcher's argument. Keep a
+        // recognized error constructor (`{ instanceOf: E }`) or message
+        // pattern (`{ message: /re/ }`); dropping it would suggest a throw
+        // check that passes for the wrong error type too. Any other argument
+        // (a string is a substring in Jest but an exact match in AVA) leaves
+        // the shape unchanged rather than weaken it.
+        (AssertionStyle::Ava, Matcher::ToThrow) => match ava_throw_expectation(argument) {
+            Some(expectation) => format!("t.throws({}, {expectation})", thunk()),
+            None => shape.to_string(),
+        },
+        (AssertionStyle::Chai, Matcher::ToBe) => format!("expect({value}).to.equal({argument})"),
+        (AssertionStyle::Chai, Matcher::ToThrow) if argument.is_empty() => {
+            format!("expect({}).to.throw()", thunk())
+        }
+        (AssertionStyle::Chai, Matcher::ToThrow) => {
+            format!("expect({}).to.throw({argument})", thunk())
+        }
+        (AssertionStyle::Matcher, _) => shape.to_string(),
+    }
+}
+
+/// Whether the related assertion waits for a rejected promise
+/// (`t.throwsAsync(..)`, `assert.rejects(..)`, `expect(p).rejects..`).
+///
+/// A synchronous throw check on such a call always fails: the call returns a
+/// promise and throws nothing.
+pub(super) fn is_rejection_assertion(text: &str) -> bool {
+    let text = text.trim_start();
+    let text = text.strip_prefix("await ").map_or(text, str::trim_start);
+    ["t.throwsAsync(", "assert.rejects(", "t.assert.rejects("]
+        .iter()
+        .any(|call| text.starts_with(call))
+        || (text.starts_with("expect(") && text.contains(").rejects."))
+}
+
+/// `shape` respelled for `style` in a test that waits for a rejection.
+/// Always awaited, because a rejection nobody waits for checks nothing. Only a
+/// throw shape changes; chai has no rejection form of its own and keeps the
+/// synchronous one.
+pub(super) fn respell_rejection(shape: &str, style: AssertionStyle) -> String {
+    let spelled = respell(shape, style);
+    let Some((value, Matcher::ToThrow, argument)) = matcher_parts(shape) else {
+        return spelled;
+    };
+    let renamed = match style {
+        AssertionStyle::NodeAssert => Some(("assert.throws(", "assert.rejects(")),
+        AssertionStyle::NodeTestContext => Some(("t.assert.throws(", "t.assert.rejects(")),
+        AssertionStyle::Ava => Some(("t.throws(", "t.throwsAsync(")),
+        AssertionStyle::Matcher => None,
+        AssertionStyle::Chai => return spelled,
+    };
+    renamed
+        .and_then(|(sync, waiting)| {
+            let rest = spelled.strip_prefix(sync)?;
+            Some(format!("await {waiting}{rest}"))
+        })
+        // The matcher's own spelling, or an argument `respell` left in it.
+        .unwrap_or_else(|| format!("await expect({value}).rejects.toThrow({argument})"))
+}
+
+/// The placeholder ripr writes where the reader fills in the expected value.
+const EXPECTED_PLACEHOLDER: &str = "expected";
+
+/// `value` as the function a `throws` assertion calls. A test that pins a
+/// throw already passes one (`() => parse(-1)`); wrapping it again gives a
+/// function that returns a function and never throws.
+fn throwing_function(value: &str) -> String {
+    if is_function_expression(value) {
+        value.trim().to_string()
+    } else {
+        format!("() => {value}")
+    }
+}
+
+/// Whether `text` is an arrow function (`() => f(x)`, `x => f(x)`, `async () =>
+/// f(x)`) or a `function` expression, in parentheses or not.
+fn is_function_expression(text: &str) -> bool {
+    let mut text = text.trim();
+    while let Some(inner) = text
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+        .filter(|inner| balanced(inner))
+    {
+        text = inner.trim();
+    }
+    let text = text
+        .strip_prefix("async")
+        .filter(|rest| rest.starts_with(|c: char| c.is_whitespace() || c == '('))
+        .map_or(text, str::trim_start);
+    if text
+        .strip_prefix("function")
+        .is_some_and(|rest| !rest.starts_with(is_identifier_char))
+    {
+        return true;
+    }
+    // The parameters are one name or one parenthesized list. An arrow later in
+    // the text belongs to a callback argument (`f(x => x)`).
+    text.match_indices("=>").next().is_some_and(|(at, _)| {
+        let parameters = text[..at].trim();
+        (!parameters.is_empty() && parameters.chars().all(is_identifier_char))
+            || (parameters.starts_with('(')
+                && parameters.ends_with(')')
+                && balanced(&parameters[1..parameters.len() - 1]))
+    })
+}
+
+fn is_identifier_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$'
+}
+
+/// The `node:assert` `throws` expectation for a `toThrow(argument)`.
+///
+/// A string second argument to `assert.throws` is the failure *message*, not
+/// an error matcher, so `assert.throws(fn, 'boom')` passes for any thrown
+/// error. A pinned message is wrapped as `{ message: 'boom' }`. A RegExp is
+/// wrapped too: bare, it is matched against `Error: boom`, so an anchored
+/// `/^boom$/` that passes in Jest would fail. A class and ripr's own
+/// placeholder stay as written. Any other argument (`'a' + b`, a variable) may
+/// be a string at run time, so it has no spelling here that is sure to keep
+/// the check: `None`.
+fn node_throws_matcher(argument: &str) -> Option<String> {
+    if is_string_literal(argument) || is_regex_literal(argument) {
+        Some(format!("{{ message: {argument} }}"))
+    } else if argument == EXPECTED_PLACEHOLDER || is_error_constructor(argument) {
+        Some(argument.to_string())
+    } else {
+        None
+    }
+}
+
+/// The AVA `t.throws` expectation for a Jest `toThrow` argument, when the
+/// argument is an error constructor name, a regex literal or ripr's own
+/// placeholder.
+fn ava_throw_expectation(argument: &str) -> Option<String> {
+    if argument == EXPECTED_PLACEHOLDER {
+        Some(argument.to_string())
+    } else if is_error_constructor(argument) {
+        Some(format!("{{ instanceOf: {argument} }}"))
+    } else if is_regex_literal(argument) {
+        Some(format!("{{ message: {argument} }}"))
+    } else {
+        None
+    }
+}
+
+/// `TypeError` or `errors.ParseError`: identifier segments, the last one
+/// capitalized as a constructor is. An all-capitals name (`EXPECTED_MESSAGE`)
+/// is a constant, which may hold a string.
+fn is_error_constructor(argument: &str) -> bool {
+    let identifier = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+    };
+    argument.split('.').all(identifier)
+        && argument.rsplit('.').next().is_some_and(|last| {
+            last.starts_with(|c: char| c.is_ascii_uppercase())
+                && last.contains(|c: char| c.is_ascii_lowercase())
+        })
+}
+
+/// `/re/` or `/re/flags`.
+fn is_regex_literal(argument: &str) -> bool {
+    argument.len() > 2
+        && argument.starts_with('/')
+        && argument.rfind('/').is_some_and(|end| {
+            end > 0 && argument[end + 1..].chars().all(|c| c.is_ascii_alphabetic())
+        })
+}
+
+/// Whether `text` is one whole quoted string literal.
+fn is_string_literal(text: &str) -> bool {
+    let mut chars = text.chars();
+    let Some(open @ ('\'' | '"' | '`')) = chars.next() else {
+        return false;
+    };
+    if text.len() < 2 || !text.ends_with(open) {
+        return false;
+    }
+    // The opening quote must close only at the end.
+    let inner = &text[1..text.len() - 1];
+    let mut escaped = false;
+    for ch in inner.chars() {
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == open {
+            return false;
+        }
+    }
+    !escaped
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Matcher {
+    ToBe,
+    ToThrow,
+}
+
+/// `expect(<value>).<matcher>(<argument>)` split at its last matcher call.
+fn matcher_parts(shape: &str) -> Option<(&str, Matcher, &str)> {
+    let rest = shape.trim().strip_prefix("expect(")?;
+    let (at, matcher, open) = [(").toBe(", Matcher::ToBe), (").toThrow(", Matcher::ToThrow)]
+        .into_iter()
+        .filter_map(|(token, matcher)| rest.rfind(token).map(|at| (at, matcher, token.len())))
+        .max_by_key(|(at, _, _)| *at)?;
+    let value = &rest[..at];
+    let argument = rest[at + open..].strip_suffix(')')?;
+    // The value must close the `expect(` it opened, and the argument must not
+    // carry another call chain.
+    (balanced(value) && balanced(argument) && !value.trim().is_empty())
+        .then_some((value, matcher, argument))
+}
+
+/// Whether `text`'s parentheses, brackets and braces outside string literals
+/// close in order.
+fn balanced(text: &str) -> bool {
+    let mut stack = Vec::new();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for ch in text.chars() {
+        if let Some(open) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == open {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' | '`' => quote = Some(ch),
+            '(' | '[' | '{' => stack.push(ch),
+            ')' | ']' | '}' => {
+                let expected = match ch {
+                    ')' => '(',
+                    ']' => '[',
+                    _ => '{',
+                };
+                if stack.pop() != Some(expected) {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    stack.is_empty() && quote.is_none()
+}
+
+#[cfg(test)]
+#[path = "assertion_style_tests.rs"]
+mod tests;

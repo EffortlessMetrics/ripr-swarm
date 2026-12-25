@@ -2,7 +2,7 @@
 [[extend]]
 id = "RIPR-SPEC-0118"
 tests = [
-  "crates/ripr/src/output/next_step.rs::tests::proc_macro_abstention_keeps_its_own_next_step_over_the_helper_path",
+  "crates/ripr/src/output/next_step/tests.rs::proc_macro_abstention_keeps_its_own_next_step_over_the_helper_path",
   "crates/ripr/tests/human_output_no_route_names.rs::committed_human_goldens_name_no_internal_analyzer_route",
 ]
 code = [

@@ -5,16 +5,19 @@
 //! `release-github-transaction-observe` only reads GitHub (GET requests and
 //! `gh attestation verify`) and prints the inventory the plan consumes.
 //! `release-github-transaction-rehearse` drives the whole transaction against
-//! an in-memory remote. Nothing here mutates remote state; the transport that
-//! writes to GitHub is a later slice.
+//! an in-memory remote. None of those commands mutates remote state. The live
+//! transport in `live.rs` writes only when `release-authority publish-github`
+//! (ripr#1646) hands it an admitted, started workflow event.
 //! The exact annotated tag is reserved by ripr#1652 before this transaction;
 //! no decision or rehearsal step creates or replaces it.
 
+mod custody;
 mod driver;
 #[cfg(test)]
 mod driver_tests;
 mod http;
 mod inventory;
+mod live;
 pub(crate) mod model;
 mod observe;
 #[cfg(test)]
@@ -26,12 +29,18 @@ mod plan;
 mod simulate;
 #[cfg(test)]
 mod tests;
+mod workflow_input_bundle;
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+pub(crate) use custody::inspect_retained_github_payload;
+pub(crate) use driver::Outcome;
+pub(crate) use live::publish_admitted;
 pub(crate) use origin::CapturedRetained;
+pub(crate) use plan::{AuthorizedSubject, ProvenancePolicy, VerifiedAuthorization};
+pub(crate) use workflow_input_bundle::capture_workflow_input_bundle;
 
 /// Capture the complete retained catalog through fixed-host GETs. The
 /// authorizer's sealed input value is required; a diagnostic receipt or
@@ -164,5 +173,35 @@ pub(crate) fn rehearse_command(args: &[String]) -> Result<(), String> {
             "release-github-transaction-rehearse: {outcome:?}: {}",
             receipt.detail
         )),
+    }
+}
+
+/// Whether the decision core refuses `authorization` as naming another
+/// request. Lets the packet projection be checked against the real core.
+#[cfg(test)]
+pub(crate) fn authorization_mismatch(
+    request: &model::GitHubReleaseTransactionRequest,
+    authorization: &plan::VerifiedAuthorization,
+    inventory: &inventory::RemoteInventory,
+) -> bool {
+    matches!(
+        plan::decide(request, authorization, inventory).decision,
+        plan::Decision::Stop { stop } if stop.kind == plan::StopKind::AuthorizationMismatch
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn empty_inventory_for(
+    request: &model::GitHubReleaseTransactionRequest,
+) -> inventory::RemoteInventory {
+    inventory::RemoteInventory {
+        repository: request.repository.clone(),
+        tag_name: request.tag.clone(),
+        provenance: request.provenance.clone(),
+        tag: inventory::TagObservation::Absent,
+        releases: inventory::ReleasesObservation::Listed {
+            releases: Vec::new(),
+        },
+        attestations: Vec::new(),
     }
 }

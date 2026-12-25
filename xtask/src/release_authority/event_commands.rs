@@ -26,6 +26,7 @@ use super::release_authorization_tag::{
 use super::{DEFAULT_OUT, Flags, parse_plain_u64, read_bounded};
 
 mod workflow_admission;
+pub(crate) use workflow_admission::StartedCratesIoExecution;
 pub(super) use workflow_admission::VerifiedWorkflowEvent;
 
 const RECORD_FLAGS: [&str; 7] = [
@@ -48,12 +49,36 @@ pub(super) fn verify_workflow(args: &[String]) -> Result<(), String> {
     workflow_admission::verify_workflow(args)
 }
 
+pub(super) fn bootstrap_workflow(args: &[String]) -> Result<(), String> {
+    workflow_admission::bootstrap_workflow(args)
+}
+
+pub(super) fn render_workflow_input_locator(args: &[String]) -> Result<(), String> {
+    workflow_admission::render_workflow_input_locator(args)
+}
+
 pub(super) fn verify_ship_inputs(args: &[String]) -> Result<(), String> {
     workflow_admission::verify_ship_inputs(args)
 }
 
 pub(super) fn verify_retained_inputs(args: &[String]) -> Result<(), String> {
     workflow_admission::verify_retained_inputs(args)
+}
+
+pub(super) fn verify_publication_route(args: &[String]) -> Result<(), String> {
+    workflow_admission::verify_publication_route(args)
+}
+
+pub(super) fn record_publication_start(args: &[String]) -> Result<(), String> {
+    workflow_admission::record_publication_start(args)
+}
+
+pub(super) fn publish_github(args: &[String]) -> Result<(), String> {
+    workflow_admission::publish_github(args)
+}
+
+pub(super) fn publish_crates_io(args: &[String]) -> Result<(), String> {
+    workflow_admission::publish_crates_io(args)
 }
 
 #[derive(Clone)]

@@ -3,9 +3,9 @@ use crate::analysis::classify::{
     CallTarget, call_text_may_call_free_function, free_helper_call_resolves, impl_self_type_name,
     inherent_owner_call_resolves, method_call_resolves_to_impl, module_stem,
     owner_call_selects_generic_sibling, owner_dispatch_trait, owner_impl_identity_shadowed,
-    requires_inherent_receiver_identity, test_calls_free_function,
+    owner_trait_name, requires_inherent_receiver_identity, test_calls_free_function,
 };
-use crate::analysis::facts::FunctionImplContext;
+use crate::analysis::facts::{FunctionImplContext, ModulePathTarget};
 use std::sync::Arc;
 
 pub(super) mod context;
@@ -224,6 +224,15 @@ pub(super) fn related_tests_in<'context, 'index>(
                     function,
                     indexed.test,
                 )
+                    // A call spelled like a direct-owner import alias of
+                    // another function binds to that import, not to a
+                    // same-named owner (#14508 review). Dropped here, after
+                    // the visibility record, like the renamed-other rule.
+                    && !context.alias_spelling_binds_other_owner(
+                        indexed.test,
+                        &owner.name,
+                        &owner.name,
+                    )
             })
         });
     }
@@ -369,6 +378,9 @@ pub(super) struct OwnerContext<'index> {
     inherent_owner: Option<&'index FunctionSummary>,
     /// The seam's owning function, for the shadowed-impl-identity refusal.
     function: Option<&'index FunctionSummary>,
+    /// The owner's file, for the compilation-unit identity check (#14508
+    /// review).
+    file: Option<&'index Path>,
     impl_trait: Option<String>,
     same_name_count: usize,
     identity: Option<std::sync::Arc<crate::analysis::classify::OwnerCallIdentity>>,
@@ -382,6 +394,24 @@ impl<'index> OwnerContext<'index> {
     fn cross_package_direct_owner(&self) -> Option<&'index FunctionSummary> {
         self.function
             .filter(|_| self.free_function && self.same_name_count == 1)
+    }
+
+    /// The type names a path call must spell to reach an associated owner
+    /// (#16523): the impl's self type and, for a trait impl, its trait.
+    /// `None` for an owner outside an impl, whose path is a module path.
+    fn associated_path_qualifiers(&self) -> Option<Vec<String>> {
+        let impl_type = self.impl_type.as_deref()?;
+        let trait_name = self
+            .function
+            .and_then(|function| owner_trait_name(&function.id.0));
+        // A raw identifier (`r#gen`) is compared by its name: the line scan
+        // splits on `#`.
+        Some(
+            std::iter::once(impl_type)
+                .chain(trait_name.as_deref())
+                .map(|name| name.strip_prefix("r#").unwrap_or(name).to_string())
+                .collect(),
+        )
     }
 
     pub(super) fn resolve(seam: &RepoSeam, context: &CompactGripContext<'index>) -> Self {
@@ -427,6 +457,7 @@ impl<'index> OwnerContext<'index> {
             inherent_receiver,
             inherent_owner: owner_fn.filter(|owner| requires_inherent_receiver_identity(owner)),
             function: owner_fn,
+            file: owner_file,
             impl_trait,
             same_name_count,
             identity,
@@ -486,7 +517,7 @@ pub(super) fn call_presence_callee_target_tokens(expression: &str) -> Vec<String
 }
 
 pub(super) fn call_presence_assertion_affinity_token_is_specific_enough(token: &str) -> bool {
-    if matches!(
+    !matches!(
         token,
         "arg"
             | "args"
@@ -537,10 +568,7 @@ pub(super) fn call_presence_assertion_affinity_token_is_specific_enough(token: &
             | "variant"
             | "byte"
             | "bytes"
-    ) {
-        return false;
-    }
-    true
+    )
 }
 
 pub(super) fn match_direct_owner_call(
@@ -553,6 +581,17 @@ pub(super) fn match_direct_owner_call(
     if owner.name.is_empty() {
         return;
     }
+    match_direct_owner_name_calls(candidates, context, prefix, owner, only);
+    match_direct_owner_alias_calls(candidates, context, prefix, owner, only);
+}
+
+fn match_direct_owner_name_calls(
+    candidates: &mut BTreeMap<usize, RelationReason>,
+    context: &CompactGripContext<'_>,
+    prefix: Option<&str>,
+    owner: &OwnerContext<'_>,
+    only: Option<&BTreeSet<usize>>,
+) {
     let Some(indices) = context.tests_by_call_name.get(&owner.name) else {
         return;
     };
@@ -642,6 +681,353 @@ pub(super) fn match_direct_owner_call(
             RelationReason::DirectOwnerCall,
         );
     }
+}
+
+fn match_direct_owner_alias_calls(
+    candidates: &mut BTreeMap<usize, RelationReason>,
+    context: &CompactGripContext<'_>,
+    prefix: Option<&str>,
+    owner: &OwnerContext<'_>,
+    only: Option<&BTreeSet<usize>>,
+) {
+    // #14508: a test that imports the owner under an alias and calls the
+    // alias reaches the owner directly. The import's module path must name
+    // the owner's module: crate-relative for `crate::` imports, or the
+    // package-qualified path for an integration test's external import.
+    if owner.impl_type.is_none()
+        && !owner.inherent_receiver
+        && let Some(aliased) = context.tests_by_direct_owner_alias.get(&owner.name)
+    {
+        let owner_is_crate_root = owner.crate_root_file.is_some();
+        for entry in aliased {
+            if only.is_some_and(|only| !only.contains(&entry.test_index)) {
+                continue;
+            }
+            let Some(indexed) = context.tests.get(entry.test_index) else {
+                continue;
+            };
+            let matches = direct_owner_alias_module_matches(
+                &entry.module_path,
+                entry.crate_relative,
+                owner_is_crate_root,
+                owner.crate_root_file.as_deref(),
+                indexed.test.file.as_path(),
+                owner.file,
+                owner.prefix.as_deref(),
+                context.index,
+            );
+            if !matches {
+                continue;
+            }
+            // A local inline module of the alias's path shadows the import, so
+            // the call binds to that module, not to the owner (#14508 review).
+            if context.local_module_shadows_alias(indexed, &entry.module_path, &owner.name) {
+                continue;
+            }
+            // A local function of the alias's name shadows the import, so the
+            // call binds to it, not to the owner (#14508 review).
+            if context.local_function_shadows_call(indexed, &entry.alias, entry.module_depth) {
+                continue;
+            }
+            // A `let`/closure/parameter binding of the alias at the call line
+            // binds the call to that local value, not to the owner.
+            if context.alias_binding_shadows_call(indexed, &entry.alias, entry.call_line) {
+                continue;
+            }
+            if owner.function.is_some_and(|function| {
+                owner_impl_identity_shadowed(indexed.test, function, context.index)
+            }) {
+                continue;
+            }
+            insert_related_candidate(
+                candidates,
+                context,
+                prefix,
+                entry.test_index,
+                RelationReason::DirectOwnerCall,
+            );
+        }
+    }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the alias spelling, the owner's file identity and the test crate unit are separate inputs; a struct would only rename them"
+)]
+fn direct_owner_alias_module_matches(
+    alias_module: &str,
+    alias_crate_relative: bool,
+    owner_is_crate_root: bool,
+    owner_crate_root: Option<&str>,
+    test_file: &Path,
+    owner_file: Option<&Path>,
+    owner_prefix: Option<&str>,
+    index: &RustIndex,
+) -> bool {
+    if alias_crate_relative {
+        // `crate::` resolves against the crate that compiles the test file, so
+        // compilation-unit identity must hold before the equality check.
+        if rust_index::is_test_file(test_file) {
+            return false;
+        }
+        let owner_package = owner_prefix.unwrap_or("");
+        let Some(test_package) = package_scope(test_file) else {
+            return false;
+        };
+        if test_package != owner_package {
+            return false;
+        }
+        // A package can hold both a library and a binary, and `crate::` in the
+        // binary names the binary's own modules.
+        if !crate_relative_alias_shares_compilation_unit(
+            test_file,
+            alias_module,
+            owner_file,
+            owner_is_crate_root,
+            owner_crate_root,
+            index,
+        ) {
+            return false;
+        }
+        if alias_module.is_empty() {
+            return owner_is_crate_root;
+        }
+        // The chain above already compared files; the index's binary-target
+        // module path (`bin/pricing`) is not the crate-relative spelling.
+        return true;
+    }
+    // An external import names a package first: `subject::pricing`. Only the
+    // identifiers the test's crate uses for the owner's own library count; a
+    // sibling package's name must not credit this owner (#14508 review).
+    let owner_root = match owner_crate_root {
+        Some(root) => root.to_string(),
+        None => match owner_prefix {
+            Some(prefix) => format!("{prefix}src/lib.rs"),
+            None => "src/lib.rs".to_string(),
+        },
+    };
+    let import_names = index
+        .member_crates
+        .import_names(test_file, Path::new(&owner_root));
+    let (package, rest) = match alias_module.split_once('/') {
+        Some((package, rest)) => (package, Some(rest)),
+        None => (alias_module, None),
+    };
+    if !import_names.iter().any(|name| name == package) {
+        return false;
+    }
+    match rest {
+        None => owner_is_crate_root,
+        // The chain resolves as rustc does, following `#[path]`, so the
+        // resolved file is the identity: a redirected `pricing` that compiles
+        // `src/actual.rs` names an owner there, whatever its file stem
+        // (#14508 review).
+        Some(rest) => owner_file.is_some_and(|owner_file| {
+            resolve_module_chain(index, Path::new(&owner_root), rest)
+                .is_some_and(|resolved| normalize_path(&resolved) == normalize_path(owner_file))
+        }),
+    }
+}
+
+/// Whether a `crate::`-relative alias in `test_file` can name `owner_file`
+/// (#14508 review). `crate::` resolves against the crate that compiles the
+/// test file, so package identity alone is not enough: a binary target is a
+/// separate compilation unit from the library beside it.
+///
+/// Two shapes are definite negatives: the test file is an established binary
+/// target root, so `crate::` names that binary and never another crate root;
+/// or it belongs to a `src/bin/<name>` target, whose module tree is confined
+/// to its own directory, so `crate::<module>` never names a library module.
+///
+/// A binary root that reaches a *different* file for the same module name
+/// through `#[path]` stays unresolved here; the inline-module shadow guard
+/// covers the inline spelling.
+fn crate_relative_alias_shares_compilation_unit(
+    test_file: &Path,
+    alias_module: &str,
+    owner_file: Option<&Path>,
+    owner_is_crate_root: bool,
+    owner_crate_root: Option<&str>,
+    index: &RustIndex,
+) -> bool {
+    if index.member_crates.is_binary_target_root(test_file) {
+        let test_root = context::crate_root_file_key(test_file);
+        if owner_is_crate_root && owner_crate_root != test_root.as_deref() {
+            return false;
+        }
+    }
+    if alias_module.is_empty() {
+        // `crate::owner` names the crate root of the compilation unit that
+        // compiles the test, so an empty alias module credits only when that
+        // root is the owner's crate root (#14508 review).
+        let Some(owner_root) = owner_crate_root else {
+            return false;
+        };
+        let Some(test_root) = crate_root_file_for_test(index, test_file) else {
+            return false;
+        };
+        return normalize_path(&test_root) == normalize_path(Path::new(owner_root));
+    }
+    let Some(owner_file) = owner_file else {
+        return false;
+    };
+    let Some(root_file) = crate_root_file_for_test(index, test_file) else {
+        return false;
+    };
+    resolve_module_chain(index, &root_file, alias_module)
+        .is_some_and(|resolved| normalize_path(&resolved) == normalize_path(owner_file))
+}
+
+/// The crate root file that compiles `test_file` (#14508 review). A binary
+/// target root is the file itself; a module inside a `src/bin/<name>` target
+/// resolves from that target's `main.rs` or flat `<name>.rs`; a library or
+/// binary module under `src/` resolves from `src/lib.rs` or `src/main.rs`.
+fn crate_root_file_for_test(index: &RustIndex, test_file: &Path) -> Option<PathBuf> {
+    if index.member_crates.is_binary_target_root(test_file) {
+        return Some(test_file.to_path_buf());
+    }
+    if let Some(bin_dir) = binary_target_module_dir(test_file) {
+        let normalized = normalize_path(test_file);
+        if normalized == format!("{bin_dir}.rs") || normalized == format!("{bin_dir}/main.rs") {
+            return Some(test_file.to_path_buf());
+        }
+        let main = PathBuf::from(format!("{bin_dir}/main.rs"));
+        if index_has_file(index, &main) {
+            return Some(main);
+        }
+        let flat = PathBuf::from(format!("{bin_dir}.rs"));
+        if index_has_file(index, &flat) {
+            return Some(flat);
+        }
+        return None;
+    }
+    let prefix = package_prefix(test_file).unwrap_or_default();
+    let lib = PathBuf::from(format!("{prefix}src/lib.rs"));
+    let main = PathBuf::from(format!("{prefix}src/main.rs"));
+    let (lib_exists, main_exists) = (index_has_file(index, &lib), index_has_file(index, &main));
+    if lib_exists != main_exists {
+        return Some(if lib_exists { lib } else { main });
+    }
+    if !lib_exists {
+        return None;
+    }
+    // A package can hold a library and a default binary, and a `src/` module
+    // belongs to whichever root declares it; preferring `src/lib.rs` would
+    // credit the library for a binary-only child module (#14508 review).
+    let normalized = normalize_path(test_file);
+    if normalized == normalize_path(&lib) {
+        return Some(lib);
+    }
+    if normalized == normalize_path(&main) {
+        return Some(main);
+    }
+    let module_path = module_path_for_index(index, test_file)?;
+    let module_path = module_path.strip_suffix("/mod").unwrap_or(&module_path);
+    let declares = |root: &Path| {
+        resolve_module_chain(index, root, module_path)
+            .is_some_and(|resolved| normalize_path(&resolved) == normalized)
+    };
+    match (declares(&lib), declares(&main)) {
+        (true, false) => Some(lib),
+        (false, true) => Some(main),
+        _ => None,
+    }
+}
+
+/// Resolve a slash-separated `crate::` chain from `root_file` the way rustc
+/// does, following each declaration's `#[path]` target. A missing declaration
+/// or a non-literal `#[path]` fails closed (#14508 review).
+fn resolve_module_chain(index: &RustIndex, root_file: &Path, module_path: &str) -> Option<PathBuf> {
+    let mut current = root_file.to_path_buf();
+    for segment in module_path.split('/') {
+        let facts = index.files().get(&current)?;
+        let mut matching = facts
+            .module_declarations
+            .iter()
+            .filter(|declaration| declaration.name == segment);
+        let declaration = matching.next()?;
+        // Two `#[cfg]`-gated declarations of one module with different
+        // `#[path]` targets compile different files per configuration; no
+        // static single target exists, so fail closed (#14508 review).
+        if matching.any(|other| other.path_target != declaration.path_target) {
+            return None;
+        }
+        let dir = current.parent()?;
+        current = match &declaration.path_target {
+            ModulePathTarget::Default => {
+                // `pricing.rs` declaring `mod x;` resolves under `pricing/`;
+                // only the compilation-unit root keeps the declaring directory.
+                let root_like = current == root_file
+                    || current.ends_with("mod.rs")
+                    || index.member_crates.is_binary_target_root(&current);
+                let base = if root_like {
+                    dir.to_path_buf()
+                } else {
+                    dir.join(current.file_stem()?)
+                };
+                let file = base.join(format!("{segment}.rs"));
+                let mod_file = base.join(segment).join("mod.rs");
+                let file_exists = index_has_file(index, &file);
+                let mod_exists = index_has_file(index, &mod_file);
+                match (file_exists, mod_exists) {
+                    (true, false) => file,
+                    (false, true) => mod_file,
+                    _ => return None,
+                }
+            }
+            ModulePathTarget::Literal(path) => {
+                let resolved = dir.join(path);
+                if index_has_file(index, &resolved) {
+                    resolved
+                } else {
+                    return None;
+                }
+            }
+            ModulePathTarget::Unknown => return None,
+        };
+    }
+    Some(current)
+}
+
+fn index_has_file(index: &RustIndex, path: &Path) -> bool {
+    let normalized = normalize_path(path);
+    index
+        .files()
+        .iter()
+        .any(|(key, _)| normalize_path(key) == normalized)
+}
+
+/// The `src/bin/<name>` directory a test file belongs to, when it sits in a
+/// binary target's module tree (#14508 review). `src/bin/<name>.rs`,
+/// `src/bin/<name>/main.rs` and `src/bin/<name>/<module>.rs` all name
+/// `src/bin/<name>`.
+fn binary_target_module_dir(test_file: &Path) -> Option<String> {
+    let normalized = normalize_path(test_file);
+    let at = normalized.find("src/bin/")?;
+    if at > 0 && !normalized[..at].ends_with('/') {
+        return None;
+    }
+    let after = &normalized[at + "src/bin/".len()..];
+    let first = after.split('/').next()?;
+    let name = first.strip_suffix(".rs").unwrap_or(first);
+    (!name.is_empty()).then(|| format!("{}src/bin/{name}", &normalized[..at]))
+}
+
+/// The module path a test file's own items sit under, for comparing an inline
+/// module chain with an absolute `crate::` path (#14508 review). A crate root
+/// names no module: `lib.rs`, `main.rs`, and a `src/bin` target root.
+fn test_file_module_path(index: &RustIndex, file: &Path) -> String {
+    if module_stem(file).is_none() {
+        return String::new();
+    }
+    if let Some(bin_dir) = binary_target_module_dir(file) {
+        let normalized = normalize_path(file);
+        if normalized == format!("{bin_dir}.rs") || normalized == format!("{bin_dir}/main.rs") {
+            return String::new();
+        }
+    }
+    let path = module_path_for_index(index, file).unwrap_or_default();
+    path.strip_suffix("/mod").unwrap_or(&path).to_string()
 }
 
 pub(super) fn match_helper_owner_call(
@@ -924,11 +1310,17 @@ pub(super) fn match_import_path_affinity(
     let Some(indices) = context.tests_by_import_token.get(&owner.name) else {
         return;
     };
+    let qualifiers = owner.associated_path_qualifiers();
     for test_index in indices {
         if !context
             .tests
             .get(*test_index)
-            .is_some_and(|indexed| test_imports_owner_compact(indexed, &owner.name))
+            .is_some_and(|indexed| match &qualifiers {
+                Some(qualifiers) => {
+                    test_names_associated_owner_compact(indexed, &owner.name, qualifiers)
+                }
+                None => test_imports_owner_compact(indexed, &owner.name),
+            })
         {
             continue;
         }
@@ -1103,6 +1495,8 @@ pub(super) fn sort_related_tests_for_seam<'a>(
                 owner_fn,
                 &related_pairs,
                 refuse,
+                seam.kind(),
+                seam.expression(),
                 claims_pin.as_ref(),
             )
         });
@@ -1391,6 +1785,79 @@ pub(super) fn test_imports_owner_compact(test: &CompactTest<'_>, owner_name: &st
         }
     }
     false
+}
+
+/// Import-path affinity for an owner inside an impl (#16523). `::name` alone
+/// names no type: every test that calls any `X::new(..)` spells `::new`. The
+/// line that spells `::name` must also name one of `qualifiers` (the owner's
+/// self type or trait). A `use` item cannot import an associated function,
+/// so its text is not read, and a `#[test]` function is never inside an impl,
+/// so `Self::name` cannot name the owner from a test body.
+///
+/// Line-level, like the rule it narrows: `Other::new(Owner::default())`
+/// still relates, and a call through a renamed import (`use a::Owner as Z;
+/// Z::new()`) or split across lines does not. A default method in a trait
+/// body is not inside an impl and keeps the bare `::name` rule.
+pub(super) fn test_names_associated_owner_compact(
+    test: &CompactTest<'_>,
+    owner_name: &str,
+    qualifiers: &[String],
+) -> bool {
+    if owner_name.is_empty() {
+        return false;
+    }
+    let qualified = format!("::{owner_name}");
+    test.code_lines.iter().any(|code| {
+        let code = without_use_items(code);
+        code.contains(&qualified)
+            && identifier_words(&code).any(|word| qualifiers.iter().any(|q| q == word))
+    })
+}
+
+/// `code` with every `use ...;` item removed, so a grouped import such as
+/// `use crate::{types::Alpha, support::new};` cannot pair a type with an
+/// unrelated `::new` (#16523). An item with no `;` on the line runs to its end.
+fn without_use_items(code: &str) -> std::borrow::Cow<'_, str> {
+    let mut kept = String::new();
+    let mut rest = code;
+    let mut removed = false;
+    while let Some(start) = use_item_start(rest) {
+        removed = true;
+        kept.push_str(&rest[..start]);
+        rest = match rest[start..].find(';') {
+            Some(end) => &rest[start + end + 1..],
+            None => "",
+        };
+    }
+    if !removed {
+        return std::borrow::Cow::Borrowed(code);
+    }
+    kept.push_str(rest);
+    std::borrow::Cow::Owned(kept)
+}
+
+/// Byte offset of the first `use ` keyword in `code` that starts a word.
+fn use_item_start(code: &str) -> Option<usize> {
+    let mut from = 0;
+    while let Some(found) = code[from..].find("use ") {
+        let start = from + found;
+        let word_start = code[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_'));
+        if word_start {
+            return Some(start);
+        }
+        from = start + "use ".len();
+    }
+    None
+}
+
+/// Identifier words of `code`. A raw identifier (`r#gen`) yields its name
+/// (`gen`) after an `r` word, which is how the qualifiers are spelled.
+fn identifier_words(code: &str) -> impl Iterator<Item = &str> {
+    code.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .filter(|word| !word.is_empty())
 }
 
 /// The one eligibility rule shared by the import readers below and by

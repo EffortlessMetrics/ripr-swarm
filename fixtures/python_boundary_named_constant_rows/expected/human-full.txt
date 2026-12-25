@@ -54,7 +54,8 @@ Repair placement
   suggested file: tests/test_tiers.py
   suggested test: test_tier
   pytest node: tests/test_tiers.py::test_tier
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_boundary_named_constant_rows/input && python -m pytest tests/test_tiers.py::test_tier) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_boundary_named_constant_rows/input && python -m pytest tests/test_tiers.py::test_tier)
+  verify confidence: high
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_boundary_named_constant_rows/input --diff <cwd>/fixtures/python_boundary_named_constant_rows/diff.patch --mode fast probe:fmt_tiers.py:python_preview:ce049f49

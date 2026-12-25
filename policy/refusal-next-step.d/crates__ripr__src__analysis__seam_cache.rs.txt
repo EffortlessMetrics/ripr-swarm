@@ -5,7 +5,5 @@ crates/ripr/src/analysis/seam_cache.rs|decode failed: {err}
 crates/ripr/src/analysis/seam_cache.rs|decode file facts failed: {err}
 crates/ripr/src/analysis/seam_cache.rs|decode sharded cache file failed: {err}
 crates/ripr/src/analysis/seam_cache.rs|decode sharded manifest failed: {err}
-crates/ripr/src/analysis/seam_cache.rs|encode checksummed cache body failed: {err}
 crates/ripr/src/analysis/seam_cache.rs|encode file facts failed: {err}
-crates/ripr/src/analysis/seam_cache.rs|encode integrity body failed: {err}
 crates/ripr/src/analysis/seam_cache.rs|missing or mismatching semantic payload digest

@@ -377,6 +377,18 @@ change.
 - Build scripts that write sources into the tree, `cargo script` files and
   other non-Cargo compilers are not modelled; a file only they compile loses
   its tests here.
+- Assumed invocation (#17280): every skip rule here models a plain `cargo test
+  --workspace`. An explicit target selection runs targets this spec treats as
+  skipped (checked with cargo 1.97): `--lib` runs a `[lib] test = false`
+  unit-test binary, `--bins` or `--bin <name>` runs a `[[bin]] test = false`
+  binary's tests, `--examples` or `--example <name>` runs example tests,
+  `--benches` runs bench, library and binary tests, and `--all-targets` runs
+  every one of them. `--test <name>` runs a `[[test]] test = false` target,
+  which `--all-targets` does not. A workspace whose CI tests with those
+  selections loses credit for tests that do run (under-credit), and the #5316 partial-index
+  abstention does not count such a file as an unindexed test that may run.
+  The model is disclosed in `docs/STATIC_LIMITS.md`. A configurable
+  selection is #17280's follow-up.
 - Skipped targets (#14962): a non-member package outside the workspace root
   that `#[path]`-mounts the file is not walked. The mount scan is textual, so
   an unrelated mention of the file name or a same-named `mod` anywhere keeps
@@ -469,14 +481,14 @@ change.
 - `crates/ripr/tests/outside_target_haystack.rs`.
 - `crates/ripr/src/analysis/facts/stray_files.rs` unit and index tests.
 - `crates/ripr/tests/lib_test_false_credit.rs` (#14962).
-- `crates/ripr/src/analysis/workspace/cargo_targets.rs`:
+- `crates/ripr/src/analysis/workspace/cargo_targets/harness_verdict_tests.rs`:
   `crate_root_unit_test_skip_follows_metadata_test_flags` (#14962).
-- `crates/ripr/src/analysis/facts/role_composition.rs`:
+- `crates/ripr/src/analysis/facts/role_composition/tests.rs`:
   `mount_operand_doubt_needs_a_dynamic_mount_operand` (#14962 review).
-- `crates/ripr/src/analysis/seam_inventory.rs`:
+- `crates/ripr/src/analysis/seam_inventory/tests.rs`:
   `reuse_reviving_cargo_test_skipped_tests_matches_fresh` (#14962).
 - `crates/ripr/tests/workspace_feature_unification.rs` (#15079).
-- `crates/ripr/src/analysis/workspace/cargo_targets.rs`:
+- `crates/ripr/src/analysis/workspace/cargo_targets/harness_verdict_tests.rs`:
   `workspace_features_unify_member_requests_and_record_doubt` (#15079).
 
 ## Implementation Mapping

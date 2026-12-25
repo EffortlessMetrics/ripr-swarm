@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! RIPR-SPEC-0243 rules 10, 19 and 20 end to end: assertion forms of chai
 //! `throw`, `node:assert` `match` / `rejects` and `node:test` mock call
 //! counts, each with a discriminating negative that must stay weak.
@@ -34,6 +35,8 @@ fn finding_for(
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };

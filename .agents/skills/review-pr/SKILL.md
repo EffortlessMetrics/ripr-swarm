@@ -69,16 +69,29 @@ when that conclusion is earned. A legitimate same-account review is supported;
 it is not a native GitHub approval. Keep the attestation body scoped to source
 evidence without contradictory state text or later prose containing the word
 `disposition`. Put the full inspection record (including its `disposition:`
-field) and pending final-review evidence in the PR body or a Conversation
-comment, linking it from the source attestation. See [CI source-review semantics](../../../docs/CI.md#merge-queue-request-cutover).
+field) and pending final-review evidence in a Conversation comment linked from
+the source attestation. It may go in the PR body only when the throttled-write
+description carrier is not needed: that field invalidates the fallback. See
+[CI source-review semantics](../../../docs/CI.md#merge-queue-request-cutover).
 
-The installed consumer selects the latest native review per login: a later
-same-account `COMMENT`, including a source-only follow-up marked
+The installed consumer selects the latest substantive native review per login:
+a later same-account `COMMENT`, including a source-only follow-up marked
 `REVIEW_INCOMPLETE`, can replace the earlier positive attestation and refuse
-qualification. Use Conversation comments for additional evidence that does not
-change the source judgment. If source readiness actually changes, publish that
-negative judgment promptly and repair/review the affected dimensions before
-restoring it; do not preserve a positive marker over a material finding.
+qualification. Positive-intent narrative does the same when it is substantive
+and is not an accepted first-line carrier: prose such as `FINAL REVIEW:
+READY TO ENQUEUE` is not admission evidence, and `Verdict: REVIEW_READY` is a
+negative non-`APPROVE` verdict rather than neutral prose. Empty
+or recognized chatter and a malformed-marker body scored neutral add no
+statement; other substantive bodies supersede fail-closed. Use Conversation
+comments for additional evidence that does not change the source judgment, or
+post a fresh plain marker after the evidence. If source readiness actually
+changes, publish that negative judgment promptly with the machine-read exit
+truthful to the result: `REPAIR_REQUIRED` for a defect or `REVIEW_INCOMPLETE`
+for missing evidence. Do not invent a state such as `REVIEW_HELD`. Other valid
+exits, including bare `NOT_ESTABLISHED`, do not veto a description attestation
+in the installed parser, so confirm withdrawal or refusal rather than relying
+on them. Repair/review the affected dimensions before restoring readiness; do
+not preserve a positive marker over a material finding.
 These are instructions for the installed marker-based consumer, not completion
 of #8157's remaining structured-record contract.
 

@@ -7,6 +7,8 @@ id = "RIPR-SPEC-0361"
 name = "preview diff-scope line budgets"
 spec = "docs/specs/RIPR-SPEC-0361-preview-diff-scope-line-budgets.md"
 tests = [
+  "crates/ripr/src/output/limited_check/tests.rs::text_lookalike_keeps_the_generic_envelope",
+  "crates/ripr/src/ripr_error/tests.rs::public_check_classifies_an_oversized_patch_as_a_supported_limitation",
   "crates/ripr/src/analysis/pipeline/tests.rs::diff_changed_python_line_limit_defaults_when_unset",
   "crates/ripr/src/analysis/pipeline/tests.rs::diff_changed_python_line_limit_parses_positive_override",
   "crates/ripr/src/analysis/pipeline/tests.rs::diff_changed_python_line_limit_rejects_invalid_values",
@@ -42,7 +44,7 @@ tests = [
   "crates/ripr/src/analysis/language/rust/tests.rs::each_file_is_judged_against_its_own_language_limit",
   "crates/ripr/src/analysis/language/rust/tests.rs::a_lowered_limit_only_clamps_diffs_that_contain_its_language",
   "crates/ripr/src/analysis/pipeline/tests.rs::lowered_python_limit_leaves_a_rust_only_diff_at_full_scope",
-  "crates/ripr/src/output/human.rs::tests::over_limit_stop_names_only_enabled_language_files_as_selected",
+  "crates/ripr/src/output/human/tests.rs::over_limit_stop_names_only_enabled_language_files_as_selected",
   "crates/ripr/src/analysis/language/rust/tests.rs::partial_budgets_read_only_enabled_language_limits",
   "crates/ripr/src/analysis/language/rust/tests.rs::generated_preview_files_are_never_partition_candidates",
   "crates/ripr/src/analysis/language/rust/tests.rs::javascript_only_enablement_selects_javascript_files",

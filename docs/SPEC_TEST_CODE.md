@@ -44,13 +44,34 @@ references. A pass does not mean every test is registered: the checker does not
 enumerate newly added test symbols. Keep tests that explain a meaningful
 behavior in the appropriate spec mapping during review; a helper or test that
 does not bear on an authored behavior need not receive a spurious entry.
-In the `tests` array, a Rust `file.rs::symbol` reference must name a function
-declared in that source. A direct `owner.rs::tests::name` can also resolve in
-the owner's declared out-of-line `tests.rs` under the #16694 convention.
-A direct `owner.rs::module::name` can resolve in a file explicitly named by
-that top-level module's `#[path]` attribute. Tests deeper in those files can
-cite their physical file directly. Other symbol suffixes remain advisory. Test role, execution and the strength of the
-oracle require separate evidence (#2345).
+A Rust `tests` reference with a `file::symbol` suffix must name a function that
+is declared in that file or in its own test module. The check reads
+declarations only. It does not show that the function has a test role, ran, or
+establishes the behavior; that belongs to #2345. Suffixes in other fields stay
+advisory. References that were already unresolved when the check began are
+listed in `policy/traceability-unresolved-tests.txt` and stay advisory. Repair
+a reference and remove its line; do not add lines to that file.
+
+To register fixtures that already declare their owning spec, run
+`cargo xtask specs fixture-links RIPR-SPEC-0090` with the relevant ID. It prints
+the missing fixture paths in a TOML fragment, in path order. Review that
+fragment and save it under `.ripr/traceability.d/` alongside the change.
+Existing links in the base manifest or a fragment count as registered.
+A fixture's `Spec:` declaration establishes its owner. Execution evidence
+still comes from the fixture check.
+
+Run `cargo xtask specs source-links RIPR-SPEC-0077` with the relevant ID
+to derive Rust links from the registered document. Under **Test Mapping**,
+start a bullet with `` - `tests/example.rs::rejects_empty_input` ``. Under
+**Implementation Mapping**, use `` - `crates/example/src/lib.rs` ``. Use
+unindented bullets directly under the heading. Subheadings, planned tests,
+fenced examples, comments and module-qualified names stay manual.
+
+The command checks that each file exists inside the checkout and that the
+Rust test scanner finds a single matching declaration in the named file.
+A stale path or ambiguous test stops generation before any fragment is
+printed. Review the sorted additions before saving them. This command
+does not run tests or change the traceability gate.
 
 ## Test Mapping
 

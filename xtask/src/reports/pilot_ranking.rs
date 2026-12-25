@@ -1132,6 +1132,7 @@ fn build_report(manifest: &Manifest, binary: &Path, repos: &[RepoScore]) -> Valu
         "max_seams": manifest.max_seams,
         "top_k": manifest.top_k,
         "claim_boundary": pilot::CLAIM_BOUNDARY,
+        "scoring_rule_id": pilot::SCORING_RULE_ID,
         "repos_total": repos.len(),
         "unavailable_repos": unavailable,
         "pooled": pooled

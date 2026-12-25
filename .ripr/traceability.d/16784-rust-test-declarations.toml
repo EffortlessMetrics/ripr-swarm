@@ -1,3 +1,6 @@
 [[extend]]
 id = "RIPR-SPEC-0130"
-tests = ["xtask/src/tests/traceability_planning.rs::traceability_checks_rust_functions_in_the_named_module"]
+tests = [
+  "xtask/src/tests/traceability_planning.rs::traceability_checks_rust_functions_in_the_named_module",
+  "xtask/src/tests/traceability_planning.rs::a_listed_unresolved_test_reference_is_an_advisory_and_an_unlisted_one_fails",
+]

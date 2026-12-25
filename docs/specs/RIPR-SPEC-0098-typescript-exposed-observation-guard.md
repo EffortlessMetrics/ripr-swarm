@@ -142,8 +142,8 @@ meaningful variable names.
 ### What does NOT change
 
 - `language_status` stays `Preview`.
-- `infect`/`propagate` stages remain `Unknown` â€” the TS adapter still does
-  not model infection or propagation.
+- This guard leaves `infect` and `propagate` unchanged. RIPR-SPEC-0243
+  separately describes the direct comparison evidence for #11034.
 - Class may ONLY move `exposed` â†’ `weakly_exposed`. NEVER to `no_static_path`.
 - Forbidden output vocabulary (`killed`, `survived`, `untested`, `proven`,
   `adequate`) is not used.
@@ -209,7 +209,7 @@ already-extracted oracle metadata; no JSON schema changes).
 - Changing the TypeScript support tier (stays PREVIEW, advisory-only).
 - Emitting actionable repair packets from TypeScript preview findings.
 - Adding a JSON schema version bump.
-- Upgrading `infect`/`propagate` stage evidence in the TypeScript adapter.
+- Upgrading `infect` or `propagate` based on this guard alone.
 
 ## Acceptance Examples
 
@@ -252,10 +252,10 @@ already-extracted oracle metadata; no JSON schema changes).
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/language/typescript/tests.rs::ts_swallowed_console_log_exposed_downgrade`
-- `crates/ripr/src/analysis/language/typescript/tests.rs::ts_returnvalue_genuinely_observed_control`
-- `crates/ripr/src/analysis/language/typescript/tests.rs::ts_sibling_assertion_non_owner_prevents_downgrade`
-- `crates/ripr/src/analysis/language/typescript/tests.rs::ts_field_construction_observed_control`
+- `crates/ripr/src/analysis/language/typescript/tests.rs::tests::ts_swallowed_console_log_exposed_downgrade`
+- `crates/ripr/src/analysis/language/typescript/tests.rs::tests::ts_returnvalue_genuinely_observed_control`
+- `crates/ripr/src/analysis/language/typescript/tests.rs::tests::ts_sibling_assertion_non_owner_prevents_downgrade`
+- `crates/ripr/src/analysis/language/typescript/tests.rs::tests::ts_field_construction_observed_control`
 
 ## Implementation Mapping
 

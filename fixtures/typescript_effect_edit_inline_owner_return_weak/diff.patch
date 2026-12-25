@@ -1,0 +1,11 @@
+diff --git a/src/day.ts b/src/day.ts
+--- a/src/day.ts
++++ b/src/day.ts
+@@ -1,6 +1,6 @@
+ export const log: string[] = [];
+ 
+ export function day(v: number): number {
+-  log.push("a");
++  log.push("b");
+   return v + 1;
+ }

@@ -1,2 +1,2 @@
 <!-- section: Internal / CI -->
-- `cargo xtask check-traceability` reports Rust test references whose named file or owner-local module has no matching function declaration (#16784).
+- `cargo xtask check-traceability` fails on a new Rust test reference whose named file or test module declares no such function. References that were already unresolved are listed in `policy/traceability-unresolved-tests.txt` and stay advisory (#16784).

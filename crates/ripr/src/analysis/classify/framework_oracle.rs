@@ -31,6 +31,8 @@
 //! every RIPR-SPEC-0240 rule it only withholds, so the actionability flip
 //! stays fail-closed.
 
+mod shorthand;
+
 use super::gap_admission::{is_ignored, withhold_gap};
 use crate::analysis::facts::{FunctionFact, TestFact};
 use crate::analysis::rust_index::RustIndex;
@@ -56,6 +58,7 @@ enum Idiom {
     MockClosure,
     ExpectDebug,
     InstaSnapshot,
+    InstaSerializerUnknown,
     InstaSettings,
     FixtureReceiver,
     RecordingDouble,
@@ -76,6 +79,9 @@ impl Idiom {
             }
             Idiom::InstaSnapshot => {
                 "compares the owner's result with an insta snapshot kept outside the source, and no redaction names the changed field"
+            }
+            Idiom::InstaSerializerUnknown => {
+                "snapshots the owner’s returned record, but ripr cannot establish whether its serializer includes the changed field"
             }
             Idiom::InstaSettings => {
                 "compares the owner's result with an insta snapshot under settings or redactions that ripr does not read"
@@ -125,6 +131,15 @@ pub(in crate::analysis) fn withhold_framework_oracle_gap(
         .lines()
         .nth(changed_line - owner.start_line)
         .unwrap_or("");
+    let expression = finding.probe.expression.trim();
+    let snapshot_field = if family == ProbeFamily::FieldConstruction
+        && finding.probe.after.is_some()
+        && is_ident(expression)
+    {
+        Some((expression, BindingReach::BareOwnerCall))
+    } else {
+        field_name(changed_text).map(|field| (field, BindingReach::OwnerCallInInitializer))
+    };
     let judged: Vec<(String, Idiom)> = finding
         .related_tests
         .iter()
@@ -156,7 +171,8 @@ pub(in crate::analysis) fn withhold_framework_oracle_gap(
             } else if direct && expect_debug_literal(test, &owner.name) {
                 Idiom::ExpectDebug
             } else if direct
-                && let Some(idiom) = insta_field_snapshot_limit(test, changed_text, &owner.name)
+                && let Some((field, reach)) = snapshot_field
+                && let Some(idiom) = field_idiom(test, field, reach, owner, changed_line, index)
             {
                 idiom
             } else if strong
@@ -219,15 +235,41 @@ pub(in crate::analysis) fn withhold_framework_oracle_gap(
 pub(in crate::analysis) fn insta_field_snapshot_limitation(
     test: &TestFact,
     changed_text: &str,
-    owner: &str,
+    owner: &FunctionFact,
+    changed_line: usize,
+    index: &RustIndex,
 ) -> Option<&'static str> {
     // Masking preserves offsets and cannot introduce an absent macro name.
-    if field_name(changed_text).is_none()
-        || !INSTA_MACROS.iter().any(|name| test.body.contains(*name))
-    {
+    if !INSTA_MACROS.iter().any(|name| test.body.contains(*name)) {
         return None;
     }
-    insta_field_snapshot_limit(test, changed_text, owner).map(Idiom::advice)
+    let (field, reach) = snapshot_initializer_field(changed_text)?;
+    field_idiom(test, field, reach, owner, changed_line, index).map(Idiom::advice)
+}
+
+fn field_idiom(
+    test: &TestFact,
+    field: &str,
+    reach: BindingReach,
+    owner: &FunctionFact,
+    line: usize,
+    index: &RustIndex,
+) -> Option<Idiom> {
+    if reach == BindingReach::BareOwnerCall {
+        return shorthand::checked_idiom(test, field, owner, line, index);
+    }
+    insta_field_snapshot_limit(test, field, &owner.name, reach, None)
+}
+
+/// Called only for an extracted field-construction expression. Bare identifiers
+/// elsewhere (including return expressions) do not establish an occupied field.
+fn snapshot_initializer_field(expression: &str) -> Option<(&str, BindingReach)> {
+    let expression = expression.trim();
+    if let Some(field) = field_name(expression) {
+        Some((field, BindingReach::OwnerCallInInitializer))
+    } else {
+        is_ident(expression).then_some((expression, BindingReach::BareOwnerCall))
+    }
 }
 
 fn masked(text: &str) -> String {
@@ -323,18 +365,18 @@ fn literal_call_sites(text: &str, callees: &[&str]) -> Vec<(String, usize)> {
 /// masked `code`) was bound by `let [mut] name = ..owner(..);`. A binding that
 /// was replaced, reassigned, closed with its block or made only after `at`
 /// does not reach the assertion.
-fn derives_from_owner(code: &str, at: usize, operand: &str, owner: &str) -> bool {
+fn derives_from_owner(
+    code: &str,
+    at: usize,
+    operand: &str,
+    owner: &str,
+    reach: BindingReach,
+) -> bool {
     let operand = operand.trim().trim_start_matches('&').trim();
-    if calls(operand, owner) {
+    if reach.matches_initializer(operand, owner) {
         return true;
     }
-    is_ident(operand)
-        && local_is_owner_result_before(
-            &code[..at],
-            operand,
-            owner,
-            BindingReach::OwnerCallInInitializer,
-        )
+    is_ident(operand) && local_is_owner_result_before(&code[..at], operand, owner, reach)
 }
 
 /// The byte range of the arguments of the macro or call whose `(` follows
@@ -739,7 +781,13 @@ fn expect_debug_literal(test: &TestFact, owner: &str) -> bool {
     let Some((from, to)) = call_arguments(&code, call + ".assert_debug_eq".len()) else {
         return false;
     };
-    if !derives_from_owner(&code, call, &code[from..to], owner) {
+    if !derives_from_owner(
+        &code,
+        call,
+        &code[from..to],
+        owner,
+        BindingReach::OwnerCallInInitializer,
+    ) {
         return false;
     }
     // The literal is read from the original text at the same offsets.
@@ -752,15 +800,39 @@ fn expect_debug_literal(test: &TestFact, owner: &str) -> bool {
 /// unredacted field whose external expected bytes are unread. Literal selectors
 /// keep the redacted-field gap only when settings are readable. Unknown
 /// configuration also withholds beside inline expected text (#6642, #13035).
-fn insta_field_snapshot_limit(test: &TestFact, changed_text: &str, owner: &str) -> Option<Idiom> {
+fn insta_field_snapshot_limit(
+    test: &TestFact,
+    field: &str,
+    owner: &str,
+    reach: BindingReach,
+    assertion_offsets: Option<&[usize]>,
+) -> Option<Idiom> {
     let raw: &str = &test.body;
     let code = masked(raw);
-    // Only a struct field the snapshot serializes: other changed lines keep
-    // their existing disposition. An unread map alone is not a witness.
-    let field = field_name(changed_text)?;
     let mut found = None;
     for macro_name in INSTA_MACROS {
+        if reach == BindingReach::BareOwnerCall
+            && !matches!(
+                macro_name,
+                "assert_json_snapshot!" | "assert_compact_json_snapshot!"
+            )
+        {
+            continue;
+        }
         for (at, _) in code.match_indices(macro_name) {
+            if assertion_offsets.is_some_and(|offsets| !offsets.contains(&at)) {
+                continue;
+            }
+            if reach == BindingReach::BareOwnerCall {
+                let Some(prefix) = code[..at].strip_suffix("insta::") else {
+                    continue;
+                };
+                if prefix.trim_end().ends_with("::")
+                    || prefix.chars().next_back().is_some_and(|ch| !boundary(ch))
+                {
+                    continue;
+                }
+            }
             if !code[..at].chars().next_back().is_none_or(boundary) {
                 continue;
             }
@@ -788,7 +860,7 @@ fn insta_field_snapshot_limit(test: &TestFact, changed_text: &str, owner: &str) 
                 [first, ..] => *first,
                 [] => continue,
             };
-            if !derives_from_owner(&code, at, &arguments[start..end], owner) {
+            if !derives_from_owner(&code, at, &arguments[start..end], owner, reach) {
                 continue;
             }
             if unread_settings {

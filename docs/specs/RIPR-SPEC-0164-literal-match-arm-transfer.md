@@ -77,6 +77,31 @@ related test row pins the exact label per arm.
   equality for the replaced constant (as before #10304). On a match-arm
   line the one enclosing `match` is not a diversion, but an earlier arm
   (`=>`) or an earlier statement still is.
+  A relational boundary (`>`, `>=`, `<`, `<=`) is not held to that rule,
+  since most sit after some earlier `if`. For it (#17955) a row is
+  withdrawn only when the call's own literal arguments show that the
+  call leaves first: an earlier `if` (or `while`) whose condition they
+  decide and whose taken branch always ends in `return`, an enclosing
+  `if` they decide the other way, or an enclosing `match` on a
+  parameter where they select another arm by literal patterns. Only
+  `bool` and primitive-integer parameters that the owner never rebinds
+  are read. When the only rows on the boundary value are withdrawn, the
+  boundary reads unresolved; a guard the arguments do not decide (a
+  method call, a receiver field, `?`) keeps the row. An owner whose body
+  names itself (#19487) is held to a stricter rule: the row is withdrawn
+  only when the same reading also shows the call skipping every
+  expression outside a closed subset that runs no user code (literals,
+  parameters and locals, a local being a pattern-bound name that no item
+  or `use` in the file also names, operators over integer and bool
+  literals and parameters, references, casts, tuples, arrays, ranges,
+  plain blocks, control flow, and path calls to same-file functions that
+  stay in the subset and never reach the owner), and every parameter is
+  a `bool`, a primitive integer, or a reference to one of those, to
+  `str` or to a slice of them (a method keeps every row). A self-call
+  the call provably skips, such as the comparison's own `else`, does not
+  keep the row; anything outside the subset in the guard, the exit, a
+  statement before it, or code after a branch that falls through does.
+  An owner that never names itself reads as before.
   Corpus cases `eq-divert-*` pin it; evaluating simple
   earlier conditions on the row to recover those credits is future work.
 
@@ -184,11 +209,11 @@ related test row pins the exact label per arm.
 
 ## Implementation Mapping
 
-- `analysis/classify/match_transfer.rs` — the shape parser, literal
+- `crates/ripr/src/analysis/classify/match_transfer.rs` — the shape parser, literal
   rules, and first-match evaluator (new).
-- `analysis/classify/helper_transfer.rs` — the match branch sits after
+- `crates/ripr/src/analysis/classify/helper_transfer.rs` — the match branch sits after
   the scanner branch in `helper_return_value`.
-- `analysis/classify/mod.rs` — module registration.
+- `crates/ripr/src/analysis/classify/mod.rs` — module registration.
 
 ## Metrics
 

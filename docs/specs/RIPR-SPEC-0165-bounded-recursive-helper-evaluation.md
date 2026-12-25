@@ -115,11 +115,11 @@ recursion unrolls trivially on distinct inputs.
 
 ## Implementation Mapping
 
-- `analysis/classify/helper_transfer.rs` — `HelperEval`, the entry
+- `crates/ripr/src/analysis/classify/helper_transfer.rs` — `HelperEval`, the entry
   gate, and `nested_call_value` (new).
-- `analysis/classify/match_transfer.rs` — `MatchValue::Call` arm
+- `crates/ripr/src/analysis/classify/match_transfer.rs` — `MatchValue::Call` arm
   values resolved through the shared context.
-- `analysis/classify/activation.rs` — `resolve_direct_call` and
+- `crates/ripr/src/analysis/classify/activation.rs` — `resolve_direct_call` and
   `function_parameters` become `pub(crate)` shared authorities; the
   operand path builds the root context.
 

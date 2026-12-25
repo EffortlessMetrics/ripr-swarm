@@ -71,8 +71,9 @@ explainable refusal to repair from.
    guard's. The refusal text starts with the `diff_scope_oversized:` prefix,
    names the admitted line and file counts, the limit, and its env override,
    and names the `--path`/`--exclude` repair route, in the Rust guard's voice.
-   The prefix keeps `is_diff_scope_oversized`, the LSP limited-snapshot
-   conversion, and the CLI exit-2 path working unchanged.
+   The pipeline carries the counts and the refusing budget in a typed
+   diff-scope error. LSP uses that error to publish a limited snapshot,
+   and the CLI emits the refusal with exit status 2.
 4. Only enabled adapters are guarded: a Python-heavy diff under the default
    Rust-only language set is never refused by a guard for an adapter that
    will not run.
@@ -133,8 +134,7 @@ explainable refusal to repair from.
 - Warm-path / caching work (#10725) and vscode workspace-discovery
   performance. The `diff/load.rs` alternate-base probe's preview-budget
   screening is #10821, not this guard slice.
-- MCP/LSP protocol changes: the existing `diff_scope_oversized` prefix
-  handling is the whole integration surface.
+- MCP and LSP retain their existing recovery and limited-snapshot responses.
 - Default timeout changes.
 
 ## Acceptance Examples
@@ -160,7 +160,7 @@ explainable refusal to repair from.
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/pipeline.rs` tests: the
+- `crates/ripr/src/analysis/pipeline/tests.rs` tests: the
   `diff_changed_{python,typescript}_line_limit_*` env-parsing tests,
   `preview_line_limits_resolve_forced_env_without_process_mutation`,
   `changed_{python,typescript}_line_count_*` counting and admission tests,
@@ -174,13 +174,13 @@ explainable refusal to repair from.
   `lowered_python_limit_leaves_an_over_limit_py_out_beside_rust`,
   `lowered_python_limit_leaves_a_rust_only_diff_at_full_scope`,
   `raised_typescript_limit_never_runs_over_limit_files_as_full_scope`.
-- `crates/ripr/src/analysis/language/rust/mod.rs` tests:
+- `crates/ripr/src/analysis/language/rust/tests.rs` tests:
   `changed_rust_line_guard_measures_the_selected_partition`,
   `each_file_is_judged_against_its_own_language_limit`,
   `a_lowered_limit_only_clamps_diffs_that_contain_its_language`,
   `following_over_limit_advice_analyzes_the_whole_diff`,
   `partial_budgets_read_only_enabled_language_limits`.
-- `crates/ripr/src/output/limited_check.rs` tests:
+- `crates/ripr/src/output/limited_check/tests.rs` tests:
   `python_budget_refusal_names_python_diff_scope_budget`,
   `typescript_budget_refusal_names_typescript_diff_scope_budget`,
   `rust_budget_refusals_keep_the_rust_basis`.

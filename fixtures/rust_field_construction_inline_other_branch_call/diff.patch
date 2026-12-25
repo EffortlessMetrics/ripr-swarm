@@ -1,0 +1,8 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -7,3 +7,3 @@
+ pub fn origin_shift(dx: i32) -> Point {
+-    if dx > 0 { Point { x: dx, y: 0 } } else { Point { x: 0, y: 9 } }
++    if dx > 0 { Point { x: dx, y: 1 } } else { Point { x: 0, y: 9 } }
+ }
