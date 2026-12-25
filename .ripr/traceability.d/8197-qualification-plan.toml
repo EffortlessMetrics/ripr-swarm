@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0413"
+tests = [
+  "tools/repo-policy/src/product_gate_plan/qualification/tests.rs::history_sync_manual_and_relocation_do_not_borrow_the_ordinary_plan",
+  "tools/repo-policy/tests/frontdoor/qualification_plan.rs::manual_and_history_sync_bind_their_actual_git_shapes",
+]
+code = [
+  "tools/repo-policy/src/product_gate_plan/qualification.rs",
+  "tools/repo-policy/src/product_gate_plan/qualification/command.rs",
+  "tools/repo-policy/src/qualification_scope.rs",
+]
+outputs = ["docs/ci/PRODUCT_GATE_PLAN.md"]
