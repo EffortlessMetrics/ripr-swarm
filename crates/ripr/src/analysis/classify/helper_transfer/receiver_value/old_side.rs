@@ -605,8 +605,16 @@ fn changed_constants(new: &ast::SourceFile, old: &ast::SourceFile) -> Names {
         .collect()
 }
 
-/// Each name an import declares, with the path it stands for.
+/// Each name an import declares, with the path it stands for and the attributes
+/// that may drop it. `limits::{self}` declares `limits`.
 fn imported(import: &ast::Use) -> Vec<(String, String)> {
+    let attributes = import
+        .syntax()
+        .children()
+        .filter_map(ast::Attr::cast)
+        .filter(|attribute| !attribute_keeps_fields(attribute))
+        .map(|attribute| tokens(attribute.syntax()))
+        .collect::<String>();
     import
         .syntax()
         .descendants()
@@ -622,9 +630,13 @@ fn imported(import: &ast::Use) -> Vec<(String, String)> {
             segments.reverse();
             let name = match tree.rename() {
                 Some(rename) => name_of(&rename)?,
-                None => identifiers(tree.path()?.syntax()).last()?,
+                None => tree
+                    .syntax()
+                    .ancestors()
+                    .filter_map(ast::UseTree::cast)
+                    .find_map(|tree| identifiers(tree.path()?.syntax()).last())?,
             };
-            Some((name, segments.join(" :: ")))
+            Some((name, format!("{attributes} {}", segments.join(" :: "))))
         })
         .collect()
 }

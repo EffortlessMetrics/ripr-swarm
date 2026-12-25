@@ -1176,6 +1176,21 @@ fn a_name_the_test_expects_that_now_means_another_constant_is_not_read() -> Resu
             "WANT",
             false,
         ),
+        (
+            "pub mod a { pub mod want { pub const OVER: bool = false; } }\npub mod b { pub mod want { pub const OVER: bool = true; } }\npub use b::want::{self};\n".to_string(),
+            3,
+            Some("pub use a::want::{self};"),
+            "want::OVER",
+            false,
+        ),
+        // The compiler left the import out, so the glob gave the name.
+        (
+            format!("{twins}pub use a::*;\n#[cfg(all())]\npub use b::OVER;\n"),
+            8,
+            Some("#[cfg(any())]"),
+            "OVER",
+            false,
+        ),
         // The test does not spell what changed.
         (format!("{twins}pub use b::OVER as SPARE;\n"), 7, Some("pub use a::OVER as SPARE;"), "b::OVER", true),
         (format!("{twins}pub const SPARE: bool = true;\n"), 7, None, "b::OVER", true),

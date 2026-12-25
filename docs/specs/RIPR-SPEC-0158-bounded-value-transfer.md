@@ -543,8 +543,8 @@ Otherwise the old answer is unknown. Comments, blank lines, a trailing comma,
 visibility, `const fn`, the order of the items, attributes such as `derive` and
 `doc`, and every other item the diff adds, changes or removes do not count. That
 includes what the test's expected value depends on without spelling its name (a
-function the test calls, a constant that another constant or an alias of the
-test's own stands for): when the diff changes one, the reading is the one any
+function the test calls, a constant behind another constant, a private import or a type or test-file alias,
+a constant a macro or a trait `impl` supplies): when the diff changes one, the reading is the one any
 owner gets (#20854).
 
 Imports of the struct's name in other files do not decline the named-field
