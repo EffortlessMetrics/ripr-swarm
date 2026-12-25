@@ -30082,6 +30082,14 @@ fn framed_push_client_pending_marker_names_the_failure_after_a_failed_first_anal
         let file = root.path().join("lib.rs");
         std::fs::write(&file, "fn same() {}\n")
             .map_err(|error| format!("write fixture: {error}"))?;
+        // Its own repository: outside one, the failure is another one.
+        for args in [
+            &["init", "-q"][..],
+            &["add", "."],
+            &["commit", "-q", "-m", "base"],
+        ] {
+            run_lsp_scope_git(root.path(), args)?;
+        }
         let uri = file_uri_for_path(&file)?.as_str().to_string();
         let (client_io, server_io) = tokio::io::duplex(64 * 1024);
         let (mut client_read, mut client_write) = tokio::io::split(client_io);
