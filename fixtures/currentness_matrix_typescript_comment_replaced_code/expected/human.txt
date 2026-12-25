@@ -3,7 +3,7 @@ mode: fast
 root: fixtures/currentness_matrix_typescript_comment_replaced_code/input
 config: <cwd>/fixtures/currentness_matrix_typescript_comment_replaced_code/input/ripr.toml
 
-Summary: 3 changed behaviors checked on 1 candidate line: 1 appear noticed by tests, 2 partly noticed, 0 reached but not noticed, 0 no test path. 3 found, 0 suppressed by your settings (2 base-side evidence, not candidate edit targets)
+Summary: 3 changed behaviors checked on 1 candidate line: 2 appear noticed by tests, 1 partly noticed, 0 reached but not noticed, 0 no test path. 3 found, 0 suppressed by your settings (2 base-side evidence, not candidate edit targets)
 
 Changed file(s) by language: typescript = 1
 
@@ -49,9 +49,10 @@ Next: drill into the top finding:
 
 Hidden:
   All 2 omitted finding(s) are base-side evidence, not candidate edit targets (TypeScript preview: 2).
-    - src/cart.ts (old line 6) (weak); kind: field_construction; reason: The deleted statement ran only inside a branch that the change also removes, and no related assertion on `cappedTotal` is shown to take that branch, so it may pass on both…
+    - src/cart.ts (old line 6) (exposed); kind: field_construction; reason: The exact assertion at tests/cart.test.ts:4 tells the two versions of `cappedTotal` apart: `100` with the old line and `130` with the new one.
     - src/cart.ts (old line 5) (weak); kind: predicate; reason: Related tests reach `cappedTotal` with a strong oracle, but no strong assertion observes a `cappedTotal(...)` call at the changed predicate boundary `total == CAP`; inputs on one…
   Hidden classes:
+    exposed = tests appear to notice the change
     weak = linked to a test, with only weak evidence of a check
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json

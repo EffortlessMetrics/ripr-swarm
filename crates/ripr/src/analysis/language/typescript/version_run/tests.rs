@@ -253,6 +253,7 @@ fn unseen(source: &str, old: &str, new: &str, test: &str, observed: &[&str]) -> 
             receivers: Vec::new(),
             observed: observations,
         }],
+        false,
     )
 }
 
@@ -657,4 +658,45 @@ fn each_round_of_a_loop_has_its_own_variable() {
     assert!(!reads("0", "f(2)"));
     // 0 and 1 are their own squares.
     assert!(reads("g() * g()", "f(2)"));
+}
+
+/// A file that can get hold of a prototype may have replaced a method the
+/// reader stands in for. Asking about a name is not that.
+#[test]
+fn only_code_that_reaches_a_prototype_may_replace_a_method() -> Result<(), String> {
+    let reads = |source: &str| {
+        parse_on_worker(Path::new("m.ts"), source, |path, text, allocator| {
+            parsed(path, text, allocator)
+                .map(|program| facts::may_replace_builtins(text, &program.body))
+        })
+        .ok()
+        .flatten()
+        .ok_or_else(|| format!("not read: {source}"))
+    };
+    for harmless in [
+        "// prototype pollution\nexport const f = (s: string) => s.trim();",
+        "const none = Object.getPrototypeOf({}) as object;\nexport const f = (s: string) => s in none;",
+        "export const f = (k: string) => k === \"__proto__\";",
+        "it(\"drops __proto__ keys\", () => { f(\"__proto__=1; Path=/\"); });",
+    ] {
+        assert!(!reads(harmless)?, "{harmless}");
+    }
+    for reaching in [
+        "String.prototype.trim = () => \"\";",
+        "String[\"prototype\"].trim = () => \"\";",
+        "const key = \"prototype\";\nString[key].trim = () => \"\";",
+        "const { prototype } = String;\nprototype.trim = () => \"\";",
+        "const p = Object.getPrototypeOf(\"\");\np.trim = () => \"\";",
+        "const p = Object.getPrototypeOf({});\np.toString = () => \"\";",
+        "const p = Object.getPrototypeOf({});\npatch(p);\nexport const f = (s: string) => s in p;",
+        "export const p = Object.getPrototypeOf({});",
+        "const p = Object.getPrototypeOf({});\nexport { p };",
+        "let p = Object.getPrototypeOf({});\nexport const f = (s: string) => s in p;",
+        "const o: any = \"\";\no.__proto__.trim = () => \"\";",
+        "eval(\"String.prototype.trim = () => 1\");",
+        "eval(`String['prototype'].trim = () => 1`);",
+    ] {
+        assert!(reads(reaching)?, "{reaching}");
+    }
+    Ok(())
 }

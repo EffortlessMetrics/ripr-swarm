@@ -243,10 +243,7 @@ impl<'a> Visit<'a> for FileFacts {
 /// project file loaded only for what it does (`import "./patch"`), which is
 /// not read here.
 pub(super) fn may_replace_builtins(source: &str, statements: &[Statement<'_>]) -> bool {
-    if ["prototype", "Prototype", "__proto__"]
-        .iter()
-        .any(|way_in| source.contains(way_in))
-    {
+    if names_a_prototype(source) && PrototypeReach::of(statements) {
         return true;
     }
     let mut loads = LoadsForEffect(false);
@@ -254,6 +251,114 @@ pub(super) fn may_replace_builtins(source: &str, statements: &[Statement<'_>]) -
         loads.visit_statement(statement);
     }
     loads.0
+}
+
+fn names_a_prototype(text: &str) -> bool {
+    ["prototype", "Prototype", "__proto__"]
+        .iter()
+        .any(|way_in| text.contains(way_in))
+}
+
+/// Whether the code can get hold of a prototype, and so write to it. Two uses
+/// only ask about names: `key === "__proto__"`, and a file-level
+/// `const inherited = Object.getPrototypeOf({})` that is not exported and
+/// stands nowhere but in `name in inherited`. A comment is no code.
+#[derive(Default)]
+struct PrototypeReach {
+    found: bool,
+    asked: Vec<String>,
+    read: Vec<String>,
+}
+
+impl PrototypeReach {
+    fn of(statements: &[Statement<'_>]) -> bool {
+        let mut reach = Self::default();
+        for statement in statements {
+            match statement {
+                Statement::VariableDeclaration(variables) if variables.kind.is_const() => {
+                    for declarator in &variables.declarations {
+                        match declarator.id.get_binding_identifier() {
+                            Some(id)
+                                if declarator
+                                    .init
+                                    .as_ref()
+                                    .is_some_and(is_prototype_of_literal) =>
+                            {
+                                reach.asked.push(id.name.to_string());
+                            }
+                            _ => reach.visit_variable_declarator(declarator),
+                        }
+                    }
+                }
+                statement => reach.visit_statement(statement),
+            }
+        }
+        reach.found || reach.asked.iter().any(|name| reach.read.contains(name))
+    }
+
+    fn text(&mut self, text: &str) {
+        self.found |= names_a_prototype(text);
+    }
+
+    /// A string is a key when it is one name, and may be code when it reads a
+    /// member. A title or a value such as `"__proto__=1; Path=/"` is neither.
+    fn written_text(&mut self, text: &str) {
+        let one_name = text
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'));
+        if one_name || text.contains(['.', '[']) {
+            self.text(text);
+        }
+    }
+}
+
+/// `Object.getPrototypeOf({})`.
+fn is_prototype_of_literal(expression: &Expression<'_>) -> bool {
+    let Expression::CallExpression(call) = unwrapped_any(expression) else {
+        return false;
+    };
+    dotted(&call.callee).as_deref() == Some("Object.getPrototypeOf")
+        && matches!(
+            call.arguments.as_slice(),
+            [Argument::ObjectExpression(object)] if object.properties.is_empty()
+        )
+}
+
+impl<'a> Visit<'a> for PrototypeReach {
+    fn visit_binary_expression(&mut self, binary: &BinaryExpression<'a>) {
+        let compares = binary.operator.is_equality();
+        for (side, asked) in [
+            (&binary.left, false),
+            (&binary.right, binary.operator == BinaryOperator::In),
+        ] {
+            match side {
+                Expression::StringLiteral(_) if compares => {}
+                Expression::Identifier(_) if asked => {}
+                side => self.visit_expression(side),
+            }
+        }
+    }
+
+    fn visit_identifier_name(&mut self, name: &IdentifierName<'a>) {
+        self.text(&name.name);
+    }
+
+    fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
+        self.text(&name.name);
+        self.read.push(name.name.to_string());
+    }
+
+    fn visit_binding_identifier(&mut self, name: &BindingIdentifier<'a>) {
+        self.text(&name.name);
+    }
+
+    fn visit_string_literal(&mut self, literal: &StringLiteral<'a>) {
+        self.written_text(&literal.value);
+    }
+
+    fn visit_template_element(&mut self, element: &TemplateElement<'a>) {
+        self.written_text(&element.value.raw);
+    }
 }
 
 struct LoadsForEffect(bool);

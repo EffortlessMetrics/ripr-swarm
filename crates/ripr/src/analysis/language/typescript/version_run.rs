@@ -94,8 +94,13 @@ const MAX_SOURCE: usize = 200_000;
 const MAX_ASSERTIONS: usize = 200;
 
 /// `Some` when every observed expression has the same value on both versions
-/// and a nearby input separates them.
-pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) -> Option<Unseen> {
+/// and a nearby input separates them. `equal_is_enough` drops the second
+/// half, for a finding that is no gap only when a test sees the change.
+pub(super) fn change_is_unseen(
+    owner: OwnerVersions,
+    files: Vec<ObservingFile>,
+    equal_is_enough: bool,
+) -> Option<Unseen> {
     let observed: usize = files.iter().map(|file| file.observed.len()).sum();
     if !(1..=MAX_ASSERTIONS).contains(&observed)
         || owner.new_source.len() > MAX_SOURCE
@@ -138,10 +143,12 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
         if new.run.owner_calls.is_empty() || !new.keeps_shared() || !old.keeps_shared() {
             return None;
         }
-        let example = separating_call(&mut old, &mut new)?;
-        if !budget::is_left() {
+        let equal = equal_is_enough && budget::is_left();
+        let example = separating_call(&mut old, &mut new).filter(|_| budget::is_left());
+        if example.is_none() && !equal {
             return None;
         }
+        let example = example.flatten();
         let globals = old.run.globals.union(&new.run.globals).copied().collect();
         Some(Unseen { example, globals })
     })

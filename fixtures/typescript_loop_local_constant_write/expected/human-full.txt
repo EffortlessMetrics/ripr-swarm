@@ -58,7 +58,7 @@ Evidence
   - related test test/scan.test.ts:4 counts the commas before the bracket uses strong exact value oracle: expect(...).toBe(...)
 
 Weakness
-  - The change writes `false` to `closed`, a local of `countBeforeClose`, in a branch inside a loop; no related assertion is shown to depend on that write, so it may pass on both versions. Add an input whose result differs only when the branch runs
+  - Every related assertion calls `countBeforeClose` with inputs on which the old and the changed code return the same value, so it passes on both versions. Add an input on which the two versions differ. For example, `countBeforeClose("a,b,c]a,b,c]")` gives `2` before the change and `4` after it
 
 TypeScript preview card (advisory)
   card version: typescript_preview_card.v1
