@@ -101,6 +101,24 @@ impl Repo {
                 report["status"]
             ));
         }
+        let exposure = self.ripr(&[
+            "check",
+            "--mode",
+            "instant",
+            "--format",
+            "repo-exposure-json",
+        ])?;
+        self.write("target/ripr/reports/repo-exposure.json", &exposure)?;
+        self.ripr(&[
+            "reports",
+            "gap-ledger",
+            "--repo-exposure",
+            "target/ripr/reports/repo-exposure.json",
+            "--out",
+            "target/ripr/reports/gap-decision-ledger.json",
+            "--out-md",
+            "target/ripr/reports/gap-decision-ledger.md",
+        ])?;
         self.ripr(&["first-pr", "--base", "main", "--head", "HEAD"])
     }
 }
@@ -108,7 +126,7 @@ impl Repo {
 #[test]
 fn a_go_file_beside_a_rust_gap_does_not_block_the_repair_start() -> Result<(), String> {
     let text = Repo::create(OWNER)?.start_here()?;
-    if text.contains("were not used") || !text.contains("ripr agent repair") {
+    if !text.contains("State: top gap") || !text.contains("Start repair: `ripr repair ") {
         return Err(format!("expected the repair start:\n{text}"));
     }
     Ok(())

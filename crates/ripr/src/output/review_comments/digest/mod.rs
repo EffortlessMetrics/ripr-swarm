@@ -53,6 +53,32 @@ pub(crate) struct ReviewDigest<'a> {
     pub(crate) preview_unlisted: bool,
 }
 
+/// One group of changed-line cards with no test to suggest.
+pub(crate) struct NoSuggestion<'a> {
+    /// How many, as the start of a sentence.
+    pub(crate) count: String,
+    pub(crate) first: &'a Value,
+    needs_first_test: bool,
+}
+
+impl NoSuggestion<'_> {
+    /// What to do about the first one, as a sentence without its capital.
+    /// `code` quotes the function name for the output it goes to.
+    pub(crate) fn next_step(&self, code: impl Fn(&str) -> String) -> String {
+        if !self.needs_first_test {
+            return "review the change and its tests by hand; the reason is in the full report."
+                .to_string();
+        }
+        let owner = self.first["owner"]
+            .as_str()
+            .and_then(|owner| owner.rsplit("::").next())
+            .map(str::trim)
+            .filter(|owner| !owner.is_empty());
+        let target = owner.map_or_else(|| "that line".to_string(), code);
+        format!("add a test that runs {target}, or check by hand that one already does.")
+    }
+}
+
 impl<'a> ReviewDigest<'a> {
     pub(crate) fn read(report: &'a Value) -> Self {
         let mut changed = Vec::new();
@@ -174,16 +200,36 @@ impl<'a> ReviewDigest<'a> {
         notes
     }
 
-    /// The sentence for changed-line cards with no test to suggest, or none
-    /// when there is no such card. It never calls them weak spots (#20318).
-    pub(crate) fn no_suggestion_line(&self) -> Option<String> {
-        match self.no_suggestion.len() {
-            0 => None,
-            1 => Some("RIPR has no test to suggest for 1 changed-behavior spot".into()),
-            n => Some(format!(
-                "RIPR has no test to suggest for {n} changed-behavior spots"
-            )),
+    /// The changed-line cards with no test to suggest, in the groups the
+    /// reader acts on differently: first the lines no test was found to
+    /// reach, where a first test is the next step, then the rest. Empty
+    /// groups are left out. No group calls them weak spots (#20318).
+    pub(crate) fn no_suggestion_groups(&self) -> Vec<NoSuggestion<'a>> {
+        let (unreached, other): (Vec<&Value>, Vec<&Value>) = self
+            .no_suggestion
+            .iter()
+            .copied()
+            .partition(|row| row["grip_class"] == "ungripped");
+        let spots = |count: usize| match count {
+            1 => "1 changed-behavior spot".to_string(),
+            n => format!("{n} changed-behavior spots"),
+        };
+        let mut groups = Vec::new();
+        if let Some(first) = unreached.first() {
+            groups.push(NoSuggestion {
+                count: format!("RIPR found no test that reaches {}", spots(unreached.len())),
+                first,
+                needs_first_test: true,
+            });
         }
+        if let Some(first) = other.first() {
+            groups.push(NoSuggestion {
+                count: format!("RIPR has no test to suggest for {}", spots(other.len())),
+                first,
+                needs_first_test: false,
+            });
+        }
+        groups
     }
 
     /// One plain line for repository context. Callers print it after the

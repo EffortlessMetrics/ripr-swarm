@@ -84,15 +84,18 @@ pub(super) fn headline_lines(report: &Value, check: Option<&Value>) -> Vec<Strin
         }
     }
     // Cards with no test to suggest: counted apart, never as weak spots (#20318).
-    if let (Some(count), Some(row)) = (digest.no_suggestion_line(), digest.no_suggestion.first()) {
-        lines.push(format!("**{count}.**"));
-        let (file, line) = crate::output::review_comments::digest::row_location(row);
+    for group in digest.no_suggestion_groups() {
+        lines.push(format!("**{}.**", group.count));
+        let (file, line) = crate::output::review_comments::digest::row_location(group.first);
         let place = code_span(&format!("{}:{line}", clean(&file)));
-        match row["owner"].as_str() {
+        match group.first["owner"].as_str() {
             Some(owner) => lines.push(format!("- First: {place} in {}", code_span(&clean(owner)))),
             None => lines.push(format!("- First: {place}")),
         }
-        lines.push("- Next step: review that change and its tests by hand; the reason is in the full report.".into());
+        lines.push(format!(
+            "- Next step: {}",
+            group.next_step(|name| code_span(&clean(name)))
+        ));
     }
     let notes = digest.notes();
     if digest.is_clean() {

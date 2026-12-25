@@ -196,14 +196,24 @@ fn render_body(
     }
     // Cards with no test to suggest are counted apart from the weak spots
     // and never given a "what the tests may miss" cell (#20318).
-    if let (Some(count), Some(row)) = (digest.no_suggestion_line(), digest.no_suggestion.first()) {
-        let (file, line) = crate::output::review_comments::digest::row_location(row);
+    for (index, group) in digest.no_suggestion_groups().iter().enumerate() {
+        let (file, line) = crate::output::review_comments::digest::row_location(group.first);
         let place = format!("{}:{line}", clean(&file));
-        let lead = if rows.is_empty() { "" } else { "\n" };
+        let lead = if rows.is_empty() && index == 0 {
+            ""
+        } else {
+            "\n"
+        };
+        let step = group.next_step(code);
+        let mut letters = step.chars();
+        let step = letters.next().map_or_else(String::new, |first| {
+            format!("{}{}", first.to_ascii_uppercase(), letters.as_str())
+        });
         body.push_str(&format!(
-            "{lead}{count}. First: {} — {}. Review the change and its tests by hand; the reason is in the full report.\n",
+            "{lead}{}. First: {} — {}. {step}\n",
+            group.count,
             code(&place),
-            changed_code(row)
+            changed_code(group.first)
         ));
     }
     if let Some(context) = digest.context_note() {
