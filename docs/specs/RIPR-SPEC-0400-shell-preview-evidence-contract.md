@@ -65,7 +65,7 @@ Without a normative contract, early shell work can:
 
 This spec defines admissible static claims and refusals for the first shell preview slice:
 POSIX `sh`, Bash, and Bats. Implementation, parsers, corpora, and output projection follow
-in epic #5601 (#5724–#5734).
+in epic #5601 (#5724–#5732, #5943–#5954).
 
 ## Behavior
 
@@ -374,7 +374,7 @@ This spec does not redefine #5526–#5560. Producers and consumers must:
 - grade oracle strength under #5546;
 - join capability claims to registry cells under #5531/#5532 and RIPR-SPEC-0365;
 - register cross-language edges only through #5559 / RIPR-SPEC-0378;
-- adjudicate support only through #5560 corpora (#5734), not this spec alone.
+- adjudicate support only through #5560 corpora (#5732, #5953, #5954), not this spec alone.
 
 ## Required Evidence
 
@@ -386,7 +386,7 @@ This spec slice is documentation-only. Proof for the contract itself:
 - `cargo xtask check-doc-index`
 - `cargo xtask check-traceability`
 
-Future implementation slices (#5724–#5734) owe executable evidence mapped in
+Future implementation slices (#5724–#5732, #5943–#5954) owe executable evidence mapped in
 `.ripr/traceability.d/` and #5560 corpora; none of that is claimed here.
 
 ## Known Limits
@@ -463,7 +463,7 @@ Planned tests:
 - `shell_unresolved_eval_emits_typed_limitation_not_no_static_path`
 - `shell_product_verify_bash_line_does_not_promote_source_analysis`
 
-Planned corpora (#5734, #5560): POSIX, Bash, Bats core, expansion, pipeline/process,
+Planned corpora (#5732, #5953, #5560): POSIX, Bash, Bats core, expansion, pipeline/process,
 external-command, local-effect, external-effect, legacy, mixed-language, and embedded-context
 judged rows remain separate.
 
@@ -472,11 +472,14 @@ judged rows remain separate.
 Planned producer/consumer surfaces (epic #5601):
 
 - `#5724` — ADR/parser boundary
-- `#5725`–`#5727` — shell analysis adapter scaffold, roots, owners/probes
-- `#5728`–`#5730` — Bats activation and oracle/library mapping
-- `#5731`–`#5732` — evidence relations and repository completeness
-- `#5733` — shared output projection
-- `#5734` — judged corpora and support adjudication
+- `#5725`, `#5943` — shell routing, scripts, sourced libraries, source roles
+- `#5726`, `#5944` — owners and exact-span probes
+- `#5727`, `#5945` — Bats activation and exact selectors
+- `#5728`, `#5947` — status, stream, file, and process observations
+- `#5729`, `#5949` — relations, stops, and miss reasons
+- `#5730`, `#5950` — repository indexes and completeness
+- `#5731`, `#5951` — shared output projection
+- `#5732`, `#5953`, `#5954` — judged corpora and support adjudication
 
 No implementation is claimed in this spec slice.
 
