@@ -1,0 +1,1 @@
+crates/ripr/tests/check_member_root_names_workspace.rs|Command::new|1|cli-tests|#20826: one spawn site of CARGO_BIN_EXE_ripr runs `check` against an isolated temp Cargo workspace; fixture git uses the shared bounded helper; no shell, network, or user-repository mutation.

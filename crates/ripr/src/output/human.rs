@@ -1658,6 +1658,9 @@ fn render_all_no_path_disclosure(out: &mut String, output: &CheckOutput) {
             "Note: {lead} {scope_summary} This is not a coverage assessment. A test may already exercise these changes through macros, helper-call chains, or integration tests that ripr's static model does not yet trace; {tail}."
         )
     };
+    if s.no_static_path > 0 && s.changed_rust_files > 0 {
+        note.push_str(&no_path_note::unread_workspace_packages(&output.root));
+    }
     // #6340: name the tests ripr cannot link to a Rust change. Human output
     // only; the verdict and every other format are unchanged.
     if s.no_static_path > 0

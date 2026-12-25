@@ -3833,6 +3833,9 @@ impl RustAdapter {
                             && !rust_index::mentions_rust_test_marker(&file.source)
                     })
             });
+        // #20826: a test in a package this run did not read may reach the
+        // change, so neither an absence of tests nor a new one comes first.
+        let packages_unread = workspace::enclosing_workspace(&options.root).is_some();
         let index_file_set: std::collections::BTreeSet<&PathBuf> = index_files.iter().collect();
         // #5316: instant (and any run with unchanged tests excluded) must not
         // emit definite `no_static_path` without searching omitted test files.
@@ -4619,7 +4622,7 @@ impl RustAdapter {
                 if let Some(edges) = &dependency_edges {
                     edges.disclose_dependent_test_host(&mut finding, &changed.path);
                 }
-                if first_rust_test
+                if (first_rust_test || packages_unread)
                     && finding.class == crate::domain::ExposureClass::NoStaticPath
                     && finding.static_limit_kind.is_none()
                     && finding.is_candidate_actionable()
@@ -4627,8 +4630,12 @@ impl RustAdapter {
                     && finding.recommended_next_step.as_deref()
                         == Some(crate::domain::NO_STATIC_PATH_NEXT_STEP)
                 {
-                    finding.recommended_next_step =
-                        Some(crate::domain::NO_INDEXED_RUST_TESTS_NEXT_STEP.to_string());
+                    let next_step = if packages_unread {
+                        crate::domain::UNREAD_WORKSPACE_PACKAGES_NEXT_STEP
+                    } else {
+                        crate::domain::NO_INDEXED_RUST_TESTS_NEXT_STEP
+                    };
+                    finding.recommended_next_step = Some(next_step.to_string());
                 }
                 findings.push(finding);
             }
