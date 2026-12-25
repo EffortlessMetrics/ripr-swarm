@@ -5808,8 +5808,11 @@ keys); do not take the next number.
   `n >= 0`, keep every `true`. Both conditions must only read, the result must
   be `true` or `false` itself (a called function must return nothing else),
   and a clause the old result does not settle refuses. An edit that settles
-  both results changes nothing and keeps its reading, and so does a line any
-  other rule already speaks about.
+  both results, or only reorders or regroups the clauses, changes nothing and
+  keeps its reading, and so does a line any other rule already speaks about.
+  So does an edit whose two results are already worked out at a checked input
+  (`qty >= 10` to `qty > 10` with `price(10)` expecting `false`): that check
+  fails on the old code, so the assumption does not hold for it.
 
   Known limits: a source that reaches the owner without spelling its name (a
   computed key, `Object.values` of the module in another file), a getter or

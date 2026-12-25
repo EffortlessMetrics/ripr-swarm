@@ -21,8 +21,9 @@ use oxc_syntax::operator::{BinaryOperator, LogicalOperator, UnaryOperator};
 
 /// The boolean both versions return whenever the old one returned it, and
 /// what the two expressions read. `None` when neither boolean is settled, or
-/// when both are: then the edit changes no result, and an exact assertion
-/// that pins the line keeps its reading.
+/// when both are, or the two conditions agree for every value of their
+/// clauses: then the edit changes no result, and an exact assertion that pins
+/// the line keeps its reading.
 pub(super) fn settled_result(
     owner: &TypeScriptOwner,
     old_text: &str,
@@ -46,6 +47,9 @@ pub(super) fn settled_result(
                 return None;
             };
             let (old, new) = (old.as_expression()?, new.as_expression()?);
+            if same_condition(old, new, text)? {
+                return None;
+            }
             let settles = |value: bool| {
                 let mut clauses = Clauses {
                     text,
@@ -64,6 +68,66 @@ pub(super) fn settled_result(
         .ok()??;
     reads.boolean_callees = callees;
     Some((value, reads))
+}
+
+/// Clauses two conditions may have before their comparison is given up.
+const MAX_CLAUSES: usize = 8;
+
+/// Whether both conditions agree for every truth value of their clauses, so
+/// the edit only reorders or regroups them. `None` past [`MAX_CLAUSES`].
+fn same_condition(old: &Expression<'_>, new: &Expression<'_>, text: &str) -> Option<bool> {
+    let mut names = Vec::new();
+    clause_names(old, text, &mut names);
+    clause_names(new, text, &mut names);
+    (names.len() <= MAX_CLAUSES).then(|| {
+        (0..1_u32 << names.len())
+            .all(|row| truth(old, text, &names, row) == truth(new, text, &names, row))
+    })
+}
+
+fn clause_names<'t>(expression: &Expression<'_>, text: &'t str, names: &mut Vec<&'t str>) {
+    match expression {
+        Expression::ParenthesizedExpression(inner) => clause_names(&inner.expression, text, names),
+        Expression::BooleanLiteral(_) => {}
+        Expression::UnaryExpression(unary) if unary.operator == UnaryOperator::LogicalNot => {
+            clause_names(&unary.argument, text, names);
+        }
+        Expression::LogicalExpression(logical) if logical.operator != LogicalOperator::Coalesce => {
+            clause_names(&logical.left, text, names);
+            clause_names(&logical.right, text, names);
+        }
+        _ => {
+            let name = expression.span().source_text(text);
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+}
+
+/// `expression` under one row of the truth table: bit `n` of `row` is the
+/// value of clause `n` in `names`.
+fn truth(expression: &Expression<'_>, text: &str, names: &[&str], row: u32) -> bool {
+    match expression {
+        Expression::ParenthesizedExpression(inner) => truth(&inner.expression, text, names, row),
+        Expression::BooleanLiteral(literal) => literal.value,
+        Expression::UnaryExpression(unary) if unary.operator == UnaryOperator::LogicalNot => {
+            !truth(&unary.argument, text, names, row)
+        }
+        Expression::LogicalExpression(logical) if logical.operator == LogicalOperator::And => {
+            truth(&logical.left, text, names, row) && truth(&logical.right, text, names, row)
+        }
+        Expression::LogicalExpression(logical) if logical.operator == LogicalOperator::Or => {
+            truth(&logical.left, text, names, row) || truth(&logical.right, text, names, row)
+        }
+        _ => {
+            let name = expression.span().source_text(text);
+            names
+                .iter()
+                .position(|known| *known == name)
+                .is_some_and(|bit| row >> bit & 1 == 1)
+        }
+    }
 }
 
 /// Clause values an old result forces.

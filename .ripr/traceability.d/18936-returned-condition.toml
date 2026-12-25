@@ -10,7 +10,18 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/tests/returned_literal_pin_tests.rs::a_relaxed_clause_no_check_can_tell_is_not_exposed",
   "crates/ripr/src/analysis/language/typescript/tests/returned_literal_pin_tests.rs::a_relaxed_clause_a_check_may_tell_keeps_its_verdict",
 ]
+fixtures = [
+  "fixtures/typescript_returned_clause_no_check_can_tell",
+  "fixtures/typescript_returned_clause_check_expects_other",
+]
 code = [
   "crates/ripr/src/analysis/language/typescript/pure_reads.rs",
   "crates/ripr/src/analysis/language/typescript/returned_clause_guard.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_returned_clause_no_check_can_tell",
+  "fixtures/typescript_returned_clause_check_expects_other",
 ]

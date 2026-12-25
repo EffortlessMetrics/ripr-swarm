@@ -1207,6 +1207,12 @@ fn an_edited_clause_settles_the_result_it_cannot_change() {
         // Both results are settled: the edit changes nothing.
         ("a > 0 && b > 0", "b > 0 && a > 0", None),
         ("a > 0", "(a > 0)", None),
+        ("!(a > 0 || b > 0)", "!(b > 0) && !(a > 0)", None),
+        (
+            "a > 0 && b > 0",
+            "(b > 0 && a > 0) || (a > 0 && b > 0)",
+            None,
+        ),
         // An effect on either side.
         ("a > 0 && b > 0", "a > 0 || (b = 1) > 0", None),
         ("a > 0 && b++ > 0", "a > 0 || b > 0", None),
