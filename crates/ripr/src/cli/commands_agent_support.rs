@@ -3,7 +3,7 @@ use crate::analysis;
 use crate::app::agent_brief::{
     AgentBriefChangedOwner, AgentBriefLine, AgentBriefResolvedWorkingSet,
 };
-use crate::config::{CONFIG_FILE_NAME, config_fingerprint};
+use crate::config::{CONFIG_FILE_NAME, config_text_identity};
 use crate::output;
 use std::path::{Path, PathBuf};
 
@@ -184,7 +184,7 @@ fn validate_agent_receipt_artifact_path(
 fn agent_receipt_config_fingerprint(root: &Path) -> Result<Option<String>, String> {
     let path = root.join(CONFIG_FILE_NAME);
     match crate::bounded_input::read_metadata_toml(&path) {
-        Ok(text) => Ok(Some(config_fingerprint(&text))),
+        Ok(text) => Ok(Some(config_text_identity(&text))),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             if crate::config::config_present_at_root(root) {
                 Err(format!(

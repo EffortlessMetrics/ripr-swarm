@@ -1023,17 +1023,28 @@ pub(crate) fn check_artifact_config_identity_hash(config: &RiprConfig) -> String
 }
 
 /// The config identity published in the diff-check outcome identity block
-/// (#5988): the fingerprint of the exact `ripr.toml` text loaded for the run,
-/// so any change to the loaded config — finding-affecting allowlist fields,
-/// but also the mode / unchanged-test / enabled-language settings the
-/// check-artifact identity records in separate fields — moves the identity
-/// block agents compare (#6777 review: the finding-affecting allowlist alone
-/// let finding-changing settings share one block). `Some` exactly when a
+/// (#5988): the fingerprint of the `ripr.toml` text loaded for the run, read
+/// with LF line endings ([`config_text_identity`]), so any change to the
+/// loaded config — finding-affecting allowlist fields, but also the mode /
+/// unchanged-test / enabled-language settings the check-artifact identity
+/// records in separate fields — moves the identity block agents compare
+/// (#6777 review: the finding-affecting allowlist alone let
+/// finding-changing settings share one block). `Some` exactly when a
 /// `ripr.toml` was actually loaded ([`RiprConfig::source_text`] is present);
 /// a defaults-only run — no config file, or a bound Git-candidate subject
 /// that must ignore the worktree config — keeps `null`.
 pub(crate) fn loaded_config_identity(config: &RiprConfig) -> Option<String> {
-    config.source_text().map(config_fingerprint)
+    config.source_text().map(config_text_identity)
+}
+
+/// The fingerprint of a `ripr.toml` text with each CRLF read as LF. Git
+/// checks one committed config out with either line ending
+/// (`core.autocrlf`), and both parse to the same settings, so a Windows
+/// checkout and a Linux run of that config share an identity.
+pub(crate) fn config_text_identity(source_text: &str) -> String {
+    config_fingerprint(&crate::analysis::source_text::lf_cow(
+        std::borrow::Cow::Borrowed(source_text),
+    ))
 }
 
 /// The exact `ripr.toml` fields the repo-exposure producer (the seam
