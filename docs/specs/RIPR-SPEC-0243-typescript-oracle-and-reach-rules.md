@@ -1993,7 +1993,9 @@ Candidates come from the first non-empty tier:
    test that mocks the owner's module or a test whose assertions name
    nothing (`g(5); expect(1 + 1).toBe(2)`). An assertion that names a value
    other than the call's result still counts, because the call may have
-   changed it (`g(5); expect(totals.sum).toBe(11)`). An owner past the
+   changed it (`g(5); expect(totals.sum).toBe(11)`). A constant has readers
+   and no callers: `expect(GREETING).toBe('hi')` after an edit to `'hi'` keeps
+   its gap and the remedy that names the value. An owner past the
    fan-in cap reads the same way, because the tests of its callers were not
    looked at.
    **Exported namespace functions (#18443).** A directly exported concrete
@@ -4212,8 +4214,12 @@ uses, `this`, `new`, `throw`, a clock or random number, module state that is
 written or exported, state that a returned function keeps between calls, a
 test file that mocks the module, rebinds the function
 or replaces a built-in the reading used, an expected side that is not
-written down, an identity matcher on an array or object, and more work than
-the step limit allows. The rule only withdraws credit. Owners:
+written down, and an identity matcher on an array or object. One reading has
+one work budget for both versions, all assertions and all inputs. A step, an
+item copied, sixteen characters built or compared, and a step of a regular
+expression each spend from it, and calls and nested values have a depth limit
+of their own. A loop that never ends or a list that doubles in it spends the
+budget, ends the reading and leaves the class as it was. The rule only withdraws credit. Owners:
 `typescript/version_run.rs`, `typescript/classifier/unseen_change.rs` and
 `typescript/classifier/owner_mentions.rs`.
 
@@ -4238,7 +4244,11 @@ passes on exactly one of the two versions:
 - the assertion runs whenever its test runs: it is a statement of a `test` or
   `it` callback, inside suites that are not skipped, with no branch, `try`,
   other callback or earlier `return` around it. `skip`, `fails` and options
-  that are not written down grant nothing.
+  that are not written down grant nothing;
+- neither the owner's module nor the test file may replace a built-in method:
+  neither writes `prototype` or `__proto__`, and neither loads a project file
+  only for its effect (`import "./patch"`). Style sheets and packages do not
+  count.
 
 `expect(f(" abc ")).toBe("short")` is such an assertion for `text.length <= 3`
 made `text.length < 3`; `expect(f(" ab ")).toBe("short")` is not. The finding

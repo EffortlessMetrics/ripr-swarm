@@ -7480,8 +7480,7 @@ pub(super) fn ts_observed_local_owner_call_arguments(
     if ts_test_local_is_mutated(test, ident) {
         return None;
     }
-    let assertion_uses =
-        assertion_observed_use_offsets(test, assertion, ident, &scan, init.observer)?;
+    let assertion_uses = assertion_observed_use_offsets(test, assertion, ident, &scan)?;
     let declaration_scope = innermost_scope_containing(&scan.scopes, init.name_start);
     if !assertion_uses
         .iter()
@@ -7534,27 +7533,24 @@ fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
 }
 
-/// A sole direct `expect` has a parsed read offset. Bind it to this
-/// assertion's line even if its argument wraps onto the next line.
-/// Other shapes keep the conservative same-line lexical check.
+/// The test-body byte offsets where the assertion's observed expression
+/// reads the bare identifier: the whole-word occurrences on the assertion's
+/// own line (`assertion.line` is the 1-based file line recorded at the
+/// assertion call site; `test.line` is the 1-based file line where
+/// `body_text` begins). Comment / string occurrences, member accesses
+/// (`result.value`), and the declarations' own name tokens never count as
+/// reads. `None` when the line cannot be placed in the body or the observed
+/// name does not occur on it (for example a matcher argument wrapped onto a
+/// following line) — the one-hop credit then stays unavailable, which is the
+/// fail-closed direction.
 fn assertion_observed_use_offsets(
     test: &TypeScriptTest,
     assertion: &TypeScriptAssertion,
     ident: &str,
     scan: &BodyLexicalScan,
-    observer: Option<(usize, usize)>,
 ) -> Option<Vec<usize>> {
     let line_index = assertion.line.checked_sub(test.line)?;
     let body = test.body_text.as_str();
-    if let Some((call, arg)) = observer
-        && test.assertions.len() == 1
-        && assertion.observed_start.is_some()
-        && body.get(call..arg)?.contains('\n')
-        && body.get(arg..arg.checked_add(ident.len())?) == Some(ident)
-        && body.get(..call)?.bytes().filter(|&b| b == b'\n').count() == line_index
-    {
-        return Some(vec![arg]);
-    }
     let mut line_start = 0usize;
     let mut line_text: Option<&str> = None;
     for (idx, line) in body.split('\n').enumerate() {
@@ -7595,7 +7591,6 @@ fn assertion_observed_use_offsets(
 /// when the name is not declared exactly once through a single `=`.
 struct SingleLocalInitializer {
     initializer: String,
-    observer: Option<(usize, usize)>,
     /// Byte offset of the declared name token — the position whose enclosing
     /// brace scope decides lexical visibility (#4213 thread
     /// PRRT_kwDOSiSx0c6mUkkO).
@@ -7649,11 +7644,10 @@ fn single_local_initializer(test: &TypeScriptTest, ident: &str) -> Option<Single
             continue;
         }
         let rhs_start = cursor + 1;
-        let parsed = super::local_initializer::initializer(test, abs)?;
-        let initializer = body.get(rhs_start..parsed.end)?.to_string();
+        let rhs_end = super::local_initializer::initializer_end(test, abs)?;
+        let initializer = body.get(rhs_start..rhs_end)?.to_string();
         declarations.push(SingleLocalInitializer {
             initializer,
-            observer: parsed.observer,
             name_start: abs,
         });
     }
@@ -13018,36 +13012,27 @@ fn classify_resolved_owner_once(
             change,
         )];
     }
-    // After every rule that names a shape of its own.
-    let mut inputs_hide_change = false;
-    if matches!(verdict.class, ExposureClass::Exposed)
-        && let Some(unseen) = unseen_by_tested_inputs()
-    {
-        inputs_hide_change = true;
-        verdict.class = ExposureClass::WeaklyExposed;
-        verdict.observe_state = StageState::Weak;
-        verdict.discriminate_state = StageState::Weak;
-        verdict.missing = vec![unseen];
-    }
     // The rules above judge the tests that call the owner. A test of one of
     // its callers can notice the edit all the same (`g` returns `f(n) + 1`),
     // and that reach reads unknown, as it does when it is the only one.
-    let callers_may_notice =
-        !context.tested_callers.is_empty() || context.cross_module_fan_in_limited;
-    let mut tested_caller_unknown = static_limit.is_none()
+    // A constant has readers, not callers: the test that pins its new value
+    // keeps the remedy that names it.
+    let is_constant = matches!(owner.owner_kind, OwnerKind::ModuleFunction)
+        && super::probe_shape::module_scalar_constant_literal(line_text).is_some();
+    let tested_caller_unknown = static_limit.is_none()
         && matches!(verdict.class, ExposureClass::WeaklyExposed)
-        && (ladder_exposed
-            || returned_expression_unexercised
-            || literal_already_expected
-            || loop_flag_write.is_some()
-            || removed_branch_unentered
-            || projected_read_hides_change
-            || !loose_demoted.is_empty()
-            || !binding_demoted.tests.is_empty()
-            || error_facts.reads_moved_error_keys())
-        && callers_may_notice;
+        && (ladder_exposed || returned_expression_unexercised || literal_already_expected)
+        && !is_constant
+        && (!context.tested_callers.is_empty() || context.cross_module_fan_in_limited);
     if tested_caller_unknown {
-        ts_leave_to_tested_callers(&mut verdict, &owner.name, &context.tested_callers);
+        verdict.class = ExposureClass::StaticUnknown;
+        verdict.observe_state = StageState::Unknown;
+        verdict.discriminate_state = StageState::Unknown;
+        verdict.missing = vec![ts_tested_caller_summary(
+            &owner.name,
+            &context.tested_callers,
+            verdict.missing.first().map_or("", String::as_str),
+        )];
     }
     // RIPR-SPEC-0246 rule 7: a setup hook that calls the owner outside every
     // test body. It reads an actionable gap, never a credit.
@@ -13073,6 +13058,38 @@ fn classify_resolved_owner_once(
             "A synchronous mocha setup hook calls `{}` outside every test body, and no related test asserts the changed effect through a call it makes; whether a test observes what the hook set is not established either way.",
             owner.name
         )];
+    }
+    // After every rule that names a shape of its own.
+    let mut inputs_hide_change = false;
+    if matches!(verdict.class, ExposureClass::Exposed)
+        && let Some(unseen) = unseen_by_tested_inputs()
+    {
+        inputs_hide_change = true;
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.observe_state = StageState::Weak;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![unseen];
+    }
+    // The step back for a tested caller, for the rules that read the owner's
+    // own assertions.
+    let callers_may_notice =
+        !context.tested_callers.is_empty() || context.cross_module_fan_in_limited;
+    let own_tests_blind = inputs_hide_change
+        || loop_flag_write.is_some()
+        || removed_branch_unentered
+        || projected_read_hides_change
+        || !loose_demoted.is_empty()
+        || !binding_demoted.tests.is_empty()
+        || error_facts.reads_moved_error_keys();
+    let mut tested_caller_unknown = tested_caller_unknown;
+    if own_tests_blind
+        && callers_may_notice
+        && !is_constant
+        && static_limit.is_none()
+        && matches!(verdict.class, ExposureClass::WeaklyExposed)
+    {
+        tested_caller_unknown = true;
+        ts_leave_to_tested_callers(&mut verdict, &owner.name, &context.tested_callers);
     }
     // #9874: credit only an exact retry/count witness. All other counted
     // loop shapes continue through the rule 8 abstention below.
@@ -13326,8 +13343,10 @@ fn classify_resolved_owner_once(
                 && weak
                 && context.single_line_replacement
                 && ts_selected_switch_return(&post_ladder_context))
-            // Both versions were run: what the tested inputs do is known.
-            && (shape.behavior_neutral || !inputs_hide_change)
+            // What the tested inputs show is known: both versions were run, or
+            // the read drops the difference whether or not the line runs.
+            && (shape.behavior_neutral
+                || !(inputs_hide_change || projected_read_hides_change))
         {
             verdict.class = ExposureClass::InfectionUnknown;
             verdict.observe_state = StageState::Unknown;
@@ -14504,6 +14523,19 @@ struct TsLadderVerdict {
     input_not_shown: bool,
 }
 
+/// Reads `verdict` as unknown and names the tested callers before its own
+/// missing line.
+fn ts_leave_to_tested_callers(verdict: &mut TsLadderVerdict, owner: &str, callers: &[String]) {
+    verdict.class = ExposureClass::StaticUnknown;
+    verdict.observe_state = StageState::Unknown;
+    verdict.discriminate_state = StageState::Unknown;
+    verdict.missing = vec![ts_tested_caller_summary(
+        owner,
+        callers,
+        verdict.missing.first().map_or("", String::as_str),
+    )];
+}
+
 /// What the post-ladder rules read besides the verdict.
 struct TsPostLadderContext<'a> {
     single_line_replacement: bool,
@@ -14523,19 +14555,6 @@ struct TsPostLadderContext<'a> {
     reexport_index: &'a ReExportIndex,
     alias_map: Option<&'a TsAliasMap>,
     workspace_root: Option<&'a Path>,
-}
-
-/// Reads `verdict` as unknown and names the tested callers before its own
-/// missing line.
-fn ts_leave_to_tested_callers(verdict: &mut TsLadderVerdict, owner: &str, callers: &[String]) {
-    verdict.class = ExposureClass::StaticUnknown;
-    verdict.observe_state = StageState::Unknown;
-    verdict.discriminate_state = StageState::Unknown;
-    verdict.missing = vec![ts_tested_caller_summary(
-        owner,
-        callers,
-        verdict.missing.first().map_or("", String::as_str),
-    )];
 }
 
 /// Missing-evidence line for an edit the owner's own tests do not notice,

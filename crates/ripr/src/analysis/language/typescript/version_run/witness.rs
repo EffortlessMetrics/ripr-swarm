@@ -71,6 +71,10 @@ pub(in crate::analysis::language::typescript) fn change_is_witnessed(
     let path = owner.file.clone();
     let source = owner.new_source.clone();
     parse_on_worker(&path, &source, move |path, _, allocator| {
+        let module = parsed(path, &owner.new_source, allocator)?;
+        if facts::may_replace_builtins(&owner.new_source, &module.body) {
+            return None;
+        }
         let read = |source: &str, line: &Range<u32>| {
             Version::read(path, source, &owner.name, line, allocator)
         };
@@ -84,6 +88,9 @@ pub(in crate::analysis::language::typescript) fn change_is_witnessed(
             let Some(test) = test_scope::TestFile::read(file, &owner.name, allocator) else {
                 continue;
             };
+            if facts::may_replace_builtins(&file.source, test.statements()) {
+                return None;
+            }
             for pin in pins {
                 if left == 0 {
                     return None;

@@ -238,6 +238,91 @@ impl<'a> Visit<'a> for FileFacts {
     }
 }
 
+/// Whether the file may replace a built-in method the interpreter stands in
+/// for: `String.prototype.trim = ...`, however the prototype is reached, or a
+/// project file loaded only for what it does (`import "./patch"`), which is
+/// not read here.
+pub(super) fn may_replace_builtins(source: &str, statements: &[Statement<'_>]) -> bool {
+    if ["prototype", "Prototype", "__proto__"]
+        .iter()
+        .any(|way_in| source.contains(way_in))
+    {
+        return true;
+    }
+    let mut loads = LoadsForEffect(false);
+    for statement in statements {
+        loads.visit_statement(statement);
+    }
+    loads.0
+}
+
+struct LoadsForEffect(bool);
+
+impl LoadsForEffect {
+    /// The value of `expression` is dropped, so a load in it is for effect.
+    fn dropped(&mut self, expression: &Expression<'_>) {
+        let module = match unwrapped_any(expression) {
+            Expression::AwaitExpression(awaited) => return self.dropped(&awaited.argument),
+            Expression::UnaryExpression(unary) => return self.dropped(&unary.argument),
+            Expression::ImportExpression(import) => Some(&import.source),
+            Expression::CallExpression(call)
+                if dotted(&call.callee).as_deref() == Some("require") =>
+            {
+                call.arguments.first().and_then(Argument::as_expression)
+            }
+            _ => return,
+        };
+        self.0 |= match module {
+            Some(Expression::StringLiteral(module)) => is_project_code(&module.value),
+            _ => true,
+        };
+    }
+}
+
+impl<'a> Visit<'a> for LoadsForEffect {
+    fn visit_import_declaration(&mut self, import: &ImportDeclaration<'a>) {
+        self.0 |= import
+            .specifiers
+            .as_ref()
+            .is_none_or(|names| names.is_empty())
+            && is_project_code(&import.source.value);
+    }
+
+    fn visit_expression_statement(&mut self, statement: &ExpressionStatement<'a>) {
+        self.dropped(&statement.expression);
+        walk::walk_expression_statement(self, statement);
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        // `beforeAll(() => import("./patch"))`: whoever calls it drops it.
+        if arrow.expression
+            && let Some(Statement::ExpressionStatement(only)) = arrow.body.statements.first()
+        {
+            self.dropped(&only.expression);
+        }
+        walk::walk_arrow_function_expression(self, arrow);
+    }
+}
+
+/// Whether `module` names code of the project: a relative path or a usual
+/// path alias, and no style sheet, image or data file.
+fn is_project_code(module: &str) -> bool {
+    const ASSETS: [&str; 14] = [
+        "css", "scss", "sass", "less", "styl", "stylus", "pcss", "postcss", "svg", "png", "jpg",
+        "gif", "json", "html",
+    ];
+    let path = module.split('?').next().unwrap_or(module);
+    let extension = path
+        .rsplit('/')
+        .next()
+        .and_then(|name| name.rsplit_once('.'))
+        .map_or("", |(_, extension)| extension);
+    [".", "/", "@/", "~", "#"]
+        .iter()
+        .any(|start| path.starts_with(start))
+        && !ASSETS.contains(&extension)
+}
+
 /// The literals written on one line.
 #[derive(Default)]
 pub(super) struct LineLiterals {

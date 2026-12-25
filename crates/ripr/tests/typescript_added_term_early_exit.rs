@@ -252,15 +252,19 @@ fn an_exit_the_reader_cannot_bound_is_no_witness() -> Result<(), String> {
     for (label, guard) in [
         // `x` is 1, so the `x === 1` exit is taken.
         ("taken-on-other-parameter", "  if (x === 1) { return x; }"),
-        (
-            "chain",
-            "  if (n === 5) { return x; } else if (n === 6) { return x; }",
-        ),
         ("loop", "  for (const k of [x]) { return k; }"),
     ] {
         assert_class(label, guard, "wrap(1, 2)", "5", Want::NotExposed)?;
     }
-    Ok(())
+    // Neither branch of the chain runs for `n` = 2, as running both versions
+    // shows (#21049).
+    assert_class(
+        "chain",
+        "  if (n === 5) { return x; } else if (n === 6) { return x; }",
+        "wrap(1, 2)",
+        "5",
+        Want::Exposed,
+    )
 }
 
 /// A whole `wrap` owner whose line `line` was `old`; same verdict contract

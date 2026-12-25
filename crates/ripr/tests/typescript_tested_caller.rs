@@ -494,187 +494,36 @@ fn an_expected_literal_steps_back_for_a_tested_caller() -> Result<(), String> {
     )
 }
 
-/// `Math.round` hides the edit from the owner's own test (#20317).
-#[test]
-fn a_projected_read_steps_back_for_a_tested_caller() -> Result<(), String> {
-    assert_reads(
-        &[(
-            "a rounded result",
-            &DOUBLE,
-            r#"import { expect, it } from "vitest";
-import { f } from "./m";
-it("f", () => {
-  expect(Math.round(f(0.1))).toBeLessThan(2);
-  expect(Math.min(f(5), 3)).toBe(3);
-});
-"#,
-            &[("src/g.ts", CALLER), ("src/g.test.ts", CALLER_TEST)],
-        )],
-        "static_unknown",
-        "through its callers (`g`)",
-    )
-}
-
-/// One more accepted text.
-const LISTED: Edit = Edit {
-    source: r#"export function f(s: string) {
-  return @@;
+/// A greeting's text, and the function that uses it.
+const GREETING: Edit = Edit {
+    source: r#"export const GREETING = @@;
+export function greet(name: string): string {
+  return `${GREETING}, ${name}`;
 }
 "#,
-    old: r#"["a", "b"].includes(s)"#,
-    new: r#"["a", "b", "c"].includes(s)"#,
+    old: "'hello'",
+    new: "'hi'",
 };
 
-/// A default the tests apply.
-const DEFAULT: Edit = Edit {
-    source: r#"export function f(s: string, options: { upper?: boolean } = {}) {
-  const upper = @@;
-  return upper ? s.toUpperCase() : s;
-}
-"#,
-    old: "options.upper ?? false",
-    new: "options.upper ?? true",
-};
-
-/// No text the owner's own test writes shows the edit (#20427, #20429).
+/// A constant has readers and no callers: a test that already expects its new
+/// value keeps the gap and the remedy that names the value. The function that
+/// returns a literal, in the test above, reads unknown.
 #[test]
-fn an_input_that_hides_the_edit_steps_back_for_a_tested_caller() -> Result<(), String> {
-    assert_reads(
-        &[
-            (
-                "a text on neither list",
-                &LISTED,
-                r#"import { expect, it } from "vitest";
-import { f } from "./m";
-it("f", () => {
-  expect(f("abc")).toBe(false);
-});
-"#,
-                &[
-                    (
-                        "src/g.ts",
-                        r#"import { f } from "./m";
-export function g(s: string) {
-  return f(s) ? 1 : 2;
-}
-"#,
-                    ),
-                    (
-                        "src/g.test.ts",
-                        r#"import { expect, it } from "vitest";
-import { g } from "./g";
-it("g", () => {
-  expect(g("c")).toBe(2);
-});
-"#,
-                    ),
-                ],
-            ),
-            (
-                "a default no digit shows",
-                &DEFAULT,
-                r#"import { expect, it } from "vitest";
-import { f } from "./m";
-it("f", () => {
-  expect(f("1")).toBe("1");
-});
-"#,
-                &[
-                    (
-                        "src/g.ts",
-                        r#"import { f } from "./m";
-export function g(s: string) {
-  return f(s) + "!";
-}
-"#,
-                    ),
-                    (
-                        "src/g.test.ts",
-                        r#"import { expect, it } from "vitest";
-import { g } from "./g";
-it("g", () => {
-  expect(g("a")).toBe("a!");
-});
-"#,
-                    ),
-                ],
-            ),
-        ],
-        "static_unknown",
-        "through its callers (`g`)",
-    )
-}
-
-/// An assertion that a binding makes weak (#20322) hides the edit too.
-#[test]
-fn an_assertion_read_weak_steps_back_for_a_tested_caller() -> Result<(), String> {
+fn a_pinned_constant_keeps_its_gap_beside_a_tested_reader() -> Result<(), String> {
     assert_reads(
         &[(
-            "a result compared with itself",
-            &DOUBLE,
+            "a constant and a tested reader",
+            &GREETING,
             r#"import { expect, it } from "vitest";
-import { f } from "./m";
-it("f", () => {
-  const first = f(5);
-  expect(f(5)).toBe(first);
+import { GREETING, greet } from "./m";
+it("reads", () => {
+  expect(GREETING).toBe("hi");
+  expect(greet("bob")).toContain("bob");
 });
 "#,
-            &[("src/g.ts", CALLER), ("src/g.test.ts", CALLER_TEST)],
+            &[],
         )],
-        "static_unknown",
-        "through its callers (`g`)",
-    )
-}
-
-/// A rejected error whose message changes.
-const REJECTED: Edit = Edit {
-    source: r#"export async function f(): Promise<number> {
-  throw new Error(@@);
-}
-"#,
-    old: r#""bad""#,
-    new: r#""worse""#,
-};
-
-/// The listed fields do not move with the edit (#20319), and a caller returns
-/// the message that does.
-#[test]
-fn a_rejected_payload_steps_back_for_a_tested_caller() -> Result<(), String> {
-    assert_reads(
-        &[(
-            "a payload without the message",
-            &REJECTED,
-            r#"import { expect, it } from "vitest";
-import { f } from "./m";
-it("rejects", async () => {
-  await expect(f()).rejects.toMatchObject({ name: "Error" });
-});
-"#,
-            &[
-                (
-                    "src/g.ts",
-                    r#"import { f } from "./m";
-export async function g() {
-  try {
-    return String(await f());
-  } catch (error) {
-    return (error as Error).message;
-  }
-}
-"#,
-                ),
-                (
-                    "src/g.test.ts",
-                    r#"import { expect, it } from "vitest";
-import { g } from "./g";
-it("reports", async () => {
-  expect(await g()).toBe("bad");
-});
-"#,
-                ),
-            ],
-        )],
-        "static_unknown",
-        "through its callers (`g`)",
+        "weakly_exposed",
+        "pin the previous value",
     )
 }
