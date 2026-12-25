@@ -36,7 +36,9 @@
 //! - a lint or error that needs test files of two groups in one unit to
 //!   fire at all, such as an `#[expect]` of a usage lint that each pass
 //!   fulfils and the whole unit does not;
-//! - one ungated file mounted both below a gated module and elsewhere.
+//! - one ungated file mounted both below a gated module and elsewhere;
+//! - a module below a gated file that a `#[path]` places outside the gated
+//!   file's own directory, when something else reads it with `include_str!`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -524,8 +526,9 @@ fn item_extent(tree: &ra_ap_syntax::SyntaxNode, start: u64) -> Option<(u64, u64)
 
 /// Whether the place at `start` is one rustc can stay silent about without
 /// marking anything this module reads: it sits inside a function, constant
-/// or closure body, below an item whose name starts with `_` (rustc reports
-/// neither such an item nor what it holds) or, for a macro call (`call`),
+/// or closure body, below an item whose name starts with `_` (rustc does not
+/// report such an item and stays silent about its fields and variants; a
+/// finding below one is simply always kept) or, for a macro call (`call`),
 /// inside another macro call's tokens. A flagged place of macro-made code
 /// lies in the macro's own definition tokens, which says nothing.
 /// `None` when the place cannot be found.
@@ -590,7 +593,8 @@ impl Sources<'_> {
 /// body. So silence about a place means "used" only when the pass flags
 /// nothing that holds it: no item whose source extent encloses the place, no
 /// item the finding's own diagnostic marks beside it, and none an `impl`
-/// header beside it names. An extent that cannot be read counts as enclosing.
+/// header beside it names, and none inside a macro call that made the place.
+/// An extent that cannot be read counts as enclosing.
 fn may_hide(outer: &UsageFinding, finding: &UsageFinding, sources: &mut Sources<'_>) -> bool {
     if outer.lint != "dead_code" || finding.lint != "dead_code" {
         return false;
@@ -600,6 +604,15 @@ fn may_hide(outer: &UsageFinding, finding: &UsageFinding, sources: &mut Sources<
         .iter()
         .any(|(range, text)| overlaps(&outer.range, range) || has_word(text, &outer.name))
     {
+        return true;
+    }
+    // A macro can name the owner by an argument: the pass then flags the
+    // owner inside the call, away from what the macro's own tokens made.
+    if finding.call_sites.iter().any(|call| {
+        call.file == outer.range.file
+            && call.start <= outer.range.start
+            && outer.range.end <= call.end
+    }) {
         return true;
     }
     outer.range.file == finding.range.file

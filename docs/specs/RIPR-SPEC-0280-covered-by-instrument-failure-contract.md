@@ -387,7 +387,9 @@ declared inside a function, constant or closure body always stays: such an
 item can be used only there, and rustc is silent about it under an unused
 owner. So does a finding on code made by a macro call that sits inside a
 body or inside another macro call's tokens, and a finding below an item whose
-name starts with `_`, which rustc never reports. Code a macro made counts
+name starts with `_`, which rustc does not report itself. A pass that flags
+an item inside the macro call that made a place shows nothing about the
+place either: a macro can name the owner by an argument. Code a macro made counts
 only for the passes that hold the files of the macro calls that made it. File names are compared with `.` and `..`
 resolved, because a `#[path]` keeps its spelling in diagnostics and
 dependency files. Each flagged place of a diagnostic is judged on its own,
@@ -431,8 +433,10 @@ each corrected it, so it is a local shift-left check and not the authority.
 Hosted qualification lints the whole unit and decides. Known not covered: a
 lint or error that fires only when test files of two different groups are in
 one unit, such as an `#[expect]` of a usage lint that every pass fulfils and
-the whole unit does not; and one ungated file mounted both below a gated
-module and elsewhere.
+the whole unit does not; one ungated file mounted both below a gated module
+and elsewhere; and a module below a gated file that a `#[path]` places
+outside the gated file's own directory, when something else reads it with
+`include_str!`.
 
 ## Decisions
 

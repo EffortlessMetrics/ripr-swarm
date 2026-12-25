@@ -430,7 +430,7 @@ fn macro_made_code_counts_only_for_passes_that_hold_the_call() -> Result<(), Str
                 "spans": [{
                     "file_name": SHARED, "byte_start": start, "byte_end": end, "is_primary": true,
                     "expansion": { "span": {
-                        "file_name": call_file, "byte_start": call_start, "byte_end": call_start + 2,
+                        "file_name": call_file, "byte_start": call_start, "byte_end": call_start + 12,
                         "expansion": null,
                     } },
                 }],
@@ -460,6 +460,18 @@ fn macro_made_code_counts_only_for_passes_that_hold_the_call() -> Result<(), Str
         pass(None, &[SHARED]),
     ];
     assert_eq!(failing_findings(&body_call), ["error: made by a macro"]);
+    // The macro names the owner by an argument: the other pass flags the
+    // owner inside the call, which shows nothing about what the call made.
+    let (call_start, call_end) = place("struct Wrap;", "struct Wrap;");
+    let owner_in_call = item_line("Wrap", call_start + 7, call_end - 1);
+    let argument_owner = [
+        pass(failed(&[made(SHARED, call_start)])?, &[SHARED]),
+        pass(failed(&[owner_in_call])?, &[SHARED]),
+    ];
+    assert!(
+        failing_findings(&argument_owner).contains(&"error: made by a macro".to_string()),
+        "{argument_owner:?}"
+    );
     Ok(())
 }
 
