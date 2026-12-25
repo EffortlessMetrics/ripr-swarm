@@ -20,6 +20,10 @@ pub(in crate::analysis) use constant_tail_change::{
 mod tier_flow;
 #[cfg(feature = "lang-rust")]
 pub(in crate::analysis) use tier_flow::{TierFlow, evaluate_tier_flow};
+#[cfg(feature = "lang-rust")]
+mod arm_value_flow;
+#[cfg(feature = "lang-rust")]
+pub(in crate::analysis) use arm_value_flow::{ArmValueFlow, evaluate_arm_value_flow};
 mod compile_time_guard;
 mod const_readers;
 mod context;
