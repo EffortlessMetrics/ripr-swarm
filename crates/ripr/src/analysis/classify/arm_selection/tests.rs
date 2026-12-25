@@ -1521,6 +1521,27 @@ fn integer_range_arms_select_by_value() -> Result<(), String> {
             end: None
         })
     );
+    // #20460: a `char` range, exclusive and half-open bounds included. A
+    // path bound, a mixed bound and an integer input are not judged.
+    for (pattern, input, expected) in [
+        ("'a'..='f'", "'a'", ArmSelection::Selects),
+        ("'a'..='f'", "'f'", ArmSelection::Selects),
+        ("'a'..='f'", "'g'", ArmSelection::SelectsOther),
+        ("'a'..'f'", "'f'", ArmSelection::SelectsOther),
+        ("'a'..", "'\\u{e9}'", ArmSelection::Selects),
+        ("..='9'", "'a'", ArmSelection::SelectsOther),
+        ("'.'..='/'", "'/'", ArmSelection::Selects),
+        ("'a'..='f'", "97", ArmSelection::Unknown),
+        ("'a'..='f'", "\"a\"", ArmSelection::Unknown),
+        ("'a'..=LAST", "'b'", ArmSelection::Unknown),
+        ("'a'..=9", "'b'", ArmSelection::Unknown),
+    ] {
+        assert_eq!(
+            judge_alternative(&pattern_head(pattern), &input_head(input)),
+            expected,
+            "{pattern} on {input}"
+        );
+    }
     // Not integer ranges: a char range, a path bound, a bare `..`, an
     // inclusive range without an end.
     for text in ["'a'..='z'", "MIN..=MAX", "..", "1..="] {
