@@ -4890,6 +4890,15 @@ fn boundary_equality_overlap_score(
         {
             continue;
         }
+        // A same-named free function, called bare or through a module path,
+        // is not the associated owner; its equal arguments say nothing about
+        // the owner's boundary (#20678).
+        if !is_alias
+            && owner_fn.impl_context != FunctionImplContext::Free
+            && super::classify::call_text_only_calls_free_function(&call.text, &owner_fn.name)
+        {
+            continue;
+        }
         let call_name = if is_alias {
             call.name.as_str()
         } else {
