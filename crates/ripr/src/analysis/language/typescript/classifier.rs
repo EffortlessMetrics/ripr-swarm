@@ -18995,6 +18995,23 @@ fn only_direct_omitted_option_calls(
         })
 }
 
+/// Which assertions of `test` repeat an earlier one for another table row. A
+/// table case or a loop over literal rows records its one written assertion
+/// once per row, while the test's text holds it once, so a rule that compares
+/// the two counts it once. Only an assertion read from a row has no
+/// `observed_start`. Two row assertions with one matcher on one line count as
+/// one, which leaves a written call over and keeps the credit.
+fn ts_row_copies(test: &TypeScriptTest) -> Vec<bool> {
+    let mut seen = std::collections::HashSet::new();
+    test.assertions
+        .iter()
+        .map(|assertion| {
+            assertion.observed_start.is_none()
+                && !seen.insert((assertion.line, assertion.matcher.as_str()))
+        })
+        .collect()
+}
+
 /// RIPR-SPEC-0248 rule 2: the changed line only rewrites one operator's
 /// operands in place (`a * b` against `b * a`), every owner call of every
 /// related test sits in a value assertion on its whole result, and each such
@@ -19041,7 +19058,8 @@ fn ts_neutral_operand_hides(
             context.workspace_root,
         );
         let mut accounted = 0;
-        for assertion in &candidate.test.assertions {
+        let row_copies = ts_row_copies(candidate.test);
+        for (assertion, row_copy) in candidate.test.assertions.iter().zip(row_copies) {
             if !ts_assertion_mentions_owner(assertion, &names, &receivers) {
                 continue;
             }
@@ -19071,8 +19089,10 @@ fn ts_neutral_operand_hides(
             if calls != 1 {
                 return false;
             }
-            accounted += calls;
             seen = true;
+            if !row_copy {
+                accounted += calls;
+            }
         }
         if ts_owner_calls_in(&candidate.test.body_text, &names, &receivers) != accounted
             || ts_owner_mentions_in(
@@ -19191,7 +19211,9 @@ fn ts_clone_hides_symbol_key(context: &TsPostLadderContext<'_>) -> Option<String
             context.workspace_root,
         );
         let mut accounted = 0;
-        for assertion in &test.assertions {
+        let row_copies = ts_row_copies(test);
+        let written = row_copies.iter().filter(|copy| !**copy).count();
+        for (assertion, row_copy) in test.assertions.iter().zip(row_copies) {
             if !ts_assertion_mentions_owner(assertion, &names, &receivers) {
                 continue;
             }
@@ -19200,7 +19222,9 @@ fn ts_clone_hides_symbol_key(context: &TsPostLadderContext<'_>) -> Option<String
                 .as_deref()
                 .and_then(ts_structured_clone_argument)?;
             ts_whole_owner_call_arguments(cloned, &names, owner, &receivers)?;
-            accounted += 1;
+            if !row_copy {
+                accounted += 1;
+            }
         }
         // Every oracle-bearing test must observe the owner through a clone,
         // and no owner call or mention may sit outside such an assertion.
@@ -19210,7 +19234,7 @@ fn ts_clone_hides_symbol_key(context: &TsPostLadderContext<'_>) -> Option<String
         // The body's own count of `expect`/`assert` words must agree too:
         // an assertion inside a nested callback is not recorded.
         if accounted == 0
-            || test.assertions.len() != accounted
+            || written != accounted
             || ts_assertion_entry_words(&test.body_text) != accounted
             || ts_owner_calls_in(&test.body_text, &names, &receivers) != accounted
             || ts_owner_mentions_in(&ts_mask_literals_and_comments(&test.body_text), &names)
@@ -19272,7 +19296,8 @@ fn ts_assertions_only_relate_owner_calls(context: &TsPostLadderContext<'_>) -> b
             context.workspace_root,
         );
         let mut accounted = 0;
-        for assertion in &candidate.test.assertions {
+        let row_copies = ts_row_copies(candidate.test);
+        for (assertion, row_copy) in candidate.test.assertions.iter().zip(row_copies) {
             if !ts_assertion_mentions_owner(assertion, &names, &receivers) {
                 continue;
             }
@@ -19308,10 +19333,13 @@ fn ts_assertions_only_relate_owner_calls(context: &TsPostLadderContext<'_>) -> b
             }
             // The expected side is either an owner call or a local bound to
             // one; the binding's call is the one the declaration adds.
+            relational = true;
+            if row_copy {
+                continue;
+            }
             let expected_calls = one_hop_binding.unwrap_or(expected);
             accounted += ts_owner_calls_in(observed, &names, &receivers)
                 + ts_owner_calls_in(expected_calls, &names, &receivers);
-            relational = true;
         }
         if ts_owner_calls_in(&candidate.test.body_text, &names, &receivers) != accounted
             || ts_owner_mentions_in(

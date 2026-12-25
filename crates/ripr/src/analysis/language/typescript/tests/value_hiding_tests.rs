@@ -191,6 +191,33 @@ fn owner_only_relation_holds_for_a_constant_and_withdraws_credit() -> Result<(),
     Ok(())
 }
 
+/// A row check is recorded once per row and written once, so the rules that
+/// compare the two still see every owner call of the test.
+#[test]
+fn a_check_repeated_for_each_row_is_still_accounted_for() -> Result<(), String> {
+    let relation = "expect(normalize(normalize(text))).toEqual(normalize(text));";
+    let looped = |rest: &str| {
+        format!("  for (const [text] of [[\"  a \"], [\"b\"]]) {{\n    {relation}\n  }}{rest}")
+    };
+    let finding = normalize_finding("relation-rows", &looped(""))?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    let pinned = looped("\n  expect(normalize(\"  a \")).toBe(\"a\");");
+    let finding = normalize_finding("relation-rows-pinned", &pinned)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+
+    let table = |units: [u32; 2]| {
+        let [first, second] = units;
+        format!(
+            "  for (const [qty, unit, want] of [[3, {first}, 3], [5, {second}, 5]]) {{\n    expect(scaled(qty, unit)).toBe(want);\n  }}"
+        )
+    };
+    let finding = scaled_finding("neutral-rows", &table([1, 1]))?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    let finding = scaled_finding("one-other-row", &table([1, 2]))?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
 #[test]
 fn identity_operand_rule_needs_an_in_place_operand_rewrite() {
     for (old, new, want) in [

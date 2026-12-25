@@ -36,7 +36,7 @@ const MAX_OBJECT_ROWS: usize = 64;
 
 /// One row of an object table: each key's one-line literal text, or `None`
 /// for a key whose value is not a literal.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ObjectRow {
     cells: Vec<(String, Option<String>)>,
 }
@@ -55,8 +55,80 @@ impl ObjectRow {
 #[derive(Clone, Debug)]
 pub(crate) struct RowLoop {
     depth: usize,
-    param: String,
+    head: LoopHead,
     rows: Vec<ObjectRow>,
+}
+
+/// What the loop header binds for each row.
+#[derive(Clone, Debug)]
+enum LoopHead {
+    /// `for (const t of rows)`: the row itself, read as `t.key`.
+    Row(String),
+    /// `for (const [a, b] of rows)` or `for (const { a, b: c } of rows)`:
+    /// each name with the position or the key of its cell.
+    Cells(Vec<(String, String)>),
+}
+
+impl LoopHead {
+    fn of(pattern: &oxc_ast::ast::BindingPattern<'_>) -> Option<Self> {
+        use oxc_ast::ast::BindingPattern;
+        let cells: Vec<(String, String)> = match pattern {
+            BindingPattern::BindingIdentifier(row) => {
+                return row.name.is_ascii().then(|| Self::Row(row.name.to_string()));
+            }
+            BindingPattern::ArrayPattern(pattern) if pattern.rest.is_none() => pattern
+                .elements
+                .iter()
+                .enumerate()
+                .map(|(index, element)| match element {
+                    Some(BindingPattern::BindingIdentifier(name)) => {
+                        Some((name.name.to_string(), index.to_string()))
+                    }
+                    _ => None,
+                })
+                .collect::<Option<_>>()?,
+            BindingPattern::ObjectPattern(pattern) if pattern.rest.is_none() => pattern
+                .properties
+                .iter()
+                .map(|property| match (&property.key, &property.value) {
+                    (
+                        PropertyKey::StaticIdentifier(key),
+                        BindingPattern::BindingIdentifier(name),
+                    ) if !property.computed => Some((name.name.to_string(), key.name.to_string())),
+                    _ => None,
+                })
+                .collect::<Option<_>>()?,
+            _ => return None,
+        };
+        let repeated = cells.iter().enumerate().any(|(index, (name, key))| {
+            !name.is_ascii()
+                || !key.is_ascii()
+                || cells[..index]
+                    .iter()
+                    .any(|(other, taken)| other == name || taken == key)
+        });
+        (!cells.is_empty() && !repeated).then_some(Self::Cells(cells))
+    }
+
+    fn rows(
+        &self,
+        table: &oxc_ast::ast::ArrayExpression<'_>,
+        source: &SourceText<'_>,
+    ) -> Option<Vec<ObjectRow>> {
+        match self {
+            Self::Cells(cells) if cells.iter().all(|(_, key)| key.parse::<usize>().is_ok()) => {
+                cell_rows(table, cells, source)
+            }
+            _ => object_array_rows(table, source),
+        }
+    }
+
+    fn binds(&self, name: &str) -> bool {
+        match self {
+            Self::Row(row) => row == name,
+            Self::Cells(cells) => cells.iter().any(|(cell, _)| cell == name),
+        }
+    }
 }
 
 impl RowLoop {
@@ -147,17 +219,7 @@ pub(crate) fn row_loop_of(
     let [declarator] = declaration.declarations.as_slice() else {
         return None;
     };
-    let oxc_ast::ast::BindingPattern::BindingIdentifier(param) = &declarator.id else {
-        return None;
-    };
-    let Expression::Identifier(table_name) = for_of.right.get_inner_expression() else {
-        return None;
-    };
-    let param = param.name.to_string();
-    let table_name = table_name.name.to_string();
-    if !param.is_ascii() || param == table_name {
-        return None;
-    }
+    let head = LoopHead::of(&declarator.id)?;
     // The loop registers exactly one test and nothing else, so no sibling
     // statement (`continue`, an early `return`, a reassignment) can make a
     // row skip it or change what it reads.
@@ -170,7 +232,6 @@ pub(crate) fn row_loop_of(
     let Expression::CallExpression(call) = &registration.expression else {
         return None;
     };
-    let (first, last) = (statements.first()?, statements.last()?);
     let text: &str = source;
     if !text
         .get(registration.span.start as usize..registration.span.end as usize)
@@ -178,8 +239,33 @@ pub(crate) fn row_loop_of(
     {
         return None;
     }
+    let rows = match for_of.right.get_inner_expression() {
+        Expression::ArrayExpression(table) => head.rows(table, source),
+        Expression::Identifier(name) if !head.binds(name.name.as_str()) => {
+            declared_loop_rows(for_of, name.name.as_str(), &head, statements, source)
+        }
+        _ => None,
+    }?;
+    let pure = match &head {
+        LoopHead::Row(param) => registration_arguments_are_pure(call, param, &rows, source),
+        LoopHead::Cells(cells) => cell_titles_register(call, cells, &rows, source),
+    };
+    pure.then_some(RowLoop { depth, head, rows })
+}
+
+/// The rows of the loop's table when a never-touched `const` of the same
+/// statement list holds it, declared before the loop.
+fn declared_loop_rows(
+    for_of: &oxc_ast::ast::ForOfStatement<'_>,
+    table_name: &str,
+    head: &LoopHead,
+    statements: &[Statement<'_>],
+    source: &SourceText<'_>,
+) -> Option<Vec<ObjectRow>> {
+    let (first, last) = (statements.first()?, statements.last()?);
+    let text: &str = source;
     let list_text = text.get(first.span().start as usize..last.span().end as usize)?;
-    if super::match_object_guard::whole_word_count(list_text, &table_name) != 2
+    if super::match_object_guard::whole_word_count(list_text, table_name) != 2
         || super::table_rows::statement_list_has_dynamic_code(list_text)
     {
         return None;
@@ -193,7 +279,7 @@ pub(crate) fn row_loop_of(
             let oxc_ast::ast::BindingPattern::BindingIdentifier(id) = &declarator.id else {
                 continue;
             };
-            if id.name != table_name.as_str() {
+            if id.name != table_name {
                 continue;
             }
             if declaration.kind != oxc_ast::ast::VariableDeclarationKind::Const
@@ -210,14 +296,105 @@ pub(crate) fn row_loop_of(
             else {
                 return None;
             };
-            table = object_array_rows(array, source);
+            table = head.rows(array, source);
         }
     }
-    let rows = table?;
-    if !registration_arguments_are_pure(call, &param, &rows, source) {
-        return None;
+    table
+}
+
+/// The rows of an array of literal arrays, each cell under its position, when
+/// every row is as long as the loop header.
+fn cell_rows(
+    table: &oxc_ast::ast::ArrayExpression<'_>,
+    cells: &[(String, String)],
+    source: &SourceText<'_>,
+) -> Option<Vec<ObjectRow>> {
+    let rows = super::table_rows::literal_array_rows(table, source)?;
+    rows.iter().all(|row| row.len() == cells.len()).then(|| {
+        rows.into_iter()
+            .map(|row| ObjectRow {
+                cells: row
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, cell)| (index.to_string(), Some(cell)))
+                    .collect(),
+            })
+            .collect()
+    })
+}
+
+/// Whether every row registers its test when the header takes the row apart:
+/// outside the callback the names occur only in a title, as the bare name of
+/// a string or number cell, in a template, or joined with `+` to a string.
+fn cell_titles_register(
+    call: &oxc_ast::ast::CallExpression<'_>,
+    cells: &[(String, String)],
+    rows: &[ObjectRow],
+    source: &SourceText<'_>,
+) -> bool {
+    let scalar = |name: &str| {
+        cells
+            .iter()
+            .find(|(cell, _)| cell == name)
+            .is_some_and(|(_, key)| {
+                rows.iter().all(|row| {
+                    row.cell(key)
+                        .is_some_and(|cell| !cell.starts_with(['[', '{']))
+                })
+            })
+    };
+    let bare = |name: &str| {
+        scalar(name)
+            && cells
+                .iter()
+                .filter(|(cell, _)| cell == name)
+                .all(|(_, key)| {
+                    rows.iter().all(|row| {
+                        row.cell(key).is_some_and(|cell| {
+                            !matches!(cell, "null" | "undefined") && bare_title_cell_registers(cell)
+                        })
+                    })
+                })
+    };
+    // Every part of a joined title is a string or a cell, and one is a string.
+    fn joined(expression: &Expression<'_>, scalar: &dyn Fn(&str) -> bool) -> Option<bool> {
+        match expression.get_inner_expression() {
+            Expression::StringLiteral(_) => Some(true),
+            Expression::Identifier(name) => scalar(name.name.as_str()).then_some(false),
+            Expression::TemplateLiteral(template) => template
+                .expressions
+                .iter()
+                .all(|part| matches!(part, Expression::Identifier(name) if scalar(name.name.as_str())))
+                .then_some(true),
+            Expression::BinaryExpression(binary)
+                if binary.operator == oxc_ast::ast::BinaryOperator::Addition =>
+            {
+                Some(joined(&binary.left, scalar)? | joined(&binary.right, scalar)?)
+            }
+            _ => None,
+        }
     }
-    Some(RowLoop { depth, param, rows })
+    let text: &str = source;
+    let names_a_cell = |span: oxc_span::Span| {
+        text.get(span.start as usize..span.end as usize)
+            .is_none_or(|slice| {
+                cells
+                    .iter()
+                    .any(|(name, _)| super::match_object_guard::whole_word_count(slice, name) > 0)
+            })
+    };
+    !names_a_cell(call.callee.span())
+        && call.arguments.iter().all(|argument| {
+            matches!(
+                argument,
+                oxc_ast::ast::Argument::ArrowFunctionExpression(_)
+                    | oxc_ast::ast::Argument::FunctionExpression(_)
+            ) || !names_a_cell(argument.span())
+                || argument.as_expression().is_some_and(|title| match title {
+                    Expression::Identifier(name) => bare(name.name.as_str()),
+                    title => joined(title, &scalar) == Some(true),
+                })
+        })
 }
 
 /// The registration's callee and every argument other than the callback must
@@ -324,14 +501,24 @@ pub(crate) fn row_loop_assertions(
     if !no_parameters {
         return None;
     }
-    member_case_assertions(
-        callback_span,
-        body_span,
-        &row_loop.param,
-        &row_loop.rows,
-        source,
-        bindings,
-    )
+    match &row_loop.head {
+        LoopHead::Row(param) => member_case_assertions(
+            callback_span,
+            body_span,
+            param,
+            &row_loop.rows,
+            source,
+            bindings,
+        ),
+        LoopHead::Cells(cells) => destructured_case_assertions(
+            callback_span,
+            body_span,
+            cells,
+            &row_loop.rows,
+            source,
+            bindings,
+        ),
+    }
 }
 
 /// The assertions of `test.each([{..}, ..])(title, (row) => ..)` read once
@@ -346,7 +533,10 @@ pub(crate) fn object_each_assertions(
     let [table] = each_call.arguments.as_slice() else {
         return None;
     };
-    let rows = object_array_rows(super::table_rows::table_array(table)?, source)?;
+    let rows = match bindings.table_constant(table.as_expression()?) {
+        Some(super::table_constants::TableConstantRows::Objects(rows)) => rows.clone(),
+        _ => object_array_rows(super::table_rows::table_array(table)?, source)?,
+    };
     let params = match callback {
         oxc_ast::ast::Argument::ArrowFunctionExpression(arrow) => &arrow.params,
         oxc_ast::ast::Argument::FunctionExpression(function) => &function.params,
