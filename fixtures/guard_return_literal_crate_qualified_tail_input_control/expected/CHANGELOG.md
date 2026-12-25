@@ -1,5 +1,18 @@
 # Golden Output Changes
 
+## Pending — guard_return_literal_crate_qualified_tail_input_control (3)
+
+Reason:
+RIPR-SPEC-0197: #20528 the pin runs both versions on 2, which takes the tail, so infection is weak
+
+Command:
+`cargo xtask goldens bless guard_return_literal_crate_qualified_tail_input_control --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
 ## Pending — guard_return_literal_crate_qualified_tail_input_control (1)
 
 Reason:
@@ -23,16 +36,3 @@ Command:
 
 Updated:
 - `expected/human.txt`
-
-## Pending — guard_return_literal_crate_qualified_tail_input_control (3)
-
-Reason:
-RIPR-SPEC-0197: #20528 the pin runs both versions on 2, which takes the tail, so infection is weak
-
-Command:
-`cargo xtask goldens bless guard_return_literal_crate_qualified_tail_input_control --reason "..."`
-
-Updated:
-- `expected/check.json`
-- `expected/human.txt`
-- `expected/human-full.txt`
