@@ -2271,6 +2271,50 @@ impl SuppliedInputReads {
         read
     }
 
+    /// [`Self::read`] for a flag that must hold JSON, keeping that reader's
+    /// missing-file wording: readable-but-malformed text is recorded too, and
+    /// the text is still returned so the report builds as before (#15254).
+    pub(super) fn read_checked_json(
+        &mut self,
+        flag: &str,
+        label: &str,
+        path: &Path,
+    ) -> Result<String, String> {
+        let read = self.read(flag, label, path);
+        self.record_invalid_json(flag, label, path, &read);
+        read
+    }
+
+    /// [`Self::read_with_errno`] for a flag that must hold JSON:
+    /// readable-but-malformed text is recorded too (#15254).
+    pub(super) fn read_json_with_errno(
+        &mut self,
+        flag: &str,
+        label: &str,
+        path: &Path,
+    ) -> Result<String, String> {
+        let read = self.read_with_errno(flag, label, path);
+        self.record_invalid_json(flag, label, path, &read);
+        read
+    }
+
+    fn record_invalid_json(
+        &mut self,
+        flag: &str,
+        label: &str,
+        path: &Path,
+        read: &Result<String, String>,
+    ) {
+        if let Ok(text) = read
+            && let Err(err) = serde_json::from_str::<serde_json::Value>(text)
+        {
+            self.failures.push(format!(
+                "{flag}: {label} {} is not valid JSON: {err}",
+                output::baseline_delta::display_path(path)
+            ));
+        }
+    }
+
     /// [`Self::read`] for a flag that must hold JSON: readable-but-malformed
     /// text is recorded too. The text is still returned so the report builds
     /// and discloses the input the way it always did.
@@ -2292,14 +2336,8 @@ impl SuppliedInputReads {
         if let Err(err) = &read {
             self.failures.push(format!("{flag}: {err}"));
         }
-        let read = read?;
-        if let Err(err) = serde_json::from_str::<serde_json::Value>(&read) {
-            self.failures.push(format!(
-                "{flag}: {label} {} is not valid JSON: {err}",
-                output::baseline_delta::display_path(path)
-            ));
-        }
-        Ok(read)
+        self.record_invalid_json(flag, label, path, &read);
+        read
     }
 
     pub(super) fn finish(self, command: &str) -> Result<(), String> {
