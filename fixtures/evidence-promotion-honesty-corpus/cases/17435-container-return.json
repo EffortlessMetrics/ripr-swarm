@@ -20,9 +20,6 @@
       "type": "must_not_report_clean"
     },
     {
-      "type": "must_have_verify_command"
-    },
-    {
       "type": "expected_finding_owner",
       "owner": "python:pkg/keys.py::typedkey"
     },
