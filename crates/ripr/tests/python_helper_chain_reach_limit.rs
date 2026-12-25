@@ -189,7 +189,9 @@ fn helper_chain_only_reach_states_the_unsupported_shape() -> Result<(), String> 
     assert!(
         joined.contains("No related Python test calls `_ref` directly")
             && joined.contains("only through helper calls (for example `test_invalid_entities_do_not_cancel_neighbors`)")
-            && joined.contains("does not grade assertions through that chain (unsupported shape)"),
+            && joined.contains("does not grade assertions through that chain (unsupported shape)")
+            && joined.contains("it cannot tell whether they notice this change; check those tests first")
+            && joined.contains("only if none does"),
         "the helper-chain limitation must be stated: {:?}",
         found.missing
     );

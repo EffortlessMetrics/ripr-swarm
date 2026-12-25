@@ -46,3 +46,16 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — javascript_chain_identity_shared_boolean (5)
+
+Reason:
+RIPR-SPEC-0122: say ripr could not tell instead of claiming a gap (#20570)
+
+Command:
+`cargo xtask goldens bless javascript_chain_identity_shared_boolean --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
