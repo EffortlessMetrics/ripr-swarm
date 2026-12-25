@@ -1,0 +1,19 @@
+{
+  "id": "20423-rust-bound-receiver-separating-value",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/bound_receiver_separating_value",
+  "vector": "versions_differ_at_the_bound_receiver",
+  "control": "must_stay_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

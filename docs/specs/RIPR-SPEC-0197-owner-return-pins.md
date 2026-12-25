@@ -5917,9 +5917,9 @@ condition 4.
 A tuple field read (`self.0`) is now an input keyed by its position, and the
 test may spell the receiver as `Type(literal, ..).name(args)`: the owner's
 self type by its unqualified name, without generic arguments, each argument
-an integer expression the fold evaluates. A binding, a constructor function,
-a named value (`Unicode(n)`), a qualified path or another type's literal
-keeps today's reading. The callee is matched by name: an owner that reads
+an integer expression the fold evaluates. A qualified path or another type's
+literal keeps today's reading; a local, a constructor function and a named
+value (`Unicode(n)`) are read under the rules below. The callee is matched by name: an owner that reads
 `self.0` has a tuple-struct self type whose constructor is that name, and a
 test scope that rebinds the name calls something other than the owner. Like
 the record-literal reading, this one only downgrades: a receiver at which the
@@ -5953,7 +5953,7 @@ Established means all of:
 - its tail is `Self(..)` or `Type(..)` with one argument per field, and every
   statement ahead of the tail is a plain `let name = value;` (no pattern,
   `mut`, `ref` or `else`), with a declared type only when it is a primitive
-  integer type;
+  integer type, or a returning guard (#20423, below);
 - the file rebinds no primitive integer type name.
 
 Each binding is folded in order and its name then stands for that value. A
@@ -5964,12 +5964,42 @@ since its inferred type is not read. Each field is folded at its declared
 integer type; a field of another type is left out, and an owner that reads it
 stays unread.
 
-A helper call, an early `return`, any other statement, a `cfg`-gated
+A helper call, any other statement, a `cfg`-gated
 constructor, a generic constructor, a qualified call (`crate::Type::name(..)`),
-a generic call (`Type::name::<u8>(..)`), a non-literal argument or a free fn
-returning the type keeps today's reading. Like the literal-receiver readings,
+a generic call (`Type::name::<u8>(..)`), an argument the fold does not read or a
+free fn returning the type keeps today's reading. Like the literal-receiver readings,
 this one only downgrades: a constructed receiver at which the versions differ
 is left unread and grants nothing.
+
+#### A receiver bound to a local or built past a guard (#20423)
+
+`self.0 / 2` changed to `self.0 / 4` under
+`let z = ByteSize(0); assert_eq!(z.part(), 0)` read `exposed`, although both
+versions return `0` at that receiver and the inline spelling
+`ByteSize(0).part()` already read `weakly_exposed`. The readings above now
+also cover:
+
+- a receiver that is a local bound once in the test by a plain `let` and named
+  only inside that `let`'s scope. Inside a macro input the local may stand only
+  in front of a `.`, since the parser does not read a second binding there. A
+  `let mut` is read when its own block first writes fields
+  (`z.0 = 0;`) and after that names the local only in calls of the owner; a
+  loan, another method, a write after a call or a nested block leaves it unread;
+- a constructor argument bound to a local integer literal
+  (`let n = 0; ByteSize::b(n)`), under the #17956 rule;
+- `Type::default()`, when the struct derives `Default` (each integer field is
+  `0`) or its one `Default` impl reads as a constructor;
+- `Type::from(literal)` and, under `let z: Type = literal.into();`, the same
+  conversion, when the file holds exactly one `From` impl for the type and its
+  `from` reads as a constructor;
+- a constructor with guards of the form `if condition { return Self(..); }`
+  ahead of its tail. The condition is folded at the call's arguments; one the
+  fold does not read leaves the call unread.
+
+An inherent `from` or `default` takes the name, so the trait fn is not read.
+A trait impl outside the struct's own scope, or a generic or attributed one,
+is not read either. As above, a receiver at which the versions differ is left
+unread, so the reading only downgrades.
 
 ### A partly changed struct literal confirms only through its changed fields (#10916)
 

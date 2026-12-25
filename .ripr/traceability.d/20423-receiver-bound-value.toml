@@ -1,0 +1,20 @@
+# A receiver value read through a local, `Default`, `From` or a guard (#20423).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/receiver_value_20423.rs::a_receiver_value_both_versions_answer_alike_is_not_credited",
+]
+code = [
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/let_bound_receiver.rs",
+]
+fixtures = [
+  "fixtures/bound_receiver_agreeing_value",
+  "fixtures/bound_receiver_separating_value",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/bound_receiver_agreeing_value",
+  "fixtures/bound_receiver_separating_value",
+]

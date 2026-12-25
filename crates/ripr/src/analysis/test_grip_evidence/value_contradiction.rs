@@ -1092,8 +1092,14 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
                         discriminants.variant_call_argument(actual, &owner.name)
                     })
                     .map(|value| (None, vec![value.to_string()])),
-                Some(self_type) => receiver_call(actual, self_type, &owner.name, constructors)
-                    .map(|(receiver, arguments)| (Some(receiver), arguments)),
+                Some(self_type) => receiver_call(
+                    actual,
+                    self_type,
+                    &owner.name,
+                    constructors,
+                    test.body.as_str(),
+                )
+                .map(|(receiver, arguments)| (Some(receiver), arguments)),
                 None => owner_call_arguments(actual, &owner.name)
                     .or_else(|| wrapped_owner_call_arguments(actual, &owner.name))
                     .or_else(|| qualified_owner_call_arguments(actual, &owner.name))
@@ -1779,7 +1785,7 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
         crate::analysis::facts::FunctionImplContext::Impl { self_type } => Some(self_type.as_str()),
         _ => None,
     };
-    let read_call = |operand: &str| -> CallReading {
+    let read_call = |operand: &str, body: &str| -> CallReading {
         let read = || {
             if count_name_tokens(operand, &owner.name) != 1 {
                 return None;
@@ -1793,7 +1799,7 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
             let (receiver, arguments) = match self_type.filter(|_| current_fold.has_receiver()) {
                 Some(self_type) => {
                     let (receiver, arguments) =
-                        receiver_call(called, self_type, &owner.name, constructors)?;
+                        receiver_call(called, self_type, &owner.name, constructors, body)?;
                     (Some(receiver), arguments)
                 }
                 None => (None, owner_call_arguments(called, &owner.name)?),
@@ -1883,7 +1889,7 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
             if let Some(relational) = relational_assertion(&oracle.text, &owner.name) {
                 for side in [&relational.left, &relational.right] {
                     if count_name_tokens(side, &owner.name) > 0 {
-                        note(read_call(side), false);
+                        note(read_call(side, test.body.as_str()), false);
                     }
                 }
                 continue;
@@ -1925,7 +1931,7 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
                     if count_name_tokens(&operand.text, &owner.name) == 0 {
                         continue;
                     }
-                    let reading = read_call(&operand.text);
+                    let reading = read_call(&operand.text, test.body.as_str());
                     let reading = if asserts_inequality {
                         reading
                     } else {
@@ -1942,7 +1948,8 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
             if let Some((condition, negated)) = boolean_assertion_call(&oracle.text)
                 && count_name_tokens(&condition, &owner.name) > 0
                 && let Some(call) = note(
-                    read_call(&condition).pinned_to(Some(Value::Bool(!negated))),
+                    read_call(&condition, test.body.as_str())
+                        .pinned_to(Some(Value::Bool(!negated))),
                     true,
                 )
             {
@@ -3581,6 +3588,7 @@ pub(in crate::analysis) use constructor_receiver::ReceiverConstructors;
 pub(in crate::analysis) use enum_cast_receiver::ReceiverDiscriminants;
 pub(in crate::analysis) use helper_call::FoldHelpers;
 mod let_bound_argument;
+mod let_bound_receiver;
 mod module_const_inline;
 mod operand_change;
 mod owner_fold;

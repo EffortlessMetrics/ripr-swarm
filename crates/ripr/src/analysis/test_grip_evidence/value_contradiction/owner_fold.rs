@@ -23,6 +23,8 @@
 //! readings can withhold credit and cannot grant it.
 
 use super::constructor_receiver::ReceiverConstructors;
+use super::let_bound_argument::with_let_bound_literals;
+use super::let_bound_receiver::BoundReceiver;
 use super::{
     FoldHelpers, Value, bool_payload_operand_range, fold_expression,
     fold_function_value_with_helpers, strip_parens,
@@ -586,17 +588,20 @@ pub(super) fn literal_receiver_call(
     self_type: &str,
     name: &str,
 ) -> Option<(BTreeMap<String, i128>, Vec<String>)> {
-    receiver_call(operand, self_type, name, None)
+    receiver_call(operand, self_type, name, None, "")
 }
 
 /// [`literal_receiver_call`], also reading a receiver built by one of the
 /// self type's own `constructors` at literal arguments (`Type::new(2)`,
 /// #18865), whose fields are the constructor's folded at those arguments.
+/// A receiver or a constructor argument that is a plain name is read through
+/// its `let` in the test `body` (#20423).
 pub(super) fn receiver_call(
     operand: &str,
     self_type: &str,
     name: &str,
     constructors: Option<&ReceiverConstructors>,
+    body: &str,
 ) -> Option<(BTreeMap<String, i128>, Vec<String>)> {
     let wrapped = format!("fn ripr_operand() {{ let _ = {operand}\n; }}");
     let parse = parse_clean_source_file_memoized(&wrapped)?;
@@ -612,21 +617,66 @@ pub(super) fn receiver_call(
     if call.name_ref()?.syntax().text() != name || call.generic_arg_list().is_some() {
         return None;
     }
-    let record = match strip_parens(call.receiver()?)? {
-        ast::Expr::RecordExpr(record) => record,
-        ast::Expr::CallExpr(constructor) => {
-            let fields = tuple_literal_fields(&constructor, self_type).or_else(|| {
-                constructors.and_then(|constructors| constructors.fields_at(&constructor))
-            })?;
-            return Some((fields, call_argument_texts(&call)?));
-        }
-        _ => return None,
+    let reading = ReceiverReading {
+        self_type,
+        constructors,
+        body,
     };
-    // A functional update (`..rest`) needs no refusal of its own: a field it
-    // supplies is not spelled, and a field the owner reads but the literal
-    // does not spell leaves the call unread.
-    let fields = record_literal_fields(&record, self_type)?;
+    let fields = match strip_parens(call.receiver()?)? {
+        ast::Expr::PathExpr(local) => {
+            let bound = BoundReceiver::read(body, &local.syntax().text().to_string(), name)?;
+            let mut fields = reading.fields(&bound.initializer, bound.declared_type.as_deref())?;
+            fields.extend(bound.written_fields);
+            fields
+        }
+        receiver => reading.fields(&receiver, None)?,
+    };
     Some((fields, call_argument_texts(&call)?))
+}
+
+/// What a spelled receiver value is read with.
+struct ReceiverReading<'a> {
+    self_type: &'a str,
+    constructors: Option<&'a ReceiverConstructors>,
+    body: &'a str,
+}
+
+impl ReceiverReading<'_> {
+    /// The integer fields `value` builds, written where the type
+    /// `declared_type` is expected.
+    fn fields(
+        &self,
+        value: &ast::Expr,
+        declared_type: Option<&str>,
+    ) -> Option<BTreeMap<String, i128>> {
+        match strip_parens(value.clone())? {
+            // A functional update (`..rest`) needs no refusal of its own: a
+            // field it supplies is not spelled, and a field the owner reads
+            // but the literal does not spell leaves the call unread.
+            ast::Expr::RecordExpr(record) => record_literal_fields(&record, self.self_type),
+            ast::Expr::CallExpr(call) => {
+                let arguments = with_let_bound_literals(
+                    self.body,
+                    call.arg_list()?
+                        .args()
+                        .map(|argument| argument.syntax().text().to_string())
+                        .collect(),
+                );
+                tuple_literal_fields(&call, self.self_type, &arguments)
+                    .or_else(|| self.constructors?.fields_at(&call, &arguments))
+            }
+            ast::Expr::MethodCallExpr(call)
+                if declared_type == Some(self.self_type)
+                    && call.name_ref()?.text() == "into"
+                    && call.generic_arg_list().is_none()
+                    && call.arg_list()?.args().next().is_none() =>
+            {
+                let converted = call.receiver()?.syntax().text().to_string();
+                self.constructors?.fields_converted_from(&converted)
+            }
+            _ => None,
+        }
+    }
 }
 
 fn call_argument_texts(call: &ast::MethodCallExpr) -> Option<Vec<String>> {
@@ -646,7 +696,11 @@ fn call_argument_texts(call: &ast::MethodCallExpr) -> Option<Vec<String>> {
 /// name, and a test scope that rebinds the name calls something other than
 /// the owner, where withholding credit is still right. The reading withholds
 /// and never grants.
-fn tuple_literal_fields(call: &ast::CallExpr, type_name: &str) -> Option<BTreeMap<String, i128>> {
+fn tuple_literal_fields(
+    call: &ast::CallExpr,
+    type_name: &str,
+    arguments: &[String],
+) -> Option<BTreeMap<String, i128>> {
     let ast::Expr::PathExpr(callee) = call.expr()? else {
         return None;
     };
@@ -659,11 +713,11 @@ fn tuple_literal_fields(call: &ast::CallExpr, type_name: &str) -> Option<BTreeMa
         return None;
     }
     let environment = BTreeMap::new();
-    call.arg_list()?
-        .args()
+    arguments
+        .iter()
         .enumerate()
         .map(|(index, argument)| {
-            let value = fold_expression(&argument.syntax().text().to_string(), &environment)?;
+            let value = fold_expression(argument, &environment)?;
             Some((index.to_string(), value))
         })
         .collect()

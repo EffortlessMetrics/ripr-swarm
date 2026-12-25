@@ -1,0 +1,2 @@
+crates/ripr/tests/receiver_value_20423.rs|Command::new|1|cli-tests|Runs the built ripr binary (`check --diff --format json`) against an isolated temp package to prove a receiver value both versions answer alike is not credited. No shell, network, or user-repository mutation.
+crates/ripr/tests/receiver_value_20423.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.
