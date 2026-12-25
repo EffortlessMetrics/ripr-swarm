@@ -85,6 +85,11 @@ pub(in crate::analysis) enum CallTarget {
 // A line can contain several differently named caller functions.
 type TestKey = (PathBuf, usize, String);
 
+/// Macro-rebound answers by module-edge reading and requested name set.
+type MacroReboundMemo = crate::analysis::sync_memo::SyncMemo<
+    BTreeMap<(bool, Vec<String>), Arc<super::activation::ReboundSites>>,
+>;
+
 /// One identity per owner and purpose per run, built on first ask. Keyed by
 /// the identity purpose and owner's parser symbol id, which is unique per definition even when
 /// two same-named owners share one source line (inline sibling modules).
@@ -264,14 +269,17 @@ pub(crate) struct CallIdentityMemos {
     /// #10625: derive, blanket-impl and macro sources the index cannot list,
     /// read once per index for the sole-method credit.
     hidden_impls: std::sync::OnceLock<super::implicit_call::HiddenImpls>,
-    /// Whole-index assertion binding decisions. The invisible-change reading
-    /// can follow a macro-use module into its indexed file (#17911).
-    pub(super) input_assertion_rebinding:
-        std::sync::OnceLock<super::infection::InputAssertionRebinding>,
-    /// #10977: whole-index macro-rebound answers keyed by requested name
-    /// set, so the fixed-set production callers share one parser-backed
+    /// #10977: whole-index macro-rebound answers keyed by whether `#[macro_use]`
+    /// modules resolve to their indexed files (#17911) and the requested name set, so the fixed-set production callers share one parser-backed
     /// scan per set instead of rescanning the corpus per probe.
-    macro_rebound: crate::analysis::sync_memo::SyncMemo<BTreeMap<Vec<String>, bool>>,
+    macro_rebound: MacroReboundMemo,
+    /// #16197: every indexed `<package>/src` directory, for the reach of a
+    /// macro-expanded binding site.
+    pub(super) src_dirs: std::sync::OnceLock<BTreeSet<std::path::PathBuf>>,
+    /// #16197: per file, whether an ordinary module path from a library root
+    /// `cargo test` runs compiles it.
+    pub(super) ordinarily_tested:
+        crate::analysis::sync_memo::SyncMemo<BTreeMap<std::path::PathBuf, bool>>,
     /// #10977: how many unmemoized rebound scans ran on this index.
     /// Test-only scaling probe: repeated probes must not rescan.
     #[cfg(test)]
@@ -669,21 +677,21 @@ impl CallIdentityMemos {
     /// may each scan; the first insert wins and both get the same answer.
     pub(in crate::analysis) fn macro_rebound(
         &self,
-        key: Vec<String>,
-        compute: impl FnOnce() -> bool,
-    ) -> bool {
+        key: (bool, Vec<String>),
+        compute: impl FnOnce() -> super::activation::ReboundSites,
+    ) -> Arc<super::activation::ReboundSites> {
         if let Some(found) = self.macro_rebound.borrow().get(&key) {
-            return *found;
+            return found.clone();
         }
-        let computed = compute();
+        let computed = Arc::new(compute());
         #[cfg(test)]
         self.rebound_scans
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        *self
-            .macro_rebound
+        self.macro_rebound
             .borrow_mut()
             .entry(key)
             .or_insert(computed)
+            .clone()
     }
 
     /// How many unmemoized rebound scans ran on this index (#10977
