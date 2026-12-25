@@ -211,11 +211,6 @@ pub struct RustIndex {
     ///
     /// It also holds each file that [`Self::external_docs_read`] stands for.
     pub(crate) unindexed_fragment_sources: BTreeMap<PathBuf, String>,
-    /// Files whose external docs are all literal `include_str!` files whose
-    /// text is in [`Self::unindexed_fragment_sources`] (#21271), so the
-    /// unseen-reach scan reads that text instead of assuming that the docs
-    /// call every function. Transient, like the map it describes.
-    pub(crate) external_docs_read: BTreeSet<PathBuf>,
     pub include_parents: BTreeMap<PathBuf, ResolvedIncludeParent>,
     pub include_limitations: Vec<RustIncludeLimitation>,
     pub non_utf8_sources: BTreeSet<PathBuf>,
@@ -240,6 +235,11 @@ pub struct RustIndex {
     /// `assert_*snapshot` macros any workspace file defines, read on first
     /// use (#12720). Not serialized, like the listing.
     pub(crate) local_snapshot_macros: crate::analysis::rust_snapshot_files::LocalSnapshotMacrosCell,
+    /// Files whose external docs are all literal `include_str!` files whose
+    /// text is in [`Self::unindexed_fragment_sources`] (#21271), so the
+    /// unseen-reach scan reads that text instead of assuming that the docs
+    /// call every function. Transient, like the map it describes.
+    pub(crate) external_docs_read: BTreeSet<PathBuf>,
     /// Run-scoped blanket-impl proxy map, built once per index and reused by
     /// every withheld finding (#13041 review). A cloned index copies the
     /// populated map, and every method that changes the index's functions
