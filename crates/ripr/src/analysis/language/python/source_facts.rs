@@ -863,6 +863,12 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
             }
         }
     }
+    // The enclosing class's routes into a nested class's methods (#20581).
+    super::same_class_callees::nested_class::apply_nested_class_entries(
+        &module.body,
+        snapshot.assigned_attributes.as_deref().unwrap_or_default(),
+        &mut snapshot.owners,
+    );
     super::blueprint_prefix::apply_blueprint_prefixes(
         &module.body,
         &module_rebound_names,

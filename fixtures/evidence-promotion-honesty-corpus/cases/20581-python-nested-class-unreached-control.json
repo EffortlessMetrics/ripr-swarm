@@ -1,0 +1,23 @@
+{
+  "id": "python_nested_class_unreached_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_nested_class_unreached_control",
+  "vector": "outer_construction_does_not_run_nested_method_keeps_no_static_path",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "no_static_path"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

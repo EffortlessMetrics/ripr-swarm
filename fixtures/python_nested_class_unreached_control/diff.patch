@@ -1,0 +1,12 @@
+diff --git a/src/spec.py b/src/spec.py
+index ff792ee..9e8a924 100644
+--- a/src/spec.py
++++ b/src/spec.py
+@@ -8,6 +8,6 @@ class Spec:
+     class Parser:
+         @classmethod
+         def parse(cls, text):
+-            if text == "*":
++            if text == "":
+                 return ["*"]
+             return text.split(",")
