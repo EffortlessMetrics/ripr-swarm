@@ -118,6 +118,7 @@ pub(in crate::analysis) use activation::{
     call_parameter_names, case_table_budget_exhausted, case_table_budget_reason,
     chain_row_transfer_stop, changed_comparison_conjunct, comparison_operands,
     computed_input_parameters, function_parameters as whole_signature_parameters,
+    guarded_boundary_argument_on_boundary, guarded_boundary_argument_resolved,
     guarded_boundary_row_reaches, literal_operand_value, local_boundary, macro_names_rebound,
     moved_threshold_boundary_probe, mutation_read_keeps_assigned_field_rules,
     owner_plain_written_value, owner_receiver_borrow, owner_writes_field_more_than_once,
@@ -132,13 +133,13 @@ pub(in crate::analysis) use activation::{
     mounts_path_module, owner_named_outside_related_tests, tests_may_reach_owner_unread,
 };
 pub(in crate::analysis) use arm_selection::{
-    ArmSelector, error_path_arm_probe, match_arm_selection_witness_linkage,
-    match_arm_selection_witness_schema_version, removed_exit_guard,
-    unresolved_parameter_field_selector,
+    ArmSelector, arm_pattern_unchanged, computed_arm_input, error_path_arm_probe,
+    match_arm_selection_witness_linkage, match_arm_selection_witness_schema_version,
+    oracle_pins_owner_result, removed_exit_guard, unresolved_parameter_field_selector,
 };
 pub(in crate::analysis) use binding_return_flow::{
     BindingReturnFlow, TupleFlowContext, binding_return_assertion_runs,
-    evaluate_binding_return_flow, same_file_binding_helpers,
+    evaluate_binding_return_flow, same_file_binding_helpers, same_file_functions_named,
 };
 pub(in crate::analysis) use boundary_pairing::{
     WrapperEntryPairing, adaptor_tail_return_pairing_probe, assertion_is_discriminating,
@@ -155,17 +156,18 @@ pub(in crate::analysis) use builder_override::{
 };
 pub(in crate::analysis) use call_identity::{
     CallIdentityMemos, CallTarget, OwnerCallIdentity, SpelledPathIdentities, TestFileRootBinding,
-    bare_owner_call_settles_on_owner, bound_free_owner_calls, integration_test_root,
-    owner_or_solo_call_identity, prime_call_identity_shapes, qualified_owner_calls_resolve,
-    shared_owner_call_identity, test_call_settles_on_owner, test_calls_only_a_local_binding,
-    test_calls_only_a_local_value_item, test_calls_only_a_renamed_other_function,
-    test_calls_only_through_local_rival_module, text_calls_owner,
+    bare_owner_call_settles_on_owner, bound_free_owner_calls, calls_only_a_module_function,
+    integration_test_root, owner_or_solo_call_identity, prime_call_identity_shapes,
+    qualified_owner_calls_resolve, shared_owner_call_identity, test_call_settles_on_owner,
+    test_calls_only_a_local_binding, test_calls_only_a_local_value_item,
+    test_calls_only_a_renamed_other_function, test_calls_only_through_local_rival_module,
+    text_calls_owner,
 };
 pub(in crate::analysis) use caller_loop_selector::withhold_caller_loop_selector_gap;
 pub(in crate::analysis) use compile_time_guard::constrained_by_compile_time_assertion;
 pub(in crate::analysis) use const_flow::{
     ChangedConsts, ConstFlow, associated_const_binding, const_value_changes, evaluate_const_flow,
-    shares_module_scope,
+    module_scopes, shares_module_scope,
 };
 pub(in crate::analysis) use const_readers::{const_reader_returns, same_file_const_readers};
 pub(in crate::analysis) use context::{ProbeContext, owner_import_crate_names};
@@ -194,8 +196,8 @@ pub(in crate::analysis) use field_reach::{
 };
 pub(in crate::analysis) use flow::{
     diff_flow_sinks, owner_returned_error_variant, predicate_branch_side_effect_only_in_body,
-    predicate_line_arms_all_agree, propagation_evidence_with_witness, returns_bare_name_tail,
-    same_line_arm_result_in,
+    predicate_line_arms_all_agree, propagation_evidence_with_witness,
+    returned_tuple_holding_predicate, returns_bare_name_tail, same_line_arm_result_in,
 };
 pub(in crate::analysis) use framework_oracle::{
     insta_field_snapshot_limitation, withhold_framework_oracle_gap,
@@ -222,7 +224,7 @@ pub(in crate::analysis) use helper_transfer::{
 pub(in crate::analysis) use helper_transfer::{
     HELPER_RESULT_NOT_FORWARDED, HelperChain, ReturnedLedger,
     ambiguous_helper_entry_called_by_tests_of, asserting_entry_result_identity, callee_is_unique,
-    chain_entry_pin_admits, chain_forwards_return_to_observed_hops,
+    chain_entry_pin_admits, chain_forwards_owner_result, chain_forwards_return_to_observed_hops,
     chain_forwards_to_observed_hops, chain_passes_effect_target_to_observed_hops,
     free_mapped_entry_result_identity, helper_only_reach, hop_reach_keeps_weak_oracle_gap,
     method_entry_result_identity, receivers_are_entry_type, resolve_chain_noting_private_rule,
@@ -278,8 +280,10 @@ pub(in crate::analysis) use owner_pin::{
 };
 pub(in crate::analysis) use owner_shape::is_assertion_shaped_owner;
 pub(in crate::analysis) use owner_value_sink::{
-    OwnerValueFlow, bool_field_assertion, helper_ignores_its_argument, owner_field_value_flow,
-    owner_record_read_masked_anywhere, same_file_super_glob, use_may_rebind_owner,
+    OwnerValueFlow, bool_field_assertion, helper_ignores_its_argument,
+    helper_tuple_projection_masks_kept_component, owner_field_value_flow,
+    owner_record_read_masked_anywhere, owner_tuple_component_read_masked_anywhere,
+    same_file_super_glob, use_may_rebind_owner,
 };
 pub(in crate::analysis) use pinned_shape::{
     withhold_pinned_shape_gap, withhold_result_collect_err_pin,
@@ -295,7 +299,8 @@ pub(in crate::analysis) use propagation_witness::{
     test_count_pins_pushed_collection, test_counts_pushed_collection_argument,
 };
 pub(in crate::analysis) use propagation_witness::{
-    changes_constant_owner_tail, constant_tail_change_witness, constant_tail_witness,
+    changes_computed_whole_body_tail, changes_constant_owner_tail,
+    changes_sibling_direct_return_tail_probe, constant_tail_change_witness, constant_tail_witness,
     early_return_literal_witness, fallible_literal_witness, format_tail_witness,
     result_map_witness,
 };
@@ -381,3 +386,7 @@ pub(in crate::analysis) use transitive_reach::{
 };
 
 pub(in crate::analysis) use targeted_calls::{TargetedCallShape, TargetedCallSyntax};
+
+pub(in crate::analysis) use call_identity::{call_sits_in_an_unsettled_macro, cfg_predicate};
+pub(in crate::analysis) use related_tests::call_text_spells_bare_free_call;
+pub(in crate::analysis) use related_tests::free_function_call_text;

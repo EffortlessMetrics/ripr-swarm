@@ -1,0 +1,25 @@
+{
+  "id": "20202-rust-wrapper-result-kept-apart-by-asserted-method",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/wrapper_result_kept_apart_by_asserted_method",
+  "vector": "asserted_method_on_a_wrapper_result_keeps_old_and_new_apart",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

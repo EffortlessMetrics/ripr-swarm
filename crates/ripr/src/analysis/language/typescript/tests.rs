@@ -558,6 +558,8 @@ fn bun_cross_language_finding_for_source_with_profile_and_confidence(
         line_text,
         &tests,
         profile,
+        Path::new("."),
+        Some(source),
     )
     .ok_or_else(|| "expected Bun cross-language finding".to_string())?;
     assert_bun_preview_row(&finding, &tests);
@@ -582,6 +584,8 @@ fn bun_markdown_cross_language_finding_for_source(source: &str) -> Result<Findin
         "    if self.0.resizable && !self.0.shared {",
         &tests,
         BUN_MARKDOWN_RESIZABLE_BRIDGE_PROFILE,
+        Path::new("."),
+        Some(source),
     )
     .ok_or_else(|| "expected Bun markdown cross-language finding".to_string())?;
     assert_bun_preview_row(&finding, &tests);
@@ -625,6 +629,78 @@ fn assert_evidence_lacks(finding: &Finding, unexpected_text: &str) {
             .all(|line| !line.contains(unexpected_text)),
         "unexpected evidence containing {unexpected_text:?}, got {:?}",
         finding.evidence
+    );
+}
+
+fn assert_legacy_bun_bridge_dto_present(finding: &Finding) {
+    assert_evidence_contains(finding, "typescript_bun_ub_bridge_hint:");
+    assert_evidence_contains(finding, "typescript_bun_ub_bridge_verdict:");
+    assert_evidence_contains(finding, "typescript_bun_ub_cross_language_grip:");
+}
+
+#[test]
+fn registered_edge_target_digest_tracks_external_test_body() -> Result<(), String> {
+    let source_a = r#"
+test("blob copies shared buffers", async () => {
+  const shared = new SharedArrayBuffer(4);
+  const blob = new Blob([new Uint8Array(shared)]);
+  const copied = new Uint8Array(await blob.arrayBuffer());
+  expect([...copied]).toEqual([0, 0, 0, 0]);
+});
+"#;
+    let source_b = source_a.replace("SharedArrayBuffer(4)", "SharedArrayBuffer(8)");
+    let finding_a = bun_cross_language_finding_for_source_with_confidence(
+        source_a,
+        TypeScriptBunBridgeConfidence::ConfiguredHint,
+    )?;
+    let finding_b = bun_cross_language_finding_for_source_with_confidence(
+        &source_b,
+        TypeScriptBunBridgeConfidence::ConfiguredHint,
+    )?;
+    assert_legacy_bun_bridge_dto_present(&finding_a);
+    assert_legacy_bun_bridge_dto_present(&finding_b);
+    let edge_a = registered_edge_evidence_values(&finding_a)
+        .into_iter()
+        .next()
+        .ok_or_else(|| "missing registered edge on finding_a".to_string())?;
+    let edge_b = registered_edge_evidence_values(&finding_b)
+        .into_iter()
+        .next()
+        .ok_or_else(|| "missing registered edge on finding_b".to_string())?;
+    if edge_a.target.subject_body_digest == edge_b.target.subject_body_digest {
+        return Err("expected target digest to change when external test body changes".to_string());
+    }
+    if edge_a.target.subject_body_digest
+        == "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    {
+        return Err("target digest must not be the empty-string hash".to_string());
+    }
+    if edge_a.currentness != crate::provider_contract::EdgeCurrentnessV1::PartialFacts {
+        return Err(format!("unexpected currentness: {:?}", edge_a.currentness));
+    }
+    Ok(())
+}
+
+fn assert_registered_edge_limitation_category(finding: &Finding, expected: &str) {
+    let edges = registered_edge_evidence_values(finding);
+    assert!(
+        !edges.is_empty(),
+        "expected registered edge evidence, got {:?}",
+        finding.evidence
+    );
+    assert!(
+        edges.iter().any(|edge| edge
+            .limitations
+            .first()
+            .is_some_and(|limit| limit.category == expected)),
+        "expected registered-edge category {expected:?}, got {:?}",
+        edges
+            .iter()
+            .filter_map(|edge| edge
+                .limitations
+                .first()
+                .map(|limit| limit.category.as_str()))
+            .collect::<Vec<_>>()
     );
 }
 
@@ -848,10 +924,8 @@ test("blob copies resizable buffers", async () => {
     assert_eq!(hint.verdict, TypeScriptBunBridgeVerdict::TsMissingShared);
     let finding = bun_cross_language_finding_for_source(source)?;
     assert_eq!(finding.class, ExposureClass::StaticUnknown);
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_bridge_verdict: ts_missing_shared missing_discriminators=shared_array_buffer",
-    );
+    assert_registered_edge_limitation_category(&finding, "ts_missing_shared");
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_eq!(
         missing_discriminator_values(&finding),
         ["shared_array_buffer"]
@@ -896,10 +970,8 @@ test("blob copies scalar view buffers", async () => {
     );
     let finding = bun_cross_language_finding_for_source(source)?;
     assert_eq!(finding.class, ExposureClass::StaticUnknown);
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_bridge_verdict: ts_missing_shared_and_resizable",
-    );
+    assert_registered_edge_limitation_category(&finding, "ts_missing_shared_and_resizable");
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_eq!(
         missing_discriminator_values(&finding),
         ["shared_array_buffer", "resizable_array_buffer"],
@@ -1063,15 +1135,11 @@ test("Blob copies ArrayBuffer-backed bytes", async () => {
         &finding,
         "typescript_bun_ub_advisory_fact: stable_byte_copy_oracle",
     );
+    assert_evidence_lacks(&finding, "cross_language_registered_edge_v1:");
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_evidence_contains(
         &finding,
-        "typescript_bun_ub_bridge_hint: confidence=configured_hint",
-    );
-    assert_evidence_contains(&finding, "rust_owner=Blob::from_js_without_defer_gc");
-    assert_evidence_contains(&finding, "rust_owner=copy_to_unshared");
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_bridge_verdict: ts_missing_resizable missing_discriminators=resizable_array_buffer action=route_cross_language_oracle_visibility_limitation",
+        "typescript_bun_ub_bridge_verdict: ts_missing_resizable",
     );
     assert_evidence_contains(
         &finding,
@@ -1128,14 +1196,8 @@ test("blob copies shared and resizable buffers", async () => {
         PathBuf::from(BUN_BLOB_ARRAY_BUFFER_TS_TEST_FILE)
     );
     assert!(finding.activation.missing_discriminators.is_empty());
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_cross_language_grip: state=rust_ungripped_ts_discriminated",
-    );
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_bridge_verdict: ts_discriminated missing_discriminators=none action=no_missing_bridge_discriminator",
-    );
+    assert_registered_edge_limitation_category(&finding, "ts_discriminated");
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_evidence_contains(&finding, "raw_evidence_ref: leg=rust_seam;");
     assert_evidence_contains(&finding, "raw_evidence_ref: leg=binding_edge;");
     assert_evidence_contains(&finding, "raw_evidence_ref: leg=boundary_discriminator;");
@@ -1202,14 +1264,8 @@ test("markdown accepts a resizable ArrayBuffer", () => {
         &finding,
         "typescript_bun_ub_advisory_fact: markdown_strong_oracle",
     );
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_cross_language_grip: state=rust_ungripped_ts_discriminated",
-    );
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_bridge_verdict: ts_discriminated missing_discriminators=none action=no_missing_bridge_discriminator suggested_test_file=not_applicable repair_packet_ready=false",
-    );
+    assert_registered_edge_limitation_category(&finding, "ts_discriminated");
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_evidence_contains(&finding, "gap_state: already_observed");
     assert_evidence_contains(&finding, "raw_evidence_ref: leg=rust_seam;");
     assert_evidence_contains(&finding, "raw_evidence_ref: leg=binding_edge;");
@@ -1264,10 +1320,8 @@ test("markdown smoke covers a resizable ArrayBuffer", () => {
         &finding,
         "unlock_condition: Connect the partial Bun markdown evidence to a strong markdown output oracle",
     );
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_bridge_verdict: ts_missing_external_oracle missing_discriminators=none action=route_cross_language_oracle_visibility_limitation suggested_test_file=not_applicable repair_packet_ready=false",
-    );
+    assert_registered_edge_limitation_category(&finding, "ts_missing_external_oracle");
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert!(
         finding
             .recommended_next_step
@@ -1298,10 +1352,8 @@ test("markdown string input has a strong oracle", () => {
         &finding,
         "missing_graph_legs: boundary_discriminator:resizable_array_buffer",
     );
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_bridge_verdict: ts_missing_resizable missing_discriminators=resizable_array_buffer action=route_cross_language_oracle_visibility_limitation suggested_test_file=not_applicable repair_packet_ready=false",
-    );
+    assert_registered_edge_limitation_category(&finding, "ts_missing_resizable");
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert!(
         finding
             .evidence
@@ -1354,14 +1406,8 @@ test("blob copies shared buffers", async () => {
     assert_evidence_contains(&finding, "raw_evidence_ref: leg=boundary_discriminator;");
     assert_evidence_contains(&finding, "raw_evidence_ref: leg=external_callsite;");
     assert_evidence_contains(&finding, "raw_evidence_ref: leg=external_oracle;");
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_cross_language_grip: state=rust_ungripped_ts_missing_discriminator",
-    );
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_bridge_verdict: ts_missing_resizable missing_discriminators=resizable_array_buffer action=route_cross_language_oracle_visibility_limitation suggested_test_file=test/js/web/fetch/blob.test.ts repair_packet_ready=false",
-    );
+    assert_registered_edge_limitation_category(&finding, "ts_missing_resizable");
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_evidence_contains(
         &finding,
         "typescript_bun_ub_test_placement: rank=1 suggested_test_file=test/js/web/fetch/blob.test.ts reason=\"existing Blob + ArrayBuffer integration tests live there; missing discriminator is resizable ArrayBuffer\"",
@@ -1401,18 +1447,10 @@ test("blob copies shared and resizable buffers", async () => {
         &finding,
         "actionability_category: cross_language_oracle_visibility_unresolved",
     );
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_bridge_hint: confidence=unknown",
-    );
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_cross_language_grip: state=bridge_unknown",
-    );
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_bridge_verdict: bridge_unknown missing_discriminators=none action=report_bridge_unknown_not_no_static_path suggested_test_file=not_applicable repair_packet_ready=false",
-    );
+    assert_evidence_contains(&finding, "cross_language_registered_edge_v1:");
+    assert_legacy_bun_bridge_dto_present(&finding);
+    assert_registered_edge_limitation_category(&finding, "bridge_unknown");
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_evidence_contains(&finding, "missing_graph_legs: binding_or_ffi_edge");
     assert_evidence_contains(
         &finding,
@@ -1461,14 +1499,8 @@ test("blob copies shared and resizable buffers through copy path", async () => {
         &finding,
         "rust_file=src/jsc/array_buffer.rs rust_owner=copy_to_unshared",
     );
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_cross_language_grip: state=rust_ungripped_ts_discriminated",
-    );
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_bridge_verdict: ts_discriminated missing_discriminators=none action=no_missing_bridge_discriminator",
-    );
+    assert_registered_edge_limitation_category(&finding, "ts_discriminated");
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_evidence_contains(
         &finding,
         "raw_evidence_ref: leg=binding_edge;file=src/jsc/array_buffer.rs;line=341;kind=configured_bridge;",
@@ -1538,14 +1570,8 @@ test("blob copies shared and resizable buffers through copy path", async () => {
     )?;
 
     assert!(matches!(finding.class, ExposureClass::StaticUnknown));
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_bridge_hint: confidence=unknown rust_file=src/jsc/array_buffer.rs rust_owner=copy_to_unshared",
-    );
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_cross_language_grip: state=bridge_unknown",
-    );
+    assert_evidence_contains(&finding, "cross_language_registered_edge_v1:");
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_evidence_contains(&finding, "missing_graph_legs: binding_or_ffi_edge");
     assert_evidence_lacks(&finding, "raw_evidence_ref: leg=binding_edge;");
     assert_evidence_contains(&finding, "suggested_test_file=not_applicable");
@@ -1565,14 +1591,8 @@ test("mentions growable buffers without Blob observer", () => {
     assert!(matches!(finding.class, ExposureClass::StaticUnknown));
     assert_eq!(finding.stop_reasons, vec![StopReason::StaticProbeUnknown]);
     assert!(finding.activation.missing_discriminators.is_empty());
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_cross_language_grip: state=ts_mention_not_observer",
-    );
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_bridge_verdict: ts_mention_not_observer missing_discriminators=none action=do_not_credit_token_mention",
-    );
+    assert_registered_edge_limitation_category(&finding, "ts_mention_not_observer");
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_evidence_contains(
         &finding,
         "missing_graph_legs: external_callsite:view_backed_blob_input, external_oracle:stable_byte_copy",
@@ -1608,14 +1628,8 @@ test("blob records shared and growable inputs without byte oracle", () => {
         &finding,
         "repair_route: analysis/cross-language-oracle-visibility",
     );
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_cross_language_grip: state=rust_ungripped_ts_missing_external_oracle",
-    );
-    assert_evidence_contains(
-        &finding,
-        "typescript_bun_ub_bridge_verdict: ts_missing_external_oracle missing_discriminators=none action=route_cross_language_oracle_visibility_limitation suggested_test_file=not_applicable repair_packet_ready=false",
-    );
+    assert_registered_edge_limitation_category(&finding, "ts_missing_external_oracle");
+    assert_legacy_bun_bridge_dto_present(&finding);
     assert_evidence_contains(
         &finding,
         "missing_graph_legs: external_oracle:stable_byte_copy",
@@ -4299,6 +4313,232 @@ fn typescript_preview_weak_oracle_guidance_names_smoke_exact_value_shape() -> Re
         recommended.contains("replace or augment the smoke-only assertion")
             && recommended.contains("no actionable repair packet is emitted"),
         "expected smoke-only advisory recommendation, got {recommended:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn error_payload_whose_callback_runs_another_function_names_the_mismatch() -> Result<(), String> {
+    let owner = test_owner("parse", "index.js");
+    let test = TypeScriptTest {
+        name: "parse lowercases and strict rejects empty".to_string(),
+        local_name: "parse lowercases and strict rejects empty".to_string(),
+        file: PathBuf::from("test/index.test.js"),
+        line: 6,
+        body_text: concat!(
+            "test('parse lowercases and strict rejects empty', () => {\n",
+            "  assert.strictEqual(parse('Text/HTML'), 'text/html')\n",
+            "  assert.throws(() => parseStrict(''), { message: 'invalid media type' })\n",
+            "})"
+        )
+        .to_string(),
+        imports_in_file: ["parse", "parseStrict"]
+            .map(|name| TypeScriptImport {
+                source: "../index.js".to_string(),
+                imported: Some(name.to_string()),
+                local: name.to_string(),
+                namespace: false,
+            })
+            .to_vec()
+            .into(),
+        ..fixture_with_assertions(vec![
+            TypeScriptAssertion {
+                matcher: "strictEqual".to_string(),
+                argument_count: 2,
+                line: 7,
+                oracle_kind: OracleKind::ExactValue,
+                oracle_strength: OracleStrength::Strong,
+                mock_payload: None,
+                error_payload: None,
+                observed_start: None,
+                observed_expression: Some("parse('Text/HTML')".to_string()),
+                expected_value_or_variant: Some("'text/html'".to_string()),
+                has_dynamic_matcher_arg: false,
+                dynamic_expected_text: None,
+                oracle_confidence: OracleConfidence::High,
+                rendered_call: Some(
+                    "assert.strictEqual(parse('Text/HTML'), 'text/html')".to_string(),
+                ),
+                loose_number_expected: false,
+                loose_literal_pin: false,
+                expected_object_const: None,
+                compares_reference_identity: false,
+            },
+            TypeScriptAssertion {
+                matcher: "throws".to_string(),
+                argument_count: 2,
+                line: 8,
+                oracle_kind: OracleKind::ExactErrorVariant,
+                oracle_strength: OracleStrength::Strong,
+                mock_payload: None,
+                error_payload: Some(TypeScriptErrorPayload {
+                    expected: "{ message: 'invalid media type' }".to_string(),
+                    kind: TypeScriptErrorPayloadKind::ThrowsLiteral,
+                }),
+                observed_start: None,
+                observed_expression: Some("() => parseStrict('')".to_string()),
+                expected_value_or_variant: Some("{ message: 'invalid media type' }".to_string()),
+                has_dynamic_matcher_arg: false,
+                dynamic_expected_text: None,
+                oracle_confidence: OracleConfidence::High,
+                rendered_call: Some(
+                    "assert.throws(() => parseStrict(''), { message: 'invalid media type' })"
+                        .to_string(),
+                ),
+                loose_number_expected: false,
+                loose_literal_pin: false,
+                expected_object_const: None,
+                compares_reference_identity: false,
+            },
+        ])
+    };
+    let finding = classify_change(
+        Path::new("index.js"),
+        5,
+        "  throw new TypeError('invalid media-type');",
+        &[owner],
+        &[test],
+        None,
+        &ReExportIndex::empty(),
+        None,
+    )
+    .ok_or_else(|| "expected TypeScript preview finding".to_string())?;
+
+    assert!(matches!(finding.class, ExposureClass::WeaklyExposed));
+    assert_eq!(
+        finding.related_tests[0].oracle_kind,
+        OracleKind::ExactErrorVariant
+    );
+    assert!(
+        finding
+            .missing
+            .iter()
+            .any(|line| line.contains("callback does not call the edited function")),
+        "expected callback-mismatch missing summary, got {:?}",
+        finding.missing
+    );
+    let recommended = finding
+        .recommended_next_step
+        .as_deref()
+        .ok_or_else(|| "expected recommended next step".to_string())?;
+    assert!(
+        recommended.contains("callback does not call the edited function `parse`")
+            && recommended.contains("assert the thrown error of a call of `parse`"),
+        "expected callback-mismatch recommendation, got {recommended:?}"
+    );
+    assert!(
+        !recommended.contains("pass the exact expected error as the second argument"),
+        "should not reuse unpinned-payload advice: {recommended:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn unresolved_multiline_payload_local_downgrades_without_callback_mismatch_advice()
+-> Result<(), String> {
+    let owner = test_owner("parse", "index.js");
+    let test = TypeScriptTest {
+        name: "multiline callback binding".to_string(),
+        local_name: "multiline callback binding".to_string(),
+        file: PathBuf::from("test/index.test.js"),
+        line: 4,
+        body_text: concat!(
+            "test('multiline callback binding', () => {\n",
+            "  assert.strictEqual(parse('Text/HTML'), 'text/html')\n",
+            "  const bad = () =>\n",
+            "    parse('')\n",
+            "  assert.throws(bad, { message: 'invalid media type' })\n",
+            "})",
+        )
+        .to_string(),
+        imports_in_file: vec![TypeScriptImport {
+            source: "../index.js".to_string(),
+            imported: Some("parse".to_string()),
+            local: "parse".to_string(),
+            namespace: false,
+        }]
+        .into(),
+        ..fixture_with_assertions(vec![
+            TypeScriptAssertion {
+                matcher: "strictEqual".to_string(),
+                argument_count: 2,
+                line: 5,
+                oracle_kind: OracleKind::ExactValue,
+                oracle_strength: OracleStrength::Strong,
+                mock_payload: None,
+                error_payload: None,
+                observed_start: None,
+                observed_expression: Some("parse('Text/HTML')".to_string()),
+                expected_value_or_variant: Some("'text/html'".to_string()),
+                has_dynamic_matcher_arg: false,
+                dynamic_expected_text: None,
+                oracle_confidence: OracleConfidence::High,
+                rendered_call: None,
+                loose_number_expected: false,
+                loose_literal_pin: false,
+                expected_object_const: None,
+                compares_reference_identity: false,
+            },
+            TypeScriptAssertion {
+                matcher: "throws".to_string(),
+                argument_count: 2,
+                line: 8,
+                oracle_kind: OracleKind::ExactErrorVariant,
+                oracle_strength: OracleStrength::Strong,
+                mock_payload: None,
+                error_payload: Some(TypeScriptErrorPayload {
+                    expected: "{ message: 'invalid media type' }".to_string(),
+                    kind: TypeScriptErrorPayloadKind::ThrowsLiteral,
+                }),
+                observed_start: None,
+                observed_expression: Some("bad".to_string()),
+                expected_value_or_variant: Some("{ message: 'invalid media type' }".to_string()),
+                has_dynamic_matcher_arg: false,
+                dynamic_expected_text: None,
+                oracle_confidence: OracleConfidence::High,
+                rendered_call: None,
+                loose_number_expected: false,
+                loose_literal_pin: false,
+                expected_object_const: None,
+                compares_reference_identity: false,
+            },
+        ])
+    };
+    let finding = classify_change(
+        Path::new("index.js"),
+        5,
+        "  throw new TypeError('invalid media-type');",
+        &[owner],
+        &[test],
+        None,
+        &ReExportIndex::empty(),
+        None,
+    )
+    .ok_or_else(|| "expected TypeScript preview finding".to_string())?;
+
+    assert_eq!(
+        finding.related_tests[0].oracle_kind,
+        OracleKind::ExactErrorVariant
+    );
+    assert_eq!(
+        finding.related_tests[0].oracle_strength,
+        OracleStrength::Strong
+    );
+    assert!(
+        finding
+            .missing
+            .iter()
+            .all(|line| !line.contains("callback does not call the edited function")),
+        "unresolved multiline local must not get callback-mismatch advice: {:?}",
+        finding.missing
+    );
+    let recommended = finding
+        .recommended_next_step
+        .as_deref()
+        .ok_or_else(|| "expected recommended next step".to_string())?;
+    assert!(
+        !recommended.contains("callback does not call the edited function `parse`"),
+        "unresolved multiline local must not get callback-mismatch recommendation: {recommended:?}"
     );
     Ok(())
 }
@@ -22492,6 +22732,7 @@ mod local_helper_credit_tests;
 mod lookup_table_tests;
 mod loop_count_tests;
 mod loop_declared_tests;
+mod loop_scale_tests;
 mod match_object_tests;
 mod mocha_hook_owner_tests;
 mod mock_call_count_tests;
@@ -22520,6 +22761,7 @@ mod plain_class_entry_tests;
 mod playwright_fixture_tests;
 mod playwright_unit_tests;
 mod private_method_owner_tests;
+mod private_value_alias_tests;
 mod push_length_tests;
 mod reexport_chain_tests;
 mod registration_binding_tests;

@@ -4731,7 +4731,7 @@ fn default_text_plain_words_cover_only_the_fixed_forms() {
         super::evidence_lines::plain_default_missing(
             "No exact error variant discriminator was detected"
         ),
-        "No assertion on the exact error variant was detected"
+        "No assertion of the exact error variant was detected"
     );
     assert_eq!(
         super::evidence_lines::plain_default_missing("Missing check value: 100"),

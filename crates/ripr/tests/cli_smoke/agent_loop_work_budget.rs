@@ -92,10 +92,13 @@ const COLD_CHECK: ((u64, u64), (u64, u64)) = ((75, 186), (75, 191));
 /// Measured 133 / 137. The warm cache saves parses; a step that stops reusing
 /// it climbs back to the cold count and is also caught by the relation test.
 const WARM_CHECK: ((u64, u64), (u64, u64)) = ((67, 166), (67, 171));
-/// Measured 91 / 95.
-const EXPLAIN: ((u64, u64), (u64, u64)) = ((46, 114), (46, 119));
-/// Measured 92 / 96.
-const CONTEXT: ((u64, u64), (u64, u64)) = ((46, 115), (46, 120));
+/// Measured 91 / 95. History-sync join, 2026-12-25: 112 / 120 here against
+/// 102 / 108 on main 48b0ff0376. The imported identity readers parse about a
+/// dozen more fragments per gap, so the syntax ceiling moves from 119 to 125.
+const EXPLAIN: ((u64, u64), (u64, u64)) = ((46, 114), (46, 125));
+/// Measured 92 / 96. History-sync join: 113 / 121 here against 103 / 109 on
+/// main, so the syntax ceiling moves from 120 to 126.
+const CONTEXT: ((u64, u64), (u64, u64)) = ((46, 115), (46, 126));
 /// Measured 8 / 8.
 const AGENT_CARD: ((u64, u64), (u64, u64)) = ((4, 12), (4, 12));
 /// Measured 2 / 2. A per-seam or per-test reparse multiplies it.

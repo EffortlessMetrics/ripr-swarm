@@ -441,6 +441,17 @@ Updated:
 ## Pending — rust_returned_error_drop_exit (35)
 
 Reason:
+RIPR-SPEC-0122: default human digest plain-words the error-path missing entry (no exact error variant assertion); JSON and human-full keep the classifier wording
+
+Command:
+`cargo xtask goldens bless rust_returned_error_drop_exit --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — rust_returned_error_drop_exit (36)
+
+Reason:
 RIPR-SPEC-0001: an assertion that holds the changed function's own value supplies the oracle identity again, as before the public history sync (#17712)
 
 Command:

@@ -29,7 +29,7 @@ Start here:
     contains a `return`, `?` or nested macro that may leave the test before the comparison
   Gap ID (for scripts): gap:rust:src/lib.rs:total:error_variant:error_path:let_d=digit_c
   Changed behavior: let d = digit(c)?;
-  Missing check (1 of 2): No assertion on the exact error variant was detected
+  Missing check (1 of 2): No assertion of the exact error variant was detected
   Related test: tests/api.rs:8 bad_digit_is_rejected (assertion inert: this test's assertion has a shape that can keep it from running as a standard check here)
   Next step: ripr did not credit the `assert_eq!` in bad_digit_is_rejected at tests/api.rs:9; the
     "not credited" note says why. That shape can keep the assertion from checking the change, so

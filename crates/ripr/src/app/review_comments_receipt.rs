@@ -9,7 +9,8 @@ use crate::output::review_comments_receipt::{
     REVIEW_GUIDANCE_BUDGET_PARTIAL_LIMITATION_CATEGORY, REVIEW_GUIDANCE_BUDGET_PARTIAL_NON_CLAIM,
     REVIEW_GUIDANCE_INDEX_RECOMPUTE_LIMITATION_CATEGORY, REVIEW_GUIDANCE_INDEX_RECOMPUTE_NON_CLAIM,
     REVIEW_GUIDANCE_INDEX_RECOMPUTE_REPAIR_ROUTE, REVIEW_GUIDANCE_OVERSIZED_LIMITATION_CATEGORY,
-    ReviewCommentsPhaseEvidence, ReviewCommentsReceiptLimitation, ReviewCommentsRunReceipt,
+    ReviewCommentsPhaseEvidence, ReviewCommentsPhaseTiming, ReviewCommentsReceiptLimitation,
+    ReviewCommentsRunReceipt, ReviewCommentsStepTiming,
     WORKTREE_DIFFERS_FROM_HEAD_LIMITATION_CATEGORY, WORKTREE_DIFFERS_FROM_HEAD_NON_CLAIM,
     WORKTREE_HEAD_UNVERIFIED_LIMITATION_CATEGORY, WORKTREE_HEAD_UNVERIFIED_NON_CLAIM,
 };
@@ -24,8 +25,11 @@ use std::time::{Duration, Instant};
 /// Mutable review-comments run receipt with lifecycle orchestration.
 pub(crate) struct ReviewCommentsReceiptRun {
     receipt: ReviewCommentsRunReceipt,
-    /// Wall-clock start of the active phase; never serialized.
-    phase_started: Option<Instant>,
+    phase_started: Instant,
+    step_started: Option<Instant>,
+    current_step: Option<String>,
+    current_steps: Vec<ReviewCommentsStepTiming>,
+    phase_open: bool,
     /// Shell-ready absolute `--root` for the timeout recovery command. The
     /// receipt's `root_identity` is a normalized identity, not a replayable
     /// argument, so the analyzed directory is kept separately.
@@ -87,6 +91,13 @@ impl ReviewCommentsReceiptRun {
             &crate::agent::loop_commands::bound_root(&root.display().to_string()),
         );
         Self {
+            // The phase clock starts with the revision probes, which spend
+            // the same budget the timeout receipt reports (#13992 review).
+            phase_started: resolve_started,
+            step_started: None,
+            current_step: None,
+            current_steps: Vec::new(),
+            phase_open: true,
             recovery_root,
             receipt: ReviewCommentsRunReceipt {
                 schema_version: REVIEW_COMMENTS_RECEIPT_SCHEMA_VERSION,
@@ -103,6 +114,8 @@ impl ReviewCommentsReceiptRun {
                 active_phase: Some("input_validation".to_string()),
                 active_step: None,
                 canonical_analysis_evaluated_seams: None,
+                phase_timings: Vec::new(),
+                phase_timings_measured_through_unix_ms: None,
                 completed_artifacts: Vec::new(),
                 missing_artifacts: expected_artifacts.to_vec(),
                 reusable_cache_identity,
@@ -113,17 +126,47 @@ impl ReviewCommentsReceiptRun {
                 ],
                 atomic_write_status: "not_written",
             },
-            phase_started: Some(Instant::now()),
         }
+    }
+
+    fn close_step(&mut self, completed: bool) {
+        // Timing tracks the step internally so terminal receipts keep naming
+        // the active pass in `active_step` (its pre-existing contract).
+        let Some(step) = self.current_step.take() else {
+            self.step_started = None;
+            return;
+        };
+        let elapsed_ms = self.step_started.take().map(elapsed_ms).unwrap_or(0);
+        self.current_steps.push(ReviewCommentsStepTiming {
+            step,
+            elapsed_ms,
+            completed,
+        });
+    }
+
+    fn close_phase(&mut self, phase: &str, completed: bool) {
+        if !self.phase_open {
+            return;
+        }
+        self.close_step(completed);
+        self.receipt.phase_timings.push(ReviewCommentsPhaseTiming {
+            phase: phase.to_string(),
+            elapsed_ms: elapsed_ms(self.phase_started),
+            completed,
+            steps: std::mem::take(&mut self.current_steps),
+        });
+        self.phase_started = Instant::now();
+        self.phase_open = completed;
     }
 
     pub(crate) fn phase(&mut self, completed: &str, active: &str) {
         self.finish_phase(completed, false, None, "complete", None);
+        self.close_phase(completed, true);
+        self.phase_open = true;
         self.receipt.last_completed_phase = Some(completed.to_string());
         self.receipt.active_phase = Some(active.to_string());
         self.receipt.active_step = None;
         self.receipt.canonical_analysis_evaluated_seams = None;
-        self.phase_started = Some(Instant::now());
     }
 
     /// Records how many seams `canonical_analysis` had classified when the
@@ -134,13 +177,22 @@ impl ReviewCommentsReceiptRun {
 
     /// Names the pass now running inside the active phase.
     pub(crate) fn step(&mut self, active_step: &str) {
+        self.close_step(true);
         self.receipt.active_step = Some(active_step.to_string());
+        self.current_step = Some(active_step.to_string());
+        self.step_started = Some(Instant::now());
     }
 
     pub(crate) fn complete(&mut self, artifacts: &[String]) {
         if let Some(active) = self.receipt.active_phase.clone() {
             self.finish_phase(&active, false, Some(artifacts.len()), "complete", None);
         }
+        let active_phase = self
+            .receipt
+            .active_phase
+            .clone()
+            .unwrap_or_else(|| "artifact_io".to_string());
+        self.close_phase(&active_phase, true);
         self.receipt.status = "complete";
         self.receipt.last_completed_phase = Some("artifact_io".to_string());
         self.receipt.active_phase = None;
@@ -148,7 +200,6 @@ impl ReviewCommentsReceiptRun {
         self.receipt.canonical_analysis_evaluated_seams = None;
         self.receipt.completed_artifacts = artifacts.to_vec();
         self.receipt.missing_artifacts.clear();
-        self.phase_started = None;
     }
 
     fn finish_phase(
@@ -159,10 +210,9 @@ impl ReviewCommentsReceiptRun {
         stop_reason: &str,
         input_identity_digest: Option<String>,
     ) {
-        let duration_ms = self
-            .phase_started
-            .map(|started| started.elapsed().as_millis() as u64)
-            .unwrap_or_default();
+        // One clock for both records: `close_phase` restarts it, so the
+        // evidence row is taken first.
+        let duration_ms = elapsed_ms(self.phase_started);
         self.receipt
             .phase_evidence
             .push(ReviewCommentsPhaseEvidence {
@@ -204,6 +254,7 @@ impl ReviewCommentsReceiptRun {
     }
 
     pub fn limited_timeout(&mut self, active_phase: &str) {
+        self.close_phase(active_phase, false);
         let repair_route = self.timeout_repair_route(active_phase);
         self.receipt.status = "limited_timeout";
         self.receipt.active_phase = Some(active_phase.to_string());
@@ -304,6 +355,7 @@ impl ReviewCommentsReceiptRun {
     }
 
     pub fn failed(&mut self, active_phase: &str, category: &str, error: &str) {
+        self.close_phase(active_phase, false);
         self.receipt.status = "failed";
         self.receipt.active_phase = Some(active_phase.to_string());
         let repair_route = if error.trim().is_empty() {
@@ -348,6 +400,7 @@ impl ReviewCommentsReceiptRun {
     }
 
     pub fn oversized(&mut self, active_phase: &str, error: &str) {
+        self.close_phase(active_phase, false);
         self.receipt.status = "failed";
         self.receipt.active_phase = Some(active_phase.to_string());
         let repair_route = if error.trim().is_empty() {
@@ -374,6 +427,40 @@ impl ReviewCommentsReceiptRun {
         self.receipt.non_claims.push("no all-clear".to_string());
     }
 
+    /// The receipt as written now. An `in_progress` checkpoint also carries
+    /// the open phase and step as `completed: false` rows measured through
+    /// this instant (#1604 review): a producer terminated before its cooperative
+    /// timeout handler runs never reaches `close_phase`, so without them the
+    /// last sidecar could not say where the remaining budget went.
+    fn checkpoint(&self) -> ReviewCommentsRunReceipt {
+        let mut snapshot = self.receipt.clone();
+        if snapshot.status != "in_progress" || !self.phase_open {
+            return snapshot;
+        }
+        let Some(phase) = snapshot.active_phase.clone() else {
+            return snapshot;
+        };
+        let mut steps = self.current_steps.clone();
+        if let (Some(step), Some(started)) = (&self.current_step, self.step_started) {
+            steps.push(ReviewCommentsStepTiming {
+                step: step.clone(),
+                elapsed_ms: elapsed_ms(started),
+                completed: false,
+            });
+        }
+        snapshot.phase_timings.push(ReviewCommentsPhaseTiming {
+            phase,
+            elapsed_ms: elapsed_ms(self.phase_started),
+            completed: false,
+            steps,
+        });
+        snapshot.phase_timings_measured_through_unix_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()
+            .map(|since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX));
+        snapshot
+    }
+
     pub(crate) fn write_atomic(&mut self, path: &Path) -> Result<(), String> {
         let parent = path
             .parent()
@@ -385,7 +472,7 @@ impl ReviewCommentsReceiptRun {
             .map_err(|err| format!("review-comments receipt output refused: {err}; check that the path exists and is writable, then rerun"))?;
 
         let temp_path = atomic_temp_path(path);
-        let mut committed = self.receipt.clone();
+        let mut committed = self.checkpoint();
         committed.atomic_write_status = "committed";
         let json = serde_json::to_vec_pretty(&committed)
             .map_err(|err| format!("serialize review-comments receipt failed: {err}; this is a ripr bug, report it with the command you ran"))?;
@@ -429,6 +516,10 @@ impl ReviewCommentsReceiptRun {
     pub(crate) fn path_for_output(output: &Path) -> PathBuf {
         output.with_file_name("run-receipt.json")
     }
+}
+
+fn elapsed_ms(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
 pub(crate) fn reusable_cache_identity(root: &str, base: &str, head: &str) -> String {

@@ -207,11 +207,21 @@ Updated:
 ## Pending — manual_let_else_pairing (19)
 
 Reason:
-RIPR-SPEC-0001: history-sync join; the imported boundary rule reports an unresolved operand as infection_unknown, no credit on either side (#17712)
+RIPR-SPEC-0197: a bare assert! in the helper's for loop takes the predicate run-context gate (#19988); three predicate findings lose the weak oracle, classes and next steps unchanged
 
 Command:
 `cargo xtask goldens bless manual_let_else_pairing --reason "..."`
 
 Updated:
 - `expected/check.json`
-- `expected/human.txt`
+
+## Pending — manual_let_else_pairing (20)
+
+Reason:
+RIPR-SPEC-0197: joined reading after main's guarded bare assert rule (#20110)
+
+Command:
+`cargo xtask goldens bless manual_let_else_pairing --reason "..."`
+
+Updated:
+- `expected/check.json`

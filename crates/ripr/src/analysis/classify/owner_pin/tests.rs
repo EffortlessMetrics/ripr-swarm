@@ -16162,6 +16162,7 @@ fn empty_macro_candidate_fast_path_matches_full_scan_and_is_memoized() -> Result
             "{:?}",
             full.context_ambiguities(
                 reference_test,
+                reference_index.files().get(&reference_test.file).as_ref(),
                 reference_test.start_line + 1,
                 &reference_index,
                 None,
@@ -16171,7 +16172,13 @@ fn empty_macro_candidate_fast_path_matches_full_scan_and_is_memoized() -> Result
             assert_eq!(
                 format!(
                     "{:?}",
-                    fast.context_ambiguities(test, test.start_line + 1, &index, None)
+                    fast.context_ambiguities(
+                        test,
+                        index.files().get(&test.file).as_ref(),
+                        test.start_line + 1,
+                        &index,
+                        None
+                    )
                 ),
                 expected,
                 "{label}"
@@ -16205,10 +16212,22 @@ fn empty_macro_candidate_fast_path_refuses_withheld_and_invalidates_on_index_cha
     let first_test = first.tests().iter().next().ok_or("first test")?;
     let second_test = second.tests().iter().next().ok_or("second test")?;
     syntax
-        .context_ambiguities(first_test, first_test.start_line + 1, &first, None)
+        .context_ambiguities(
+            first_test,
+            first.files().get(&first_test.file).as_ref(),
+            first_test.start_line + 1,
+            &first,
+            None,
+        )
         .map_err(|e| format!("{e:?}"))?;
     let second_result = syntax
-        .context_ambiguities(second_test, second_test.start_line + 1, &second, None)
+        .context_ambiguities(
+            second_test,
+            second.files().get(&second_test.file).as_ref(),
+            second_test.start_line + 1,
+            &second,
+            None,
+        )
         .map_err(|e| format!("{e:?}"))?;
     assert!(
         second_result.contains("assert_eq"),
@@ -16223,7 +16242,13 @@ fn empty_macro_candidate_fast_path_refuses_withheld_and_invalidates_on_index_cha
     );
     let warmed = OwnerPinSyntax::default();
     warmed
-        .context_ambiguities(first_test, first_test.start_line + 1, &first, None)
+        .context_ambiguities(
+            first_test,
+            first.files().get(&first_test.file).as_ref(),
+            first_test.start_line + 1,
+            &first,
+            None,
+        )
         .map_err(|e| format!("{e:?}"))?;
     let replacement = WithheldMacroBindings {
         any_name: true,
@@ -16231,7 +16256,13 @@ fn empty_macro_candidate_fast_path_refuses_withheld_and_invalidates_on_index_cha
     };
     let withheld = warmed.with_withheld(replacement);
     let result = withheld
-        .context_ambiguities(first_test, first_test.start_line + 1, &first, None)
+        .context_ambiguities(
+            first_test,
+            first.files().get(&first_test.file).as_ref(),
+            first_test.start_line + 1,
+            &first,
+            None,
+        )
         .map_err(|e| format!("{e:?}"))?;
     let reference = OwnerPinSyntax {
         withheld: withheld.withheld.clone(),
@@ -16240,7 +16271,13 @@ fn empty_macro_candidate_fast_path_refuses_withheld_and_invalidates_on_index_cha
     assert_eq!(
         result,
         reference
-            .context_ambiguities(first_test, first_test.start_line + 1, &first, None)
+            .context_ambiguities(
+                first_test,
+                first.files().get(&first_test.file).as_ref(),
+                first_test.start_line + 1,
+                &first,
+                None
+            )
             .map_err(|e| format!("{e:?}"))?
     );
     assert!(
@@ -16274,13 +16311,25 @@ fn empty_macro_candidate_cold_and_warm_inventory_cost() -> Result<(), String> {
         let syntax = OwnerPinSyntax::default();
         let start = std::time::Instant::now();
         syntax
-            .context_ambiguities(test, test.start_line + 1, &index, None)
+            .context_ambiguities(
+                test,
+                index.files().get(&test.file).as_ref(),
+                test.start_line + 1,
+                &index,
+                None,
+            )
             .map_err(|e| format!("{e:?}"))?;
         let cold = start.elapsed();
         let start = std::time::Instant::now();
         for _ in 0..100 {
             syntax
-                .context_ambiguities(test, test.start_line + 1, &index, None)
+                .context_ambiguities(
+                    test,
+                    index.files().get(&test.file).as_ref(),
+                    test.start_line + 1,
+                    &index,
+                    None,
+                )
                 .map_err(|e| format!("{e:?}"))?;
         }
         let warm = start.elapsed();

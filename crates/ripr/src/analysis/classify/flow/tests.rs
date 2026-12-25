@@ -877,6 +877,241 @@ fn predicate_that_is_the_owner_tail_flows_to_the_returned_value() {
     assert_eq!(sinks[0].line, 2);
 }
 
+/// #16006 item 1: a comparison in a returned tuple tail reaches the tuple
+/// return sink, including an explicit `return` of the same shape.
+#[test]
+fn predicate_in_a_returned_tuple_tail_reaches_the_tuple_return() {
+    let body = "pub fn pair(a: i32) -> (i32, bool) {\n    (a, a >= 0)\n}";
+    let owner = tail_owner(body);
+    let mut pair_probe = probe(ProbeFamily::Predicate, "a >= 0", 2);
+    pair_probe.before = Some("a > 0".to_string());
+    pair_probe.owner = Some(owner.id.clone());
+    pair_probe.location.file = owner.file.clone();
+
+    let sinks = local_flow_sinks(&pair_probe, Some(&owner));
+    assert_eq!(sinks.len(), 1, "{sinks:?}");
+    assert_eq!(sinks[0].kind, FlowSinkKind::ReturnValue);
+    assert_eq!(sinks[0].text, "(a, a >= 0)");
+    assert_eq!(sinks[0].line, 2);
+
+    let return_body = "pub fn pair(a: i32) -> (i32, bool) {\n    return (a, a >= 0);\n}";
+    let return_owner = tail_owner(return_body);
+    let mut return_probe = probe(ProbeFamily::Predicate, "a >= 0", 2);
+    return_probe.before = Some("a > 0".to_string());
+    return_probe.owner = Some(return_owner.id.clone());
+    return_probe.location.file = return_owner.file.clone();
+    let return_sinks = local_flow_sinks(&return_probe, Some(&return_owner));
+    assert_eq!(return_sinks.len(), 1, "{return_sinks:?}");
+    assert_eq!(return_sinks[0].kind, FlowSinkKind::ReturnValue);
+    assert_eq!(return_sinks[0].text, "(a, a >= 0)");
+}
+
+/// Scalar and tuple dead-let are syntactic: `a == b` is treated like other bare
+/// comparisons (no proof that `PartialEq::eq` is primitive or side-effect free).
+#[test]
+fn dead_let_tuple_path_equality_dead_binds_before_later_return() {
+    let body = "pub fn score(a: u32, b: u32) -> u32 {\n    let _ = (a == b, 0);\n    a\n}";
+    let owner = tail_owner(body);
+    let probe = probe(ProbeFamily::Predicate, "a == b", 2);
+    let sinks = local_flow_sinks(&probe, Some(&owner));
+    assert!(
+        !sinks.is_empty() && sinks.iter().all(|sink| sink.kind == FlowSinkKind::Unknown),
+        "unread tuple `let` dead-binds the comparison syntactically: {sinks:?}"
+    );
+}
+
+#[test]
+fn dead_let_tuple_with_mutating_operand_does_not_suppress_the_later_return() {
+    let body = "pub fn drain(values: &mut Vec<i32>, expected: i32, tag: bool) -> (Vec<i32>, bool) {\n    let _ = (values.pop() == expected, tag);\n    (values.clone(), tag)\n}";
+    let owner = tail_owner(body);
+    let mut probe = probe(ProbeFamily::Predicate, "values.pop() == expected", 2);
+    probe.before = Some("values.last().copied() == expected".to_string());
+    probe.owner = Some(owner.id.clone());
+    probe.location.file = owner.file.clone();
+    let sinks = local_flow_sinks(&probe, Some(&owner));
+    assert!(
+        !sinks.iter().any(|sink| sink.kind == FlowSinkKind::Unknown),
+        "side-effecting tuple field must not dead-let suppress propagation: {sinks:?}"
+    );
+    assert!(
+        sinks.iter().any(|sink| {
+            sink.kind == FlowSinkKind::ReturnValue
+                && sink.line == 3
+                && sink.text.contains("values.clone()")
+        }),
+        "mutating operand must flow to the later owner return: {sinks:?}"
+    );
+}
+
+#[test]
+fn predicate_tuple_component_index_identifies_the_changed_field() {
+    let body = "pub fn pair(a: i32) -> (i32, bool) {\n    (a, a >= 0)\n}";
+    let owner = tail_owner(body);
+    let mut probe = probe(ProbeFamily::Predicate, "a >= 0", 2);
+    probe.before = Some("a > 0".to_string());
+    probe.owner = Some(owner.id.clone());
+    probe.location.file = owner.file.clone();
+    assert_eq!(
+        super::returned_tuple_holding_predicate(&probe, Some(&owner))
+            .map(|returned| returned.component_index),
+        Some(1)
+    );
+}
+
+/// The sink and the component index accept and refuse the same tuples.
+#[test]
+fn predicate_tuple_sink_and_component_index_agree() {
+    for (body, line, index) in [
+        (
+            "pub fn pair(a: i32) -> (i32, bool) {\n    (a, a >= 0)\n}",
+            2,
+            Some(1),
+        ),
+        (
+            "pub fn pair(a: i32) -> (i32, bool) {\n    return (a, a >= 0);\n}",
+            2,
+            Some(1),
+        ),
+        // The tuple spans lines.
+        (
+            "pub fn pair(a: i32) -> (i32, bool) {\n    (a, a >= 0,\n    )\n}",
+            2,
+            None,
+        ),
+        // One field, and a field count the return type does not declare.
+        (
+            "pub fn pair(a: i32) -> (bool,) {\n    (a >= 0,)\n}",
+            2,
+            None,
+        ),
+        (
+            "pub fn pair(a: i32) -> (i32, bool) {\n    (a, a >= 0, 0u8)\n}",
+            2,
+            None,
+        ),
+    ] {
+        let owner = tail_owner(body);
+        let mut probe = probe(ProbeFamily::Predicate, "a >= 0", line);
+        probe.before = Some("a > 0".to_string());
+        probe.owner = Some(owner.id.clone());
+        probe.location.file = owner.file.clone();
+        assert_eq!(
+            super::returned_tuple_holding_predicate(&probe, Some(&owner))
+                .map(|returned| returned.component_index),
+            index,
+            "{body}"
+        );
+        assert_eq!(
+            super::predicate_in_returned_tuple_tail(&probe, Some(&owner)).is_some(),
+            index.is_some(),
+            "{body}"
+        );
+    }
+}
+
+/// A tuple every call returns is told from one a call may bypass, whether
+/// the other exit is on an earlier line or on the tuple's own.
+#[test]
+fn a_returned_tuple_a_call_may_bypass_is_told_apart() {
+    for (statements, line, bypassed) in [
+        ("    (a, a >= 0)", 2, false),
+        ("    return (a, a >= 0);", 2, false),
+        (
+            "    let f = || { return 3; }; let _ = f();\n    (a, a >= 0)",
+            3,
+            false,
+        ),
+        (
+            "    if a < 0 { return (a, false); }\n    (a, a >= 0)",
+            3,
+            true,
+        ),
+        ("    if a <= 0 { return (a, true); } (a, a >= 0)", 2, true),
+        (
+            "    if a > 0 { return (a, a >= 0); }\n    (0, true)",
+            2,
+            true,
+        ),
+        ("    if a > 0 { return (a, a >= 0); } (0, true)", 2, true),
+        (
+            "    match a { 1 => return (a, a >= 0), _ => {} }\n    (0, true)",
+            2,
+            true,
+        ),
+    ] {
+        let owner = tail_owner(&format!(
+            "pub fn pair(a: i32) -> (i32, bool) {{\n{statements}\n}}"
+        ));
+        let mut probe = probe(ProbeFamily::Predicate, "a >= 0", line);
+        probe.before = Some("a > 0".to_string());
+        probe.owner = Some(owner.id.clone());
+        probe.location.file = owner.file.clone();
+        assert_eq!(
+            super::returned_tuple_holding_predicate(&probe, Some(&owner))
+                .map(|returned| returned.may_be_bypassed),
+            Some(bypassed),
+            "{statements}"
+        );
+    }
+}
+
+#[test]
+fn predicate_tuple_tail_negative_controls_refuse_unreturned_or_mismatched_shapes() {
+    for (body, expression, line) in [
+        (
+            "pub fn pair(a: i32) -> (i32, bool) {\n    (a, a >= 0);\n    false\n}",
+            "a >= 0",
+            2,
+        ),
+        (
+            "pub fn pair(a: i32) -> (i32, bool) {\n    let _ = (a, a >= 0);\n    (a, true)\n}",
+            "a >= 0",
+            2,
+        ),
+        (
+            "pub fn pair(a: i32) -> bool {\n    (a, a >= 0)\n}",
+            "a >= 0",
+            2,
+        ),
+        (
+            "pub fn pair(a: i32) -> (i32, bool) {\n    (a, a >= 0, 0u8)\n}",
+            "a >= 0",
+            2,
+        ),
+        (
+            "pub fn pair(a: i32) -> (i32, bool) {\n    (a, a)\n}",
+            "a >= 0",
+            2,
+        ),
+        (
+            "pub fn pair(a: i32) -> (i32, bool) {\n    let _f = || { return (a, a >= 0); };\n    (a, true)\n}",
+            "a >= 0",
+            2,
+        ),
+        (
+            "pub fn pair(a: i32) -> (i32, bool) {\n    let _f = async move { return (a, a >= 0); };\n    (a, true)\n}",
+            "a >= 0",
+            2,
+        ),
+        (
+            "pub fn pair(a: i32) -> (i32, bool) {\n    fn inner(a: i32) -> (i32, bool) { (a, a >= 0) }\n    inner(a)\n}",
+            "a >= 0",
+            2,
+        ),
+    ] {
+        let owner = tail_owner(body);
+        let mut case_probe = probe(ProbeFamily::Predicate, expression, line);
+        case_probe.before = Some("a > 0".to_string());
+        case_probe.owner = Some(owner.id.clone());
+        case_probe.location.file = owner.file.clone();
+        let sinks = local_flow_sinks(&case_probe, Some(&owner));
+        assert!(
+            sinks.is_empty() || sinks[0].kind == FlowSinkKind::Unknown,
+            "{body}: {sinks:?}"
+        );
+    }
+}
+
 #[test]
 fn tail_if_with_inline_literal_branches_flows_to_the_returned_value() {
     let owner = tail_owner(
@@ -2836,6 +3071,121 @@ fn probe(family: ProbeFamily, expression: &str, line: usize) -> Probe {
     }
 }
 
+// ── #16006: predicate return enclosure matches probe scope (single parse) ──
+
+#[test]
+fn predicate_return_matches_probe_enclosure_uses_one_parse_scope_identity() {
+    let closure_body = "pub fn pair(a: i32) -> (i32, bool) {\n    let _f = || { return (a, a >= 0); };\n    (a, true)\n}";
+    let owner = tail_owner(closure_body);
+    let mut probe = probe(ProbeFamily::Predicate, "a >= 0", 2);
+    probe.owner = Some(owner.id.clone());
+    probe.before = Some("a > 0".to_string());
+    probe.location.file = owner.file.clone();
+    assert!(deferred_body::predicate_return_matches_probe_enclosure(
+        &probe, &owner, 2
+    ));
+    assert!(!deferred_body::predicate_return_matches_probe_enclosure(
+        &probe, &owner, 3
+    ));
+}
+
+/// #16006: tuple-tail credit stays owner-body scoped; nested comparisons do not
+/// pick up the outer tail merely because a constant oracle pins it.
+#[test]
+fn predicate_flow_enclosure_contract_uncalled_closure_tuple_tail_invoked_closure() {
+    let uncalled_body = "pub fn seven(x: u32) -> u32 {\n    let _unused = || x > 1;\n    7\n}";
+    let uncalled = tail_owner(uncalled_body);
+    let mut uncalled_probe = probe(ProbeFamily::Predicate, "x > 1", 2);
+    uncalled_probe.owner = Some(uncalled.id.clone());
+    uncalled_probe.location.file = uncalled.file.clone();
+    let uncalled_sinks = local_flow_sinks(&uncalled_probe, Some(&uncalled));
+    assert!(
+        !uncalled_sinks
+            .iter()
+            .any(|sink| { sink.kind == FlowSinkKind::ReturnValue && sink.line == 3 }),
+        "uncalled closure predicates must not credit the owner tail: {uncalled_sinks:?}"
+    );
+    assert!(!deferred_body::predicate_return_matches_probe_enclosure(
+        &uncalled_probe,
+        &uncalled,
+        3
+    ));
+
+    let tuple_body = "pub fn pair(a: i32) -> (i32, bool) {\n    (a, a >= 0)\n}";
+    let tuple_owner = tail_owner(tuple_body);
+    let mut tuple_probe = probe(ProbeFamily::Predicate, "a >= 0", 2);
+    tuple_probe.owner = Some(tuple_owner.id.clone());
+    tuple_probe.before = Some("a > 0".to_string());
+    tuple_probe.location.file = tuple_owner.file.clone();
+    let tuple_sinks = local_flow_sinks(&tuple_probe, Some(&tuple_owner));
+    assert_eq!(tuple_sinks.len(), 1, "{tuple_sinks:?}");
+    assert_eq!(tuple_sinks[0].kind, FlowSinkKind::ReturnValue);
+    assert_eq!(tuple_sinks[0].text, "(a, a >= 0)");
+
+    let invoked_body = "pub fn seven(x: u32) -> u32 {\n    let f = || x > 1;\n    f();\n    7\n}";
+    let invoked = tail_owner(invoked_body);
+    let mut invoked_probe = probe(ProbeFamily::Predicate, "x > 1", 2);
+    invoked_probe.owner = Some(invoked.id.clone());
+    invoked_probe.location.file = invoked.file.clone();
+    let invoked_sinks = local_flow_sinks(&invoked_probe, Some(&invoked));
+    assert!(
+        !invoked_sinks
+            .iter()
+            .any(|sink| { sink.kind == FlowSinkKind::ReturnValue && sink.line == 4 }),
+        "invoked closure body comparisons stay nested for the outer tail: {invoked_sinks:?}"
+    );
+
+    let split_body =
+        "pub fn seven(x: u32) -> u32 {\n    let _unused = || x > 1; (|| x > 2)();\n    7\n}";
+    let split = tail_owner(split_body);
+    let mut other_predicate = probe(ProbeFamily::Predicate, "x > 2", 2);
+    other_predicate.owner = Some(split.id.clone());
+    other_predicate.location.file = split.file.clone();
+    let other_sinks = local_flow_sinks(&other_predicate, Some(&split));
+    assert!(
+        !other_sinks
+            .iter()
+            .any(|sink| { sink.kind == FlowSinkKind::ReturnValue && sink.line == 3 }),
+        "a sibling predicate on the line must not piggyback on the unread let closure: {other_sinks:?}"
+    );
+    assert!(!deferred_body::predicate_return_matches_probe_enclosure(
+        &other_predicate,
+        &split,
+        3
+    ));
+}
+
+#[test]
+fn predicate_probe_line_anchor_prefers_expression_over_err_on_same_line() -> Result<(), String> {
+    let body =
+        "pub fn pair(a: i32) -> (i32, bool) {\n    let _f = || Err::<(), ()>(()); (a, a >= 0)\n}";
+    let owner = tail_owner(body);
+    let mut probe = probe(ProbeFamily::Predicate, "a >= 0", 2);
+    probe.owner = Some(owner.id.clone());
+    probe.location.file = owner.file.clone();
+    let anchor_ts = deferred_body::predicate_probe_line_byte_anchor_for_test(&owner, &probe)
+        .ok_or_else(|| {
+            "predicate probe line must anchor on the comparison expression".to_string()
+        })?;
+    let anchor = usize::from(anchor_ts);
+    if !owner.body[anchor..].starts_with("a >= 0") {
+        return Err(format!(
+            "predicate anchor must sit on the comparison, not earlier Err/closure text: {:?}",
+            owner.body.get(anchor.saturating_sub(4)..anchor + 12)
+        ));
+    }
+    if owner.body[anchor..].starts_with("Err") {
+        return Err("anchor must not sit on Err constructor".to_string());
+    }
+    if deferred_body::comparison_in_nested_enclosure(&probe, Some(&owner)) {
+        return Err("tail tuple comparison must not read as nested closure body".to_string());
+    }
+    if !deferred_body::predicate_return_matches_probe_enclosure(&probe, &owner, 2) {
+        return Err("tail tuple return must match owner-body probe enclosure".to_string());
+    }
+    Ok(())
+}
+
 // ── #18694: an error built in a closure or `async` block is not the owner's ──
 
 /// Body line `n` (0-based from the `fn` line) is source line `n + 1`.
@@ -2873,6 +3223,14 @@ fn an_error_built_in_a_closure_or_async_block_is_not_the_owners() {
             2
         ),
         Some(&function(inline)),
+    ));
+
+    // A probe on an error value with no `Err(` on its line anchors on the
+    // expression, which sits in the closure, not on the line's `let`.
+    let bare = "pub fn pay(amount: u32) -> Result<u32, PayError> {\n    let _f = || PayError::Code(8);\n    Ok(amount)\n}";
+    assert!(deferred_body::error_built_in_closure_or_async_block(
+        &probe(ProbeFamily::ErrorPath, "PayError::Code(8)", 2),
+        Some(&function(bare)),
     ));
 
     let async_block = "pub fn pay(amount: u32) -> Result<u32, PayError> {\n    let _f = async {\n        return Err::<u32, PayError>(\n            PayError::Code(8),\n        );\n    };\n    Ok(amount)\n}";
