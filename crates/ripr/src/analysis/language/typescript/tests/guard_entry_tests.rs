@@ -1208,15 +1208,28 @@ fn entry_member_guards_keep_exposed_when_anything_could_run_first() -> Result<()
         );
     }
     // A local that is not a projection of a parameter, or is reassigned.
-    for (label, prefix, guard) in [
-        ("alias", "  const o = opts;\n", "o.kind === 'a'"),
+    // The rule leaves both alone; where the guard stays closed on the tested
+    // input, running both versions still shows that nothing changed.
+    for (label, prefix, guard, expected) in [
+        (
+            "alias",
+            "  const o = opts;\n",
+            "o.kind === 'a'",
+            ExposureClass::WeaklyExposed,
+        ),
         ("optional-chain", "  const n = opts?.kind;\n", "n === 'a'"),
         (
             "reassigned",
             "  let n = opts.kind;\n  n = 'a';\n",
             "n === 'a'",
+            ExposureClass::Exposed,
         ),
-        ("nested-member", "", "opts.inner.kind === 'a'"),
+        (
+            "nested-member",
+            "",
+            "opts.inner.kind === 'a'",
+            ExposureClass::WeaklyExposed,
+        ),
     ] {
         let finding = member_guard(
             label,
@@ -1225,12 +1238,7 @@ fn entry_member_guards_keep_exposed_when_anything_could_run_first() -> Result<()
             guard,
             &[("price({ kind: 'b', inner: { kind: 'b' } })", "2")],
         )?;
-        assert_eq!(
-            finding.class,
-            ExposureClass::Exposed,
-            "{label}: {:?}",
-            finding.missing
-        );
+        assert_eq!(finding.class, expected, "{label}: {:?}", finding.missing);
     }
     // A hoisted function replaces the parameter before the guard reads it.
     let source = "const M = 1;\nexport function price(x: any): number {\n  if (typeof x === 'function') {\n    return M + 1;\n  }\n  return 2;\n  function x() {}\n}\n";

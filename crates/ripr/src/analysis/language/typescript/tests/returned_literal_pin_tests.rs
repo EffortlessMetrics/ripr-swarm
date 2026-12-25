@@ -241,7 +241,10 @@ fn a_barrel_import_of_the_owner_reads_the_same_way() -> Result<(), String> {
     assert!(names_the_literal(&finding), "{:?}", finding.missing);
     let control = literal_edit(
         "pin-barrel-control",
-        &barrel.replace("out: true }", "out: false }"),
+        &barrel.replace(
+            "input: 'blob:', out: true }",
+            "input: 'https:', out: false }",
+        ),
     )?;
     assert_eq!(control.class, ExposureClass::Exposed);
     Ok(())
@@ -323,22 +326,27 @@ fn an_owner_call_outside_the_related_tests_keeps_exposed() -> Result<(), String>
                 "    expect(isScript('blob:')).toBe(true);\n    const verify = expect;\n    verify(isScript('https:')).toBe(false);\n",
             ),
         ),
-        (
-            "pin-module-local",
-            format!("{pinned}\nexport const held = isScript('https:');\n"),
-        ),
     ] {
         let finding = literal_edit(label, &test)?;
         assert_eq!(finding.class, ExposureClass::Exposed, "{label}");
         assert!(!names_the_literal(&finding), "{label}");
     }
+    // A value nothing checks cannot notice the edit.
+    let held = literal_edit(
+        "pin-module-local",
+        &format!("{pinned}\nexport const held = isScript('https:');\n"),
+    )?;
+    assert_eq!(held.class, ExposureClass::WeaklyExposed);
+    assert!(!names_the_literal(&held));
     Ok(())
 }
 
 /// A test file the diff also changes may be new: nothing says it held on
 /// the replaced expression.
 #[test]
-fn a_related_test_the_diff_changes_keeps_exposed() -> Result<(), String> {
+fn a_related_test_the_diff_changes_is_left_to_running_both_versions() -> Result<(), String> {
+    // The literal rule refuses a test the diff touches: it may be re-expected.
+    // `blob:` gives `true` on both versions whatever the test expected before.
     let test = vitest("    expect(isScript('blob:')).toBe(true);\n");
     let finding = finding_for(
         "pin-test-changed",
@@ -357,7 +365,7 @@ fn a_related_test_the_diff_changes_keeps_exposed() -> Result<(), String> {
             },
         ],
     )?;
-    assert_eq!(finding.class, ExposureClass::Exposed);
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     assert!(!names_the_literal(&finding));
     Ok(())
 }
@@ -588,69 +596,86 @@ fn a_check_and_an_import_over_several_lines_are_read() -> Result<(), String> {
 /// edit changes, or a test ripr did not relate. Neither is judged, so the
 /// verdict stays. A barrel that re-exports the owner by name is no use of it.
 #[test]
-fn another_source_that_names_the_owner_keeps_exposed() -> Result<(), String> {
+fn another_source_that_names_the_owner_keeps_exposed_when_a_test_may_run_it() -> Result<(), String>
+{
     let changed = SCRIPT.replacen(OLD_RETURN, NEW_RETURN, 1);
     let test = vitest("    expect(isScript('blob:')).toBe(true);\n");
-    for (label, path, text) in [
+    // A source no test reaches cannot notice the edit; the literal rule stands
+    // aside for all of them, and running both versions decides.
+    let untested = ExposureClass::WeaklyExposed;
+    let may_run = ExposureClass::Exposed;
+    for (label, path, text, expected) in [
         (
             "pin-wrapper-function",
             "src/safe.ts",
             "import { isScript } from './script';\nexport function isSafe(p: string) {\n  return !isScript(p);\n}\n",
+            &untested,
         ),
         (
             "pin-wrapper-object",
             "src/safe.ts",
             "import { isScript } from './script';\nexport const api = { check: isScript };\n",
+            &untested,
         ),
         (
             "pin-module-constant",
             "src/safe.ts",
             "import { isScript } from './script';\nexport const HTTPS_SAFE = !isScript('https:');\n",
+            &untested,
         ),
         (
             "pin-renamed-export",
             "src/safe.ts",
             "export { isScript as other } from './script';\n",
+            &untested,
         ),
         (
             "pin-dynamic-import",
             "tests/other.test.ts",
             "import { expect, test } from 'vitest';\ntest('o', async () => {\n  const m = await import('../src/script');\n  expect(m['isScript']('https:')).toBe(false);\n});\n",
+            &may_run,
         ),
         (
             "pin-top-level-check",
             "test/check.js",
             "import assert from 'node:assert';\nimport { isScript } from '../src/script';\nassert.strictEqual(isScript('https:'), false);\n",
+            &may_run,
         ),
         (
             "pin-undiscovered-wrapper",
             "tests/safe.test.ts",
             "import { expect, test } from 'vitest';\nimport { isSafe } from '../src/build/safe';\ntest('safe', () => {\n  expect(isSafe('https:')).toBe(true);\n});\n",
+            &may_run,
         ),
         (
             "pin-aliased-build-wrapper",
             "tests/safe.test.ts",
             "import { expect, test } from 'vitest';\nimport { isSafe } from '@/build/safe';\ntest('safe', () => {\n  expect(isSafe('https:')).toBe(true);\n});\n",
+            &may_run,
         ),
         (
             "pin-hash-alias-wrapper",
             "tests/safe.test.ts",
             "import { expect, test } from 'vitest';\nimport { isSafe } from '#build/safe';\ntest('safe', () => {\n  expect(isSafe('https:')).toBe(true);\n});\n",
+            &may_run,
         ),
         (
             "pin-base-url-wrapper",
             "tests/safe.test.ts",
             "import { expect, test } from 'vitest';\nimport { isSafe } from 'src/build/safe';\ntest('safe', () => {\n  expect(isSafe('https:')).toBe(true);\n});\n",
+            &may_run,
         ),
         (
             "pin-minified-wrapper",
             "tests/safe.test.ts",
             "import { expect, test } from 'vitest';\nimport { isSafe } from '../src/safe.min.js';\ntest('safe', () => {\n  expect(isSafe('https:')).toBe(true);\n});\n",
+            &may_run,
         ),
         (
             "pin-component",
             "src/App.vue",
             "<script setup>\nimport { isScript } from './script';\n</script>\n",
+            &untested,
         ),
     ] {
         let finding = finding_beside(
@@ -660,7 +685,7 @@ fn another_source_that_names_the_owner_keeps_exposed() -> Result<(), String> {
             vec![one_line(5, OLD_RETURN, NEW_RETURN)],
             &[(path, text)],
         )?;
-        assert_eq!(finding.class, ExposureClass::Exposed, "{label}");
+        assert_eq!(&finding.class, expected, "{label}");
         assert!(!names_the_literal(&finding), "{label}");
     }
     let barrel = finding_beside(

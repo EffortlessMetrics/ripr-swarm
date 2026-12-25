@@ -4098,15 +4098,19 @@ When a caller of the owner is tested, the finding
 reads `static_unknown` instead ("Tested callers").
 
 **A change the tested inputs cannot show earns no exact credit (#18936,
-#20427, #20428, #20429, #21000).** This is the last question before `exposed`. When
-one replaced line lies inside a module-level function, ripr runs the old and
-the new version of that function on the inputs that the related assertions
-write. The finding reads `weakly_exposed` when all of these hold:
+#20427, #20428, #20429, #21000).** This is the last question before `exposed`,
+asked after every rule that reads a shape of its own. When one replaced line
+lies inside a module-level function, ripr runs the old and the new version of
+that function on the inputs that the related assertions write. The finding reads `weakly_exposed` when all of these hold:
 
 - every assertion of every oracle-eligible related test is read, a weaker one
   beside the exact one included, and the expression it observes has the same
   value on both versions;
 - at least one of them calls the owner;
+- those test files call the owner nowhere else in a way that may be a check
+  ripr did not extract (`const verify = expect; verify(f("x"))`), and no other
+  test file loads the owner's module and names the owner, or loads a file that
+  discovery leaves out, such as a build;
 - some input near a tested one gives different values on the two versions.
   Nearby inputs draw on the literals of the changed line, then of the
   function and the file, and include longer and deeper lists, texts just past
@@ -4131,11 +4135,13 @@ regular expressions without lookaround or back-references, over ASCII text.
 In the test it follows locals, module constants and table rows. Everything
 else ends the reading and the class stays as it was: an import the function
 uses, `this`, `new`, `throw`, a clock or random number, module state that is
-written or exported, a test file that mocks the module, rebinds the function
+written or exported, state that a returned function keeps between calls, a
+test file that mocks the module, rebinds the function
 or replaces a built-in the reading used, an expected side that is not
 written down, an identity matcher on an array or object, and more work than
 the step limit allows. The rule only withdraws credit. Owners:
-`typescript/version_run.rs` and `typescript/classifier/unseen_change.rs`.
+`typescript/version_run.rs`, `typescript/classifier/unseen_change.rs` and
+`typescript/classifier/owner_mentions.rs`.
 
 **Rule 25. A read of an unchanged child of a changed field is not witnessed
 (#14858).** When a changed field's new value is an object literal of simple
