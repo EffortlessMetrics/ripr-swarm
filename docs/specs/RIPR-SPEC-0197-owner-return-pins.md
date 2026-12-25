@@ -5943,9 +5943,8 @@ owner only what the tests write: a forwarding wrapper. The owner's only holder
 must be a free production function `w` whose whole body is one call
 `owner(e1, .., en)`. Each `ei` is `w`'s own plain parameter or a closed integer
 expression over those parameters and integer literals (`+ - * / %` and
-parentheses), and every parameter of `w` reaches some argument. Nothing else
-may hold `w` (no function, test helper or `macro_rules!` body). When the
-arguments are `w`'s parameters in declaration order, a test's `w(args)` is
+parentheses). Nothing else may hold `w` (no function, test helper or
+`macro_rules!` body). When the arguments are `w`'s parameters in declaration order, a test's `w(args)` is
 `owner(args)` and the reading folds the owner as written. Otherwise each owner
 parameter in the owner's body, the change and its baseline is replaced by its
 argument expression, and the reading folds that composition at the test's
@@ -5963,10 +5962,10 @@ owner, ...", or "which computes the owner's arguments from its own").
 versions. It stays `yes` under `assert_eq!(cash_total(103), 105)`. Through
 `round_to_nickel(cents + 1)`, `cash_total(105)` hands the owner 106, where both
 versions give 105, so it reads `weak`. `cash_total(103)` hands it 104, where
-they give 100 and 105, so it stays `yes`. A wrapper that drops a parameter
-(`fn w(a, b) { owner(b) }`), passes anything but a closed integer expression
-(`owner(c.min(3))`, `owner(LIMIT)`, `owner(c as u32)`), or is itself called by
-another function keeps today's reading. So does a wrapper whose name or the
+they give 100 and 105, so it stays `yes`. A wrapper that passes anything but a
+closed integer expression (`owner(c.min(3))`, `owner(LIMIT)`,
+`owner(c as u32)`), or is itself called by a function other than the further
+wrapper described below, keeps today's reading. So does a wrapper whose name or the
 owner's name is declared by another function anywhere in the index, a body
 that is not a single expression (`return owner(c);`, a block, a statement), a
 body holding a comment or a string or char literal, a generic signature, or a
@@ -5975,6 +5974,40 @@ text of the owner, `w` and the related tests, other than on a single-line
 plain unaliased `use`: a `static TOTAL: fn(u32) -> u32 = w;` or a `const`
 could feed `w` an input the reading never sees, even on `w`'s own closing
 line. Like the rest of this section, this only downgrades.
+
+##### Fixed arguments, dropped parameters and more hops (#20135)
+
+`fn weight(count: u32) -> u32 { 3 * count }`, changed from `2 * count` and
+reached through `pub fn heavy(count: u32) -> u32 { weight(0) }`, read `exposed`
+under `assert_eq!(heavy(5), 0)`, although both versions return 0 for 0 and the
+test cannot fail. Four readings close it:
+
+- **Fixed arguments.** When no argument reads a parameter of `w`, the owner
+  receives one input whatever the tests write. The reading folds both versions
+  at that input and does not need the shape of the assertions or of the
+  callers of `w`. The summary names the call: "Every related test reaches the
+  owner through `heavy`, which always calls `weight(0)`; ...". Through
+  `weight(7)` the versions give 14 and 21, so it stays `yes`.
+- **A dropped parameter.** `fn w(a, b) { owner(b) }` is read when `w` and the
+  owner declare the same set of parameter types, because the fold reads integer
+  widths off the declared parameters. With other types it keeps today's
+  reading.
+- **More hops.** When the one holder of `w` is itself a forwarding wrapper of
+  `w`, the reading composes both, and so on outward. The chain ends at a
+  wrapper that nothing holds, or at one that passes fixed arguments. No related
+  test may name the owner or a wrapper inside the last one.
+- **A hidden difference.** `weight(count - count)` gives the owner 0 at every
+  input of `w`, so no input of `w` separates the versions. The small grid that
+  tells a real change from an equivalent rewrite is therefore read on the owner
+  itself as well. `count * 3` changed to `3 * count` still keeps today's reading.
+
+Each of these also folds an owner that calls a local helper (#18353, next
+section) or spells a byte literal (#19705).
+
+A second function that holds the owner or a passed-through wrapper still keeps
+today's reading, even when no test calls it. So does a suffixed literal
+(`weight(0u32)`), a `let` or a named constant in the wrapper; those read
+`infection_unknown`.
 
 #### Through a local helper call (#18353)
 
