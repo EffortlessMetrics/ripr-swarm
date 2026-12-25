@@ -68,6 +68,7 @@ use crate::{
 use std::collections::BTreeMap;
 
 mod guarded_rebinding;
+mod leading_shift;
 
 /// One strong related call to the owner with the literal value each bound
 /// parameter takes (an explicit argument or a literal default).
@@ -160,7 +161,10 @@ pub(super) enum BoundaryActivation {
     /// the boundary (#15287). Unlike `Unresolved`, the activating input is
     /// test-side text the analysis failed to read, not owner-internal state,
     /// so the finding fails closed; no repair target is named because the
-    /// unread input may already sit on the boundary.
+    /// unread input may already sit on the boundary. A call value that
+    /// leading integer arithmetic moves off the changed comparison fails closed
+    /// the same way (#20310): the call value is not the compared value, so
+    /// no repair target is named either.
     UnreadInput,
     /// A starred pytest table cannot settle the selected return.
     UnplacedSplat,
@@ -561,8 +565,23 @@ fn boundary_evidence_from_test_calls(
                 // (#15287), still without naming a repair target.
                 // A changed `!=` comparison is credited only on a read
                 // difference, so it fails closed here too.
+                // #20310: a leading `name -= K` or `name = name * scale` is
+                // closed arithmetic. When every call's computed value gives
+                // the old and the new comparison the same result, no call is
+                // placed where the edit shows, so the finding fails closed
+                // like an unread input, still without naming a repair target.
+                let shifted_off_boundary = !gaps
+                    && !unread_inputs
+                    && leading_shift::every_row_agrees(
+                        source,
+                        owner,
+                        operand,
+                        line_text,
+                        old_line_text,
+                        &rows,
+                    );
                 return Some(PythonBoundaryEvidence {
-                    activation: if unread_inputs || negated {
+                    activation: if unread_inputs || negated || shifted_off_boundary {
                         BoundaryActivation::UnreadInput
                     } else {
                         BoundaryActivation::Unresolved
@@ -570,10 +589,17 @@ fn boundary_evidence_from_test_calls(
                     observed_calls: Default::default(),
                     discriminator: None,
                     observed_values: Vec::new(),
-                    reason: format!(
-                        "`{operand}` is rebound inside `{}`, so a call argument does not fix its value at the changed boundary of `{condition}`",
-                        owner.name
-                    ),
+                    reason: if shifted_off_boundary {
+                        format!(
+                            "`{}` rebinds `{operand}` to integer arithmetic over the call's values before `{condition}`, and the old and new comparison give the same result for every call",
+                            owner.name
+                        )
+                    } else {
+                        format!(
+                            "`{operand}` is rebound inside `{}`, so a call argument does not fix its value at the changed boundary of `{condition}`",
+                            owner.name
+                        )
+                    },
                 });
             }
         }

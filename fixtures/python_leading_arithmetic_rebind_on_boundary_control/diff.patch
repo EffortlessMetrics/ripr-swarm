@@ -1,0 +1,11 @@
+diff --git a/src/lib.py b/src/lib.py
+index bd0f637..7a01f3e 100644
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -1,5 +1,5 @@
+ def tier(percent, scale):
+     percent = max(0, min(percent, 100)) * scale
+-    if percent > 50:
++    if percent >= 50:
+         return "high"
+     return "low"

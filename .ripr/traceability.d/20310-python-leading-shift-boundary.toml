@@ -1,0 +1,16 @@
+# Registers the #20310 leading-shift boundary read under RIPR-SPEC-0028.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_leading_shift_boundary.rs::a_leading_constant_shift_places_the_call_value",
+  "crates/ripr/tests/python_leading_shift_boundary.rs::any_other_rebinding_keeps_the_existing_reading",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/boundary/leading_shift.rs",
+]
+fixtures = [
+  "fixtures/python_leading_shift_off_boundary",
+  "fixtures/python_leading_shift_on_boundary_control",
+  "fixtures/python_leading_arithmetic_rebind_off_boundary",
+  "fixtures/python_leading_arithmetic_rebind_on_boundary_control",
+]

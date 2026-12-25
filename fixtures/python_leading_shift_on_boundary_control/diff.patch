@@ -1,0 +1,11 @@
+diff --git a/src/lib.py b/src/lib.py
+index 6a99cb4..5f23f1f 100644
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -1,5 +1,5 @@
+ def pages(count):
+     count -= 1
+-    if count > 5:
++    if count >= 5:
+         return "many"
+     return "few"

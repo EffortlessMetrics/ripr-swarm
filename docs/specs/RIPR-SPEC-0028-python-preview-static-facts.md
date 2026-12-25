@@ -2050,6 +2050,22 @@ an unrebound parameter. An owner with a `match`, `try`, import, `del`, nested
 guard, or a parameter value that is not a readable literal keeps the
 limitation.
 
+A leading rebinding by closed integer arithmetic is read only to withhold
+(#20310): when a plain, undecorated, non-recursive module-level function opens
+(after an optional docstring) with `name OP= expr` or `name = expr` and binds
+`name` nowhere else, the compared value on each strong call is computed from
+the call's integer literals. The expression may hold integer literals, `name`
+itself, parameters the body never rebinds, `+`, `-`, `*`, `//`, unary minus,
+and positional `min`, `max` and `abs` calls when the module binds none of
+those names (`count -= 1`, `n = n * scale`,
+`percent = max(0, min(percent, 100)) // 10`). When the old and the new line
+are each one `if` comparison of `name` with an integer literal and every
+call's computed value gives both the same result, no call is placed where the
+edit shows, and the finding fails closed like an unread input, without naming
+a repair target. A call whose computed value splits the two versions, a
+non-integer argument, `/`, `%`, `**`, any other call or name, or any second
+binding keeps the limitation.
+
 For a changed `if` or `elif len(sequence) == N` threshold, a single
 `assert owner(*args) == expected` (either operand order) can establish an
 observed boundary (#16974). A direct pytest row must supply exactly one

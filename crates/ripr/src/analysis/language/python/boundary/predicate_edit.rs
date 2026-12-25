@@ -68,6 +68,33 @@ pub(super) fn splits_off_boundary(new: &str, old: Option<&str>, rows: &[CallRow]
     })
 }
 
+/// True when the old and the new line are each one `if` comparison of
+/// `operand` with an integer literal, and every row gives both the same
+/// result. An unreadable line or value is never agreement.
+pub(super) fn literal_comparison_agrees(
+    new: &str,
+    old: &str,
+    operand: &str,
+    rows: &[CallRow],
+) -> bool {
+    let comparison = |line| {
+        if_condition(line)
+            .and_then(Comparison::parse)
+            .filter(|comparison: &Comparison<'_>| {
+                let integer = |text: &str| text.parse::<i128>().is_ok();
+                (comparison.left == operand && integer(comparison.right))
+                    || (comparison.right == operand && integer(comparison.left))
+            })
+    };
+    let (Some(new), Some(old)) = (comparison(new), comparison(old)) else {
+        return false;
+    };
+    !rows.is_empty()
+        && rows
+            .iter()
+            .all(|row| matches!((old.holds(row), new.holds(row)), (Some(a), Some(b)) if a == b))
+}
+
 /// Return only an exclusion. A row which changes branch, or an unreadable
 /// path or call, leaves the other oracle and boundary rules in charge.
 pub(in crate::analysis::language::python) fn same_result_gap(
