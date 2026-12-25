@@ -37,13 +37,6 @@ pub(crate) use input_facts::{
 };
 // Syntax-first Go package ownership from a selected snapshot. Crate-internal:
 // no command reaches it yet, and it is not part of the published library surface.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "staged internal contract; #6352/#6358 supply the selected inventory and parser spans"
-    )
-)]
 pub(crate) mod go_package;
 pub(crate) mod language;
 pub(crate) mod language_outcome;
