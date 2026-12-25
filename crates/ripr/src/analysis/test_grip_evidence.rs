@@ -64,6 +64,10 @@ pub(in crate::analysis) use value_contradiction::{
 pub(in crate::analysis) use value_contradiction::FoldHelpers;
 use whole_value_field_pin::WholeValueFieldPin;
 
+pub(in crate::analysis) use value_contradiction::{
+    OperandFiles, asserted_operand_hides_change, rebinds_a_read_name,
+};
+
 pub(crate) use related_tests::CompactGripContext;
 use related_tests::{
     CompactTest, PoolDirectCalls, assertion_target_tokens, call_text_contains_named_call,
