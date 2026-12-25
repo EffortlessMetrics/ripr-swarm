@@ -18,6 +18,9 @@ use ra_ap_syntax::{
 /// Attributes that leave an item's presence and body as written.
 const INERT: [&str; 6] = ["allow", "deny", "doc", "expect", "inline", "must_use"];
 
+/// An item's name and its attributes.
+type Declared = (ast::Name, Vec<ast::Attr>);
+
 /// Whether `source` declares `constant` and each of `readers` in items that
 /// carry only inert attributes. A `cfg` may compile another declaration in
 /// their place, and an attribute macro may rewrite them. An item a macro
@@ -43,7 +46,7 @@ pub(in crate::analysis) fn const_items_are_plain(
     {
         return false;
     }
-    let plain = |name: &str, of: fn(&SyntaxNode) -> Option<(ast::Name, Vec<ast::Attr>)>| {
+    let plain = |name: &str, of: fn(&SyntaxNode) -> Option<Declared>| {
         let mut named = root
             .syntax()
             .descendants()
