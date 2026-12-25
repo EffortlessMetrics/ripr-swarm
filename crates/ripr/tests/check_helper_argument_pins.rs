@@ -234,6 +234,48 @@ fn a_propagated_fallible_helper_call_reads_a_boolean_literal_expected_value() ->
 }
 
 #[test]
+fn a_boolean_owner_pin_pairs_only_the_tests_sole_bound_boundary_call() -> Result<(), String> {
+    // #16114: the bound call above pairs because the test names the owner
+    // once and pins that binding. A far input, a helper pinning its own
+    // owner call, a second owner call or a replaced binding pairs nothing.
+    const FAR_PIN_HELPER: &str = "    fn check_far(_seen: bool) -> Result<(), String> {
+        let _marker = checked(false)?;
+        assert_eq!(score(5), false);
+        Ok(())
+    }
+";
+    for (name, body) in [
+        (
+            "far input",
+            "        let actual = score(5);\n        check(actual, false)?;\n",
+        ),
+        (
+            "helper pins its own far call",
+            "        let actual = score(2);\n        check_far(actual)?;\n",
+        ),
+        (
+            "second owner call",
+            "        let actual = score(2);\n        let far = score(5);\n        check(far, false)?;\n        let _ = actual;\n",
+        ),
+        (
+            "replaced binding",
+            "        let mut actual = score(2);\n        actual = false;\n        check(actual, false)?;\n",
+        ),
+    ] {
+        let tests = format!(
+            "{FALLIBLE_BOOL_HELPER}{FAR_PIN_HELPER}{}",
+            result_test_fn(body)
+        );
+        let lib = format!(
+            "pub fn score(x: u32) -> bool {{\n    x == 2\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n{tests}}}\n"
+        );
+        let finding = TempRepo::create_with_diff(&lib, BOOL_DIFF)?.changed()?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{name}: {finding:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn discarded_nonpropagated_and_wrong_fallible_helper_calls_do_not_pin_the_owner()
 -> Result<(), String> {
     for (name, body, expected) in [

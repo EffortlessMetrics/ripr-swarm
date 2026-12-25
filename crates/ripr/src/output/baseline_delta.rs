@@ -349,7 +349,37 @@ enum MatchResult {
     None,
 }
 
+/// The subject the workspace canonical delta must describe (#18061): the
+/// PR guidance producer subject the current gate decision recorded, else the
+/// checkout's `HEAD` with no base claim.
+fn baseline_causal_subject(
+    root: &std::path::Path,
+    current_gate_decision_json: Result<&String, &String>,
+) -> Option<crate::app::causal_projection::CausalDeltaSubject> {
+    let recorded = current_gate_decision_json
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .and_then(|value| {
+            let producer = value
+                .get("subject")?
+                .get("inputs")?
+                .get("pr_guidance")?
+                .get("producer_subject")?;
+            let base = producer.get("base_sha")?.as_str()?.trim();
+            let head = producer.get("head_sha")?.as_str()?.trim();
+            (!base.is_empty() && !head.is_empty()).then(|| {
+                crate::app::causal_projection::CausalDeltaSubject::new(
+                    head.to_string(),
+                    Some(base.to_string()),
+                )
+            })
+        });
+    recorded.or_else(|| crate::app::causal_projection::CausalDeltaSubject::checkout_head(root))
+}
+
 pub(crate) fn build_baseline_delta_report(input: BaselineDeltaInput) -> BaselineDeltaReport {
+    let root = std::path::Path::new(&input.root);
+    let causal_subject = baseline_causal_subject(root, input.current_gate_decision_json.as_ref());
     let baseline = parse_baseline_records(&input.baseline_path, input.baseline_json);
     let current = parse_current_decisions(
         &input.current_gate_decision_path,
@@ -357,8 +387,12 @@ pub(crate) fn build_baseline_delta_report(input: BaselineDeltaInput) -> Baseline
     );
     let mut warnings = baseline.warnings.clone();
     warnings.extend(current.warnings.clone());
-    let causal_projection = match CausalDeltaArtifact::load(std::path::Path::new(&input.root)) {
-        Ok(projection) => projection,
+    let causal_projection = match CausalDeltaArtifact::load(root, causal_subject.as_ref()) {
+        Ok(load) => {
+            let (projection, ignored) = load.into_parts();
+            warnings.extend(ignored);
+            projection
+        }
         Err(error) => {
             warnings.push(format!(
                 "causal comparison artifact is unavailable; causal fields omitted: {error}"
@@ -679,6 +713,20 @@ pub(crate) fn render_baseline_delta_markdown(report: &BaselineDeltaReport) -> St
     {
         out.push_str(&format!(
             "Current run scope (propagated from the current run): `{scope}`\n"
+        ));
+    }
+    // #10166: a gate decision admitted on in-tree inputs only says so beside
+    // the scope it resolved entries under; the JSON already carries the field.
+    if let Some(scope) = report.analysis_scope.as_ref()
+        && scope
+            .get("workspace_inputs_compared")
+            .and_then(Value::as_str)
+            == Some("in_tree_only")
+        && let Some(note) = scope.get("workspace_inputs_note").and_then(Value::as_str)
+    {
+        out.push_str(&format!(
+            "Workspace inputs compared (propagated from the current run): `in_tree_only`. {}\n",
+            note.replace(['\n', '\r'], " ")
         ));
     }
     if let Some(limitations) = report.run_limitations.as_ref().and_then(Value::as_array) {
@@ -1731,6 +1779,47 @@ pub(super) fn absence_not_evaluated_reason(
     analysis_scope: &PreparedAnalysisScope<'_>,
     entry_path: Option<&str>,
 ) -> Option<String> {
+    absence_reason(analysis_scope, entry_path, PolicyOmissions::Refuse)
+}
+
+/// [`absence_not_evaluated_reason`] for a posted inline comment whose gap the
+/// review guidance no longer lists (#17596). Returns `Some(reason)` when the
+/// comment may not be called no longer reported.
+///
+/// It differs in one place. A baseline entry can be any seam, so any policy
+/// omission leaves its absence unexplained. A posted comment was an
+/// actionable gap on a changed line, and the moment its test is added the
+/// seam is judged, found not actionable, and counted in `omitted_by_policy`;
+/// refusing on that count would refuse every fixed gap. So the count must be
+/// disclosed but may be above zero, provided none of those omissions is one
+/// ripr could not judge (`static_limited_omitted_seams`, #14082). Every other
+/// condition is shared.
+pub(super) fn reported_gap_absence_not_evaluated_reason(
+    analysis_scope: &PreparedAnalysisScope<'_>,
+    comment_path: &str,
+) -> Option<String> {
+    absence_reason(
+        analysis_scope,
+        Some(comment_path),
+        PolicyOmissions::AllowJudged,
+    )
+}
+
+/// How [`absence_reason`] reads `analysis_scope.omitted_by_policy`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PolicyOmissions {
+    /// Any policy omission leaves absence unexplained.
+    Refuse,
+    /// Omissions ripr judged (configured off, not a gap) are allowed; ones it
+    /// could not judge are not.
+    AllowJudged,
+}
+
+fn absence_reason(
+    analysis_scope: &PreparedAnalysisScope<'_>,
+    entry_path: Option<&str>,
+    policy_omissions: PolicyOmissions,
+) -> Option<String> {
     let Some(scope) = analysis_scope.scope.filter(|scope| scope.is_object()) else {
         return Some(
             "the current gate decision discloses no analysis_scope, so it is not established that this entry's file was analyzed; regenerate the gate decision with a current build"
@@ -1823,6 +1912,9 @@ pub(super) fn absence_not_evaluated_reason(
                     "the current gate decision's analysis scope reports more `strongly_gripped_omitted_seams` than `{key}`, so coverage is not established"
                 ));
             }
+            Some(Some(_))
+                if key == "omitted_by_policy"
+                    && policy_omissions == PolicyOmissions::AllowJudged => {}
             Some(Some(_)) => {
                 return Some(format!(
                     "the current analysis dropped seams (`{key}` > 0), so absence is not evidence of resolution"
@@ -1837,6 +1929,18 @@ pub(super) fn absence_not_evaluated_reason(
                 return Some(format!(
                     "the current gate decision's analysis scope does not disclose `{key}` (produced by an older build), so dropped seams cannot be ruled out; regenerate it"
                 ));
+            }
+        }
+    }
+    // Emitted only when above zero (#14082), so absent means none.
+    if policy_omissions == PolicyOmissions::AllowJudged {
+        match scope.get("static_limited_omitted_seams").map(Value::as_u64) {
+            None | Some(Some(0)) => {}
+            Some(_) => {
+                return Some(
+                    "the current analysis withheld changed seams it could not judge (`static_limited_omitted_seams`), so absence is not evidence of resolution"
+                        .to_string(),
+                );
             }
         }
     }

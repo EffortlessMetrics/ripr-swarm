@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::*;
 
 /// #5007: every deliberate named refusal kind renders the versioned
@@ -280,7 +281,7 @@ fn prose_test_decision_with_limitations(
         },
         NextActionClass::RunCommand,
         Some(NextActionCommandRef {
-            command_id: "ripr:agent:packet".to_string(),
+            command_id: crate::testing::fixture_command_id("ripr:agent:packet"),
             role: CommandRole::Inspection,
             display: "ripr agent packet --seam-id seam:demo --json".to_string(),
         }),
@@ -800,7 +801,7 @@ fn plain_brief_is_short_and_free_of_ledger_vocabulary() -> Result<(), String> {
 fn prose_falls_back_without_canonical_action() -> Result<(), String> {
     let mut card = prose_test_card();
     card.next_action = Some(crate::domain::RepairCardCommandRef {
-        command_id: "ripr:agent:packet".to_string(),
+        command_id: crate::testing::fixture_command_id("ripr:agent:packet"),
         role: "inspection".to_string(),
         display: "ripr agent packet --seam-id seam:demo --json".to_string(),
     });

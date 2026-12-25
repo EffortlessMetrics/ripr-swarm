@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::diff"))]
 use super::*;
 
 /// One-hunk unified diff of `old` → `new` (common prefix and suffix kept
@@ -1360,8 +1361,9 @@ fn parallel_declaring_read_matches_serial_read() -> Result<(), String> {
             .map(|(path, source)| (path.as_path(), source.as_str()))
     };
     let changed_files = || [(&touched, Some("mod plain;\nmod added;\n"))];
-    let serial = ModuleDeclarations::read_with(declaring(), changed_files(), false);
-    let parallel = ModuleDeclarations::read_with(declaring(), changed_files(), true);
+    let omitted = OmittedGateSources::default();
+    let serial = ModuleDeclarations::read_with(declaring(), changed_files(), &omitted, false);
+    let parallel = ModuleDeclarations::read_with(declaring(), changed_files(), &omitted, true);
     assert!(
         serial.unreadable,
         "fixture premise: the broken file is read"
@@ -1397,7 +1399,7 @@ fn parallel_declaring_read_matches_serial_read() -> Result<(), String> {
     // Reordering the inputs does not change the reading either.
     let reversed: Vec<(&Path, &str)> = declaring().rev().collect();
     assert_eq!(
-        ModuleDeclarations::read_with(reversed, changed_files(), true),
+        ModuleDeclarations::read_with(reversed, changed_files(), &omitted, true),
         serial
     );
     Ok(())
@@ -1526,5 +1528,128 @@ fn an_enclosing_attribute_gate_stays_linear_in_the_file() -> Result<(), String> 
         "{:?}",
         modules.changed_names
     );
+    Ok(())
+}
+
+/// `normalized` keeps a leading `..` chain instead of popping it (#19173).
+#[test]
+fn normalized_keeps_a_leading_parent_chain() {
+    assert_eq!(normalized(Path::new("../..")), Some(PathBuf::from("../..")));
+    assert_eq!(normalized(Path::new("a/../..")), Some(PathBuf::from("..")));
+}
+
+/// A temporary root holding `files`, for [`OmittedGateSources::read`].
+fn package_root(files: &[(&str, &str)]) -> Result<tempfile::TempDir, String> {
+    let root = tempfile::tempdir().map_err(|error| format!("temporary root: {error}"))?;
+    std::fs::create_dir(root.path().join("src")).map_err(|error| format!("create src: {error}"))?;
+    for (path, text) in files {
+        std::fs::write(root.path().join(path), text)
+            .map_err(|error| format!("write {path}: {error}"))?;
+    }
+    Ok(root)
+}
+
+const GATED_READY: &str = "#[cfg(test)]\npub use crate::fake::stub as ready;\n";
+
+/// A file the index leaves out is read as the indexed files are: at the
+/// commit under a committed-history diff, whatever the worktree holds. Every
+/// file read is recorded for source custody, gate or no gate (#15037).
+#[test]
+fn omitted_files_are_read_at_the_analyzed_commit() -> Result<(), String> {
+    use crate::analysis::committed_source::{CommittedSourceOverlay, with_overlay};
+    use std::sync::Arc;
+    const PLAIN: &str = "pub use crate::real::ready;\n";
+    let paths = ["src/lib.rs", "src/wiring.rs"].map(PathBuf::from);
+    let wiring = Path::new("src/wiring.rs");
+    for (worktree, committed, gated) in [
+        (GATED_READY, Some(PLAIN), false),
+        (PLAIN, Some(GATED_READY), true),
+        (GATED_READY, None, false),
+    ] {
+        let root = package_root(&[("src/lib.rs", "mod wiring;\n"), ("src/wiring.rs", worktree)])?;
+        let read = || {
+            let mut consumed = ConsumedRustSources::default();
+            OmittedGateSources::read(root.path(), &paths[..1], &paths, &mut consumed)
+                .map(|omitted| (omitted, consumed))
+        };
+        // The read is a recorded input at exactly these bytes, and never an
+        // analyzed source, with a gate or without.
+        let recorded_as = |consumed: &ConsumedRustSources, text: Option<&str>| {
+            assert_eq!(consumed.digest(wiring), None);
+            assert_eq!(consumed.is_captured_input(wiring), text.is_some());
+            let same = consumed.first_drift([wiring], |_| text.map(|text| text.into()));
+            assert_eq!(same, None);
+            let edited = consumed.first_drift([wiring], |_| Some(b"edited".to_vec()));
+            assert_eq!(edited.is_some(), text.is_some());
+        };
+        let overlay = CommittedSourceOverlay::from_entries(
+            root.path(),
+            [("src/wiring.rs", committed.map(str::as_bytes))],
+        );
+        let (omitted, consumed) = with_overlay(Some(Arc::new(overlay)), read)?;
+        assert_eq!(!omitted.sources.is_empty(), gated, "{worktree}");
+        assert!(!omitted.incomplete);
+        recorded_as(&consumed, committed);
+        // An indexed file is the index loader's to record.
+        assert!(!consumed.is_captured_input(Path::new("src/lib.rs")));
+        // With no overlay the worktree is what the analysis reads.
+        let (omitted, consumed) = read()?;
+        assert_eq!(!omitted.sources.is_empty(), worktree == GATED_READY);
+        recorded_as(&consumed, Some(worktree));
+    }
+    Ok(())
+}
+
+/// An omitted file gates the names it spells and adds nothing else; past the
+/// budget, or with a file that cannot be read, every owner refuses. A file
+/// of another package is not read (#15037).
+#[test]
+fn omitted_files_past_the_budget_refuse_every_owner() -> Result<(), String> {
+    let lib = "mod real;\n";
+    let source = "pub fn ready() -> bool {\n    false\n}\npub fn steady() -> bool {\n    true\n}\n";
+    let old = source.replace("false", "true");
+    let changed = changed_at("src/real.rs", &old, source)?;
+    let names: Vec<String> = (0..=OMITTED_GATE_SOURCE_BUDGET)
+        .map(|index| format!("src/gate_{index}.rs"))
+        .collect();
+    let gated: Vec<(&str, &str)> = names
+        .iter()
+        .map(|name| (name.as_str(), GATED_READY))
+        .collect();
+    let root = package_root(&gated)?;
+    let index = [PathBuf::from("src/lib.rs"), PathBuf::from("src/real.rs")];
+    let refused = |files: &[PathBuf]| -> Result<[bool; 2], String> {
+        let mut consumed = ConsumedRustSources::default();
+        let omitted = OmittedGateSources::read(root.path(), &index, files, &mut consumed)?;
+        let modules = ModuleDeclarations::read_with_omitted(
+            [
+                (Path::new("src/lib.rs"), lib),
+                (Path::new("src/real.rs"), source),
+            ],
+            [(&changed, Some(source))],
+            &omitted,
+        );
+        Ok([("ready", 1), ("steady", 4)].map(|(name, line)| {
+            verified_base_owner(
+                source,
+                Path::new("src/real.rs"),
+                &changed,
+                &modules,
+                name,
+                line,
+                line + 2,
+            )
+            .is_none_or(|owner| owner.cfg_gated)
+        }))
+    };
+    let files: Vec<PathBuf> = names.iter().map(PathBuf::from).collect();
+    assert_eq!(refused(&[])?, [false, false], "premise: both are credited");
+    assert_eq!(
+        refused(&files[..OMITTED_GATE_SOURCE_BUDGET])?,
+        [true, false]
+    );
+    assert_eq!(refused(&files)?, [true, true], "one past the budget");
+    assert_eq!(refused(&["src/missing.rs".into()])?, [true, true]);
+    assert_eq!(refused(&["other/src/missing.rs".into()])?, [false, false]);
     Ok(())
 }

@@ -21,7 +21,7 @@ pub(crate) struct UnmodeledInfection {
     pub(crate) shape: &'static str,
     /// Why infection is not established for this shape.
     pub(crate) reason: &'static str,
-    /// The edit is behavior-neutral by construction (a comment, `+ 0`), so
+    /// The edit is behavior-neutral by construction (a comment), so
     /// even an `exposed` ladder verdict is not an infection claim.
     pub(crate) behavior_neutral: bool,
 }
@@ -54,7 +54,26 @@ pub(crate) fn ts_unmodeled_infection(
             behavior_neutral: true,
         });
     }
-    if is_arithmetic_noop(&old_code, &new_code) {
+    if !predicate_seam
+        && let Some((operand, before)) = floor_multiplier(&old_code)
+        && let Some((same, after)) = floor_multiplier(&new_code)
+        && operand == same
+        && before != after
+    {
+        return Some(UnmodeledInfection {
+            shape: "floor_multiplier",
+            reason: "the multiplier is written differently in `Math.floor`, and the adapter cannot establish whether the call returns a different result for any tested input",
+            behavior_neutral: false,
+        });
+    }
+    if literal_respelled(&old_code, &new_code) {
+        return Some(UnmodeledInfection {
+            shape: "literal_respell",
+            reason: "the edit only respells a literal (quote style, an interpolation-free template, or the same numeric value in another base or notation), so no input changes the executed code; no infection exists to establish",
+            behavior_neutral: true,
+        });
+    }
+    if edits_identity_operand(&old_code, &new_code) {
         return Some(UnmodeledInfection {
             shape: "arithmetic_noop",
             reason: "the edit adds or drops an identity operand (`+ 0`, `- 0`, `* 1`, `/ 1`), which the adapter does not fold; whether any input changes the value is not established (a string `+ 0` or a BigInt operand still changes behavior)",
@@ -75,18 +94,6 @@ pub(crate) fn ts_unmodeled_infection(
         return Some(UnmodeledInfection {
             shape: "literal_return",
             reason: "the edit changes a literal return value, and the adapter does not model whether any test input reaches this return",
-            behavior_neutral: false,
-        });
-    }
-    if !predicate_seam
-        && let Some((operand, before)) = floor_multiplier(&old_code)
-        && let Some((same, after)) = floor_multiplier(&new_code)
-        && operand == same
-        && before != after
-    {
-        return Some(UnmodeledInfection {
-            shape: "floor_multiplier",
-            reason: "the multiplier is written differently in `Math.floor`, and the adapter cannot establish whether the call returns a different result for any tested input",
             behavior_neutral: false,
         });
     }
@@ -267,7 +274,148 @@ fn follows_regex_keyword(before: &[char]) -> bool {
     )
 }
 
-fn is_arithmetic_noop(old: &str, new: &str) -> bool {
+/// #19469: the two lines are equal once every string literal is replaced by
+/// its decoded text and every numeric literal by its value, and at least one
+/// literal is actually respelled. Declines (keeps the ladder verdict) on
+/// anything the reader cannot settle exactly: differing escape sequences, a
+/// template holding `${`, a BigInt suffix, an unparseable number, or any
+/// non-literal difference — including `1` -> `true` (a coercion rule, not a
+/// spelling) and added parentheses (not a literal).
+fn literal_respelled(old: &str, new: &str) -> bool {
+    if old == new {
+        return false;
+    }
+    // A thrown error's message is the observable behavior its tests
+    // discriminate (the verdict corpus kills empty-message mutants on
+    // exactly these lines), so a throw line keeps the ladder verdict
+    // instead of retiring the seam's credit as neutral.
+    if old.contains("throw ") || new.contains("throw ") {
+        return false;
+    }
+    match (normalize_literals(old), normalize_literals(new)) {
+        (Some((old_norm, old_respelled)), Some((new_norm, new_respelled))) => {
+            old_norm == new_norm && (old_respelled || new_respelled)
+        }
+        _ => false,
+    }
+}
+
+/// `(line with literals canonicalized, any literal raw differs from its
+/// canonical spelling)`. `None` declines the whole line.
+fn normalize_literals(line: &str) -> Option<(String, bool)> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::new();
+    let mut respelled = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        if matches!(ch, '"' | '\'' | '`') {
+            let (raw, decoded, next) = read_string_literal(&chars, i)?;
+            respelled |= raw != format!("\"{decoded}\"");
+            out.push_str(&format!("\u{1}S{decoded}\u{1}"));
+            i = next;
+        } else if !(i > 0 && (chars[i - 1].is_alphanumeric() || matches!(chars[i - 1], '_' | '$')))
+            && (ch.is_ascii_digit()
+                || (ch == '.' && chars.get(i + 1).is_some_and(|c| c.is_ascii_digit())))
+        {
+            let (raw, value, next) = read_numeric_literal(&chars, i)?;
+            respelled |= raw != value;
+            out.push_str(&format!("\u{1}N{value}\u{1}"));
+            i = next;
+        } else {
+            out.push(ch);
+            i += 1;
+        }
+    }
+    Some((out, respelled))
+}
+
+/// The raw literal (with quotes), its decoded text, and the index just past
+/// it. A template with `${` or an unterminated literal declines.
+fn read_string_literal(chars: &[char], start: usize) -> Option<(String, String, usize)> {
+    let open = chars[start];
+    let mut raw = String::new();
+    let mut decoded = String::new();
+    let mut i = start;
+    while i < chars.len() {
+        let ch = chars[i];
+        raw.push(ch);
+        if i > start {
+            if ch == '\\' {
+                // Keep the escape sequence raw in the decoded text, so two
+                // literals match only when their escapes are identical too.
+                let next = chars.get(i + 1)?;
+                raw.push(*next);
+                decoded.push(ch);
+                decoded.push(*next);
+                i += 2;
+                continue;
+            }
+            if open == '`' && ch == '$' && chars.get(i + 1) == Some(&'{') {
+                return None;
+            }
+            if ch == open {
+                return Some((raw, decoded, i + 1));
+            }
+            decoded.push(ch);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The raw literal, its canonical value spelling, and the index just past
+/// it. Integer forms compare exactly (base 2/8/10/16, `_` separators);
+/// fractional/exponent forms compare by parsed value. BigInt declines.
+fn read_numeric_literal(chars: &[char], start: usize) -> Option<(String, String, usize)> {
+    let mut i = start;
+    while i < chars.len() && (chars[i].is_ascii_alphanumeric() || matches!(chars[i], '_' | '.')) {
+        i += 1;
+    }
+    // A `.` that ends a member access (`5.toString`) is not part of the value.
+    let mut raw: String = chars[start..i].iter().collect();
+    if raw.ends_with('.') {
+        raw.pop();
+        i -= 1;
+    }
+    if raw.ends_with('n') {
+        return None;
+    }
+    let cleaned = raw.replace('_', "");
+    let integer = if let Some(hex) = cleaned.strip_prefix("0x").or(cleaned.strip_prefix("0X")) {
+        u128::from_str_radix(hex, 16).ok()
+    } else if let Some(oct) = cleaned.strip_prefix("0o").or(cleaned.strip_prefix("0O")) {
+        u128::from_str_radix(oct, 8).ok()
+    } else if let Some(bin) = cleaned.strip_prefix("0b").or(cleaned.strip_prefix("0B")) {
+        u128::from_str_radix(bin, 2).ok()
+    } else if !cleaned.contains(['.', 'e', 'E']) {
+        if cleaned.len() > 1 && cleaned.starts_with('0') && cleaned.as_bytes()[1].is_ascii_digit() {
+            // A legacy octal-style literal (`010` is 8, not 10); decimal
+            // parsing would misread its value, so decline the line.
+            return None;
+        }
+        cleaned.parse::<u128>().ok()
+    } else {
+        None
+    };
+    if let Some(value) = integer {
+        return Some((raw, value.to_string(), i));
+    }
+    let value: f64 = cleaned.parse().ok()?;
+    (value.is_finite() && value >= 0.0).then_some((raw, value.to_string(), i))
+}
+
+/// A dropped trailing `+ 0` or `- 0`. RIPR-SPEC-0248 leaves a literal term
+/// outside the dropped-term rule, so its credit stands.
+pub(super) fn drops_zero_term(old: &str, new: &str) -> bool {
+    [" + 0", " - 0"]
+        .iter()
+        .any(|suffix| old.strip_suffix(suffix) == Some(new))
+}
+
+/// A candidate identity operand. Coercion, precedence, and signed zero
+/// mean the spelling alone cannot establish that the result is unchanged.
+pub(super) fn edits_identity_operand(old: &str, new: &str) -> bool {
     const IDENTITY: [&str; 4] = [" + 0", " - 0", " * 1", " / 1"];
     IDENTITY.iter().any(|suffix| {
         (new.strip_suffix(suffix) == Some(old) || old.strip_suffix(suffix) == Some(new))

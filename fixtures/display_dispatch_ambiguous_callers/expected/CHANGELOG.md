@@ -33,3 +33,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — display_dispatch_ambiguous_callers (4)
+
+Reason:
+RIPR-SPEC-0008: infection_unknown without established reach shows at note (#18971)
+
+Command:
+`cargo xtask goldens bless display_dispatch_ambiguous_callers --reason "..."`
+
+Updated:
+- `expected/human-full.txt`

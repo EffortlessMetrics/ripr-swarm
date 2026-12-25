@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::const_flow"))]
 use super::expr::{
     Expr, Machine, Reader, Ty, Value, evaluate_initializer, parse_assertion,
     parse_assertion_extended, parse_const_decl, parse_expression, parse_expression_extended,
@@ -430,6 +431,20 @@ fn modules_with_the_same_chain_share_a_scope() {
                   pub fn floored(n: u32) -> u32 { n.max(FLOOR) }\n\
                   }\n";
     assert!(super::shares_module_scope(source, 2, &[3]));
+}
+
+#[test]
+fn an_associated_function_does_not_shadow_a_module_level_import() {
+    let source = "use crate::owner as dt;\n\
+                  impl Rival {\n\
+                  fn dt() {}\n\
+                  }\n\
+                  #[test]\n\
+                  fn genuine() { dt(); }\n";
+    assert!(
+        !super::module_scopes(source).declaration_shadows_import(3, 0, 6),
+        "an associated function cannot rebind the module-level `dt` import"
+    );
 }
 
 /// Run the whole decision on a one-file crate: its production functions that

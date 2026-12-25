@@ -275,6 +275,27 @@ jobs:
           echo "fixtures=$fixtures" >> "$GITHUB_OUTPUT"
           echo "Judged blessable fixtures: $fixtures"
 
+      # #17204: the patch packaged below is diffed against this merge ref,
+      # but the publish job applies it to the preflight head. A judged
+      # fixture that landed on main after the branch point is absent at the
+      # head, so the patch can never apply there; refuse here, before any
+      # bless work, instead of after it in the publish job.
+      - name: Require judged fixtures to exist at the preflight head
+        env:
+          FIXTURES: ${{ steps.judge.outputs.fixtures }}
+        run: |
+          set -euo pipefail
+          missing=""
+          for f in $FIXTURES; do
+            if [ -z "$(git ls-tree 'HEAD^2' -- "fixtures/$f")" ]; then
+              missing="$missing fixtures/$f"
+            fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::judged fixture(s) missing at the preflight head:$missing; the bless patch is diffed against the merge ref and cannot apply to a head that lacks them; rebase the PR onto current main and re-dispatch"
+            exit 1
+          fi
+
       - name: Bless every judged fixture (all-or-nothing)
         id: bless
         env:
@@ -377,7 +398,20 @@ jobs:
           while read -r f; do
             [[ "$f" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]] || { echo "::error::invalid fixture name in artifact: $f"; exit 1; }
           done < /tmp/rebless/fixtures.txt
-          git apply --check /tmp/rebless/bless.patch
+          # #17204: name judged fixtures absent at the head instead of a bare git error.
+          if ! git apply --check /tmp/rebless/bless.patch; then
+            missing=""
+            while read -r added removed path; do
+              fixture="${path#fixtures/}"; fixture="${fixture%%/*}"
+              [ -d "fixtures/$fixture" ] || missing="$missing $fixture"
+            done < <(git apply --numstat /tmp/rebless/bless.patch)
+            if [ -n "$missing" ]; then
+              echo "::error::bless patch does not apply to the preflight head: judged fixture(s) missing at the head:$missing; the patch was diffed against the merge ref, which contains fixture directories the head lacks; rebase the PR onto current main and re-dispatch"
+            else
+              echo "::error::bless patch failed git apply --check against the preflight head; see the git output above"
+            fi
+            exit 1
+          fi
           if git apply --summary /tmp/rebless/bless.patch | grep -E 'rename|copy|mode 120000|mode 100755|mode change'; then
             echo "::error::patch contains renames, copies, symlinks or mode changes"
             exit 1

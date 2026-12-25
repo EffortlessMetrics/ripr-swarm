@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::propagation_witness"))]
 use super::*;
 use crate::analysis::facts::FunctionSourceRole;
 use crate::analysis::facts::{FunctionSummary, ReturnFact};
@@ -2548,4 +2549,13 @@ fn an_outermost_literal_offset_payload_change_completes_the_witness() {
         !current_path_witness_with(&changed, &sinks, &|_| true)
             .is_some_and(|witness| witness.completeness == PathCompleteness::Complete)
     );
+}
+
+/// RIPR-SPEC-0370: a `..` inside a return call is not a loop-header range probe.
+#[test]
+fn return_call_embedding_range_literal_does_not_complete_range_bound_witness() {
+    let line = 10;
+    let probe = probe_at(ProbeFamily::ReturnValue, "ignore(1..n)", line);
+    let sinks = vec![sink(FlowSinkKind::ReturnValue, "acc", line)];
+    assert!(current_path_witness(&probe, &sinks).is_none());
 }

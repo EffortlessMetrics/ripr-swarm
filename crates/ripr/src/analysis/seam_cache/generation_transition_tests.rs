@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::seam_cache"))]
 use super::*;
 use crate::analysis::syntax::RustSyntaxAdapter as _;
 
@@ -280,15 +281,6 @@ fn generation_law_follows_env_relocation_and_sharded_paths() -> Result<(), Strin
         full.sharded_dir
     );
 
-    let compact = RepoSeamFactCache::at_compact_classified(Path::new("/ws"));
-    assert!(
-        compact
-            .dir
-            .ends_with(COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION),
-        "compact cache directory must be generation-scoped: {:?}",
-        compact.dir
-    );
-
     let file_facts = RepoFileFactCache::at(Path::new("/ws"));
     assert!(
         file_facts.dir.ends_with(FILE_FACT_CACHE_SCHEMA_VERSION),
@@ -302,9 +294,8 @@ fn generation_law_follows_env_relocation_and_sharded_paths() -> Result<(), Strin
 fn production_entry_dirs_match_every_production_cache_constructor() {
     let root = Path::new("/ws");
     let full = RepoSeamFactCache::at(root);
-    let compact = RepoSeamFactCache::at_compact_classified(root);
-    // Independent expectation, hand-written here: only the two
-    // sharded caches create subdirectories (a per-key directory and
+    // Independent expectation, hand-written here: only the seam-facts
+    // sharded cache creates subdirectories (a per-key directory and
     // a generation directory under `sharded_dir`); the single-entry,
     // corpus-fingerprint and file-fact caches write files directly
     // in their entry directory. Production derives its flags from
@@ -314,8 +305,6 @@ fn production_entry_dirs_match_every_production_cache_constructor() {
     let mut expected = vec![
         (full.dir.clone(), false),
         (full.sharded_dir.clone(), true),
-        (compact.dir.clone(), false),
-        (compact.sharded_dir.clone(), true),
         (RepoCorpusFingerprintCache::at(root).dir, false),
         (RepoFileFactCache::at(root).dir, false),
     ];
@@ -343,7 +332,6 @@ fn production_entry_dirs_match_every_production_cache_constructor() {
     // alone (without touching `production_entry_dirs`) also fails.
     let mut constructed = Vec::new();
     constructed.extend(full.entry_dirs());
-    constructed.extend(compact.entry_dirs());
     constructed.push(RepoCorpusFingerprintCache::at(root).entry_dir());
     constructed.push(RepoFileFactCache::at(root).entry_dir());
     #[cfg(feature = "lang-typescript")]

@@ -308,6 +308,43 @@ When a `weakly_exposed` finding has no other missing check and the change
 is a single literal default operand (`a ?? <literal>`) that every observed
 call leaves unreached, the missing check names a call of the owner without
 that property, asserting the result of the new default (#15357).
+Closing that check (#19024): a `weakly_exposed` finding for the same single literal
+default reads `exposed` when a related test calls the owner with the property
+provably omitted (no argument at the options position, or an inline object
+literal with no such key and no spread; options passed by variable, spread or
+call do not count) and a strong exact-value assertion compares the call's whole
+result with a literal. The owner's parameter must be stable with no default
+other than `{}`. The grammar is closed; anything not listed stays
+`weakly_exposed`:
+
+- The owner is neither `async` nor a generator: no `async` word or `*` marker
+  in its header and no `async`, `await` or `yield` in its body.
+- The changed statement is a top-level statement of the owner body (not inside
+  an `if`, loop, `try`, closure or nested function) and is either the owner's
+  first `return` or a `const NAME = ...` declaration (not `let` or `var`).
+- The owner's first owner-level `return` is a statement of its own: the
+  previous significant character is `;`, `}` or the start of the body (never
+  `)`, `else`, `do` or a label `:`, so `if (..) return`, `for (..) return` and
+  `else return` do not count), and its expression starts on the same line as
+  `return`. Any `return` ahead of it, at any depth outside a nested function,
+  refuses.
+- For the direct form the changed line is that whole `return` statement (no
+  trailing operator or comma operator).
+- For the `const` form, `NAME` is declared once in the owner (no other
+  `const`/`let`/`var`/`function`/`class` of that name, no parameter, no binding
+  or assignment pattern, no assignment or update), and the first `return` comes
+  after the declaration and returns exactly `NAME`, `NAME ? <a> : <b>` or
+  `!NAME ? <a> : <b>`: the local itself, or a conditional whose condition is
+  the local or its negation. The name is followed only by the end of the
+  expression or by a single `?` that is not `?.` or `??`. Call arguments, `+`
+  concatenation, object, array and template literals, `as`, `typeof`, `void`,
+  `&&`, `||`, a comma operator and a closure in the expression are not
+  admitted.
+
+A shape the adapter cannot read stays `weakly_exposed`. A
+projection (`.length`), truthiness check, discarded result or non-literal
+expected value stays `weakly_exposed`. The old and new results are not
+evaluated, so this is static exposure evidence, not a runtime outcome.
 
 **Rule 6. A `catch` arm no related test can reach needs a throwing call.**
 (Added 2026-10-22, #9437.) When the changed line is located exactly in the
@@ -578,6 +615,18 @@ says "comparison" where the ternary form says "condition". An owner with a neste
 function still fails open (the rule 3 stability check), so a comparison
 inside a callback (`xs.filter((x) => x >= a)`) keeps the ladder result.
 
+Amended 2026-12-12 (#19444): a bare operand may open the changed line when
+the lines around it show it is still a whole operand. The line above, read
+from the owner's source with a trailing `//` comment removed, must end in
+`&&`, `||`, a lone `?`, `(`, `[` or `,` (`return ready &&` above, `a > 60;`
+changed). A line above that ends in `+`, `=`, `??`, `return` or anything
+else keeps the ladder result. When the comparison runs to the end of the
+changed line, the line below must open with `)`, `]`, `}`, `,`, `;`, `:`,
+`&&`, `||` or a lone `?`, so the right side cannot continue (`a > 60` above
+`+ base`). The reading also fails open when a template literal is open
+across the line break, or when the owner's source does not hold the added
+line at that position. Everything else is the #17885 reading.
+
 Amended 2026-12-09 (#17885 review): both forms, and every other rule that
 reads the observed owner calls (the rounding-mode reading), fail open for an
 owner that can run again inside one tested call. That is an owner whose body
@@ -585,6 +634,32 @@ names itself, or whose own file calls it from other code (a helper it may
 call back through). `canReach(4)` also runs `canReach(2)` and `canReach(0)`,
 so the tested arguments are not every value the changed comparison sees. A
 cycle through another file is not read.
+
+**Rule 12. A closure the owner only hands to another call needs a test in
+which that call runs it.** (Added 2026-12-09, #18457.) When the innermost
+function around the changed line's last character is a closure that opens
+on an earlier line inside a function of the owner (not the owner's own body
+handed to a wrapper), and the owner only passes it as an argument (inline,
+or bound to a `const`/`let` local whose every use in its declaring function
+is an argument of a call), an `exposed` ladder result reads `weakly_exposed`.
+The missing line names the closure and the callee (a chained or long member
+callee by its last member, `.tap`) and says ripr did not establish that the
+callee calls it. A closure the owner calls directly, returns, stores, aliases
+or immediately invokes, one handed to an always-invoking member callee in
+the position it runs (first argument of `map`, `forEach`, `filter`,
+`reduce`, `reduceRight`, `some`, `every`, `find`, `findIndex`, `findLast`,
+`findLastIndex`, `flatMap`, `sort`, `toSorted`, `catch` and `finally`;
+either argument of `then`; second argument of `from`, `replace` and
+`replaceAll`) or to `new Promise`, and any file the reader cannot parse or whose analyzed line
+text differs from disk, keep the ladder result. Rule 12 runs after rule 6
+(and its #17777 `JSON.parse` catch-arm reading) and before the value-seam
+and dropped-term demotions, and removes credit only.
+
+Known limits: the reader does not follow the callee, so a same-file helper
+that always calls its argument or a bare imported iterator (`map(xs, f)`)
+still demotes (a false gap, never false credit). A computed or call-result
+callee (an indexed function value, `getFn()(cb)`) has no name to show, so
+the rule does not apply and the ladder result stands.
 
 ### Decisions
 
@@ -785,6 +860,14 @@ and the rejected alternative.
     An argument the RIPR-SPEC-0243 rule 18 evaluator cannot read (a variable,
     a missing argument): `exposed`; one only that evaluator can read
     (`1 + 1`) reads `weakly_exposed` with the generic unexercised-arm note.
+20. `const add = (x) => { sum = sum + x; }; each(xs, add); return sum;`
+    with `sum = sum + x` changed, test `expect(total([1, 2])).toBe(3)`:
+    `weakly_exposed`, naming `each`. The same closure inline in `each(...)`
+    or as a `function` expression: `weakly_exposed`. Called as `add(x)`,
+    also called once before `each(xs, add)`, handed to `xs.forEach`,
+    `xs.map`, `Array.from`, or `new Promise`, or with the change on the line
+    that opens the closure: `exposed`. Passed as `map`'s `thisArg`
+    (`xs.map((x) => x, add)`): `weakly_exposed`.
 
 ## Test Mapping
 
@@ -814,6 +897,9 @@ and the rejected alternative.
   rule 11 operand amendment through the built binary; fixture
   `typescript_field_comparison_far_input` and its honesty-corpus case pin
   the field form.
+- `crates/ripr/src/analysis/language/typescript/tests/passed_closure_tests.rs`
+  pins rule 12 (example 20): the classifier verdicts, the reader's callee
+  naming, the stale-line refusal and the wrapper-owner refusal.
 
 ## Implementation Mapping
 
@@ -843,6 +929,9 @@ and the rejected alternative.
 - `crates/ripr/src/analysis/language/typescript/comparison_edit_guard.rs`,
   `rounding_mode_guard.rs`: `observed_numeric_calls`; `classifier.rs`: the
   rule 11 hook in `ts_apply_post_ladder_rules`.
+- `crates/ripr/src/analysis/language/typescript/passed_closure_guard.rs`:
+  `changed_line_in_passed_closure`; `classifier.rs`: `ts_passed_closure`
+  (rule 12).
 - `crates/ripr/src/analysis/language/typescript/table_rows.rs`:
   `callback_case_assertions`, shared with RIPR-SPEC-0243 rule 11.
 - `crates/ripr/src/analysis/language/typescript/literal_matcher_guard.rs`:
