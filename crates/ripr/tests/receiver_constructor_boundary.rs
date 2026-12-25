@@ -1234,8 +1234,12 @@ fn a_constructor_in_another_file_the_diff_changes_is_not_read() -> Result<(), St
         "@@ -6 +6 @@",
         "@@ -1 +1 @@\n-mod halve;\n+mod build;\n@@ -6 +6 @@",
     );
-    let finding = predicate_finding_in(&files, &format!("{replaced}{swapped}"))?;
-    assert_ne!(finding["classification"], "exposed", "{finding}");
+    // No line that declares a module is removed.
+    let wired = operator.replace("@@ -6 +6 @@", "@@ -0,0 +1 @@\n+mod build;\n@@ -5 +6 @@");
+    for diff in [format!("{replaced}{swapped}"), format!("{replaced}{wired}")] {
+        let finding = predicate_finding_in(&files, &diff)?;
+        assert_ne!(finding["classification"], "exposed", "{finding}");
+    }
     for (hunk, exposed) in [("", true), (spare, true), (build, false)] {
         let finding = predicate_finding_in(&files, &format!("{hunk}{operator}"))?;
         assert_eq!(finding["classification"] == "exposed", exposed, "{finding}");

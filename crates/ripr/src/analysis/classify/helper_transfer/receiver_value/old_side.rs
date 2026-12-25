@@ -22,7 +22,7 @@ use ra_ap_syntax::{
     ast::{self, HasGenericParams, HasName, HasVisibility},
 };
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 type Names = BTreeSet<String>;
 
@@ -30,30 +30,33 @@ type Names = BTreeSet<String>;
 #[derive(Clone, Debug, Default)]
 pub(in crate::analysis) struct ChangedRustFiles {
     paths: BTreeSet<PathBuf>,
-    /// The diff takes a module declaration out or rewrites it, so an untouched
-    /// file may stand in for one the old code had.
-    module_replaced: bool,
+    /// The functions a removed line declares. An untouched file may stand in for
+    /// the one the old code had such a function in.
+    removed_functions: Names,
 }
 
 impl ChangedRustFiles {
     pub(in crate::analysis) fn from_changed_files(files: &[ChangedFile]) -> Self {
-        let declares = |text: &str| {
-            text.trim_start().starts_with("#[path")
-                || text
-                    .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
-                    .any(|word| word == "mod")
+        let declared = |text: &str| {
+            let mut words = text
+                .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+                .skip_while(|word| *word != "fn")
+                .skip(1)
+                .skip_while(|word| word.is_empty() || *word == "r");
+            words.next().map(str::to_string)
         };
         Self {
             paths: files.iter().map(|file| file.path.clone()).collect(),
-            module_replaced: files
+            removed_functions: files
                 .iter()
                 .flat_map(|file| &file.removed_lines)
-                .any(|line| declares(&line.text)),
+                .filter_map(|line| declared(&line.text))
+                .collect(),
         }
     }
 
-    fn may_change(&self, file: &Path) -> bool {
-        self.module_replaced || self.paths.contains(file)
+    fn may_change(&self, function: &FunctionSummary) -> bool {
+        self.paths.contains(&function.file) || self.removed_functions.contains(&function.name)
     }
 }
 
@@ -141,7 +144,7 @@ impl ReceiverSides {
             .filter(|function| {
                 function.file != owner.file
                     && !function.item.has_self_param
-                    && changed_files.may_change(&function.file)
+                    && changed_files.may_change(function)
                     && matches!(&function.item.container,
                         FunctionContainer::Inherent { self_ty: of } if of == self_ty)
             })
