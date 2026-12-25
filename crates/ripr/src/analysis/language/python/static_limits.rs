@@ -362,6 +362,12 @@ pub(super) fn static_limit_for_focused_change(
                 || candidate.test.constant_rebinding.fixture_substitution
         })
     {
+        // The readings below cover the test's own body. A fixture that
+        // substitutes is not in it, so the test keeps the limit (#20841).
+        if candidate.test.constant_rebinding.fixture_substitution {
+            mocked = true;
+            continue;
+        }
         match literal_patch_calls(
             candidate.test,
             owner,

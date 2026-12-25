@@ -1456,6 +1456,11 @@ This order is the existing behavior and is normative:
      and a patching fixture the test cannot reach keep their credit. A
      helper a fixture calls that itself substitutes is not followed.
 
+   - The rules above that clear a patch in the test's own body (the literal
+     stand-in, the replaced callee and the name the owner cannot reach) do not
+     clear a fixture, hook or setup that substitutes around the test
+     (#20841).
+
 ### Sink alignment
 
 The credit branches are, in order: `direct` by owner identity token;
