@@ -35,3 +35,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_bare_name_return_tail_test_local_same_name (4)
+
+Reason:
+RIPR-SPEC-0197: the only test takes the other branch, so the repair line no longer says tests notice the change (#20682)
+
+Command:
+`cargo xtask goldens bless rust_bare_name_return_tail_test_local_same_name --reason "..."`
+
+Updated:
+- `expected/human.txt`
