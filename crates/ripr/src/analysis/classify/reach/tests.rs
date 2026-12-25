@@ -1815,7 +1815,7 @@ fn a_literal_builtin_macro_is_transparent_only_while_the_workspace_does_not_rebi
             assert!(invokes_opaque_macro(body), "{body}");
         }
     }
-    // A rebinding withholds the name, the seven and the older list alike.
+    // A rebinding withholds that built-in only.
     let cfg_rebound = |name: &str| name == "cfg";
     assert!(invokes_unestablished_macro(
         "let b = cfg!(big);",
@@ -1825,8 +1825,12 @@ fn a_literal_builtin_macro_is_transparent_only_while_the_workspace_does_not_rebi
         "let l = line!();",
         &cfg_rebound
     ));
-    let dbg_rebound = |name: &str| name == "dbg";
-    assert!(invokes_unestablished_macro("dbg!(x);", &dbg_rebound));
+    // The older list keeps its unguarded reading, as `invokes_opaque_macro`.
+    let every = |_: &str| true;
+    assert!(!invokes_unestablished_macro(
+        "dbg!(x); format!(\"{x}\");",
+        &every
+    ));
     // A path-qualified call may name a user macro under the built-in's name.
     assert!(invokes_unestablished_macro("let b = my::cfg!(big);", &none));
     assert!(invokes_unestablished_macro(

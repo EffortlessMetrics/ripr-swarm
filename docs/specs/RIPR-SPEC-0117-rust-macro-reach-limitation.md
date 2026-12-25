@@ -178,11 +178,17 @@ proximity test invokes a macro that might expand to a call of the owner. The
 assertion, formatting and panic macros already listed are read as calling
 nothing. So are the compiler built-ins that expand to a literal (`cfg!`,
 `line!`, `column!`, `file!`, `module_path!`, `option_env!`,
-`include_bytes!`). Either kind counts only as a bare name the workspace does
-not rebind: a user `macro_rules! cfg` may build the owner's call with `paste!`,
-and a path-qualified call (`my::cfg!`) may name a user macro. Either case
-keeps reach `weak`. The other readers of test-body macros keep the shorter
-list, so they still treat the seven built-ins as unread.
+`include_bytes!`), but only as a bare name the workspace does not rebind. A
+user `macro_rules! cfg` may build the owner's call with `paste!`, and a
+path-qualified call (`my::cfg!`) may name a user macro; either keeps reach
+`weak`. The other readers of test-body macros keep the shorter list, so they
+still treat the seven built-ins as unread.
+
+Known limit: the older names (`dbg!`, `env!`, `matches!` and the rest) are
+still read without the rebinding check. The shared rebinding scan counts
+`use alloc::{format, ..}` as a binding. Applying it to the older names moved
+six `no_std` bytesize verdict-corpus rows from `no_static_path` to
+`weakly_exposed`, with no user macro involved.
 
 #### `infection_unknown` with an owner-named test (#11481)
 

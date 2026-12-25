@@ -45,8 +45,8 @@ pub(in crate::analysis) fn reach_evidence_with_diff(
 
 /// Whether the workspace rebinds a macro name, for the proximity macro read
 /// of [`reach_evidence_reading_macros`] (#20861): a bare
-/// [`TRANSPARENT_TEST_MACROS`] or [`LITERAL_BUILTIN_MACROS`] name in a
-/// proximity test is transparent only when this answers `false`.
+/// [`LITERAL_BUILTIN_MACROS`] name in a proximity test is transparent only
+/// when this answers `false`.
 #[derive(Clone, Copy)]
 pub(in crate::analysis) struct ProximityMacros<'a>(
     pub(in crate::analysis) &'a dyn Fn(&str) -> bool,
@@ -1483,20 +1483,22 @@ pub(in crate::analysis) fn invokes_opaque_macro(body: &str) -> bool {
     invoked_macro_names(body).any(|(name, _)| !TRANSPARENT_TEST_MACROS.contains(&name))
 }
 
-/// True when `body` invokes a macro that is not a bare
-/// [`TRANSPARENT_TEST_MACROS`] or [`LITERAL_BUILTIN_MACROS`] name, or one of
-/// those names that `rebound` reports the workspace binds to its own macro
-/// (#20861): a user `macro_rules! cfg` may expand to a call of anything. A
-/// path-qualified invocation (`my::cfg!`, `crate::line!`) is not read: the
-/// path root is not resolved here, so it may name a user macro.
+/// [`invokes_opaque_macro`] that also reads a [`LITERAL_BUILTIN_MACROS`]
+/// name as transparent, but only bare and only when `rebound` reports no
+/// workspace binding of it (#20861): a user `macro_rules! cfg` may expand to
+/// a call of anything, and a path-qualified `my::cfg!` may name a user
+/// macro. [`TRANSPARENT_TEST_MACROS`] keep their unguarded reading: the
+/// rebinding scan counts `use alloc::{format, ..}` as a binding, so guarding
+/// them would withhold reach from ordinary `no_std` test modules.
 pub(in crate::analysis) fn invokes_unestablished_macro(
     body: &str,
     rebound: &dyn Fn(&str) -> bool,
 ) -> bool {
     invoked_macro_names(body).any(|(name, qualified)| {
-        let listed =
-            TRANSPARENT_TEST_MACROS.contains(&name) || LITERAL_BUILTIN_MACROS.contains(&name);
-        qualified || !listed || rebound(name)
+        if TRANSPARENT_TEST_MACROS.contains(&name) {
+            return false;
+        }
+        !LITERAL_BUILTIN_MACROS.contains(&name) || qualified || rebound(name)
     })
 }
 
