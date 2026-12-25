@@ -14,6 +14,7 @@ import {
   safeDigestEquals,
   validateManagedServerVersion
 } from './managedServerInstall';
+import { SERVER_START_TIMEOUT_MS } from './lspCompatibility';
 import { RiprPlatform } from './platform';
 import { SERVER_DISTRIBUTION_DESCRIPTORS, ServerDistributionDescriptor } from './serverDescriptor';
 
@@ -816,9 +817,19 @@ function quotePowerShell(value: string): string {
   return `'${value.replace(/'/g, "''")}'`;
 }
 
-function probeDownloadedExecutable(executablePath: string): Promise<string> {
+export function probeDownloadedExecutable(
+  executablePath: string,
+  timeoutMs = SERVER_START_TIMEOUT_MS
+): Promise<string> {
   return new Promise((resolve, reject) => {
-    cp.execFile(executablePath, ['--version'], { timeout: 5000 }, (error, stdout, stderr) => {
+    cp.execFile(executablePath, ['--version'], { timeout: timeoutMs }, (error, stdout, stderr) => {
+      if (error?.killed) {
+        reject(new Error(
+          `Downloaded server did not answer --version within ${timeoutMs / 1000} s. `
+          + 'A malware scan of the new file can hold up its first start; try again in a minute.'
+        ));
+        return;
+      }
       if (error) {
         reject(new Error(`Downloaded server failed its version probe: ${stderr.trim() || error.message}`));
         return;

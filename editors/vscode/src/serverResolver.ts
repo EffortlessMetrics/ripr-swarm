@@ -19,15 +19,11 @@ import {
   probeProcessStartFailure,
   probeStandardLspCompatibility,
   probeWrapperReportedExitCode,
+  SERVER_START_TIMEOUT_MS,
   spawnProbeProcess,
   terminateProbeProcessTree,
   windowsShellArguments
 } from './lspCompatibility';
-
-// The Windows probe timed out at 10s on a cold runner and failed activation in
-// #9526. Where that time goes (PowerShell start, the Add-Type compile, or the
-// server itself) is not measured yet; #9631 tracks it.
-const START_TIMEOUT_MS = process.platform === 'win32' ? 30_000 : 10_000;
 
 /**
  * Guidance for a failed configured-path candidate. The generic remedy tells
@@ -696,7 +692,7 @@ function probeCandidate(
     if ('message' in versionResult) {
       return versionResult;
     }
-    const compatibility = await probeStandardLspCompatibility(command, useShell, START_TIMEOUT_MS, undefined, serverArgs);
+    const compatibility = await probeStandardLspCompatibility(command, useShell, SERVER_START_TIMEOUT_MS, undefined, serverArgs);
     if (compatibility.status === 'incompatible') {
       return compatibilityFailure(detail, compatibility);
     }
@@ -715,7 +711,7 @@ export function probeServerVersion(
   command: string,
   detail: string,
   useShell: boolean,
-  timeoutMs = START_TIMEOUT_MS
+  timeoutMs = SERVER_START_TIMEOUT_MS
 ): Promise<{ readonly binaryVersion?: string } | ResolveFailure> {
   return new Promise((resolve) => {
     // On POSIX the child leads a fresh process group so timeout cleanup can
