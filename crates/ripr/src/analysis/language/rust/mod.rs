@@ -3249,6 +3249,7 @@ impl RustAdapter {
         language_config: &crate::config::LanguagesConfig,
     ) -> Result<LanguageDiffResult, CoreError> {
         let _syntax_memo = crate::analysis::syntax::run_memo::enter();
+        let _shared_parses = crate::analysis::syntax::share_parses();
         // Exclude conventional generated surfaces before hard line limits and
         // partial-diff budgeting so machine output cannot consume the budget
         // that protects actionable source analysis.
