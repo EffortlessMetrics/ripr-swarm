@@ -47,6 +47,7 @@ mod implicit_dispatch;
 mod instantiation_sibling;
 mod into_dispatch;
 mod invoked_closure;
+pub(super) mod item_receiver;
 mod iterator_dispatch;
 mod member_qualifier;
 mod module_helper;
@@ -8317,6 +8318,13 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
             });
         }
         index.is_some_and(|index| {
+            // #20378: a `const` or `static` receiver, typed by its item.
+            if let Some(function) = item_receiver::parse_item_request(ty) {
+                return function == test.name
+                    && item_receiver::item_receiver(index, test, name)
+                        .is_some_and(|item| item.type_name == impl_type)
+                    && !root_rebinding::file_respells_type(index, &test.file, impl_type, test);
+            }
             if let Some(element) = tuple_receiver::parse_tuple_element_request(ty) {
                 return !test_module_rebinds_free_function(index, test, name)
                     && free_fn_returns_tuple_element(index, name, impl_type, element);
@@ -9323,6 +9331,12 @@ fn scoped_receiver_names_type(
                     param_typing,
                     method_return,
                 );
+            }
+            // #20378: `super::NAME.method(..)`.
+            // Any other path, such as the variant `RenameRule::UpperCase`, is
+            // read as an initializer below.
+            if item_receiver::is_anchored_item_path(name) && item_names_type(name, call, factory) {
+                return true;
             }
         }
         // A literal's type is fixed by its own spelling (#17944): `"ab"` is
@@ -11026,15 +11040,26 @@ fn visible_receiver_binding_names_type(
                         })
                             // A bare type name is a value only for a verified
                             // unit struct, not a same-spelled constant/import.
-                            || (text.trim() == impl_type && unit_struct(impl_type)))
+                            || (text.trim() == impl_type && unit_struct(impl_type))
+                            // #20378: `let e = NAME;` holds the item's value.
+                            || (matches!(initializer, ast::Expr::PathExpr(_))
+                                && item_names_type(text.trim(), call, factory)))
                 });
             }
         }
         if let Some(function) = ast::Fn::cast(ancestor) {
-            return owner_unrebound() && fn_param_names_type(&function, name, impl_type);
+            // #20378: bound by nothing in the function, `NAME` is an item.
+            return (owner_unrebound() && fn_param_names_type(&function, name, impl_type))
+                || item_names_type(name, call, factory);
         }
     }
     false
+}
+
+/// #20378: whether `path`, read in the function around `call`, names a `const`
+/// or `static` item whose declared type is the owner's.
+fn item_names_type(path: &str, call: &SyntaxNode, factory: &dyn Fn(&str, &str) -> bool) -> bool {
+    item_receiver::item_request(call).is_some_and(|request| factory(&request, path))
 }
 
 /// Whether `name`, bound by one element of the flat tuple pattern of

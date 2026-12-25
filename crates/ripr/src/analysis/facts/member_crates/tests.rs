@@ -1604,8 +1604,9 @@ fn target_root_answers_are_memoized_per_analysis_only() -> Result<(), String> {
 }
 
 /// #17451: an in-root link holding no manifest or Rust file keeps the
-/// library-root inventory closed; a link reaching Rust source, one leaving
-/// the root, and a `[lib] path` whose `..` steps out of a link do not.
+/// library-root inventory closed, and so does a file link with neither end
+/// named like one (#20685); a link reaching Rust source, one leaving the
+/// root, and a `[lib] path` whose `..` steps out of a link do not.
 #[cfg(unix)]
 #[test]
 fn only_inert_in_root_symlinks_keep_the_library_inventory_closed() -> Result<(), String> {
@@ -1638,7 +1639,23 @@ fn only_inert_in_root_symlinks_keep_the_library_inventory_closed() -> Result<(),
             None,
             false,
         ),
-        ("notes.txt", PathBuf::from("pkg/brew/rg.rb"), None, false),
+        (
+            "pkg/cargo.TOML",
+            PathBuf::from("pkg/brew/sub.toml"),
+            None,
+            false,
+        ),
+        (
+            "pkg/notes.RS",
+            PathBuf::from("pkg/brew/extra.txt"),
+            None,
+            false,
+        ),
+        // A manifest or Rust source stays one under another name.
+        ("notes.txt", PathBuf::from("fuzz/Cargo.toml"), None, false),
+        ("pkg/parse.txt", PathBuf::from("fuzz/parse.rs"), None, false),
+        // Neither end is named like either (#20685: `LICENSE-MIT` links).
+        ("LICENSE-MIT", PathBuf::from("pkg/brew/rg.rb"), None, true),
     ] {
         let manifest = match lib {
             Some(path) => {
