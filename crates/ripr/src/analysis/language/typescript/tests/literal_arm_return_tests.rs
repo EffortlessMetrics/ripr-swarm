@@ -529,6 +529,7 @@ fn a_shared_new_result_is_credited_only_on_the_selected_arm() -> Result<(), Stri
             "    const result = dir('silver');\n    expect(result).toBe(7);\n",
         ),
         ("shared-computed", "    expect(dir(pick())).toBe(7);\n"),
+        ("shared-spread", "    expect(dir(...['gold'])).toBe(7);\n"),
         (
             "shared-double-quote",
             "    expect(dir(\"silver\")).toBe(7);\n",
@@ -537,19 +538,9 @@ fn a_shared_new_result_is_credited_only_on_the_selected_arm() -> Result<(), Stri
             "shared-gold-and-silver",
             "    expect(dir('gold')).toBe(7);\n    expect(dir('silver')).toBe(7);\n",
         ),
-    ] {
-        let finding = run(label, body)?;
-        assert_eq!(
-            finding.class,
-            ExposureClass::Exposed,
-            "{label}: {:?}",
-            finding.missing
-        );
-    }
-    // The exclusion cannot read these argument lists (a spread, a comma inside
-    // a comment). Running both versions can: `gold` gives 7 on each.
-    for (label, body) in [
-        ("shared-spread", "    expect(dir(...['gold'])).toBe(7);\n"),
+        // A comma inside a block or line comment is not an argument slot: the
+        // argument list stays unreadable, so the shared-result exclusion does
+        // not apply and the verdict is kept.
         (
             "shared-comment-comma",
             "    expect(dir('gold' /* , 'silver' */)).toBe(7);\n",
@@ -562,7 +553,7 @@ fn a_shared_new_result_is_credited_only_on_the_selected_arm() -> Result<(), Stri
         let finding = run(label, body)?;
         assert_eq!(
             finding.class,
-            ExposureClass::WeaklyExposed,
+            ExposureClass::Exposed,
             "{label}: {:?}",
             finding.missing
         );

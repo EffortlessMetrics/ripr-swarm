@@ -356,7 +356,8 @@ fn spread_override_needs_an_input_that_lacks_the_field() -> Result<(), String> {
         ),
         // With no observed whole-result call this rule stands aside
         // (decision 6), and so it does when the only whole-result assertion is
-        // weak. Running both versions gives `true` twice.
+        // weak. Running both versions gives `true` twice; an object under a
+        // matcher that does not compare content ends that reading.
         (
             "spread-member-only",
             "expect(ready({ ok: true }).ok).toBe(true);",
@@ -365,7 +366,7 @@ fn spread_override_needs_an_input_that_lacks_the_field() -> Result<(), String> {
         (
             "spread-weak-matcher",
             "expect(ready({ ok: true })).toBeTruthy();\n  expect(ready({ ok: true }).ok).toBe(true);",
-            ExposureClass::WeaklyExposed,
+            ExposureClass::Exposed,
         ),
         (
             "spread-input-spread",
