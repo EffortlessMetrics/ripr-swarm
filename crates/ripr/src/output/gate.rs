@@ -1,5 +1,6 @@
 mod causal;
 mod exception_policy;
+mod guidance_currentness;
 mod input;
 mod model;
 mod presentation;
@@ -13,11 +14,11 @@ use causal::CausalDeltaAuthority;
 #[cfg(test)]
 use input::baseline_index_from_value;
 use model::*;
-pub(crate) use model::{GateEvaluateInput, GateMode};
+pub(crate) use model::{GateEvaluateInput, GateMode, GuidanceOrigin};
 pub(crate) use presentation::{
-    gate_decision_inline_detail, gate_decision_should_fail, gate_decision_status,
-    gate_decision_unavailable_inputs, markdown_path_for, render_gate_decision_json,
-    render_gate_decision_markdown,
+    gate_decision_inline_detail, gate_decision_other_commit_warning, gate_decision_should_fail,
+    gate_decision_status, gate_decision_unavailable_inputs, markdown_path_for,
+    render_gate_decision_json, render_gate_decision_markdown,
 };
 use repair_route::{
     GateRouteSource, build_gate_repair_route, gate_repair_route_is_complete, normalize_route_source,
@@ -68,8 +69,17 @@ const DEFAULT_THRESHOLD: &str = "high_confidence_new_gap";
 const DEFAULT_ACKNOWLEDGEMENT_LABEL: &str = "ripr-waive";
 const LIMITS_NOTE: &str = "Optional policy over static RIPR evidence; advisory by default; runtime mutation calibration is used only when supplied.";
 
+/// Evaluate inputs that earlier commands wrote.
+#[cfg(test)]
 pub(crate) fn build_gate_decision_report(
     input: &GateEvaluateInput,
+) -> Result<GateDecisionReport, String> {
+    build_gate_decision_report_for(input, &GuidanceOrigin::EarlierCommand)
+}
+
+pub(crate) fn build_gate_decision_report_for(
+    input: &GateEvaluateInput,
+    guidance_origin: &GuidanceOrigin,
 ) -> Result<GateDecisionReport, String> {
     let mut consumed = input::ConsumedInputHashes::default();
     let mut pr_guidance_bytes: Vec<u8> = Vec::new();
@@ -194,6 +204,9 @@ pub(crate) fn build_gate_decision_report(
         read_recommendation_calibration(input, &mut warnings, &mut consumed);
     let mutation_calibration = read_mutation_calibration(input, &mut warnings, &mut consumed);
     let baseline = read_baseline(input, &mut warnings, &mut config_errors, &mut consumed);
+    if *guidance_origin == GuidanceOrigin::EarlierCommand {
+        warnings.extend(other_commit_guidance_warning(input, &pr_guidance));
+    }
     // #18061: the workspace canonical delta applies only to the run it
     // describes. The PR guidance receipt names this run's resolved base and
     // head; without one, the checkout's HEAD is the only identity in hand.
@@ -620,6 +633,25 @@ fn build_gate_subject(
         inputs,
         labels_sha256,
     }
+}
+
+/// How a warning that the guidance describes another commit begins, so the CLI
+/// can repeat it on stderr.
+const OTHER_COMMIT_GUIDANCE: &str = "PR guidance describes another commit: ";
+
+/// Guidance written for another commit is evaluated as given, because a
+/// workflow may gate one checkout with another's guidance on purpose, but the
+/// decision says so and never reads as a plain `pass` (#20359).
+fn other_commit_guidance_warning(input: &GateEvaluateInput, pr_guidance: &Value) -> Option<String> {
+    let path = input.pr_guidance.as_ref()?;
+    let producer = producer_subject_from_pr_guidance(pr_guidance)?;
+    let head = guidance_currentness::checkout_head_unlike(&input.root, &producer.head_sha)?;
+    Some(format!(
+        "{OTHER_COMMIT_GUIDANCE}{} was written for head {} (base {}), but this checkout is at {head}, so this decision is not about the checked-out code; rerun `ripr review-comments` for this checkout, or run `ripr gate check --base <rev>`, which writes and evaluates the guidance in one command",
+        display_path(path),
+        producer.head_sha,
+        producer.base_sha
+    ))
 }
 
 /// The subject the workspace canonical delta must describe (#18061): the PR
@@ -1845,7 +1877,8 @@ const PR_GUIDANCE_KNOWN_STATUSES: [&str; 4] = ["advisory", "incomplete", "error"
 /// `ripr review-comments` guidance document, or `None` if it is valid.
 ///
 /// A valid guidance document must have:
-/// - `schema_version`: a non-empty string (the ripr schema marker)
+/// - `schema_version`: the version `ripr review-comments` writes. Another
+///   version may mean other things by the same fields (#20359)
 /// - `tool`: exactly `"ripr"` (the producer marker)
 /// - `status`: one of [`PR_GUIDANCE_KNOWN_STATUSES`]
 /// - `comments`: a JSON array (the primary findings list consumed by the gate)
@@ -1884,6 +1917,14 @@ fn pr_guidance_document_defect(value: &Value) -> Option<String> {
             ));
         }
         None => return Some("missing required field `tool` (expected \"ripr\")".to_string()),
+    }
+    let supported = super::review_comments::REVIEW_COMMENTS_SCHEMA_VERSION;
+    if let Some(version) = value.get("schema_version")
+        && version.as_str() != Some(supported)
+    {
+        return Some(format!(
+            "unsupported schema_version {version}; expected \"{supported}\"; regenerate it with this ripr's `ripr review-comments`"
+        ));
     }
     match value.get("status") {
         Some(Value::String(status)) if PR_GUIDANCE_KNOWN_STATUSES.contains(&status.as_str()) => {

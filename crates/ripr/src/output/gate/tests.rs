@@ -474,6 +474,46 @@ fn gate_baseline_hint_is_only_on_baseline_errors() -> Result<(), String> {
     Ok(())
 }
 
+/// #20359: guidance in a format this binary does not know is refused, like a
+/// baseline is, instead of being read as if it were the supported one.
+#[test]
+fn gate_refuses_guidance_with_an_unsupported_schema_version() -> Result<(), String> {
+    let dir = temp_dir("gate-guidance-schema")?;
+    let (_fixture_input, mut input) = fixture_input(GateMode::Acknowledgeable)?;
+    for (version, status) in [
+        (serde_json::json!("0.1"), "pass"),
+        (serde_json::json!("9.9"), "config_error"),
+    ] {
+        let document = serde_json::json!({
+            "schema_version": version, "tool": "ripr", "status": "advisory", "comments": []
+        });
+        input.pr_guidance = Some(write_temp_json(
+            &dir,
+            "comments.json",
+            &document.to_string(),
+        )?);
+        let report = build_gate_decision_report(&input)?;
+        assert_eq!(
+            report.status, status,
+            "{version}: {:?}",
+            report.config_errors
+        );
+        if status == "config_error" {
+            assert!(
+                report
+                    .config_errors
+                    .iter()
+                    .any(|error| error
+                        .contains("unsupported schema_version \"9.9\"; expected \"0.1\"")),
+                "{:?}",
+                report.config_errors
+            );
+        }
+    }
+    ignore_remove_dir_all(dir);
+    Ok(())
+}
+
 /// #11206: a repo-exposure report passed as `--gap-ledger` names the inputs
 /// the gate accepts; a document that is not a repo-exposure report does not
 /// claim to be one.

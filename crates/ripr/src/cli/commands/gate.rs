@@ -16,7 +16,7 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 
 use super::{non_empty_path_arg, non_empty_string_arg, write_text_file};
-use crate::output::gate::{GATE_STATUS_BLOCKED, GATE_STATUS_CONFIG_ERROR};
+use crate::output::gate::{GATE_STATUS_BLOCKED, GATE_STATUS_CONFIG_ERROR, GuidanceOrigin};
 
 /// Map a failing gate-evaluate status onto the process exit contract.
 /// The producer tokens live on `output::gate`; `blocked` is a completed
@@ -69,13 +69,16 @@ const GATE_SUBCOMMANDS: &[&str] = &["evaluate", "check"];
 
 fn gate_evaluate(args: &[String], command: &str) -> Result<(), CommandError> {
     let options = parse_gate_options_for(args, command)?;
-    evaluate_and_write(&options)
+    evaluate_and_write(&options, &GuidanceOrigin::EarlierCommand)
 }
 
 /// Evaluate a parsed gate request, write both reports, and map the decision
 /// onto the exit contract. Shared by `gate evaluate` and `gate check` so the
 /// two commands cannot drift into separate decision or exit paths.
-fn evaluate_and_write(options: &GateOptions) -> Result<(), CommandError> {
+fn evaluate_and_write(
+    options: &GateOptions,
+    guidance_origin: &GuidanceOrigin,
+) -> Result<(), CommandError> {
     crate::atomic_file::ensure_report_output_contained(&options.input.root)?;
     // Surface the missing-input requirement directly instead of burying it
     // inside the gate-decision.json config_errors array (#2589 review).
@@ -90,7 +93,7 @@ fn evaluate_and_write(options: &GateOptions) -> Result<(), CommandError> {
             &options.input,
         )));
     }
-    let report = output::gate::build_gate_decision_report(&options.input)?;
+    let report = output::gate::build_gate_decision_report_for(&options.input, guidance_origin)?;
     // Mode disclosure is only meaningful after a completed evaluation (#7447).
     // A config_error report is a written fail-closed artifact, not a mode
     // decision: the run never applied visible-only to findings.
@@ -110,6 +113,9 @@ fn evaluate_and_write(options: &GateOptions) -> Result<(), CommandError> {
         eprintln!(
             "ripr gate: {flag} {detail}; the decision was evaluated without it. Pass a readable file of the kind {flag} names, or drop the flag"
         );
+    }
+    if let Some(warning) = output::gate::gate_decision_other_commit_warning(&report) {
+        eprintln!("ripr gate: {warning}");
     }
     let rendered_json = output::gate::render_gate_decision_json(&report)?;
     let rendered_md = output::gate::render_gate_decision_markdown(&report);
@@ -369,7 +375,7 @@ fn gate_check_with_producer(
         // removed as "not found", which reads as a user mistake. Keep its
         // written config_error report and exit status, but say what happened
         // (#15257).
-        return evaluate_and_write(&plan.gate).map_err(|failure| match failure {
+        return evaluate_and_write(&plan.gate, &GuidanceOrigin::ThisRun).map_err(|failure| match failure {
             CommandError::Failure(message)
                 if message.starts_with("ripr gate decision is config_error") =>
             {
@@ -381,7 +387,7 @@ fn gate_check_with_producer(
             other => other,
         });
     }
-    evaluate_and_write(&plan.gate)
+    evaluate_and_write(&plan.gate, &GuidanceOrigin::ThisRun)
 }
 
 /// Refuse destinations that would overwrite each other. review-comments

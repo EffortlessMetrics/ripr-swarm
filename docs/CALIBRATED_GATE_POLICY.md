@@ -50,6 +50,14 @@ the base and the head commit must match; without one the gate can bind only the
 checkout's `HEAD`, so a delta for the same head computed against another base is
 not detected. Pass the guidance from the same run to bind the base too.
 
+Guidance also names the commit it was written for. When that is not the
+checkout's `HEAD`, `gate evaluate` still evaluates it, warns in the report and
+on stderr, and reports `advisory` where it would have reported `pass`, because
+a leftover or cached `comments.json` describes other code (#20359). Guidance
+for a pull request's own head is accepted on GitHub's merge checkout of that
+pull request. Guidance with a `schema_version` this ripr does not support is a
+`config_error`.
+
 The smallest local run needs only `--pr-guidance` (or `--gap-ledger`); without
 either, `gate evaluate` exits 2. `--mode` defaults to `visible-only`, `--out` to
 `target/ripr/reports/gate-decision.json` under `--root`, and `--out-md` to

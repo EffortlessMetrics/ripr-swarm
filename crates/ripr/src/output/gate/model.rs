@@ -70,6 +70,15 @@ pub(crate) struct GateEvaluateInput {
     pub(crate) acknowledgements: Option<PathBuf>,
 }
 
+/// Which command wrote the `--pr-guidance` document.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum GuidanceOrigin {
+    /// An earlier command, so the file may describe another commit.
+    EarlierCommand,
+    /// This `gate check` run, for the head the caller named.
+    ThisRun,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct GateDecisionReport {
     pub(super) status: String,
