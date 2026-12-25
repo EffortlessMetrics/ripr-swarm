@@ -1,10 +1,12 @@
 # SOURCE-ONLY WORKFLOW (policy/source-only-workflows.toml).
-# Origin: EffortlessMetrics/ripr `.github/workflows/ci.yml` at 17006048317.
+# Origin: EffortlessMetrics/ripr `.github/workflows/ci.yml` at 12d091327f48.
 # Produces public ripr's required contexts `rust`, `msrv` and `vscode`.
 # Every job is guarded to EffortlessMetrics/ripr; it never runs in ripr-swarm.
 # Integrated against this tree, not byte-equal to the origin: `rust` aggregates
-# swarm's hosted gate and test-shard lanes, and the publish dry-run uses the
-# staged `cargo xtask publish-dry-run` (ADR 0027 lockstep).
+# swarm's hosted gate and test-shard lanes, `vscode` aggregates swarm's reusable
+# extension e2e, `msrv` selects 1.95.0 explicitly because rust-toolchain.toml
+# pins the newer build compiler, and the publish dry-run uses the staged
+# `cargo xtask publish-dry-run` (ADR 0027 lockstep).
 # Dispatching with rehearse_in_swarm: true runs the source jobs on swarm's
 # tree as a pre-promotion rehearsal.
 # Phase 1 (this file): dispatch-only, so landing it in swarm registers the
@@ -42,10 +44,17 @@ jobs:
   rust-gates:
     name: Source rust gates
     if: (github.repository == 'EffortlessMetrics/ripr' || (github.event_name == 'workflow_dispatch' && inputs.rehearse_in_swarm)) && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'release-check') || contains(github.event.pull_request.labels.*.name, 'full-ci'))
+    # A called workflow cannot raise its caller's token scopes, so each caller
+    # grants the read scopes the callee's jobs request.
+    permissions:
+      actions: read
+      checks: read
+      contents: read
     uses: ./.github/workflows/rust-gates.yml
     with:
       runner-config: '"ubuntu-latest"'
-      cargo-build-jobs: "8"
+      # Same value as swarm's hosted route; more jobs run a 16 GB runner out of memory.
+      cargo-build-jobs: "3"
       disk-guard-threshold: 0
       use-scratch: false
       test-shards: 2
@@ -58,6 +67,7 @@ jobs:
     if: (github.repository == 'EffortlessMetrics/ripr' || (github.event_name == 'workflow_dispatch' && inputs.rehearse_in_swarm)) && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'release-check') || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     permissions:
       actions: read
+      checks: read
       contents: read
     uses: ./.github/workflows/rust-test-shards.yml
     with:
@@ -65,9 +75,10 @@ jobs:
 
   rust:
     needs: [rust-gates, rust-tests]
-    # `!cancelled()` keeps this aggregate running when a lane fails, so a red
-    # lane is a red `rust` rather than a skipped (passing) required check.
-    if: (github.repository == 'EffortlessMetrics/ripr' || (github.event_name == 'workflow_dispatch' && inputs.rehearse_in_swarm)) && (!cancelled() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'release-check') || contains(github.event.pull_request.labels.*.name, 'full-ci')))
+    # `always()` keeps this aggregate running when a lane fails or is cancelled.
+    # GitHub reports a skipped required job as passing, so skipping here would
+    # turn a red or cancelled lane into a green `rust`.
+    if: (github.repository == 'EffortlessMetrics/ripr' || (github.event_name == 'workflow_dispatch' && inputs.rehearse_in_swarm)) && (always() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'release-check') || contains(github.event.pull_request.labels.*.name, 'full-ci')))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -90,10 +101,12 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@035fceb3c12fb0c6a9461b52775e16473133e591 # 1.95.0
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.100.0
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ripr-release-proof-1.95-${{ runner.os }}
+          shared-key: ripr-release-proof-1.100-${{ runner.os }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # The routed Rust workflow owns ordinary merge-safety and repository
@@ -239,12 +252,14 @@ jobs:
           retention-days: 7
 
   msrv:
-    # Routed Rust already runs the declared 1.95.0 toolchain on every ordinary
-    # PR and main push. Keep the duplicate named proof only for explicit full
-    # CI and manual investigation.
+    # The build compiler (rust-toolchain.toml) is newer than the declared
+    # minimum. Select 1.95.0 explicitly so that pin cannot turn this proof into
+    # another build-compiler check. Runs for explicit full CI and by hand.
     if: (github.repository == 'EffortlessMetrics/ripr' || (github.event_name == 'workflow_dispatch' && inputs.rehearse_in_swarm)) && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'full-ci')))
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: 1.95.0
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - uses: dtolnay/rust-toolchain@035fceb3c12fb0c6a9461b52775e16473133e591 # 1.95.0
@@ -252,25 +267,27 @@ jobs:
         with:
           shared-key: ripr-msrv-1.95-${{ runner.os }}
           save-if: false
-      - run: cargo check --workspace --all-targets
+      - run: cargo +1.95.0 check --locked --workspace --all-targets
+
+  # The extension e2e runs through the same reusable workflow as swarm, so the
+  # editor steps cannot drift; `vscode` stays the required context name.
+  vscode-e2e:
+    name: Source VS Code e2e
+    if: (github.repository == 'EffortlessMetrics/ripr' || (github.event_name == 'workflow_dispatch' && inputs.rehearse_in_swarm)) && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'vscode'))
+    permissions:
+      contents: read
+    uses: ./.github/workflows/vscode-e2e.yml
 
   vscode:
-    if: (github.repository == 'EffortlessMetrics/ripr' || (github.event_name == 'workflow_dispatch' && inputs.rehearse_in_swarm)) && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'vscode'))
+    needs: [vscode-e2e]
+    # `always()`: a red or cancelled lane is a red `vscode`, not a skipped one.
+    if: (github.repository == 'EffortlessMetrics/ripr' || (github.event_name == 'workflow_dispatch' && inputs.rehearse_in_swarm)) && (always() && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'full-ci') || contains(github.event.pull_request.labels.*.name, 'vscode')))
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    defaults:
-      run:
-        working-directory: editors/vscode
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: editors/vscode/package-lock.json
-      - uses: dtolnay/rust-toolchain@035fceb3c12fb0c6a9461b52775e16473133e591 # 1.95.0
-      - run: npm ci
-      - run: npm run compile
-      - run: npm run package
-      - run: sudo apt-get update && sudo apt-get install -y xvfb
-      - run: xvfb-run -a npm run test:e2e
+      - name: Require the source VS Code lane
+        env:
+          E2E: ${{ needs.vscode-e2e.result }}
+        run: |
+          echo "vscode-e2e=$E2E"
+          test "$E2E" = success

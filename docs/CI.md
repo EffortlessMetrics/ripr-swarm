@@ -517,6 +517,13 @@ Settings app path `.github/settings.yml` (`settings_app_holds` in the ledger);
 until then that path keeps swarm's contract and this machinery has no live
 settings effect.
 
+The `rust` and `vscode` contexts are aggregates that run with `always()`: a
+cancelled or failed lane must fail them, because a skipped required job counts
+as passing. Their lanes call shared reusable workflows, so each
+calling job grants the token scopes the called jobs request. `msrv` names its compiler
+explicitly, because `rust-toolchain.toml` selects the build compiler.
+`source_only_contract.rs` in the `repo-policy` tests holds these three rules.
+
 #### Trusted promotion-composition continuity and Dec 2 `pull_request_target` policy
 
 `source-only-promotion-composition.yml` carries the default-branch-defined,

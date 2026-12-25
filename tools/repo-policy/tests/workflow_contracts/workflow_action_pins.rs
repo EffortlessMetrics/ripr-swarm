@@ -18,7 +18,7 @@
 //! names the file(s) whose count changed, not only the number. See the totals assert
 //! in that test and `tools/repo-policy/tests/workflow_contracts/README.md`.
 #[path = "../../test_support.rs"]
-mod test_support;
+pub(super) mod test_support;
 
 use std::collections::BTreeMap;
 
@@ -501,6 +501,9 @@ const REGISTERED_PER_FILE_COUNTS: &[(&str, [usize; 3])] = &[
     ("server-archive-qualification.yml", [3, 0, 0]),
     ("size-scaling.yml", [2, 0, 0]),
     ("source-of-truth.yml", [2, 0, 0]),
+    ("source-only-ci.yml", [1, 1, 0]),
+    ("source-only-promotion-composition.yml", [1, 0, 0]),
+    ("source-only-security.yml", [0, 0, 1]),
     ("test-analytics.yml", [1, 0, 0]),
     ("vscode-e2e.yml", [1, 0, 0]),
     ("windows-advisory-shards.yml", [4, 0, 0]),
@@ -599,11 +602,14 @@ fn compiler_setups_use_the_build_pin_or_a_named_exception() -> Result<(), String
             raw_rustup_setup_commands(&text)
         );
         let exceptions = [
-            (1, (name == "ci.yml").then_some("msrv")),
+            (
+                1,
+                matches!(name, "ci.yml" | "source-only-ci.yml").then_some("msrv"),
+            ),
             (
                 2,
                 match name {
-                    "security.yml" => Some("cargo-deny"),
+                    "security.yml" | "source-only-security.yml" => Some("cargo-deny"),
                     "future-clippy.yml" => Some("stable-repo-policy"),
                     _ => None,
                 },
@@ -659,8 +665,8 @@ fn compiler_setups_use_the_build_pin_or_a_named_exception() -> Result<(), String
         )
         .collect();
     assert!(
-        totals == [69, 1, 2] && changed.is_empty(),
-        "owned-build setup totals changed: expected [69, 1, 2] (69 owned-build setups, one source MSRV, two intentional stable controls), got {totals:?}; workflow file(s) whose setup count changed: {changed:?}; update REGISTERED_PER_FILE_COUNTS and the totals literal in this test in the same commit as the workflow change"
+        totals == [71, 2, 3] && changed.is_empty(),
+        "owned-build setup totals changed: expected [71, 2, 3] (71 owned-build setups, two source MSRV, three intentional stable controls), got {totals:?}; workflow file(s) whose setup count changed: {changed:?}; update REGISTERED_PER_FILE_COUNTS and the totals literal in this test in the same commit as the workflow change"
     );
     Ok(())
 }

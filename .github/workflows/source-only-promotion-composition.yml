@@ -1,6 +1,6 @@
 # SOURCE-ONLY WORKFLOW (policy/source-only-workflows.toml).
 # Origin: EffortlessMetrics/ripr `.github/workflows/source-promotion-composition.yml`
-# at 17006048317, including the native decision-read binding from ripr#1910.
+# at 12d091327f48, including the native decision-read binding from ripr#1910.
 # Earlier hosted canaries for the #1903 workflow are retained in ripr#1893.
 #
 # Produces public ripr's trusted required context `Source Promotion Composition`.
@@ -106,7 +106,10 @@ jobs:
 
       - name: Install pinned Rust toolchain for promotion verification
         if: github.event_name != 'workflow_dispatch' && steps.live.outputs.is_promotion == 'true'
-        uses: dtolnay/rust-toolchain@035fceb3c12fb0c6a9461b52775e16473133e591 # 1.95.0
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        # The verifier builds this tree, whose rust-toolchain.toml pins 1.100.0.
+        with:
+          toolchain: 1.100.0
 
       - name: Build trusted staged verifier from default-branch checkout
         id: build-verifier

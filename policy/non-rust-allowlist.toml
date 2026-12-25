@@ -341,7 +341,7 @@ kind = "github_settings_contract"
 owner = "repo-process"
 surface = "ci"
 classification = "config"
-reason = "Public EffortlessMetrics/ripr Settings App contract (bytes from 4bfb2ea14d), held off the app path until the settings swap; check-workflows requires a source-only producer for each of its required contexts (policy/source-only-workflows.toml)."
+reason = "Public EffortlessMetrics/ripr Settings App contract (bytes from 12d091327f), held off the app path until the settings swap; check-workflows requires a source-only producer for each of its required contexts (policy/source-only-workflows.toml)."
 covered_by = []
 
 [[allow]]

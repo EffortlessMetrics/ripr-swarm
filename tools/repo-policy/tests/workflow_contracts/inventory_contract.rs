@@ -37,6 +37,9 @@ const CONTROLS: &[&str] = &[
 const ADDED_WORKFLOW_CASES: &[&str] = &[
     "workflow_contracts::workflow_action_pins::compiler_setups_use_the_build_pin_or_a_named_exception",
     "workflow_contracts::workflow_action_pins::pin_contract_rejects_raw_rustup_compiler_setup",
+    "workflow_contracts::source_only_contract::source_aggregates_fail_when_a_lane_fails_or_is_cancelled",
+    "workflow_contracts::source_only_contract::source_msrv_selects_the_declared_minimum_compiler",
+    "workflow_contracts::source_only_contract::source_only_callers_grant_every_scope_the_called_jobs_request",
 ];
 
 const RETIRED_CACHE: &[&str] = &[
