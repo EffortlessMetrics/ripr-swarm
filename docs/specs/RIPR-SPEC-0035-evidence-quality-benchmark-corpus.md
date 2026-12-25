@@ -452,6 +452,13 @@ whose literal argument the method gives back unchanged is capped the same way
 method alters, an argument ripr cannot read and any other method keep today's
 reading.
 
+Given an owner whose one changed line is a product it returns and whose one
+difference is a literal factor other than zero, an assertion that expects `0`
+from one owner call is capped the same way (#21241): `self.n * 3` is `0` only
+when `self.n` is, and then `self.n * 2` was `0` as well. A new factor of `0`, a
+named factor, an added term, a division and any other expected value keep today's
+reading.
+
 The scalar self-computed cap maps Strong and Medium to Weak and preserves
 Weak, Smoke, None and Unknown exactly. An independent assertion keeps its
 original strength. The exact-variant contract and its bounded proof are in

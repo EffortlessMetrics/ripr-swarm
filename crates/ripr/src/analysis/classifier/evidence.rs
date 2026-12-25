@@ -1610,6 +1610,7 @@ impl ClassifiedProbeEvidence {
         // reads the assertion's own strength.
         let reads_a_condition = context.probe.family == ProbeFamily::Predicate;
         let cleaned_argument = crate::analysis::classify::CleanedArgument::of(context);
+        let changed_factor = crate::analysis::classify::ChangedFactor::of(context);
         let expected_reaches_owner = |ty: Option<&str>, name: &str| {
             context.owner_fn.is_some_and(|owner| {
                 if let Some(memo) = context.owner_caller_names {
@@ -2409,6 +2410,12 @@ impl ClassifiedProbeEvidence {
                 },
                 expected_reaches_owner: &expected_reaches_owner,
                 equality_may_hold_on_both: &|test, assertion| {
+                    // Inputs already read as agreeing hold the change back on
+                    // their own, and their advice says so: another input, not
+                    // a stronger assertion.
+                    if infect.state != StageState::Yes {
+                        return false;
+                    }
                     (reads_a_condition
                         && crate::analysis::classify::compares_only_the_tests_own_values(
                             test,
@@ -2417,6 +2424,9 @@ impl ClassifiedProbeEvidence {
                         || cleaned_argument
                             .as_ref()
                             .is_some_and(|cleaned| cleaned.leaves(test, &assertion.text))
+                        || changed_factor
+                            .as_ref()
+                            .is_some_and(|factor| factor.expects_zero(test, &assertion.text))
                         || context
                             .moved_expectations
                             .zip(context.owner_fn)

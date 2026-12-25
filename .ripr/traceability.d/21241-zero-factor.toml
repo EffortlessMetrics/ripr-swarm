@@ -1,0 +1,14 @@
+# A zero product does not confirm a changed literal factor (#21241).
+[[extend]]
+id = "RIPR-SPEC-0035"
+tests = [
+  "crates/ripr/tests/zero_factor_21241.rs::zero_does_not_confirm_a_changed_factor",
+  "crates/ripr/tests/zero_factor_21241.rs::a_value_the_factor_moves_keeps_the_credit",
+  "crates/ripr/src/analysis/classify/zero_factor/tests.rs::a_literal_factor_of_the_returned_product_is_read",
+  "crates/ripr/src/analysis/classify/zero_factor/tests.rs::any_other_change_is_left_alone",
+  "crates/ripr/src/analysis/classify/zero_factor/tests.rs::zero_from_one_owner_call_is_expected",
+  "crates/ripr/src/analysis/classify/zero_factor/tests.rs::another_value_or_an_owner_fed_input_is_left_alone",
+]
+code = [
+  "crates/ripr/src/analysis/classify/zero_factor.rs",
+]

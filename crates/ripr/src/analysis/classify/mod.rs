@@ -54,6 +54,7 @@ mod implicit_call;
 mod indirect_owner;
 mod unmoved_argument;
 mod unowned_literal;
+mod zero_factor;
 pub(in crate::analysis) use unowned_literal::withhold_unowned_literal_gap;
 mod infection;
 mod literal_assertion;
@@ -264,6 +265,7 @@ pub(in crate::analysis) use owner_value_sink::{
 };
 pub(in crate::analysis) use sealed_assertion::compares_only_the_tests_own_values;
 pub(in crate::analysis) use unmoved_argument::CleanedArgument;
+pub(in crate::analysis) use zero_factor::ChangedFactor;
 pub(in crate::analysis) use pinned_shape::{
     withhold_pinned_shape_gap, withhold_result_collect_err_pin,
 };

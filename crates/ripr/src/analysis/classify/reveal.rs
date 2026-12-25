@@ -177,7 +177,9 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// expected side depends on another declaration the diff changes
     /// ([`MovedExpectations`], #20854), or it compares only values the test
     /// wrote itself ([`super::sealed_assertion`], #21140), or passes an argument the added or dropped cleaning method
-    /// gives back unchanged ([`super::unmoved_argument`], #20444).
+    /// gives back unchanged ([`super::unmoved_argument`], #20444), or expects
+    /// `0` from a product whose literal factor changed
+    /// ([`super::zero_factor`], #21241).
     pub(in crate::analysis) equality_may_hold_on_both:
         &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// RIPR-SPEC-0035: the value an expected operand `(test, operand)`
