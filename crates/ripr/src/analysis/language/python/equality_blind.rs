@@ -31,7 +31,7 @@ use super::module_constants::{ModuleBindingFacts, visit_exprs_in_statements, vis
 use super::source_facts::parse_module_result;
 use super::{PythonOwner, expr_full_name};
 use rustpython_parser::ast::{
-    CmpOp, Constant, Expr, ExprCall, Mod, Operator, Stmt, StmtClassDef, StmtFunctionDef,
+    Alias, CmpOp, Constant, Expr, ExprCall, Mod, Operator, Stmt, StmtClassDef, StmtFunctionDef,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -91,7 +91,11 @@ fn uncompared_change(
         Stmt::ClassDef(definition) if definition.name.as_str() == class => Some(definition),
         _ => None,
     })?;
-    let fields = Fields::of(definition, &facts)?;
+    let names = Names {
+        facts,
+        module: &module.body,
+    };
+    let fields = Fields::of(definition, &names)?;
     let mut changed = false;
     for ((old, new), compared) in fields
         .bind(&old)?
@@ -212,7 +216,7 @@ struct Fields {
 }
 
 impl Fields {
-    fn of(definition: &StmtClassDef, facts: &ModuleBindingFacts) -> Option<Self> {
+    fn of(definition: &StmtClassDef, names: &Names<'_>) -> Option<Self> {
         if !definition.bases.is_empty() || !definition.keywords.is_empty() {
             return None;
         }
@@ -251,7 +255,7 @@ impl Fields {
         let dataclass = match definition.decorator_list.as_slice() {
             [] => false,
             [decorator] => {
-                plain_dataclass(decorator, facts)?;
+                plain_dataclass(decorator, names)?;
                 true
             }
             _ => return None,
@@ -259,7 +263,7 @@ impl Fields {
         // Where each constructor parameter is stored, and whether the
         // generated equality compares it.
         let stored: Vec<(String, String, bool)> = match (dataclass, init) {
-            (true, None) => dataclass_fields(definition, facts)?
+            (true, None) => dataclass_fields(definition, names)?
                 .into_iter()
                 .map(|(field, compare)| (field.clone(), field, compare))
                 .collect(),
@@ -335,7 +339,7 @@ impl Fields {
 
 /// `@dataclass` or `@dataclass(...)` that generates both the constructor and
 /// the equality in field order.
-fn plain_dataclass(decorator: &Expr, facts: &ModuleBindingFacts) -> Option<()> {
+fn plain_dataclass(decorator: &Expr, names: &Names<'_>) -> Option<()> {
     let callee = match decorator {
         Expr::Call(call) => {
             let refused = !call.args.is_empty()
@@ -354,23 +358,50 @@ fn plain_dataclass(decorator: &Expr, facts: &ModuleBindingFacts) -> Option<()> {
         }
         other => other,
     };
-    from_dataclasses(callee, "dataclass", facts).then_some(())
+    names.from_dataclasses(callee, "dataclass").then_some(())
 }
 
-/// Whether `callee` spells `name` of the `dataclasses` module and the module
-/// binds that spelling once.
-fn from_dataclasses(callee: &Expr, name: &str, facts: &ModuleBindingFacts) -> bool {
-    expr_full_name(callee).is_some_and(|spelled| {
-        (spelled == name && facts.bound_once(name))
-            || (spelled == format!("dataclasses.{name}") && facts.bound_once("dataclasses"))
-    })
+/// The owner's module, for the names a class definition uses.
+struct Names<'a> {
+    facts: ModuleBindingFacts,
+    module: &'a [Stmt],
+}
+
+impl Names<'_> {
+    /// Whether `callee` spells `name` of the `dataclasses` module, through an
+    /// import that is the spelling's only binding.
+    fn from_dataclasses(&self, callee: &Expr, name: &str) -> bool {
+        let Some(spelled) = expr_full_name(callee) else {
+            return false;
+        };
+        let plain = |alias: &Alias, imported: &str| {
+            alias.name.as_str() == imported && alias.asname.is_none()
+        };
+        let imported = |stmt: &Stmt| match stmt {
+            Stmt::ImportFrom(import) => {
+                spelled == name
+                    && import
+                        .module
+                        .as_ref()
+                        .is_some_and(|module| module.as_str() == "dataclasses")
+                    && import.names.iter().any(|alias| plain(alias, name))
+            }
+            Stmt::Import(import) => {
+                spelled == format!("dataclasses.{name}")
+                    && import.names.iter().any(|alias| plain(alias, "dataclasses"))
+            }
+            _ => false,
+        };
+        spelled
+            .split('.')
+            .next()
+            .is_some_and(|bound| self.facts.bound_once(bound))
+            && self.module.iter().any(imported)
+    }
 }
 
 /// The fields of a dataclass body in order, with whether `==` compares each.
-fn dataclass_fields(
-    definition: &StmtClassDef,
-    facts: &ModuleBindingFacts,
-) -> Option<Vec<(String, bool)>> {
+fn dataclass_fields(definition: &StmtClassDef, names: &Names<'_>) -> Option<Vec<(String, bool)>> {
     let mut fields: Vec<(String, bool)> = Vec::new();
     for stmt in &definition.body {
         let Stmt::AnnAssign(assign) = stmt else {
@@ -389,7 +420,7 @@ fn dataclass_fields(
         }
         let mut compare = true;
         if let Some(Expr::Call(call)) = assign.value.as_deref()
-            && from_dataclasses(&call.func, "field", facts)
+            && names.from_dataclasses(&call.func, "field")
         {
             for keyword in &call.keywords {
                 match (keyword.arg.as_ref()?.as_str(), &keyword.value) {

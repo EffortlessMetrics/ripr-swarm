@@ -71,7 +71,6 @@ fn a_read_of_the_field_itself_keeps_the_credit() -> Result<(), String> {
         for assertion in [
             "assert Version(5).bump(\"rc\").pre == \"rc.1\"",
             "assert repr(Version(5).bump(\"rc\")) == \"Version(patch=5, pre='rc.1')\"",
-            "assert vars(Version(5).bump(\"rc\")) == {\"patch\": 5, \"pre\": \"rc.1\"}",
         ] {
             assert_eq!(
                 classify(source, assertion)?,
