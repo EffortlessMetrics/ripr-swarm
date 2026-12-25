@@ -10,6 +10,8 @@ Linked issues:
 
 - #1235
 - #7514
+- #20851
+- #20988
 
 Linked PRs:
 
@@ -116,6 +118,44 @@ is unsafe because `observed_expression` is optional. Absence of proof is not
 proof of observation, so the missing-metadata case now downgrades. Effect
 observers are still credited because they are detected from `oracle_kind`
 alone, independent of `observed_expression`.
+
+### Constant written to a local inside a loop branch (#20851)
+
+A changed assignment of a constant to a local of the owner, in an `if`,
+`switch` or `try` that itself sits inside a loop of the owner, is not
+`exposed` just because an exact assertion reads the owner's result. The
+result depends on an iteration that takes the branch, on later writes of the
+local and on what the local controls, and none of that is read. In
+micromatch/picomatch `lib/scan.js`, 18 such edits read `exposed` while the
+package's own exact assertions pass on the edited code.
+
+1. Every target of the assignment (a chain `a = b.c = true` has two) is a
+   name the owner declares with `let`, `const` or `var` at its own level, or
+   a member of one. A parameter, `this`, an outer name, or a name that a
+   nested function also binds is outside this rule.
+2. The value is a literal, a signed or negated literal, `undefined`, or an
+   array or object literal built only of those. A computed value or a
+   compound assignment is outside this rule.
+3. The credit stays when the result can only come from the write: every
+   `return` of the owner is that bare local, the assignment is its only write
+   after a literal initial value, and an exact assertion on the owner's whole
+   result expects a scalar other than that initial value.
+   A test local declared once from that call (`const r = scan(..)`), never
+   rewritten or passed on, counts as the result (#20988).
+4. The credit also stays when an exact assertion with a literal expected side
+   passes on only one version of the owner, run on the literal inputs of the
+   test (RIPR-SPEC-0243, #21049). The run may take a loop here.
+5. When the run shows that every tested input gives the same result on both
+   versions, the finding is `weakly_exposed` and names such an input.
+6. When the versions cannot be run (the owner keeps a `Map`, the test builds
+   its input), the finding is `static_unknown`: the assertion may well depend
+   on the write, as in es-toolkit `xorBy`, so no gap is claimed.
+
+No repair packet is offered in either case.
+
+This rule sees only the tests that call the owner. When a test with an
+assertion also reaches the owner through an exported caller, the finding reads
+`static_unknown` instead (RIPR-SPEC-0243, tested callers, #21048).
 
 ### Downgraded arm
 
@@ -256,6 +296,9 @@ already-extracted oracle metadata; no JSON schema changes).
 - `crates/ripr/src/analysis/language/typescript/tests.rs::tests::ts_returnvalue_genuinely_observed_control`
 - `crates/ripr/src/analysis/language/typescript/tests.rs::tests::ts_sibling_assertion_non_owner_prevents_downgrade`
 - `crates/ripr/src/analysis/language/typescript/tests.rs::tests::ts_field_construction_observed_control`
+- `crates/ripr/src/analysis/language/typescript/tests/loop_local_write_tests.rs`
+- `fixtures/typescript_loop_local_constant_write` and
+  `fixtures/typescript_loop_local_constant_write_returned`
 
 ## Implementation Mapping
 

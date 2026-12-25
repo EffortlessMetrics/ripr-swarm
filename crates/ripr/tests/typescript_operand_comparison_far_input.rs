@@ -229,9 +229,15 @@ fn an_argument_the_reader_cannot_evaluate_keeps_the_ladder_result() -> Result<()
     // not know which side of the boundary it falls on and removes nothing.
     let finding = finding_for(
         "  return ok && a >= 1;",
-        "expect(f(Number('50'))).toBe(true);",
+        "expect(f(Number('1'))).toBe(true);",
     )?;
     assert_eq!(class_of(&finding)?, "exposed");
+    // The two-version reading does compute it (#20427): both versions accept 50.
+    let finding = finding_for(
+        "  return ok && a >= 1;",
+        "expect(f(Number('50'))).toBe(true);",
+    )?;
+    assert_eq!(class_of(&finding)?, "weakly_exposed");
     Ok(())
 }
 

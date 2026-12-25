@@ -145,6 +145,7 @@ mod tap;
 pub(crate) use fact_store::TypeScriptFileFactStore;
 mod comment_whitespace_only;
 type MultilineRanges = (Vec<(usize, usize)>, Vec<(usize, usize)>);
+mod asserted_binding_guard;
 mod collection_member_hint;
 #[cfg(test)]
 mod comment_whitespace_only_tests;
@@ -314,6 +315,7 @@ mod typeof_kind;
 #[cfg(test)]
 mod typeof_kind_tests;
 mod unused_default_guard;
+mod version_run;
 mod whole_owner_value;
 // Declared here, not in `tests.rs`, so #7813/#7815 do not collide with #8476.
 mod assertion_helper;
@@ -363,6 +365,7 @@ pub(crate) use admission::{
 };
 pub(crate) use annotation_only::*;
 pub(crate) use assert_strict_equality::strict_equality_truthiness_assertion;
+pub(crate) use asserted_binding_guard::asserted_binding_demotions;
 pub(crate) use assertion_selection::{
     TypeScriptAssertionSelection, row_projection_move, select_family_relevant_assertion,
 };
@@ -2199,6 +2202,7 @@ impl TypeScriptAdapter {
                     findings.push(finding);
                 }
             }
+            let mut old_source: Option<Option<std::sync::Arc<str>>> = None;
             let deleted = deleted_lines::deleted_line_findings(
                 changed,
                 &counterparts,
@@ -2207,7 +2211,7 @@ impl TypeScriptAdapter {
                     .map(|source| source.as_str()),
                 &all_owners,
                 &findings,
-                |line, text, owner| {
+                |line, text, owner, branch_undecided| {
                     if inside_private_member_boundary(&private_boundaries, line) {
                         return None;
                     }
@@ -2252,6 +2256,20 @@ impl TypeScriptAdapter {
                             workspace_read_complete;
                         context
                     });
+                    context.removed_branch_undecided =
+                        branch_undecided.map(|line| deleted_lines::DeletedStatement {
+                            line,
+                            old_source: old_source
+                                .get_or_insert_with(|| {
+                                    comment_whitespace_only::reconstruct_old_source(
+                                        source_by_normalized.get(&changed_norm)?,
+                                        &changed.added_lines,
+                                        &changed.removed_lines,
+                                    )
+                                    .map(std::sync::Arc::from)
+                                })
+                                .clone(),
+                        });
                     classify_resolved_owner(
                         &changed.path,
                         line,

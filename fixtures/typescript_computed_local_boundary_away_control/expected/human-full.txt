@@ -1,0 +1,95 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/typescript_computed_local_boundary_away_control/input
+config: <cwd>/fixtures/typescript_computed_local_boundary_away_control/input/ripr.toml
+
+Summary: 1 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: typescript = 1
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+WARNING src/m.ts:3
+  id: probe:src_m.ts:typescript_preview:4b1c546b
+
+Changed
+  after:    if (text.length < 3) {
+
+Change type
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
+  owner:  typescript:src/m.ts::f
+
+Language
+  language: typescript
+  status: preview
+  owner kind: function
+
+Preview actionability
+  authority: preview_advisory_only
+  gap state: unknown
+  category: incomplete_repair_packet
+  repair packet ready: false
+  why not actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract; validator: is not agent-packet eligible: derive an input that hits the boundary before this repair can be handed to an agent: observed call input `f(" ab ")` does not reach the missing check `text.length == 3`
+  repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
+  missing fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
+  evidence needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
+  raw evidence: src/m.ts:3 (typescript_preview_probe) source=probe:src_m.ts:typescript_preview:4b1c546b owner=f
+
+Static exposure
+  weakly_exposed (warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 1 related test(s) found for owner `f`
+  - infection unknown: TypeScript preview adapter does not yet model infection
+  - propagation unknown: TypeScript preview adapter does not yet model propagation
+  - observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)
+  - discriminator weak: TypeScript preview adapter: strong oracle found but no strong assertion observes an owner call at the changed predicate boundary; missing proof: `text.length == 3`
+  - related test src/m.test.ts:4 returns the expected value uses strong exact value oracle: expect(...).toBe(...); unconfirmed: the preview adapter could not confirm that this assertion observes the changed behavior
+
+Weakness
+  - Related tests reach `f` with a strong oracle, but no strong assertion observes a `f(...)` call at the changed predicate boundary `text.length == 3`; inputs on one side of the boundary do not discriminate the changed comparison
+  - missing discriminator text.length == 3: changed TypeScript equality-boundary at line 3 lacks a concrete preview discriminator
+
+TypeScript preview card (advisory)
+  card version: typescript_preview_card.v1
+  authority: preview_advisory_only (typescript/preview)
+  owner: f
+  owner kind: function
+  changed behavior: predicate changed at src/m.ts:3: `if (text.length < 3) {`
+  related test: src/m.test.ts:4 returns the expected value
+  oracle: exact_value (strong)
+  missing discriminator: text.length == 3
+  suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
+  verify: npx --no-install vitest run src/m.test.ts
+  repair packet ready: false
+  why not actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract; validator: is not agent-packet eligible: derive an input that hits the boundary before this repair can be handed to an agent: observed call input `f(" ab ")` does not reach the missing check `text.length == 3`
+  repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
+  limits:
+    - Syntax-first TypeScript/JavaScript preview evidence only.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - This card is advisory and is not a repair packet.
+
+TypeScript repair packet (advisory)
+  status: not actionable
+  limitation: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
+  target shape (not delegatable): expect(f(/* boundary input for text.length == 3 */)).toBe(expected)
+  next capability needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
+
+Next step
+  TypeScript preview advisory: add or strengthen a focused assertion for the missing check `text.length == 3`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_computed_local_boundary_away_control/input --diff <cwd>/fixtures/typescript_computed_local_boundary_away_control/diff.patch --mode fast probe:src_m.ts:typescript_preview:4b1c546b
+  ripr context --root <cwd>/fixtures/typescript_computed_local_boundary_away_control/input --diff <cwd>/fixtures/typescript_computed_local_boundary_away_control/diff.patch --mode fast --at probe:src_m.ts:typescript_preview:4b1c546b
+
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

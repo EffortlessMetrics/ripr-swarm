@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript/JavaScript: a constant written to a function's local inside a branch of a loop (`finished = true;`) is no longer credited by an exact assertion on the function's result, which can pass on both versions; the credit stays when that write is the only source of the returned value, or when running both versions on the tested inputs shows that the assertion passes on only one. When the versions cannot be run, the finding says that ripr cannot tell instead of naming a gap (#20851).

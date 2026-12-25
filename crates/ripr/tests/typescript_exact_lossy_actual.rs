@@ -121,7 +121,6 @@ fn a_lossy_projection_of_the_owner_call_reads_weak() -> Result<(), String> {
             ("gt", "assert.strictEqual(score(1) > 0, true);"),
             ("sign", "assert.strictEqual(Math.sign(score(1)), 1);"),
             ("strlen", "assert.strictEqual(String(score(1)).length, 1);"),
-            ("modulo", "assert.strictEqual(score(1) % 2, 0);"),
             ("negation", "assert.strictEqual(!score(1), false);"),
             (
                 "includes",
@@ -171,6 +170,8 @@ fn the_owner_value_itself_keeps_exact_credit() -> Result<(), String> {
 fn a_lossless_projection_keeps_exact_credit() -> Result<(), String> {
     assert_class(
         &[
+            // `2 % 2` is 0 and `3 % 2` is 1: a lossy operator, but not here (#21049).
+            ("modulo", "assert.strictEqual(score(1) % 2, 0);"),
             ("string", "assert.strictEqual(String(score(1)), '3');"),
             ("number", "assert.strictEqual(Number(score(1)), 3);"),
             ("eq", "assert.strictEqual(score(1) === 3, true);"),

@@ -626,6 +626,7 @@ fn a_condition_an_earlier_guard_decides_reads_not_exposed() -> Result<(), String
     );
     // Regression (#20073 review): a flipped condition takes the other arm
     // past the guard, so it must not read guard-decided infection_unknown.
+    // `label("abc")` gives "#abc" on one version only (#21049).
     let flipped = guard_decided_change(
         "guard-flipped-condition",
         guard,
@@ -635,7 +636,7 @@ fn a_condition_an_earlier_guard_decides_reads_not_exposed() -> Result<(), String
     )?;
     assert_eq!(
         flipped.class,
-        ExposureClass::WeaklyExposed,
+        ExposureClass::Exposed,
         "flipped: {:?}",
         flipped.evidence
     );

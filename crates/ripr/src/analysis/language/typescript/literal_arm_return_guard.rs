@@ -26,7 +26,7 @@ use super::*;
 
 /// Wrappers that let an owner's recorded source parse as a program: a
 /// function or arrow declaration as-is, a class member inside a class body.
-const WRAPPERS: [(&str, &str); 2] = [("", ""), ("class __ripr_owner__ {\n", "\n}")];
+pub(super) const WRAPPERS: [(&str, &str); 2] = [("", ""), ("class __ripr_owner__ {\n", "\n}")];
 
 /// The changed arm: the literal it returned before the edit, which no other
 /// return of the owner yields.

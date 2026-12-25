@@ -244,7 +244,7 @@ fn an_arrow_body_on_its_own_line_keeps_its_boundary() -> Result<(), String> {
             3,
             "  a >= 60;",
             "58, 2",
-            "weakly_exposed",
+            "exposed",
         ),
     ] {
         let found = finding(
@@ -411,17 +411,13 @@ fn an_or_fallback_on_a_parameter_needs_a_falsy_or_null_argument() -> Result<(), 
                 "expect(label(who)).toBe('bob');",
                 "weakly_exposed",
             ),
-            // A parameter default would absorb these on both versions, and
-            // the owner's defaults are not recorded.
-            (
-                "or-omitted",
-                "expect(label()).toBe('anon');",
-                "weakly_exposed",
-            ),
+            // `name` has no default, so the call supplies `undefined`. Running
+            // both versions shows it (#21049).
+            ("or-omitted", "expect(label()).toBe('anon');", "exposed"),
             (
                 "or-undefined",
                 "expect(label(undefined)).toBe('anon');",
-                "weakly_exposed",
+                "exposed",
             ),
         ],
     )
@@ -523,7 +519,7 @@ fn a_fallback_on_a_field_reads_the_object_literal_argument() -> Result<(), Strin
 }
 
 #[test]
-fn a_fallback_on_a_computed_operand_is_never_read_as_supplied() -> Result<(), String> {
+fn a_fallback_on_a_computed_operand_is_read_by_running_both_versions() -> Result<(), String> {
     let owner =
         "export function pick(a: string, b: string): string {\n  return a.trim() || b;\n}\n";
     assert_rows(
@@ -534,7 +530,7 @@ fn a_fallback_on_a_computed_operand_is_never_read_as_supplied() -> Result<(), St
         &[(
             "computed-operand",
             "expect(pick('', 'z')).toBe('z');",
-            "weakly_exposed",
+            "exposed",
         )],
     )
 }
@@ -689,7 +685,7 @@ fn a_callback_fallback_names_the_arrow_body_operand() -> Result<(), String> {
 }
 
 #[test]
-fn a_dynamic_subscript_or_reassigned_operand_is_never_read_as_supplied() -> Result<(), String> {
+fn a_dynamic_subscript_or_reassigned_operand_is_read_from_its_value() -> Result<(), String> {
     let dynamic = "export function get(opts: Record<string, string>, key: string): string {\n  return opts[key] || 'none';\n}\n";
     assert_rows(
         "get",
@@ -711,7 +707,7 @@ fn a_dynamic_subscript_or_reassigned_operand_is_never_read_as_supplied() -> Resu
         &[(
             "reassigned-empty",
             "expect(label('')).toBe('anon');",
-            "weakly_exposed",
+            "exposed",
         )],
     )
 }
@@ -969,8 +965,7 @@ fn a_renamed_destructured_field_or_block_callback_is_not_the_argument() -> Resul
 }
 
 #[test]
-fn template_literals_numeric_key_spellings_and_nan_are_not_read_as_witnesses() -> Result<(), String>
-{
+fn template_literals_and_numeric_key_spellings_are_not_read_as_witnesses() -> Result<(), String> {
     // A nested template's commas would split into fake entries.
     assert_rows(
         "pick",
@@ -1014,7 +1009,7 @@ fn template_literals_numeric_key_spellings_and_nan_are_not_read_as_witnesses() -
             ),
         ],
     )?;
-    // A test may shadow the `NaN` global; a literal zero cannot be.
+    // Running both versions reads `NaN` when the test does not shadow it (#21049).
     assert_rows(
         "value",
         "export function value(opts: { n?: number }): number {\n  return opts.n || 99;\n}\n",
@@ -1024,7 +1019,7 @@ fn template_literals_numeric_key_spellings_and_nan_are_not_read_as_witnesses() -
             (
                 "nan-field",
                 "expect(value({ n: NaN })).toBe(99);",
-                "weakly_exposed",
+                "exposed",
             ),
             ("zero-field", "expect(value({ n: 0 })).toBe(99);", "exposed"),
         ],
@@ -1087,7 +1082,7 @@ fn parenthesized_spaced_and_parameter_default_writes_unbind_the_argument() -> Re
         (
             "arrow-body-default-writes-operand",
             "name: string | null, other = () => { name = 'Bob' }",
-            "weakly_exposed",
+            "exposed",
         ),
         (
             "array-default-writes-operand",
@@ -1104,8 +1099,7 @@ fn parenthesized_spaced_and_parameter_default_writes_unbind_the_argument() -> Re
             "export function label({signature}): string {{\n  return name || 'anon';\n}}\n"
         );
         // A default that runs leaves 'Bob' on both versions; the arrow body
-        // never runs here (only an unseen call to `other` would run it), and
-        // the static scan withholds for it regardless.
+        // never runs here, as running both versions shows (#21049).
         let result = if matches!(
             label,
             "arrow-body-default-writes-operand" | "own-default-only"
@@ -1256,14 +1250,14 @@ fn a_fallback_behind_a_short_circuit_guard_is_not_witnessed_by_the_operand_alone
             (
                 "guard-truthy",
                 "expect(pick(true, '')).toBe('d');",
-                "weakly_exposed",
+                "exposed",
             ),
         ],
     )
 }
 
 #[test]
-fn a_bare_undefined_is_not_a_witness_because_a_test_may_shadow_it() -> Result<(), String> {
+fn a_bare_undefined_the_test_does_not_shadow_is_a_witness() -> Result<(), String> {
     let owner = "export function title(opts: { name?: string }): string {\n  return opts.name || 'untitled';\n}\n";
     assert_rows(
         "title",
@@ -1274,7 +1268,7 @@ fn a_bare_undefined_is_not_a_witness_because_a_test_may_shadow_it() -> Result<()
             (
                 "undefined-field",
                 "expect(title({ name: undefined })).toBe('untitled');",
-                "weakly_exposed",
+                "exposed",
             ),
             (
                 "void-zero-field",

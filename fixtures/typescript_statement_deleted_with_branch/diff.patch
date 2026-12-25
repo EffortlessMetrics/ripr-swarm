@@ -1,0 +1,14 @@
+diff --git a/src/layout.ts b/src/layout.ts
+--- a/src/layout.ts
++++ b/src/layout.ts
+@@ -5,9 +5,6 @@ export interface Page {
+ 
+ export function layout(size: number, log: string[]): Page {
+   const page: Page = { size: size + 1, wide: false };
+-  if (size > 50) {
+-    page.wide = true;
+-    log.push("wide");
+-  }
++  if (size > 50) {}
+   return page;
+ }

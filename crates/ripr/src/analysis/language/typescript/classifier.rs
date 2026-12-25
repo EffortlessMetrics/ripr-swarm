@@ -12,7 +12,11 @@ use changed_constant::{
     TsChangedConstant, array_argument_pins_length, typescript_changed_constant,
 };
 
+mod computed_value_witness;
 mod nullish_param_guard;
+mod owner_mentions;
+mod projected_read;
+mod unseen_change;
 
 // ── Observation guard (RIPR-SPEC-0098) ───────────────────────────────────────
 
@@ -7447,7 +7451,7 @@ fn scan_test_body_constant_declarations(body: &str, name: &str) -> (Option<Strin
 ///
 /// #7497: a local the test rewrites or escapes ([`ts_test_local_is_mutated`])
 /// observes the test's own write, so the one-hop credit stays unavailable.
-fn ts_observed_local_owner_call_arguments(
+pub(super) fn ts_observed_local_owner_call_arguments(
     test: &TypeScriptTest,
     assertion: &TypeScriptAssertion,
     owner_name: &str,
@@ -10954,6 +10958,10 @@ pub(crate) struct OwnerLineContext<'a> {
     /// Whole-file one-for-one replacement established by the diff-owning driver.
     /// A per-line old counterpart alone cannot rule out other removed calls.
     pub(crate) single_line_replacement: bool,
+    /// The line was deleted together with the `if`, `else`, `switch` or
+    /// `catch` it sat in, and the row of that opener is not credited
+    /// (#20891). Set per deleted line by the diff-owning driver.
+    pub(crate) removed_branch_undecided: Option<super::deleted_lines::DeletedStatement>,
     /// One aligned replacement in the owner. Other owners can have their
     /// own aligned edits. Only a proof confined to this owner can use it.
     pub(crate) single_owner_replacement: bool,
@@ -10967,6 +10975,9 @@ pub(crate) struct OwnerLineContext<'a> {
     /// `MAX_CROSS_MODULE_ENTRIES`, so none were followed (#13592); a
     /// `no_static_path` finding says so.
     pub(crate) cross_module_fan_in_limited: bool,
+    /// Exports that call the owner and that a test asserts on, when other
+    /// tests call the owner itself (`tested_callers`).
+    pub(crate) tested_callers: Vec<String>,
     /// #18940: the owner read once as a lookup collection, for the rows that
     /// name a member no source spells.
     pub(crate) collection_member_scan: CollectionMemberScan,
@@ -11002,6 +11013,15 @@ pub(crate) fn owner_line_context<'a>(
         relation_index,
     );
     let mock_paths = mock_paths_from_candidates(&related_candidates);
+    let tested_callers = tested_callers(
+        owner,
+        &related_candidates,
+        all_tests,
+        workspace_root,
+        reexport_index,
+        alias_map,
+        relation_index,
+    );
     // One relation-index enumeration feeds both named-limitation scans
     // (#10925); each used to enumerate the same candidates itself.
     let index_candidates = relation_index.candidates(owner, all_tests);
@@ -11028,9 +11048,11 @@ pub(crate) fn owner_line_context<'a>(
         named_limitations_from_ownership,
         named_limitations_from_spy,
         single_line_replacement: false,
+        removed_branch_undecided: None,
         single_owner_replacement: false,
         removed_throw_candidates: Vec::new(),
         cross_module_fan_in_limited: false,
+        tested_callers,
         collection_member_scan: CollectionMemberScan::default(),
         computed_module_load: None,
         changed_paths: Vec::new(),
@@ -11377,6 +11399,26 @@ fn classify_resolved_owner_once(
     } else {
         loose_rebound = ts_rebind_loose_literal_demotions(related_candidates, &loose_demoted);
         &loose_rebound
+    };
+    // #20322, #20323: an assertion whose two sides are the same owner call,
+    // or whose asserted name is a nearer declaration, reads weak.
+    let binding_demoted = asserted_binding_demotions(
+        owner,
+        related_candidates,
+        line,
+        line_text,
+        old_line_text,
+        context.single_line_replacement,
+        alias_map,
+        workspace_root,
+    );
+    let binding_rebound: Vec<TypeScriptRelatedCandidate<'_>>;
+    let related_candidates = if binding_demoted.tests.is_empty() {
+        related_candidates
+    } else {
+        binding_rebound =
+            ts_rebind_loose_literal_demotions(related_candidates, &binding_demoted.tests);
+        &binding_rebound
     };
     // The changed line's probe family selects which assertion of each
     // related test the public row shows (#5525, RIPR-SPEC-0224): the same
@@ -11863,6 +11905,26 @@ fn classify_resolved_owner_once(
             .as_ref()
             .map(|_| owner.source_start_line()),
     );
+    // #20319: only a `rejects.toMatchObject` payload asks which properties of
+    // the thrown error the edit moves.
+    let matches_rejected_object = context.single_line_replacement
+        && related_candidates.iter().any(|candidate| {
+            candidate.test.assertions.iter().any(|assertion| {
+                assertion.error_payload.as_ref().is_some_and(|payload| {
+                    payload.kind == TypeScriptErrorPayloadKind::RejectsMatchObject
+                })
+            })
+        });
+    let error_facts = if matches_rejected_object {
+        error_facts.with_moved_error_keys(&owner.file, old_line_text, line_text, || {
+            crate::analysis::committed_source::read_source_bytes(workspace_root?, &owner.file)
+                .ok()
+                .flatten()
+                .and_then(super::decode_source_bytes)
+        })
+    } else {
+        error_facts
+    };
     // RIPR-SPEC-0247 rule 1 reads the owner body only when an effect seam
     // has a related mock payload to credit.
     let reads_mock_payload = matches!(
@@ -12278,6 +12340,22 @@ fn classify_resolved_owner_once(
             !pin_facts.is_empty() || lookup_change.is_some(),
             context.single_line_replacement,
         );
+    // #20317: the owner call returns another value after the edit, but every
+    // strong assertion reads it through a part read, a rounding or a clamp
+    // that gives the same value on both versions.
+    let projected_read_hides_change = strong_oracle_present
+        && !returned_expression_unexercised
+        && !shape_has_its_own_rule
+        && projected_read::ts_projected_read_hides_change(
+            line,
+            line_text,
+            old_line_text,
+            owner,
+            related_candidates,
+            alias_map,
+            workspace_root,
+            !pin_facts.is_empty() || lookup_change.is_some(),
+        );
     // #18978: past the boundary readers above, a changed constant's label
     // and missing-discriminator readers name the discriminating comparison
     // (or none), not the edited line's own comparison.
@@ -12341,12 +12419,38 @@ fn classify_resolved_owner_once(
                 related_candidates,
             )
         });
+    // #20851: a constant written to a local inside a branch of a loop is not
+    // shown to reach the asserted result.
+    let loop_flag_write: Option<super::assigned_field_return::LoopLocalWrite> =
+        (strong_oracle_present && probe_shape.family == ProbeFamily::FieldConstruction)
+            .then(|| super::assigned_field_return::loop_local_write(owner, line))
+            .flatten()
+            .filter(|write| {
+                !super::assigned_field_return::loop_local_write_witnessed(
+                    write,
+                    owner,
+                    related_candidates,
+                )
+            });
+    // #20891: a statement deleted with its branch matters only on an input
+    // that takes the branch. Assertions on the owner's result alone do not
+    // show one; an assertion on the effect itself (a mock, a spy) still does.
+    let removed_branch_unentered = strong_oracle_present
+        && context.removed_branch_undecided.is_some()
+        && matches!(
+            probe_shape.family,
+            ProbeFamily::FieldConstruction | ProbeFamily::SideEffect | ProbeFamily::CallDeletion
+        )
+        && !super::deleted_lines::strong_assertion_reads_the_effect(owner, related_candidates);
     let observation_confirmed = strong_oracle_present
         && boundary_witnessed
         && lookup_witnessed
         && literal_arm_unpinned.is_none()
         && assigned_field_unreturned.is_none()
+        && loop_flag_write.is_none()
+        && !removed_branch_unentered
         && !returned_expression_unexercised
+        && !projected_read_hides_change
         && !call_argument_field_unobserved
         && unwitnessed_input_class.is_none()
         && (field_update_witnessed
@@ -12369,6 +12473,29 @@ fn classify_resolved_owner_once(
                     key_change: key_change.as_ref(),
                 },
             ));
+    // #18936, #20427, #20428, #20429: the last question for a credited
+    // finding. Both versions of a small function are run on the inputs the
+    // strong assertions write; the same value everywhere is a change none
+    // sees.
+    let unseen_by_tested_inputs = |equal_is_enough: bool| {
+        (context.single_line_replacement && pin_facts.is_empty() && lookup_change.is_none())
+            .then(|| {
+                unseen_change::ts_change_unseen_by_tested_inputs(
+                    &unseen_change::ReplacedLine {
+                        number: line,
+                        text: line_text,
+                        old_text: old_line_text,
+                    },
+                    owner,
+                    related_candidates,
+                    sources,
+                    alias_map,
+                    workspace_root,
+                    equal_is_enough,
+                )
+            })
+            .flatten()
+    };
 
     let spread_limitation = if !boundary_witnessed
         && let TsPredicateBoundary::Parsed { left, right, .. } = &predicate_boundary
@@ -12656,6 +12783,16 @@ fn classify_resolved_owner_once(
                 "The change writes `{parameter}.{field}`, which `{}` does not return; every related assertion checks only the returned value, so it passes on both versions. Assert `{parameter}.{field}` on the object the test passes in.",
                 owner.name
             )
+        } else if let Some(write) = &loop_flag_write {
+            format!(
+                "The change writes `{}` to `{}`, a local of `{}`, in a branch inside a loop; no related assertion is shown to depend on that write, so it may pass on both versions. Add an input whose result differs only when the branch runs.",
+                write.value, write.target, owner.name
+            )
+        } else if removed_branch_unentered {
+            format!(
+                "The deleted statement ran only inside a branch that the change also removes, and no related assertion on `{}` is shown to take that branch, so it may pass on both versions. Add an input that takes the branch.",
+                owner.name
+            )
         } else if let Some(change) = &returned_literal_expected {
             ts_returned_literal_already_expected_missing(&owner.name, change)
         } else if returned_expression_unexercised {
@@ -12692,6 +12829,11 @@ fn classify_resolved_owner_once(
         } else if call_argument_field_unobserved {
             format!(
                 "The changed field is part of an argument passed to a call outside the project, not part of what `{}` returns; an exact assertion on its result passes on both versions when that call is stubbed. Assert the argument the call receives, for example with `toHaveBeenCalledWith`.",
+                owner.name
+            )
+        } else if projected_read_hides_change {
+            format!(
+                "Every related assertion reads the result of `{}` through a part read, a rounding or a clamp that gives the same value for the old and the changed code on its literal inputs, so it passes on both versions. Assert the whole returned value, or use an input on which the read part differs.",
                 owner.name
             )
         } else if recursive_boundary_unresolved {
@@ -12871,6 +13013,28 @@ fn classify_resolved_owner_once(
             change,
         )];
     }
+    // The rules above judge the tests that call the owner. A test of one of
+    // its callers can notice the edit all the same (`g` returns `f(n) + 1`),
+    // and that reach reads unknown, as it does when it is the only one.
+    // A constant has readers, not callers: the test that pins its new value
+    // keeps the remedy that names it.
+    let is_constant = matches!(owner.owner_kind, OwnerKind::ModuleFunction)
+        && super::probe_shape::module_scalar_constant_literal(line_text).is_some();
+    let tested_caller_unknown = static_limit.is_none()
+        && matches!(verdict.class, ExposureClass::WeaklyExposed)
+        && (ladder_exposed || returned_expression_unexercised || literal_already_expected)
+        && !is_constant
+        && (!context.tested_callers.is_empty() || context.cross_module_fan_in_limited);
+    if tested_caller_unknown {
+        verdict.class = ExposureClass::StaticUnknown;
+        verdict.observe_state = StageState::Unknown;
+        verdict.discriminate_state = StageState::Unknown;
+        verdict.missing = vec![ts_tested_caller_summary(
+            &owner.name,
+            &context.tested_callers,
+            verdict.missing.first().map_or("", String::as_str),
+        )];
+    }
     // RIPR-SPEC-0246 rule 7: a setup hook that calls the owner outside every
     // test body. It reads an actionable gap, never a credit.
     let hook_owner_unknown = !ladder_exposed
@@ -12895,6 +13059,38 @@ fn classify_resolved_owner_once(
             "A synchronous mocha setup hook calls `{}` outside every test body, and no related test asserts the changed effect through a call it makes; whether a test observes what the hook set is not established either way.",
             owner.name
         )];
+    }
+    // After every rule that names a shape of its own.
+    let mut inputs_hide_change = false;
+    if matches!(verdict.class, ExposureClass::Exposed)
+        && let Some(unseen) = unseen_by_tested_inputs(false)
+    {
+        inputs_hide_change = true;
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.observe_state = StageState::Weak;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![unseen];
+    }
+    // The step back for a tested caller, for the rules that read the owner's
+    // own assertions.
+    let callers_may_notice =
+        !context.tested_callers.is_empty() || context.cross_module_fan_in_limited;
+    let own_tests_blind = inputs_hide_change
+        || loop_flag_write.is_some()
+        || removed_branch_unentered
+        || projected_read_hides_change
+        || !loose_demoted.is_empty()
+        || !binding_demoted.tests.is_empty()
+        || error_facts.reads_moved_error_keys();
+    let mut tested_caller_unknown = tested_caller_unknown;
+    if own_tests_blind
+        && callers_may_notice
+        && !is_constant
+        && static_limit.is_none()
+        && matches!(verdict.class, ExposureClass::WeaklyExposed)
+    {
+        tested_caller_unknown = true;
+        ts_leave_to_tested_callers(&mut verdict, &owner.name, &context.tested_callers);
     }
     // #9874: credit only an exact retry/count witness. All other counted
     // loop shapes continue through the rule 8 abstention below.
@@ -12944,10 +13140,20 @@ fn classify_resolved_owner_once(
             workspace_root,
         )
     {
-        verdict.class = ExposureClass::Exposed;
-        verdict.observe_state = StageState::Yes;
-        verdict.discriminate_state = StageState::Yes;
-        verdict.missing = vec![witness];
+        // #20429: the default applies, and the result can still be the same
+        // for both defaults (`slugify("abc")` for a `lower` flag).
+        if let Some(unseen) = unseen_by_tested_inputs(false) {
+            verdict.missing = vec![unseen];
+            if callers_may_notice {
+                tested_caller_unknown = true;
+                ts_leave_to_tested_callers(&mut verdict, &owner.name, &context.tested_callers);
+            }
+        } else {
+            verdict.class = ExposureClass::Exposed;
+            verdict.observe_state = StageState::Yes;
+            verdict.discriminate_state = StageState::Yes;
+            verdict.missing = vec![witness];
+        }
     }
     // RIPR-SPEC-0246 rule 8: a counted-loop header change that a related test
     // reads only through a mock call count. The ladder's predicate-boundary
@@ -13138,6 +13344,10 @@ fn classify_resolved_owner_once(
                 && weak
                 && context.single_line_replacement
                 && ts_selected_switch_return(&post_ladder_context))
+            // What the tested inputs show is known: both versions were run, or
+            // the read drops the difference whether or not the line runs.
+            && (shape.behavior_neutral
+                || !(inputs_hide_change || projected_read_hides_change))
         {
             verdict.class = ExposureClass::InfectionUnknown;
             verdict.observe_state = StageState::Unknown;
@@ -13216,6 +13426,75 @@ fn classify_resolved_owner_once(
             owner.name, change.reason
         )];
     }
+    // #21049: the rules above tie an assertion to the change by its text. When
+    // the changed line reads a value the owner computes, they cannot; running
+    // both versions on the test's literal inputs can. It only adds credit, and
+    // a limit on what a test reaches or runs keeps its reading.
+    //
+    // It also answers the two rules that ask whether a tested input takes a
+    // branch (#20851, #20891). Those hold back credit the text rules gave, so
+    // the run may take a loop there.
+    let computed_value_witness = if (context.single_line_replacement || removed_branch_unentered)
+        && static_limit.is_none()
+        && matches!(
+            verdict.class,
+            ExposureClass::WeaklyExposed
+                | ExposureClass::StaticUnknown
+                | ExposureClass::InfectionUnknown
+        )
+        && strongest_strength >= OracleStrength::Strong.rank()
+    {
+        computed_value_witness::ts_computed_value_witness(
+            &computed_value_witness::Edit {
+                replaced: (line, line_text, old_line_text),
+                deleted: context
+                    .removed_branch_undecided
+                    .as_ref()
+                    .filter(|_| removed_branch_unentered),
+                loops: loop_flag_write.is_some() || removed_branch_unentered,
+            },
+            owner,
+            related_candidates,
+            alias_map,
+            workspace_root,
+        )
+    } else {
+        None
+    };
+    if let Some(witness) = &computed_value_witness {
+        verdict.class = ExposureClass::Exposed;
+        verdict.observe_state = StageState::Yes;
+        verdict.discriminate_state = StageState::Yes;
+        verdict.missing = vec![witness.clone()];
+        verdict.next_step = None;
+        infection = Some(TsInfectionVerdict {
+            state: StageState::Yes,
+            shape: "versions_differ",
+            summary: "The old and the changed code return different values for the inputs of a related exact assertion.".to_string(),
+        });
+    }
+    // #20851: whether the asserted result depends on a write in a loop branch
+    // is only known when both versions could be run. The run may show that no
+    // tested input sees the change; without one, neither credit nor a gap is
+    // established.
+    let mut loop_write_unknown = false;
+    if let Some(write) = &loop_flag_write
+        && static_limit.is_none()
+        && matches!(verdict.class, ExposureClass::WeaklyExposed)
+    {
+        if let Some(unseen) = unseen_by_tested_inputs(true) {
+            verdict.missing = vec![unseen];
+        } else {
+            loop_write_unknown = true;
+            verdict.class = ExposureClass::StaticUnknown;
+            verdict.observe_state = StageState::Unknown;
+            verdict.discriminate_state = StageState::Unknown;
+            verdict.missing = vec![format!(
+                "The change writes `{}` to `{}`, a local of `{}`, in a branch inside a loop. ripr cannot tell whether a related exact assertion depends on that write, so whether a test notices this change is not established either way.",
+                write.value, write.target, owner.name
+            )];
+        }
+    }
     let TsLadderVerdict {
         class,
         observe_state,
@@ -13230,7 +13509,8 @@ fn classify_resolved_owner_once(
         && !ladder_unresolved_unknown
         && !ladder_entry_unknown
         && !hook_owner_unknown
-        && !loop_count_unknown;
+        && !loop_count_unknown
+        && !loop_write_unknown;
     // #10440: a `#private` owner's unknown is unmodeled reach through a public
     // caller, not an assertion in an unresolved callback.
     let named_member_reach_unknown =
@@ -13277,6 +13557,7 @@ fn classify_resolved_owner_once(
     }
     if !matches!(class, ExposureClass::Exposed) {
         missing.extend(ts_loose_literal_demotion_missing(&loose_demoted));
+        missing.extend(binding_demoted.missing(&owner.name));
     }
 
     // #17779: a strictness flip whose guarded branch returns a compared
@@ -13302,13 +13583,16 @@ fn classify_resolved_owner_once(
     // #17417: when the missing evidence is an activating input, the generic
     // changed-value discriminator would ask for another exact assertion on
     // an input that cannot tell the versions apart, so no target shape is
-    // named and the repair packet stays withheld.
+    // named and the repair packet stays withheld. The same holds for a write
+    // in a loop branch (#20851): no test can assert the local itself.
     let missing_discriminators = if matches!(class, ExposureClass::WeaklyExposed)
         && !recursive_boundary_unresolved
         && has_owner_call_evidence
         && static_limit.is_none()
         && boundary_arm_operand.is_none()
         && !input_not_shown
+        && loop_flag_write.is_none()
+        && !removed_branch_unentered
         // #18936: the changed line's own discriminator (`return value ==
         // true`) is what every assertion already checks; requesting it again
         // would be a repair that passes on both versions.
@@ -13606,7 +13890,9 @@ fn classify_resolved_owner_once(
     // #19531: set only by the two strong-but-untied readings below whose
     // misses track the `exposed` rate on the Stryker corpus.
     let mut untied_strong_oracle: Option<&'static str> = None;
-    let discriminate_summary = if let Some(witness) = &loop_count_credit {
+    let discriminate_summary = if computed_value_witness.is_some() {
+        "TypeScript preview adapter: a related exact assertion states the value of one version, and the other version returns another.".to_string()
+    } else if let Some(witness) = &loop_count_credit {
         format!(
             "For `{}`, the modeled rejecting path gives {} calls before the edit and {} after it for {} attempts.",
             witness.test_name, witness.before, witness.after, witness.input
@@ -13624,6 +13910,8 @@ fn classify_resolved_owner_once(
         "TypeScript preview adapter: every exposing test file mocks a module the changed line calls; discriminate unknown (RIPR-SPEC-0243 rule 8).".to_string()
     } else if loop_count_unknown {
         "TypeScript preview adapter: the changed counted-loop header is observed only through a mock call count; the iteration count is not modeled, so discriminate unknown (RIPR-SPEC-0246 rule 8).".to_string()
+    } else if loop_write_unknown {
+        "TypeScript preview adapter: the changed write sets a local in a branch inside a loop, and the two versions could not be run on the tested inputs; discriminate unknown (RIPR-SPEC-0098).".to_string()
     } else if ladder_entry_unknown && reach_through_closure_entry {
         // #13592: the path to the owner passes a function or constant used
         // as a value (a callback, a reviver, a combinator-built rule).
@@ -13636,6 +13924,8 @@ fn classify_resolved_owner_once(
         "TypeScript preview adapter: the related tests reach the changed owner only through same-module callers or exported functions of other modules that import and call it; discriminate unknown (RIPR-SPEC-0243).".to_string()
     } else if ladder_entry_unknown {
         "TypeScript preview adapter: the related tests reach the changed owner only through a same-module caller; discriminate unknown (RIPR-SPEC-0027).".to_string()
+    } else if tested_caller_unknown {
+        "TypeScript preview adapter: the tests that call the changed owner do not discriminate the edit, and tests of its callers may; discriminate unknown (RIPR-SPEC-0243).".to_string()
     } else if hook_owner_unknown {
         "TypeScript preview adapter: a synchronous mocha setup hook calls the changed owner outside every test body; discriminate unknown (RIPR-SPEC-0246 rule 7).".to_string()
     } else if private_member_unknown {
@@ -13713,12 +14003,18 @@ fn classify_resolved_owner_once(
         "TypeScript preview adapter: strong oracle found but every exact assertion expects another arm's result; the changed arm's old result is not pinned.".to_string()
     } else if assigned_field_unreturned.is_some() {
         "TypeScript preview adapter: strong oracle found but the changed field write lands on a parameter the owner does not return; no assertion reads that field.".to_string()
+    } else if loop_flag_write.is_some() {
+        "TypeScript preview adapter: strong oracle found but the changed write sets a local in a branch inside a loop; no assertion is shown to depend on it.".to_string()
+    } else if removed_branch_unentered {
+        "TypeScript preview adapter: strong oracle found but the deleted statement sat in a branch the change also removes; no assertion is shown to take that branch.".to_string()
     } else if returned_literal_expected.is_some() {
         RETURNED_LITERAL_EXPECTED_SUMMARY.to_string()
     } else if returned_expression_unexercised {
         "TypeScript preview adapter: strong oracle found but its literal inputs give the old and the changed code the same value; the assertion does not discriminate the change.".to_string()
     } else if call_argument_field_unobserved {
         "TypeScript preview adapter: strong oracle found but the changed field is passed to a call outside the project; no assertion observes that argument.".to_string()
+    } else if projected_read_hides_change {
+        "TypeScript preview adapter: strong oracle found but what it reads of the result is the same for the old and the changed code; the assertion does not discriminate the change.".to_string()
     } else if strongest_strength >= OracleStrength::Strong.rank() {
         // RIPR-SPEC-0098: strong oracle exists but observation guard failed.
         "TypeScript preview adapter: strong oracle found but no assertion's observed_expression flows from the changed sub-expression; observation_unverified — discriminate unknown.".to_string()
@@ -13787,6 +14083,9 @@ fn classify_resolved_owner_once(
         ExposureClass::ReachableUnrevealed if infection.is_some() => {
             "TypeScript preview advisory: no related test call enters the changed branch; add a test input that enters it before strengthening any assertion. No repair packet is emitted.".to_string()
         }
+        ExposureClass::StaticUnknown if tested_caller_unknown => {
+            "TypeScript preview advisory: tests of a function that calls the changed owner may already notice the edit; check those tests by hand before adding one. No repair packet is emitted.".to_string()
+        }
         ExposureClass::StaticUnknown if ladder_entry_unknown && reach_through_closure_entry => {
             "TypeScript preview advisory: the related test reaches the changed owner only through a callback or a value passed between functions, so that evidence cannot show whether a new assertion is needed; check that path by hand. No repair packet is emitted.".to_string()
         }
@@ -13805,6 +14104,9 @@ fn classify_resolved_owner_once(
         }
         ExposureClass::StaticUnknown if loop_count_unknown => {
             "TypeScript preview advisory: the changed counted-loop header is observed only through a mock call count the adapter cannot tie to the iteration count; that evidence cannot show whether a new assertion is needed, so check it by hand. No repair packet is emitted.".to_string()
+        }
+        ExposureClass::StaticUnknown if loop_write_unknown => {
+            "TypeScript preview advisory: the changed write sets a local in a branch inside a loop, and ripr cannot tell whether the related assertions depend on it; check by hand whether a tested input takes that branch and changes the result. No repair packet is emitted.".to_string()
         }
         ExposureClass::StaticUnknown if hook_owner_unknown => {
             "TypeScript preview advisory: a mocha setup hook calls the changed owner outside every test body, so a test may observe the state it set; that evidence cannot show whether a new assertion is needed, so check it by hand. No repair packet is emitted.".to_string()
@@ -14206,7 +14508,7 @@ fn classify_resolved_owner_once(
             vec![StopReason::TransitiveReachUnresolved]
         } else if unresolved_callback_unknown || loop_count_unknown {
             vec![StopReason::GapEvidenceUnresolved]
-        } else if entry_reach_unknown {
+        } else if entry_reach_unknown || loop_write_unknown {
             vec![StopReason::PropagationEvidenceUnknown]
         } else {
             Vec::new()
@@ -14250,6 +14552,19 @@ struct TsLadderVerdict {
     input_not_shown: bool,
 }
 
+/// Reads `verdict` as unknown and names the tested callers before its own
+/// missing line.
+fn ts_leave_to_tested_callers(verdict: &mut TsLadderVerdict, owner: &str, callers: &[String]) {
+    verdict.class = ExposureClass::StaticUnknown;
+    verdict.observe_state = StageState::Unknown;
+    verdict.discriminate_state = StageState::Unknown;
+    verdict.missing = vec![ts_tested_caller_summary(
+        owner,
+        callers,
+        verdict.missing.first().map_or("", String::as_str),
+    )];
+}
+
 /// What the post-ladder rules read besides the verdict.
 struct TsPostLadderContext<'a> {
     single_line_replacement: bool,
@@ -14269,6 +14584,26 @@ struct TsPostLadderContext<'a> {
     reexport_index: &'a ReExportIndex,
     alias_map: Option<&'a TsAliasMap>,
     workspace_root: Option<&'a Path>,
+}
+
+/// Missing-evidence line for an edit the owner's own tests do not notice,
+/// while tests of the functions that call the owner might. `gap` is the line
+/// that says why the owner's own tests do not.
+fn ts_tested_caller_summary(owner: &str, callers: &[String], gap: &str) -> String {
+    const NAMED: usize = 3;
+    let named: Vec<String> = callers
+        .iter()
+        .take(NAMED)
+        .map(|caller| format!("`{caller}`"))
+        .collect();
+    let through = match (named.is_empty(), callers.len().saturating_sub(NAMED)) {
+        (true, _) => "many functions of other modules".to_string(),
+        (false, 0) => named.join(", "),
+        (false, more) => format!("{} and {more} more", named.join(", ")),
+    };
+    format!(
+        "Other tests reach `{owner}` through its callers ({through}), and static evidence cannot confirm whether they notice the change, so it is not established either way. For the tests that call `{owner}` itself: {gap}"
+    )
 }
 
 /// Rules that re-read the ladder verdict, in order:

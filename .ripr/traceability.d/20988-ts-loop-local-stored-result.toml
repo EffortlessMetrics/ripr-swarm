@@ -1,0 +1,7 @@
+# Registers the stored-result witness tests (#20988) under RIPR-SPEC-0098.
+[[extend]]
+id = "RIPR-SPEC-0098"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/loop_local_write_tests.rs::a_stored_result_witnesses_the_write_as_the_direct_call_does",
+  "crates/ripr/src/analysis/language/typescript/tests/loop_local_write_tests.rs::a_local_that_is_not_the_plain_result_does_not_witness_the_write",
+]

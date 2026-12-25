@@ -179,10 +179,9 @@ fn a_test_at_the_discriminating_input_is_exposed() -> Result<(), String> {
 }
 
 #[test]
-fn an_input_off_both_constants_is_not_exposed_and_names_a_discriminator() -> Result<(), String> {
-    // `x > 10` to `x > 4` changes the answer on 5..=10; the reader names the
-    // old end and does not pin a single module boundary input, so the
-    // packet is not ready.
+fn an_input_between_the_constants_is_exposed_and_one_off_both_is_not() -> Result<(), String> {
+    // `x > 10` to `x > 4` changes the answer on 5..=10. No single boundary
+    // input is pinned, but running both versions on 7 tells them apart (#21049).
     let wide = run(
         "const-gt-wide-between",
         "  if (x > 10) {",
@@ -190,8 +189,7 @@ fn an_input_off_both_constants_is_not_exposed_and_names_a_discriminator() -> Res
         "number",
         "  expect(pick(7)).toBe(\"b\");",
     )?;
-    assert_eq!(wide.class, ExposureClass::WeaklyExposed);
-    assert_eq!(named(&wide), ["x == 10"]);
+    assert_eq!(wide.class, ExposureClass::Exposed);
     assert!(!packet_ready(&wide), "{:?}", wide.evidence);
     let other = run(
         "const-string-other",
@@ -206,11 +204,9 @@ fn an_input_off_both_constants_is_not_exposed_and_names_a_discriminator() -> Res
 }
 
 #[test]
-fn a_negative_ordering_constant_does_not_false_credit_at_the_new_bound() -> Result<(), String> {
-    // Tightening `x > -2` to `x > -1` moves the between-constants band; `-1`
-    // is beside the new bound. Moved-constant naming for negative literals is
-    // still `weakly_exposed` today — acceptable until the reader cites the
-    // signed boundary input without over-crediting.
+fn a_negative_ordering_constant_is_credited_at_the_new_bound() -> Result<(), String> {
+    // `x > -2` holds for `-1` and `x > -1` does not. The boundary reader does
+    // not name negative literals; running both versions does (#21049).
     let finding = run(
         "const-negative",
         "  if (x > -2) {",
@@ -218,7 +214,7 @@ fn a_negative_ordering_constant_does_not_false_credit_at_the_new_bound() -> Resu
         "number",
         "  expect(pick(-1)).toBe(\"b\");",
     )?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(finding.class, ExposureClass::Exposed);
     Ok(())
 }
 

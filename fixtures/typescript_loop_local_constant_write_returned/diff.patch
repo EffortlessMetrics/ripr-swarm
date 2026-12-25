@@ -1,0 +1,12 @@
+diff --git a/src/scan.ts b/src/scan.ts
+--- a/src/scan.ts
++++ b/src/scan.ts
+@@ -2,7 +2,7 @@ export function hasClose(text: string): boolean {
+   let closed = false;
+   for (const ch of text) {
+     if (ch === "]") {
+-      closed = true;
++      closed = false;
+     }
+   }
+   return closed;
