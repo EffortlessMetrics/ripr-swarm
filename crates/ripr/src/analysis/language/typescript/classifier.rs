@@ -11990,6 +11990,16 @@ fn classify_resolved_owner_once(
         alias_map,
         workspace_root,
     ));
+    // #17571: a Testing Library screen query for rendered text the edit
+    // adds or removes pins that text exactly.
+    pin_facts.extend(super::rtl_screen_query::ts_rtl_screen_query_facts(
+        &probe_shape.family,
+        line_text,
+        old_line_text,
+        context.single_owner_replacement,
+        owner,
+        related_candidates,
+    ));
     if !pin_facts.is_empty() {
         project_credited_pin_rows(&mut related, &mut row_evidence, &pin_facts);
     }
@@ -13838,6 +13848,17 @@ fn classify_resolved_owner_once(
             "TypeScript preview advisory: the related test asserts inside a callback the extractor cannot resolve (a `.then` with a rejection handler or an async `forEach`); that evidence cannot show whether a new assertion is needed, so check it by hand. No repair packet is emitted.".to_string()
         }
         ExposureClass::NoStaticPath => no_static_path_recommendation(owner),
+        // #17571: a component's returned JSX is checked through the text it
+        // renders, never by equality on the element.
+        _ if let Some(advice) = super::rtl_screen_query::ts_component_text_recommendation(
+            owner,
+            &probe_shape.family,
+            line_text,
+            old_line_text,
+        ) =>
+        {
+            advice
+        }
         // The Jest form of the broad-error advice offers a class reference,
         // which already failed to separate these messages. The other runners'
         // forms name the exact message, so they keep their own next step.
