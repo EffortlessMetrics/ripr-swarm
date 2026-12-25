@@ -293,9 +293,14 @@ fn called_entries<'o>(
     })
     .map(|entry| entry.name.as_str())
     .filter(|entry| {
-        // Every import of that name is the one of the owner's file.
+        // Every import of that name is the one of the owner's file. A default
+        // import under the name is another function.
         test.imports_in_file.iter().all(|import| {
-            import.imported.as_deref() != Some(*entry)
+            let named = import.imported.as_deref();
+            if named == Some("default") && import.local == **entry {
+                return false;
+            }
+            named != Some(*entry)
                 || import_source_matches_owner(
                     import,
                     &test.file,
