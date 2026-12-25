@@ -176,7 +176,7 @@ in one `if` arm only, in an `except` handler, or in a `with` item whose block
 has ended does not count; a write in a loop, `try` or `with` body, in both arms
 of an `if`, in one arm whose other arm returns, skips, raises or calls
 `pytest.fail`, or in an arm chosen by something the test supplies, does. So
-does the write that settles the environment key its own `if` asks about: it
+does the write that settles the literal environment key its own `if` asks about: it
 fills in a missing key (`if "K" not in os.environ:`), removes a present one, or
 sets one that is not the string asked for (`if os.environ.get("K") != "1":`),
 where the condition is one membership test, truth test or comparison with
@@ -199,14 +199,16 @@ whose method name is `open`, `at_level`, `disabled`, `subTest` or `freeze_time`
 assertion under `contextlib.suppress` of `AssertionError`, `Exception`,
 `BaseException` or an argument that is not a plain name, or in a `try` whose
 first handler that catches an `AssertionError` (a bare `except:` or one of these
-three, alone or in a tuple) only passes, returns, skips or prints, outside the
-guard does not keep the test active. An arm of an `if`/`else` chain asserts when
+three, alone or in a tuple) only passes, returns, skips, prints or warns, outside
+the guard does not keep the test active. A `pytest.fail` after a call in such a
+`try` still does in its `else`, or in its body when no handler is bare or catches
+`BaseException`. An arm of an `if`/`else` chain asserts when
 an assertion, a `raise AssertionError` or a `pytest.fail` stands in it: one
 nested under another outside condition counts only when that `if` asserts on
 every branch too, and none after a nested statement that may return or skip
 before it asserts counts. In a loop, a handler or a branch on something the test
-supplies, an assertion counts as if it ran, and `pytest.fail` alone (there or in a `try`
-body with handlers) does not. A
+supplies, an assertion counts as if it ran, and `pytest.fail` alone there, or in a `try`
+with handlers whose body calls nothing, does not. A
 condition that calls a bare name (`if is_adult(18):`) runs code the test
 imports and is not a guard. The finding reads `test_activation_unresolved`
 with the guard's line and condition.

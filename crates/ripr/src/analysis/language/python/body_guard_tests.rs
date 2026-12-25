@@ -417,7 +417,7 @@ fn function_with(params: &str, body: &str) -> String {
 /// #19466: shapes the #18189 reading let through. Each is a guard nothing
 /// in the test sets before it runs, so the test alone does not credit the
 /// edit.
-const MISSED_GUARDS: [(&str, &str, &str, &str); 31] = [
+const MISSED_GUARDS: [(&str, &str, &str, &str); 33] = [
     // 1. A write after the guard does not set what the guard reads.
     (
         "monkeypatch",
@@ -626,6 +626,20 @@ const MISSED_GUARDS: [(&str, &str, &str, &str); 31] = [
         "    monkeypatch.setenv(\"OTHER_FLAG\", \"1\")\n    if not os.path.expanduser(\"~\"):\n        return\n    assert is_adult(18) is True",
         GUARDED_EXIT,
         "not os.path.expanduser(\"~\")",
+    ),
+    // Closing review: `except BaseException` does catch `pytest.fail`, and a
+    // hand-written raises that calls nothing checks nothing.
+    (
+        "",
+        "    try:\n        is_adult(None)\n        pytest.fail(\"no raise\")\n    except BaseException:\n        pass\n    if sys.platform == \"plan9\":\n        assert is_adult(17) is False",
+        GUARDED_ASSERTIONS,
+        "sys.platform == \"plan9\"",
+    ),
+    (
+        "",
+        "    try:\n        import json\n    except Exception:\n        pass\n    else:\n        pytest.fail(\"json\")\n    if sys.platform == \"plan9\":\n        assert is_adult(17) is False",
+        GUARDED_ASSERTIONS,
+        "sys.platform == \"plan9\"",
     ),
 ];
 
@@ -912,6 +926,21 @@ fn what_the_test_sets_first_or_asserts_on_every_path_keeps_credit() -> Result<()
         (
             "monkeypatch",
             "    if os.getenv(\"RUN_SLOW\", \"0\") == \"0\":\n        monkeypatch.setenv(\"RUN_SLOW\", \"1\")\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        ),
+        // Closing review: `except Exception` does not catch `pytest.fail`, and
+        // no handler watches the `else`, so a hand-written `pytest.raises`
+        // still checks.
+        (
+            "",
+            "    try:\n        is_adult(None)\n    except Exception:\n        pass\n    else:\n        pytest.fail(\"no raise\")\n    if sys.platform == \"plan9\":\n        assert is_adult(18) is True",
+        ),
+        (
+            "",
+            "    try:\n        is_adult(None)\n        pytest.fail(\"no raise\")\n    except Exception:\n        pass\n    if sys.platform == \"plan9\":\n        assert is_adult(18) is True",
+        ),
+        (
+            "",
+            "    with contextlib.suppress(Exception):\n        is_adult(None)\n        pytest.fail(\"no raise\")\n    if sys.platform == \"plan9\":\n        assert is_adult(18) is True",
         ),
     ] {
         assert_eq!(guard_of(params, body)?, None, "{params}: {body}");

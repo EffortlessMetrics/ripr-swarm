@@ -326,6 +326,9 @@ impl Scan<'_> {
         if swallows {
             self.swallowed -= 1;
         }
+        if swallows && hand_written_raises(body, handlers, orelse) {
+            self.count(guarded);
+        }
         for handler in handlers {
             let ast::ExceptHandler::ExceptHandler(handler) = handler;
             self.arm(&handler.body, guarded);
@@ -361,6 +364,16 @@ impl Scan<'_> {
         self.statements(body, guarded, false);
         if swallows {
             self.swallowed -= 1;
+            // `suppress(Exception)` lets the `Failed` of `pytest.fail` through.
+            if shows_assertion(body)
+                && reaches_failure(body, true)
+                && !items.iter().any(|item| {
+                    suppressed(&item.context_expr, self.imports)
+                        .is_some_and(|args| args.iter().any(catches_everything))
+                })
+            {
+                self.count(guarded);
+            }
         }
         // The items' patches are undone when the block ends; what the body
         // sets (`monkeypatch.setenv`) holds.
@@ -614,6 +627,7 @@ impl Scan<'_> {
             !handlers_swallow_assertion(handlers) && self.block_asserts(body, set)
         };
         body_asserts
+            || hand_written_raises(body, handlers, orelse)
             || handlers.iter().any(|handler| {
                 let ast::ExceptHandler::ExceptHandler(handler) = handler;
                 self.block_asserts(&handler.body, set)
@@ -799,6 +813,45 @@ fn handlers_swallow_assertion(handlers: &[ast::ExceptHandler]) -> bool {
         .is_some_and(|handler| handler.body.iter().all(does_nothing))
 }
 
+/// `pytest.raises` written by hand: `try: limit(0)` / `except Exception:
+/// pass` / `else: pytest.fail(..)`, or the failure as the `try` body's last
+/// step. The handlers do not watch the `else`, and `except Exception` does not
+/// catch the `Failed` that `pytest.fail` raises, so the failure stands. The
+/// body must call something that may be the code under test.
+fn hand_written_raises(body: &[Stmt], handlers: &[ast::ExceptHandler], orelse: &[Stmt]) -> bool {
+    let catches_failed = handlers.iter().any(|handler| {
+        let ast::ExceptHandler::ExceptHandler(handler) = handler;
+        match handler.type_.as_deref() {
+            None => true,
+            Some(Expr::Tuple(tuple)) => tuple.elts.iter().any(catches_everything),
+            Some(other) => catches_everything(other),
+        }
+    });
+    shows_assertion(body)
+        && (reaches_failure(orelse, false) || (!catches_failed && reaches_failure(body, true)))
+}
+
+fn catches_everything(expr: &Expr) -> bool {
+    expr_full_name(expr).is_none_or(|name| name.rsplit('.').next() == Some("BaseException"))
+}
+
+/// Whether a plain statement of the block fails the test before one that may
+/// leave; `pytest_only` counts `pytest.fail(..)` alone, since `self.fail(..)`
+/// and `raise AssertionError` raise an `AssertionError`.
+fn reaches_failure(statements: &[Stmt], pytest_only: bool) -> bool {
+    statements
+        .iter()
+        .take_while(|statement| !may_exit_quietly(statement))
+        .any(|statement| match statement {
+            Stmt::Expr(expr) => matches!(expr.value.as_ref(), Expr::Call(call)
+                if fails_test(call)
+                    && (!pytest_only
+                        || expr_full_name(call.func.as_ref()).as_deref() == Some("pytest.fail"))),
+            Stmt::Raise(_) => !pytest_only && asserts_here(statement),
+            _ => false,
+        })
+}
+
 /// A statement after which the test still passes: `pass`, a bare constant,
 /// a quiet exit, `print(..)` or `warnings.warn(..)`.
 fn does_nothing(statement: &Stmt) -> bool {
@@ -853,9 +906,6 @@ fn context_asserts(context: &Expr) -> bool {
 /// `suppress(ValueError)` lets it through (review round 2), and a variable
 /// that holds the exceptions (`suppress(ERRORS)`) is read the same way.
 fn swallows_failure(context: &Expr, imports: &[super::PythonImport]) -> bool {
-    let Expr::Call(call) = context else {
-        return false;
-    };
     let covers_assertion = |arg: &Expr| {
         expr_full_name(arg).is_none_or(|name| {
             matches!(
@@ -863,6 +913,14 @@ fn swallows_failure(context: &Expr, imports: &[super::PythonImport]) -> bool {
                 Some("AssertionError" | "Exception" | "BaseException")
             )
         })
+    };
+    suppressed(context, imports).is_some_and(|args| args.iter().any(covers_assertion))
+}
+
+/// The arguments of a `contextlib.suppress(..)` call, None for any other.
+fn suppressed<'a>(context: &'a Expr, imports: &[super::PythonImport]) -> Option<&'a [Expr]> {
+    let Expr::Call(call) = context else {
+        return None;
     };
     let is_suppress = expr_full_name(call.func.as_ref()).is_some_and(|name| {
         matches!(name.as_str(), "contextlib.suppress" | "suppress")
@@ -872,7 +930,7 @@ fn swallows_failure(context: &Expr, imports: &[super::PythonImport]) -> bool {
                     && import.source_module == "contextlib"
             })
     });
-    is_suppress && call.args.iter().any(covers_assertion)
+    is_suppress.then_some(call.args.as_slice())
 }
 
 /// A context manager known to let a failure in its block propagate: `open`
@@ -1299,7 +1357,8 @@ struct AskedKey {
 /// == ""` and `os.environ.get("K") != "1"` run the body when `K` is unset,
 /// their opposites the `else`. The default of the read is what an unset key
 /// compares as; in a truth test one that is not falsy (`os.environ.get("K",
-/// "1")`) sends an unset key the other way, so it is not read.
+/// "1")`) sends an unset key the other way, so it is not read, and neither is
+/// a default that is not a literal.
 fn asked_key(condition: &Expr, imports: &[super::PythonImport]) -> Option<AskedKey> {
     let asked = |key, unset_in_body, missing| {
         Some(AskedKey {
@@ -1339,11 +1398,11 @@ fn asked_key(condition: &Expr, imports: &[super::PythonImport]) -> Option<AskedK
                 };
             }
             let value = literal_text(right)?;
-            if matches!(&default, UnsetReads::Text(text) if *text == value) {
+            match default {
                 // An unset key reads as the value asked for.
-                asked(key, equal, value.is_empty())
-            } else {
-                asked(key, !equal, false)
+                UnsetReads::Text(text) if text == value => asked(key, equal, value.is_empty()),
+                UnsetReads::Truthy => None,
+                _ => asked(key, !equal, false),
             }
         }
         _ => match read_default(condition) {
