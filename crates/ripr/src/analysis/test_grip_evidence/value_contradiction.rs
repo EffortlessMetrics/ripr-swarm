@@ -1523,10 +1523,35 @@ fn transformed_operand_fold_values(
 ///
 /// `after` is the changed expression and `before` its baseline text; the
 /// owner must hold `after` exactly once. Withholding only: any shape that
-/// does not fold (a receiver, a second owner call, a test local in the
-/// operand, a non-integer return, a same-name item or import in the test
-/// body) answers `false` and keeps the assertion's reading.
+/// does not fold (a receiver, a second owner call, a non-integer return, a
+/// same-name item or import in the test body) answers `false` and keeps the
+/// assertion's reading.
 pub(in crate::analysis) fn asserted_operand_collapses_change(
+    owner: &FunctionSummary,
+    before: &str,
+    after: &str,
+    test: &TestSummary,
+    oracle_text: &str,
+    rebind_a_read_name: &dyn Fn() -> bool,
+) -> bool {
+    // #20202: the text fold reads one integer-typed operand that spells the
+    // call; the evaluated reading also reads a `let` the operand names, a cast
+    // and a rendered value.
+    text_fold_collapses_change(owner, before, after, test, oracle_text)
+        || asserted_operand_hides_change(
+            owner,
+            &[],
+            Some((before, after)),
+            test,
+            oracle_text,
+            OperandFiles {
+                helper_ignores_argument: &|_| false,
+                rebind_a_read_name,
+            },
+        )
+}
+
+fn text_fold_collapses_change(
     owner: &FunctionSummary,
     before: &str,
     after: &str,
@@ -2617,6 +2642,11 @@ fn count_name_tokens(text: &str, name: &str) -> usize {
         .count()
 }
 
+/// Bounded witness inputs for a unary primitive integer owner.
+pub(in crate::analysis) const SEPARATION_WIDE_GRID: [i128; 16] = [
+    0, 1, 2, 3, 5, 6, 7, 10, 16, 31, 64, 100, 255, 1000, 4096, 65536,
+];
+
 /// Whether `current` and `baseline` fold to different values at some call
 /// over a grid of integer arguments (every parameter takes each of
 /// [`SEPARATION_SMALL_GRID`]; a single parameter also takes the wider
@@ -2625,9 +2655,6 @@ fn count_name_tokens(text: &str, name: &str) -> usize {
 /// [`SEPARATION_MAX_PARAMETERS`] parameters are not searched.
 fn versions_differ_on_small_inputs(current: &OwnerFold, baseline: &OwnerFold) -> bool {
     const SEPARATION_SMALL_GRID: [i128; 8] = [0, 1, 2, 3, 5, 6, 7, 10];
-    const SEPARATION_WIDE_GRID: [i128; 16] = [
-        0, 1, 2, 3, 5, 6, 7, 10, 16, 31, 64, 100, 255, 1000, 4096, 65536,
-    ];
     const SEPARATION_MAX_PARAMETERS: usize = 3;
     // #15272: a receiver field either version reads is an input like a
     // parameter. The fields lead, in sorted order, and the owner's own
@@ -3555,12 +3582,16 @@ pub(in crate::analysis) use enum_cast_receiver::ReceiverDiscriminants;
 pub(in crate::analysis) use helper_call::FoldHelpers;
 mod let_bound_argument;
 mod module_const_inline;
+mod operand_change;
 mod owner_fold;
 mod transformed_call;
 mod tuple_guard;
 mod tuple_pair;
 mod zero_factor;
 pub(in crate::analysis) use branch_line::skipped_branch_change;
+pub(in crate::analysis) use operand_change::{
+    OperandFiles, asserted_operand_hides_change, rebinds_a_read_name,
+};
 use owner_fold::{Folded, OwnerFold, receiver_call};
 pub(in crate::analysis) use tuple_guard::tuple_branch_reached;
 pub(in crate::analysis) use zero_factor::every_call_zeroes_a_factor_of_the_product;

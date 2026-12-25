@@ -479,12 +479,10 @@ Updated:
 ## Pending — propagated_error_closing_early_path (37)
 
 Reason:
-RIPR-SPEC-0164: the test's own call returns at the earlier guard before the changed ? exit, so the discriminator names that and the next step asks for an input that executes the changed error arm (#20277)
+RIPR-SPEC-0122: default human digest plain-words the error-path missing entry (no exact error variant assertion); JSON and human-full keep the classifier wording
 
 Command:
 `cargo xtask goldens bless propagated_error_closing_early_path --reason "..."`
 
 Updated:
-- `expected/check.json`
 - `expected/human.txt`
-- `expected/human-full.txt`

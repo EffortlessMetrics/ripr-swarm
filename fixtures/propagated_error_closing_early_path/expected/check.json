@@ -39,20 +39,20 @@
         "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
         "propagate": {"state":"weak","confidence":"low","summary":"No complete owner-bound propagation witness found for error variant: value.ok_or(\n        Failure::Missing\n    )?"},
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
-        "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: the related assertion's call leaves the changed function through an earlier return or another branch before this line runs, so the value it pins does not come from the changed line (observation_unverified)"}
+        "discriminate": {"state":"weak","confidence":"low","summary":"Complete propagation subject located; activation of the changed `?` exit is unestablished (propagation_boundary_activation_unestablished)"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"medium"},
         {"stage":"infect","state":"yes","confidence":"medium"},
         {"stage":"propagate","state":"weak","confidence":"low"},
         {"stage":"observe","state":"yes","confidence":"medium"},
-        {"stage":"discriminate","state":"weak","confidence":"medium"}
+        {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach check: observes_only_the_early_error", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation weak: No complete owner-bound propagation witness found for error variant: value.ok_or(\n        Failure::Missing\n    )?", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: the related assertion's call leaves the changed function through an earlier return or another branch before this line runs, so the value it pins does not come from the changed line (observation_unverified)", "local flow reaches error variant: value.ok_or(\n        Failure::Missing\n    )? (line 6)", "related test src/lib.rs:16 observes_only_the_early_error uses strong exact error variant oracle: assert_eq!(check(true, None), Err(Failure::Missing));", "source enum variant value Failure::Missing at line 17", "source function argument value early = true at line 17"],
+      "evidence_path": ["reach yes: Related tests appear to reach check: observes_only_the_early_error", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation weak: No complete owner-bound propagation witness found for error variant: value.ok_or(\n        Failure::Missing\n    )?", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Complete propagation subject located; activation of the changed `?` exit is unestablished (propagation_boundary_activation_unestablished)", "local flow reaches error variant: value.ok_or(\n        Failure::Missing\n    )? (line 6)", "related test src/lib.rs:16 observes_only_the_early_error uses strong exact error variant oracle: assert_eq!(check(true, None), Err(Failure::Missing));", "source enum variant value Failure::Missing at line 17", "source function argument value early = true at line 17"],
       "flow_sinks": [
         {"kind":"error_variant","text":"value.ok_or(\n        Failure::Missing\n    )?","line":6}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Discriminator unconfirmed: the related assertion's call leaves the changed function through an earlier return or another branch before this line runs, so the value it pins does not come from the changed line (observation_unverified)", "No complete owner-bound propagation witness found for error variant: value.ok_or(\n        Failure::Missing\n    )?", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach check: observes_only_the_early_error"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation subject located; activation of the changed `?` exit is unestablished (propagation_boundary_activation_unestablished)", "No complete owner-bound propagation witness found for error variant: value.ok_or(\n        Failure::Missing\n    )?", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach check: observes_only_the_early_error"],
       "missing": ["No exact error variant discriminator was detected"],
       "assertion_texts": {
         "17": "assert_eq!(check(true, None), Err(Failure::Missing));"
@@ -105,8 +105,8 @@
       "stop_reasons": [],
       "oracle_kind": "exact_error_variant",
       "oracle_strength": "strong",
-      "recommended_next_step": "The related test `observes_only_the_early_error` already asserts an exact value; the gap is not the assertion shape. Add a test input that executes the changed error arm and assert the exact variant or payload it produces.",
-      "suggested_next_action": "The related test `observes_only_the_early_error` already asserts an exact value; the gap is not the assertion shape. Add a test input that executes the changed error arm and assert the exact variant or payload it produces.",
+      "recommended_next_step": "Inspect existing tests for activation of the changed `?` exit and whether their oracle constrains that path; static activation is unestablished.",
+      "suggested_next_action": "Inspect existing tests for activation of the changed `?` exit and whether their oracle constrains that path; static activation is unestablished.",
       "language": "rust",
       "source_currentness": "candidate_current"
     },
