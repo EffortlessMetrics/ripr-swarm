@@ -77,6 +77,65 @@ fixture manifest. CI's Rust, coverage, analytics and advisory test paths run
 this step before offline checks. Missing preparation fails the positive; it is
 never treated as a skip or a reason to lower exposure assertions.
 
+## Integration test suites
+
+Most files directly under `crates/ripr/tests/` are not their own test program.
+Eleven suite programs, `crates/ripr/tests/suite_*.rs`, mount them as modules
+(#12914). One program per file cost about 250 MB of disk and one link each;
+built that way, 647 files took 9.5 minutes and about 165 GB, and the eleven
+suites that hold the same tests build in 44 seconds and take 3.3 GB (4 CPUs,
+product library already built).
+
+A file's name selects its suite:
+
+| Suite | Files |
+| --- | --- |
+| `suite_typescript` | `typescript_*`, `javascript_*` |
+| `suite_python` | `python_*` |
+| `suite_a_b`, `suite_c`, `suite_d_f`, `suite_g_i`, `suite_j_l`, `suite_m`, `suite_n_p`, `suite_q_r`, `suite_s_z` | every other file, by its first letter |
+
+Run one file's tests, or one test, through its suite. The file name is the
+first part of the test name:
+
+```bash
+cargo test -p ripr --test suite_m mcp_stdio::
+cargo nextest run -p ripr -E 'binary(suite_m) & test(/^mcp_stdio::/)'
+```
+
+`cargo test -p ripr --test mcp_stdio` still works. It builds that one file as
+its own program, with the test names it had before, which is the quicker build
+while you edit one file.
+
+To add an integration test file `crates/ripr/tests/<name>.rs` to its suite:
+
+1. Add `#[path = "<name>.rs"]` and `mod <name>;` to the suite root its name
+   selects, in sorted order.
+2. Add `{ name = "<name>", path = "tests/<name>.rs", test = false },` to the
+   member list at the top of `crates/ripr/Cargo.toml`, in sorted order.
+3. Run `cargo test -p ripr --test integration_suite_membership`. It names any
+   file that is in one list and not the other, or in the wrong suite.
+
+A file that is in neither list still works: Cargo builds and runs it as its own
+program. That keeps a branch written before the suites existed passing, but
+each such file costs a link and about 250 MB in every build, so add new files
+to a suite.
+
+Write a suite member so that it builds both ways. Name items in the same file
+with `super::` or `self::`, not `crate::`, because `crate` is the suite root
+when the file is a module. Mount shared helpers the way the other files do,
+for example `#[path = "common/mod.rs"] mod common;`.
+
+Under `cargo test` the tests of a suite share one process (nextest starts one
+process per test). Two members that name scratch directories from the process
+id and a per-file counter therefore need different name prefixes.
+
+Keep a file as its own program when it needs its own process: it runs its own
+test executable again with `std::env::current_exe`, compares that executable's
+`--list` output with a frozen inventory, changes the process environment or
+working directory, or owns process-wide state such as a child subreaper. Add
+such a file to `STANDALONE` in
+`crates/ripr/tests/integration_suite_membership.rs` with the reason.
+
 ## Focused local iteration
 
 Select the package, Cargo target, and language features before applying a test
