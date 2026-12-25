@@ -168,7 +168,8 @@ fn expressions_agree(
                 &values,
                 &constants,
                 kinds,
-            )))
+            ))
+            || string_methods::case_probe_separates(&old.expression, &new.expression, env))
         .then_some(true)
     })
     .ok()
