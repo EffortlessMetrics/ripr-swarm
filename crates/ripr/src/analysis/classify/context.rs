@@ -142,7 +142,7 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// owner (nothing removed inside it) has no old return to agree with.
     pub bare_name_tail_unpaired: bool,
     /// #20644: the probe changes the owner's whole body, a tail alone
-    /// ([`super::changes_whole_body_tail`]), it is not a bare-name tail, and
+    /// ([`super::whole_body_tail_lost_its_old_return`]), it is not a bare-name tail, and
     /// the diff removes lines inside the owner without the tail line being
     /// its only change. The tail's value is read from the new owner alone,
     /// so a deleted early return or `let` may have made the old owner return

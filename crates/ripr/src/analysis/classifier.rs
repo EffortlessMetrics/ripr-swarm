@@ -751,28 +751,10 @@ fn classify_with_owner(
                 .any(|removed| (owner.start_line..=owner.end_line).contains(&removed.new_side_line))
         });
     context.bare_name_tail_unpaired = bare_name_tail && context.owner_removes_unpaired;
-    // A removed line counts only strictly inside the owner's body: a removed
-    // line placed at the owner's first line may belong to the item before
-    // it (a hunk that rewrites several one-line functions places every
-    // removed line at the first new line).
     context.whole_body_tail_unpaired = !bare_name_tail
         && context.owner_removes_unpaired
         && changed_file.zip(owner_fn).is_some_and(|(changed, owner)| {
-            probe.location.line > owner.start_line
-                && super::classify::changes_whole_body_tail(probe, owner)
-                && {
-                    let removed: Vec<&str> = changed
-                        .removed_lines
-                        .iter()
-                        .filter(|removed| {
-                            removed.new_side_line > owner.start_line
-                                && removed.new_side_line <= owner.end_line
-                        })
-                        .map(|removed| removed.text.as_str())
-                        .collect();
-                    !removed.is_empty()
-                        && !super::classify::removes_only_inert_lines(&removed, &owner.body)
-                }
+            super::classify::whole_body_tail_lost_its_old_return(probe, owner, changed)
         });
     let reveal_expression = parser_expression_for_probe(
         index,

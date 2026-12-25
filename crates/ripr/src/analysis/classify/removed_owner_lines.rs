@@ -6,11 +6,42 @@
 //! unknown. A deleted comment, print or unused `let` does not: the old owner
 //! returned its old tail, and the change is still that tail.
 
+use super::propagation_witness::changes_whole_body_tail;
+use crate::analysis::diff::ChangedFile;
+use crate::analysis::facts::FunctionSummary;
 use crate::analysis::syntax::parse_clean_source_file;
+use crate::domain::Probe;
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, SyntaxToken, ast, ast::HasName};
 
 const PRINT_MACROS: [&str; 4] = ["println", "eprintln", "print", "eprint"];
 const LEVEL_MACROS: [&str; 5] = ["trace", "debug", "info", "warn", "error"];
+
+/// Whether `probe` changes a tail that is the whole body of `owner` while the
+/// diff also removes a line of `owner` that could have decided its old
+/// return.
+///
+/// A removed line counts only strictly inside the owner's body: a removed
+/// line placed at the owner's first line may belong to the item before it (a
+/// hunk that rewrites several one-line functions places every removed line at
+/// the first new line).
+pub(in crate::analysis) fn whole_body_tail_lost_its_old_return(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    changed: &ChangedFile,
+) -> bool {
+    if probe.location.line <= owner.start_line || !changes_whole_body_tail(probe, owner) {
+        return false;
+    }
+    let removed: Vec<&str> = changed
+        .removed_lines
+        .iter()
+        .filter(|removed| {
+            removed.new_side_line > owner.start_line && removed.new_side_line <= owner.end_line
+        })
+        .map(|removed| removed.text.as_str())
+        .collect();
+    !removed.is_empty() && !removes_only_inert_lines(&removed, &owner.body)
+}
 
 /// Whether `removed`, the lines the diff removes inside an owner whose new
 /// body is one tail, are an old tail with nothing before it that could
@@ -18,7 +49,7 @@ const LEVEL_MACROS: [&str; 5] = ["trace", "debug", "info", "warn", "error"];
 /// statements and one tail are not established, and answer `false`.
 /// `owner` is the new owner's text: a line of a wrapped tail that the diff
 /// keeps is not in `removed`, and may read a removed `let`.
-pub(in crate::analysis) fn removes_only_inert_lines(removed: &[&str], owner: &str) -> bool {
+fn removes_only_inert_lines(removed: &[&str], owner: &str) -> bool {
     let source = format!("fn old() {{\n{}\n}}\n", removed.join("\n"));
     let Some(parse) = parse_clean_source_file(&source) else {
         return false;
@@ -127,58 +158,4 @@ fn tokens(node: &SyntaxNode) -> impl Iterator<Item = SyntaxToken> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::removes_only_inert_lines;
-
-    const OWNER: &str = "fn big(&self) -> bool {\n    self.0 >= 10\n}";
-
-    #[test]
-    fn lines_that_cannot_decide_the_return_are_inert() {
-        for lines in [
-            &["self.0 > 10"][..],
-            &["", "self.0 > 10"],
-            &["self.0", "    > 10"],
-            &["// ten is not big", "", "self.0 > 10"],
-            &["println!(\"checking {}\", self.0);", "self.0 > 10"],
-            &["log::debug!(\"checking\");", "self.0 > 10"],
-            &["let unused = self.0 + 1;", "self.0 > 10"],
-        ] {
-            assert!(removes_only_inert_lines(lines, OWNER), "{lines:?}");
-        }
-    }
-
-    #[test]
-    fn lines_that_may_decide_the_return_are_not_inert() {
-        for lines in [
-            &["if self.0 == 10 {", "return true;", "}", "self.0 > 10"][..],
-            &["let q = self.0 + 1;", "q > 10"],
-            &["let q = self.0 + 1;", "format!(\"{q}\")"],
-            &["let next = self.bump();", "self.0 > 10"],
-            &["let part = 10 / self.0;", "self.0 > 10"],
-            &["let first = parse(text)?;", "self.0 > 10"],
-            &[
-                "let Some(value) = self.1 else { return true };",
-                "self.0 > 10",
-            ],
-            &["self.0 += 1;", "self.0 > 10"],
-            &["println!(\"{}\", self.bump());", "self.0 > 10"],
-            // A bare level macro may be any macro.
-            &["debug!(\"checking\");", "self.0 > 10"],
-            &["assert!(self.0 != 10);", "self.0 > 10"],
-            // No whole statement, or no tail.
-            &["if self.0 == 10 {", "self.0 > 10"],
-            &["return self.0 > 10;"],
-            &[],
-        ] {
-            assert!(!removes_only_inert_lines(lines, OWNER), "{lines:?}");
-        }
-    }
-
-    #[test]
-    fn a_removed_let_that_a_kept_tail_line_reads_is_not_inert() {
-        let owner = "fn over(limit: u64, x: u64) -> bool {\n    limit\n        <= x\n}";
-        let removed = ["let limit = limit + 1;", "* x"];
-        assert!(removes_only_inert_lines(&removed, OWNER));
-        assert!(!removes_only_inert_lines(&removed, owner));
-    }
-}
+mod tests;

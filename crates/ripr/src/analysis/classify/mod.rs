@@ -275,9 +275,9 @@ pub(in crate::analysis) use propagation_witness::{
 };
 pub(in crate::analysis) use propagation_witness::{
     changes_computed_whole_body_tail, changes_constant_owner_tail,
-    changes_sibling_direct_return_tail_probe, changes_whole_body_tail,
-    constant_tail_change_witness, constant_tail_witness, early_return_literal_witness,
-    fallible_literal_witness, format_tail_witness, result_map_witness,
+    changes_sibling_direct_return_tail_probe, constant_tail_change_witness, constant_tail_witness,
+    early_return_literal_witness, fallible_literal_witness, format_tail_witness,
+    result_map_witness,
 };
 #[cfg(test)]
 pub(in crate::analysis) use reach::take_external_docs_parse_count;
@@ -308,7 +308,7 @@ pub(in crate::analysis) use related_tests::{
     owner_dispatch_trait, owner_impl_identity_shadowed, owner_trait_name, package_prefix,
     requires_inherent_receiver_identity, resolves_method_in_prefix, test_calls_free_function,
 };
-pub(in crate::analysis) use removed_owner_lines::removes_only_inert_lines;
+pub(in crate::analysis) use removed_owner_lines::whole_body_tail_lost_its_old_return;
 #[cfg(feature = "lang-rust")]
 pub(in crate::analysis) use reveal::RELATED_TESTS_RENDER_CAP;
 pub(in crate::analysis) use reveal::assertion_comparison_operands;

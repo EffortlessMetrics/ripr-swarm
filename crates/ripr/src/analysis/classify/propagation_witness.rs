@@ -656,7 +656,7 @@ fn spawn_join_owner_tail_line(
 /// new owner alone, so when the diff also removes lines inside the owner (a
 /// deleted early return, a removed `let`), the old owner may have returned
 /// the same value at every tested input.
-pub(in crate::analysis) fn changes_whole_body_tail(
+pub(super) fn changes_whole_body_tail(
     probe: &Probe,
     owner: &crate::analysis::facts::FunctionSummary,
 ) -> bool {
