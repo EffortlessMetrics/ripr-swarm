@@ -96,6 +96,23 @@ pub(super) const WORDING_MIGRATIONS: &[WordingMigration] = &[
         old: "no repair start offered: ripr has no complete repair packet for this JavaScript finding (no trusted related test or observer is available for a bounded TypeScript repair route); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`",
         new: "no repair start offered: ripr has no complete repair packet for this JavaScript finding (no trusted related test or observer is available for a bounded TypeScript repair route); inspect existing test calls as the Next step above says; add a test only if none observes this change, then rerun `ripr check`",
     },
+    // #21410: the `mocked_module` text no longer claims that the changed code
+    // itself is mocked. The step is pinned plain and with its line wrap.
+    WordingMigration {
+        issue: 21410,
+        old: "A mocked module replaces the real implementation, so a passing test may not observe the actual changed behavior.",
+        new: "A related test replaces a module with a mock, so a passing test may not observe the actual changed behavior.",
+    },
+    WordingMigration {
+        issue: 21410,
+        old: "Add a test that runs the real implementation, with no mock replacing the changed module, and assert on its result.",
+        new: "Assert the exact result that the mocked data should give, or, if the mock replaces the changed code itself, add a test that runs the real code.",
+    },
+    WordingMigration {
+        issue: 21410,
+        old: "Add a test that runs the\n    real implementation, with no mock replacing the changed module, and assert on its result; no\n    actionable repair packet is emitted",
+        new: "Assert the exact result\n    that the mocked data should give, or, if the mock replaces the changed code itself, add a test\n    that runs the real code; no actionable repair packet is emitted",
+    },
 ];
 
 /// One approved wording change whose old line holds a path. The expected
