@@ -2,8 +2,9 @@
 //! reader knows. Each follows JavaScript on the inputs it accepts and gives
 //! `None` for the rest.
 
+use super::budget;
 use super::interpreter::Run;
-use super::values::{Value, text, whole};
+use super::values::{TEXT_LIMIT, Value, text, whole};
 use std::rc::Rc;
 
 /// The longest array the reader builds.
@@ -58,6 +59,7 @@ pub(super) fn string_method<'a>(
     name: &str,
     args: &[Value<'a>],
 ) -> Option<Value<'a>> {
+    budget::spend_letters(value.len())?;
     let length = value.len();
     let needle = |at: usize| match args.get(at) {
         Some(Value::Str(needle)) => Some(needle.clone()),
@@ -112,6 +114,7 @@ pub(super) fn string_method<'a>(
             let mut whole = value.to_string();
             for argument in args {
                 whole.push_str(&argument.to_text()?);
+                short(&whole)?;
             }
             text(whole)
         }
@@ -178,7 +181,7 @@ pub(super) fn string_method<'a>(
                 return None;
             }
             let parts: Option<Vec<Value<'a>>> = parts.into_iter().map(text).collect();
-            Some(Value::array(parts?))
+            Value::array(parts?)
         }
         "replace" | "replaceAll" if args.len() == 2 => {
             let matches = match args.first()? {
@@ -216,6 +219,7 @@ pub(super) fn string_method<'a>(
                     }
                     _ => return None,
                 }
+                short(&whole)?;
                 from = end;
             }
             whole.push_str(value.get(from..)?);
@@ -223,6 +227,11 @@ pub(super) fn string_method<'a>(
         }
         _ => None,
     }
+}
+
+/// Whether a text the reader is still building may grow.
+fn short(text: &str) -> Option<()> {
+    (text.len() <= TEXT_LIMIT).then_some(())
 }
 
 /// A replacement text with `$$` and `$&` read; a group reference is not.
@@ -236,6 +245,7 @@ fn expanded(template: &str, matched: &str) -> Option<String> {
             Some(b'&') => out.push_str(matched),
             _ => return None,
         }
+        short(&out)?;
         rest = rest.get(at + 2..)?;
     }
     out.push_str(rest);
@@ -260,6 +270,7 @@ pub(super) fn array_method<'a>(
     name: &str,
     args: &[Value<'a>],
 ) -> Option<Value<'a>> {
+    budget::spend(items.len())?;
     let one = args.len() == 1;
     let mut test = |item: &Value<'a>, at: usize| {
         let given = vec![
@@ -301,7 +312,7 @@ pub(super) fn array_method<'a>(
                     kept.push(item.clone());
                 }
             }
-            Some(Value::array(kept))
+            Value::array(kept)
         }
         "map" | "flatMap" if one => {
             let mut mapped = Vec::new();
@@ -310,8 +321,11 @@ pub(super) fn array_method<'a>(
                     Value::Arr(inner) if name == "flatMap" => mapped.extend(inner.iter().cloned()),
                     value => mapped.push(value),
                 }
+                if mapped.len() > ITEM_LIMIT {
+                    return None;
+                }
             }
-            (mapped.len() <= ITEM_LIMIT).then(|| Value::array(mapped))
+            Value::array(mapped)
         }
         "reduce" => {
             let mut rest = items.iter().enumerate();
@@ -357,6 +371,7 @@ pub(super) fn array_method<'a>(
             };
             let mut parts = Vec::new();
             for item in items.iter() {
+                budget::spend_letters(separator.len())?;
                 parts.push(if item.nullish() {
                     String::new()
                 } else {
@@ -368,7 +383,7 @@ pub(super) fn array_method<'a>(
         "slice" => {
             let from = relative(args, 0, items.len(), 0)?;
             let to = relative(args, 1, items.len(), items.len())?;
-            Some(Value::array(items.get(from..to.max(from))?.to_vec()))
+            Value::array(items.get(from..to.max(from))?.to_vec())
         }
         "at" if one => {
             let at = number_at(args, 0)?.trunc();
@@ -390,10 +405,13 @@ pub(super) fn array_method<'a>(
                     Value::Arr(more) => joined.extend(more.iter().cloned()),
                     other => joined.push(other.clone()),
                 }
+                if joined.len() > ITEM_LIMIT {
+                    return None;
+                }
             }
-            (joined.len() <= ITEM_LIMIT).then(|| Value::array(joined))
+            Value::array(joined)
         }
-        "toReversed" => Some(Value::array(items.iter().rev().cloned().collect())),
+        "toReversed" => Value::array(items.iter().rev().cloned().collect()),
         "toSorted" => sorted(run, items, args),
         _ => None,
     }
@@ -427,7 +445,7 @@ pub(super) fn sorted<'a>(
         }
         ordered.insert(at, item.clone());
     }
-    Some(Value::array(ordered))
+    Value::array(ordered)
 }
 
 pub(super) fn number_method<'a>(number: f64, name: &str, args: &[Value<'a>]) -> Option<Value<'a>> {
@@ -576,10 +594,10 @@ pub(super) fn call_builtin<'a>(path: &str, args: &[Value<'a>]) -> Option<Value<'
                 listed.push(match path {
                     "Object.keys" => text(name)?,
                     "Object.values" => value.clone(),
-                    _ => Value::array(vec![text(name)?, value.clone()]),
+                    _ => Value::array(vec![text(name)?, value.clone()])?,
                 });
             }
-            Some(Value::array(listed))
+            Value::array(listed)
         }
         "Object.freeze" => Some(first),
         _ => None,

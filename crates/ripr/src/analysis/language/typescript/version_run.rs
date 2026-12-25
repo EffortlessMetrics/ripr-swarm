@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use values::{Value, text};
 
+mod budget;
 mod builtins;
 mod facts;
 mod interpreter;
@@ -97,6 +98,7 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
     let path = owner.file.clone();
     let source = owner.new_source.clone();
     parse_on_worker(&path, &source, move |path, _, allocator| {
+        budget::start();
         let old = Version::read(
             path,
             &owner.old_source,
@@ -127,6 +129,9 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
             return None;
         }
         let example = separating_call(&mut old, &mut new)?;
+        if !budget::is_left() {
+            return None;
+        }
         let globals = old.run.globals.union(&new.run.globals).copied().collect();
         Some(Unseen { example, globals })
     })
@@ -320,7 +325,7 @@ fn without_a_value<'a>(call: &[Value<'a>]) -> Vec<Vec<Value<'a>>> {
             for left_out in 0..members.len().min(6) {
                 let mut members = members.to_vec();
                 members.remove(left_out);
-                replaced.push(Value::Obj(std::rc::Rc::new(members)));
+                replaced.extend(Value::object(members));
             }
         }
         for value in replaced {
@@ -375,17 +380,16 @@ fn near<'a>(value: &Value<'a>, words: &[String], numbers: &[f64]) -> Vec<Value<'
             axis.into_iter().flatten().collect()
         }
         Value::Arr(items) => {
-            let mut axis = vec![
-                Value::array(items.iter().rev().cloned().collect()),
-                Value::array(Vec::new()),
-            ];
+            let mut axis = Vec::new();
+            axis.extend(Value::array(items.iter().rev().cloned().collect()));
+            axis.extend(Value::array(Vec::new()));
             for (at, item) in items.iter().enumerate().take(3) {
                 for moved in near(item, words, numbers) {
                     let mut items = items.to_vec();
                     if let Some(slot) = items.get_mut(at) {
                         *slot = moved.clone();
                     }
-                    axis.push(Value::array(items));
+                    axis.extend(Value::array(items));
                 }
             }
             axis
@@ -398,7 +402,7 @@ fn near<'a>(value: &Value<'a>, words: &[String], numbers: &[f64]) -> Vec<Value<'
                     if let Some(slot) = members.get_mut(at) {
                         slot.1 = moved;
                     }
-                    axis.push(Value::Obj(std::rc::Rc::new(members)));
+                    axis.extend(Value::object(members));
                 }
             }
             axis

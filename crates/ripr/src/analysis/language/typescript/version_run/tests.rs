@@ -12,6 +12,7 @@ fn read(expression: &str) -> Option<String> {
         let [Statement::ExpressionStatement(only)] = program.body.as_slice() else {
             return None;
         };
+        budget::start();
         let mut run = Run::new();
         let frame = run.frame(None, true, Vec::new());
         run.value(&only.expression, frame)?.written()
@@ -193,6 +194,7 @@ fn an_expression_outside_the_model_is_not_read() {
 
 #[test]
 fn a_pattern_finds_what_javascript_finds() {
+    budget::start();
     type Case<'t> = (&'t str, &'t str, &'t str, &'t [(usize, usize)]);
     let cases: [Case<'_>; 9] = [
         ("~", "g", "a~b~", &[(1, 2), (3, 4)]),
@@ -381,4 +383,136 @@ fn state_that_a_returned_closure_keeps_ends_the_reading() {
     let source = "export function f(n: number) {\n  let i = n;\n  return { get: () => (@@ ? 9 : i++), at: () => i };\n}\n";
     let test = "import { f } from \"./m\";\nconst k = f(1);\nit(\"a\", () => { expect(k.get()).toBe(1); });\nit(\"b\", () => { expect(k.get()).toBe(2); });\n";
     assert!(unseen(source, "i > 2", "i > 1", test, &["k.get()"]).is_none());
+}
+
+/// Loops that never end, or whose values grow without end, over the tested
+/// input or one near it. Each reading must stop by itself, with no answer.
+const RUNAWAY: [(&str, &str); 24] = [
+    ("while (true) {}", "nothing"),
+    ("for (;;) {}", "an empty loop"),
+    (
+        "let a: number[] = [1]; for (let i = 0; i < 1e9; i++) a = [...a, ...a];",
+        "doubles a list",
+    ),
+    (
+        "let a: number[] = [1]; for (;;) a = a.concat(a);",
+        "joins a list to itself",
+    ),
+    (
+        "let a: number[] = []; for (let i = 0; i < 1e9; i++) a = [...a, i];",
+        "copies a list to add to it",
+    ),
+    (
+        "const a: number[] = []; for (;;) a.push(1);",
+        "adds to a list",
+    ),
+    (
+        "const a: number[] = []; for (;;) a.unshift(1);",
+        "adds to the front of a list",
+    ),
+    (
+        "const a: number[] = []; for (;;) a.push(...a);",
+        "adds a list to itself",
+    ),
+    (
+        "let a: any = []; for (;;) a = [a, a];",
+        "nests a list in itself twice",
+    ),
+    ("let a: any = []; for (;;) a = { a };", "nests an object"),
+    (
+        "let a: any = []; for (let i = 0; i < 60; i++) a = [a, a]; a.map((b: any) => b); if ([a] === [a]) {}",
+        "shares one list many times",
+    ),
+    ("let s = 'ab'; for (;;) s = s + s;", "doubles a text"),
+    (
+        "let s = 'ab'; for (;;) s = `${s}${s}`;",
+        "doubles a text in a template",
+    ),
+    (
+        "let s = 'ab'; for (;;) s = s.replace(/b/g, 'bbbb');",
+        "grows a text by replacing",
+    ),
+    (
+        "for (;;) 'abcdefghi'.repeat(200).split('');",
+        "splits a text",
+    ),
+    (
+        "for (;;) 'abcdefghi'.repeat(200).toUpperCase();",
+        "copies a text",
+    ),
+    (
+        "for (;;) /(a|aa)+$/.test('aaaaaaaaaaaab');",
+        "searches with a slow pattern",
+    ),
+    (
+        "/(a*)*(a*)*b/.test('a'.repeat(1000));",
+        "searches with a pattern that never ends",
+    ),
+    (
+        "const o: any = {}; for (let i = 0; ; i++) o[`k${i}`] = i;",
+        "adds members",
+    ),
+    (
+        "let o: any = {}; for (let i = 0; ; i++) o = { ...o, [`k${i}`]: i };",
+        "copies members",
+    ),
+    (
+        "const g = (n: number): number => g(n + 1); g(0);",
+        "calls itself",
+    ),
+    (
+        "const g = (n: number): number => (n < 2 ? n : g(n - 1) + g(n - 2)); g(60);",
+        "calls itself twice",
+    ),
+    (
+        "const fs: any[] = []; for (let i = 0; ; i++) fs.push(() => i);",
+        "makes functions",
+    ),
+    (
+        "const a = 'a'.repeat(500).split(''); for (;;) a.map((x) => a.filter((y) => x === y));",
+        "searches a list for each item",
+    ),
+];
+
+#[test]
+fn a_runaway_loop_ends_the_reading() {
+    for (body, name) in RUNAWAY {
+        let source = format!(
+            "export function f(x: number, on = true): any {{\n  {body}\n  return @@ && on;\n}}\n"
+        );
+        // The work is the same each time; a busy machine may stretch one try.
+        let mut quickest = std::time::Duration::MAX;
+        for _ in 0..3 {
+            let begin = std::time::Instant::now();
+            let read = unseen(
+                &source,
+                "x > 5",
+                "x >= 5",
+                "import { f } from \"./m\";\nit(\"c\", () => {\n  expect(f(3)).toBe(false);\n});\n",
+                &["f(3)"],
+            );
+            quickest = quickest.min(begin.elapsed());
+            assert!(read.is_none(), "{name}");
+            if quickest.as_secs() < 1 {
+                break;
+            }
+        }
+        assert!(quickest.as_secs() < 1, "{name}: {quickest:?}");
+    }
+}
+
+#[test]
+fn each_round_of_a_loop_has_its_own_variable() {
+    let source = "export function f(n: number): number[] {\n  const fs: (() => number)[] = [];\n  for (let i = 0; i < n; i++) fs.push(() => i);\n  return fs.map((g) => @@);\n}\n";
+    let reads = |new: &str, test: &str| {
+        let test = format!(
+            "import {{ f }} from \"./m\";\nit(\"c\", () => {{\n  expect({test}).toEqual([]);\n}});\n"
+        );
+        unseen(source, "g()", new, &test, &["f(2)"]).is_some()
+    };
+    // `f(2)` gives [0, 1], which no constant gives.
+    assert!(!reads("2", "f(2)"));
+    assert!(!reads("0", "f(2)"));
+    // 0 and 1 are their own squares.
+    assert!(reads("g() * g()", "f(2)"));
 }

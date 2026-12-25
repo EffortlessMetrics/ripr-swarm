@@ -4214,8 +4214,12 @@ uses, `this`, `new`, `throw`, a clock or random number, module state that is
 written or exported, state that a returned function keeps between calls, a
 test file that mocks the module, rebinds the function
 or replaces a built-in the reading used, an expected side that is not
-written down, an identity matcher on an array or object, and more work than
-the step limit allows. The rule only withdraws credit. Owners:
+written down, and an identity matcher on an array or object. One reading has
+one work budget for both versions, all assertions and all inputs. A step, an
+item copied, sixteen characters built or compared, and a step of a regular
+expression each spend from it, and calls and nested values have a depth limit
+of their own. A loop that never ends or a list that doubles in it spends the
+budget, ends the reading and leaves the class as it was. The rule only withdraws credit. Owners:
 `typescript/version_run.rs`, `typescript/classifier/unseen_change.rs` and
 `typescript/classifier/owner_mentions.rs`.
 
