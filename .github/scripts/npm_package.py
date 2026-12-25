@@ -24,6 +24,11 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE_NAME = "@effortlessmetrics/ripr"
 FILES = {"package.json", "README.md", "LICENSE-MIT", "LICENSE-APACHE", "bin/ripr", "provenance.json", "sbom.cyclonedx.json"}
+# The compressed package and its unpacked ELF have different bounds. The
+# 0.11.0-alpha.3 rehearsal measured a 32.9 MB wheel and an 81.4 MB executable.
+MAX_ARTIFACT_BYTES = 40_000_000
+MAX_MEMBER_BYTES = 30_000_000
+MAX_NATIVE_BYTES = 96_000_000
 REPOSITORY = "EffortlessMetrics/ripr"
 QUALIFIER = ".github/workflows/npm-package-qualification.yml"
 CLIENTS = (("20.20.1", "10.8.2"), ("24.19.0", "11.9.0"))
@@ -82,7 +87,7 @@ def inspect_native_evidence(files, source, run_id, attempt, artifact, root=ROOT)
     require(all(isinstance(v, str) and re.fullmatch(r"[1-9][0-9]*", v) for v in (run_id, attempt)), "invalid native run identity")
     require(artifact.get("name") == f"npm-native-wheel-{run_id}-{attempt}" and type(artifact.get("id")) is int and artifact["id"] > 0, "wrong native artifact identity")
     require(isinstance(artifact.get("digest"), str) and re.fullmatch(r"sha256:[0-9a-f]{64}", artifact["digest"]), "missing native artifact digest")
-    require(type(artifact.get("size_in_bytes")) is int and 0 < artifact["size_in_bytes"] <= 40_000_000, "invalid native artifact size")
+    require(type(artifact.get("size_in_bytes")) is int and 0 < artifact["size_in_bytes"] <= MAX_ARTIFACT_BYTES, "invalid native artifact size")
     contract = source_contract(root)
     filename = contract["wheel_filename"]
     require(set(files) == {"qualification.json", "wheel-receipt.json", "wheelhouse/" + filename}, "native artifact inventory mismatch")
@@ -146,6 +151,13 @@ def validate_manifest(value, pin):
         require(key not in value, f"unexpected {key}")
 
 
+def validate_payload_sizes(sizes, native):
+    """After exact inventory checks, bound the executable and all other files together."""
+    require(0 < sizes[native] <= MAX_NATIVE_BYTES, "invalid native payload size")
+    require(sum(size for name, size in sizes.items() if name != native) < MAX_MEMBER_BYTES,
+            "oversized package metadata")
+
+
 def inspect_wheel(data, pin, root=ROOT):
     require(digest(data) == pin["wheel_sha256"], "wheel digest mismatch")
     prefix = f"ripr_rs-{pin['python_version']}"
@@ -160,9 +172,9 @@ def inspect_wheel(data, pin, root=ROOT):
             path = PurePosixPath(entry.filename)
             require(not path.is_absolute() and ".." not in path.parts and "\\" not in entry.filename, "unsafe wheel path")
             require(not stat.S_ISLNK(entry.external_attr >> 16), "wheel symlink")
-            require(entry.file_size < 30_000_000, "oversized wheel entry")
         names = {x.filename for x in entries if not x.is_dir()}
         require(names == expected, "unexpected wheel file set")
+        validate_payload_sizes({entry.filename: entry.file_size for entry in entries}, native)
         metadata = Parser().parsestr(archive.read(f"{info}/METADATA").decode())
         require(metadata.get_all("Name") == ["ripr-rs"] and metadata.get_all("Version") == [pin["python_version"]], "wrong wheel identity")
         require(not metadata.get_all("Requires-Dist"), "wheel acquired dependencies")
@@ -192,7 +204,8 @@ def validate_tarball(path, pin, provenance, root=ROOT):
     with tarfile.open(path, "r:gz") as archive:
         members = archive.getmembers()
         require(len(members) == len(FILES) and {x.name for x in members} == {"package/" + name for name in FILES}, "wrong npm file inventory")
-        require(all(x.isfile() and not x.issym() and not x.islnk() and x.size < 30_000_000 for x in members), "invalid npm entry type or size")
+        require(all(x.isfile() and not x.issym() and not x.islnk() and x.size >= 0 for x in members), "invalid npm entry type or size")
+        validate_payload_sizes({x.name: x.size for x in members}, "package/bin/ripr")
         data = {x.name.removeprefix("package/"): archive.extractfile(x).read() for x in members}
         validate_manifest(json.loads(data["package.json"]), pin)
         require(json.loads(data["package.json"]) == manifest(pin, root), "npm manifest differs from trusted template")
@@ -273,7 +286,7 @@ def select_artifacts(listing, wanted, run_info):
         artifact = matches[0]
         require(artifact.get("expired") is False, "qualification artifact expired")
         require(type(artifact.get("id")) is int and artifact["id"] > 0, "invalid artifact ID")
-        require(type(artifact.get("size_in_bytes")) is int and 0 < artifact["size_in_bytes"] <= 40_000_000, "invalid artifact size")
+        require(type(artifact.get("size_in_bytes")) is int and 0 < artifact["size_in_bytes"] <= MAX_ARTIFACT_BYTES, "invalid artifact size")
         require(isinstance(artifact.get("digest"), str) and re.fullmatch(r"sha256:[0-9a-f]{64}", artifact["digest"]), "missing artifact digest")
         binding = artifact.get("workflow_run")
         require(isinstance(binding, dict), "missing artifact workflow_run object")
@@ -307,14 +320,26 @@ def prepare_native_input(source, run_id, attempt):
             all(job.get("status") == "completed" and job.get("conclusion") == "success" for job in native_jobs), "native build and pip/uv consumers must execute successfully")
     listing = github_api(f"actions/runs/{run_id}/artifacts?per_page=100")
     artifact, = select_artifacts(listing, [f"npm-native-wheel-{run_id}-{attempt}"], run_info)
+    files = read_qualification_artifact(artifact, run_id, attempt)
+    return inspect_native_evidence(files, source, run_id, attempt, artifact)
+
+
+def read_qualification_artifact(artifact, run_id, attempt):
+    """Only the expected package in its own attempt-bound ZIP gets the transfer budget."""
+    package_member = None
+    if artifact["name"] == f"npm-native-wheel-{run_id}-{attempt}":
+        package_member = "wheelhouse/" + source_contract()["wheel_filename"]
+    elif artifact["name"] == f"npm-prepared-{run_id}-{attempt}":
+        version = source_contract()["native_version"]
+        package_member = f"tarballs/effortlessmetrics-ripr-{version}.tgz"
     data = github_api(f"actions/artifacts/{artifact['id']}/zip", binary=True)
-    require(len(data) == artifact["size_in_bytes"], "native artifact transfer size mismatch")
-    return inspect_native_evidence(read_qualification_zip(data, artifact["digest"]), source, run_id, attempt, artifact)
+    require(len(data) == artifact["size_in_bytes"], "artifact transfer size mismatch")
+    return read_qualification_zip(data, artifact["digest"], package_member=package_member)
 
 
-def read_qualification_zip(data, expected_digest):
+def read_qualification_zip(data, expected_digest, *, package_member=None):
     """Read bounded regular files; never extract or execute artifact paths."""
-    require(len(data) <= 40_000_000 and "sha256:" + digest(data) == expected_digest, "artifact ZIP digest/size mismatch")
+    require(len(data) <= MAX_ARTIFACT_BYTES and "sha256:" + digest(data) == expected_digest, "artifact ZIP digest/size mismatch")
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         entries = archive.infolist()
         require(len(entries) <= 50 and len({entry.filename for entry in entries}) == len(entries), "duplicate or excessive artifact entries")
@@ -326,7 +351,8 @@ def read_qualification_zip(data, expected_digest):
             require(entry.filename and not path.is_absolute() and ".." not in path.parts and "\\" not in entry.filename and str(path) == entry.filename.rstrip("/"), "unsafe artifact path")
             mode = entry.external_attr >> 16
             require(stat.S_IFMT(mode) in (0, stat.S_IFREG, stat.S_IFDIR), "linked or special artifact entry")
-            require(entry.file_size <= 30_000_000, "oversized artifact entry")
+            limit = MAX_ARTIFACT_BYTES if entry.filename == package_member else MAX_MEMBER_BYTES
+            require(entry.file_size <= limit, "oversized artifact entry")
             if not entry.is_dir():
                 require(not stat.S_ISDIR(mode), "invalid artifact file mode")
                 files[entry.filename] = archive.read(entry)
@@ -450,11 +476,8 @@ def admit_release(destination, identity, publisher_sha, operation):
     """Copy only admitted bytes for a separate OIDC job; never invoke npm here."""
     require(operation in ("admit_only", "stage"), "unsupported release operation")
     authority = authorize_release(identity, publisher_sha)
-    bundles = []
-    for artifact in authority["artifacts"]:
-        data = github_api(f"actions/artifacts/{artifact['id']}/zip", binary=True)
-        require(len(data) == artifact["size_in_bytes"], "artifact transfer size mismatch")
-        bundles.append(read_qualification_zip(data, artifact["digest"]))
+    bundles = [read_qualification_artifact(artifact, identity["run_id"], identity["run_attempt"])
+               for artifact in authority["artifacts"]]
     source = {"sha": identity["source_sha"], "tree": identity["source_tree"]}
     pin, native = inspect_native_evidence(bundles[4], source, identity["run_id"], identity["run_attempt"], authority["artifacts"][4])
     require(pin["native_version"] == identity["version"], "release/native version mismatch")

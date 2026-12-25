@@ -90,11 +90,11 @@ class NpmSourceContractTests(unittest.TestCase):
             self.assertEqual((pin["native_version"], pin["python_version"]), ("0.11.0-alpha.2", "0.11.0a2"))
 
 
-def wheel_fixture():
+def wheel_fixture(native_size=64):
     pin = PACKAGE.source_contract()
     prefix = f"ripr_rs-{pin['python_version']}"
     info = prefix + ".dist-info"
-    binary = bytearray(64)
+    binary = bytearray(native_size)
     binary[:6] = b"\x7fELF\x02\x01"
     binary[18:20] = (62).to_bytes(2, "little")
     pin["payload_sha256"] = PACKAGE.digest(binary)
@@ -162,6 +162,46 @@ def native_evidence_fixture():
 
 
 class NpmNativeEvidenceTests(unittest.TestCase):
+    def test_larger_package_member_requires_exact_path_artifact_and_attempt(self):
+        contract = PACKAGE.source_contract()
+        wheel = "wheelhouse/" + contract["wheel_filename"]
+        tar = f"tarballs/effortlessmetrics-ripr-{contract['native_version']}.tgz"
+        for name, member in (("npm-native-wheel-123-2", wheel), ("npm-prepared-123-2", tar)):
+            # Small inputs exercise both sides of the transfer limits without a large allocation.
+            for label, path, accepted in (
+                (name, member, True),
+                (name, "other/" + member, False),
+                (name, member.replace("ripr", "other"), False),
+                (name, tar if member == wheel else wheel, False),
+                (name, "consumer.json", False),
+                (name[:-1] + "1", member, False),
+                ("npm-consumer-20.20.1-123-2", member, False),
+            ):
+                files = {path: b"x" * 65}
+                data = zip_bytes(files)
+                artifact = dict(id=123, name=label, size_in_bytes=len(data), digest="sha256:" + PACKAGE.digest(data))
+                with self.subTest(name=label, path=path), mock.patch.object(PACKAGE, "MAX_MEMBER_BYTES", 64), \
+                        mock.patch.object(PACKAGE, "github_api", return_value=data):
+                    if accepted:
+                        self.assertEqual(PACKAGE.read_qualification_artifact(artifact, "123", "2"), files)
+                        with mock.patch.object(PACKAGE, "MAX_ARTIFACT_BYTES", len(data) - 1), \
+                                self.assertRaisesRegex(ValueError, "artifact ZIP digest/size"):
+                            PACKAGE.read_qualification_artifact(artifact, "123", "2")
+                    else:
+                        with self.assertRaisesRegex(ValueError, "oversized artifact entry"):
+                            PACKAGE.read_qualification_artifact(artifact, "123", "2")
+
+    def test_compressible_package_cannot_expand_past_transfer_budget(self):
+        wheel = "wheelhouse/" + PACKAGE.source_contract()["wheel_filename"]
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr(wheel, b"x" * 1025)
+        data = out.getvalue()
+        self.assertLess(len(data), 1024)
+        with mock.patch.multiple(PACKAGE, MAX_ARTIFACT_BYTES=1024, MAX_MEMBER_BYTES=64), \
+                self.assertRaisesRegex(ValueError, "oversized artifact entry"):
+            PACKAGE.read_qualification_zip(data, "sha256:" + PACKAGE.digest(data), package_member=wheel)
+
     def test_native_preparation_requires_same_run_completed_python_consumers_and_exact_zip(self):
         source, files, artifact = native_evidence_fixture()
         data = zip_bytes(files)
@@ -235,6 +275,16 @@ class NpmNativeEvidenceTests(unittest.TestCase):
 
 
 class NpmPackageTests(unittest.TestCase):
+    def test_native_payload_and_combined_metadata_stay_bounded(self):
+        # The measured Linux executable exceeds the old 30 MB member limit.
+        PACKAGE.validate_payload_sizes({"ripr": 81_432_160, "readme": 64}, "ripr")
+        PACKAGE.validate_payload_sizes({"ripr": 96_000_000, "readme": 29_999_999}, "ripr")
+        for invalid in (0, 96_000_001):
+            with self.subTest(size=invalid), self.assertRaisesRegex(ValueError, "native payload size"):
+                PACKAGE.validate_payload_sizes({"ripr": invalid}, "ripr")
+        with self.assertRaisesRegex(ValueError, "package metadata"):
+            PACKAGE.validate_payload_sizes({"ripr": 64, "readme": 15_000_000, "sbom": 15_000_000}, "ripr")
+
     def test_consumer_rejects_missing_unscoped_and_foreign_package_identity(self):
         for name in (None, "ripr", "@other/ripr"):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as temporary:
@@ -430,7 +480,7 @@ class NpmPackageTests(unittest.TestCase):
             PACKAGE.inspect_wheel(data, pin)
 
     def test_tarball_negative_controls_reject_missing_mode_changed_bytes_and_provenance(self):
-        pin, original = wheel_fixture()
+        pin, original = wheel_fixture(native_size=32_768)
         data = zip_bytes(original); pin["wheel_sha256"] = PACKAGE.digest(data)
         files = PACKAGE.inspect_wheel(data, pin)
         provenance = {"sbom_sha256": PACKAGE.digest(files["sbom.cyclonedx.json"])}
@@ -455,6 +505,16 @@ class NpmPackageTests(unittest.TestCase):
                             if mutation == "duplicate" and name == "bin/ripr": archive.addfile(member, io.BytesIO(body))
                     if mutation is None:
                         self.assertEqual(PACKAGE.validate_tarball(path, pin, provenance)["files"], sorted(PACKAGE.FILES))
+                        with mock.patch.object(PACKAGE, "MAX_MEMBER_BYTES", 24_000):
+                            PACKAGE.inspect_wheel(data, pin)
+                            PACKAGE.validate_tarball(path, pin, provenance)
+                        for field, limit, reason in (("MAX_NATIVE_BYTES", 32_767, "native payload size"),
+                                                     ("MAX_MEMBER_BYTES", 1, "package metadata")):
+                            with mock.patch.object(PACKAGE, field, limit):
+                                with self.assertRaisesRegex(ValueError, reason):
+                                    PACKAGE.inspect_wheel(data, pin)
+                                with self.assertRaisesRegex(ValueError, reason):
+                                    PACKAGE.validate_tarball(path, pin, provenance)
                     else:
                         with self.assertRaises(ValueError): PACKAGE.validate_tarball(path, pin, provenance)
 

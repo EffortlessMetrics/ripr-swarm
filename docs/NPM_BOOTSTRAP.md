@@ -46,7 +46,15 @@ source, version, lockfile, features and toolchain, then verifies wheel hash,
 metadata, RECORD, inventory, ELF architecture, payload hash and notices. Pinned
 npm creates the tarball; inspection checks exact files, bytes, executable mode,
 version, platform metadata, public access and `next` tag. Missing or stale
-native inputs fail closed; there is no public-wheel or PATH fallback.
+native inputs fail closed. There is no public-wheel or PATH fallback.
+
+An artifact ZIP must fit in 40,000,000 bytes, with at most 50 entries and
+60,000,000 bytes after decompression. Only the exact wheel or tarball in its
+own run and attempt can occupy up to 40,000,000 bytes as a single entry.
+Other entries keep their 30,000,000-byte limit. Inside either package the
+single native executable can occupy up to 96,000,000 bytes. The remaining
+members together must fit in fewer than 30,000,000 bytes. A changed inventory,
+digest or executable mode still fails inspection.
 
 Separate checkout-free Node 20/npm 10 and Node 24/npm 11 jobs install the same
 artifact with lifecycle scripts disabled. They verify project-local, global,
