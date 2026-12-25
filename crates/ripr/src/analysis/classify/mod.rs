@@ -109,15 +109,17 @@ pub(in crate::analysis) use activation::{
     comparison_operands, computed_input_parameters,
     function_parameters as whole_signature_parameters, guarded_boundary_argument_on_boundary,
     guarded_boundary_argument_resolved, guarded_boundary_row_reaches, literal_operand_value,
-    local_boundary, macro_names_rebound, moved_threshold_boundary_probe, owner_plain_written_value,
-    owner_receiver_borrow, owner_writes_field_only_at_probe, predicate_line_bool_guards,
-    pushed_collection_compared_whole, pushed_literal_path, reached_test_views, reached_view_of,
-    repo_seam_arm_direct_selections, repo_seam_arm_selected, repo_seam_enclosing_arms_selected,
-    repo_seam_enclosing_if_unentered, repo_seam_owner_named_by_a_test, repo_seam_unselected_arm,
-    returned_comparison_view, signature_parameters, test_binds_owner_type,
+    local_boundary, macro_names_rebound, macro_names_rebound_for, moved_threshold_boundary_probe,
+    owner_plain_written_value, owner_receiver_borrow, owner_writes_field_only_at_probe,
+    predicate_line_bool_guards, pushed_collection_compared_whole, pushed_literal_path,
+    reached_test_views, reached_view_of, repo_seam_arm_direct_selections, repo_seam_arm_selected,
+    repo_seam_enclosing_arms_selected, repo_seam_enclosing_if_unentered,
+    repo_seam_owner_named_by_a_test, repo_seam_unselected_arm, returned_comparison_view,
+    signature_parameters, test_binds_owner_type,
 };
 pub(in crate::analysis) use activation::{
-    mounts_path_module, owner_named_outside_related_tests, tests_may_reach_owner_unread,
+    UnreadItems, missing_guard_entry_discriminator, mounts_path_module,
+    owner_named_outside_related_tests, tests_may_reach_owner_unread, unread_expansion_looked_past,
 };
 pub(in crate::analysis) use arm_selection::{
     ArmSelector, arm_pattern_unchanged, computed_arm_input, error_path_arm_probe,

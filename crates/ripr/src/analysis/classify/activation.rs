@@ -3808,29 +3808,15 @@ fn missing_discriminator_facts(
     {
         missing.push(fact);
     }
-    if (matches!(
-        probe.family,
-        ProbeFamily::SideEffect | ProbeFamily::CallDeletion | ProbeFamily::ErrorPath
-    ) || (matches!(probe.family, ProbeFamily::ReturnValue)
-        // RIPR-SPEC-0263 (#11147): an error-variant return under an
-        // unentered `if` reads the guard on any diff shape.
-        && (flow_sinks
-            .iter()
-            .any(|sink| sink.kind == FlowSinkKind::ErrorVariant)
-            // #12414: an inserted return value reads the same guard. Its
-            // line is new, so the #8659 baseline fold has no before-text to
-            // substitute and cannot refuse it; the SPEC-0263 refusals below
-            // still hold.
-            || probe.before.is_none())))
-        && let Some(fact) = missing_guard_entry_discriminator(
-            probe,
-            owner_fn,
-            related_tests,
-            flow_sinks,
-            index,
-            workspace_complete,
-        )
-    {
+    if let Some(fact) = missing_guard_entry_discriminator(
+        probe,
+        owner_fn,
+        related_tests,
+        flow_sinks,
+        index,
+        workspace_complete,
+        UnreadItems::Refuse,
+    ) {
         missing.push(fact);
     }
     if missing.is_empty()
@@ -6963,6 +6949,14 @@ pub(in crate::analysis) fn repo_seam_enclosing_if_unentered(
     // calls it back, any mention outside the related tests' calls) may enter
     // the block from a call that skips it. Asked last, so a seam no direct
     // call skips never pays for the workspace walk.
+    // #16197: the owner-value pin looks past an unread `include!` that cannot
+    // rebind the tests' assertions. The answer here only withholds that
+    // credit, so it looks past the same `include!`.
+    let unread = if unread_expansion_looked_past(index, related_tests) {
+        UnreadItems::LookPast
+    } else {
+        UnreadItems::Refuse
+    };
     let mut functions_by_name = std::collections::BTreeMap::<&str, Vec<_>>::new();
     for function in index.functions() {
         functions_by_name
@@ -6973,7 +6967,7 @@ pub(in crate::analysis) fn repo_seam_enclosing_if_unentered(
     if related_tests
         .iter()
         .any(|test| may_reach_owner_unread(test, &owner.name, &functions_by_name))
-        || owner_may_call_itself(owner, &functions_by_name, index, related_tests)
+        || owner_may_call_itself(owner, &functions_by_name, index, related_tests, unread)
     {
         return None;
     }
@@ -7275,7 +7269,13 @@ fn unselected_match_arm(
     // that calls it back, an operator or `Display` impl that names it) can
     // run the arm from a call that selects another one. Read after every
     // test, so a test that selects the arm skips the workspace scan.
-    if owner_may_call_itself(owner, &functions_by_name, index, related_tests) {
+    if owner_may_call_itself(
+        owner,
+        &functions_by_name,
+        index,
+        related_tests,
+        UnreadItems::Refuse,
+    ) {
         return None;
     }
     Some(UnselectedArm::Named(MissingDiscriminatorFact {
@@ -7307,14 +7307,33 @@ pub(in crate::analysis) use crate::domain::GUARD_UNENTERED_REASON_PREFIX;
 /// one computed input, a partial index, a same-named function, or a related
 /// test that may reach the owner through a helper or macro leaves the guard
 /// unnamed.
-fn missing_guard_entry_discriminator(
+pub(in crate::analysis) fn missing_guard_entry_discriminator(
     probe: &Probe,
     owner_fn: Option<&FunctionSummary>,
     related_tests: &[&TestSummary],
     flow_sinks: &[FlowSinkFact],
     index: &crate::analysis::rust_index::RustIndex,
     workspace_complete: bool,
+    unread: UnreadItems,
 ) -> Option<MissingDiscriminatorFact> {
+    let reads_the_guard = match probe.family {
+        ProbeFamily::SideEffect | ProbeFamily::CallDeletion | ProbeFamily::ErrorPath => true,
+        // RIPR-SPEC-0263 (#11147): an error-variant return under an
+        // unentered `if` reads the guard on any diff shape. #12414: an
+        // inserted return value reads the same guard. Its line is new, so the
+        // #8659 baseline fold has no before-text to substitute and cannot
+        // refuse it; the refusals below still hold.
+        ProbeFamily::ReturnValue => {
+            probe.before.is_none()
+                || flow_sinks
+                    .iter()
+                    .any(|sink| sink.kind == FlowSinkKind::ErrorVariant)
+        }
+        _ => false,
+    };
+    if !reads_the_guard {
+        return None;
+    }
     let owner = owner_fn?;
     if related_tests.is_empty() || !workspace_complete {
         return None;
@@ -7358,14 +7377,14 @@ fn missing_guard_entry_discriminator(
     // the owner with an input no test shows.
     if owner_may_reenter(owner, &functions_by_name)
         || invokes_unread_macro(&owner.body)
-        || owner_named_outside_related_tests(index, &owner.name, related_tests)
+        || owner_named_outside_related_tests(index, &owner.name, related_tests, unread)
     {
         return None;
     }
     // The read macros are trusted by name, so a workspace that defines,
     // imports or may glob in another macro under one of those names
     // (`macro_rules! println { .. }`) leaves that trust unestablished.
-    if read_macro_name_rebound(index) {
+    if read_macro_name_rebound(index, related_tests) {
         return None;
     }
     let mut inputs = Vec::new();
@@ -7477,10 +7496,11 @@ fn owner_may_call_itself(
     functions_by_name: &std::collections::BTreeMap<&str, Vec<&FunctionSummary>>,
     index: &crate::analysis::rust_index::RustIndex,
     related_tests: &[&TestSummary],
+    unread: UnreadItems,
 ) -> bool {
     owner_may_reenter(owner, functions_by_name)
         || invokes_unread_macro(&owner.body)
-        || owner_named_outside_related_tests(index, &owner.name, related_tests)
+        || owner_named_outside_related_tests(index, &owner.name, related_tests, unread)
 }
 
 /// The [`READ_MACROS`] names that the owner, a function it reaches, a
@@ -7622,6 +7642,7 @@ pub(in crate::analysis) fn owner_named_outside_related_tests(
     index: &crate::analysis::rust_index::RustIndex,
     owner: &str,
     related_tests: &[&TestSummary],
+    unread: UnreadItems,
 ) -> bool {
     // A mention inside a function nothing can run (#15006 review: an unused
     // `advertised_small_price()` wrapper) cannot run the owner either.
@@ -7662,8 +7683,9 @@ pub(in crate::analysis) fn owner_named_outside_related_tests(
             .sum();
         unread_mentions(&file.source, owner) > read + unreached
             || doc_comment_names(&file.source, owner)
-            || crate::analysis::extract::mask_comments_and_strings(&file.source)
-                .contains("include!")
+            || (unread == UnreadItems::Refuse
+                && crate::analysis::extract::mask_comments_and_strings(&file.source)
+                    .contains("include!"))
     })
 }
 
@@ -7878,9 +7900,14 @@ pub(super) const READ_MACROS: &[&str] = &[
 /// than the standard macro: a `macro_rules!` definition, an import, or a
 /// glob or `#[macro_use]` that may bring one in. Uses the parser-backed
 /// macro binding scan the trusted-assertion reading uses; an out-of-line
-/// module counts as unresolved, which only withholds the guard reading.
-fn read_macro_name_rebound(index: &crate::analysis::rust_index::RustIndex) -> bool {
-    macro_names_rebound(index, READ_MACROS)
+/// module counts as unresolved, which only withholds the guard reading. A
+/// site that reaches none of `related_tests` does not (#16197): the reading
+/// only withholds credit, and the pin it holds back looks past that site.
+fn read_macro_name_rebound(
+    index: &crate::analysis::rust_index::RustIndex,
+    related_tests: &[&TestSummary],
+) -> bool {
+    macro_names_rebound_for(index, READ_MACROS, related_tests.iter().copied())
 }
 
 /// [`read_macro_name_rebound`] for an arbitrary set of macro names, so a
@@ -7897,39 +7924,137 @@ pub(in crate::analysis) fn macro_names_rebound(
     index: &crate::analysis::rust_index::RustIndex,
     names: &[&str],
 ) -> bool {
+    !names_rebound_sites(index, names, false).is_empty()
+}
+
+/// #16197: [`macro_names_rebound`] for the bare calls `tests` write. A site
+/// that binds a name only through a macro expansion (an unread `include!`)
+/// counts only when it reaches one of them, by the rule that lets the
+/// owner-value pin trust the same call. A reading that withholds credit must
+/// ask this: were it to stand down for a site the pin looks past, nothing
+/// would hold the pin back at inputs where both versions agree. For the same
+/// reason a `#[macro_use]` module is read in its indexed file (#17911).
+///
+/// `names` outside the core prelude (`vec`, `println`) follow the same rule.
+/// Under `#![no_std]` an expansion could bind one, so only a reading that
+/// withholds credit may pass them.
+pub(in crate::analysis) fn macro_names_rebound_for<'a>(
+    index: &crate::analysis::rust_index::RustIndex,
+    names: &[&str],
+    tests: impl IntoIterator<Item = &'a TestSummary>,
+) -> bool {
+    names_rebound_sites(index, names, true).reach_any(index, tests)
+}
+
+/// Whether an unread macro expansion could bind one of the assertion macros
+/// but reaches none of `tests`, so the owner-value pin looks past it
+/// ([`macro_names_rebound_for`]).
+pub(in crate::analysis) fn unread_expansion_looked_past(
+    index: &crate::analysis::rust_index::RustIndex,
+    tests: &[&TestSummary],
+) -> bool {
+    let sites = names_rebound_sites(index, &["assert", "assert_eq", "assert_ne"], true);
+    !sites.is_empty() && !sites.reach_any(index, tests.iter().copied())
+}
+
+/// What a skipped-change reading does with an item it cannot read: an
+/// `include!`, or a macro called in item position.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::analysis) enum UnreadItems {
+    /// Stand down: the item may run the owner with an input no test shows.
+    Refuse,
+    /// Read the related tests alone. The answer says they skip the change,
+    /// not that nothing else reaches it, so it may only withhold credit.
+    LookPast,
+}
+
+/// The memoized [`rebound_scan`]. `resolve` follows `#[macro_use]` modules to
+/// their indexed files; otherwise each counts as binding every name.
+pub(super) fn names_rebound_sites(
+    index: &crate::analysis::rust_index::RustIndex,
+    names: &[&str],
+    resolve: bool,
+) -> std::sync::Arc<ReboundSites> {
     let mut key: Vec<String> = names.iter().map(ToString::to_string).collect();
     key.sort();
     key.dedup();
-    index
-        .call_identity_memos
-        .macro_rebound(key, || rebound_scan(index, names, &|_, _, _| false))
+    index.call_identity_memos.macro_rebound((resolve, key), || {
+        if resolve {
+            super::owner_pin::rebound_scan_through_modules(index, names)
+        } else {
+            rebound_scan(index, names, &|_, _, _| false)
+        }
+    })
+}
+
+/// The indexed sites that bind a requested macro name to something other
+/// than the standard macro.
+#[derive(Debug, Default)]
+pub(in crate::analysis) struct ReboundSites {
+    /// A site that may rebind the name for a call anywhere.
+    anywhere: bool,
+    /// #16197: files holding a site that binds the name only through a macro
+    /// expansion, each with whether the site may reach a test in that file.
+    expansion: std::collections::BTreeSet<(std::path::PathBuf, bool)>,
+}
+
+impl ReboundSites {
+    pub(super) fn is_empty(&self) -> bool {
+        !self.anywhere && self.expansion.is_empty()
+    }
+
+    /// Whether a site may rebind the name for a call in one of `tests`.
+    pub(super) fn reach_any<'a>(
+        &self,
+        index: &crate::analysis::rust_index::RustIndex,
+        tests: impl IntoIterator<Item = &'a TestSummary>,
+    ) -> bool {
+        self.anywhere
+            || (!self.expansion.is_empty()
+                && tests.into_iter().any(|test| {
+                    self.expansion.iter().any(|(holding, own_file)| {
+                        super::owner_pin::expansion_site_reaches(
+                            holding, *own_file, &test.file, index,
+                        )
+                    })
+                }))
+    }
 }
 
 /// The unmemoized whole-index rebound scan [`macro_names_rebound`]
-/// caches: whether any indexed file binds a requested macro name to
-/// something other than the standard macro.
+/// caches.
 pub(super) fn rebound_scan(
     index: &crate::analysis::rust_index::RustIndex,
     names: &[&str],
     module_resolved: &dyn Fn(&std::path::Path, usize, &str) -> bool,
-) -> bool {
-    index.files().iter().any(|(path, file)| {
+) -> ReboundSites {
+    let mut found = ReboundSites::default();
+    for (path, file) in index.files().iter() {
         if file
             .macro_candidates
             .as_deref()
             .is_some_and(|candidates| names.iter().all(|name| !candidates.may_bind(name)))
         {
-            return false;
+            continue;
         }
-        !crate::analysis::syntax::trusted_macro_binding_sites(
+        for (_, site) in crate::analysis::syntax::trusted_macro_binding_sites(
             &file.source,
             index.macro_scope_crates(),
             names,
             &|line, declaration| module_resolved(path, line, declaration),
             &|krate| index.drop_in_manifests.verified_root(path, krate),
-        )
-        .is_empty()
-    })
+        ) {
+            if !super::owner_pin::binds_through_expansion(&site) {
+                found.anywhere = true;
+                return found;
+            }
+            found.expansion.insert((
+                path.clone(),
+                super::owner_pin::expansion_reaches_own_file(&site),
+            ));
+        }
+    }
+    found
 }
 
 /// Whether `body` invokes a macro other than [`READ_MACROS`], whose
