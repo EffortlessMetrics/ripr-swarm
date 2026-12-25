@@ -194,6 +194,24 @@ fn workflow_json_declares_bash_as_the_command_shell() -> Result<(), String> {
     Ok(())
 }
 
+/// #21103: an unrelated test was named to imitate with no warning.
+#[test]
+fn commands_say_when_the_named_test_does_not_call_the_changed_function() {
+    let mut manifest = manifest();
+    let called = render_agent_workflow_commands_md(&manifest);
+    assert!(
+        called.contains("- Imitate: `applies_discount_above_threshold`\n"),
+        "{called}"
+    );
+
+    manifest.seam.imitate_form_only = true;
+    let unrelated = render_agent_workflow_commands_md(&manifest);
+    assert!(
+        unrelated.contains("- Imitate: `applies_discount_above_threshold` (ripr did not see it call the changed function; copy only the form of its assertion)\n"),
+        "{unrelated}"
+    );
+}
+
 #[test]
 fn workflow_markdown_lists_commands_and_boundaries() {
     let rendered = render_agent_workflow_commands_md(&manifest());
@@ -228,22 +246,4 @@ fn missing_inputs_disclose_when_powershell_form_is_unavailable() {
     let same = render_agent_workflow_commands_md(&value);
     let missing_same = same.split("## Missing Inputs").nth(1).unwrap_or(&same);
     assert!(!missing_same.contains("(PowerShell)"), "{missing_same}");
-}
-
-/// #21103: an unrelated test was named to imitate with no warning.
-#[test]
-fn commands_say_when_the_named_test_does_not_call_the_changed_function() {
-    let mut manifest = manifest();
-    let called = render_agent_workflow_commands_md(&manifest);
-    assert!(
-        called.contains("- Imitate: `applies_discount_above_threshold`\n"),
-        "{called}"
-    );
-
-    manifest.seam.imitate_form_only = true;
-    let unrelated = render_agent_workflow_commands_md(&manifest);
-    assert!(
-        unrelated.contains("- Imitate: `applies_discount_above_threshold` (ripr did not see it call the changed function; copy only the form of its assertion)\n"),
-        "{unrelated}"
-    );
 }
