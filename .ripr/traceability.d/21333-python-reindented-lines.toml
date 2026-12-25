@@ -1,0 +1,20 @@
+# Registers the Python side of Rule 6: re-indented lines have no finding.
+[[extend]]
+id = "RIPR-SPEC-0348"
+tests = [
+  "crates/ripr/src/analysis/language/python/reindented_lines/tests.rs::a_body_wrapped_in_a_reported_if_is_quiet",
+  "crates/ripr/src/analysis/language/python/reindented_lines/tests.rs::a_body_keeps_its_findings_when_the_new_if_has_none",
+  "crates/ripr/src/analysis/language/python/reindented_lines/tests.rs::a_body_whose_if_was_removed_needs_the_finding_of_that_if",
+  "crates/ripr/src/analysis/language/python/reindented_lines/tests.rs::a_line_that_leaves_an_if_that_stays_keeps_its_finding",
+  "crates/ripr/src/analysis/language/python/reindented_lines/tests.rs::a_line_that_moves_into_another_branch_keeps_its_finding",
+  "crates/ripr/src/analysis/language/python/reindented_lines/tests.rs::a_try_is_reported_through_any_of_its_headers",
+  "crates/ripr/src/analysis/language/python/reindented_lines/tests.rs::every_added_block_around_a_line_needs_a_finding",
+  "crates/ripr/src/analysis/language/python/reindented_lines/tests.rs::a_call_argument_that_moves_into_another_call_keeps_its_finding",
+  "crates/ripr/src/analysis/language/python/reindented_lines/tests.rs::text_inside_a_string_keeps_its_finding",
+  "crates/ripr/src/analysis/language/python/reindented_lines/tests.rs::a_line_after_a_backslash_keeps_its_finding",
+  "crates/ripr/src/analysis/language/python/reindented_lines/tests.rs::a_file_that_cannot_be_read_keeps_every_finding",
+]
+code = [
+  "crates/ripr/src/analysis/diff/unchanged_lines.rs",
+  "crates/ripr/src/analysis/language/python/reindented_lines.rs",
+]
