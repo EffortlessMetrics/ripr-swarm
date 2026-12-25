@@ -4324,7 +4324,7 @@ pub(super) fn exception_body_observes_token(
 /// The exception body of an assertion's gate text: the text after its item,
 /// ending at the recorded body boundary, or at the appended rule 14 comparison
 /// when the fact predates that boundary (see [`exception_body_text`]).
-fn exception_body<'a>(
+pub(super) fn exception_body<'a>(
     gate_text: &'a str,
     item_text: &str,
     body_end: Option<usize>,
