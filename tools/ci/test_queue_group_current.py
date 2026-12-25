@@ -309,6 +309,15 @@ class QueueGroupCurrent(unittest.TestCase):
         f.respond([f.row()])
         self.assert_withheld(f, f.run(), "stale_descendant:" + ahead)
 
+    def test_stale_queue_ref_on_a_74_group_chain(self):
+        f = Fixture()
+        for _ in range(72):
+            ahead = f.commit("pending")
+        f.sha = f.commit("last")
+        f.respond([f.row()])
+        result = f.run(updates={"QUEUE_BASE_SHA": ahead, "QUEUE_HEAD_SHA": f.sha, "QUEUE_NATIVE_SHA": f.sha})
+        self.assert_withheld(f, result, "stale_descendant:" + ahead)
+
     def test_duplicate_main_json_keys_are_unknown_before_stale_descendant_proof(self):
         for duplicate in ("nested_sha_first", "nested_sha_last", "root_ref_before_object", "root_ref_after_object"):
             with self.subTest(duplicate=duplicate):
@@ -1122,7 +1131,7 @@ class QueuePredecessorResult(unittest.TestCase):
 
     def test_main_further_back_than_the_bound_is_not_judged(self):
         f = AheadFixture()
-        for _ in range(63):
+        for _ in range(255):
             f.git("-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "group")
         head = f.git("rev-parse", "HEAD").strip()
         updates = {"QUEUE_HEAD_SHA": head, "QUEUE_BASE_SHA": f.git("rev-parse", "HEAD^").strip()}
@@ -1131,6 +1140,9 @@ class QueuePredecessorResult(unittest.TestCase):
         self.assert_continues(f, f.run_ahead(updates), "unknown", "main_not_in_chain")
         f.set_main(f.groups[0])
         self.assert_continues(f, f.run_ahead(updates), "clear", "no_finished_failure_ahead")
+        f.set_runs([f.run_row(f.groups[1], conclusion="cancelled")])
+        f.set_checks([f.check_row(f.groups[1])])
+        self.assert_withheld(f, f.run_ahead(updates), f.groups[1])
 
     def test_groups_that_main_already_holds_are_not_ahead(self):
         f = AheadFixture()
@@ -1265,6 +1277,7 @@ class QueuePredecessorResult(unittest.TestCase):
     def test_all_digit_commit_names_compare_as_text(self):
         source = predecessor_guard()
         self.assertIn('$0 "" == main ""', source)
+        self.assertIn('$0 "" == main ""', actual_guard())
 
     def test_only_requested_phases_read_the_groups_ahead(self):
         requested = {

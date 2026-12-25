@@ -1,22 +1,15 @@
 # Required Linux test partitions
 
-`packed-nextest.py produce` binds the Cargo graph, binaries, libraries, build settings,
-plan, checkout and attempt. Each `read` and `verify-product` checks `PACKED_PRODUCER`
-without compiling. The gate prepares the distinct package CLI in the dependency
-graph also needed by the policy driver. It fetches locked host dependencies,
-runs `cargo build --locked --offline -p ripr --bin ripr` and publishes the binary,
-native libraries' identities and build receipt in a one-day artifact. The worker
-looks up one upload for this run and attempt, checks the source, downloads by
-ID and verifies the workspace and receipt before issuing the producer digest.
-There is no package build fallback. Result requires both jobs' transfer steps
-and matches upload, receipt and executable digests against the gate's outputs.
-Measure gate preparation, compression, publication, worker wait, download
-and validation separately from concurrent reader execution.
-SARIF, mixed-language, pilot and both scoreboard tests use it. The standalone Guide harness
-checks that package selection, the checkout, native dependencies and exact
-bytes before passing the same path to both standalone compiles. It retains the
-archive, inventory, execution and missing-helper checks. A missing or stale
-packed CLI fails the reader. Outside the packed job Cargo selects the candidate.
+`packed-nextest.py produce` binds the graph, binaries, libraries, build settings, plan, checkout and attempt.
+Each `read` and `verify-product` checks `PACKED_PRODUCER` without compiling. The gate fetches locked host dependencies,
+runs `cargo build --locked --offline -p ripr --bin ripr` and uploads the CLI, native library identities and receipt for one day.
+The worker downloads one same-attempt upload by ID and verifies source, workspace, receipt, libraries and bytes.
+Result checks both jobs' transfer steps, upload ID, receipt and executable digests. Missing or stale input blocks execution.
+Charge preparation, compression, publication, wait, download and validation separately from concurrent execution.
+
+The SARIF, mixed-language, pilot, report and scoreboard tests use that CLI. The portable Guide checks the same
+package and path for both standalone compiles, preserving archive, inventory, execution and missing-helper checks.
+Outside the packed job Cargo selects the candidate.
 
 `run-packed-partitions.sh parallel` uses sudo on one runner for private mount and PID
 namespaces with copy-on-write workspace, target and Git state at the original paths.
