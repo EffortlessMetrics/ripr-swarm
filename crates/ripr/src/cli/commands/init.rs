@@ -141,8 +141,17 @@ fn check_ignores_init_config_warning(root: &Path) -> Option<String> {
             "Re-run `ripr init --root {quoted_resolved}` to write the file check will load."
         ),
     };
+    // #20825: a subdirectory of a Cargo package analyzes nothing as a root,
+    // so it is not offered as one.
+    let narrow = if crate::analysis::rust_subdirectory_of_cargo_package(root).is_some() {
+        String::new()
+    } else {
+        format!(
+            " Or pass `ripr check --root {quoted_root}` to analyze this directory with this file."
+        )
+    };
     Some(format!(
-        "ripr: warning: `ripr check` from `{shown_root}` resolves to {resolved_as} and will ignore `{shown_config}`. {init_recovery} Or pass `ripr check --root {quoted_root}` to analyze this directory with this file."
+        "ripr: warning: `ripr check` from `{shown_root}` resolves to {resolved_as} and will ignore `{shown_config}`. {init_recovery}{narrow}"
     ))
 }
 
@@ -834,8 +843,21 @@ fn apply_init_plan(plan: &[InitTarget], root: &Path) -> Result<(), String> {
                 crate::agent::loop_commands::shell_arg(&root_display)
             )
         };
-        let doctor = format!("ripr doctor{root_flag}");
-        let check = format!("ripr check{root_flag}");
+        // #20825: `ripr.toml` stays where it was asked for, but the analysis
+        // commands name the root that analyzes this Cargo package.
+        let enclosing = crate::analysis::rust_subdirectory_of_cargo_package(root)
+            .and_then(|found| init_command_root(&found.analysis_root).ok());
+        let analysis_flag = enclosing.as_ref().map_or_else(
+            || root_flag.clone(),
+            |analysis_root| {
+                format!(
+                    " --root {}",
+                    crate::agent::loop_commands::shell_arg(analysis_root)
+                )
+            },
+        );
+        let doctor = format!("ripr doctor{analysis_flag}");
+        let check = format!("ripr check{analysis_flag}");
         let work_tree = output::doctor::work_tree_probe(root);
         let inside_git = matches!(work_tree, Some(output::doctor::WorkTreeProbe::Inside));
         let project_mcp_planned = plan.iter().any(|target| {
@@ -935,6 +957,11 @@ fn apply_init_plan(plan: &[InitTarget], root: &Path) -> Result<(), String> {
         } else {
             InitNextStep::NoGit
         };
+        if let Some(analysis_root) = &enclosing {
+            println!(
+                "Note: this is a subdirectory of a Cargo package; the analysis root is `{analysis_root}`, and `ripr check` there does not load a ripr.toml from this subdirectory."
+            );
+        }
         println!("{}", init_next_step_line(next, &doctor, &check));
         // #16959: the unborn-HEAD runnable check is the first-commit `--worktree`
         // form the Next line names; a bare `ripr check` refuses there.

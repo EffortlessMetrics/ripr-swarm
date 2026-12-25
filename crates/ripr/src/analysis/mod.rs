@@ -336,6 +336,15 @@ pub(crate) fn workspace_has_rust_source(root: &Path) -> bool {
         .is_ok_and(|(files, unreadable)| !files.is_empty() || !unreadable.is_empty())
 }
 
+/// The Cargo project to name instead of `root` when `root` holds Rust sources
+/// inside a package but declares no manifest (#20825). Python and
+/// TypeScript subdirectories are analyzable where they are.
+pub(crate) fn rust_subdirectory_of_cargo_package(
+    root: &Path,
+) -> Option<workspace::EnclosingCargoPackage> {
+    workspace::enclosing_cargo_package(root).filter(|_| workspace_has_rust_source(root))
+}
+
 /// Why a ledger-supplied rerun anchor is not strictly root-relative, or `None`
 /// when it is safe to join onto the workspace root.
 ///

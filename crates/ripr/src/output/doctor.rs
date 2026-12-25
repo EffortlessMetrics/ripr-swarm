@@ -400,6 +400,12 @@ impl DoctorFirstCommand {
         if root == Path::new(".") {
             return Ok(line.to_string());
         }
+        // #20825: a subdirectory of a Cargo package analyzes nothing, so the
+        // command names the directory that does.
+        let enclosing = crate::analysis::rust_subdirectory_of_cargo_package(root);
+        let root = enclosing
+            .as_ref()
+            .map_or(root, |found| found.analysis_root.as_path());
         let flags = line.strip_prefix("ripr check").unwrap_or_default();
         let bound = match root.canonicalize() {
             Ok(resolved) => doctor_command_root_display(root, &resolved)?,
@@ -483,6 +489,10 @@ impl DoctorFirstCommand {
             }
             Self::UnbornHead => {
                 use crate::agent::loop_commands::shell_arg;
+                let enclosing = crate::analysis::rust_subdirectory_of_cargo_package(root);
+                let root = enclosing
+                    .as_ref()
+                    .map_or(root, |found| found.analysis_root.as_path());
                 // #5259: the diff has no base until the first commit exists,
                 // so the line names the commit-first path (the same repair
                 // the check-time default-base error states) and keeps
@@ -531,7 +541,17 @@ impl DoctorFirstCommand {
                 }
             }
             Self::SavedDiff | Self::Worktree | Self::DefaultCheck | Self::NoDefaultBase => {
-                Self::recommendation_lines(self.command_line_for_root(root))
+                let mut lines = Self::recommendation_lines(self.command_line_for_root(root));
+                if root != Path::new(".")
+                    && let Some(found) = crate::analysis::rust_subdirectory_of_cargo_package(root)
+                {
+                    lines.push(format!(
+                        "- Analysis root: the selected root is inside the Cargo package at {}, \
+                         so the command names the root that analyzes it",
+                        human_path(&found.package_root)
+                    ));
+                }
+                lines
             }
         }
     }

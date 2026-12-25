@@ -1,0 +1,15 @@
+# A root inside a Cargo package is never recommended, and check names the root
+# to rerun with (#20825).
+[[extend]]
+id = "RIPR-SPEC-0171"
+tests = [
+  "crates/ripr/tests/subdirectory_root_guidance.rs::single_crate_subdirectory_is_sent_to_the_package_root",
+  "crates/ripr/tests/subdirectory_root_guidance.rs::workspace_member_subdirectory_is_sent_to_the_workspace_root",
+  "crates/ripr/tests/subdirectory_root_guidance.rs::roots_with_their_own_manifest_are_unchanged",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0007"
+tests = [
+  "crates/ripr/tests/subdirectory_root_guidance.rs::single_crate_subdirectory_is_sent_to_the_package_root",
+]

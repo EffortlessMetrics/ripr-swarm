@@ -3,6 +3,7 @@ mod cargo_input_identity;
 mod cargo_targets;
 mod classify;
 mod discover;
+mod enclosing_package;
 mod module_graph;
 mod named_dependent_scope;
 mod path_dependencies;
@@ -38,6 +39,7 @@ pub(crate) use cargo_targets::{
     explicit_target_roots_are_covered, linked_production_roots, manifest_side_module_identity,
 };
 pub(crate) use discover::is_regular_source_below_root;
+pub(crate) use enclosing_package::{EnclosingCargoPackage, enclosing_cargo_package};
 pub(crate) use module_graph::{
     apply_module_graph_evidence, apply_module_graph_evidence_inside_workspace,
     autodiscovered_test_is_shadowed, covered_rust_source_manifest_dirs, discovers_targets,

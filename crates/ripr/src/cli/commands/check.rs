@@ -476,6 +476,14 @@ fn skipped_closer_config_warning(invocation_root: &Path, analysis_root: &Path) -
         }
         _ => "this directory".to_string(),
     };
+    // #20825: a `--root` inside a Cargo package analyzes nothing.
+    if let Some(directory) = closer.parent()
+        && crate::analysis::rust_subdirectory_of_cargo_package(directory).is_some()
+    {
+        return Some(format!(
+            "ripr: warning: resolved analysis root `{shown_analysis}` {governed}; ignored closer `{shown_closer}`. Its directory has no Cargo.toml, so it cannot be a `--root`; move its settings into the analysis root's ripr.toml to apply them."
+        ));
+    }
     Some(format!(
         "ripr: warning: resolved analysis root `{shown_analysis}` {governed}; ignored closer `{shown_closer}`. Pass `--root {recovery_root}` to analyze {target} with the closer file; tests outside it are then not read."
     ))
