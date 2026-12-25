@@ -1089,7 +1089,7 @@ Create options:
                  run evaluated nothing.
   --from-check PATH
                  Whole-repository `ripr check --format json` artifact, from
-                 `ripr check --candidate-tree $(git rev-parse HEAD^{tree})`. Baselines the gap
+                 `ripr check --candidate-tree HEAD`. Baselines the gap
                  classes weakly_exposed, reachable_unrevealed and no_static_path
                  of the entire tree. Refuses a diff-scoped or incomplete artifact.
                  Give exactly one of --from or --from-check.
@@ -1210,7 +1210,7 @@ Create options:
                  run evaluated nothing.
   --from-check PATH
                  Whole-repository `ripr check --format json` artifact, from
-                 `ripr check --candidate-tree $(git rev-parse HEAD^{tree})`. Baselines the gap
+                 `ripr check --candidate-tree HEAD`. Baselines the gap
                  classes weakly_exposed, reachable_unrevealed and no_static_path
                  of the entire tree. Refuses a diff-scoped or incomplete artifact.
                  Give exactly one of --from or --from-check.
@@ -1626,6 +1626,9 @@ Options:
                            Use --diff - to read from stdin (e.g.
                            `git diff origin/main | ripr check --diff -`).
   --candidate-tree TREE    Analyze exactly this immutable Git tree object.
+                           TREE is a full object ID, or HEAD for the tree of
+                           the current commit, resolved when the check starts;
+                           outputs record the tree object ID.
                            Derives the diff from Git objects alone; the
                            worktree and index are never consulted. Mutually
                            exclusive with --diff and --base.

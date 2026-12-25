@@ -124,7 +124,7 @@ tree (the candidate tree is compared with the empty tree) and create the
 baseline from that artifact:
 
 ```bash
-ripr check --candidate-tree "$(git rev-parse HEAD^{tree})" --format json > check.json
+ripr check --candidate-tree HEAD --format json > check.json
 ripr baseline create \
   --from-check check.json \
   --out target/ripr/reports/gate-baseline.candidate.json
