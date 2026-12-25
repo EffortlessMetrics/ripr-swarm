@@ -906,7 +906,7 @@ fn base_parity_rows() -> Vec<(Row, ExposureClass)> {
         ),
         // Integer guards with float, bool and string returns: only the
         // integer-guard reading (#19534, `early_return_int_guard.rs`) reads
-        // the float and bool payloads; neither other reading does.
+        // these payloads; neither other reading does.
         (
             shape(
                 "int_guard_f64",
@@ -1191,8 +1191,7 @@ fn shapes_outside_the_rule_read_as_they_did_before_it() -> Result<(), String> {
     Ok(())
 }
 
-/// The credit reaches `&str` owners with integer and bool returns too, and
-/// only them: each reads `weakly_exposed` on the tree before the rule.
+/// The credit reaches `&str` owners with integer and bool returns too: each reads `weakly_exposed` on the tree before the rule.
 #[test]
 fn the_str_rule_credits_integer_and_bool_returns_of_a_str_owner() -> Result<(), String> {
     for row in [
