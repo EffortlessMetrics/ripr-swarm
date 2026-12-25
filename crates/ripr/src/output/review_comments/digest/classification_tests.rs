@@ -2,7 +2,7 @@
 
 use super::{
     bounded_report, changed_limitations, exact_changed_line, has_unplaced_limitation,
-    outside_changed_lines,
+    offers_no_test, outside_changed_lines,
 };
 use crate::output::review_comments::SUMMARY_REASON_NO_SAFE_PLACEMENT;
 use serde_json::json;
@@ -58,4 +58,14 @@ fn bounded_report_respects_cap_may_include_changed_lines_flag() {
         }
     });
     assert!(!bounded_report(&explicit));
+}
+
+#[test]
+fn only_a_present_non_actionable_gap_state_offers_no_test() {
+    assert!(offers_no_test(&json!({ "gap_state": "static_limitation" })));
+    assert!(offers_no_test(&json!({ "gap_state": "already_observed" })));
+    assert!(!offers_no_test(&json!({ "gap_state": "actionable" })));
+    // A card with no state keeps its reading as a gap, as the annotations do.
+    assert!(!offers_no_test(&json!({ "kind": "predicate_boundary" })));
+    assert!(!offers_no_test(&json!({ "gap_state": null })));
 }
