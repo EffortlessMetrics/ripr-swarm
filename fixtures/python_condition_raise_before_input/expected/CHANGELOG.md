@@ -22,3 +22,16 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_condition_raise_before_input (3)
+
+Reason:
+RIPR-SPEC-0028: the refusal names the step shown to raise a TypeError instead of the expected exception (#20271)
+
+Command:
+`cargo xtask goldens bless python_condition_raise_before_input --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

@@ -35,8 +35,8 @@ Start here:
   Changed behavior: if n >= 5:
   Missing check: A strong Python oracle reaches `label`, but static evidence does not place a
     related test input at the changed predicate boundary `n == 5`. The related test call `label(5,
-    "a")` at line 8 places n equal to 5 but does not reach the changed predicate `n >= 5`: the test
-    expects it to raise and a step before the changed line in `label` may raise first
+    "a")` at line 8 places n equal to 5 but does not reach the changed predicate `n >= 5`: `k += 1`
+    raises a `TypeError` for its argument before the changed line in `label`
   Related test: tests/test_shop.py:6 test_label
   Suggested test file: tests/test_shop.py
   Suggested test: test_label

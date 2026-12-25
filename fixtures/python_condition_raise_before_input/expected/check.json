@@ -56,12 +56,12 @@
         {"stage":"observe","state":"yes","confidence":"low"},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `label`", "infection weak: Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary.", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_error_variant` (rank 5)", "discriminator weak: Related Python test uses an `exact_error_variant` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: if n >= 5: (line 3)", "related test tests/test_shop.py:6 test_label uses strong exact value oracle: assert str(error.value) == \"can only concatenate str (not \\\"int\\\") to str\"", "source function argument value k = \"a\" at line 8", "source function argument value n = 5 at line 8", "missing discriminator n == 5: The related test call `label(5, \"a\")` at line 8 places n equal to 5 but does not reach the changed predicate `n >= 5`: the test expects it to raise and a step before the changed line in `label` may raise first"],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `label`", "infection weak: Related tests reach the changed predicate, but no strong related test call places an input at the changed boundary.", "propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink.", "observation yes: Strongest extracted Python oracle kind: `exact_error_variant` (rank 5)", "discriminator weak: Related Python test uses an `exact_error_variant` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches unknown sink: if n >= 5: (line 3)", "related test tests/test_shop.py:6 test_label uses strong exact value oracle: assert str(error.value) == \"can only concatenate str (not \\\"int\\\") to str\"", "source function argument value k = \"a\" at line 8", "source function argument value n = 5 at line 8", "missing discriminator n == 5: The related test call `label(5, \"a\")` at line 8 places n equal to 5 but does not reach the changed predicate `n >= 5`: `k += 1` raises a `TypeError` for its argument before the changed line in `label`"],
       "flow_sinks": [
         {"kind":"unknown","text":"if n >= 5:","line":3}
       ],
       "evidence": ["owner: label", "owner_kind: function", "missing_discriminator: n == 5", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_shop.py", "suggested_test_name: test_label", "suggested_test_node_id: tests/test_shop.py::test_label", "suggested_verify_command: python -m pytest tests/test_shop.py::test_label", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_label)", "test_verify_command: python -m pytest tests/test_shop.py::test_label (test_label)", "related_test_relation: syntactic_call (test_label)", "test_oracle: exact_value strong (test_label)", "test_oracle_shape: field_assertion (test_label)"],
-      "missing": ["A strong Python oracle reaches `label`, but static evidence does not place a related test input at the changed predicate boundary `n == 5`. The related test call `label(5, \"a\")` at line 8 places n equal to 5 but does not reach the changed predicate `n >= 5`: the test expects it to raise and a step before the changed line in `label` may raise first."],
+      "missing": ["A strong Python oracle reaches `label`, but static evidence does not place a related test input at the changed predicate boundary `n == 5`. The related test call `label(5, \"a\")` at line 8 places n equal to 5 but does not reach the changed predicate `n >= 5`: `k += 1` raises a `TypeError` for its argument before the changed line in `label`."],
       "assertion_texts": {
         "8": "label(5, \"a\")"
       },
@@ -81,7 +81,7 @@
         "missing_discriminators": [
           {
             "value": "n == 5",
-            "reason": "The related test call `label(5, \"a\")` at line 8 places n equal to 5 but does not reach the changed predicate `n >= 5`: the test expects it to raise and a step before the changed line in `label` may raise first",
+            "reason": "The related test call `label(5, \"a\")` at line 8 places n equal to 5 but does not reach the changed predicate `n >= 5`: `k += 1` raises a `TypeError` for its argument before the changed line in `label`",
             "flow_sink": {"kind":"unknown","text":"if n >= 5:","line":3}
           }
         ]
@@ -101,7 +101,7 @@
       "missing_discriminators": [
         {
           "value": "n == 5",
-          "reason": "The related test call `label(5, \"a\")` at line 8 places n equal to 5 but does not reach the changed predicate `n >= 5`: the test expects it to raise and a step before the changed line in `label` may raise first",
+          "reason": "The related test call `label(5, \"a\")` at line 8 places n equal to 5 but does not reach the changed predicate `n >= 5`: `k += 1` raises a `TypeError` for its argument before the changed line in `label`",
           "flow_sink": {"kind":"unknown","text":"if n >= 5:","line":3}
         }
       ],
