@@ -2473,8 +2473,39 @@ mutant calibrates the rule; ripr reports only the static shape.
     parse-everything-or-refuse: a collection form the adapter cannot
     evaluate (a computed `collect_ignore`, a collection hook, a character
     class, an unparsable or unreadable file, `-o`, `-c` or `--rootdir` in
-    `addopts`) withholds credit for its scope. The detailed report directs the
-    reader to check collection with `python -m pytest --collect-only -q`.
+    `addopts`) withholds credit for its scope. An `addopts` `-m` or `-k`
+    expression is evaluated against the marks the test file states (on the
+    function, its classes, their same-file base classes and `pytestmark`;
+    a base from elsewhere other than `object` or `TestCase`, or one whose
+    name the file rebinds, leaves the answer unevaluated) and the names
+    pytest matches keywords against (including attributes assigned onto
+    the test function); a test it rejects is controlled by
+    `pytest.collection(-m)` or `pytest.collection(-k)`, and one whose
+    answer depends on a computed `pytestmark` element, a parametrize id or
+    row mark, a decorator that is not a literal mark or a module name bound
+    once to one, a directory name, a mark a conftest adds, or an expression
+    longer than 256 tokens is unevaluated, and so is a test inherited from
+    another module (#17852), whose marks two files state. A later `pytestmark` assignment
+    replaces an earlier one. A chain
+    conftest's `pytest_collection_modifyitems` hook that can skip, xfail
+    or remove items, or adds a mark other than a literal ordinary
+    `pytest.mark.<name>` (a hoisted `OFF = pytest.mark.skip(..)`, a
+    `getattr(pytest.mark, ..)`), controls the tests it singles out, or
+    every test below it. It singles out tests only in one shape: run-level
+    `if <option>: return` guards before any loop, names bound to values
+    that do not read items, and `for item in items` loops whose every
+    action on an item sits in the body of an `if` that compares
+    `item.name`, `nodeid`, `originalname` or `keywords` with string
+    literals by `==` or `in`, or looks a mark up by a literal name (an
+    `or` of those, or an `and` with one), with no `else`, `continue`,
+    `break` or `return` in the loop. A negated or run-wide condition, an
+    item method such as `startswith`, a write to the collected list
+    (`items[:] = [...]`), a second unguarded action or a redefined hook
+    affects every test (#18887 review); a hook that only reorders or adds ordinary marks
+    changes nothing unless a `-m` expression reads the added mark, and a
+    conftest that names the hook only in a comment has no hook (#17966). The
+    detailed report directs the reader to check collection with
+    `python -m pytest --collect-only -q`.
     With no `python_files` option, the module's own name decides (#20122):
     pytest selects `test_*.py` and `*_test.py`, and unittest also selects a
     class in `test*.py` or a package's `__init__.py`, unless every base of

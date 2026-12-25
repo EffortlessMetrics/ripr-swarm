@@ -361,6 +361,8 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_package_alias
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_patched_callee_reachable_unrevealed
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_plain_case_base_python_classes_collected
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_plain_case_base_test_subclass_collected
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_pytest_addopts_marker_deselected
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_pytest_addopts_marker_selected
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_rebound_owner_class_receiver
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_receiver_rebound_by_tuple_target
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_receiver_tuple_value_keeps_binding
@@ -1925,6 +1927,8 @@ golden fixtures/python_property_based_limit/expected human.txt
 golden fixtures/python_protocol_entry_augmented_bracket_rebind_no_exposed_credit/expected human-full.txt human.txt
 golden fixtures/python_protocol_entry_bracketed_rebind_no_exposed_credit/expected human-full.txt human.txt
 golden fixtures/python_protocol_entry_tripled_quote_header_rebind_no_exposed_credit/expected human-full.txt human.txt
+golden fixtures/python_pytest_addopts_marker_deselected/expected human-full.txt human.txt
+golden fixtures/python_pytest_addopts_marker_selected/expected human-full.txt human.txt
 golden fixtures/python_pytest_oracle_shapes/expected human.txt
 golden fixtures/python_pytest_raises/expected human.txt
 golden fixtures/python_raises_bare_owner_outside_body_no_credit/expected human-full.txt human.txt
