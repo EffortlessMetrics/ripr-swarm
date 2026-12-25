@@ -518,6 +518,7 @@ fn load_for_root_with_keys(
         .map_err(|err| {
             ConfigLoadFailure::Read(config_load_parse_error_for_host(&path, &err, cfg!(windows)))
         })?;
+    config.anchor_overrides_at(root);
     config.verification_contract_decision = Some(
         verification_contract::compile_repository_verification_contract(
             verification_contract::VerificationContractCompileInput {
@@ -1988,6 +1989,7 @@ fn parse_overrides(
             oracles,
             resolved_path_glob: None,
             nested_package_dirs: Vec::new(),
+            anchor_roots: Vec::new(),
         });
     }
     Ok(parsed)
