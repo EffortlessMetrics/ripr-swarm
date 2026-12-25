@@ -1707,7 +1707,29 @@ impl ClassifiedProbeEvidence {
                 Some(PropagationWitnessDiagnostic::Valid(witness))
                     if witness.limitations.iter().any(|limit| limit == "result_map_callback_payload")
             );
+        // #17829: a loop over a literal range runs, but a call that reads its
+        // variable observes the change only where the two versions differ.
+        let range_input_baseline = std::cell::OnceCell::new();
+        let range_input_may_pin = |test: &TestSummary, assertion: &OracleFact| {
+            let baseline = range_input_baseline.get_or_init(|| {
+                let old = context.owner_sole_change.as_deref()?;
+                let owner = context.owner_fn?;
+                let changed = context.probe.location.line.checked_sub(owner.start_line)?;
+                let mut lines: Vec<&str> = owner.body.lines().collect();
+                *lines.get_mut(changed)? = old;
+                Some(lines.join("\n"))
+            });
+            crate::analysis::test_grip_evidence::literal_range_call_may_pin(
+                context.owner_fn,
+                baseline.as_deref(),
+                test,
+                assertion,
+            )
+        };
         let direct_owner_pin_admits = |test: &TestSummary, assertion: &OracleFact| {
+            if !range_input_may_pin(test, assertion) {
+                return false;
+            }
             owner_return_pin.as_ref().is_some_and(|pin| {
                 pin.admits(
                     test,
@@ -1761,6 +1783,9 @@ impl ClassifiedProbeEvidence {
                 .collect()
         };
         let owner_pin_admits = |test: &TestSummary, assertion: &OracleFact| {
+            if !range_input_may_pin(test, assertion) {
+                return false;
+            }
             // Refuses every owner-pin route, not only token overlap: none of them
             // observes the written output without an admitted display pin.
             if fmt_write_tail && !fmt_literal_edit {
@@ -2059,7 +2084,8 @@ impl ClassifiedProbeEvidence {
                     })
         };
         let owner_return_pin_admits = |test: &TestSummary, assertion: &OracleFact| {
-            owner_pin_admits(test, assertion) || inline_arm_reached_pin(test, assertion)
+            owner_pin_admits(test, assertion)
+                || range_input_may_pin(test, assertion) && inline_arm_reached_pin(test, assertion)
         };
         // #18663: only a workspace the index read completely, and an owner
         // whose sole change is a plain `return Err(..)` line, can name the
