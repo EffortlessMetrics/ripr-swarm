@@ -56,6 +56,7 @@ pub(crate) enum Product {
     ScalarReturnExits,
     ReturnsLeaveTheFunction,
     ModuleStaticsByFn,
+    LocalAssertionPins,
     /// Not a syntax product: the workspace `cargo metadata` probe, keyed by
     /// the workspace root (#18102).
     CargoMetadataProbe,
@@ -94,6 +95,7 @@ impl Product {
             Self::ScalarReturnExits => "scalar_return_exits",
             Self::ReturnsLeaveTheFunction => "returns_leave_the_function",
             Self::ModuleStaticsByFn => "module_statics_by_fn",
+            Self::LocalAssertionPins => "local_assertion_pins",
             Self::CargoMetadataProbe => "cargo_metadata_probe",
         }
     }

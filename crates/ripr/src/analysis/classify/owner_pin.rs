@@ -4817,10 +4817,8 @@ impl AssertionRefusal {
             return None;
         }
         let facts = index.files().get(&test.file)?;
-        let pins = owner_pin_assertions(
-            &expanded_assertion_view(&facts.source, facts.tests.iter()),
-            &assertion_context_macros(),
-        );
+        let pins =
+            local_assertion_pins(&expanded_assertion_view(&facts.source, facts.tests.iter()));
         Some(
             test.assertions
                 .iter()
@@ -12439,6 +12437,24 @@ fn assertion_context_macros() -> Vec<&'static str> {
         .copied()
         .chain(["json"])
         .collect()
+}
+
+#[cfg(test)]
+thread_local! {
+    // Test witness: files this thread read for [`local_assertion_pins`].
+    static LOCAL_PIN_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Every assertion of `view`, admitted or refused from the file's own text.
+/// Each test of a file whose declaration was refused asks for its own few
+/// assertions, and answering reads the whole file, so one run reads it once.
+fn local_assertion_pins(view: &str) -> std::rc::Rc<OwnerPinAssertions> {
+    use crate::analysis::syntax::run_memo;
+    run_memo::memoize(run_memo::Product::LocalAssertionPins, 0, view, || {
+        #[cfg(test)]
+        LOCAL_PIN_READS.with(|count| count.set(count.get() + 1));
+        std::rc::Rc::new(owner_pin_assertions(view, &assertion_context_macros()))
+    })
 }
 
 /// Whether a macro named `name` neither returns nor binds a name, whatever
@@ -23435,3 +23451,6 @@ fn body_has_no_early_exit(body: &str) -> bool {
             .iter()
             .all(|word| whole_word_offsets(&masked, word).is_empty())
 }
+
+#[cfg(test)]
+mod local_assertion_pins_tests;

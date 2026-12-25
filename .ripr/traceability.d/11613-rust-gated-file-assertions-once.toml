@@ -1,0 +1,13 @@
+# The tests of a gated Rust file share one reading of its assertions (#11613).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/classify/owner_pin/local_assertion_pins_tests.rs::the_tests_of_a_file_share_one_reading_of_its_assertions",
+  "crates/ripr/src/analysis/syntax/owner_pin/exiting_import_reads_tests.rs::a_modules_imports_are_read_once_for_all_its_assertions",
+  "crates/ripr/src/analysis/syntax/owner_pin/exiting_import_reads_tests.rs::sibling_modules_keep_their_own_exiting_helpers",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+  "crates/ripr/src/analysis/syntax/owner_pin.rs",
+  "crates/ripr/src/analysis/syntax/run_memo.rs",
+]

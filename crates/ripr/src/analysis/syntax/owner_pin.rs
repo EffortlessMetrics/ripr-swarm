@@ -7078,7 +7078,18 @@ struct StdProcessNames {
 /// test merely exercises (the owner, whose own error path may exit) is not a
 /// helper the test calls to stop, so only the scope of the test function
 /// itself, and the scopes inside it, are read from it (#19523).
-type ExitingFunctions = std::rc::Rc<std::collections::HashMap<SyntaxNode, BTreeSet<String>>>;
+type ExitingFunctions = std::rc::Rc<ExitingScopes>;
+
+/// The scopes of one parse tree behind [`ExitingFunctions`].
+#[derive(Default)]
+struct ExitingScopes {
+    declared: std::collections::HashMap<SyntaxNode, BTreeSet<String>>,
+    /// What [`helpers_seen_from`] found per module. The answer depends on the
+    /// module and `declared` alone, yet every assertion of every test in the
+    /// module asks for it, and finding it reads all the module's imports.
+    seen_from:
+        std::cell::RefCell<std::collections::HashMap<SyntaxNode, std::rc::Rc<BTreeSet<String>>>>,
+}
 
 /// The names `test` can call that reach a process exit: the helpers declared
 /// beside it in its own module or file, those declared inside its body, and
@@ -7087,15 +7098,42 @@ type ExitingFunctions = std::rc::Rc<std::collections::HashMap<SyntaxNode, BTreeS
 fn exiting_helpers_of(exiting: &ExitingFunctions, test: &SyntaxNode) -> BTreeSet<String> {
     let beside = test.parent();
     let mut names: BTreeSet<String> = exiting
+        .declared
         .iter()
         .filter(|(scope, _)| scope.ancestors().any(|node| node == *test))
         .flat_map(|(_, names)| names.iter().cloned())
         .collect();
     if let Some(module) = beside {
-        names.extend(scope_names(exiting, &module));
-        names.extend(imported_exiting_helpers(exiting, &module, 0));
+        names.extend(helpers_seen_from(exiting, &module).iter().cloned());
     }
     with_pointer_aliases(&mut names, test);
+    names
+}
+
+#[cfg(test)]
+thread_local! {
+    // Test witness: modules whose imports this thread read for exiting helpers.
+    static EXITING_IMPORT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The exiting helpers a function directly in `module` can name: those the
+/// module declares and those it imports. Read once per module.
+fn helpers_seen_from(
+    exiting: &ExitingFunctions,
+    module: &SyntaxNode,
+) -> std::rc::Rc<BTreeSet<String>> {
+    if let Some(known) = exiting.seen_from.borrow().get(module) {
+        return known.clone();
+    }
+    #[cfg(test)]
+    EXITING_IMPORT_READS.with(|count| count.set(count.get() + 1));
+    let mut names = scope_names(exiting, module);
+    names.extend(imported_exiting_helpers(exiting, module, 0));
+    let names = std::rc::Rc::new(names);
+    exiting
+        .seen_from
+        .borrow_mut()
+        .insert(module.clone(), names.clone());
     names
 }
 
@@ -7103,8 +7141,8 @@ fn exiting_helpers_of(exiting: &ExitingFunctions, test: &SyntaxNode) -> BTreeSet
 /// one of its modules or inherent `impl` blocks declares, by the path a call
 /// spells from `scope` (`m::f`, `H::f`, `m::n::f`).
 fn scope_names(exiting: &ExitingFunctions, scope: &SyntaxNode) -> BTreeSet<String> {
-    let mut names: BTreeSet<String> = exiting.get(scope).cloned().unwrap_or_default();
-    for (inner, declared) in exiting.iter() {
+    let mut names: BTreeSet<String> = exiting.declared.get(scope).cloned().unwrap_or_default();
+    for (inner, declared) in &exiting.declared {
         if let Some(path) = path_below(inner, scope) {
             names.extend(declared.iter().map(|name| format!("{path}::{name}")));
         }
@@ -7716,7 +7754,10 @@ impl StdProcessNames {
                 break;
             }
         }
-        std::rc::Rc::new(exiting)
+        std::rc::Rc::new(ExitingScopes {
+            declared: exiting,
+            seen_from: std::cell::RefCell::default(),
+        })
     }
 
     /// #19988: whether `function`'s body calls a process exit or one of
@@ -13435,6 +13476,9 @@ mod skipping_table_tests;
 
 #[cfg(test)]
 mod process_names_scan_tests;
+
+#[cfg(test)]
+mod exiting_import_reads_tests;
 
 #[cfg(test)]
 mod default_feature_gate_tests;
