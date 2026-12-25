@@ -259,6 +259,23 @@ impl HumanTriageState {
 /// establish (#15336).
 const UNCONFIRMED_REACH_TOP_GAP_LABEL: &str = "a possible test gap (test reach not confirmed)";
 
+/// The plain `State:` words for a preview finding that ripr could not decide:
+/// the answer a Rust finding of these classes gets, then the preview note
+/// (#21212). "Advisory" alone did not say that there is no verdict.
+const UNDECIDED_PREVIEW_LABEL: &str = "ripr cannot tell from reading the code whether tests would notice this (preview language, advisory only)";
+
+fn leads_with_undecided_preview(triage: &HumanTriage<'_>) -> bool {
+    triage.state == HumanTriageState::PreviewLimited
+        && triage.selected.is_some_and(|finding| {
+            matches!(
+                finding.class,
+                ExposureClass::StaticUnknown
+                    | ExposureClass::InfectionUnknown
+                    | ExposureClass::PropagationUnknown
+            )
+        })
+}
+
 pub(crate) fn select_human_triage<'a>(
     output: &'a CheckOutput,
     config: &RiprConfig,
@@ -552,6 +569,8 @@ pub(crate) fn render_human_triage(
             // is a possible gap. The `top_gap` state id and the canonical
             // next action are unchanged; only the words are.
             UNCONFIRMED_REACH_TOP_GAP_LABEL
+        } else if leads_with_undecided_preview(triage) {
+            UNDECIDED_PREVIEW_LABEL
         } else {
             triage.state.plain_label()
         }

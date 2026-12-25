@@ -26,6 +26,7 @@ mod observation_tail_return;
 mod preparation;
 mod shared_lines;
 mod transitional;
+mod undecided_preview_state;
 mod wording_migrations;
 
 /// Result of a single fixture run: violation lines + optional run output.

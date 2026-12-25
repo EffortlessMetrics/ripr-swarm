@@ -1,0 +1,6 @@
+# Registers the undecided preview State line (#21212) under RIPR-SPEC-0122.
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/src/output/human/tests.rs::an_undecided_preview_finding_says_ripr_cannot_tell",
+]

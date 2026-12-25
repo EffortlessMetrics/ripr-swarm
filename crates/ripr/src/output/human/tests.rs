@@ -5163,6 +5163,37 @@ fn preview_limited_safe_action_uses_closed_packet_line_without_static_limit_kind
 // #4216 row 1: a Python preview finding that no test reaches has no
 // repair card and no test to strengthen; the safe action says so and
 // names the manual step, never "complete the missing fields".
+/// #21212: a preview finding of an unknown class says that ripr could not
+/// decide, as a Rust one does. A decided preview finding keeps the short note.
+#[test]
+fn an_undecided_preview_finding_says_ripr_cannot_tell() {
+    let undecided = "  State: ripr cannot tell from reading the code whether tests would notice this (preview language, advisory only)\n";
+    let decided = "  State: preview language, advisory only\n";
+    for language in [
+        LanguageId::Python,
+        LanguageId::TypeScript,
+        LanguageId::JavaScript,
+    ] {
+        for (class, state) in [
+            (ExposureClass::StaticUnknown, undecided),
+            (ExposureClass::InfectionUnknown, undecided),
+            (ExposureClass::PropagationUnknown, undecided),
+            (ExposureClass::WeaklyExposed, decided),
+            (ExposureClass::ReachableUnrevealed, decided),
+            (ExposureClass::NoStaticPath, decided),
+        ] {
+            let mut finding = typescript_preview_finding(false);
+            finding.language = Some(language);
+            finding.class = class.clone();
+            let rendered = render(&single_finding_output(finding));
+            assert!(
+                rendered.contains(state),
+                "{language:?} {class:?}: {rendered}"
+            );
+        }
+    }
+}
+
 #[test]
 fn preview_limited_python_no_static_path_names_untested_code() {
     let mut finding = unknown_finding();
