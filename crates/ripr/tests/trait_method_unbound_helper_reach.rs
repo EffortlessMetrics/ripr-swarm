@@ -132,7 +132,7 @@ fn expect_no_path(name: &str, callers: &str, other: &str) -> Result<(), String> 
 
 fn from_str(body: &str) -> String {
     format!(
-        "impl std::str::FromStr for D {{\n    type Err = ();\n    fn from_str(s: &str) -> Result<D, ()> {{\n{body}\n        Ok(d)\n    }}\n}}\n"
+        "impl std::str::FromStr for D {{\n    type Err = ();\n    fn from_str(s: &str) -> Result<D, ()> {{\n{body}\n        Ok(d)\n    }}\n}}\n\nfn read(s: &str) -> Result<D, ()> {{\n    if s == \"never\" {{\n        return Err(());\n    }}\n    Ok(D {{ day: s.len() as u8 }})\n}}\n"
     )
 }
 
@@ -150,6 +150,10 @@ fn a_helper_a_standard_trait_method_calls_on_a_local_value_is_undecided() -> Res
         (
             "the Self path",
             "        let d = D { day: s.len() as u8 };\n        if !Self::is_valid(&d) {\n            return Err(());\n        }",
+        ),
+        (
+            "a local only the return type names",
+            "        let d = read(s).or_else(|_| read(s))?;\n        if !d.is_valid() {\n            return Err(());\n        }",
         ),
     ] {
         expect_undecided(name, &from_str(body), "", "from_str")?;
@@ -179,6 +183,14 @@ fn a_helper_no_standard_trait_method_is_shown_to_call_keeps_no_path() -> Result<
     expect_no_path(
         "a receiver of an unknown type",
         "impl std::str::FromStr for D {\n    type Err = ();\n    fn from_str(s: &str) -> Result<D, ()> {\n        let checked = foreign::check(s);\n        if !checked.is_valid() {\n            return Err(());\n        }\n        Ok(D { day: 1 })\n    }\n}\n",
+        "",
+    )?;
+    // The returned value is another local of the same name.
+    expect_no_path(
+        "a receiver shadowed before the return",
+        &from_str(
+            "        let d = foreign::check(s);\n        if !d.is_valid() {\n            return Err(());\n        }\n        let d = read(s)?;",
+        ),
         "",
     )?;
     // A second production `is_valid` leaves the name without one callee.

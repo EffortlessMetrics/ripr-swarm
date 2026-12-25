@@ -17,7 +17,7 @@ use crate::analysis::facts::TestFact;
 /// it: a call site the chain itself would bind ([`call_sites`]), a call
 /// spelled through the owner's type (`D::is_valid(&d)`, or `Self::` inside an
 /// impl of that type), or `value.owner(..)` on a receiver the caller's own
-/// body types as the owner's impl type. A name that is not unique in the
+/// body types as the owner's impl type, or returns as one. A name that is not unique in the
 /// production index, and a receiver of another or an unknown type, name no
 /// caller.
 pub(in crate::analysis::classify) fn established_callers<'a>(
@@ -32,7 +32,8 @@ pub(in crate::analysis::classify) fn established_callers<'a>(
         .filter(|caller| {
             !caller.source_role.is_evidence_role()
                 && (call_sites(caller, &owner.name, index).is_some()
-                    || calls_through_typed_value(caller, owner, index))
+                    || calls_through_typed_value(caller, owner, index)
+                    || calls_on_the_returned_local(caller, owner, index))
         })
         .collect()
 }
@@ -76,4 +77,88 @@ fn calls_through_typed_value(
                     true,
                 )
         })
+}
+
+/// httpdate's `from_str` binds `let date = parse(x).or_else(..)?;`, calls
+/// `date.is_valid()` and returns `Ok(date)` as `Result<HttpDate, Error>`. No
+/// binding spells the type, but the return type fixes it: the tail returns the
+/// one local of that name, so the receiver is the owner's impl type.
+fn calls_on_the_returned_local(
+    caller: &FunctionSummary,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> bool {
+    use ra_ap_syntax::ast::{self, AstNode, HasArgList, HasGenericArgs, HasName};
+
+    let named_type = |ty: ast::Type| match ty {
+        ast::Type::PathType(path) => path.path()?.segment(),
+        _ => None,
+    };
+    let returned_type = |declaration: &ast::Fn| {
+        let segment = named_type(declaration.ret_type()?.ty()?)?;
+        let name = segment.name_ref()?.text().to_string();
+        if name != "Result" && name != "Option" {
+            return Some((None, name));
+        }
+        let payload =
+            segment
+                .generic_arg_list()?
+                .generic_args()
+                .find_map(|argument| match argument {
+                    ast::GenericArg::TypeArg(argument) => argument.ty(),
+                    _ => None,
+                })?;
+        let constructor = if name == "Result" { "Ok" } else { "Some" };
+        let payload = named_type(payload)?.name_ref()?.text().to_string();
+        Some((Some(constructor), payload))
+    };
+    let returned_local = |body: &ast::BlockExpr, constructor: Option<&str>| {
+        let tail = body.tail_expr()?;
+        let local = match (constructor, tail) {
+            (None, local) => local,
+            (Some(constructor), ast::Expr::CallExpr(call)) => {
+                if call.expr()?.syntax().text() != constructor {
+                    return None;
+                }
+                call.arg_list()?.args().next()?
+            }
+            _ => return None,
+        };
+        match local {
+            ast::Expr::PathExpr(path) => {
+                Some(path.path()?.as_single_name_ref()?.text().to_string())
+            }
+            _ => None,
+        }
+    };
+    let established = || {
+        let owner_type = impl_self_type(owner)?;
+        let declaration = super::super::transitive_reach::indexed_declaration(index, caller)?;
+        let (constructor, returned) = returned_type(&declaration)?;
+        let is_owner_type = returned == owner_type
+            || (returned == "Self" && impl_self_type(caller).as_deref() == Some(&owner_type));
+        let body = declaration.body()?;
+        let local = returned_local(&body, constructor)?;
+        // One binding of the name anywhere in the function, parameters and
+        // closures included, so the receiver is the local the tail returns.
+        let bindings = declaration
+            .syntax()
+            .descendants()
+            .filter_map(ast::IdentPat::cast)
+            .filter(|binding| binding.name().is_some_and(|name| name.text() == local))
+            .count();
+        let called = body
+            .syntax()
+            .descendants()
+            .filter_map(ast::MethodCallExpr::cast)
+            .any(|call| {
+                call.name_ref()
+                    .is_some_and(|name| name.text() == owner.name)
+                    && call
+                        .receiver()
+                        .is_some_and(|receiver| receiver.syntax().text() == local.as_str())
+            });
+        Some(is_owner_type && bindings == 1 && called)
+    };
+    established().unwrap_or(false)
 }
