@@ -533,11 +533,42 @@ wrong credits.
    loop as a call in a statement before the assertion does, and a panic
    there fails the test. An alias of a process exit in a row is not
    recognised, as in a `let` initializer. Repeat arrays (`[r; n]`, whose
-   count may be zero), `vec![..]`, ranges, method chains and any other
+   count may be zero), `vec![..]`, method chains and any other
    iterable may be empty or hide their length and stay
    refused. A `break` or `continue` anywhere in the loop before the
-   assertion refuses it, as for `loop`. This admits the assertion's
+   assertion refuses it, as for `loop`.
+   Non-empty literal ranges (#17829): the loop's iterable may also be a
+   range written as two integer literals that holds at least one value,
+   `a..b` with `a < b` or `a..=b` with `a <= b` (`for base in 1..36`).
+   A bound may carry one leading `-` and a type suffix, and the whole range
+   one pair of parentheses. The range operators on integer literals always
+   build the core range types, so no item in scope changes the iteration.
+   An empty or reversed range (`0..0`, `5..3`), a missing bound, a bound
+   that is a name, a constant, a call or any other expression, a `char` or
+   float bound, an attribute on the loop or the range, and a range adapter
+   (`(0..n).rev()`, `.step_by(..)`) stay refused. The loop's names are
+   never constant rows: ripr does not enumerate the range, so an expected
+   operand naming the loop variable or a `let` in the body is refused as
+   for rows that are not constant. For the same reason such a name confirms
+   nothing by its spelling: with `let ages = vec![40; n];` inside
+   `for n in 1..10`, the test's `ages` is not the `ages` of a changed
+   `ages.iter()..` in the owner, so a changed-expression word equal to a name
+   bound by the loop or inside its body is left out of the token match for
+   that test. This admits the assertion's
    execution only; every other rule still applies to it.
+   An operand varies when it reads the loop variable, a name the body binds
+   from it, a `mut` local that outlives an iteration, or one written beside
+   such a name. The owner pin admits a varying operand only for an
+   `assert_eq!` on one direct owner call whose arguments fold from the loop
+   variables, and only when at some value of the ranges the owner folds to
+   different results before and after its one changed line. So
+   `for x in 0..2 { assert_eq!(half(x), 0) }` pins nothing for `x / 2` to
+   `x / 3`, and `for x in 4..5 { assert_eq!(half(x), 1) }` does. An unread
+   argument, a rebound loop variable, or a `break`, `continue`, `return` or
+   `?` in the body gives no value. No shared name confirms a varying operand,
+   and no other route confirms it except for a deleted call, which is noticed
+   whatever value it would have written. A helper called with a varying
+   argument lends no input.
    Literal-row honesty (#19523): a nested block (a `for` row body, an `if` arm,
    an inner block) refuses every invocation it encloses when it declares an
    item able to rebind the invoked callee: a glob `use`, or a `use`, `fn`,
@@ -4991,10 +5022,32 @@ assertions. This repair shares the existing callback without that larger migrati
     argument block (`exit({ assert_eq!(over(10), true); 0 })`) is read as
     exiting before them; and generic impls (`impl H<u8>` and `impl H<u16>`)
     share one `H::f` name, so a quiet one is read as exiting when the other
-    exits.
+    exits. Rows whose argument takes one more step are read the same way
+    (#20229). Given `fn cut(x: u32) -> u32 { x / 3 }` changed from `x / 2`,
+    none of these reads `exposed`: `for x in [0, 1] { for _ in [0, 1, 2] {
+    assert_eq!(cut(x), 0); } }` (an unlabeled `for _` over a non-empty
+    array of literals binds nothing and runs at least once for every row),
+    `for x in [0, 8] { assert_eq!(cut(x % 2), 0); }` (the column once,
+    among plain decimal integers, parentheses and `+ - * / %`, over rows
+    that are plain decimal integers), `for x in [0, 8] { let x = 1;
+    assert_eq!(cut(x), 0); }` and `for x in [0, 1] { let p = (x, 9);
+    assert_eq!(cut(p.0), 0); }` (a plain name or one tuple field of it,
+    spelled once outside its bindings, whose last binding is an immutable
+    `let` without attribute or `else` in a block still open at the call,
+    holding a plain decimal integer or a single name). The same forms with
+    a row that separates the versions (`cut(x % 2 + 6)` pinned to `3`,
+    `let x = 6;` pinned to `3`) stay `exposed`, and a step outside these
+    forms (an inner loop that binds a name or whose array holds an
+    attribute, the column twice, a `let mut`, a second use of the local, a
+    later binding of its name, any `use` inside the test function) keeps
+    the reading it had.
 
 ## Test Mapping
 
+- Row arguments one step from the column (#20229):
+  `crates/ripr/tests/array_row_argument_step.rs` (the rows that agree, the
+  rows that separate the versions, and the steps the reading does not
+  follow).
 - Literal-row honesty (#19523): `crates/ripr/tests/literal_row_honesty.rs`
   (one refusal case per shape above and the controls that stay `exposed`,
   each checked against a compiled run of the changed and the original owner)
