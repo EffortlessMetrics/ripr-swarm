@@ -2535,6 +2535,13 @@ pub(crate) fn ts_mask_literals_and_comments(text: &str) -> String {
     )
 }
 
+/// [`ts_mask_literals_and_comments`] with one space per masked byte rather
+/// than per character, so an offset found in the mask is the same place in
+/// `text` even past a masked `'日'`.
+fn ts_mask_keeping_byte_offsets(text: &str) -> String {
+    super::module_value_reads::byte_preserving_mask(text, &ts_mask_literals_and_comments(text))
+}
+
 /// Preserve the parser's syntax kind: identical bytes can mean JSX code in
 /// `.tsx` and a type assertion followed by a regex literal in `.ts`.
 pub(crate) fn ts_mask_literals_and_comments_for_source_type(
@@ -3862,8 +3869,8 @@ fn ts_decode_simple_escapes(inner: &str) -> String {
 /// expression before a changed operator or `.trim()`).
 fn ts_input_class_target(text: &str, owner: &TypeScriptOwner) -> Option<TsInputClassTarget> {
     // Find the cut on the masked text so punctuation inside literals or
-    // comments cannot become the cut point; indices are length-preserving.
-    let masked = ts_mask_literals_and_comments(text);
+    // comments cannot become the cut point.
+    let masked = ts_mask_keeping_byte_offsets(text);
     let cut = masked.rfind(['(', ',', ';']).map_or(0, |at| at + 1);
     let mut tail = text[cut..].trim();
     for keyword in ["return ", "await ", "typeof ", "yield "] {
@@ -4662,7 +4669,7 @@ fn ts_destructured_default_change(
     let parse = |line: &str| -> Option<(usize, usize, Vec<String>)> {
         // Brace matching on the masked line: braces inside literals or
         // comments (e.g. a `"}"` default) must not move the close.
-        let masked = ts_mask_literals_and_comments(line);
+        let masked = ts_mask_keeping_byte_offsets(line);
         let open = masked.find('{')?;
         let mut depth = 0usize;
         let mut close = None;
@@ -17335,7 +17342,7 @@ fn ts_changed_whole_return_expressions(
         let text = text.trim();
         let text = text.strip_suffix(';').unwrap_or(text).trim_end();
         let expression = if changed == 0 {
-            let masked = ts_mask_literals_and_comments(text);
+            let masked = ts_mask_keeping_byte_offsets(text);
             let at = masked.find("=>")?;
             text.get(at + 2..)?.trim()
         } else {

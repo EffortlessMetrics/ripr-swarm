@@ -12829,6 +12829,63 @@ fn ts_input_class_dropped_trim_without_padded_input_downgrades() -> Result<(), S
     Ok(())
 }
 
+/// The literal mask writes one space per character, so a multi-byte
+/// character in a string moved every later offset: `日本` on the changed
+/// line stopped the TypeScript analysis or read the wrong operand. The same
+/// change must read the same with either text.
+#[test]
+fn ts_input_class_reads_past_non_ascii_text_on_the_changed_line() -> Result<(), String> {
+    let class = |owner_line: &str, old: &str, new: &str, call: &str| {
+        let owner_src = format!("{owner_line}\n{new}\n}}\n");
+        let test_src = format!(
+            "import {{ f }} from \"./owner\";\ntest(\"t\", () => {{ expect({call}).toBe(\"x\"); }});\n"
+        );
+        let owners = extract_owners(Path::new("owner.ts"), &owner_src);
+        let tests = extract_tests(Path::new("owner.test.ts"), &test_src);
+        classify_change_with_alias_state(
+            Path::new("owner.ts"),
+            2,
+            new,
+            Some(old),
+            &owners,
+            &tests,
+            None,
+            &ReExportIndex::empty(),
+            None,
+            None,
+        )
+        .map(|finding| finding.class)
+        .ok_or_else(|| format!("expected a finding for {new}"))
+    };
+    for label in ["ab", "日本", "é", "👩‍👧"] {
+        let nullish = class(
+            "export function f(delimiter?: string): string {",
+            &format!("  return join(\"{label}\", delimiter ?? \" \");"),
+            &format!("  return join(\"{label}\", delimiter || \" \");"),
+            "f(\"-\")",
+        )?;
+        assert!(
+            matches!(nullish, ExposureClass::WeaklyExposed),
+            "`??` to `||` after \"{label}\" got {nullish:?}"
+        );
+        let destructured = class(
+            "export function f(options: Options): string {",
+            &format!(
+                "  const {{ mode = \"{label}\", size = 1 }} = options; return show(mode, size);"
+            ),
+            &format!(
+                "  const {{ mode = \"{label}\", size = 2 }} = options; return show(mode, size);"
+            ),
+            "f({ mode: \"m\", size: 5 })",
+        )?;
+        assert!(
+            matches!(destructured, ExposureClass::WeaklyExposed),
+            "a default after \"{label}\" got {destructured:?}"
+        );
+    }
+    Ok(())
+}
+
 /// #15285 control: a padded input discriminates a dropped `.trim()`.
 #[test]
 fn ts_input_class_dropped_trim_with_padded_input_stays_exposed() -> Result<(), String> {
