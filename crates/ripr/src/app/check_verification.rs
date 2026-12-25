@@ -338,14 +338,21 @@ impl CheckOutput {
     }
 
     /// Whether an untracked routed path belongs to a language this run
-    /// enabled. An agent's new file stays untracked until `git add -N`, so it
-    /// is exactly the edit a working-tree diff would silently miss; a stray
-    /// untracked file in a disabled language would not be analyzed even if
-    /// staged, so it does not block completion. The enabled set is the one
-    /// the producer recorded for this run
-    /// (`AnalysisOutcome::check_findings_inputs.languages`); when it is
-    /// unknown, every untracked routed path refuses (fail closed).
+    /// enabled; see [`Self::untracked_enabled_language_source`].
     fn untracked_enabled_language_source_present(&self) -> bool {
+        self.untracked_enabled_language_source().next().is_some()
+    }
+
+    /// The untracked routed paths in a language this run enabled: the fact
+    /// behind [`VerificationRefusal::UntrackedSourceExcluded`], for surfaces
+    /// that also name the files (#20830). An agent's new file stays untracked
+    /// until `git add -N`, so it is exactly the edit a working-tree diff would
+    /// silently miss; a stray untracked file in a disabled language would not
+    /// be analyzed even if staged, so it does not block completion. The
+    /// enabled set is the one the producer recorded for this run
+    /// (`AnalysisOutcome::check_findings_inputs.languages`); when it is
+    /// unknown, every untracked routed path counts (fail closed).
+    pub(crate) fn untracked_enabled_language_source(&self) -> impl Iterator<Item = &str> {
         let enabled = self
             .analysis_outcome
             .as_ref()
@@ -353,11 +360,12 @@ impl CheckOutput {
             .map(|inputs| inputs.languages.as_slice());
         self.untracked_working_tree_source_paths
             .iter()
-            .any(|path| match enabled {
+            .filter(move |path| match enabled {
                 None => true,
                 Some(enabled) => crate::analysis::language::route(std::path::Path::new(path))
                     .is_some_and(|language| enabled.contains(&language)),
             })
+            .map(String::as_str)
     }
 }
 

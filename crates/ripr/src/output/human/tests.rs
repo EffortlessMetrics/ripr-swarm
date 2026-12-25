@@ -4143,6 +4143,27 @@ fn header_names_untracked_files_left_out_of_a_committed_history_run() {
     );
 }
 
+/// #20830: a path that reads as an option is separated, and a long list is
+/// not spelled out on the closing line.
+#[test]
+fn closing_line_over_untracked_source_bounds_and_separates_the_paths() {
+    let mut output = empty_live_output(false);
+    output.root = std::path::PathBuf::from(".");
+    output.untracked_working_tree_source_paths = vec!["-x.rs".to_string()];
+    let rendered = render(&output);
+    assert!(
+        rendered.contains("Run `git add -N -- -x.rs`, then re-run `ripr check`."),
+        "{rendered}"
+    );
+
+    output.untracked_working_tree_source_paths = (1..=11).map(|n| format!("t{n}.rs")).collect();
+    let rendered = render(&output);
+    assert!(
+        rendered.contains("Run `git add -N <paths>` for all 11 untracked files"),
+        "{rendered}"
+    );
+}
+
 /// RIPR-SPEC-0116: an empty working-tree read names the
 /// merge-base-to-working-tree diff, not `main...HEAD`, never offers
 /// `--worktree` (already in effect), and names untracked routed files the

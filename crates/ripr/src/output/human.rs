@@ -79,8 +79,7 @@ fn unanalyzed_working_tree_note(output: &CheckOutput) -> String {
 fn has_untracked_header(output: &CheckOutput) -> bool {
     output.analyzed_revisions.is_some()
         && !output.untracked_working_tree_source_paths.is_empty()
-        && (output.unanalyzed_working_tree
-            || crate::output::analyzed_revisions::is_working_tree_read(output))
+        && crate::output::analyzed_revisions::untracked_is_relevant(output)
 }
 
 /// The bounded empty-scope action can own the remedy instead of the header.
@@ -409,10 +408,87 @@ fn no_behavior_base_hint(output: &CheckOutput) -> String {
     )
 }
 
-/// The empty-findings headline. An incomplete analysis checked less than it
-/// was asked to, so claiming it "checked no changed behavior" would contradict
-/// the `Analysis outcome` disclosure printed just above it.
+const NO_CHANGED_BEHAVIOR: &str = "No findings: ripr checked no changed behavior.\n";
+
+/// The empty-findings closing line. When the shared verification owner refuses
+/// completion over untracked source (the fact `--format agent` stops on), the
+/// line says the result is not clean and names the repair (#20830).
 fn no_findings_line(output: &CheckOutput) -> std::borrow::Cow<'static, str> {
+    let scope = no_findings_scope_line(output);
+    let Some(repair) = untracked_closing_repair(output) else {
+        return scope;
+    };
+    let line = if scope == NO_CHANGED_BEHAVIOR {
+        format!(
+            "No findings reported: untracked source was not analyzed, so this is not a clean result. {repair}\n"
+        )
+    } else {
+        format!(
+            "{} Untracked source was not analyzed, so this is not a clean result. {repair}\n",
+            scope.trim_end()
+        )
+    };
+    std::borrow::Cow::Owned(line)
+}
+
+/// The command that brings the left-out untracked source into the diff, or
+/// `None` when no untracked source blocks a clean claim. The rerun matches
+/// [`untracked_repair`]; a `--root` other than `.` is bound on both commands.
+fn untracked_closing_repair(output: &CheckOutput) -> Option<String> {
+    use crate::agent::loop_commands::shell_arg;
+    use crate::app::check_verification::VerificationRefusal::UntrackedSourceExcluded;
+    /// Beyond this many files the closing line stops spelling each one.
+    const SPELLED_PATHS: usize = 10;
+    if !crate::output::analyzed_revisions::untracked_is_relevant(output)
+        || !output
+            .verification()
+            .refusals
+            .contains(&UntrackedSourceExcluded)
+    {
+        return None;
+    }
+    let paths = output
+        .untracked_enabled_language_source()
+        .collect::<Vec<_>>();
+    let (git, mut rerun) = if output.root == Path::new(".") {
+        ("git".to_string(), "ripr check".to_string())
+    } else {
+        let root = shell_arg(&crate::output::path::human_path(&output.root));
+        (
+            format!("git -C {root}"),
+            format!("ripr check --root {root}"),
+        )
+    };
+    if !crate::output::analyzed_revisions::is_working_tree_read(output) {
+        rerun.push_str(" --worktree");
+    }
+    let add = if paths.len() > SPELLED_PATHS {
+        format!(
+            "Run `{git} add -N <paths>` for all {} untracked files (`--json` lists them in `untracked_working_tree_source_paths`)",
+            paths.len()
+        )
+    } else {
+        // A leading `-` would read as an option.
+        let separator = if paths.iter().any(|path| path.starts_with('-')) {
+            "-- "
+        } else {
+            ""
+        };
+        let files = paths
+            .iter()
+            .map(|path| shell_arg(path))
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!("Run `{git} add -N {separator}{files}`")
+    };
+    Some(format!("{add}, then re-run `{rerun}`."))
+}
+
+/// What the run examined when it has no findings. An incomplete analysis
+/// checked less than it was asked to, so claiming it "checked no changed
+/// behavior" would contradict the `Analysis outcome` disclosure printed just
+/// above it.
+fn no_findings_scope_line(output: &CheckOutput) -> std::borrow::Cow<'static, str> {
     use std::borrow::Cow;
     match &output.analysis_outcome {
         Some(outcome) if !outcome.kind.is_complete() => Cow::Borrowed(
@@ -457,7 +533,7 @@ fn no_findings_line(output: &CheckOutput) -> std::borrow::Cow<'static, str> {
         _ if evidence_only_change(output) => Cow::Borrowed(
             "Nothing to check: every changed source file in scope is test code (test, bench or example files, inline test modules, or files outside a source layout), so ripr examined no production behavior.\n",
         ),
-        _ => Cow::Borrowed("No findings: ripr checked no changed behavior.\n"),
+        _ => Cow::Borrowed(NO_CHANGED_BEHAVIOR),
     }
 }
 
