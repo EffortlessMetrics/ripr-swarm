@@ -2438,6 +2438,11 @@ fn apply_rust_trait_value_limit(
     else {
         return false;
     };
+    // RIPR-SPEC-0240 names the same kind of test with more care and runs
+    // later; where it applies, it keeps the finding.
+    if classify::withhold_implicit_call_gap(&mut finding.clone(), index, None) {
+        return false;
+    }
     let own_reading: Vec<_> = finding
         .related_tests
         .iter()

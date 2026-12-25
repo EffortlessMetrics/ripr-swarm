@@ -200,3 +200,37 @@ fn a_test_named_like_the_method_counts_only_for_its_own_type() -> Result<(), Str
     assert!(!named(&own_type), "{own_type:?}");
     Ok(())
 }
+
+/// A type of the same name that another module or crate declares is another
+/// type, whether the test writes its path or imports it.
+#[test]
+fn only_the_owners_own_type_counts_when_a_test_names_it() -> Result<(), String> {
+    let other = "mod other {\n    pub struct Price(pub u32);\n    impl std::fmt::Display for Price {\n        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n            f.write_str(\"other\")\n        }\n    }\n}\n";
+    let prints = |value: &str| {
+        format!(
+            "#[test]\nfn prints() {{\n    let text = {value}(9).to_string();\n    assert!(!text.is_empty());\n}}\n"
+        )
+    };
+    for (name, test, expected) in [
+        ("own_path", prints("subject::Price"), true),
+        (
+            "own_import",
+            format!("use subject::Price;\n{}", prints("subject::Price")),
+            true,
+        ),
+        (
+            "other_path",
+            format!("{other}{}", prints("other::Price")),
+            false,
+        ),
+        (
+            "other_import",
+            format!("{other}use other::Price;\n{}", prints("Price")),
+            false,
+        ),
+    ] {
+        let findings = check(name, SHOWN, &test)?;
+        assert_eq!(named(&findings), expected, "{name}: {findings:?}");
+    }
+    Ok(())
+}

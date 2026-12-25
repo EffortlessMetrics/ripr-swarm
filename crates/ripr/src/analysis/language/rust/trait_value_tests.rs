@@ -13,6 +13,7 @@ use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionContainer, TestFact};
 use crate::analysis::rust_index::{self, FunctionSummary, RustIndex};
 use crate::domain::{Finding, RelatedTest, StaticLimitKind};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// A test that holds a value of the changed method's type.
@@ -78,7 +79,8 @@ impl Dispatch {
 /// returned.
 ///
 /// The test names the type, or calls a function whose every definition in the
-/// index returns it. A value bound with `let _ =` is dropped at once and is no
+/// index returns it. A type of the same name from another crate is a different
+/// type (see [`names_own_type`]). A value bound with `let _ =` is dropped at once and is no
 /// evidence.
 ///
 /// `owner_file` is the changed file as the probe spells it, from the analysis
@@ -105,12 +107,25 @@ pub(super) fn test_holding_the_value(
         return None;
     }
     let makers = functions_returning(index, self_type);
+    let own_crates = own_crate_names(index, owner_file);
+    let mut imports_another = BTreeMap::new();
     let holders: Vec<HeldValue> = index
         .tests()
         .iter()
         .filter(|test| !is_ignored(test) && packages.same_known_package(owner_file, &test.file))
         .filter_map(|test| {
-            let maker = value_source(test, self_type, &makers, dispatch)?;
+            let maker = value_source(test, self_type, &makers, dispatch, &own_crates)?;
+            if maker.is_none()
+                && *imports_another
+                    .entry(test.file.as_path())
+                    .or_insert_with(|| {
+                        index.files().get(&test.file).is_some_and(|facts| {
+                            imports_from_another_crate(&facts.source, self_type, &own_crates)
+                        })
+                    })
+            {
+                return None;
+            }
             Some(HeldValue {
                 test: test.name.clone(),
                 file: test.file.clone(),
@@ -183,6 +198,7 @@ fn value_source(
     self_type: &str,
     makers: &[&str],
     dispatch: Dispatch,
+    own_crates: &[String],
 ) -> Option<Option<String>> {
     let maker = test
         .calls
@@ -200,7 +216,68 @@ fn value_source(
     if maker.is_some() {
         return Some(maker);
     }
-    contains_as_whole_word(&code, self_type).then_some(None)
+    names_own_type(&code, self_type, own_crates).then_some(None)
+}
+
+/// The first path segments that stay in the owner's own package.
+fn own_crate_names(index: &RustIndex, owner_file: &Path) -> Vec<String> {
+    let package_directory = owner_file
+        .ancestors()
+        .find(|directory| directory.ends_with("src"))
+        .and_then(Path::parent)
+        .and_then(Path::file_name)
+        .map(|name| name.to_string_lossy().replace('-', "_"));
+    ["crate", "self", "super"]
+        .into_iter()
+        .map(str::to_string)
+        .chain(index.root_library_name.clone())
+        .chain(package_directory)
+        .collect()
+}
+
+/// Whether masked `code` names `self_type` plainly or through the owner's own
+/// crate. In `foreign::Countdown { .. }` it is another crate's type.
+fn names_own_type(code: &str, self_type: &str, own_crates: &[String]) -> bool {
+    let word = |c: char| c == '_' || c.is_alphanumeric();
+    code.match_indices(self_type).any(|(at, _)| {
+        let before = &code[..at];
+        if before.ends_with(word) || code[at + self_type.len()..].starts_with(word) {
+            return false;
+        }
+        let Some(qualifier) = before.strip_suffix("::") else {
+            return true;
+        };
+        let start = qualifier
+            .rfind(|c: char| !word(c) && c != ':')
+            .map_or(0, |end| {
+                end + qualifier[end..].chars().next().map_or(0, char::len_utf8)
+            });
+        qualifier[start..]
+            .trim_start_matches(':')
+            .split("::")
+            .next()
+            .is_some_and(|head| own_crates.iter().any(|own| own == head))
+    })
+}
+
+/// Whether a `use` of the test's file brings in `self_type` from another
+/// crate, so its plain name there is that crate's type.
+fn imports_from_another_crate(source: &str, self_type: &str, own_crates: &[String]) -> bool {
+    if !source.contains(self_type) {
+        return false;
+    }
+    mask_comments_and_strings(source)
+        .split(';')
+        .filter_map(|statement| {
+            let (before, path) = statement.rsplit_once("use ")?;
+            (!before.ends_with(|c: char| c == '_' || c.is_alphanumeric())).then_some(path)
+        })
+        .filter(|path| contains_as_whole_word(path, self_type))
+        .filter_map(|path| path.trim().trim_start_matches(':').split("::").next())
+        .any(|head| {
+            head.chars().all(|c| c == '_' || c.is_alphanumeric())
+                && !own_crates.iter().any(|own| own == head)
+        })
 }
 
 /// Names of functions outside the tests whose every definition returns

@@ -253,6 +253,9 @@ value of the type:
 - the test names `Type` in code, or calls a function whose every production
   definition in the index declares `Type` as its return type. A call bound
   with `let _ =` drops the value at once and does not count;
+- the name is that type's own: written plainly or through `crate`, `self`,
+  `super` or the package's library name. `foreign::Type`, or a `Type` the test's
+  file imports from another crate or module, is another type;
 - for `Display`, the test also formats something: `to_string` or a formatting
   macro.
 
@@ -265,6 +268,9 @@ names the test to check before writing a new one, first one that calls a method
 of the same name. A `static_unknown` finding
 whose related tests are linked by a shared file, module or name only takes the
 same limits as the other classes.
+
+Where the implicit-call rule of RIPR-SPEC-0240 applies, that rule keeps the
+finding.
 
 ### Advice for a line behind a caller (#21363)
 
@@ -422,6 +428,7 @@ transitive helper witnesses keep `rust_transitive_reach_unresolved`.
   like the method is judged by the type it holds:
 - `crates/ripr/tests/trait_value_held_by_tests.rs::a_test_that_calls_the_name_is_the_one_to_check`
 - `crates/ripr/tests/trait_value_held_by_tests.rs::a_test_named_like_the_method_counts_only_for_its_own_type`
+- `crates/ripr/tests/trait_value_held_by_tests.rs::only_the_owners_own_type_counts_when_a_test_names_it`
 
 ## Implementation Mapping
 
