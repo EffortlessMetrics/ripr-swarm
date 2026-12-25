@@ -1,0 +1,2 @@
+crates/ripr/tests/equal_branch_projection_20307.rs|Command::new|1|cli-tests|Runs the built ripr binary (`check --diff --format json`) against an isolated temp package to prove a method result both branches give is not an exact observation. No shell, network, or user-repository mutation.
+crates/ripr/tests/equal_branch_projection_20307.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.
