@@ -39,7 +39,7 @@ impl CollapsedTernary {
             ("truthy", "false")
         };
         format!(
-            "On its changed line, `{owner}` collapses the conditional `{} ? .. : ..` to its {kept}-branch arm and drops `{}`. No related test is shown to pass an input on which `{}` is {when} and the two arms give different results. If no test does, add such a case and assert its exact result, unless other code (an earlier guard, a default, or another change in this diff) makes the old and the new code return the same value for it. ripr credits such a case only when the conditional was the whole returned expression, it reads the return as running on every call, and it can evaluate the condition and both arms on literal arguments, so this line can stay listed after the case is there.",
+            "On its changed line, `{owner}` collapses the conditional `{} ? .. : ..` to its {kept}-branch arm and drops `{}`. No related test is shown to pass an input on which `{}` is {when} and the two arms give different results. If such an input exists and no test passes it, add that case and assert its exact result, unless something else (an earlier guard, a default, the surrounding expression, or another change in this diff) makes the old and the new code return the same value for it. ripr credits such a case only when the conditional was the whole returned expression, it reads the return as running on every call, and it can evaluate the condition and both arms on literal arguments, so this line can stay listed after the case is there.",
             self.condition, self.removed_arm, self.condition
         )
     }

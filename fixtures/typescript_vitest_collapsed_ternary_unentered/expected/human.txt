@@ -34,12 +34,13 @@ Start here:
   Changed behavior: return input;
   Missing check: On its changed line, `joinProto` collapses the conditional `proto ? .. : ..` to its
     false-branch arm and drops `proto + input`. No related test is shown to pass an input on which
-    `proto` is truthy and the two arms give different results. If no test does, add such a case and
-    assert its exact result, unless other code (an earlier guard, a default, or another change in
-    this diff) makes the old and the new code return the same value for it. ripr credits such a case
-    only when the conditional was the whole returned expression, it reads the return as running on
-    every call, and it can evaluate the condition and both arms on literal arguments, so this line
-    can stay listed after the case is there
+    `proto` is truthy and the two arms give different results. If such an input exists and no test
+    passes it, add that case and assert its exact result, unless something else (an earlier guard, a
+    default, the surrounding expression, or another change in this diff) makes the old and the new
+    code return the same value for it. ripr credits such a case only when the conditional was the
+    whole returned expression, it reads the return as running on every call, and it can evaluate the
+    condition and both arms on literal arguments, so this line can stay listed after the case is
+    there
   Related test: tests/join.test.ts:4 join
   Next step: Look for an input on which the old and the new code return different results. If there
     is one, make sure a test passes it and asserts the exact result. If there is none, the edit may

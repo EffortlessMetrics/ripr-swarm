@@ -377,6 +377,9 @@ pub(crate) fn python_static_limit_guidance(
 pub(crate) const TERNARY_COMPARISON_NEXT_STEP: &str = "Check whether the two comparisons take different branches for a reachable input. Follow both paths for that input. If the result or side effects differ, assert that difference. If both paths have the same observable behavior, the edit may be behavior-preserving.";
 /// The same, for a withheld collapsed conditional (#20257).
 pub(crate) const COLLAPSED_CONDITIONAL_NEXT_STEP: &str = "Look for an input on which the old and the new code return different results. If there is one, make sure a test passes it and asserts the exact result. If there is none, the edit may be behavior-preserving. No repair packet is emitted, because the related test's own call is not shown to be such an input.";
+/// The same sharing for a return replaced by a literal every related exact
+/// assertion already expects (#18936).
+pub(crate) const RETURNED_LITERAL_NEXT_STEP: &str = "Add a case where the replaced expression gives a result other than the new literal, and expect that result; every related exact assertion already expects the literal.";
 pub(crate) const TYPESCRIPT_DEFAULT_CONTEXT_PREFIX: &str = "typescript_default_context: ";
 
 /// Evidence-line prefix the TypeScript preview classifier writes on a
