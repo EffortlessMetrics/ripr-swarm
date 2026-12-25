@@ -164,9 +164,13 @@ fn pair_group(
             .filter(|index| PairingRank::of(&candidates[*index]) == rank)
             .collect::<Vec<_>>();
         let covered = ranked.len() <= free.len();
-        if covered {
-            free.truncate(free.len() - ranked.len());
-        }
+        // An overflowing kind uses up what is left: one of its gaps was
+        // reviewed, so a later kind must not take that entry.
+        free.truncate(if covered {
+            free.len() - ranked.len()
+        } else {
+            0
+        });
         for index in ranked {
             matches[index] = Some(if covered {
                 BaselineMatch::Identity

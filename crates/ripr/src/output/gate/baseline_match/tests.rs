@@ -142,6 +142,25 @@ fn an_unchanged_gap_takes_the_entry_before_a_changed_one() {
 }
 
 #[test]
+fn an_entry_two_unchanged_gaps_compete_for_does_not_cover_an_added_one() {
+    // One of the two unchanged gaps was reviewed and nothing says which, so
+    // the entry covers neither. It must not pass to the added gap instead.
+    let first = unchanged("gap:10", "seam-b", "distance > 10", 6);
+    let second = unchanged("gap:10", "seam-c", "10 < distance", 8);
+    let added = changed("gap:10", "seam-d", "distance < 10", 5);
+    let candidates = [added, first, second];
+    let one = [entry(Some("gap:10"), Some("seam-a"), None)];
+    assert_eq!(new_gaps(&candidates, &one), [true, true, true]);
+
+    // Control: two entries cover both unchanged gaps, and only those.
+    let two = [
+        entry(Some("gap:10"), Some("seam-old-a"), None),
+        entry(Some("gap:10"), Some("seam-old-b"), None),
+    ];
+    assert_eq!(new_gaps(&candidates, &two), [true, false, false]);
+}
+
+#[test]
 fn a_suppressed_gap_does_not_take_the_entry_of_a_visible_one() {
     let suppressed = candidate_from_guidance_item(
         "suppressed",

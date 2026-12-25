@@ -259,6 +259,7 @@ the baseline has entries for it (issue #20365):
 - when more gaps of one of those kinds remain than entries, none of them is
   covered, because the baseline cannot say which one was reviewed. Each is new,
   and its reason states how many gaps share the id and how many entries exist.
+  Those entries do not pass on to a gap of a later kind.
 
 `ripr check` names a Rust gap with a readable `gap:rust:...` id, and
 `ripr baseline create --from-check` records that id. The evaluator derives the
