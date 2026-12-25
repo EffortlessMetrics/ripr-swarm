@@ -82,7 +82,11 @@ The alias does not credit the owner when:
   `assert_eq!((|dt: fn(i32) -> i32| dt(100))(fake), 0)` shows no parameter
   node. Any mention there other than a call, a member after `.` or a path
   segment before `::` keeps the alias unread for the whole test. So does a
-  nested `fn` of that name or a glob import inside the input.
+  nested `fn` of that name or a glob import inside the input. The rules of
+  a `macro_rules! name { .. }` defined in the test body are read the same
+  way (#19458): `imp!()` expands to them, so a `use crate::rival as dt;`
+  there binds `dt` at the invocation. A macro defined outside the test body
+  is not read, so its emitted `use` is a known limit.
 - The test body holds a glob import, which wins over the alias's import
   outside the body, or imports the name again on the call's own line.
 - A local function of the alias's name is declared in the import's own
@@ -122,6 +126,8 @@ the seam-grip and repo-exposure paths and adds no reach edge by itself.
   a same-line qualified call never lends the owner its arguments.
 - A closure parameter, match arm, `let`, nested `fn` or import inside a macro
   input withholds the alias, while a plain `assert_eq!(dt(100), 90)` keeps it.
+  A body-local `macro_rules!` rule that imports, globs or declares the name
+  withholds it; a rule that only calls `dt(..)` keeps it.
 - An alias of another function drops the same-named owner's direct row only
   where the macro around the call is settled (#16277 sibling-mount control).
 
