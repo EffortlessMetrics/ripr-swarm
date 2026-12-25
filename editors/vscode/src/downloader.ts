@@ -823,7 +823,8 @@ export function probeDownloadedExecutable(
 ): Promise<string> {
   return new Promise((resolve, reject) => {
     cp.execFile(executablePath, ['--version'], { timeout: timeoutMs }, (error, stdout, stderr) => {
-      if (error?.killed) {
+      // What `execFile` sends at its timeout.
+      if (error?.signal === 'SIGTERM') {
         reject(new Error(
           `Downloaded server did not answer --version within ${timeoutMs / 1000} s. `
           + 'A malware scan of the new file can hold up its first start; try again in a minute.'
