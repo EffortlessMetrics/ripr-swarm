@@ -1217,7 +1217,12 @@ fn entry_member_guards_keep_exposed_when_anything_could_run_first() -> Result<()
             "o.kind === 'a'",
             ExposureClass::WeaklyExposed,
         ),
-        ("optional-chain", "  const n = opts?.kind;\n", "n === 'a'"),
+        (
+            "optional-chain",
+            "  const n = opts?.kind;\n",
+            "n === 'a'",
+            ExposureClass::WeaklyExposed,
+        ),
         (
             "reassigned",
             "  let n = opts.kind;\n  n = 'a';\n",
