@@ -46,24 +46,36 @@ impl Drop for Scratch {
     }
 }
 
-/// The `run:` body of the production `Resolve queued PR` step, de-indented.
+/// Run the production clock first and pass its output to the real resolver.
 fn resolve_shell(source: &str) -> Result<String, String> {
+    let clock = step_shell(source, "Start native admission clock")?;
+    let resolver = step_shell(source, "Resolve queued PR")?;
+    Ok(format!(
+        r#"clock=$(GITHUB_OUTPUT=/dev/stdout
+{clock}
+)
+export QUEUE_RESOLUTION_DEADLINE="${{clock#deadline=}}"
+{resolver}"#
+    ))
+}
+
+fn step_shell(source: &str, name: &str) -> Result<String, String> {
     let (_, rest) = source
-        .split_once("      - name: Resolve queued PR\n")
-        .ok_or("missing actual Resolve queued PR step")?;
+        .split_once(&format!("      - name: {name}\n"))
+        .ok_or_else(|| format!("missing {name} step"))?;
     let (step, _) = rest
-        .split_once("\n      - name:")
-        .ok_or("missing step after Resolve queued PR")?;
+        .split_once("\n      - ")
+        .ok_or_else(|| format!("missing step after {name}"))?;
     let (_, body) = step
         .split_once("        run: |\n")
-        .ok_or("missing Resolve queued PR shell")?;
+        .ok_or_else(|| format!("missing {name} shell"))?;
     body.lines()
         .map(|line| {
             if line.is_empty() {
                 Ok("")
             } else {
                 line.strip_prefix("          ")
-                    .ok_or("unexpected Resolve queued PR shell nesting")
+                    .ok_or("unexpected queue admission shell nesting")
             }
         })
         .collect::<Result<Vec<_>, _>>()
@@ -294,15 +306,6 @@ esac
         ))
         .collect::<Vec<_>>();
     let head_ref = format!("refs/heads/gh-readonly-queue/main/pr-{PR}-{}", run.ref_sha);
-    let timer = Command::new("python3")
-        .args([
-            "-I",
-            "-c",
-            "import time; print(int(time.monotonic()) + 480)",
-        ])
-        .output()
-        .map_err(|e| e.to_string())?;
-    let deadline = String::from_utf8_lossy(&timer.stdout).trim().to_owned();
     let output = Command::new("bash")
         .arg("-e")
         .arg(&script)
@@ -318,7 +321,6 @@ esac
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GH_TOKEN", "fixture")
         .env("EVENT_NAME", "merge_group")
-        .env("QUEUE_RESOLUTION_DEADLINE", &deadline)
         .env("REPOSITORY", REPOSITORY)
         .env("PR_NUMBER", "")
         .env("PR_HEAD_SHA", "")
