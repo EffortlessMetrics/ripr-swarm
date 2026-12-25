@@ -48,6 +48,9 @@ pub(super) fn test_calls_entry_by_type_name(
         })
 }
 
+/// The standard types a file can name with no import.
+const PRELUDE_TYPES: [&str; 5] = ["Box", "Option", "Result", "String", "Vec"];
+
 /// Whether the bare name `ty` in a file with this `source` can only mean the
 /// workspace's type of that name.
 pub(in crate::analysis::classify) fn file_takes_type_from_workspace(
@@ -78,7 +81,13 @@ pub(in crate::analysis::classify) fn file_takes_type_from_workspace(
             .into_iter()
             .all(|import| import.alias.is_none() && starts_here(import));
     }
-    let declared_here = || super::super::owner_pin::source_type_declaration_count(source, ty) == 1;
+    // The declaration may sit in an inline module that the call is not in. A
+    // name of the prelude then means the standard type there; any other name
+    // would not compile.
+    let declared_here = || {
+        !PRELUDE_TYPES.contains(&ty)
+            && super::super::owner_pin::source_type_declaration_count(source, ty) == 1
+    };
     declared_here()
         || globs.iter().any(|glob| starts_here(glob))
             && globs
