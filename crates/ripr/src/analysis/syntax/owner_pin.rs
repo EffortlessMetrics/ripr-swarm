@@ -13,6 +13,7 @@ mod literal_range;
 pub(crate) use literal_range::{
     LiteralRangeInputs, literal_range_inputs_at, names_bound_in_literal_range_loops,
 };
+mod local_runner;
 mod scan_memo;
 use literal_json::{
     crate_namespace_rebound, json_namespace_rebound, literal_json_import_visible_among,
@@ -10779,7 +10780,10 @@ fn eager_path(
         if let Some(closure) = ast::ClosureExpr::cast(parent.clone()) {
             // `thread::scope` calls its closure once on this thread and
             // re-raises its panic, so it adds no closure of its own to count.
-            if let Some(call) = scope_invocation(&closure, function) {
+            // So does a function of this file that only runs its closure (#9080).
+            if let Some(call) = scope_invocation(&closure, function)
+                .or_else(|| local_runner::local_runner_invocation(&closure, function))
+            {
                 return eager_path(
                     call.syntax().clone(),
                     function,
