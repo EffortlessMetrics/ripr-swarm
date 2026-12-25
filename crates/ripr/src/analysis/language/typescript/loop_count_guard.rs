@@ -1174,6 +1174,25 @@ fn without_receiver_casts(receiver: &str) -> String {
 /// a receiver that runs out is left as written.
 const REDUCTION_BUDGET: usize = 32;
 
+#[cfg(test)]
+thread_local! {
+    static REDUCTION_WORK: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Test-only count of the bytes each reduction pass rescans: a deterministic
+/// measure of the reduction's work.
+fn count_reduction_work(bytes: usize) {
+    #[cfg(test)]
+    REDUCTION_WORK.with(|work| work.set(work.get().saturating_add(bytes)));
+    #[cfg(not(test))]
+    let _ = bytes;
+}
+
+#[cfg(test)]
+fn take_reduction_work() -> usize {
+    REDUCTION_WORK.with(|work| work.replace(0))
+}
+
 fn reduce_receiver(receiver: &str, budget: &mut usize) -> String {
     if *budget == 0 {
         return receiver.to_string();
@@ -1182,6 +1201,7 @@ fn reduce_receiver(receiver: &str, budget: &mut usize) -> String {
     let mut text = receiver.trim_end().to_string();
     for _ in 0..8 {
         let trimmed = text.trim_end();
+        count_reduction_work(trimmed.len());
         if let Some(rest) = trimmed.strip_suffix('!') {
             text = rest.to_string();
             continue;
@@ -1248,6 +1268,7 @@ fn is_word_char(c: char) -> bool {
 /// The expression a cast or non-null group stands for (the last element of a
 /// comma list), or `None` when the group reduces to nothing new.
 fn reduced_group(inner: &str, budget: &mut usize) -> Option<String> {
+    count_reduction_work(inner.len());
     let flat = inner.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut start = 0usize;
     let mut end = flat.len();
