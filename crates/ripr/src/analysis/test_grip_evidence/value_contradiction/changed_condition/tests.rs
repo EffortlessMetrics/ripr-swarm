@@ -1,4 +1,4 @@
-use super::{condition_agrees_at_every_call, owner_calls, sole_changed_condition};
+use super::{call_as_written, condition_agrees_at_every_call, owner_calls, sole_changed_condition};
 use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
 
 /// The call at which `new` agrees with `old`, the condition of an owner with
@@ -222,4 +222,28 @@ fn calls_are_whole_names_in_code() {
     );
     assert_eq!(owner_calls("f(1); let g = f;", "f"), None);
     assert_eq!(owner_calls("g(1);", "f"), None);
+}
+
+#[test]
+fn a_call_is_named_as_the_test_spells_it() -> Result<(), String> {
+    let source = "#[test]\nfn holds() {\n    assert!(!demo::owner('.', 2));\n    assert!(demo::owner(',', 2));\n    assert!(demo::owner('\\'', n));\n}\n";
+    let facts = RaRustSyntaxAdapter
+        .summarize_file(std::path::Path::new("src/lib.rs"), source)
+        .map_err(|error| format!("source summarizes: {error}"))?;
+    let tests = facts.tests.iter().collect::<Vec<_>>();
+    for (read, written) in [
+        ("owner(44u32, 2)", Some("owner(',', 2)")),
+        ("demo::owner(46u32, 2)", Some("demo::owner('.', 2)")),
+        ("owner(39u32, n)", Some("owner('\\'', n)")),
+        // No test makes these calls.
+        ("owner(45u32, 2)", None),
+        ("other(44u32, 2)", None),
+    ] {
+        assert_eq!(
+            call_as_written(read, "owner", &tests).as_deref(),
+            written,
+            "{read}"
+        );
+    }
+    Ok(())
 }

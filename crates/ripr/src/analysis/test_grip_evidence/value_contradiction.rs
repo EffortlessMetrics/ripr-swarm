@@ -1794,18 +1794,33 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
     index: Option<&RustIndex>,
 ) -> RangeChangeVisibility {
     // #21280: a `char` the owner takes is read as its code point.
-    if let Some((owner, baseline, _, tests)) =
+    if let Some((read_owner, baseline, _, read_tests)) =
         char_literal::read_in_change(owner, baseline, "", tests)
     {
-        let tests: Vec<&TestSummary> = tests.iter().collect();
-        return owner_change_visibility_at_receiver(
-            &owner,
+        let read_tests: Vec<&TestSummary> = read_tests.iter().collect();
+        // The call is named as the test spells it: `f(',')`, not `f(44u32)`.
+        let spelled = |call: String| {
+            changed_condition::call_as_written(&call, &owner.name, tests).unwrap_or(call)
+        };
+        return match owner_change_visibility_at_receiver(
+            &read_owner,
             &baseline,
-            &tests,
+            &read_tests,
             owner_has_other_callers,
             constructors,
             index,
-        );
+        ) {
+            RangeChangeVisibility::ExactInputSeparates(call) => {
+                RangeChangeVisibility::ExactInputSeparates(spelled(call))
+            }
+            RangeChangeVisibility::InexactInputSeparates(call) => {
+                RangeChangeVisibility::InexactInputSeparates(spelled(call))
+            }
+            RangeChangeVisibility::EveryAssertedInputAgrees(call) => {
+                RangeChangeVisibility::EveryAssertedInputAgrees(spelled(call))
+            }
+            RangeChangeVisibility::NotEstablished => RangeChangeVisibility::NotEstablished,
+        };
     }
     let current = owner.body.as_str();
     if current == baseline {
@@ -2704,7 +2719,7 @@ pub(in crate::analysis) const SEPARATION_WIDE_GRID: [i128; 16] = [
 /// [`separation_grid`], fixed values and the ones either version spells. More
 /// than [`SEPARATION_MAX_PARAMETERS`] parameters are not searched.
 fn versions_differ_on_small_inputs(current: &OwnerFold, baseline: &OwnerFold) -> bool {
-    const SEPARATION_MAX_PARAMETERS: usize = 3;
+    const SEPARATION_MAX_PARAMETERS: usize = 4;
     // #15272: a receiver field either version reads is an input like a
     // parameter. The fields lead, in sorted order, and the owner's own
     // parameters follow.

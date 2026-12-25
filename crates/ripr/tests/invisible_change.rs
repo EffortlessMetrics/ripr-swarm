@@ -320,6 +320,29 @@ fn a_boundary_test_of_the_second_comparison_is_credited() -> Result<(), String> 
     Ok(())
 }
 
+/// #21321: a condition over four parameters is compared too.
+#[test]
+fn a_condition_over_four_parameters_is_read() -> Result<(), String> {
+    let lib = "pub fn f(a: i32, b: i32, c: i32, n: i32) -> i32 {\n    if a > b && c > 0 && n > 5 {\n        1\n    } else {\n        2\n    }\n}\n";
+    for (body, expected) in [
+        ("assert_eq!(f(2, 1, 1, 5), 2);", ExposureClass::Exposed),
+        (
+            "assert_eq!(f(0, 1, 1, 5), 2);\n    assert_eq!(f(2, 1, 1, 9), 1);",
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let test = format!("use invisible::f;\n\n#[test]\nfn pinned() {{\n    {body}\n}}\n");
+        let findings = findings(lib, "    if a > b && c > 0 && n >= 5 {", &test)?;
+        let class = findings
+            .iter()
+            .find(|finding| finding.probe.family == ripr::domain::ProbeFamily::Predicate)
+            .map(|finding| finding.class.clone())
+            .ok_or_else(|| format!("premise: a predicate finding: {findings:?}"))?;
+        assert_eq!(class, expected, "{body}");
+    }
+    Ok(())
+}
+
 /// #21321: a limit that a constant names is the boundary, not the literal of
 /// the condition that the edit left alone.
 #[test]

@@ -48,6 +48,10 @@ pub(in crate::analysis) fn condition_agrees_at_every_call(
         return None;
     }
     let change = ChangedCondition::read(owner.body.as_str(), baseline, constant)?;
+    // An equivalent rewrite has no input to ask for.
+    if !versions_differ_on_small_inputs(&change.current, &change.baseline) {
+        return None;
+    }
     let mut example = None;
     for test in tests {
         let named = code_name_tokens(test.body.as_str(), &owner.name);
@@ -175,8 +179,7 @@ impl ChangedCondition {
         }
         let current = OwnerFold::read(&new_text)?.with_operand_range(range);
         let baseline = OwnerFold::read(&old_text)?.with_operand_range(range);
-        // An equivalent rewrite has no input to ask for.
-        versions_differ_on_small_inputs(&current, &baseline).then(|| Self {
+        Some(Self {
             current,
             baseline,
             parameters: list.params().count(),
@@ -321,6 +324,20 @@ fn owner_calls(body: &str, name: &str) -> Option<Vec<(String, Vec<String>)>> {
         calls.push((format!("{name}({})", inside.trim()), arguments));
     }
     (!calls.is_empty()).then_some(calls)
+}
+
+/// The call of `name` in `tests` that `call` was read from, as the test spells
+/// it: `f(',')` for `f(44u32)`. A path before the name is kept.
+pub(super) fn call_as_written(call: &str, name: &str, tests: &[&TestSummary]) -> Option<String> {
+    let at = call.find(&format!("{name}("))?;
+    let (path, read) = call.split_at_checked(at)?;
+    tests
+        .iter()
+        .filter_map(|test| owner_calls(test.body.as_str(), name))
+        .flatten()
+        .map(|(written, _)| written)
+        .find(|written| char_literal::read_chars(written).as_deref() == Some(read))
+        .map(|written| format!("{path}{written}"))
 }
 
 /// The arguments in `inside`, a call's text between its parentheses. A comma

@@ -5,4 +5,5 @@ id = "RIPR-SPEC-0001"
 tests = [
   "crates/ripr/tests/invisible_change.rs::a_boundary_test_of_the_second_comparison_is_credited",
   "crates/ripr/tests/invisible_change.rs::a_named_limit_beside_another_condition_is_the_boundary",
+  "crates/ripr/tests/invisible_change.rs::a_condition_over_four_parameters_is_read",
 ]

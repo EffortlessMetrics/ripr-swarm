@@ -56,3 +56,30 @@ fn spelled_values_come_before_their_neighbours_up_to_a_limit() -> Result<(), Str
     assert_eq!(grid[8..], [20, 30, 40, 50, 60, 70, 80, 90]);
     Ok(())
 }
+
+#[test]
+fn four_parameters_take_the_values_that_the_versions_spell() -> Result<(), String> {
+    let owner = |condition: &str| {
+        OwnerFold::read(&format!(
+            "fn f(a: i32, b: i32, c: i32, n: i32) -> i32 {{ if {condition} {{ 1 }} else {{ 2 }} }}"
+        ))
+        .ok_or_else(|| format!("reads: {condition}"))
+    };
+    let current = owner("a > b && c > 0 && n > 50")?;
+    let baseline = owner("a > b && c > 0 && n >= 50")?;
+    assert_eq!(
+        separation_grid(4, &current, &baseline),
+        [0, 1, 50, 2, 51, -1, 49]
+    );
+    assert!(versions_differ_on_small_inputs(&current, &baseline));
+    assert!(!versions_differ_on_small_inputs(
+        &current,
+        &owner("n > 50 && c > 0 && a > b")?
+    ));
+    let many = owner("a > 20 && b > 30 && c < 40 && n < 50 && a != 60 && n != 70 && b != 80")?;
+    assert_eq!(
+        separation_grid(4, &many, &many),
+        [0, 1, 20, 30, 40, 50, 60, 70]
+    );
+    Ok(())
+}

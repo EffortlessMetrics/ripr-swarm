@@ -15,6 +15,10 @@ const SMALL_GRID: [i128; 8] = [0, 1, 2, 3, 5, 6, 7, 10];
 /// Every parameter takes each value, so this bounds the calls folded for a
 /// three-parameter owner to 16 cubed.
 const MAX_SPELLED_VALUES: usize = 8;
+/// #21321: four parameters take eight values each, which is as many calls.
+/// The ones that the versions spell matter most.
+const LEAST_GRID: [i128; 2] = [0, 1];
+const MAX_VALUES_OF_FOUR: usize = 8;
 
 /// The values each of `parameters` parameters takes: the fixed values, then
 /// those that either version spells.
@@ -23,12 +27,16 @@ pub(super) fn separation_grid(
     current: &OwnerFold,
     baseline: &OwnerFold,
 ) -> Vec<i128> {
-    let mut grid = if parameters == 1 {
-        SEPARATION_WIDE_GRID.to_vec()
-    } else {
-        SMALL_GRID.to_vec()
+    let mut grid = match parameters {
+        1 => SEPARATION_WIDE_GRID.to_vec(),
+        2 | 3 => SMALL_GRID.to_vec(),
+        _ => LEAST_GRID.to_vec(),
     };
-    let most = grid.len() + MAX_SPELLED_VALUES;
+    let most = if parameters > 3 {
+        MAX_VALUES_OF_FOUR
+    } else {
+        grid.len() + MAX_SPELLED_VALUES
+    };
     let spelled = spelled_integers(current.text())
         .into_iter()
         .chain(spelled_integers(baseline.text()))
