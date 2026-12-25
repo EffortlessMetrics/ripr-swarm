@@ -232,7 +232,9 @@ fn tests_of_one_scope_share_their_file_wide_lists() {
 /// scanned hundreds of times over. The scans no longer grow with either.
 #[test]
 fn a_file_is_scanned_for_writes_as_often_with_many_methods_as_with_few() {
-    use super::owners::extract_owners;
+    use super::owners::owners_from_program;
+    use super::parse::parse_on_worker;
+    use oxc_parser::Parser;
     use std::path::Path;
 
     let scans = |methods: usize| {
@@ -247,8 +249,17 @@ fn a_file_is_scanned_for_writes_as_often_with_many_methods_as_with_few() {
             text.push_str("}\n");
         }
         text.push_str("export function make() { return new Cart(); }\n");
-        let _ = take_write_scans();
-        let owners = extract_owners(Path::new("shop.ts"), &text);
+        // The count is per thread, so it is read where the file is read.
+        let Ok((owners, scans)) =
+            parse_on_worker(Path::new("shop.ts"), &text, |file, source, allocator| {
+                let ret = Parser::new(allocator, source, oxc_span::SourceType::ts()).parse();
+                let _ = take_write_scans();
+                let owners = owners_from_program(&ret.program, file, source).0;
+                (owners, take_write_scans())
+            })
+        else {
+            return 0;
+        };
         assert!(owners.len() >= 2 * methods, "{} owners", owners.len());
         // Control: the scanned-for fact still reaches each method's owner.
         assert!(
@@ -260,7 +271,7 @@ fn a_file_is_scanned_for_writes_as_often_with_many_methods_as_with_few() {
                     .iter()
                     .any(|entry| entry.instance_factory)),
         );
-        take_write_scans()
+        scans
     };
     let few = scans(4);
     assert!(few > 0);
