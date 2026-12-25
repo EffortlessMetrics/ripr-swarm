@@ -474,21 +474,20 @@ fn workspace_shape_outside_the_stock_npm_route_preserves_the_missing_command()
 }
 
 #[test]
-fn member_under_a_default_excluded_directory_preserves_the_missing_command()
+fn member_test_under_cypress_preserves_the_missing_command()
 -> Result<(), Box<dyn std::error::Error>> {
-    for excluded in ["dist", "cypress"] {
-        assert_no_root_command(excluded, MEMBER_TEST, |root| {
-            let test_dir = root.join("packages/a/test");
-            let moved = test_dir.join(excluded);
-            std::fs::create_dir_all(&moved)?;
-            std::fs::write(
-                moved.join("size.test.js"),
-                MEMBER_TEST.replace("'../src/", "'../../src/"),
-            )?;
-            std::fs::remove_file(test_dir.join("size.test.js"))
-        })?;
-    }
-    Ok(())
+    // No `dist` row: ripr's own file walk already skips `dist`, so such a
+    // row would pass without the guard.
+    assert_no_root_command("cypress", MEMBER_TEST, |root| {
+        let test_dir = root.join("packages/a/test");
+        let moved = test_dir.join("cypress");
+        std::fs::create_dir_all(&moved)?;
+        std::fs::write(
+            moved.join("size.test.js"),
+            MEMBER_TEST.replace("'../src/", "'../../src/"),
+        )?;
+        std::fs::remove_file(test_dir.join("size.test.js"))
+    })
 }
 
 #[test]
