@@ -178,14 +178,16 @@ of an `if`, in one arm whose other arm returns, skips, raises or calls
 `pytest.fail`, or in an arm chosen by something the test supplies, does. So
 does the write that settles the environment key its own `if` asks about: it
 fills in a missing key (`if "K" not in os.environ:`), removes a present one, or
-sets one that is not the value asked for (`if os.environ.get("K") != "1":`).
+sets one that is not the string asked for (`if os.environ.get("K") != "1":`),
+where the condition is one membership test, truth test or comparison with
+`None` or a string literal and a removal stands directly in the arm.
 `setenv`/`delenv`, `os.environ["K"] = ..`, `os.environ.pop("K")`,
 `.setdefault("K", ..)`, `.update({"K": ..})`, `monkeypatch.setitem(os.environ,
 "K", ..)` and `patch.dict(os.environ, {"K": ..})` set only their literal key
 `K`, which a later `os.environ.get("K")`, `os.getenv("K")`, `os.environ["K"]` or
 `"K" in os.environ` reads. A key the write does not name as a literal, or
-`patch.dict` with `clear=`, sets any key. A read whose key the reader cannot
-name, `expanduser`, `expandvars`, or any other use of `os` itself but `os.name`
+`patch.dict` with `clear=True`, sets any key. `expanduser` reads `HOME` and
+`USERPROFILE`. A read whose key the reader cannot name, `expandvars`, or any other use of `os` itself but `os.name`
 counts as set once any key is.
 An exiting branch asserts first only when the assertion's block cannot
 swallow it: a `with` body counts under `pytest.raises`-style blocks, `open`, the
@@ -203,7 +205,8 @@ an assertion, a `raise AssertionError` or a `pytest.fail` stands in it: one
 nested under another outside condition counts only when that `if` asserts on
 every branch too, and none after a nested statement that may return or skip
 before it asserts counts. In a loop, a handler or a branch on something the test
-supplies, an assertion counts as if it ran, and `pytest.fail` alone does not. A
+supplies, an assertion counts as if it ran, and `pytest.fail` alone (there or in a `try`
+body with handlers) does not. A
 condition that calls a bare name (`if is_adult(18):`) runs code the test
 imports and is not a guard. The finding reads `test_activation_unresolved`
 with the guard's line and condition.

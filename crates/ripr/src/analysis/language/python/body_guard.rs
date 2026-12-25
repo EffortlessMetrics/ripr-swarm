@@ -607,7 +607,13 @@ impl Scan<'_> {
         finalbody: &[Stmt],
         set: &[SetName],
     ) -> bool {
-        (!handlers_swallow_assertion(handlers) && self.arm_asserts(body, set))
+        // A body a handler watches may leave before its `pytest.fail(..)`.
+        let body_asserts = if handlers.is_empty() {
+            self.arm_asserts(body, set)
+        } else {
+            !handlers_swallow_assertion(handlers) && self.block_asserts(body, set)
+        };
+        body_asserts
             || handlers.iter().any(|handler| {
                 let ast::ExceptHandler::ExceptHandler(handler) = handler;
                 self.block_asserts(&handler.body, set)
@@ -1238,11 +1244,21 @@ fn may_be_os(name: &str, imports: &[super::PythonImport]) -> bool {
         })
 }
 
-/// `path.expanduser("~")` and `expandvars` read the environment through any
-/// name (`from os import path`, `import os.path as osp`).
-fn expands_environment(call: &ast::ExprCall) -> bool {
-    matches!(call.func.as_ref(), Expr::Attribute(attribute)
-        if matches!(attribute.attr.as_str(), "expanduser" | "expandvars"))
+/// The keys `path.expanduser("~")` (`HOME`, `USERPROFILE` on Windows) and
+/// `expandvars` (any) read, through any name (`from os import path`, `import
+/// os.path as osp`).
+fn expanded_keys(call: &ast::ExprCall) -> Option<Vec<Option<String>>> {
+    let Expr::Attribute(attribute) = call.func.as_ref() else {
+        return None;
+    };
+    match attribute.attr.as_str() {
+        "expanduser" => Some(vec![
+            Some("HOME".to_string()),
+            Some("USERPROFILE".to_string()),
+        ]),
+        "expandvars" => Some(vec![None]),
+        _ => None,
+    }
 }
 
 /// The key of `os.environ.get("K")`, `os.getenv("K")` or `os.environ["K"]`,
@@ -1281,9 +1297,9 @@ struct AskedKey {
 /// The key a condition asks about: `"K" not in os.environ`, `not
 /// os.environ.get("K")`, `os.getenv("K") is None`, `os.environ.get("K", "")
 /// == ""` and `os.environ.get("K") != "1"` run the body when `K` is unset,
-/// their opposites the `else`. A default that stands for a set key
-/// (`os.environ.get("K", "1")`) sends an unset key the other way, so it is not
-/// read.
+/// their opposites the `else`. The default of the read is what an unset key
+/// compares as; in a truth test one that is not falsy (`os.environ.get("K",
+/// "1")`) sends an unset key the other way, so it is not read.
 fn asked_key(condition: &Expr, imports: &[super::PythonImport]) -> Option<AskedKey> {
     let asked = |key, unset_in_body, missing| {
         Some(AskedKey {
@@ -1316,23 +1332,23 @@ fn asked_key(condition: &Expr, imports: &[super::PythonImport]) -> Option<AskedK
             };
             let key = keyed_read(&compare.left, imports)??;
             let default = read_default(&compare.left);
-            match (right, literal_text(right).as_deref()) {
-                // `== None`, or `== ""` with the default `""`: unset is equal.
-                (Expr::Constant(constant), None)
-                    if constant.value.is_none() && matches!(default, UnsetReads::None) =>
-                {
-                    asked(key, equal, true)
-                }
-                (_, Some("")) if matches!(default, UnsetReads::Empty) => asked(key, equal, true),
-                // `!= "1"`: an unset key is another value.
-                (_, Some(value)) if !value.is_empty() && !matches!(default, UnsetReads::Other) => {
-                    asked(key, !equal, false)
-                }
-                _ => None,
+            if matches!(right, Expr::Constant(constant) if constant.value.is_none()) {
+                return match default {
+                    UnsetReads::None => asked(key, equal, true),
+                    _ => None,
+                };
+            }
+            let value = literal_text(right)?;
+            if matches!(&default, UnsetReads::Text(text) if *text == value) {
+                // An unset key reads as the value asked for.
+                asked(key, equal, value.is_empty())
+            } else {
+                asked(key, !equal, false)
             }
         }
         _ => match read_default(condition) {
-            UnsetReads::Other => None,
+            UnsetReads::Truthy => None,
+            UnsetReads::Text(text) if !text.is_empty() => None,
             _ => asked(keyed_read(condition, imports)??, false, true),
         },
     }
@@ -1342,8 +1358,11 @@ fn asked_key(condition: &Expr, imports: &[super::PythonImport]) -> Option<AskedK
 enum UnsetReads {
     /// `None`, or an error (`os.environ["K"]`).
     None,
-    Empty,
-    Other,
+    Text(String),
+    /// `False` or `0`.
+    Falsy,
+    /// Anything else, a default the reader cannot name included.
+    Truthy,
 }
 
 fn read_default(read: &Expr) -> UnsetReads {
@@ -1356,42 +1375,59 @@ fn read_default(read: &Expr) -> UnsetReads {
         .or_else(|| call.keywords.first().map(|keyword| &keyword.value));
     match default {
         None => UnsetReads::None,
-        Some(Expr::Constant(constant)) if constant.value.is_none() => UnsetReads::None,
-        Some(other) if literal_text(other).as_deref() == Some("") => UnsetReads::Empty,
-        Some(_) => UnsetReads::Other,
+        Some(Expr::Constant(constant)) => match &constant.value {
+            ast::Constant::None => UnsetReads::None,
+            ast::Constant::Str(text) => UnsetReads::Text(text.to_string()),
+            ast::Constant::Bool(false) => UnsetReads::Falsy,
+            ast::Constant::Int(value) if value.to_string() == "0" => UnsetReads::Falsy,
+            _ => UnsetReads::Truthy,
+        },
+        Some(_) => UnsetReads::Truthy,
     }
 }
 
 /// Whether a plain statement removes the environment key: `del
-/// os.environ["K"]`, `os.environ.pop("K")` or `monkeypatch.delenv("K")`.
+/// os.environ["K"]`, `saved = os.environ.pop("K")`, `monkeypatch.delenv("K")`
+/// or `monkeypatch.delitem(os.environ, "K")`.
 fn removes_key(statement: &Stmt, key: &str, imports: &[super::PythonImport]) -> bool {
-    match statement {
-        Stmt::Delete(delete) => delete.targets.iter().any(|target| {
-            matches!(target, Expr::Subscript(subscript)
-                if is_os_environ(&subscript.value, imports)
-                    && literal_text(&subscript.slice).as_deref() == Some(key))
-        }),
-        Stmt::Expr(expr) => {
-            let Expr::Call(call) = expr.value.as_ref() else {
-                return false;
-            };
-            let Expr::Attribute(attribute) = call.func.as_ref() else {
-                return false;
-            };
-            let removes = match attribute.attr.as_str() {
-                "pop" => is_os_environ(&attribute.value, imports),
-                "delenv" => true,
-                _ => false,
-            };
-            removes && call.args.first().and_then(literal_text).as_deref() == Some(key)
+    let value = match statement {
+        Stmt::Delete(delete) => {
+            return delete.targets.iter().any(|target| {
+                matches!(target, Expr::Subscript(subscript)
+                    if is_os_environ(&subscript.value, imports)
+                        && literal_text(&subscript.slice).as_deref() == Some(key))
+            });
         }
-        _ => false,
-    }
+        Stmt::Expr(expr) => &expr.value,
+        Stmt::Assign(assign) => &assign.value,
+        _ => return false,
+    };
+    let Expr::Call(call) = value.as_ref() else {
+        return false;
+    };
+    let Expr::Attribute(attribute) = call.func.as_ref() else {
+        return false;
+    };
+    let first = call.args.first();
+    let removed = match attribute.attr.as_str() {
+        "pop" if is_os_environ(&attribute.value, imports) => first,
+        "delenv" => first.or_else(|| {
+            call.keywords
+                .iter()
+                .find(|keyword| keyword.arg.as_deref() == Some("name"))
+                .map(|keyword| &keyword.value)
+        }),
+        "delitem" if first.is_some_and(|mapping| is_os_environ(mapping, imports)) => {
+            call.args.get(1)
+        }
+        _ => None,
+    };
+    removed.and_then(literal_text).as_deref() == Some(key)
 }
 
 /// The environment keys a condition reads: `os.environ.get("K")`,
 /// `os.getenv("K")`, `os.environ["K"]` and `"K" in os.environ` give `K`; any
-/// other use of `os` but `os.name`, and `expanduser`, give None, a key the reader cannot name.
+/// other use of `os` but `os.name`, and `expandvars`, give None, a key the reader cannot name.
 fn environment_reads(expr: &Expr, imports: &[super::PythonImport], out: &mut Vec<Option<String>>) {
     match expr {
         _ if is_os_environ(expr, imports) => out.push(None),
@@ -1401,8 +1437,10 @@ fn environment_reads(expr: &Expr, imports: &[super::PythonImport], out: &mut Vec
         Expr::Call(call) => {
             match keyed_read(expr, imports) {
                 Some(key) => out.push(key),
-                None if expands_environment(call) => out.push(None),
-                None => environment_reads(&call.func, imports, out),
+                None => match expanded_keys(call) {
+                    Some(keys) => out.extend(keys),
+                    None => environment_reads(&call.func, imports, out),
+                },
             }
             for arg in &call.args {
                 environment_reads(arg, imports, out);

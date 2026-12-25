@@ -417,7 +417,7 @@ fn function_with(params: &str, body: &str) -> String {
 /// #19466: shapes the #18189 reading let through. Each is a guard nothing
 /// in the test sets before it runs, so the test alone does not credit the
 /// edit.
-const MISSED_GUARDS: [(&str, &str, &str, &str); 29] = [
+const MISSED_GUARDS: [(&str, &str, &str, &str); 31] = [
     // 1. A write after the guard does not set what the guard reads.
     (
         "monkeypatch",
@@ -612,6 +612,20 @@ const MISSED_GUARDS: [(&str, &str, &str, &str); 29] = [
         "    try:\n        assert is_adult(18) is True\n    except AssertionError as error:\n        print(error)\n    if sys.platform == \"plan9\":\n        assert is_adult(17) is False",
         GUARDED_ASSERTIONS,
         "sys.platform == \"plan9\"",
+    ),
+    // Third publication review: `pytest.fail` in a `try` body that may leave
+    // before it, and `expanduser`, which reads the home directory's key only.
+    (
+        "",
+        "    if os.environ.get(\"RUN_SLOW\"):\n        assert is_adult(18) is True\n    else:\n        try:\n            import json\n            pytest.fail(\"json\")\n        except ImportError:\n            pass",
+        GUARDED_ASSERTIONS,
+        "os.environ.get(\"RUN_SLOW\")",
+    ),
+    (
+        "monkeypatch",
+        "    monkeypatch.setenv(\"OTHER_FLAG\", \"1\")\n    if not os.path.expanduser(\"~\"):\n        return\n    assert is_adult(18) is True",
+        GUARDED_EXIT,
+        "not os.path.expanduser(\"~\")",
     ),
 ];
 
@@ -872,6 +886,32 @@ fn what_the_test_sets_first_or_asserts_on_every_path_keeps_credit() -> Result<()
         (
             "monkeypatch",
             "    if sys.platform == \"plan9\":\n        assert is_adult(18) is True\n    else:\n        if \"RUN_SLOW\" not in os.environ:\n            monkeypatch.setenv(\"RUN_SLOW\", \"1\")\n        if os.environ.get(\"RUN_SLOW\"):\n            assert is_adult(18) is True",
+        ),
+        // Third publication review: every spelling of a removal, and a default
+        // that is falsy or differs from the value asked for.
+        (
+            "",
+            "    saved = None\n    if \"RUN_SLOW\" in os.environ:\n        saved = os.environ.pop(\"RUN_SLOW\")\n    if os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        ),
+        (
+            "monkeypatch",
+            "    if \"RUN_SLOW\" in os.environ:\n        monkeypatch.delitem(os.environ, \"RUN_SLOW\")\n    if os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        ),
+        (
+            "monkeypatch",
+            "    if \"RUN_SLOW\" in os.environ:\n        monkeypatch.delenv(name=\"RUN_SLOW\")\n    if os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        ),
+        (
+            "monkeypatch",
+            "    if not os.environ.get(\"RUN_SLOW\", False):\n        monkeypatch.setenv(\"RUN_SLOW\", \"1\")\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        ),
+        (
+            "monkeypatch",
+            "    if os.environ.get(\"RUN_SLOW\", \"0\") != \"1\":\n        monkeypatch.setenv(\"RUN_SLOW\", \"1\")\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
+        ),
+        (
+            "monkeypatch",
+            "    if os.getenv(\"RUN_SLOW\", \"0\") == \"0\":\n        monkeypatch.setenv(\"RUN_SLOW\", \"1\")\n    if not os.environ.get(\"RUN_SLOW\"):\n        return\n    assert is_adult(18) is True",
         ),
     ] {
         assert_eq!(guard_of(params, body)?, None, "{params}: {body}");
