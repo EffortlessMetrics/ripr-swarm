@@ -1,0 +1,1 @@
+crates/ripr/tests/rust_rewritten_owner.rs|Command::new|1|rust-analysis|#21212: integration test runs the worktree-built ripr binary against isolated temp Rust workspaces to prove that one of several changed lines beside an assertion on the whole outcome reads infection_unknown and that concrete gaps stay weakly_exposed; no shell, network, or user-repository mutation.

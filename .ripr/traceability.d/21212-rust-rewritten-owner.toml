@@ -1,0 +1,11 @@
+# Registers the several-changed-lines reading for Rust (#21212) under RIPR-SPEC-0096.
+[[extend]]
+id = "RIPR-SPEC-0096"
+tests = [
+  "crates/ripr/tests/rust_rewritten_owner.rs::a_line_ripr_cannot_read_beside_a_whole_check_is_unknown",
+  "crates/ripr/tests/rust_rewritten_owner.rs::a_concrete_gap_stays_a_gap",
+  "crates/ripr/tests/rust_rewritten_owner.rs::a_new_guard_and_a_new_error_arm_stay_gaps",
+]
+code = [
+  "crates/ripr/src/analysis/language/rust/rewritten_owner.rs::withhold_rewritten_owner_gap",
+]

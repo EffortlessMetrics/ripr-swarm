@@ -216,6 +216,24 @@ escape.
 - `fixtures/propagate_stdout_macro`
 - `fixtures/propagate_log_message`
 
+One of several changed lines of a function (#21212): when the diff writes more
+than one new line of code in the owner's body, and the only thing the finding
+could say is `No strong discriminator was detected`, a strong exact assertion on
+the whole outcome makes the line `infection_unknown` instead of
+`weakly_exposed`. The whole outcome is the owner call's own result
+(`assert_eq!(squeeze(rows), ..)`), or the object a `&mut self` owner changed,
+compared whole or handed whole to one call after the owner ran
+(`assert_eq!(items_of(&rows), ..)`). The finding names that test and credits
+nothing. The line stays `weakly_exposed` when it is a changed condition (also a
+guard in a `match` arm), an error path, a deliberate failure or an `unsafe`
+line, when it is a `match` arm on a literal no
+such test names, when it was edited in place, when the assertion reads only a
+part, and when the result was first stored in a local.
+
+- `crates/ripr/tests/rust_rewritten_owner.rs::a_line_ripr_cannot_read_beside_a_whole_check_is_unknown`
+- `crates/ripr/tests/rust_rewritten_owner.rs::a_concrete_gap_stays_a_gap`
+- `crates/ripr/tests/rust_rewritten_owner.rs::a_new_guard_and_a_new_error_arm_stay_gaps`
+
 The shared wildcard predicate has three direct controls.
 
 - `crates/ripr/src/analysis/classify/text/wildcard/tests.rs::accepts_wildcard_discards_across_whitespace_shapes`
@@ -233,6 +251,9 @@ The shared wildcard predicate has three direct controls.
   `is_non_escaping_effect`, `is_stdout_macro`, `has_trait_object_receiver`,
   `collection_receiver`, `is_function_local_dropped_receiver`,
   `looks_like_field_store_of`.
+
+- `crates/ripr/src/analysis/language/rust/rewritten_owner.rs` finds the
+  assertion on the whole outcome and refuses the concrete gaps (#21212).
 
 ## CI Proof
 

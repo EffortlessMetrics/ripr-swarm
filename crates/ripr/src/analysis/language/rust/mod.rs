@@ -26,6 +26,7 @@ mod probe_shape;
 pub(crate) mod probes;
 mod proof_harness;
 mod repo;
+mod rewritten_owner;
 
 pub(crate) use probe_shape::{producer_gap_names_seam_shape, rust_gap_id_for_seam_shape};
 pub(crate) use probes::{
@@ -4522,6 +4523,12 @@ impl RustAdapter {
                     pre_cap_syntax_only,
                     Some(changed),
                     workspace_index_complete,
+                );
+                rewritten_owner::withhold_rewritten_owner_gap(
+                    &mut finding,
+                    &probe,
+                    changed,
+                    &index,
                 );
                 // #16302: the enclosing unsafe boundary this probe replaced on
                 // its line hands over its `unsafe_obligation` note.
