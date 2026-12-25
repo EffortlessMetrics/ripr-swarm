@@ -1,4 +1,3 @@
-#![cfg(not(ripr_lib_test_skip = "analysis::language::perl"))]
 //! Perl adapter tests.
 //!
 //! Extracted from perl.rs as part of Campaign 31 PR 2 (the behaviour-preserving
@@ -68,6 +67,8 @@ pub(super) fn packet_test_options() -> crate::analysis::AnalysisOptions {
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     }
 }
 
