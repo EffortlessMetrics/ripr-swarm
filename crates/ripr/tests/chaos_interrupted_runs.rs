@@ -1071,7 +1071,7 @@ esac
 # descendant process to outlive this producer.
 # The independent safety exit bounds a broken termination control.
 SECONDS=0
-while (( SECONDS < 8 )); do
+while (( SECONDS < 12 )); do
     if [[ $RIPR_LIFECYCLE_MODE == held && -f ${RIPR_LIFECYCLE_MARKER}.release ]]; then
         exit 0
     fi
@@ -1718,7 +1718,7 @@ exit 66
         // first attempt times out. The first attempt has to finish its
         // analysis and be checked inside that time. With a 3 s budget and a
         // 1.5 s start, a host with four busy processes missed it on every run
-        // (#21233). The exporter's own 8 s safety exit still bounds a broken
+        // (#21233). The exporter's own 12 s safety exit still bounds a broken
         // timeout.
         write(
             &config,
@@ -2009,7 +2009,7 @@ exit 66
                 }
                 if signalled.elapsed() >= Duration::from_secs(5) {
                     return Err(
-                        "first SIGINT exceeded 5s, below 30s timeout and 8s safety exit"
+                        "first SIGINT exceeded 5s, below 30s timeout and 12s safety exit"
                             .to_string(),
                     );
                 }
