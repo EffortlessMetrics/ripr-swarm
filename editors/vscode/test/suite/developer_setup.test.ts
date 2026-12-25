@@ -4,6 +4,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { FixtureProducerError, runFixtureProducer } from '../actionableQueueFixture';
 import { requireEditorDisplay, verifyHostPrerequisites } from '../hostPrerequisites';
+import { sigkillIfPresent } from '../ownedProcessCleanup';
 import { verifyEditorSetup, type EditorSetupRuntime } from '../verifySetup';
 
 interface SetupReport {
@@ -87,7 +88,7 @@ suite('Developer setup capability boundary', function () {
       if (fs.existsSync(file)) ownedPids.add(Number(fs.readFileSync(file, 'utf8')));
     }
     for (const pid of ownedPids) {
-      if (alive(pid)) process.kill(pid, 'SIGKILL');
+      if (alive(pid)) sigkillIfPresent(pid);
       await waitFor(() => !alive(pid), 'owned setup process remained active during teardown');
     }
     ownedPids.clear();
@@ -115,6 +116,15 @@ suite('Developer setup capability boundary', function () {
     assert.strictEqual(alive(process.pid), true);
     const denied = Object.assign(new Error('EACCES: permission denied, read'), { code: 'EACCES' });
     assert.throws(() => alive(process.pid, () => { throw denied; }), /EACCES/);
+  });
+
+  test('a teardown kill of a process reaped after the liveness probe is not an error', () => {
+    const reaped = Object.assign(new Error('kill ESRCH'), { code: 'ESRCH' });
+    const sent: Array<[number, string]> = [];
+    assert.doesNotThrow(() => sigkillIfPresent(4242, (pid, signal) => { sent.push([pid, signal]); throw reaped; }));
+    assert.deepStrictEqual(sent, [[4242, 'SIGKILL']]);
+    const denied = Object.assign(new Error('kill EPERM'), { code: 'EPERM' });
+    assert.throws(() => sigkillIfPresent(4242, () => { throw denied; }), /EPERM/);
   });
 
   test('reads changed source requirements and leaves execution capabilities unclaimed', () => {
@@ -221,7 +231,40 @@ suite('Developer setup capability boundary', function () {
     assert.doesNotThrow(() => requireEditorDisplay('darwin', {}));
   });
 
+  function checkProxyObservations(): void {
+    const secret = 'https://private-user:private-password@proxy.invalid:8080/';
+    const cases: Array<[NodeJS.ProcessEnv, boolean, boolean]> = [
+      [{}, false, false],
+      [{ HTTPS_PROXY: secret }, true, false],
+      [{ http_proxy: secret, npm_config_proxy: '' }, true, false],
+      [{ npm_config_https_proxy: secret }, false, true],
+      [{ npm_config_proxy: secret }, false, true],
+      [{ HTTPS_PROXY: secret, npm_config_https_proxy: secret }, true, true],
+    ];
+    for (const [settings, general, downloader] of cases) {
+      const env = { DISPLAY: ':321', ...settings };
+      const report = collect(Object.freeze(env));
+      const host = report.checks.find(check => check.check_id === 'editor_host_acquisition');
+      assert.ok(host);
+      assert.strictEqual(host.status, 'not_run');
+      const facts = host.observed_fact as Record<string, unknown>;
+      assert.strictEqual(facts.proxy_configured, general);
+      assert.strictEqual(facts.npm_proxy_configured, downloader);
+      const help = host.next_action.instruction ?? '';
+      assert.strictEqual(help.includes('npm_config_https_proxy'), general && !downloader);
+      assert.strictEqual(help.includes('npm_config_proxy'), general && !downloader);
+      for (const output of [diagnostic.renderDeveloperSetup(report), JSON.stringify(report)]) {
+        assert.ok(output.includes(help));
+        assert.ok(!output.includes('proxy.invalid') && !output.includes('private-password'));
+      }
+      assert.strictEqual(report.full_development_ready, false);
+      assert.ok(!report.known_blockers.includes('editor_host_acquisition'));
+      assert.deepStrictEqual(host.next_action.command, ['npm', 'run', 'setup:verify-editor']);
+    }
+  }
+
   test('report bounds observed text and never renders proxy or CA values', () => {
+    checkProxyObservations();
     const report = collect({ DISPLAY: ':321', RUSTUP_TOOLCHAIN: 'x'.repeat(100_000),
       HTTPS_PROXY: 'https://private-user:private-password@example.invalid',
       NODE_EXTRA_CA_CERTS: '/private-ca-value', CARGO_TARGET_DIR: 'y'.repeat(100_000) });

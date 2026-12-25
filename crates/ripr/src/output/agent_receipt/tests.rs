@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use crate::analysis_outcome::{
     AnalysisLimitation, AnalysisLimitationKind, AnalysisOutcomeCounts, AnalysisOutcomeKind,
@@ -878,7 +879,7 @@ fn agent_receipt_unchanged_class_missing_discriminator_keeps_add_discriminator_g
     ],
     "file": "src/pricing.rs",
     "grip_class": null,
-    "guidance_note": "Static evidence moved (see `seam.evidence_delta`) but the grip class stayed `weakly_gripped`; 1 discriminator is still missing (threshold equality); strengthen it, then rerun agent verify.",
+    "guidance_note": "Static evidence moved (see `seam.evidence_delta`) but the grip class stayed `weakly_gripped`; 1 discriminator is still missing (threshold equality).",
     "line": 42,
     "seam_id": "seam-static",
     "seam_kind": "predicate_boundary"
@@ -1258,6 +1259,74 @@ fn agent_receipt_recommends_review_only_for_an_advisory_receipt() -> Result<(), 
                 receipt["status"]
             );
         }
+    }
+    Ok(())
+}
+
+/// #16329: producer output for every analysis-outcome projection is
+/// recognized, while a document that breaks the producer's element or
+/// outcome/status pairing is not (it keeps the generic refusal).
+#[test]
+fn workflow_receipt_recognition_follows_producer_shape() -> Result<(), String> {
+    let verify: Value =
+        serde_json::from_str(agent_verify_json()).map_err(|error| error.to_string())?;
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let render = |outcome: AgentReceiptAnalysisOutcome| -> Result<Value, String> {
+        let mut provenance = fixed_provenance();
+        provenance.before_artifact.sha256 = digest.clone();
+        provenance.after_artifact.sha256 = digest.clone();
+        provenance.verify_artifact.sha256 = digest.clone();
+        let rendered = render_agent_receipt_value_json(
+            &verify,
+            "target/ripr/workflow/agent-verify.json".to_string(),
+            "seam-a",
+            Some("pricing_boundary"),
+            &["cargo test pricing_boundary".to_string()],
+            provenance,
+            outcome,
+        )?;
+        serde_json::from_str(&rendered).map_err(|error| error.to_string())
+    };
+    let genuine = [
+        render(AgentReceiptAnalysisOutcome::Present(Box::new(
+            test_complete_analysis_outcome()?,
+        )))?,
+        render(AgentReceiptAnalysisOutcome::Present(Box::new(
+            test_incomplete_analysis_outcome(AnalysisOutcomeKind::PartialWithLimitations)?,
+        )))?,
+        render(AgentReceiptAnalysisOutcome::Unavailable {
+            status: AgentReceiptUnavailableStatus::Missing,
+            reason: "producer artifact is missing".to_string(),
+        })?,
+        render(AgentReceiptAnalysisOutcome::Unavailable {
+            status: AgentReceiptUnavailableStatus::Invalid,
+            reason: "producer identity is stale".to_string(),
+        })?,
+    ];
+    for receipt in &genuine {
+        assert!(
+            is_agent_workflow_receipt(receipt),
+            "producer output must be recognized: {receipt}"
+        );
+    }
+
+    let complete = &genuine[0];
+    let missing = &genuine[2];
+    let mut object_command = complete.clone();
+    object_command["verification"]["commands_run"] = serde_json::json!([{}]);
+    let mut missing_with_object = missing.clone();
+    missing_with_object["analysis_outcome"] = serde_json::json!({});
+    let mut complete_without_outcome = complete.clone();
+    complete_without_outcome["analysis_outcome"] = Value::Null;
+    let mut invalid_without_error = genuine[3].clone();
+    invalid_without_error["analysis_outcome_error"] = Value::Null;
+    for (case, document) in [
+        ("non-string command", object_command),
+        ("missing status with outcome object", missing_with_object),
+        ("complete status without outcome", complete_without_outcome),
+        ("invalid status without error", invalid_without_error),
+    ] {
+        assert!(!is_agent_workflow_receipt(&document), "{case}");
     }
     Ok(())
 }

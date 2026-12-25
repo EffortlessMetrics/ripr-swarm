@@ -185,15 +185,68 @@ share one rule in `analysis/classify/call_identity.rs`:
   not related to the owner through that call. A qualified call beside it, the
   owner passed as a value, or a formatting or method entry of a helper chain
   keeps the test's relation. The initializer is not read, so a `const` that
-  aliases the owner itself is withheld as well; an item inside a nested
-  block stays unsettled as above;
+  aliases the owner itself is withheld as well. Such an item inside a
+  nested block settles the bare calls the same way when every unqualified
+  mention of the name in the test sits in a block whose innermost item of
+  that name is such a value item, with no macro there that may emit the
+  name, no `cfg` on the item and no glob in a nearer block; an item of an
+  `impl` or `trait` in the block does not count. Anything else stays
+  unsettled as above;
 - scopes record every name without its raw prefix: `use crate::b::r#render;`
   binds `render`, as do a raw rename, a raw path segment and a raw item or
-  module name (#14087). A call spelled `r#render(..)` in the test body is
-  still not read and stays unsettled;
+  module name (#14087). A call spelled `r#render(..)`, or through a raw path
+  segment (`crate::r#a::render(..)`), reads as the plain spelling;
+- an item-position macro invocation (an item, or a statement in a test body)
+  in a scope the bare name can see may emit a `fn` or a `use` of that name,
+  so a bare call of it no longer names the owner by the name-only admission
+  (#14087 shape C). The expansion is not read; the scan records the names a
+  same-file `macro_rules!` definition (and any local macro it invokes) and
+  the invocation's input declare or import: a name after `fn`, `const`,
+  `static`, `struct`, `enum`, `union`, `trait`, `type`, `mod` or `as`, any
+  name in a `use` item, and a name handed over as a sole argument
+  (`def!(render)`). Items inside a definition's generated `fn` body are
+  local to that body and bind nothing at the invocation. A `*` in a macro's `use` item, an `include!`, and a macro
+  that is not defined in the file and has no input (its fixed expansion is
+  unseen) may bind any name, except in a scope that itself declares the
+  name: a macro cannot also emit it there (a duplicate definition does not
+  compile), so such a scope is not unsettled by a macro. A std expression
+  macro (`assert_eq!`, `vec!`, ..) not redefined in the file, a call used as
+  an expression, and a macro that never spells the name bind nothing here.
+  The residual of this syntax scan is a non-local macro with non-empty input
+  defined in another file (`#[macro_use]`, an imported or third-party macro)
+  that emits an item the invocation does not spell (`paste!`), and a macro
+  reached only through a glob of another module. A macro invocation read by
+  its input like any other unseen macro (`proptest!`, `thread_local!`) binds
+  only a name its input declares after an item keyword, in a `use`, or hands
+  over as a sole argument, and an empty input binds any name; an attribute
+  macro (`#[rstest]`) is an attribute, not an invocation, and this scan does
+  not read it. A `#[test]` declared inside `proptest!` is not read by this
+  scan: the existing macro-generated-test handling already reads a call in it
+  `static_unknown`, unchanged. The reading follows the scopes a bare name
+  sees (the body, the first module, then each module a `use super::*;`
+  reaches). It covers the families that credit a test by a bare call of the
+  owner's name: the unsettled name-only admission of a bare call (boundary
+  and related-test credit for an owner with no same-named rival) and the
+  same-name-rival resolution, where a macro-bound name resolves to no single
+  definition. Path-qualified calls, method calls and the other
+  `NameScope::block_binds` consumers (framework recognition, helper
+  transfer, crate-name rebinding) are unchanged: the macro reading is a
+  separate predicate (`macro_may_bind`), so an unrelated `include!` or
+  `use x::*` in a macro cannot unsettle them;
 - a test whose every call of the name settles on another definition is not
   related to the owner through any signal (direct call, file, module or
   name affinity), so it supplies neither reach nor confirming tokens;
+- same-name rivals are also counted without the raw prefix (#7021): a
+  sibling `fn r#render` is a rival of the changed owner `render` in the
+  rival count, the related-test candidate index and the helper-transfer
+  uniqueness check. A test whose `use` imports that sibling is not credited
+  with a call of the owner, and a test importing the owner keeps it. These
+  further places that count or refuse on a same-named function read it the
+  same way (#19605): a raw sibling in the test file's own module, beside a
+  renaming import, in a masked-cast pointer pin, in a returned binding, and
+  in a tuple-match arm read directly or through a derived value withholds
+  credit as a plain sibling does. A sibling a `macro_rules!` body defines and
+  the method rival check are not covered;
 - the owner-return pin resolves the asserted call operand itself; another
   call in the same test that names the owner lends it nothing;
 - a call settles on the owner only when its path matches the owner and
@@ -228,6 +281,38 @@ are two packages whose same-named `fn`s are no rivals of each other, and
 so one workspace's test never relates to the other's owner. Reading the
 nested workspace from the repository root gives the same relation as reading
 it with `--root w2`.
+
+An associated function or method shares its name and its type's name with
+another impl in another module (`a::C::check` and `b::C::check`, #19641).
+A test whose every call of the name is spelled `path::C::check(..)` is not
+related to the owner `a::C::check` through a direct call when each path
+resolves, through the anchors above, to the module of such a rival impl.
+Examples are `demo::b::C::check(..)` from an integration test and
+`crate::b::C::check(..)` from a unit test. The test keeps a name-only
+relation. A path that resolves to a module re-exporting the owner's type
+(`pub use super::a::C;` in `b`) is not a rival's module, so it keeps the
+direct relation, as do a bare `C::check` (even when a `use` binds `C`), a
+method call, and an unanchored or unreadable path. Only an impl in the owner's
+own package and crate is a rival, so a same-named module in another workspace
+package does not count. A package with any `#[path]` remap keeps the relation,
+because a remapped file may not sit at the module path its layout spells.
+A call through a module that re-exports the owner's type also supplies the
+owner's boundary input, as the owner's own path does (#19763): the module's
+top-level `pub use` must bind the type unrenamed and resolve to the module
+that holds the owner's `impl`. A module that re-exports the rival's type, and
+any package with a `#[path]` remap, keep the boundary input withheld.
+A rival's method that only forwards to the owner is read as the owner's own
+path is (#19948): `super::a::C::check(qty)` as the whole body of
+`b::C::check(qty)` takes the same input and gives the same answer. The body
+must be that one tail call, on the method's own parameters, unchanged and in
+order. Its path must name the owner, or one free `fn` of the same form, by
+`crate`, `self`, `super` or a name the module binds exactly once. Every item
+on the way must be ungated, not generic and unique, and the rival's method
+plainly `pub`. Any other body keeps the credit withheld, also when it spells a
+call of the owner: the call may name another item, sit in a branch or closure
+that never runs, take another input, or have its result dropped. A forward
+through a closure, a function pointer, a trait, a branch or a `cfg`
+alternative is a real one that this form does not read.
 
 ## Non-Goals
 
@@ -332,53 +417,53 @@ The competitor and owner-crate foreign-import rules above still apply.
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_ambiguous_owner_when_cross_crate_dependent_test_calls_owner_then_edge_admits`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_forward_dev_dependency_edge_when_cross_crate_test_calls_owner_then_admits`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_nested_use_path_import_when_cross_crate_test_calls_owner_then_admits`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_brace_list_use_import_when_cross_crate_test_calls_owner_then_admits`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_qualified_call_through_dependency_name_when_no_import_exists_then_admits`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_ambiguous_owner_when_test_crate_has_no_edge_to_owner_crate_then_stays_filtered`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_reverse_dependency_edge_when_cross_crate_test_calls_owner_then_stays_filtered`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_build_only_dependency_edge_when_cross_crate_test_calls_owner_then_stays_filtered`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_import_from_another_dependency_when_cross_crate_test_calls_owner_then_stays_filtered`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_aliased_import_when_cross_crate_test_calls_owner_then_stays_filtered`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_comment_only_call_evidence_when_cross_crate_test_calls_owner_then_stays_filtered`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_string_literal_call_evidence_when_cross_crate_test_calls_owner_then_stays_filtered`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_local_let_binding_when_cross_crate_test_calls_owner_then_stays_filtered`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_method_call_form_when_cross_crate_test_calls_owner_then_stays_filtered`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_local_same_name_definition_when_cross_crate_test_calls_owner_then_stays_filtered`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_competing_edge_connected_candidate_when_cross_crate_test_calls_owner_then_stays_filtered`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_unattributed_same_name_definition_when_cross_crate_test_calls_owner_then_stays_filtered`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_nested_package_owner_when_test_depends_only_on_outer_crate_then_stays_filtered`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_nested_package_owner_when_test_depends_on_the_nested_crate_then_admits`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_custom_cargo_test_target_path_when_edge_connects_then_admits`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_limited_graph_when_cross_crate_test_calls_ambiguous_owner_then_stays_filtered`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::given_unavailable_graph_when_cross_crate_test_calls_ambiguous_owner_then_stays_filtered`
-- `crates/ripr/src/analysis/workspace/path_dependencies.rs::tests::forward_dependency_declarations_keep_section_and_declared_name`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::type_path_call_imported_from_owner_crate_admits_across_crates`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::type_path_call_fails_closed_without_owner_identity`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::type_path_call_refuses_foreign_type_names_and_quoted_paths`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::type_path_call_admits_past_local_and_standard_globs`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::type_path_call_admits_the_sole_glob_of_the_owner_dependency`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::type_path_call_refuses_renames_and_ambiguous_glob_spellings`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::type_path_call_follows_one_named_reexport_hop`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::type_path_call_refuses_unresolved_reexport_chains`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::reexport_hop_needs_a_library_edge_and_a_whole_test_package`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::reexport_hop_follows_one_crate_local_hop_to_the_dependency`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::reexport_hop_refuses_unresolved_crate_local_chains`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::reexport_hop_refuses_path_remaps_with_complete_index`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::reexport_hop_refuses_include_token_spacing_with_complete_index`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::reexport_hop_refuses_forwarded_include_identifiers`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::reexport_hop_reads_guards_after_character_literals`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::reexport_hop_refuses_aliased_include_imports`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::reexport_hop_reads_test_extern_after_character_literal`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::reexport_hop_refuses_extern_crate_token_spacing_with_complete_index`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::reexport_hop_refuses_library_extern_crate_token_spacing`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::reexport_hop_ignores_quoted_lexical_guard_text`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::reexport_hop_preserves_unrelated_macro_definitions`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::inherent_type_path_call_admits_on_narrowed_index_with_whole_owner_package`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::inherent_type_path_call_on_narrowed_index_fails_closed`
-- `crates/ripr/src/analysis/classify/related_tests.rs::tests::manifests_with_unindexed_files_names_partial_packages`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_ambiguous_owner_when_cross_crate_dependent_test_calls_owner_then_edge_admits`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_forward_dev_dependency_edge_when_cross_crate_test_calls_owner_then_admits`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_nested_use_path_import_when_cross_crate_test_calls_owner_then_admits`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_brace_list_use_import_when_cross_crate_test_calls_owner_then_admits`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_qualified_call_through_dependency_name_when_no_import_exists_then_admits`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_ambiguous_owner_when_test_crate_has_no_edge_to_owner_crate_then_stays_filtered`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_reverse_dependency_edge_when_cross_crate_test_calls_owner_then_stays_filtered`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_build_only_dependency_edge_when_cross_crate_test_calls_owner_then_stays_filtered`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_import_from_another_dependency_when_cross_crate_test_calls_owner_then_stays_filtered`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_aliased_import_when_cross_crate_test_calls_owner_then_stays_filtered`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_comment_only_call_evidence_when_cross_crate_test_calls_owner_then_stays_filtered`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_string_literal_call_evidence_when_cross_crate_test_calls_owner_then_stays_filtered`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_local_let_binding_when_cross_crate_test_calls_owner_then_stays_filtered`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_method_call_form_when_cross_crate_test_calls_owner_then_stays_filtered`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_local_same_name_definition_when_cross_crate_test_calls_owner_then_stays_filtered`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_competing_edge_connected_candidate_when_cross_crate_test_calls_owner_then_stays_filtered`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_unattributed_same_name_definition_when_cross_crate_test_calls_owner_then_stays_filtered`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_nested_package_owner_when_test_depends_only_on_outer_crate_then_stays_filtered`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_nested_package_owner_when_test_depends_on_the_nested_crate_then_admits`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_custom_cargo_test_target_path_when_edge_connects_then_admits`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_limited_graph_when_cross_crate_test_calls_ambiguous_owner_then_stays_filtered`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::given_unavailable_graph_when_cross_crate_test_calls_ambiguous_owner_then_stays_filtered`
+- `crates/ripr/src/analysis/workspace/path_dependencies/tests.rs::forward_dependency_declarations_keep_section_and_declared_name`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::type_path_call_imported_from_owner_crate_admits_across_crates`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::type_path_call_fails_closed_without_owner_identity`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::type_path_call_refuses_foreign_type_names_and_quoted_paths`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::type_path_call_admits_past_local_and_standard_globs`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::type_path_call_admits_the_sole_glob_of_the_owner_dependency`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::type_path_call_refuses_renames_and_ambiguous_glob_spellings`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::type_path_call_follows_one_named_reexport_hop`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::type_path_call_refuses_unresolved_reexport_chains`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::reexport_hop_needs_a_library_edge_and_a_whole_test_package`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::reexport_hop_follows_one_crate_local_hop_to_the_dependency`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::reexport_hop_refuses_unresolved_crate_local_chains`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::reexport_hop_refuses_path_remaps_with_complete_index`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::reexport_hop_refuses_include_token_spacing_with_complete_index`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::reexport_hop_refuses_forwarded_include_identifiers`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::reexport_hop_reads_guards_after_character_literals`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::reexport_hop_refuses_aliased_include_imports`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::reexport_hop_reads_test_extern_after_character_literal`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::reexport_hop_refuses_extern_crate_token_spacing_with_complete_index`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::reexport_hop_refuses_library_extern_crate_token_spacing`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::reexport_hop_ignores_quoted_lexical_guard_text`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::reexport_hop_preserves_unrelated_macro_definitions`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::inherent_type_path_call_admits_on_narrowed_index_with_whole_owner_package`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::inherent_type_path_call_on_narrowed_index_fails_closed`
+- `crates/ripr/src/analysis/classify/related_tests/tests.rs::manifests_with_unindexed_files_names_partial_packages`
 - `crates/ripr/src/analysis/syntax/ra/tests.rs::impl_context_names_the_self_type_only_for_plain_named_impls`
 - `crates/ripr/tests/nested_workspace_package_identity.rs::a_member_of_a_workspace_below_the_root_keeps_its_own_test`
 - `crates/ripr/tests/nested_workspace_package_identity.rs::the_same_crate_path_in_two_workspaces_names_two_packages`
@@ -472,6 +557,7 @@ path names its owner (fail-closed, a missed credit rather than a false one). Fix
 - `crates/ripr/tests/custom_lib_path_module_identity.rs::a_reexport_is_found_in_the_module_read_from_the_declared_root`
 - `crates/ripr/tests/custom_lib_path_module_identity.rs::a_nested_root_keeps_a_module_named_like_another_target`
 - `crates/ripr/tests/custom_lib_path_module_identity.rs::a_binary_beside_a_custom_root_leaves_its_modules_unplaced`
+- `crates/ripr/tests/relative_root_custom_lib_path.rs::the_class_does_not_depend_on_how_the_root_is_spelled` (#18935: a relative root with two or more leading `..` reads the same custom root as the absolute spelling)
 
 ## A library root outside `src/` (#14495, #15909)
 
@@ -601,21 +687,32 @@ registry or git source in a table a test target sees (`[dependencies]`,
 (`use std::thread;` for `thread::sleep(..)`). Manifests are read where the
 analyzed sources are read.
 
+A leading `::` (`::pricing::discount(5)`, `use ::pricing::discount;`) names
+the extern prelude when the test's package is edition 2018 or later, its own
+or inherited through `edition.workspace = true`, and no target of it sets
+its own edition. No local item, module, pattern or `use` enters that
+prelude, so a module of the test file named `pricing` does not redirect the
+path; the same crate test above applies to its first segment.
+
 The rule answers only when the files settle it. The name-only reading stays
 when:
 
-- a site's qualifier is unreadable (a leading `::` included), or the test has
+- a site's qualifier is unreadable, or the test has
   a call site that does not name another crate (`wscore::discount(6)` beside
   `pricing::discount(5)`);
 - the test mentions the name anywhere that is not a read call site: a
   function reference (`let f = wscore::discount;`), a method call, or a `use`
   inside the body whose path does not start at another crate
-  (`use wscore::discount as cut;`, a leading `::`, a brace-first list). A
+  (`use wscore::discount as cut;`, a brace-first list). A
   body `use` whose first segment names another crate
-  (`use pricing::discount;`, `use pricing::{discount, tax};`) is not such a
-  mention;
+  (`use pricing::discount;`, `use ::pricing::discount;`,
+  `use pricing::{discount, tax};`, with or
+  without attributes before it) is not such a mention. A `cfg` or `cfg_attr`
+  attribute makes the import conditional and a `pub use` is not read, so
+  both stay mentions;
 - the segment is bound by a local item, a child module, a pattern, a nested
-  block, a renamed or unreadable import (an `extern crate` item included), or
+  block, a renamed, unreadable or `cfg`-gated import (an `extern crate` item
+  included), or
   may be bound by a glob other than an inline module's `use super::*;`. A
   `use super::*;` at the top of a file reads a module another file declares,
   so it keeps the name-only reading too;
@@ -625,6 +722,10 @@ when:
   mentions it or the package its `package =` field names. Any `[patch]` in a
   manifest up to the root turns the registry and git reading off, since a
   registry crate may re-export the patched package;
+- a leading `::` is read under edition 2015 (where it starts at the crate
+  root), under an edition the reader does not know, under a target-level
+  edition, or with any import of its first segment in scope (an
+  `extern crate wscore as pricing;` adds `pricing` to the extern prelude);
 - a bare call has no `use` that binds the name;
 - the changed function is a method. A spelling inside `stringify!` is not a
   call site.
@@ -640,6 +741,9 @@ namesake of a public entry there is outside this rule.
 - `crates/ripr/tests/foreign_crate_call.rs::a_reference_to_the_function_keeps_its_relation_beside_a_namesake_call`
 - `crates/ripr/tests/foreign_crate_call.rs::a_body_use_that_may_bind_the_function_keeps_its_relation`
 - `crates/ripr/tests/foreign_crate_call.rs::a_unit_test_calling_a_std_namesake_is_not_related`
+- `crates/ripr/tests/foreign_crate_call.rs::a_leading_path_separator_under_edition_2015_keeps_its_relation`
+- `crates/ripr/tests/foreign_crate_call.rs::an_inherited_edition_reads_the_extern_prelude`
+- `crates/ripr/tests/foreign_crate_call.rs::a_conditional_module_import_keeps_its_relation`
 
 ## Implementation Mapping
 

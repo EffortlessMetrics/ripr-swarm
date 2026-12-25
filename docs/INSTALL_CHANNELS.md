@@ -165,7 +165,7 @@ list every case with its old and new value:
   (`ripr baseline update --migrate-legacy-identities`) and re-check
   suppressions keyed on gap ids.
 - **Text.** Human output says "check" where it said "discriminator", and
-  `ripr -v` prints `mode = draft; scope = worktree`. Prefer `--format json`,
+  `ripr check -v` prints `mode = draft; scope = worktree`. Prefer `--format json`,
   `--format agent` or `--format missed-txt` over matching human text.
 
 ### Let incompatible caches miss; check editor overrides
@@ -207,6 +207,7 @@ The CI row was checked against source on 2026-10-31; the other rows keep their o
 | PyPI `ripr-rs` | Only `0.11.0a1`, Linux x86-64 wheel | `release-server-binaries.yml` wraps each qualified archive payload into a platform wheel for all five targets and installs each one with pip on its native runner (#5378) | The public publisher admits one Linux x86-64 prerelease wheel per qualified source run. A stable or five-wheel release needs a reviewed publisher change and exact-candidate qualification (see [Release binaries](RELEASE_BINARIES.md)). The PyPI name is `ripr-rs`: `pip install ripr` installs an unrelated project (read back from PyPI 2026-11-21, #10732). |
 | npm `@effortlessmetrics/ripr` | `0.11.0-alpha.2` on `next` (`latest` also points at the prerelease `0.11.0-alpha.1`, read back from the registry 2026-11-19), Linux x86-64 only; the launcher README says so | `release-server-binaries.yml` packs the five native packages from the qualified archive payloads plus the launcher, and installs them offline with npm on each native runner (#5378) | The [public source workflow](https://github.com/EffortlessMetrics/ripr/blob/17006048317251e29e663406ff09f02eb383cd81/.github/workflows/publish-npm.yml) stages one qualified Linux x86-64 native tarball for `next`. Publication requires separate maintainer approval. Publishing five native packages before their launcher belongs to a future multi-platform route. |
 | VS Code Marketplace / Open VSX | Marketplace lists 0.10.0 (read back in a browser 2026-10-04; Open VSX not checked) | `publish-extension.yml` is source-owned | The listing's two continuation links omit `/blob/main/` and render "Not Found" (`github.com/EffortlessMetrics/ripr/docs/EDITOR_FIRST_RUN_TO_FIRST_RECEIPT.md` and `.../EDITOR_FIRST_PR_BRIDGE_WORKFLOW.md`); its description still says 0.8.x. A source docs merge does not change a published listing; the next authorized extension publication does. Installed-snippet and continuation work is owned by #4629. |
+| Aqua | Local rehearsal only | [Pinned v0.10.0 Linux x86-64 GNU recipe](../packaging/aqua/README.md) | The other four archive targets await native Aqua qualification under #5557. |
 | Homebrew | None | Formula draft below | Needs a tap repository and Steven's go-ahead. |
 
 ## Install time by route
@@ -243,10 +244,10 @@ one codegen unit with `CARGO_PROFILE_RELEASE_*` environment variables, so
 prebuilt archives keep the fully optimized build. `cargo xtask first-run --install-published`
 times the source route and the scoreboard records it as
 `first_run.install_seconds`. The nightly `first-run-install.yml` workflow runs
-that walk and ingests it, but the metric has no committed baseline sample yet,
-so nothing fails on a slower install until one is committed from that
-workflow's report. `cargo xtask first-run --install-archive VERSION` times the
-prebuilt route (download, checksum, extract) and walks the extracted
+that walk on Linux x86-64 and ARM64, macOS ARM64 and Intel, and Windows, and
+ingests each platform's rows. Timing regressions compare only with a baseline
+from the same runner class. `cargo xtask first-run --install-archive VERSION`
+times the prebuilt route (download, checksum, extract) and walks the extracted
 executable; its sample is kept apart from the source-install metric.
 
 ### Slim single-language source build (opt-in)

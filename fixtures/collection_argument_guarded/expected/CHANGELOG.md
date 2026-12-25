@@ -376,3 +376,25 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — collection_argument_guarded (30)
+
+Reason:
+RIPR-SPEC-0094: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
+
+Command:
+`cargo xtask goldens bless collection_argument_guarded --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — collection_argument_guarded (31)
+
+Reason:
+RIPR-SPEC-0005: #18636 repo seam view reads a seam inside an if block every related call leaves unentered as activation unknown; the repair-start refusal now also names the missing entering input (the check finding itself is unchanged)
+
+Command:
+`cargo xtask goldens bless collection_argument_guarded --reason "..."`
+
+Updated:
+- `expected/human.txt`
