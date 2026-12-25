@@ -192,6 +192,9 @@ pub(super) fn test_parses_into_owner(
 /// assertion helper that lent it a `parse` call (the lend pass already
 /// requires a direct, unshadowed call of a unique helper).
 fn parse_scopes(test: &TestSummary, index: &RustIndex) -> Vec<TestSummary> {
+    if !test.body.contains("parse") && !test.calls.iter().any(|call| call.name == "parse") {
+        return Vec::new();
+    }
     let mut scopes = vec![test.clone()];
     for call in test.calls.iter().filter(|call| {
         call.name == "parse" && !(test.start_line..=test.end_line).contains(&call.line)
@@ -355,8 +358,10 @@ fn declares_name(masked: &str, name: &str) -> bool {
         .filter(|word| !word.is_empty())
         .collect();
     words.windows(2).any(|pair| {
-        matches!(pair[0], "struct" | "enum" | "union" | "type" | "trait" | "as" | "mod")
-            && pair[1] == name
+        matches!(
+            pair[0],
+            "struct" | "enum" | "union" | "type" | "trait" | "as" | "mod"
+        ) && pair[1] == name
     })
 }
 
@@ -422,16 +427,14 @@ fn integration_test_binds(
     }
     let std_macros_only = scopes.iter().all(|scope| {
         parse_clean_source_file(&scope.body).is_some_and(|parsed| {
-            parsed
-                .tree()
-                .syntax()
-                .descendants()
-                .all(|node| match ast::MacroCall::cast(node.clone()) {
+            parsed.tree().syntax().descendants().all(|node| {
+                match ast::MacroCall::cast(node.clone()) {
                     Some(call) => call.path().is_some_and(|path| {
                         STD_EXPRESSION_MACROS.contains(&path.syntax().text().to_string().as_str())
                     }),
                     None => !ast::Use::can_cast(node.kind()),
-                })
+                }
+            })
         })
     });
     std_macros_only && file_imports_only_library_type(source, impl_type, &names)
@@ -444,7 +447,12 @@ fn integration_test_binds(
 /// however one is written (a macro's included).
 fn impl_is_unconditional(index: &RustIndex, owner: &FunctionSummary, root: &Path) -> bool {
     let gated = |attr: &str| attr.replace(' ', "").contains("cfg");
-    if owner.attrs.iter().chain(&owner.impl_attrs).any(|attr| gated(attr)) {
+    if owner
+        .attrs
+        .iter()
+        .chain(&owner.impl_attrs)
+        .any(|attr| gated(attr))
+    {
         return false;
     }
     let (Some(directory), Some(owner_facts)) = (root.parent(), index.files().get(&owner.file))
@@ -454,18 +462,28 @@ fn impl_is_unconditional(index: &RustIndex, owner: &FunctionSummary, root: &Path
     let Some(owner_tree) = parse_clean_source_file(&owner_facts.data().source) else {
         return false;
     };
-    let top_level = owner_tree.tree().syntax().children().any(|node| {
-        ast::Impl::cast(node).is_some_and(|item| {
-            item.assoc_item_list().is_some_and(|items| {
-                items.assoc_items().any(|member| match member {
-                    ast::AssocItem::Fn(function) => function
-                        .name()
-                        .is_some_and(|name| name.text() == owner.name.as_str()),
-                    _ => false,
-                })
-            }) && item.trait_().is_some()
+    // The owner's own method sits in an impl written at the file's top level.
+    let source = &owner_facts.data().source;
+    let line_of = |offset: usize| {
+        source.get(..offset).map_or(0, |head| {
+            head.bytes().filter(|&byte| byte == b'\n').count() + 1
         })
-    });
+    };
+    let top_level = owner_tree
+        .tree()
+        .syntax()
+        .children()
+        .filter_map(ast::Impl::cast)
+        .filter_map(|item| item.assoc_item_list())
+        .flat_map(|items| items.assoc_items())
+        .any(|member| match member {
+            ast::AssocItem::Fn(function) => function.name().is_some_and(|name| {
+                let line = line_of(usize::from(name.syntax().text_range().start()));
+                name.text() == owner.name.as_str()
+                    && (owner.start_line..=owner.end_line).contains(&line)
+            }),
+            _ => false,
+        });
     if !top_level || owner_pin::has_cfg_attr(&owner_tree.tree()) {
         return false;
     }
@@ -502,7 +520,11 @@ fn impl_is_unconditional(index: &RustIndex, owner: &FunctionSummary, root: &Path
             .syntax()
             .children()
             .filter_map(ast::Module::cast)
-            .find(|module| module.name().is_some_and(|name| name.text() == segment.as_str()));
+            .find(|module| {
+                module
+                    .name()
+                    .is_some_and(|name| name.text() == segment.as_str())
+            });
         let plain = declared.is_some_and(|module| {
             module.item_list().is_none()
                 && module
@@ -538,23 +560,19 @@ fn library_root_declares(index: &RustIndex, package: Option<&str>, name: &str) -
         return false;
     };
     let tree = parsed.tree();
-    tree.syntax().children().any(|node| {
-        let generic = match ast::Adt::cast(node.clone()) {
-            Some(data) => data.generic_param_list().is_some(),
-            None => return false,
-        };
-        let Some(data) = ast::Adt::cast(node) else {
-            return false;
-        };
-        !generic
-            && data.name().is_some_and(|declared| declared.text() == name)
-            && data
-                .visibility()
-                .is_some_and(|visibility| visibility.syntax().text() == "pub")
-            && data
-                .attrs()
-                .all(|attr| attr.simple_name().is_none_or(|simple| simple != "cfg"))
-    })
+    tree.syntax()
+        .children()
+        .filter_map(ast::Adt::cast)
+        .any(|data| {
+            data.generic_param_list().is_none()
+                && data.name().is_some_and(|declared| declared.text() == name)
+                && data
+                    .visibility()
+                    .is_some_and(|visibility| visibility.syntax().text() == "pub")
+                && data
+                    .attrs()
+                    .all(|attr| attr.simple_name().is_none_or(|simple| simple != "cfg"))
+        })
 }
 
 /// Whether `source` imports `name` exactly once, as `<crate>::name` at the
@@ -643,7 +661,8 @@ fn file_imports_only_library_type(
 /// `.parse::<T>()` compares something other than that parse's result. The
 /// name-based readings that tie an assertion to an owner call see none here,
 /// so without this a shared type name in an unrelated assertion would confirm
-/// the changed value. A test that names `from_str` keeps those readings.
+/// the changed value. A test that spells the type's own `from_str` keeps
+/// those readings.
 pub(super) fn assertion_misses_parse_result(
     index: &RustIndex,
     owner: &FunctionSummary,
@@ -654,7 +673,16 @@ pub(super) fn assertion_misses_parse_result(
     let Some(impl_type) = from_str_impl_type(owner) else {
         return false;
     };
-    if test.calls.iter().any(|call| call.name == "from_str") {
+    let spells_owner = |call: &str| {
+        let call = compact(call);
+        call.contains(&format!("{impl_type}::from_str"))
+            || call.contains(&format!("<{impl_type}as"))
+    };
+    if test
+        .calls
+        .iter()
+        .any(|call| call.name == "from_str" && spells_owner(&call.text))
+    {
         return false;
     }
     let scopes = parse_scopes(test, index);
@@ -668,9 +696,7 @@ pub(super) fn assertion_misses_parse_result(
     let holder = scopes
         .iter()
         .find(|scope| (scope.start_line..=scope.end_line).contains(&assertion_line));
-    !holder.is_some_and(|scope| {
-        compares_parse_result(test, scope, assertion_text, impl_type)
-    })
+    !holder.is_some_and(|scope| compares_parse_result(test, scope, assertion_text, impl_type))
 }
 
 /// Whether one compared operand of `assertion_text` is the value of a linked
@@ -712,7 +738,9 @@ fn compares_parse_result(
             others_name_a_parse |= masked
                 .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
                 .any(|word| {
-                    word == "parse" || word == "from_str" || locals.iter().any(|local| local == word)
+                    word == "parse"
+                        || word == "from_str"
+                        || locals.iter().any(|local| local == word)
                 });
         }
     }
@@ -778,10 +806,7 @@ fn receiver_value_is_known(test: &TestSummary, scope: &TestSummary, receiver: &s
     let Some(position) = parent
         .parent()
         .and_then(ast::ParamList::cast)
-        .and_then(|list| {
-            list.params()
-                .position(|param| param.syntax() == &parent)
-        })
+        .and_then(|list| list.params().position(|param| param.syntax() == &parent))
     else {
         return false;
     };
@@ -896,9 +921,7 @@ fn operand_is_parse_result(
     impl_type: &str,
     boolean: bool,
 ) -> bool {
-    if boolean
-        && let Some((name, arguments)) = macro_operands(operand)
-    {
+    if boolean && let Some((name, arguments)) = macro_operands(operand) {
         return name == "matches"
             && arguments.first().is_some_and(|scrutinee| {
                 operand_is_parse_result(scrutinee, receivers, locals, impl_type, false)
@@ -941,7 +964,9 @@ fn expression_is_parse_result(
                     .generic_arg_list()
                     .map(|list| compact(&list.syntax().text().to_string()));
                 return turbofish == Some(format!("::<{impl_type}>"))
-                    && call.arg_list().is_some_and(|list| list.args().next().is_none())
+                    && call
+                        .arg_list()
+                        .is_some_and(|list| list.args().next().is_none())
                     && call.receiver().is_some_and(|receiver| {
                         receivers.contains(&receiver.syntax().text().to_string().as_str())
                     });

@@ -512,6 +512,13 @@ fn a_parse_whose_result_the_assertion_does_not_compare_is_never_exposed() -> Res
             ),
         ),
         (
+            "another_types_from_str_beside_the_parse",
+            integration_test(
+                "use app::Other;\nuse std::str::FromStr;\n\n",
+                "    let _v = \"75\".parse::<Size>();\n    let _o = Other::from_str(\"1\");\n    let other = Size(3);\n    assert_eq!(other, Size(3));",
+            ),
+        ),
+        (
             "unrelated_beside_a_literal_parse",
             integration_test(
                 "",
@@ -565,7 +572,10 @@ fn an_integration_parse_that_may_not_run_the_owner_stays_unrelated() -> Result<(
         ),
         (
             "local_type",
-            helper(PIN, call).replace("use app::Size;", "#[derive(Debug, PartialEq)]\nstruct Size(u64);"),
+            helper(PIN, call).replace(
+                "use app::Size;",
+                "#[derive(Debug, PartialEq)]\nstruct Size(u64);",
+            ),
         ),
         (
             "aliased_type",
@@ -577,7 +587,10 @@ fn an_integration_parse_that_may_not_run_the_owner_stays_unrelated() -> Result<(
         ),
         (
             "file_defines_a_macro",
-            format!("macro_rules! noop {{\n    () => {{}};\n}}\n{}", helper(PIN, call)),
+            format!(
+                "macro_rules! noop {{\n    () => {{}};\n}}\n{}",
+                helper(PIN, call)
+            ),
         ),
     ];
     let mut failures = Vec::new();
