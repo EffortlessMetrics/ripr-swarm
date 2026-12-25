@@ -1,0 +1,10 @@
+diff --git a/src/lib.py b/src/lib.py
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -2,5 +2,5 @@ def grade(n):
+     if n >= 90:
+         return "A"
+     if n >= 50:
+-        return "C"
++        return "D"
+     return "F"

@@ -3,13 +3,14 @@
 use super::ledger_commands::{regenerate_gap_ledger_command, static_recheck_command};
 use super::options::FirstPrOptions;
 use super::{
-    TopGapSelection, command_like_path, first_pr_receipt_path, first_string_array_item,
-    is_receipt_write_command, selected_receipt_path, string_from_sources, string_path,
-    u64_from_sources,
+    TopGapSelection, command_like_path, first_string_array_item, is_receipt_write_command,
+    selected_receipt_path, string_from_sources, string_path, u64_from_sources,
 };
 use crate::agent::loop_commands::shell_arg;
+use crate::app::receipt::receipt_path_in;
 use crate::domain::EvidenceState;
 use crate::output::gap_decision_ledger::projection_eligible_from_value;
+use crate::output::path::human_path;
 use crate::output::receipt_lifecycle::receipt_lifecycle_state;
 use crate::output::receipt_write::receipt_write_command;
 use serde_json::Value;
@@ -73,13 +74,18 @@ pub(super) fn top_gap_from_record(
             ledger_receipt_or_path_command
                 .map(|command| (command, "gap_ledger.receipt_command_or_path"))
         });
+    let canonical_gap_id_for_receipt =
+        string_path(record, &["canonical_gap_id"]).unwrap_or_else(|| gap_id.clone());
     let receipt_path = selected_receipt_path(
         record,
         ledger_command.as_ref().map(|(command, _)| command.as_str()),
     )
-    .unwrap_or_else(|| first_pr_receipt_path(&options.receipts_dir, &gap_id));
-    let canonical_gap_id_for_receipt =
-        string_path(record, &["canonical_gap_id"]).unwrap_or_else(|| gap_id.clone());
+    .unwrap_or_else(|| {
+        human_path(&receipt_path_in(
+            Path::new(&options.receipts_dir),
+            &canonical_gap_id_for_receipt,
+        ))
+    });
     let (receipt_command, receipt_command_source) = match ledger_command {
         Some((command, source)) => (command, source.to_string()),
         None => (
@@ -102,7 +108,14 @@ pub(super) fn top_gap_from_record(
     } else {
         None
     };
-    let recommended_repair_command = recommended_gap_repair_command(record, gap_ledger, options);
+    let (recommended_repair_command, repair_start_withheld) =
+        match recommended_gap_repair_command(record, gap_ledger, options) {
+            Some(command) => match subdirectory_root_refusal(options) {
+                Some(reason) => (None, Some(reason)),
+                None => (Some(command), None),
+            },
+            None => (None, None),
+        };
     let repair_route_kind = string_from_sources(&[(repair_route, &["route_kind"])])
         .unwrap_or_else(|| "RepairRouteUnavailable".to_string());
     let target_file = string_from_sources(&[(repair_route, &["target_file"])]);
@@ -159,6 +172,7 @@ pub(super) fn top_gap_from_record(
         repair_command: None,
         static_recheck_command,
         recommended_repair_command,
+        repair_start_withheld,
         agent_packet_command: Some(format!(
             "ripr agent packet --root {} --gap-ledger {} --gap-id {} --json > {}",
             shell_arg(&options.command_root()),
@@ -250,6 +264,20 @@ pub(super) fn recommended_gap_repair_command(
         shell_arg(&options.base),
         shell_arg(&options.command_root())
     ))
+}
+
+/// The `ripr check` refusal for a root below the exact Git top-level (#15488).
+/// `ripr agent repair` refuses such a root before writing anything, so
+/// first-pr names that top-level instead of printing a start that cannot run.
+/// `None` at the top-level itself or when Git cannot place the root.
+fn subdirectory_root_refusal(options: &FirstPrOptions) -> Option<String> {
+    let top = crate::edit_cage::exact_git_top_level_above(Path::new(&options.root))?;
+    Some(
+        crate::app::RepairRouteRefusal::SubdirectoryRoot {
+            top_level: crate::agent::loop_commands::root_path_display(&top),
+        }
+        .advisory("ripr check"),
+    )
 }
 
 /// The TypeScript-family wording, with JavaScript named for JavaScript records.

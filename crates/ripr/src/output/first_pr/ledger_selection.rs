@@ -26,6 +26,32 @@ pub(super) fn select_from_gap_ledger(
     root: &Path,
     options: &FirstPrOptions,
 ) -> Selection {
+    // #16512: an unsupported stamped schema must not have its status or
+    // records interpreted. Run the shared check before any field is read.
+    if let Err(message) =
+        crate::output::gap_decision_ledger::validate_stamped_gap_ledger_schema(gap_ledger)
+    {
+        return if options.gap_ledger_explicit {
+            Selection::Blocked {
+                state: "malformed_artifact".to_string(),
+                message: format!(
+                    "The gap decision ledger could not be parsed: {message}. Choose a new output path for the regenerated ledger and pass that path with --gap-ledger on your next run. Leave the original file unchanged."
+                ),
+                next_command: None,
+                reason_code: None,
+                withhold_gap_ledger_regeneration: true,
+            }
+        } else {
+            Selection::blocked(
+                "malformed_artifact",
+                format!("The gap decision ledger could not be parsed: {message}"),
+                Some(format!(
+                    "Regenerate the gap ledger with `{}` before assigning repair work.",
+                    regenerate_gap_ledger_command(root, options)
+                )),
+            )
+        };
+    }
     let records = gap_records(gap_ledger);
     // A foreign or unknown producer root cannot authorize a command that
     // overwrites the supplied check artifact, regardless of ledger status or
@@ -561,7 +587,13 @@ pub(super) fn latency_report_schema_is_readable(version: Option<&str>) -> bool {
 }
 
 fn repo_exposure_latency_report_summary(root: &Path) -> Option<RepoExposureLatencySummary> {
-    let report = read_json(&resolve_path(root, DEFAULT_REPO_EXPOSURE_LATENCY_JSON)).ok()?;
+    // A fixed path under the checkout: a FIFO there must not block (#19025).
+    let text = crate::bounded_input::read_repository_artifact(resolve_path(
+        root,
+        DEFAULT_REPO_EXPOSURE_LATENCY_JSON,
+    ))
+    .ok()?;
+    let report: Value = serde_json::from_str(&text).ok()?;
     // Every 0.x revision so far only added fields (0.2 the file-fact cache
     // receipt, 0.3 the analyzer's resource cost, 0.4 and 0.5 the output-parity
     // and store receipts); the run status and trace fields read here are
@@ -593,8 +625,12 @@ fn repo_exposure_latency_report_summary(root: &Path) -> Option<RepoExposureLaten
     })
 }
 
+/// `xtask/src/command.rs` is a tracked file of the analysed checkout, so it is
+/// read only when it is a regular file: a FIFO there would otherwise block
+/// `ripr first-pr` forever in `open` (#19025). A file it cannot read is not
+/// evidence that the subcommand exists.
 pub(super) fn repo_exposure_latency_report_available(root: &Path) -> bool {
-    fs::read_to_string(root.join("xtask/src/command.rs"))
+    crate::bounded_input::read_repository_artifact(root.join("xtask/src/command.rs"))
         .is_ok_and(|text| text.contains("\"repo-exposure-latency-report\""))
 }
 

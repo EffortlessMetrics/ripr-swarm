@@ -391,6 +391,7 @@ pub(super) fn top_gap_from_review_card(
         repair_command: Some(repair_command),
         static_recheck_command: None,
         recommended_repair_command: None,
+        repair_start_withheld: None,
     })
 }
 

@@ -1,4 +1,7 @@
+use crate::agent::command_words::tokenize_command_words;
 use crate::agent::loop_commands::{PILOT_BEFORE_SNAPSHOT_ARTIFACT, display_path, shell_arg};
+use crate::app::receipt::receipt_default_path;
+use crate::output::path::human_path;
 use crate::output::start_here_state::start_here_output_state_is_known;
 #[cfg(test)]
 #[cfg(not(windows))]
@@ -385,11 +388,13 @@ fn write_first_pr(repo: &Path, options: &FirstPrOptions) -> Result<(), String> {
         (&transaction, packet_base, &options.check_output)
     {
         selected = options.clone();
-        selected.gap_ledger = owner
-            .select(Path::new(&options.gap_ledger), &root, &base)?
-            .to_str()
-            .ok_or("invalid first-run ledger path; pass a UTF-8 path to --gap-ledger")?
-            .to_owned();
+        selected.gap_ledger = recorded_locator(
+            owner
+                .select(Path::new(&options.gap_ledger), &root, &base)?
+                .to_str()
+                .ok_or("invalid first-run ledger path; pass a UTF-8 path to --gap-ledger")?,
+            cfg!(windows),
+        );
         &selected
     } else {
         options
@@ -677,7 +682,7 @@ fn validate_current_preflight_recovery(
 /// unbalanced quotes, a trailing escape, another program, or an unquoted
 /// shell operator (a redirect or a chained command writes elsewhere).
 fn ripr_command_words(command: &str) -> Option<Vec<(String, bool)>> {
-    let words = tokenize_command_words(command)?;
+    let words = tokenize_command_words(command, |_, _| false, |_| false)?.pop()?;
     if words.first().map(|(word, _)| word.as_str()) != Some("ripr") {
         return None;
     }
@@ -685,52 +690,6 @@ fn ripr_command_words(command: &str) -> Option<Vec<(String, bool)>> {
         !quoted && matches!(word.as_str(), ">" | ">>" | "|" | "&&" | "||" | ";")
     });
     (!operator).then_some(words)
-}
-
-/// Split a printed command into words, each with whether any part of it was
-/// quoted. `None` for unbalanced quotes or a trailing escape. Shell operators
-/// stay ordinary unquoted words: the caller decides what they mean.
-fn tokenize_command_words(command: &str) -> Option<Vec<(String, bool)>> {
-    let mut words: Vec<(String, bool)> = Vec::new();
-    let mut current = String::new();
-    let mut quoted_word = false;
-    let mut in_word = false;
-    let mut quote: Option<char> = None;
-    let mut chars = command.chars();
-    while let Some(character) = chars.next() {
-        match (quote, character) {
-            (Some(active), value) if value == active => quote = None,
-            (Some('"'), '\\') => current.push(chars.next()?),
-            (Some(_), value) => current.push(value),
-            (None, '\'' | '"') => {
-                quote = Some(character);
-                quoted_word = true;
-                in_word = true;
-            }
-            (None, '\\') => {
-                current.push(chars.next()?);
-                in_word = true;
-            }
-            (None, value) if value.is_whitespace() => {
-                if in_word {
-                    words.push((std::mem::take(&mut current), quoted_word));
-                }
-                quoted_word = false;
-                in_word = false;
-            }
-            (None, value) => {
-                current.push(value);
-                in_word = true;
-            }
-        }
-    }
-    if quote.is_some() {
-        return None;
-    }
-    if in_word {
-        words.push((current, quoted_word));
-    }
-    Some(words)
 }
 
 /// Value of the last unquoted `flag` in a ripr command's words.
@@ -760,11 +719,7 @@ fn receipt_command_out_path(command: &str) -> Option<String> {
     let is_receipt_write = words.get(1).map(|(word, _)| word.as_str()) == Some("receipt")
         && words.get(2).map(|(word, _)| word.as_str()) == Some("write");
     let gap = ripr_flag_value(&words, "--gap").filter(|gap| !gap.trim().is_empty())?;
-    is_receipt_write.then(|| {
-        crate::app::receipt::receipt_default_path(gap)
-            .to_string_lossy()
-            .replace('\\', "/")
-    })
+    is_receipt_write.then(|| human_path(&receipt_default_path(gap)))
 }
 
 /// One source of truth for where the receipt lands: the file the printed
@@ -780,36 +735,6 @@ fn selected_receipt_path(record: &Value, ledger_command: Option<&str>) -> Option
         .and_then(receipt_command_out_path)
         .or_else(|| string_path(record, &["receipt_path"]))
         .or_else(|| string_path(record, &["receipt", "path"]))
-}
-
-fn first_pr_receipt_path(receipts_dir: &str, gap_id: &str) -> String {
-    let directory = receipts_dir.trim_end_matches(['/', '\\']);
-    let file_name = format!("{}.targeted-test-outcome.json", slugify_gap_id(gap_id));
-    if directory.is_empty() {
-        file_name
-    } else {
-        format!("{directory}/{file_name}")
-    }
-}
-
-fn slugify_gap_id(gap_id: &str) -> String {
-    let mut slug = String::new();
-    let mut previous_dash = false;
-    for ch in gap_id.chars() {
-        if ch.is_ascii_alphanumeric() {
-            slug.push(ch.to_ascii_lowercase());
-            previous_dash = false;
-        } else if !previous_dash {
-            slug.push('-');
-            previous_dash = true;
-        }
-    }
-    let trimmed = slug.trim_matches('-');
-    if trimmed.is_empty() {
-        "gap".to_string()
-    } else {
-        trimmed.to_string()
-    }
 }
 
 fn command_like_path(value: &Value, path: &[&str]) -> Option<String> {
@@ -880,6 +805,17 @@ fn display_selected_root(options: &FirstPrOptions) -> &Path {
 
 fn repo_root() -> Result<PathBuf, String> {
     env::current_dir().map_err(|err| format!("failed to resolve current directory: {err}"))
+}
+
+/// `PathBuf::with_file_name` pushes the host separator, so a selected ledger
+/// would be recorded as `target/ripr/reports\saved.json` on Windows. Record
+/// the stable `/` spelling there; on Unix a backslash is a literal file byte.
+fn recorded_locator(text: &str, windows: bool) -> String {
+    if windows {
+        crate::output::path::display_path_text(text)
+    } else {
+        text.to_owned()
+    }
 }
 
 #[cfg(test)]

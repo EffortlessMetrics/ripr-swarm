@@ -11,7 +11,7 @@ pub(super) enum ArtifactReadError {
 }
 
 pub(super) fn read_json(path: &Path) -> Result<Value, ArtifactReadError> {
-    let text = crate::bounded_input::read_artifact_text(path).map_err(|error| {
+    let text = crate::bounded_input::read_regular_artifact_text(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             ArtifactReadError::Missing
         } else {
@@ -24,7 +24,7 @@ pub(super) fn read_json(path: &Path) -> Result<Value, ArtifactReadError> {
 /// Read and hash the same bytes that selection consumes. A later replacement
 /// at the same path cannot validate an older no-action packet as current.
 pub(super) fn read_json_with_digest(path: &Path) -> Result<(Value, String), ArtifactReadError> {
-    let bytes = crate::bounded_input::read(path).map_err(|error| {
+    let bytes = crate::bounded_input::read_regular_bytes(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             ArtifactReadError::Missing
         } else {
