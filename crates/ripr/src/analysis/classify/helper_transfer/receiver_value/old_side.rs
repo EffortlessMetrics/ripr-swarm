@@ -8,8 +8,8 @@
 //! declaration has no line in the new file at all.
 //!
 //! What counts is the value the receiver stores, the boundary, and that the call
-//! runs the owner. A changed value the test expects, or a changed function it
-//! calls besides, is not looked at, here as for any other owner.
+//! runs the owner, and no constant the test names. A changed function the test
+//! calls besides is not looked at, here as for any other owner.
 
 use super::RustIndex;
 use super::record::attribute_keeps_fields;
@@ -34,6 +34,8 @@ pub(in crate::analysis::classify) struct ReceiverSides {
     owner: String,
     /// The type's functions without a receiver, in either version.
     constructors: Names,
+    /// The constants the old file gave another value.
+    changed_constants: Names,
     /// The answer for each set of constructors a test names.
     answers: BTreeMap<Names, bool>,
 }
@@ -101,6 +103,7 @@ impl ReceiverSides {
             names,
             owner: owner.name.clone(),
             constructors,
+            changed_constants: changed_constants(&new, &old),
             answers: BTreeMap::new(),
         })
     }
@@ -108,8 +111,11 @@ impl ReceiverSides {
     /// Whether the two versions give `test_body` the same receiver, the same
     /// boundary and the same owner to call.
     pub(in crate::analysis::classify) fn agree_for(&mut self, test_body: &str) -> bool {
-        let mut called: Names = test_body
-            .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+        let words = || test_body.split(|ch: char| !ch.is_alphanumeric() && ch != '_');
+        if words().any(|word| self.changed_constants.contains(word)) {
+            return false;
+        }
+        let mut called: Names = words()
             .filter(|word| self.constructors.contains(*word))
             .map(str::to_string)
             .collect();
@@ -503,6 +509,33 @@ fn impl_target(block: &ast::Impl) -> Option<Names> {
         return None;
     }
     block.self_ty().map(|ty| identifiers(ty.syntax()).collect())
+}
+
+/// The names of the constants whose old declaration the new file no longer has.
+/// Those of a `#[cfg(test)]` module belong to the test.
+fn changed_constants(new: &ast::SourceFile, old: &ast::SourceFile) -> Names {
+    let constants = |file: &ast::SourceFile| -> BTreeSet<(String, String)> {
+        file.syntax()
+            .descendants()
+            .filter_map(|node| {
+                let name = match ast::Item::cast(node.clone())? {
+                    ast::Item::Const(item) => name_of(&item),
+                    ast::Item::Static(item) => name_of(&item),
+                    _ => None,
+                }?;
+                let of_test = path_of(&node)
+                    .iter()
+                    .any(|head| head.contains("cfg ( test )"));
+                (!of_test).then(|| (name, tokens(&node)))
+            })
+            .collect()
+    };
+    let new = constants(new);
+    constants(old)
+        .into_iter()
+        .filter(|constant| !new.contains(constant))
+        .map(|(name, _)| name)
+        .collect()
 }
 
 /// Whether `function` is an inherent function of `self_ty` without a receiver.

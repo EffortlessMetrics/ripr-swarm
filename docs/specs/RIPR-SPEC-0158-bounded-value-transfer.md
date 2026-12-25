@@ -533,13 +533,15 @@ constants. The two syntax trees must agree on:
   `impl` for the type of a trait that is neither in the file nor a common
   standard one. In a module that holds neither the owner, the type nor a
   constructor, only the re-exports and the `impl`s count;
+- every constant or static whose name the test spells, outside a `#[cfg(test)]`
+  module;
 - the file's own attributes.
 
 Otherwise the old answer is unknown. Comments, blank lines, a trailing comma,
 visibility, `const fn`, the order of the items, attributes such as `derive` and
 `doc`, and every other item the diff adds, changes or removes do not count. That
-includes a value the test expects and another function it calls: when the diff
-changes one of those, the reading is the one any owner gets.
+includes another function the test calls: when the diff changes one, the reading
+is the one any owner gets.
 
 Imports of the struct's name in other files do not decline the named-field
 read: the struct sits beside the owner, and the owner-pin receiver reader has

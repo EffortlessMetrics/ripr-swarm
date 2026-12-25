@@ -1092,3 +1092,23 @@ fn two_methods_changed_in_one_diff_keep_their_receivers() -> Result<(), String> 
     assert_eq!(rewritten_class(source, &[big, low], test)?, "exposed");
     Ok(())
 }
+
+#[test]
+fn a_constant_the_test_expects_is_compared_with_its_old_value() -> Result<(), String> {
+    // `false` and then `true` on both sides of the assertion.
+    let source = "pub mod want {\n    pub const OVER: bool = true;\n    pub const SPARE: u64 = 2;\n}\npub struct Quota {\n    pub limit: u64,\n}\nimpl Quota {\n    pub fn over(&self) -> bool {\n        self.limit >= 10\n    }\n}\n";
+    let operator = "@@ -10 +10 @@\n-        self.limit > 10\n+        self.limit >= 10\n";
+    let expected =
+        "@@ -2 +2 @@\n-    pub const OVER: bool = false;\n+    pub const OVER: bool = true;\n";
+    let spare = "@@ -3 +3 @@\n-    pub const SPARE: u64 = 1;\n+    pub const SPARE: u64 = 2;\n";
+    let test = "assert_eq!(Quota { limit: 10 }.over(), want::OVER);";
+    assert_ne!(
+        rewritten_class(source, &[expected, operator], test)?,
+        "exposed"
+    );
+    assert_eq!(
+        rewritten_class(source, &[spare, operator], test)?,
+        "exposed"
+    );
+    Ok(())
+}
