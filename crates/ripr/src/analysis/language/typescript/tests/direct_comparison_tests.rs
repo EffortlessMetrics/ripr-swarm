@@ -11,7 +11,7 @@ fn finding_for(label: &str, source: &str, removed: &str, test: &str) -> Result<F
     finding_with_sibling(label, source, removed, test, None)
 }
 
-fn finding_with_sibling(
+pub(super) fn finding_with_sibling(
     label: &str,
     source: &str,
     removed: &str,
