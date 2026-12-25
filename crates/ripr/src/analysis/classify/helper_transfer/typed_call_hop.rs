@@ -20,6 +20,8 @@
 //! - for a method, every call of the name is a receiver call, and the reader
 //!   that types a test's receiver types one of them, in code the caller runs,
 //!   as the callee's type (`Self` stands for the caller's own type);
+//! - no item inside the caller's body holds the name: a call in a nested `fn`
+//!   runs only when something calls that `fn`;
 //! - where the type is named and not only `Self`, the caller's file takes that
 //!   name from the workspace, and no type parameter around the caller and no
 //!   item in its body has it.
@@ -105,7 +107,9 @@ pub(super) fn typed_call_hop(
             return None;
         }
     }
-    if type_name_is_rebound_around(caller, &ty, index) {
+    if type_name_is_rebound_around(caller, &ty, index)
+        || named_inside_an_item(caller, callee_name, index)
+    {
         return None;
     }
     Some(HelperHop {
@@ -198,4 +202,23 @@ fn type_name_is_rebound_around(caller: &FunctionSummary, ty: &str, index: &RustI
             .filter(|node| ast::Item::can_cast(node.kind()))
             .filter_map(ast::AnyHasName::cast)
             .any(|item| names_type(item.name()))
+}
+
+/// Whether an item inside the caller's body (a nested `fn`, an `impl`, a
+/// `const`) holds the word `name`. An unreadable caller answers `true`.
+fn named_inside_an_item(caller: &FunctionSummary, name: &str, index: &RustIndex) -> bool {
+    let Some(body) = index
+        .source_syntax
+        .get(index, &caller.file)
+        .and_then(|snapshot| snapshot.declaration(caller))
+        .and_then(|declaration| declaration.body())
+    else {
+        return true;
+    };
+    body.syntax()
+        .descendants()
+        .filter(|node| ast::Item::can_cast(node.kind()) && !ast::MacroCall::can_cast(node.kind()))
+        .flat_map(|item| item.descendants_with_tokens())
+        .filter_map(|element| element.into_token())
+        .any(|token| token.text().trim_start_matches("r#") == name)
 }
