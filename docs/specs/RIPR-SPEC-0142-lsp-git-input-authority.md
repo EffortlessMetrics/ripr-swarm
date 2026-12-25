@@ -256,56 +256,56 @@ and the CLI dirty-worktree disclosure semantics are unchanged.
 
 ## Test Mapping
 
-- `crates/ripr/src/lsp/git_inputs.rs::tests::resolution_contract_names_the_probe_and_version`
+- `crates/ripr/src/lsp/git_inputs/tests.rs::resolution_contract_names_the_probe_and_version`
   — resolution vocabulary, probe shape, and resolver version.
-- `crates/ripr/src/lsp/git_inputs.rs::tests::requested_base_resolves_once_to_the_same_commit_the_analysis_layer_reports`
+- `crates/ripr/src/lsp/git_inputs/tests.rs::requested_base_resolves_once_to_the_same_commit_the_analysis_layer_reports`
   — the record resolves to the same commit `analysis::resolve_base_commit`
   reports.
-- `crates/ripr/src/lsp/git_inputs.rs::tests::missing_ref_fails_closed_as_unresolved`
+- `crates/ripr/src/lsp/git_inputs/tests.rs::missing_ref_fails_closed_as_unresolved`
   — fail-closed unresolved state.
-- `crates/ripr/src/analysis/diff/load.rs::tests::resolve_default_base_commit_returns_the_ref_and_its_commit`
+- `crates/ripr/src/analysis/diff/load/tests.rs::resolve_default_base_commit_returns_the_ref_and_its_commit`
   — the #2261 combined export returns the loader's default base and its
   exact commit, and fails closed when nothing resolves.
-- `crates/ripr/src/lsp/git_inputs.rs::tests::unrequested_base_resolves_the_loader_default_commit`
+- `crates/ripr/src/lsp/git_inputs/tests.rs::unrequested_base_resolves_the_loader_default_commit`
   — the loader-default record carries the default-base commit (#2261).
-- `crates/ripr/src/lsp/git_inputs.rs::tests::unrequested_base_fails_closed_when_no_default_base_resolves`
+- `crates/ripr/src/lsp/git_inputs/tests.rs::unrequested_base_fails_closed_when_no_default_base_resolves`
   — no fabricated SHA when no default base resolves (#2261).
-- `crates/ripr/src/lsp/git_inputs.rs::tests::governs_binds_record_to_root_and_requested_base`
+- `crates/ripr/src/lsp/git_inputs/tests.rs::governs_binds_record_to_root_and_requested_base`
   — reuse binding to root and requested base.
-- `crates/ripr/src/lsp/git_inputs.rs::tests::dirty_tracked_worktree_does_not_change_the_resolved_inputs`
+- `crates/ripr/src/lsp/git_inputs/tests.rs::dirty_tracked_worktree_does_not_change_the_resolved_inputs`
   — dirty-worktree invariance.
-- `crates/ripr/src/lsp/input_identity.rs::tests::record_built_identity_matches_legacy_resolution_byte_for_byte`
+- `crates/ripr/src/lsp/input_identity/tests.rs::record_built_identity_matches_legacy_resolution_byte_for_byte`
   — byte-identical identity versus the pre-change resolution path.
-- `crates/ripr/src/lsp/input_identity.rs::tests::default_base_identity_matches_legacy_resolution_byte_for_byte`
+- `crates/ripr/src/lsp/input_identity/tests.rs::default_base_identity_matches_legacy_resolution_byte_for_byte`
   — byte-identical default-base identity carrying the loader's resolved
   default-base commit (#2261).
-- `crates/ripr/src/lsp/input_identity.rs::tests::status_payload_projects_loader_default_and_unresolved_labels`
+- `crates/ripr/src/lsp/input_identity/tests.rs::status_payload_projects_loader_default_and_unresolved_labels`
   — derived status label vocabulary.
-- `crates/ripr/src/lsp/input_identity.rs::tests::stable_id_normalizes_host_separator_spelling`
+- `crates/ripr/src/lsp/input_identity/tests.rs::stable_id_normalizes_host_separator_spelling`
   — opaque identity does not encode host path-separator spelling.
-- `crates/ripr/src/lsp/input_identity.rs::tests::canonical_identity_text_excludes_volatile_process_and_client_facts`
+- `crates/ripr/src/lsp/input_identity/tests.rs::canonical_identity_text_excludes_volatile_process_and_client_facts`
   — PID, client name, and wall-clock keys stay out of semantic identity text.
-- `crates/ripr/src/lsp/input_identity.rs::tests::deadlines_and_position_encoding_do_not_enter_refresh_identity`
+- `crates/ripr/src/lsp/input_identity/tests.rs::deadlines_and_position_encoding_do_not_enter_refresh_identity`
   — git timeout, refresh deadline, and position encoding are not analysis inputs.
-- `crates/ripr/src/lsp/input_identity.rs::tests::session_option_semantic_flags_participate_in_identity`
+- `crates/ripr/src/lsp/input_identity/tests.rs::session_option_semantic_flags_participate_in_identity`
   — include-unchanged-tests and seam-diagnostics flags still invalidate identity.
-- `crates/ripr/src/lsp/refresh_scheduler.rs::tests::accepted_refresh_resolves_git_inputs_once_and_shares_one_record`
+- `crates/ripr/src/lsp/refresh_scheduler/tests.rs::accepted_refresh_resolves_git_inputs_once_and_shares_one_record`
   — one resolution per accepted refresh, shared with the identity.
-- `crates/ripr/src/lsp/refresh_scheduler.rs::tests::default_base_refresh_resolves_once_and_carries_the_loader_default_sha`
+- `crates/ripr/src/lsp/refresh_scheduler/tests.rs::default_base_refresh_resolves_once_and_carries_the_loader_default_sha`
   — one resolution per default-base accepted refresh, carrying the
   default-base commit (#2261).
-- `crates/ripr/src/lsp/refresh_scheduler.rs::tests::default_base_dedup_shares_one_resolution_and_a_moved_default_base_invalidates`
+- `crates/ripr/src/lsp/refresh_scheduler/tests.rs::default_base_dedup_shares_one_resolution_and_a_moved_default_base_invalidates`
   — same-commit default-base refreshes share one resolution; a moved
   default base forces a fresh resolution and defeats dedup (#2261).
-- `crates/ripr/src/lsp/refresh_scheduler.rs::tests::post_episode_request_resolves_fresh_and_observes_base_ref_movement`
+- `crates/ripr/src/lsp/refresh_scheduler/tests.rs::post_episode_request_resolves_fresh_and_observes_base_ref_movement`
   — base-ref movement invalidation.
-- `crates/ripr/src/lsp/refresh_scheduler.rs::tests::explicit_refresh_always_resolves_against_the_live_repository`
+- `crates/ripr/src/lsp/refresh_scheduler/tests.rs::explicit_refresh_always_resolves_against_the_live_repository`
   — explicit refresh bypasses reuse.
-- `crates/ripr/src/lsp/refresh_scheduler.rs::tests::base_configuration_change_is_not_governed_by_the_episode_record`
+- `crates/ripr/src/lsp/refresh_scheduler/tests.rs::base_configuration_change_is_not_governed_by_the_episode_record`
   — base configuration change invalidation and per-request record isolation.
-- `crates/ripr/src/lsp/refresh_scheduler.rs::tests::invalidate_input_drops_the_episode_git_record`
+- `crates/ripr/src/lsp/refresh_scheduler/tests.rs::invalidate_input_drops_the_episode_git_record`
   — input invalidation drops the episode record.
-- `crates/ripr/src/lsp/refresh_scheduler.rs::tests::unresolved_requested_base_is_typed_once_and_shared_with_identity`
+- `crates/ripr/src/lsp/refresh_scheduler/tests.rs::unresolved_requested_base_is_typed_once_and_shared_with_identity`
   — typed unresolved state with no fabricated SHA and the unchanged
   analysis error surface.
 - `crates/ripr/src/lsp/tests.rs::framed_lsp_refresh_resolves_git_inputs_once_and_projects_the_record`

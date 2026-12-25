@@ -1,0 +1,25 @@
+# A package under an unrecognised test runner reads static_unknown (#16962).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_unrecognized_runner.rs::qunit_package_is_unknown_and_names_the_runner",
+  "crates/ripr/tests/typescript_unrecognized_runner.rs::zora_package_is_unknown_and_names_the_runner",
+  "crates/ripr/tests/typescript_unrecognized_runner.rs::playwright_component_package_is_unknown_and_names_the_runner",
+  "crates/ripr/tests/typescript_unrecognized_runner.rs::playwright_component_package_with_the_standard_script_is_unknown",
+  "crates/ripr/tests/typescript_unrecognized_runner.rs::script_only_unrecognized_runner_is_unknown",
+  "crates/ripr/tests/typescript_unrecognized_runner.rs::modelled_uvu_package_keeps_no_static_path",
+  "crates/ripr/tests/typescript_unrecognized_runner.rs::modelled_playwright_package_keeps_no_static_path",
+  "crates/ripr/tests/typescript_unrecognized_runner.rs::recognised_runner_keeps_no_static_path",
+  "crates/ripr/tests/typescript_unrecognized_runner.rs::a_recognised_runner_beside_an_unrecognised_one_keeps_no_static_path",
+  "crates/ripr/tests/typescript_unrecognized_runner.rs::types_node_does_not_hide_a_script_named_runner",
+  "crates/ripr/tests/typescript_unrecognized_runner.rs::a_cypress_package_with_a_vitest_script_keeps_no_static_path",
+  "crates/ripr/tests/typescript_unrecognized_runner.rs::a_monorepo_leaf_inherits_the_root_runner",
+  "crates/ripr/tests/typescript_unrecognized_runner.rs::a_monorepo_leaf_without_any_recognised_runner_is_unknown",
+  "crates/ripr/tests/typescript_unrecognized_runner.rs::a_non_empty_relation_set_is_unaffected",
+  "crates/ripr/src/analysis/language/typescript/package/tests.rs::manifest_names_an_unrecognised_runner_only_without_a_recognised_one",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/package.rs",
+  "crates/ripr/src/analysis/language/typescript/admission.rs",
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+]
