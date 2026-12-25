@@ -48,3 +48,15 @@ Scoped mechanical transformation of only the retired verify-confidence line; unr
 Updated:
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_boundary_setup_side_calls_unread (4)
+
+Reason:
+RIPR-SPEC-0122: the check screen names the boundary cases ripr cannot judge (#20297)
+
+Command:
+`cargo xtask goldens bless python_boundary_setup_side_calls_unread --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

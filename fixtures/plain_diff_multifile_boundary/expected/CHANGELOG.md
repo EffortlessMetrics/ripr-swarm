@@ -673,3 +673,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — plain_diff_multifile_boundary (41)
+
+Reason:
+RIPR-SPEC-0122: the check screen names the boundary cases ripr cannot judge (#20297)
+
+Command:
+`cargo xtask goldens bless plain_diff_multifile_boundary --reason "..."`
+
+Updated:
+- `expected/human.txt`

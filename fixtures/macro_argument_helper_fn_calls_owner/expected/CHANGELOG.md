@@ -22,3 +22,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — macro_argument_helper_fn_calls_owner (3)
+
+Reason:
+RIPR-SPEC-0122: the check screen names the boundary cases ripr cannot judge (#20297)
+
+Command:
+`cargo xtask goldens bless macro_argument_helper_fn_calls_owner --reason "..."`
+
+Updated:
+- `expected/human.txt`
