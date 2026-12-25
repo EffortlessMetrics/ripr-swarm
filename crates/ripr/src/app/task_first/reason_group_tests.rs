@@ -20,3 +20,33 @@ fn same_state_with_different_hints_shares_a_state() {
     assert_eq!(reason_state(bare), bare);
     assert_eq!(reason_hint(bare), None);
 }
+
+/// #20589: a refusal names the missing test link once, in plain words.
+#[test]
+fn refusal_evidence_words_the_test_link_codes() {
+    let codes = |items: &[&str]| {
+        items
+            .iter()
+            .map(|item| item.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        super::refusal_evidence(&codes(&[
+            "producer-owned test symbol",
+            "direct owner relationship",
+            "observable sink localization",
+        ])),
+        [
+            "a test that calls this code directly",
+            "a way to follow the changed value to something a test can check",
+        ]
+    );
+    assert_eq!(
+        super::refusal_evidence(&codes(&["producer-owned test symbol"])),
+        ["the name of the test that calls this code"]
+    );
+    assert_eq!(
+        super::refusal_evidence(&codes(&["an unlisted code"])),
+        ["an unlisted code"]
+    );
+}

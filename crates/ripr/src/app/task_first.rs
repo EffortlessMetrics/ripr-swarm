@@ -489,6 +489,26 @@ fn opaque_reach_guidance(entry: &crate::analysis::ClassifiedSeam) -> Option<Stri
     ))
 }
 
+/// The missing evidence of a refusal in plain words (#20589). The shared
+/// humanizer passes two test-link codes through because pilot reads "unchanged"
+/// as "nothing to name", so this list words them itself. Both come from one
+/// missing link, a test that calls the code directly, so together they are one
+/// entry.
+fn refusal_evidence(missing_evidence: &[String]) -> Vec<String> {
+    const TEST_SYMBOL: &str = "producer-owned test symbol";
+    const DIRECT_CALL: &str = "direct owner relationship";
+    let no_direct_call = missing_evidence.iter().any(|item| item == DIRECT_CALL);
+    missing_evidence
+        .iter()
+        .filter(|item| !(no_direct_call && *item == TEST_SYMBOL))
+        .map(|item| match item.as_str() {
+            DIRECT_CALL => "a test that calls this code directly".to_string(),
+            TEST_SYMBOL => "the name of the test that calls this code".to_string(),
+            other => humanize_evidence(other),
+        })
+        .collect()
+}
+
 /// The route-not-ready refusal wording: the plain-language missing evidence
 /// plus any concrete manual route (predicate or return-value stub).
 fn route_not_ready_reason(
@@ -497,11 +517,7 @@ fn route_not_ready_reason(
     missing_evidence: &[String],
     root: RefusalRoot<'_>,
 ) -> String {
-    let missing = missing_evidence
-        .iter()
-        .map(|evidence| humanize_evidence(evidence))
-        .collect::<Vec<_>>()
-        .join("; ");
+    let missing = refusal_evidence(missing_evidence).join("; ");
     let mut label = if missing.is_empty() {
         label.to_string()
     } else {

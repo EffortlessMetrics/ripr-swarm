@@ -6701,6 +6701,11 @@ fn status_and_continue_do_not_offer_a_start_the_repair_gate_refuses() -> Result<
             && bare_text.contains("starts nothing right now"),
         "bare continue offered `ripr repair`, which refuses:\n{bare_text}"
     );
+    // #20589: the reasons are `ripr repair`'s answer; `continue` names it.
+    assert!(
+        !bare_text.contains("Why:") && bare_text.contains("` lists the reasons"),
+        "bare continue repeated the `ripr repair` reasons:\n{bare_text}"
+    );
     Ok(())
 }
 

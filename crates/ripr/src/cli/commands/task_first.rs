@@ -1117,20 +1117,32 @@ fn start_with_repair_clause(root: &std::path::Path, root_arg: &str) -> String {
         RepairStartDecision::NoEligible {
             total_seams,
             change,
-            reasons,
-            reasons_total,
-        } => format!(
-            "`ripr repair` starts nothing right now: {}",
-            no_eligible_seam_message(
+            mut reasons,
+            ..
+        } => {
+            // #20589: `continue` answers one question, so it leaves the list of
+            // reasons to `ripr repair`. With no spots at all, the reasons are
+            // the answer and stay.
+            let listed = !reasons.is_empty();
+            if total_seams > 0 {
+                reasons.clear();
+            }
+            let message = no_eligible_seam_message(
                 root,
                 None,
                 change,
                 total_seams,
                 resolved.zero_seam_check,
                 &reasons,
-                reasons_total
-            )
-        ),
+                reasons.len(),
+            );
+            let pointer = if listed && reasons.is_empty() {
+                format!(". `ripr repair --root {root_arg}` lists the reasons")
+            } else {
+                String::new()
+            };
+            format!("`ripr repair` starts nothing right now: {message}{pointer}")
+        }
         // The auto selector uses only the packet-eligibility gate; the start
         // itself also applies the edit-target and held-inline checks, so the
         // picked seam goes through the same shared gate before it is offered.
@@ -1241,6 +1253,9 @@ fn no_eligible_seam_message(
             "Nothing to do for this change: the existing tests already check it, and `{check}` reports the same. To look for gaps elsewhere in the repository, run `ripr pilot --root {root}`"
         ),
         NoEligibleChange::NoRepairableCode => by_hand.trim_start_matches(". ").to_string(),
+        NoEligibleChange::OpenOnChange if reasons.is_empty() => format!(
+            "Next: write a test by hand for the changed spots; `{check}` shows what each one needs"
+        ),
         NoEligibleChange::OpenOnChange => format!(
             "Next: each changed spot below says what it still needs; write that test by hand (`{check}` shows the detail)"
         ),
