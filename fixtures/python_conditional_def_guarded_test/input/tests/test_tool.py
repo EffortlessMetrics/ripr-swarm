@@ -3,4 +3,4 @@ import tool
 
 def test_drive():
     if hasattr(tool, "drive"):
-        assert tool.drive("C:/x") == "C:"
+        assert tool.drive("zz/x") == "zz"

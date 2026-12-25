@@ -44,7 +44,7 @@
         {"stage":"observe","state":"unknown","confidence":"low"},
         {"stage":"discriminate","state":"unknown","confidence":"low","basis":[{"code":"discriminator_not_established","summary":"whether a test checks this behavior is not established"}]}
       ],
-      "evidence_path": ["reach unknown: 1 related Python test(s) found for owner `drive`", "infection unknown: Static limit `unsupported_syntax` prevents a safe Python infection claim.", "propagation unknown: Static limit `unsupported_syntax` prevents a safe Python propagation claim.", "observation unknown: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator unknown: Static limit `unsupported_syntax` prevents a safe Python discriminator claim.", "related test tests/test_tool.py:4 test_drive uses strong exact value oracle: assert tool.drive(\"C:/x\") == \"C:\""],
+      "evidence_path": ["reach unknown: 1 related Python test(s) found for owner `drive`", "infection unknown: Static limit `unsupported_syntax` prevents a safe Python infection claim.", "propagation unknown: Static limit `unsupported_syntax` prevents a safe Python propagation claim.", "observation unknown: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator unknown: Static limit `unsupported_syntax` prevents a safe Python discriminator claim.", "related test tests/test_tool.py:4 test_drive uses strong exact value oracle: assert tool.drive(\"zz/x\") == \"zz\""],
       "flow_sinks": [
       ],
       "evidence": ["owner: drive", "owner_kind: function", "static_limit unsupported_syntax: `drive` is defined only when its module-level `if` or `try` runs that far, and no test that would credit the edit is shown to fail when `drive` is missing", "test_framework: pytest (test_drive)", "test_verify_command: python -m pytest tests/test_tool.py::test_drive (test_drive)", "related_test_relation: import_alias_call (test_drive)", "test_oracle: exact_value strong (test_drive)"],
@@ -69,7 +69,7 @@
           "line": 4,
           "oracle_strength": "strong",
           "oracle_kind": "exact_value",
-          "oracle": "assert tool.drive(\"C:/x\") == \"C:\""
+          "oracle": "assert tool.drive(\"zz/x\") == \"zz\""
         }
       ],
       "stop_reasons": ["static_probe_unknown"],

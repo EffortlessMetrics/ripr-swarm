@@ -55,7 +55,7 @@
         {"stage":"observe","state":"yes","confidence":"low"},
         {"stage":"discriminate","state":"yes","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `drive`", "infection yes: Changed Python return expression can alter the owner return value: `return path[:1]`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator yes: Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated.", "local flow reaches returned value: return path[:1] (line 6)", "related test tests/test_tool.py:4 test_drive uses strong exact value oracle: assert tool.drive(\"C:/x\") == \"C:\""],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `drive`", "infection yes: Changed Python return expression can alter the owner return value: `return path[:1]`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator yes: Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated.", "local flow reaches returned value: return path[:1] (line 6)", "related test tests/test_tool.py:4 test_drive uses strong exact value oracle: assert tool.drive(\"zz/x\") == \"zz\""],
       "flow_sinks": [
         {"kind":"return_value","text":"return path[:1]","line":6}
       ],
@@ -81,7 +81,7 @@
           "line": 4,
           "oracle_strength": "strong",
           "oracle_kind": "exact_value",
-          "oracle": "assert tool.drive(\"C:/x\") == \"C:\""
+          "oracle": "assert tool.drive(\"zz/x\") == \"zz\""
         }
       ],
       "stop_reasons": [],
@@ -93,7 +93,7 @@
       "language_status": "preview",
       "owner_kind": "function",
       "changed_sink": "path",
-      "observed_sink": "assert tool.drive(\"C:/x\") == \"C:\"",
+      "observed_sink": "assert tool.drive(\"zz/x\") == \"zz\"",
       "oracle_alignment": "direct",
       "alignment_reason": "strong_oracle_observes_owner_call_through_module",
       "source_currentness": "candidate_current"

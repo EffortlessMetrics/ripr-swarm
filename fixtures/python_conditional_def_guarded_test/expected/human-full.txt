@@ -43,7 +43,7 @@ Evidence
   - propagation unknown: Analysis limit (syntax ripr does not model) prevents a safe Python propagation claim
   - observation unknown: Strongest extracted Python oracle kind: `exact_value` (rank 5)
   - discriminator unknown: Analysis limit (syntax ripr does not model) prevents a safe Python discriminator claim
-  - related test tests/test_tool.py:4 test_drive uses strong exact value oracle: assert tool.drive("C:/x") == "C:"
+  - related test tests/test_tool.py:4 test_drive uses strong exact value oracle: assert tool.drive("zz/x") == "zz"
 
 Weakness
   - Analysis limit (syntax ripr does not model): the changed line is in `drive`, and `drive` is defined only when its module-level `if` or `try` runs that far, and no test that would credit the edit is shown to fail when `drive` is missing, so ripr does not grade a test against this edit
