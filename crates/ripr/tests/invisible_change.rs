@@ -428,6 +428,39 @@ fn a_call_that_the_edit_does_not_change_is_not_credited() -> Result<(), String> 
     Ok(())
 }
 
+/// The boundary of a computed part is no literal of the test, and a call at
+/// which the versions differ is credited all the same.
+#[test]
+fn a_call_that_separates_a_computed_part_is_credited() -> Result<(), String> {
+    for (parameter, first, computed, call, exposed) in [
+        ("a: i32", "a == 7", "n * 2 >= 10", "f(7, 5)", true),
+        ("a: i32", "a == 7", "n + 1 >= 6", "f(7, 5)", true),
+        ("a: char", "a == 'k'", "n * 2 >= 10", "f('k', 5)", true),
+        // The other part decides, or the computed value is no boundary.
+        ("a: i32", "a == 7", "n * 2 >= 10", "f(6, 5)", false),
+        ("a: char", "a == 'k'", "n * 2 >= 10", "f('j', 5)", false),
+        ("a: i32", "a == 7", "n * 2 >= 10", "f(7, 4)", false),
+    ] {
+        let new = computed.replace(">=", ">");
+        let lib = format!(
+            "pub fn f({parameter}, n: i32) -> i32 {{\n    if {first} && {new} {{\n        1\n    }} else {{\n        2\n    }}\n}}\n"
+        );
+        let test = format!(
+            "use invisible::f;\n\n#[test]\nfn pinned() {{\n    assert_eq!({call}, 2);\n}}\n"
+        );
+        let findings = findings(&lib, &format!("    if {first} && {computed} {{"), &test)?;
+        assert!(!findings.is_empty(), "premise: {lib}");
+        assert_eq!(
+            findings
+                .iter()
+                .any(|finding| finding.class == ExposureClass::Exposed),
+            exposed,
+            "{first} && {computed}, {call}: {findings:?}"
+        );
+    }
+    Ok(())
+}
+
 /// #21321: a condition over four parameters is compared too.
 #[test]
 fn a_condition_over_four_parameters_is_read() -> Result<(), String> {
