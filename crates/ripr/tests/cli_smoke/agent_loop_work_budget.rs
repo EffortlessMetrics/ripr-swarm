@@ -92,10 +92,12 @@ const COLD_CHECK: ((u64, u64), (u64, u64)) = ((75, 186), (75, 191));
 /// Measured 133 / 137. The warm cache saves parses; a step that stops reusing
 /// it climbs back to the cold count and is also caught by the relation test.
 const WARM_CHECK: ((u64, u64), (u64, u64)) = ((67, 166), (67, 171));
-/// Measured 91 / 95.
-const EXPLAIN: ((u64, u64), (u64, u64)) = ((46, 114), (46, 119));
-/// Measured 92 / 96.
-const CONTEXT: ((u64, u64), (u64, u64)) = ((46, 115), (46, 120));
+/// Measured 91 / 95. 115 on 2026-12-25: main had grown to 102, and #21394
+/// compares the two versions of `len() >= 5` at the arguments of the tests,
+/// which reads 13 one-line texts for each such condition, not for each test.
+const EXPLAIN: ((u64, u64), (u64, u64)) = ((46, 130), (46, 135));
+/// Measured 92 / 96, and 116 on 2026-12-25 for the same reason.
+const CONTEXT: ((u64, u64), (u64, u64)) = ((46, 131), (46, 136));
 /// Measured 8 / 8.
 const AGENT_CARD: ((u64, u64), (u64, u64)) = ((4, 12), (4, 12));
 /// Measured 2 / 2. A per-seam or per-test reparse multiplies it.

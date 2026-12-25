@@ -19,8 +19,10 @@
 //! other than in a call, and an argument that is not a literal, a local that
 //! holds one, or a column of a constant table.
 
+mod expected_value;
 mod operands;
 
+use self::expected_value::{expected_of_runs, literal_branches, one_expected_value, same_value};
 use self::operands::{FIELD_PREFIX, Operand, ReadOperands, read_operands};
 use super::module_const_inline::{replace_words, screaming_identifiers};
 use super::owner_fold::{Folded, OwnerFold};
@@ -96,7 +98,10 @@ pub(in crate::analysis) fn condition_agrees_at_every_call(
 /// `f(1, 5)` separates `a > 0 && n > 5` from `a > 0 && n >= 5`, and `f(0, 5)`
 /// does not. Nor does a call that an earlier `return` or an outer `if` keeps
 /// from the condition, or one that returns the same value on both versions.
-/// `false` when anything is not read.
+/// Where the result is not evaluated, a call that takes a branch with one
+/// literal on the old side is compared with the value that the test expects.
+/// `Some(false)` when the test passes on both versions for all it shows of
+/// that call, and `None` when anything is not read.
 pub(in crate::analysis) fn condition_edit_separates_at(
     owner: &FunctionSummary,
     (before, after): (&str, &str),
@@ -104,28 +109,47 @@ pub(in crate::analysis) fn condition_edit_separates_at(
     arguments: &[String],
     index: Option<&RustIndex>,
     constant: &dyn Fn(&str) -> Option<String>,
-) -> bool {
+) -> Option<bool> {
     let current = owner.body.as_str();
     if after.is_empty() || current.matches(after).count() != 1 {
-        return false;
+        return None;
     }
     let baseline = current.replacen(after, before, 1);
-    if result_agrees(current, &baseline, test, arguments, constant) == Some(true) {
-        return false;
+    if let Some(agrees) = result_agrees(current, &baseline, test, arguments, constant) {
+        return Some(!agrees);
     }
-    let separates = || {
-        let (new, old) = sole_changed_ranges(current, &baseline)?;
-        let reached = reaching_conditions(current, new.start)?;
-        let (new, old) = (current.get(new)?, baseline.get(old)?);
-        let whole = |condition: &str| {
-            let mut parts = reached.clone();
-            parts.push(format!("({condition})"));
-            parts.join(" && ")
-        };
-        let change = ChangedCondition::over(current, (&whole(new), &whole(old)), index, constant)?;
-        Some(!change.agrees_at(test, arguments)?)
+    let (new, old) = sole_changed_ranges(current, &baseline)?;
+    let changed = new.start;
+    let reached = reaching_conditions(current, changed)?;
+    let (new, old) = (current.get(new)?, baseline.get(old)?);
+    let whole = |condition: &str| {
+        // The text that the other readings have parsed already.
+        if reached.is_empty() {
+            return condition.to_string();
+        }
+        let mut parts = reached.clone();
+        parts.push(format!("({condition})"));
+        parts.join(" && ")
     };
-    separates() == Some(true)
+    let change = ChangedCondition::over(current, (&whole(new), &whole(old)), index, constant)?;
+    let answers = change.answers_at(test, arguments)?;
+    let old_result_is_expected = || {
+        let branches = literal_branches(current, changed)?;
+        let expected = expected_of_runs(test, &owner.name, arguments, answers.len())?;
+        Some(answers.iter().zip(&expected).all(|(answer, expected)| {
+            let returned = if answer.old {
+                &branches.taken
+            } else {
+                &branches.passed
+            };
+            answer.agrees()
+                || returned
+                    .as_ref()
+                    .is_some_and(|returned| same_value(returned, expected))
+        }))
+    };
+    let separated = answers.iter().any(|answer| !answer.agrees());
+    Some(separated && old_result_is_expected() != Some(true))
 }
 
 /// What must hold for `function` to evaluate the `if` condition at `start`:
@@ -329,7 +353,9 @@ fn early_return(statement: &ast::Stmt) -> Option<(String, String)> {
 }
 
 /// The first call in `tests` at which that edit gives another answer
-/// ([`condition_edit_separates_at`]), as the test spells it.
+/// ([`condition_edit_separates_at`]), as the test spells it. `None` when the
+/// tests take both branches and expect one value of all of them, unless the
+/// two results are known to differ (#19477).
 pub(in crate::analysis) fn call_that_separates_the_edit(
     owner: &FunctionSummary,
     edit: (&str, &str),
@@ -337,7 +363,7 @@ pub(in crate::analysis) fn call_that_separates_the_edit(
     index: Option<&RustIndex>,
     constant: &dyn Fn(&str) -> Option<String>,
 ) -> Option<String> {
-    tests
+    let (test, call, arguments) = tests
         .iter()
         .filter(|test| !owner_name_rebinds_in_test(test, owner, index))
         .find_map(|test| {
@@ -345,9 +371,49 @@ pub(in crate::analysis) fn call_that_separates_the_edit(
                 .into_iter()
                 .find(|(_, arguments)| {
                     condition_edit_separates_at(owner, edit, test, arguments, index, constant)
+                        == Some(true)
                 })
-                .map(|(call, _)| call)
-        })
+                .map(|(call, arguments)| (test, call, arguments))
+        })?;
+    let (before, after) = edit;
+    let current = owner.body.as_str();
+    let baseline = current.replacen(after, before, 1);
+    let one_value = || {
+        let condition = sole_changed_condition(current, &baseline)?;
+        let change = ChangedCondition::over(current, condition, index, constant)?;
+        let mut taken = Vec::new();
+        let mut expected = Vec::new();
+        for test in tests {
+            if code_name_tokens(test.body.as_str(), &owner.name) == 0 {
+                continue;
+            }
+            for (_, arguments) in owner_calls(test.body.as_str(), &owner.name)? {
+                let answers = change.answers_at(test, &arguments)?;
+                expected.extend(expected_of_runs(
+                    test,
+                    &owner.name,
+                    &arguments,
+                    answers.len(),
+                )?);
+                taken.extend(answers.into_iter().map(|answer| answer.new));
+            }
+        }
+        Some(taken.contains(&true) && taken.contains(&false) && one_expected_value(&expected))
+    };
+    let differs = result_agrees(current, &baseline, test, &arguments, constant) == Some(false);
+    (differs || one_value() != Some(true)).then_some(call)
+}
+
+/// What the changed condition answers in one run of a call.
+struct Answer {
+    new: bool,
+    old: bool,
+}
+
+impl Answer {
+    fn agrees(&self) -> bool {
+        self.new == self.old
+    }
 }
 
 struct ChangedCondition {
@@ -477,6 +543,9 @@ impl ChangedCondition {
                 .map(computed_names)
                 .collect::<Option<Vec<_>>>()?
                 .concat();
+            if computed.is_empty() {
+                return None;
+            }
             let operands = declared
                 .iter()
                 .filter(|(name, _)| computed.contains(name))
@@ -512,6 +581,11 @@ impl ChangedCondition {
     /// Whether both versions give one answer for `arguments`, in every row
     /// when they are the columns of a table.
     fn agrees_at(&self, test: &TestSummary, arguments: &[String]) -> Option<bool> {
+        Some(self.answers_at(test, arguments)?.iter().all(Answer::agrees))
+    }
+
+    /// Both answers for `arguments`, once for each row of a table.
+    fn answers_at(&self, test: &TestSummary, arguments: &[String]) -> Option<Vec<Answer>> {
         if arguments.len() != self.parameters {
             return None;
         }
@@ -522,7 +596,7 @@ impl ChangedCondition {
             .collect::<Option<Vec<_>>>()?;
         let arguments = let_bound_argument::with_let_bound_literals(test.body.as_str(), arguments);
         let runs = table_runs(test, &arguments)?;
-        let mut agrees = true;
+        let mut answers = Vec::new();
         for run in runs {
             let run = run
                 .into_iter()
@@ -536,9 +610,12 @@ impl ChangedCondition {
                 Folded::Scalar(Value::Bool(answer)) => Some(answer),
                 _ => None,
             };
-            agrees &= at(&self.current)? == at(&self.baseline)?;
+            answers.push(Answer {
+                new: at(&self.current)?,
+                old: at(&self.baseline)?,
+            });
         }
-        Some(agrees)
+        Some(answers)
     }
 }
 

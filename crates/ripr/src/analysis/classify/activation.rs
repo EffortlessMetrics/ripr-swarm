@@ -2468,6 +2468,11 @@ impl ExpectedOperand {
     }
 }
 
+/// Whether two texts are literals of one value, however each is spelled.
+pub(in crate::analysis) fn are_one_literal(left: &str, right: &str) -> bool {
+    ExpectedOperand::read(left).shown_equal_to(&ExpectedOperand::read(right))
+}
+
 /// A literal with one certain value, however it is spelled.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ExpectedLiteral {

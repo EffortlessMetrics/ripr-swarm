@@ -816,7 +816,7 @@ fn an_added_if_disjunct_is_not_credited() -> Result<(), String> {
     let findings = findings_on_changed_line(
         &lib,
         "    if other > 0 || 100 < points { 1 } else { 0 }",
-        "    if 100 <= points { 1 } else { 0 }",
+        "    if 100 < points { 1 } else { 0 }",
         CONJUNCT_WITNESS,
     )?;
     assert!(!predicates(&findings).is_empty(), "{findings:?}");

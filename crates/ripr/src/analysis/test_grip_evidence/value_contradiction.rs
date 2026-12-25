@@ -32,7 +32,7 @@ use crate::analysis::extract::{equality_assertion_arguments, outer_assertion_con
 use crate::analysis::facts::TestFact as TestSummary;
 use crate::analysis::facts::{FunctionSummary, SourceText};
 use crate::analysis::rust_index::RustIndex;
-use crate::analysis::syntax::parse_clean_source_file;
+use crate::analysis::syntax::{parse_clean_source_file, parse_clean_source_file_memoized};
 use crate::analysis::syntax::run_memo::{self, Product};
 use ra_ap_syntax::{
     AstNode, ast, ast::HasArgList, ast::HasAttrs, ast::HasGenericArgs, ast::HasGenericParams,
@@ -232,7 +232,7 @@ fn integer_literal_in_type(text: &str, ty: &str) -> Option<i128> {
 /// No arithmetic, overloadable operand, pointer-sized type or hidden statement
 /// can obtain the new boolean credit from the fold's integer approximation.
 fn fold_boolean_owner_call(owner: &FunctionSummary, arguments: &[String]) -> Option<bool> {
-    let parse = parse_clean_source_file(owner.body.as_str())?;
+    let parse = parse_clean_source_file_memoized(owner.body.as_str())?;
     let function = parse
         .tree()
         .syntax()
@@ -2425,7 +2425,7 @@ fn shared_constructor_payloads(current: &str, baseline: &str) -> Option<(String,
 /// width, or parameters of two widths is `None`: no single width then bounds
 /// the arithmetic, and the peeled boolean stays unread.
 fn bool_payload_operand_range(function_text: &str) -> Option<(i128, i128)> {
-    let parse = parse_clean_source_file(function_text)?;
+    let parse = parse_clean_source_file_memoized(function_text)?;
     let function = parse
         .tree()
         .syntax()
@@ -2449,7 +2449,7 @@ fn bool_payload_operand_range(function_text: &str) -> Option<(i128, i128)> {
 /// One function text's constructor name and its payload-returning rewrite;
 /// see [`shared_constructor_payloads`].
 fn constructor_payload_function(body: &str) -> Option<(String, String)> {
-    let parse = parse_clean_source_file(body)?;
+    let parse = parse_clean_source_file_memoized(body)?;
     let function = parse
         .tree()
         .syntax()
@@ -3478,7 +3478,7 @@ impl FoldPlan {
     fn read(body: &str) -> Option<Self> {
         #[cfg(test)]
         FOLD_PLAN_READS.with(|reads| reads.set(reads.get() + 1));
-        let parse = parse_clean_source_file(body)?;
+        let parse = parse_clean_source_file_memoized(body)?;
         let function = parse
             .tree()
             .syntax()
@@ -3750,7 +3750,7 @@ struct LiteralCount {
 
 impl LiteralCount {
     fn read(body: &str) -> Option<Self> {
-        let parse = parse_clean_source_file(body)?;
+        let parse = parse_clean_source_file_memoized(body)?;
         let function = parse
             .tree()
             .syntax()

@@ -695,6 +695,25 @@ fn a_call_with_one_result_on_both_versions_is_not_exposed() -> Result<(), String
     Ok(())
 }
 
+/// #21394: the rest of the owner is not evaluated, but the old branch returns
+/// one literal. A test that expects that literal passes on the old code too.
+#[test]
+fn a_call_that_expects_the_literal_of_the_old_branch_is_not_exposed() -> Result<(), String> {
+    const NUMBER: &str = "pub fn f(s: &str) -> Option<u32> {\n    if COND {\n        return None;\n    }\n    s.parse().ok()\n}\n";
+    const TABLE: &str = "for (given, want) in [(\"abc\", None), (\"\", None)] {\n        assert_eq!(app::f(given), want);\n    }";
+    let (old, new) = ("s.len() >= 3", "s.len() > 3");
+    for (body, exposed) in [
+        ("assert_eq!(app::f(\"123\"), Some(123));", true),
+        ("assert_eq!(app::f(\"abc\"), None);", false),
+        ("assert_eq!(None, app::f(\"abc\"));", false),
+        (TABLE, false),
+    ] {
+        let class = predicate_class(NUMBER, old, new, body)?;
+        assert_eq!(class == "exposed", exposed, "{body}: {class}");
+    }
+    Ok(())
+}
+
 /// #21394: a `PartialEq` written by hand may join variants, so the comparison
 /// with a variant is not read.
 #[test]
