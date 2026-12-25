@@ -1343,3 +1343,46 @@ fn editor_watcher_names_every_pytest_config_file_this_pass_reads() {
         crate::config::PYTEST_CONFIG_FILE_NAMES.to_vec()
     );
 }
+
+#[test]
+fn an_annotated_collect_ignore_is_read_like_a_plain_one() -> Result<(), String> {
+    // #21212 (tox `tests/conftest.py`): an annotated binding and a guarded
+    // append that names another file leave this test collected.
+    assert_credited(
+        "annotated-other",
+        &[
+            (
+                "tests/conftest.py",
+                "import sys\nfrom typing import Final\n\ncollect_ignore: Final[list[str]] = []\nif sys.implementation.name == 'pypy':\n    collect_ignore.append('util/test_spinner.py')\n",
+            ),
+            ("tests/test_calc.py", TEST_BODY),
+        ],
+    )?;
+    // The same binding naming this file withholds it.
+    assert_withheld(
+        "annotated-this",
+        &[
+            (
+                "tests/conftest.py",
+                "collect_ignore: list[str] = ['test_calc.py']\n",
+            ),
+            ("tests/test_calc.py", TEST_BODY),
+        ],
+        "pytest.collection(collect_ignore)",
+    )?;
+    // An annotation with no value, or a value it cannot read, stays unevaluated.
+    for (label, conftest) in [
+        ("bare", "collect_ignore: list[str]\n"),
+        ("computed", "collect_ignore: list[str] = make_list()\n"),
+    ] {
+        assert_withheld(
+            label,
+            &[
+                ("tests/conftest.py", conftest),
+                ("tests/test_calc.py", TEST_BODY),
+            ],
+            "pytest.collection(unevaluated conftest)",
+        )?;
+    }
+    Ok(())
+}
