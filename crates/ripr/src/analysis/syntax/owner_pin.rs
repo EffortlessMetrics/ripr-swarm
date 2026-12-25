@@ -9,6 +9,10 @@
 mod always_failing;
 mod fallible_check;
 mod literal_json;
+mod literal_range;
+pub(crate) use literal_range::{
+    LiteralRangeInputs, literal_range_inputs_at, names_bound_in_literal_range_loops,
+};
 mod scan_memo;
 use literal_json::{
     crate_namespace_rebound, json_namespace_rebound, literal_json_import_visible_among,
@@ -6022,6 +6026,24 @@ fn root_divergence_start(function: &ast::Fn, process: &StdProcessNames) -> Optio
     // (`finish(..)`, `(finish)(..)`, `m::finish::<T>(..)`): a local variable
     // or a value named like the helper does not call it.
     let exiting = exiting_helpers_of(process.exiting_functions(), function.syntax());
+    let bound_method_statement = (!exiting.is_empty())
+        .then(|| {
+            statements
+                .syntax()
+                .children()
+                .filter(|statement| {
+                    statement
+                        .descendants()
+                        .filter_map(ast::MethodCallExpr::cast)
+                        .any(|call| {
+                            method_call_on_exiting_type(&call, function, &exiting)
+                                && runs_whenever_entered(call.syntax(), statements.syntax())
+                        })
+                })
+                .map(|statement| statement.text_range().start())
+                .min()
+        })
+        .flatten();
     let exiting_statement = (!exiting.is_empty())
         .then(|| {
             statements
@@ -6041,7 +6063,10 @@ fn root_divergence_start(function: &ast::Fn, process: &StdProcessNames) -> Optio
                 .min()
         })
         .flatten();
-    [diverging, exiting_statement].into_iter().flatten().min()
+    [diverging, exiting_statement, bound_method_statement]
+        .into_iter()
+        .flatten()
+        .min()
 }
 
 /// The start of the first root statement of `function` that never completes
@@ -7417,6 +7442,137 @@ fn calls_exiting_unit_method(
     })
 }
 
+/// #19988: whether `call` is a method call whose receiver's type is read
+/// from the test itself: a unit struct spelled by name (`S.finish()`), or a
+/// value the test binds before the call (`let s = S; s.finish();`,
+/// `let s: S = S;`, `let t = s;`, `let s = &S;`), where the inherent method
+/// of that type exits on every path. A binding the reader cannot resolve to
+/// one type name, a later binding of another type, and a receiver that is
+/// neither a type name nor a bound name are not read, so a quiet method of
+/// another type keeps its credit.
+fn method_call_on_exiting_type(
+    call: &ast::MethodCallExpr,
+    function: &ast::Fn,
+    exiting: &BTreeSet<String>,
+) -> bool {
+    let Some(method) = call.name_ref().map(|name| name.text().to_string()) else {
+        return false;
+    };
+    let Some(receiver_type) = receiver_type_name(call, function) else {
+        return false;
+    };
+    exiting.contains(&format!("{receiver_type}::{method}"))
+}
+
+/// The one type name a method call's receiver is read as, when the test
+/// spells or binds it plainly enough for the token-level reading to trust.
+fn peeled(mut expression: ast::Expr) -> Option<ast::Expr> {
+    loop {
+        match expression {
+            ast::Expr::ParenExpr(paren) => expression = paren.expr()?,
+            ast::Expr::RefExpr(reference) => expression = reference.expr()?,
+            other => return Some(other),
+        }
+    }
+}
+
+fn receiver_type_name(call: &ast::MethodCallExpr, function: &ast::Fn) -> Option<String> {
+    let receiver = peeled(call.receiver()?)?;
+    let ast::Expr::PathExpr(path) = &receiver else {
+        return None;
+    };
+    let path = path.path()?;
+    if path.qualifier().is_some() {
+        return None;
+    }
+    let name = path.segment()?.name_ref()?.text().to_string();
+    if name.starts_with(|first: char| first.is_ascii_uppercase()) {
+        return Some(name);
+    }
+    bound_receiver_types(function, call).and_then(|types| types.get(&name).cloned().flatten())
+}
+
+/// The receiver types the root `let` statements that end before `call`
+/// establish, in statement order so a later binding of the same name replaces
+/// the earlier one. A binding resolves only from a type annotation spelled as one name,
+/// a value spelled as a type name or a record of one, a borrow of one, or
+/// another bound name; anything else binds the name to no read type.
+fn bound_receiver_types(
+    function: &ast::Fn,
+    call: &ast::MethodCallExpr,
+) -> Option<BTreeMap<String, Option<String>>> {
+    let statements = function.body()?.stmt_list()?;
+    let call_start = call.syntax().text_range().start();
+    let mut types: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for statement in statements.statements() {
+        // The statement that holds the call binds its name only after the call
+        // runs (`let s = s.finish();`), so it does not bind the receiver.
+        if statement.syntax().text_range().end() > call_start {
+            break;
+        }
+        let ast::Stmt::LetStmt(binding) = statement else {
+            continue;
+        };
+        let Some(ast::Pat::IdentPat(pat)) = binding.pat() else {
+            // A destructuring or refutable pattern can still shadow an
+            // earlier typed name, so every name it binds reads as untyped.
+            for ident in binding
+                .pat()
+                .into_iter()
+                .flat_map(|pattern| pattern.syntax().descendants())
+                .filter_map(ast::IdentPat::cast)
+            {
+                if let Some(bound) = ident.name() {
+                    types.insert(bound.text().to_string(), None);
+                }
+            }
+            continue;
+        };
+        let Some(name) = pat.name().map(|bound| bound.text().to_string()) else {
+            continue;
+        };
+        let annotated = binding.ty().and_then(|ty| match ty {
+            ast::Type::PathType(path_type) => {
+                let path = path_type.path()?;
+                (path.qualifier().is_none()).then_some(()).and_then(|()| {
+                    path.segment()?
+                        .name_ref()
+                        .map(|name| name.text().to_string())
+                })
+            }
+            _ => None,
+        });
+        let resolved = annotated.or_else(|| {
+            let value = peeled(binding.initializer()?)?;
+            match &value {
+                ast::Expr::PathExpr(path) => {
+                    let path = path.path()?;
+                    if path.qualifier().is_some() {
+                        return None;
+                    }
+                    let target = path.segment()?.name_ref()?.text().to_string();
+                    if target.starts_with(|first: char| first.is_ascii_uppercase()) {
+                        Some(target)
+                    } else {
+                        types.get(&target).cloned().flatten()
+                    }
+                }
+                ast::Expr::RecordExpr(record) => {
+                    let path = record.path()?;
+                    (path.qualifier().is_none()).then_some(()).and_then(|()| {
+                        path.segment()?
+                            .name_ref()
+                            .map(|name| name.text().to_string())
+                    })
+                }
+                _ => None,
+            }
+        });
+        types.insert(name, resolved);
+    }
+    Some(types)
+}
+
 thread_local! {
     /// The exiting functions of the last parse tree scanned on this thread.
     static EXITING_MEMO: std::cell::RefCell<Option<(SyntaxNode, ExitingFunctions)>> =
@@ -7961,6 +8117,7 @@ fn local_helper_assertions(
         };
         if !bound.contains(&name)
             && evaluated.is_some_and(|node| eager_path(node, test, false, first_return).is_ok())
+            && !literal_range::call_passes_varying_argument(&call, test)
         {
             if !propagated {
                 unpropagated.insert(name.clone());
@@ -10710,13 +10867,16 @@ fn eager_path(
         } else if let Some(table) = ast::ForExpr::cast(parent.clone()) {
             // A `for` over a non-empty array runs its body at least once,
             // like `loop` above (RIPR-SPEC-0197 rule 8), unless a row exits
-            // the process first ([`rows_reach_the_loop`]). Any other iterable
-            // may be empty and stays refused. This admits execution only: an
-            // expected value read from rows that are not constant is refused
-            // through [`opaque_row_names`] (#14116).
+            // the process first ([`rows_reach_the_loop`]). So does a `for`
+            // over a non-empty range of integer literals (#17829). Any other
+            // iterable may be empty and stays refused. This admits execution
+            // only: an expected value read from rows that are not constant,
+            // or from a range, is refused through [`opaque_row_names`]
+            // (#14116).
             if table.loop_body().is_none_or(|body| body.syntax() != &node)
                 || table.label().is_some()
-                || row_array(&table, function, rows_reach_the_loop).is_none()
+                || (row_array(&table, function, rows_reach_the_loop).is_none()
+                    && !literal_range::iterates_non_empty_literal_range(&table))
             {
                 return Err(conditional_construct(&parent, &node));
             }
@@ -12370,7 +12530,8 @@ pub(crate) fn opaque_row_names(fn_text: &str) -> Vec<String> {
         .descendants()
         .filter_map(ast::ForExpr::cast)
     {
-        if row_array(&table, &function, rows_reach_the_loop).is_none()
+        if (row_array(&table, &function, rows_reach_the_loop).is_none()
+            && !literal_range::iterates_non_empty_literal_range(&table))
             || row_array(&table, &function, constant_rows).is_some()
         {
             continue;
