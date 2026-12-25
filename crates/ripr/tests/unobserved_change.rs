@@ -3,6 +3,7 @@
 //! versions apart keeps `exposed`.
 //!
 //! - a brace inside a string is text, not a struct literal (#20707)
+//! - a `{:?}` rendering of an object the write never touches (#20713)
 
 use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, ProbeFamily, check_workspace};
 use std::path::PathBuf;
@@ -150,6 +151,21 @@ fn a_brace_in_a_string_is_not_a_whole_object_comparison() -> Result<(), String> 
                 "let mut s = Buf::default();\n        s.add(7);\n        assert_eq!(s.to_string(), \"1\");",
                 "let mut s = Buf::default();\n        s.add(7);\n        assert_eq!(s.len(), 1);",
                 "let mut s = Buf::default();\n        s.add(7);\n        assert_eq!(s.len(), 1, \"{:?}\", s);",
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_debug_rendering_of_another_object_observes_no_write() -> Result<(), String> {
+    for family in [ProbeFamily::SideEffect, ProbeFamily::CallDeletion] {
+        assert_rows(
+            BUF,
+            family,
+            ExposureClass::WeaklyExposed,
+            &[
+                "let mut s = Buf::default();\n        s.add(1);\n        let o = Other(3);\n        assert_eq!(\"Other(3)\", format!(\"{:?}\", o));",
             ],
         )?;
     }

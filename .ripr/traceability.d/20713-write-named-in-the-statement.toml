@@ -1,0 +1,6 @@
+# A write named in the changed statement has a carrier (#20713).
+[[extend]]
+id = "RIPR-SPEC-0094"
+tests = [
+  "crates/ripr/tests/unobserved_change.rs::a_debug_rendering_of_another_object_observes_no_write",
+]

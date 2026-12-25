@@ -525,6 +525,23 @@ Proof: `crates/ripr/src/analysis/classify/effect_carrier/tests.rs`
 `ledger-receive-refresh-low-stock`, which moves from `false_exposed` to
 `ideal` (`weakly_exposed`, `observation_unverified`).
 
+### A write named in the changed statement (#20713)
+
+`self.log.push(value);` names the field it writes, so no callee is resolved:
+the written state is that one field. The changed expression must be exactly
+`self.<field>.<mutator>(args)` with a known collection mutator, and its
+arguments may use no receiver state and nothing opaque. Every other gate
+above applies unchanged, including the declared std type of the field, the
+absence of a user `Drop`, and an owner that reads the field nowhere else.
+Until this section such a probe had no carrier, so a rendering of an
+unrelated object (`assert_eq!("Other(3)", format!("{:?}", o))`) confirmed it.
+A nested place (`self.a.b.push(..)`), an assignment and a write behind a
+handle keep the Part C reading.
+
+Proof: `a_debug_rendering_of_another_object_observes_no_write` and
+`the_whole_receiver_still_observes_the_write` in
+`crates/ripr/tests/unobserved_change.rs`.
+
 ### A free function that takes the receiver (#6753)
 
 The carrier also bounds a call that hands the receiver to a free function:
