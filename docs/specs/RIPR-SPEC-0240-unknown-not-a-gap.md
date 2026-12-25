@@ -714,7 +714,11 @@ test that may notice the change (#9440):
   closures.
 - **returned receiver**: a `call_deletion` or `side_effect` probe whose
   changed statement is a method call on `x`, in an owner whose tail is exactly
-  `x` (`v.sort_by_key(..); v.truncate(2); v`).
+  `x` (`v.sort_by_key(..); v.truncate(2); v`). A `write!` or `writeln!` whose
+  first operand is `x` or `&mut x` is the same effect (#20889), bare, under
+  `.unwrap()` or `.expect(..)`, or bound to `_`
+  (`write!(out, "{}", line.trim()).unwrap(); out`). One followed by `?` is
+  not, because it may leave, and neither is one inside a branch.
 - **let-else exit**: a `return_value` probe whose changed line is inside the
   `else` block of a `let ... else` (not its initializer), in an owner whose
   every other `return`, `?`, `break` or `continue` outside closures is inside

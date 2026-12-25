@@ -9,7 +9,9 @@
 //!   thread, a returned closure the test applies, an adaptor chain the test or
 //!   the owner collects);
 //! - **returned receiver**: the changed statement is a method call on a value
-//!   the owner then returns (`v.sort_by_key(..); v`);
+//!   the owner then returns (`v.sort_by_key(..); v`), or a `write!` or
+//!   `writeln!` into it (`write!(out, "{}", line.trim()).unwrap(); out`,
+//!   #20889);
 //! - **let-else exit**: the changed line is the early exit of a `let ... else`,
 //!   whose pattern the pinned input decides;
 //! - **accumulated local**: the changed statement adds into a zero-initialized
@@ -607,8 +609,7 @@ fn unread_shape(body: &str, line_index: usize, family: &ProbeFamily) -> Option<S
             let returned = path_ident(&tail)?;
             let statements: Vec<ast::Stmt> = list.statements().collect();
             let at = statements.iter().position(|statement| {
-                matches!(statement, ast::Stmt::ExprStmt(expr)
-                    if expr.expr().is_some_and(|expr| overlaps(expr.syntax())))
+                changed_effect(statement).is_some_and(|expr| overlaps(expr.syntax()))
             })?;
             // A later `let` or assignment gives the tail a different value.
             let rebound = statements[at + 1..].iter().any(|statement| {
@@ -626,19 +627,57 @@ fn unread_shape(body: &str, line_index: usize, family: &ProbeFamily) -> Option<S
             if rebound {
                 return None;
             }
-            let ast::Stmt::ExprStmt(statement) = &statements[at] else {
-                return None;
-            };
-            let changed = statement.expr()?;
-            let ast::Expr::MethodCallExpr(call) = changed else {
-                return None;
-            };
-            (path_ident(&call.receiver()?).as_deref() == Some(returned.as_str())
-                && !has_other_exit(block.syntax()))
-            .then_some(Shape::ReturnedReceiver)
+            let changed = changed_effect(&statements[at])?;
+            let written = match &changed {
+                ast::Expr::MethodCallExpr(call) => path_ident(&call.receiver()?),
+                _ => None,
+            }
+            .or_else(|| write_destination(&changed))?;
+            (written == returned && !has_other_exit(block.syntax()))
+                .then_some(Shape::ReturnedReceiver)
         }
         _ => None,
     }
+}
+
+/// The expression a statement runs for its effect: an expression statement,
+/// or the initializer of `let _ = ..;`.
+fn changed_effect(statement: &ast::Stmt) -> Option<ast::Expr> {
+    match statement {
+        ast::Stmt::ExprStmt(expr) => expr.expr(),
+        ast::Stmt::LetStmt(let_stmt) => matches!(let_stmt.pat(), Some(ast::Pat::WildcardPat(_)))
+            .then(|| let_stmt.initializer())?,
+        ast::Stmt::Item(_) => None,
+    }
+}
+
+/// #20889: the local a `write!(local, ..)` or `writeln!(local, ..)` writes
+/// into, read through a trailing `.unwrap()` or `.expect(..)`.
+fn write_destination(expr: &ast::Expr) -> Option<String> {
+    let call = match expr {
+        ast::Expr::MacroExpr(expr) => expr.macro_call()?,
+        ast::Expr::MethodCallExpr(outer)
+            if matches!(outer.name_ref()?.text().trim(), "unwrap" | "expect") =>
+        {
+            let ast::Expr::MacroExpr(inner) = outer.receiver()? else {
+                return None;
+            };
+            inner.macro_call()?
+        }
+        _ => return None,
+    };
+    let name = call.path()?.segment()?.name_ref()?.text().to_string();
+    if !matches!(name.as_str(), "write" | "writeln") {
+        return None;
+    }
+    let tokens = call.token_tree()?.syntax().text().to_string();
+    let first = tokens.get(1..)?.split([',', ')']).next()?.trim();
+    let first = first.strip_prefix("&mut ").unwrap_or(first).trim();
+    (!first.is_empty()
+        && first
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_'))
+    .then(|| first.to_string())
 }
 
 /// `let ... else { .. return value; }` whose `else` block holds the changed

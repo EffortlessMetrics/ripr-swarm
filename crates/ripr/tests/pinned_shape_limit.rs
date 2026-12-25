@@ -628,6 +628,52 @@ fn a_shadowed_or_reassigned_receiver_keeps_the_gap() -> Result<(), String> {
     Ok(())
 }
 
+/// #20889: ripr does not follow a `write!` into the returned local, so it
+/// neither credits the exact assertion nor reports a gap; a write that may not
+/// run, or whose local is replaced, keeps the gap.
+#[test]
+fn a_write_into_the_returned_local_is_not_a_gap() -> Result<(), String> {
+    let render = |write: &str| {
+        owner_with_test(
+            &format!(
+                "use std::fmt::Write;
+pub fn render(line: &str) -> String {{
+    let mut out = String::new();
+    {write}
+    out
+}}"
+            ),
+            "",
+            "assert_eq!(render(\"b \"), \"b\");",
+        )
+    };
+    let before = "    write!(out, \"{}\", line.trim()).unwrap();";
+    let written = finding(
+        &render("write!(out, \"{}\", line).unwrap();"),
+        4,
+        before,
+        "    write!(out, \"{}\", line).unwrap();",
+        ProbeFamily::CallDeletion,
+    )?;
+    assert_eq!(written.class, ExposureClass::StaticUnknown);
+    assert_eq!(limit(&written), Some("rust_pinned_shape_unresolved"));
+    let branch = "if line.len() > 9 { write!(out, \"{}\", line).unwrap(); }";
+    keeps_gap(
+        &render(branch),
+        4,
+        "    if line.len() > 9 { write!(out, \"{}\", line.trim()).unwrap(); }",
+        &format!("    {branch}"),
+        ProbeFamily::CallDeletion,
+    )?;
+    keeps_gap(
+        &render("write!(out, \"{}\", line).unwrap();\n    out = String::new();"),
+        4,
+        before,
+        "    write!(out, \"{}\", line).unwrap();",
+        ProbeFamily::CallDeletion,
+    )
+}
+
 #[test]
 fn a_closure_the_tail_never_calls_keeps_the_gap() -> Result<(), String> {
     let lib = owner_with_test(
