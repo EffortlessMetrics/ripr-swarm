@@ -6247,6 +6247,12 @@ empty `String` or list, or one of these inside `Some`, `Ok` or `Err`.
 read as a constant keeps its earlier reading, except a local that the test
 binds once to one.
 
+This holds an existing test to have passed before the change. A test that the
+same diff adds or edits may well have failed before, so it keeps its credit. So
+does a test that calls a test helper the diff edits: a function of a test
+module in the test's own file, or one in a directory below its `tests/`
+(`tests/common/mod.rs`).
+
 The tests are `crates/ripr/tests/constant_body_pin.rs`.
 
 The constant also decides a side check of the owner's own call (#21084).
@@ -6417,6 +6423,15 @@ An operand that is zero when the local is zero counts too: a product with the
 local as a factor (`max - idx * 64`), or the local behind a cast. Any other
 operand keeps its earlier reading, including a literal, a parameter
 and a local the owner binds without `self`.
+
+The pin keeps its credit when the test shows that the local is not zero:
+
+- the changed expression is the whole returned value (or the payload of a
+  returned `Some` or `Ok`), and at zero it would be another number than the
+  test expects: `idx * 64` pinned to 192, or `100 + idx` pinned to 105; or
+- the local is a plain copy of a field (`let idx = self.idx;`, or
+  `let St { idx, .. } = self;`), and the test calls the method on a struct
+  literal that gives the field a non-zero number.
 
 The tests are `crates/ripr/tests/neutral_state_operand_pin.rs`.
 

@@ -160,6 +160,12 @@ pub(in crate::analysis) struct OwnerReturnPin {
     pointer_return_change: Option<crate::analysis::test_grip_evidence::PointerReturnChange>,
     /// #21004: the constant the owner's whole new body is, if it is one.
     constant_body: Option<constant_body::ConstantBody>,
+    /// The related tests this diff edits, by file and start line, read with
+    /// `constant_body`.
+    edited_tests: BTreeSet<(PathBuf, usize)>,
+    /// #20727: the operand from the receiver's state whose zero makes both
+    /// versions agree.
+    neutral_operand: Option<crate::analysis::test_grip_evidence::NeutralStateOperand>,
     /// The owner's declared return type, read with `constant_body`.
     returned_type: Option<String>,
     /// The changed tail is the whole value `T(e)` / `Self(e)` of a tuple
@@ -6538,6 +6544,23 @@ impl OwnerReturnPin {
             .is_some_and(|body| !body.old_is_another_constant())
     }
 
+    /// #21004: `edited` answers whether this diff edits a test or a test
+    /// helper it calls. Such a test keeps its pin on a constant new body.
+    pub(in crate::analysis) fn keeping_edited_tests<'a>(
+        mut self,
+        tests: impl IntoIterator<Item = &'a TestSummary>,
+        edited: &dyn Fn(&TestSummary) -> bool,
+    ) -> Self {
+        if self.constant_body.is_some() {
+            self.edited_tests = tests
+                .into_iter()
+                .filter(|test| edited(test))
+                .map(|test| (test.file.clone(), test.start_line))
+                .collect();
+        }
+        self
+    }
+
     /// Whether this pin is the RIPR-SPEC-0225 whole-value field authority (#7894).
     pub(in crate::analysis) fn credits_whole_value_field(&self) -> bool {
         matches!(self.path, ReturnPathGate::WholeValueField(_))
@@ -6991,19 +7014,6 @@ impl OwnerReturnPin {
         }) {
             return None;
         }
-        // #20727: `idx * 64` and `idx / 64` agree at zero, and a local read
-        // from the receiver's state may be zero at every pinned call.
-        if probe.family == ProbeFamily::ReturnValue
-            && probe.before.as_deref().is_some_and(|before| {
-                crate::analysis::test_grip_evidence::a_state_local_may_hide_the_operator(
-                    owner,
-                    before,
-                    &probe.expression,
-                )
-            })
-        {
-            return None;
-        }
         // #17872: a value-collapsing call around the changed part of the
         // tail can return one value for both versions at the pinned input.
         // #19662: the comparison that settles it reads the owner's module
@@ -7129,6 +7139,20 @@ impl OwnerReturnPin {
                 owner.start_line..=owner.end_line,
                 owner_file_changed_lines,
             ),
+            edited_tests: BTreeSet::new(),
+            // #20727: `idx * 64` and `idx / 64` agree at zero, and a local read
+            // from the receiver's state may be zero at a pinned call.
+            neutral_operand: probe
+                .before
+                .as_deref()
+                .filter(|_| probe.family == ProbeFamily::ReturnValue)
+                .and_then(|before| {
+                    crate::analysis::test_grip_evidence::NeutralStateOperand::read(
+                        owner,
+                        before,
+                        &probe.expression,
+                    )
+                }),
             pointer_return_change: collapse_change.or_else(|| {
                 crate::analysis::test_grip_evidence::PointerReturnChange::new(
                     owner,
@@ -7268,6 +7292,8 @@ impl OwnerReturnPin {
             pointer_mask_gate: super::mask_pin::PointerMaskGate::Refuse,
             pointer_return_change: None,
             constant_body: None,
+            edited_tests: BTreeSet::new(),
+            neutral_operand: None,
             returned_type: None,
             tuple_projection: None,
             tuple_change: None,
@@ -7413,6 +7439,8 @@ impl OwnerReturnPin {
             pointer_mask_gate: super::mask_pin::PointerMaskGate::Refuse,
             pointer_return_change: None,
             constant_body: None,
+            edited_tests: BTreeSet::new(),
+            neutral_operand: None,
             returned_type: None,
             tuple_projection: None,
             tuple_change: None,
@@ -7525,6 +7553,8 @@ impl OwnerReturnPin {
             pointer_mask_gate: super::mask_pin::PointerMaskGate::Refuse,
             pointer_return_change: None,
             constant_body: None,
+            edited_tests: BTreeSet::new(),
+            neutral_operand: None,
             returned_type: None,
             tuple_projection: None,
             tuple_change: None,
@@ -8827,6 +8857,11 @@ impl OwnerReturnPin {
         if self.const_read_call_is_unconfirmed(call_text, expected) {
             return false;
         }
+        // A test this diff edits was written against the new body and may well
+        // have failed before, so only an unedited one is held to have passed.
+        let edited = self
+            .edited_tests
+            .contains(&(test.file.clone(), test.start_line));
         if self.constant_body.as_ref().is_some_and(|body| {
             // `let expected = ""; assert_eq!(expected, owner(..))`.
             let bound = receiver_let_bindings(test, expected).and_then(|bindings| {
@@ -8835,12 +8870,24 @@ impl OwnerReturnPin {
                     _ => None,
                 }
             });
-            body.hides_change(
-                call_text,
-                unwrapped,
-                bound.unwrap_or(expected),
-                self.pointer_return_change.as_ref(),
-            )
+            !edited
+                && body.hides_change(
+                    call_text,
+                    unwrapped,
+                    bound.unwrap_or(expected),
+                    self.pointer_return_change.as_ref(),
+                )
+        }) {
+            return false;
+        }
+        if self.neutral_operand.as_ref().is_some_and(|operand| {
+            !operand.pin_excludes_zero(expected, unwrapped)
+                && !operand.receiver_excludes_zero(call_text, &|name| {
+                    match receiver_let_bindings(test, name)?.as_slice() {
+                        [binding] => Some(binding.trim().strip_prefix('=')?.trim().to_string()),
+                        _ => None,
+                    }
+                })
         }) {
             return false;
         }

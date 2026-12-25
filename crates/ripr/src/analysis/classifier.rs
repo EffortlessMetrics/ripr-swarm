@@ -580,23 +580,32 @@ fn classify_with_owner(
                 })
         })
     };
-    context.owner_may_be_swapped = owner_fn.is_some_and(|owner| {
-        (super::classify::changes_constant_owner_tail(probe, owner)
-            || bare_name_tail
-            || super::classify::changes_sibling_direct_return_tail_probe(probe, owner, index)
-            || twin_beside_computed_tail())
-            && find_file_facts(index, &owner.file).is_none_or(|facts| {
-                crate::analysis::diff::owner_may_be_swapped(
-                    facts.source.as_ref(),
-                    &owner.file,
-                    candidate_index.module_declarations(),
-                    &owner.name,
-                    owner.start_line,
-                    owner.end_line,
-                    || index.member_crates.features_possibly_enabled(&owner.file),
-                )
-            })
+    // #21084: the return sink of a whole-body `true` or `false` reads the
+    // new-side owner alone too, and also asks what the verified base owner
+    // does: whether plain `mod` declarations lead to the owner's file, or a
+    // macro may declare another file in its place.
+    let boolean_body_undeclared = owner_fn.is_some_and(|owner| {
+        super::classify::changes_whole_boolean_body(probe, owner)
+            && !candidate_index.module_declarations().declares(&owner.file)
     });
+    context.owner_may_be_swapped = boolean_body_undeclared
+        || owner_fn.is_some_and(|owner| {
+            (super::classify::changes_constant_owner_tail(probe, owner)
+                || bare_name_tail
+                || super::classify::changes_sibling_direct_return_tail_probe(probe, owner, index)
+                || twin_beside_computed_tail())
+                && find_file_facts(index, &owner.file).is_none_or(|facts| {
+                    crate::analysis::diff::owner_may_be_swapped(
+                        facts.source.as_ref(),
+                        &owner.file,
+                        candidate_index.module_declarations(),
+                        &owner.name,
+                        owner.start_line,
+                        owner.end_line,
+                        || index.member_crates.features_possibly_enabled(&owner.file),
+                    )
+                })
+        });
     context.compile_time_guarded = owner_fn.is_none()
         && candidate_index
             .probe_index_file(probe, index)

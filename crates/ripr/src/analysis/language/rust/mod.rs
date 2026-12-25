@@ -3678,7 +3678,8 @@ impl RustAdapter {
         let diff_touched = classify::DiffTouchedTests::from_changed_files(
             &analyzable_changed_files,
             index.tests().iter(),
-        );
+        )
+        .with_helpers(&analyzable_changed_files, index.functions().iter());
         let transitive_reach = classify::TransitiveReachIndex::new(&index);
         // #9278: the scope's shared full-selection index and the lookups
         // derived from it, built once for every finding that searches it.

@@ -263,6 +263,15 @@ impl Constant {
     }
 }
 
+/// Whether `probe` changes the returned value of an `owner` whose whole body
+/// is `true` or `false`.
+pub(in crate::analysis) fn changes_whole_boolean_body(
+    probe: &Probe,
+    owner: &FunctionSummary,
+) -> bool {
+    probe.family == ProbeFamily::ReturnValue && is_the_whole_boolean_body(&probe.expression, owner)
+}
+
 /// The constant that is the whole body of the function `definition`.
 fn body_constant(definition: &str) -> Option<Constant> {
     let tail = tail_expression(definition)?;
