@@ -2423,7 +2423,14 @@ mutant calibrates the rule; ripr reports only the static shape.
     or unittest mark (a registering decorator may keep and run it), and every
     mention of the name in the file is a statement that binds it (an alias
     such as `kept = test_x` keeps the definition collected). A finding beside any other
-    controlled test keeps the limit. Conditional `skipif`/`skipIf`/`skipUnless`,
+    controlled test keeps the limit, when that test's own relation, read as
+    if it ran, lends an oracle (it calls the owner directly, through an
+    import alias, a route client or another oracle-bearing relation). A
+    controlled test linked only through a helper or a heuristic link would be
+    one more uncertain link beside the active ones, so it raises no limit and
+    the finding keeps the active tests' reading (#17646, #21212 cause 9:
+    fixtures `python_skipif_sibling_without_oracle` and
+    `python_skipif_direct_sibling_keeps_limit`). Conditional `skipif`/`skipIf`/`skipUnless`,
     every `xfail` (its outcome depends on `strict`, `raises` and the project's
     `xfail_strict`), `unittest.expectedFailure`, `importorskip`, an
     unresolved `__test__` binding and the project-level collection rules

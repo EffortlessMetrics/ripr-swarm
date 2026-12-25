@@ -299,6 +299,9 @@ pub(super) fn static_limit_for_focused_change(
     // A test that provably never runs (`never_runs`) is no evidence either
     // way, so it does not raise the limit: with no other relation the
     // finding is a gap, like an `#[ignore]`d Rust test.
+    // #17646: neither does a controlled test whose own relation, read as if
+    // it ran, lends no oracle. Running, it would be one more uncertain link
+    // beside the others, so whether it runs cannot change the reading.
     if !related_candidates
         .iter()
         .any(|candidate| candidate.relation.uses_oracle())
@@ -306,8 +309,10 @@ pub(super) fn static_limit_for_focused_change(
             if super::test_activation::never_runs(candidate.test).is_some() {
                 return None;
             }
-            super::test_activation::activation_control(candidate.test)
-                .map(|decorator| (candidate.test, decorator))
+            let decorator = super::test_activation::activation_control(candidate.test)?;
+            super::related_tests::related_test_relation(candidate.test, owner)
+                .is_some_and(PythonRelationKind::uses_oracle)
+                .then_some((candidate.test, decorator))
         })
     {
         if decorator == super::test_activation::UNRESOLVED_CASE_ID {
