@@ -4,7 +4,7 @@ use super::*;
 use oxc_allocator::Allocator;
 
 /// Modules read for one owner; an import beyond them stays unread.
-const MAX_MODULES: usize = 16;
+const MAX_MODULES: usize = 48;
 
 /// A module and its frame.
 type Placed<'a> = (PathBuf, usize, &'a Program<'a>);

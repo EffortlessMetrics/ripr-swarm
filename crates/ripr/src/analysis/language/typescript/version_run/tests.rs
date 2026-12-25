@@ -21,6 +21,88 @@ fn read(expression: &str) -> Option<String> {
 }
 
 #[test]
+fn built_in_calls_and_written_places_have_the_value_javascript_gives_them() {
+    let cases = [
+        (r#""abcabc".includes("a", 4)"#, r#"false"#),
+        (r#""abc".startsWith("b", 1)"#, r#"true"#),
+        (r#""abc".endsWith("b", 2)"#, r#"true"#),
+        (r#""abc".startsWith("a", undefined)"#, r#"true"#),
+        (r#"[1, , 3].length"#, r#"3"#),
+        (r#"[1, , 3][1]"#, r#"undefined"#),
+        (r#"[...[1, , 3]]"#, r#"[1, undefined, 3]"#),
+        (r#"[...Array(2)]"#, r#"[undefined, undefined]"#),
+        (r#"Array(3).fill(0)"#, r#"[0, 0, 0]"#),
+        (r#"new Array(2).fill("a").join("-")"#, r#""a-a""#),
+        (r#"new Array(1, 2)"#, r#"[1, 2]"#),
+        (r#"Array.of(7)"#, r#"[7]"#),
+        (r#"Array.from("ab")"#, r#"["a", "b"]"#),
+        (
+            r#"Array.from({ length: 3 }, (_, i) => i * 2)"#,
+            r#"[0, 2, 4]"#,
+        ),
+        (r#"Array.from([1, 2], (x) => x + 1)"#, r#"[2, 3]"#),
+        (r#"Number.isSafeInteger(9007199254740992)"#, r#"false"#),
+        (r#"Number.isSafeInteger(-5)"#, r#"true"#),
+        (r#"Number.isSafeInteger("5")"#, r#"false"#),
+        (r#"Number.MAX_VALUE > 1e300"#, r#"true"#),
+        (r#"Number.isNaN(Number.NaN)"#, r#"true"#),
+        (r#"Math.pow(2, 10)"#, r#"1024"#),
+        (r#"Math.sqrt(2)"#, r#"1.4142135623730951"#),
+        (r#"Object.is(NaN, NaN)"#, r#"true"#),
+        (r#"Object.is(0, -0)"#, r#"false"#),
+        (r#"Object.is("a", "a")"#, r#"true"#),
+        (
+            r#"Object.assign({ a: 1 }, { b: 2 }, null, { a: 3 })"#,
+            r#"{ a: 3, b: 2 }"#,
+        ),
+        (r#""a" instanceof String"#, r#"false"#),
+        (r#"[1] instanceof Array"#, r#"true"#),
+        (r#"[1] instanceof Object"#, r#"true"#),
+        (r#"({}) instanceof Array"#, r#"false"#),
+        (r#"/a/ instanceof RegExp"#, r#"true"#),
+        (r#"((a) => a === a)([1])"#, r#"true"#),
+        (r#"((a) => [a].includes(a))({ x: 1 })"#, r#"true"#),
+        (r#"[1] === [1]"#, r#"false"#),
+        (r#"({}) == ({})"#, r#"false"#),
+        (
+            r#"((a) => { const b = [1, 2]; b[0] = a; b[2] = 5; return b; })(9)"#,
+            r#"[9, 2, 5]"#,
+        ),
+        (
+            r#"((a) => { const b = { n: 1 }; b.n++; ++b.n; return b.n-- + b.n; })()"#,
+            r#"5"#,
+        ),
+        (
+            r#"((a) => { const b = [3]; b[0]--; return b; })()"#,
+            r#"[2]"#,
+        ),
+        (r#"[].constructor === Array"#, r#"true"#),
+        (r#"Object([1, 2])"#, r#"[1, 2]"#),
+    ];
+    for (expression, expected) in cases {
+        assert_eq!(read(expression).as_deref(), Some(expected), "{expression}");
+    }
+}
+
+#[test]
+fn a_place_without_a_value_or_an_array_two_names_hold_is_not_read() {
+    for expression in [
+        "Array(3).map(() => 1)",
+        "[1, , 3].join()",
+        "((a) => { const b = a; b[0] = 1; return a; })([2])",
+        "((a) => { a.fill(1); return a; })([2])",
+        "((a) => Object.assign(a, { b: 1 }))({})",
+        "((a) => { const b = []; b[3] = a; return b; })(1)",
+        "Array(-1)",
+        "Object(1)",
+        "\"isPrototypeOf\" in {}",
+        "((a) => a)([]) instanceof Array.from",
+    ] {
+        assert_eq!(read(expression), None, "{expression}");
+    }
+}
+
+#[test]
 fn an_expression_has_the_value_javascript_gives_it() {
     let cases = [
         (
@@ -186,11 +268,9 @@ fn an_expression_outside_the_model_is_not_read() {
     let cases = [
         "Date.now()",
         "Math.random()",
-        "Math.sqrt(2)",
         "new Map()",
         "this",
         "\"\u{e9}\".length",
-        "[1] === [1]",
         "(0.5).toFixed(0)",
         "[2, 1].sort",
         "\"a\".localeCompare(\"b\")",

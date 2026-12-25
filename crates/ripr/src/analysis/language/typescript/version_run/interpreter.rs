@@ -7,7 +7,7 @@
 
 use super::builtins;
 use super::pattern::Pattern;
-use super::values::{Func, Value, builtin, text, whole};
+use super::values::{Func, Value, builtin, text};
 use oxc_ast::ast::*;
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -247,7 +247,7 @@ impl<'a> Run<'a> {
         self.step()?;
         let function = match callee {
             Value::Func(function) => function.clone(),
-            Value::Builtin(path) => return builtins::call_builtin(path, &args),
+            Value::Builtin(path) => return builtins::call_builtin(self, path, &args),
             _ => return None,
         };
         let is_owner = self
@@ -352,7 +352,7 @@ impl<'a> Run<'a> {
                 };
                 for (at, element) in array.elements.iter().enumerate() {
                     if let Some(element) = element {
-                        let part = items.get(at).cloned().unwrap_or(Value::Undefined);
+                        let part = items.get(at).cloned().unwrap_or(Value::Undefined).filled();
                         self.bind(element, part, frame)?;
                     }
                 }
@@ -418,7 +418,7 @@ impl<'a> Run<'a> {
             }
             Statement::ForOfStatement(each) if !each.r#await => {
                 let items: Vec<Value<'a>> = match self.value(&each.right, frame)? {
-                    Value::Arr(items) => items.to_vec(),
+                    Value::Arr(items) => items.iter().cloned().map(Value::filled).collect(),
                     Value::Str(letters) => letters
                         .chars()
                         .map(|letter| text(letter.to_string()))
@@ -583,7 +583,7 @@ impl<'a> Run<'a> {
                         ArrayExpressionElement::SpreadElement(spread) => {
                             items.extend(self.spread(&spread.argument, frame)?);
                         }
-                        ArrayExpressionElement::Elision(_) => return None,
+                        ArrayExpressionElement::Elision(_) => items.push(Value::Hole),
                         element => items.push(self.value(element.as_expression()?, frame)?),
                     }
                 }
@@ -643,20 +643,36 @@ impl<'a> Run<'a> {
             }
             Expression::AssignmentExpression(assignment) => self.assign(assignment, frame),
             Expression::UpdateExpression(update) => {
-                let SimpleAssignmentTarget::AssignmentTargetIdentifier(name) = &update.argument
-                else {
-                    return None;
-                };
-                let name = name.name.as_str();
-                let Value::Num(before) = self.read(name, frame)? else {
-                    return None;
-                };
-                let after = if update.operator == UpdateOperator::Increment {
-                    before + 1.0
+                let step = if update.operator == UpdateOperator::Increment {
+                    1.0
                 } else {
-                    before - 1.0
+                    -1.0
                 };
-                self.write(name, Value::Num(after), frame)?;
+                let (before, after) =
+                    if let SimpleAssignmentTarget::AssignmentTargetIdentifier(name) =
+                        &update.argument
+                    {
+                        let name = name.name.as_str();
+                        let Value::Num(before) = self.read(name, frame)? else {
+                            return None;
+                        };
+                        self.write(name, Value::Num(before + step), frame)?;
+                        (before, before + step)
+                    } else {
+                        let member = update.argument.as_member_expression()?;
+                        let Expression::Identifier(object) = member.object() else {
+                            return None;
+                        };
+                        let object = object.name.as_str();
+                        let name = self.member_name(member, frame)?;
+                        let held = self.read(object, frame)?;
+                        let Value::Num(before) = self.member(&held, &name)? else {
+                            return None;
+                        };
+                        drop(held);
+                        self.write_member(object, name, Value::Num(before + step), frame)?;
+                        (before, before + step)
+                    };
                 Some(Value::Num(if update.prefix { after } else { before }))
             }
             // The outer `Option` is the reader's; the inner one is a chain
@@ -724,31 +740,21 @@ impl<'a> Run<'a> {
 
     /// An own property, or `None` for one a prototype may answer.
     fn member(&self, object: &Value<'a>, name: &str) -> Option<Value<'a>> {
-        let position = || {
-            name.parse::<usize>()
-                .ok()
-                .filter(|at| at.to_string() == name)
-        };
+        let position = || array_place(name);
         match object {
             Value::Obj(members) => {
                 if let Some((_, value)) = members.iter().find(|(known, _)| known == name) {
                     return Some(value.clone());
                 }
-                let inherited = matches!(
-                    name,
-                    "constructor"
-                        | "toString"
-                        | "toLocaleString"
-                        | "valueOf"
-                        | "hasOwnProperty"
-                        | "isPrototypeOf"
-                        | "propertyIsEnumerable"
-                ) || name.starts_with("__");
-                (!inherited).then_some(Value::Undefined)
+                (!is_inherited(name)).then_some(Value::Undefined)
             }
             Value::Arr(items) => match position() {
-                Some(at) => Some(items.get(at).cloned().unwrap_or(Value::Undefined)),
-                None => (name == "length").then_some(Value::Num(items.len() as f64)),
+                Some(at) => Some(items.get(at).cloned().unwrap_or(Value::Undefined).filled()),
+                None => match name {
+                    "length" => Some(Value::Num(items.len() as f64)),
+                    "constructor" => builtin("Array").map(Value::Builtin),
+                    _ => None,
+                },
             },
             Value::Str(letters) => match position() {
                 Some(at) => letters.get(at..at + 1).map_or(Some(Value::Undefined), text),
@@ -792,6 +798,13 @@ impl<'a> Run<'a> {
         if member.optional() && object.nullish() {
             return Some(None);
         }
+        // `Object.assign` writes to its first argument, so that must be a new
+        // object.
+        if name == "assign"
+            && !matches!(call.arguments.first(), Some(Argument::ObjectExpression(_)))
+        {
+            return None;
+        }
         let args = self.arguments(&call.arguments, frame)?;
         match &object {
             Value::Str(value) => builtins::string_method(self, value, name, &args),
@@ -805,6 +818,7 @@ impl<'a> Run<'a> {
             },
             Value::Arr(items) => match name {
                 // These write to their receiver, so it must be a new array.
+                "fill" if !makes_new_array(member.object()) => None,
                 "sort" if makes_new_array(member.object()) => builtins::sorted(self, items, &args),
                 "reverse" if makes_new_array(member.object()) => {
                     Some(Value::array(items.iter().rev().cloned().collect()))
@@ -838,7 +852,7 @@ impl<'a> Run<'a> {
 
     fn spread(&mut self, argument: &'a Expression<'a>, frame: usize) -> Option<Vec<Value<'a>>> {
         match self.value(argument, frame)? {
-            Value::Arr(items) => Some(items.to_vec()),
+            Value::Arr(items) => Some(items.iter().cloned().map(Value::filled).collect()),
             Value::Str(letters) => letters
                 .chars()
                 .map(|letter| text(letter.to_string()))
@@ -963,16 +977,7 @@ impl<'a> Run<'a> {
                     let right = self.value(&assignment.right, frame)?;
                     binary_value(operator, &before, &right)?
                 };
-                match self.held(object.name.as_str(), frame)? {
-                    Value::Obj(members) if !name.starts_with("__") => {
-                        let members = Rc::get_mut(members)?;
-                        match members.iter_mut().find(|(known, _)| *known == name) {
-                            Some(slot) => slot.1 = value.clone(),
-                            None => members.push((name, value.clone())),
-                        }
-                    }
-                    _ => return None,
-                }
+                self.write_member(object.name.as_str(), name, value.clone(), frame)?;
                 Some(value)
             }
         }
@@ -993,6 +998,36 @@ impl<'a> Run<'a> {
 
     fn write(&mut self, name: &str, value: Value<'a>, frame: usize) -> Option<()> {
         *self.held(name, frame)? = value;
+        Some(())
+    }
+
+    /// `out[name] = value` on an object or an array nothing else holds.
+    fn write_member(
+        &mut self,
+        object: &str,
+        name: String,
+        value: Value<'a>,
+        frame: usize,
+    ) -> Option<()> {
+        match self.held(object, frame)? {
+            Value::Obj(members) if !name.starts_with("__") => {
+                let members = Rc::get_mut(members)?;
+                match members.iter_mut().find(|(known, _)| *known == name) {
+                    Some(slot) => slot.1 = value,
+                    None => members.push((name, value)),
+                }
+            }
+            Value::Arr(items) => {
+                let at = array_place(&name)?;
+                let items = Rc::get_mut(items)?;
+                if at == items.len() {
+                    items.push(value);
+                } else {
+                    *items.get_mut(at)? = value;
+                }
+            }
+            _ => return None,
+        }
         Some(())
     }
 
@@ -1017,6 +1052,26 @@ impl<'a> Run<'a> {
     }
 }
 
+/// The place in an array that a member name is, `None` for another name.
+fn array_place(name: &str) -> Option<usize> {
+    let at = name.parse::<usize>().ok()?;
+    (at.to_string() == name).then_some(at)
+}
+
+/// Whether every object answers `name` through its prototype.
+fn is_inherited(name: &str) -> bool {
+    matches!(
+        name,
+        "constructor"
+            | "toString"
+            | "toLocaleString"
+            | "valueOf"
+            | "hasOwnProperty"
+            | "isPrototypeOf"
+            | "propertyIsEnumerable"
+    ) || name.starts_with("__")
+}
+
 fn keeps_left(operator: LogicalOperator, left: &Value<'_>) -> bool {
     match operator {
         LogicalOperator::And => !left.truthy(),
@@ -1039,6 +1094,12 @@ pub(super) fn unwrapped<'a>(expression: &'a Expression<'a>) -> &'a Expression<'a
 fn makes_new_array(expression: &Expression<'_>) -> bool {
     match unwrapped(expression) {
         Expression::ArrayExpression(_) => true,
+        Expression::NewExpression(new) => {
+            matches!(&new.callee, Expression::Identifier(class) if class.name == "Array")
+        }
+        Expression::CallExpression(call) if matches!(&call.callee, Expression::Identifier(class) if class.name == "Array") => {
+            true
+        }
         Expression::CallExpression(call) => call
             .callee
             .as_member_expression()
@@ -1046,7 +1107,7 @@ fn makes_new_array(expression: &Expression<'_>) -> bool {
             .is_some_and(|name| {
                 matches!(
                     name,
-                    "slice" | "map" | "filter" | "concat" | "split" | "keys" | "values"
+                    "slice" | "map" | "filter" | "concat" | "split" | "keys" | "values" | "from"
                 )
             }),
         _ => false,
@@ -1086,17 +1147,7 @@ fn binary_value<'a>(
         // Only whole powers, which both languages compute exactly.
         Op::Exponential => {
             let (a, b) = numbers()?;
-            if a.fract() != 0.0 || b.fract() != 0.0 || !(0.0..=53.0).contains(&b) {
-                return None;
-            }
-            let mut power = 1.0;
-            for _ in 0..whole(b) {
-                power *= a;
-            }
-            if power.abs() > 9_007_199_254_740_991.0 {
-                return None;
-            }
-            Value::Num(power)
+            Value::Num(builtins::power(a, b)?)
         }
         Op::StrictEquality => Value::Bool(left.strictly_equals(right)?),
         Op::StrictInequality => Value::Bool(!left.strictly_equals(right)?),
@@ -1114,14 +1165,12 @@ fn binary_value<'a>(
         Op::LessEqualThan => order(|a, b| a <= b, |a, b| a <= b)?,
         Op::GreaterThan => order(|a, b| a > b, |a, b| a > b)?,
         Op::GreaterEqualThan => order(|a, b| a >= b, |a, b| a >= b)?,
+        Op::Instanceof => Value::Bool(builtins::instance_of(left, right)?),
         Op::In => match (left, right) {
             (Value::Str(name), Value::Obj(members)) => {
                 if members.iter().any(|(known, _)| **known == **name) {
                     Value::Bool(true)
-                } else if matches!(&**name, "constructor" | "toString" | "valueOf")
-                    || name.contains("rop")
-                    || name.starts_with("__")
-                {
+                } else if is_inherited(name) {
                     return None;
                 } else {
                     Value::Bool(false)

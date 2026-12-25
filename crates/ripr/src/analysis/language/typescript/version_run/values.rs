@@ -34,12 +34,15 @@ pub(super) enum Value<'a> {
     Builtin(&'static str),
     /// An object of a built-in class, known by its class alone.
     Host(&'static str),
+    /// A place of `new Array(n)` nothing was written to. It stands only
+    /// inside an array; a read of it is `undefined`.
+    Hole,
     /// What an `async` function returned; only `await` reads inside.
     Promise(Rc<Value<'a>>),
 }
 
 /// The built-ins read by name; anything else unbound is not read.
-const BUILTINS: [&str; 32] = [
+const BUILTINS: [&str; 56] = [
     "Math",
     "Math.min",
     "Math.max",
@@ -49,24 +52,48 @@ const BUILTINS: [&str; 32] = [
     "Math.trunc",
     "Math.round",
     "Math.sign",
+    "Math.pow",
+    "Math.sqrt",
     "Number",
     "Number.isInteger",
     "Number.isFinite",
     "Number.isNaN",
     "Number.parseInt",
+    "Number.isSafeInteger",
     "Number.MAX_SAFE_INTEGER",
+    "Number.MIN_SAFE_INTEGER",
+    "Number.MAX_VALUE",
+    "Number.EPSILON",
+    "Number.POSITIVE_INFINITY",
+    "Number.NEGATIVE_INFINITY",
+    "Number.NaN",
     "String",
     "Boolean",
     "Array",
     "Array.isArray",
+    "Array.from",
+    "Array.of",
     "Object",
     "Object.keys",
     "Object.values",
     "Object.entries",
     "Object.freeze",
+    "Object.is",
+    "Object.assign",
     "Object.prototype",
     "Object.prototype.toString",
     "Object.prototype.toString.call",
+    "Date",
+    "Error",
+    "Function",
+    "Map",
+    "Promise",
+    "RegExp",
+    "Set",
+    "Symbol",
+    "WeakMap",
+    "WeakSet",
+    "TypeError",
     "isNaN",
     "isFinite",
     "parseInt",
@@ -89,6 +116,14 @@ pub(super) fn text<'a>(value: impl AsRef<str>) -> Option<Value<'a>> {
 impl<'a> Value<'a> {
     pub(super) fn array(items: Vec<Value<'a>>) -> Self {
         Value::Arr(Rc::new(items))
+    }
+
+    /// The value a read of an array's place gives.
+    pub(super) fn filled(self) -> Self {
+        match self {
+            Value::Hole => Value::Undefined,
+            value => value,
+        }
     }
 
     pub(super) fn truthy(&self) -> bool {
@@ -174,7 +209,9 @@ impl<'a> Value<'a> {
     /// member by member below that.
     pub(super) fn same(&self, other: &Self) -> bool {
         match (self, other) {
-            (Value::Undefined, Value::Undefined) | (Value::Null, Value::Null) => true,
+            (Value::Undefined, Value::Undefined)
+            | (Value::Null, Value::Null)
+            | (Value::Hole, Value::Hole) => true,
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::Num(a), Value::Num(b)) => {
                 (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits()
@@ -214,10 +251,16 @@ impl<'a> Value<'a> {
         }
     }
 
-    /// `a === b`; `None` when it would compare two identities.
+    /// `a === b`; `None` when the identities of the two are not known.
     pub(super) fn strictly_equals(&self, other: &Self) -> Option<bool> {
         Some(match (self, other) {
             (Value::Num(a), Value::Num(b)) => a.partial_cmp(b).is_some_and(Ordering::is_eq),
+            // An array or an object is copied only where JavaScript makes
+            // a new one.
+            (Value::Arr(a), Value::Arr(b)) => Rc::ptr_eq(a, b),
+            (Value::Obj(a), Value::Obj(b)) => Rc::ptr_eq(a, b),
+            (Value::Arr(_), Value::Obj(_)) | (Value::Obj(_), Value::Arr(_)) => false,
+            (Value::Builtin(a), Value::Builtin(b)) if a == b => true,
             (a, b) if a.has_identity() && b.has_identity() => return None,
             (a, b) => a.same(b),
         })
