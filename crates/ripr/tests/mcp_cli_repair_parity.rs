@@ -1360,16 +1360,15 @@ fn replayed_prepare_reads_the_durable_command_again() -> Result<(), String> {
     assert_withheld(&prepare(&mut mcp)?, "the base no longer names the commit");
 
     // The stored transaction carries no route to go stale.
-    let attempt = restored["attempt"]["attempt_id"]
+    let attempt = refreshed["attempt"]["attempt_id"]
         .as_str()
         .ok_or("missing attempt id")?;
-    let stored = mcp.tool("ripr_get_repair_attempt", json!({ "attempt_id": attempt }));
-    if let Ok(stored) = stored {
-        assert!(
-            stored["packet"]["next"].get("cli_repair_route").is_none(),
-            "{stored}"
-        );
-    }
+    let stored = mcp.tool("ripr_get_repair_attempt", json!({ "attempt_id": attempt }))?;
+    assert_eq!(stored["packet"]["repair_packet_ready"], true, "{stored}");
+    assert!(
+        stored["packet"]["next"].get("cli_repair_route").is_none(),
+        "{stored}"
+    );
     Ok(())
 }
 
