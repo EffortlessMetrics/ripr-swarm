@@ -13357,6 +13357,35 @@ fn classify_resolved_owner_once(
         &mut related,
     );
 
+    // #6594. Rule 4 grades the payload for this edit. The row retains the
+    // extracted assertion (#5525). A changed cause can also set message_only
+    // even when both messages read the same, so require a distinct pair.
+    let message_payload_unconfirmed = error_facts.message_only
+        && matches!(
+            (&error_facts.old_message, &error_facts.new_message),
+            (Some(old), Some(new)) if old != new
+        )
+        && probe_shape.family == ProbeFamily::ErrorPath
+        && strongest_kind == OracleKind::BroadError
+        && !missing_discriminators.is_empty()
+        && related.iter().any(|row| {
+            row.oracle_kind == OracleKind::ExactErrorVariant
+                && row.oracle_strength == OracleStrength::Strong
+        });
+    // A payload that does tell the messages apart got no credit because its
+    // callback could not be tied to a call of the owner (#18869). The gap is
+    // that call, not the asserted message.
+    let separating_payload_untied = message_payload_unconfirmed
+        && related_candidates.iter().any(|candidate| {
+            candidate_observes_owner_call(candidate)
+                && candidate.test.assertions.iter().any(|assertion| {
+                    matches!(assertion.oracle_kind, OracleKind::ExactErrorVariant)
+                        && assertion
+                            .error_payload
+                            .as_ref()
+                            .is_some_and(|payload| error_payload_credits(payload, &error_facts))
+                })
+        });
     if named_object_site.is_some() {
         for site in &context.named_object_sites {
             // A dynamic title can be a real registration without an indexed
@@ -13462,6 +13491,22 @@ fn classify_resolved_owner_once(
     {
         "An exact assertion was extracted, but this evidence does not establish discrimination of the changed appended value."
             .to_string()
+    } else if message_payload_unconfirmed && error_payload_callback_mismatch {
+        // #19535 names the callback as the gap. Its payload may well tell
+        // the two messages apart, so do not say that it cannot.
+        format!(
+            "The extracted `exact_error_variant` assertion checks a callback that does not call `{}`. Effective oracle kind: `broad_error` (rank {strongest_strength}).",
+            owner.name
+        )
+    } else if separating_payload_untied {
+        format!(
+            "The extracted `exact_error_variant` assertion is not tied to a call of `{}`. Effective oracle kind: `broad_error` (rank {strongest_strength}).",
+            owner.name
+        )
+    } else if message_payload_unconfirmed {
+        format!(
+            "The extracted `exact_error_variant` assertion does not establish a difference between the two messages. Effective oracle kind: `broad_error` (rank {strongest_strength})."
+        )
     } else {
         format!(
             "Strongest extracted oracle kind: `{}` (rank {})",
@@ -13593,6 +13638,12 @@ fn classify_resolved_owner_once(
     let discriminate =
         StageEvidence::new(discriminate_state, Confidence::Low, &discriminate_summary);
 
+    let error_advice_form = super::oracle::throws_advice::throws_advice_form(
+        related_candidates
+            .iter()
+            .filter(|candidate| candidate_observes_owner_call(candidate))
+            .map(|candidate| candidate.test),
+    );
     let recommended = if let Some(limit) = &static_limit {
         // #17401: the limit's `repair_route` names analyzer work ("add
         // import graph support"), which a user cannot do; the next step is
@@ -13685,6 +13736,18 @@ fn classify_resolved_owner_once(
             "TypeScript preview advisory: the related test asserts inside a callback the extractor cannot resolve (a `.then` with a rejection handler or an async `forEach`); that evidence cannot show whether a new assertion is needed, so check it by hand. No repair packet is emitted.".to_string()
         }
         ExposureClass::NoStaticPath => no_static_path_recommendation(owner),
+        // The Jest form of the broad-error advice offers a class reference,
+        // which already failed to separate these messages. The other runners'
+        // forms name the exact message, so they keep their own next step.
+        // When the callback is the gap, the asserted message may already match
+        // only one of them, so that case keeps its next step below.
+        _ if message_payload_unconfirmed
+            && !error_payload_callback_mismatch
+            && !separating_payload_untied
+            && error_advice_form == super::oracle::throws_advice::ThrowsAdviceForm::Jest =>
+        {
+            "Check the thrown or rejected message with an assertion that matches only one of the old and new messages.".to_string()
+        }
         _ if push_raw_eligible && strongest_strength < OracleStrength::Strong.rank() => {
             "TypeScript preview advisory: use an input changed by the edit and assert the appended element; no actionable repair packet is emitted.".to_string()
         }
@@ -13702,12 +13765,7 @@ fn classify_resolved_owner_once(
         {
             super::oracle::throws_advice::payload_callback_mismatch_recommendation(
                 &owner.name,
-                super::oracle::throws_advice::throws_advice_form(
-                    related_candidates
-                        .iter()
-                        .filter(|candidate| candidate_observes_owner_call(candidate))
-                        .map(|candidate| candidate.test),
-                ),
+                error_advice_form,
                 &discriminator.value,
             )
         }
@@ -13715,12 +13773,7 @@ fn classify_resolved_owner_once(
             && matches!(strongest_kind, OracleKind::BroadError) =>
         {
             super::oracle::throws_advice::broad_error_recommendation(
-                super::oracle::throws_advice::throws_advice_form(
-                    related_candidates
-                        .iter()
-                        .filter(|candidate| candidate_observes_owner_call(candidate))
-                        .map(|candidate| candidate.test),
-                ),
+                error_advice_form,
                 &discriminator.value,
             )
         }
@@ -13785,11 +13838,11 @@ fn classify_resolved_owner_once(
             has_related_test: has_oracle_eligible_relation,
             has_heuristic_related_test: !has_oracle_eligible_relation
                 && !related_candidates.is_empty(),
-            // The push witness starts from a raw exact assertion. Its
-            // change-specific credit is weak because observation is not
-            // established, not because the test has no exact assertion.
-            strong_oracle_present: strongest_strength >= OracleStrength::Strong.rank()
-                || push_raw_eligible,
+            // Both guards can withhold observation from a raw exact
+            // assertion. Keep that distinction in the confidence reasons.
+            strong_oracle_present: strong_oracle_present
+                || push_raw_eligible
+                || message_payload_unconfirmed,
             boundary_input_matched: boundary_witnessed || loop_count_credit.is_some(),
         },
     );
@@ -13921,7 +13974,7 @@ fn classify_resolved_owner_once(
         evidence.push(fact.evidence_line());
     }
     for hint in &bun_bridge_hints {
-        evidence.extend(hint.evidence_lines());
+        evidence.extend(hint.typescript_path_bridge_evidence_lines());
     }
     if let Some(limit) = &static_limit {
         evidence.extend(limit.evidence.iter().cloned());
@@ -15188,6 +15241,7 @@ fn ts_excluded_guard_inputs(
                     defaults: &defaults,
                     options: &options,
                     arguments: &resolved_arguments,
+                    test_file: &test.file,
                 };
                 if !call_excludes_arm(&inputs, conditions) {
                     return None;
@@ -17109,6 +17163,7 @@ pub(crate) fn ts_dropped_term_witness(
                                         defaults,
                                         options,
                                         arguments: &arguments,
+                                        test_file: &candidate.test.file,
                                     },
                                     exits,
                                 )
