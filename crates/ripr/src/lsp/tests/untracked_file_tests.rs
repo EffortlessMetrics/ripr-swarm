@@ -1,4 +1,3 @@
-#![cfg(not(ripr_lib_test_skip = "lsp"))]
 //! #20388: the editor names untracked source files through the producer
 //! `ripr check` uses, on the open file and in empty-scope advice.
 
