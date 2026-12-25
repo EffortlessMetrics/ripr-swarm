@@ -40,15 +40,12 @@
 //! `self.` call under a dead branch or after a `return` still counts. That
 //! only widens the weak reach reading; it never grants an oracle.
 
-use super::super::module_constants::visit_statements;
+use super::super::module_constants::{visit_exprs_in_statements, visit_statements};
 use super::super::source_facts::parse_module_result;
 use super::super::{PythonOwner, PythonTest};
-use super::{
-    body_calls_method_on_owner_bound_receiver, instance_bound_receivers, owner_class_locals,
-    test_references_owner_class,
-};
+use super::{instance_bound_receivers, owner_class_locals, test_references_owner_class};
 use crate::domain::OwnerKind;
-use rustpython_parser::ast::{Expr, Mod, Stmt};
+use rustpython_parser::ast::{self, Expr, Mod, Stmt};
 use std::path::Path;
 
 /// Most `self.` hops followed backwards from the owner, the bound RIPR-SPEC-0201
@@ -301,20 +298,227 @@ fn names_quoted_target(body: &str, name: &str) -> bool {
     })
 }
 
-/// Whether the caller's own receiver in the test is bound to the owner's
-/// class: the class locals the test imports from the owner's module, called
-/// through, constructed inline or bound once to a local, or a setup-hook or
-/// literal fixture instance of the class (the receiver shapes the strong
-/// method relation already trusts).
+/// Whether the test calls `caller` on a receiver bound to the owner's class:
+/// the class as the test imports it (`Parser.parse(`), an inline construction
+/// (`Parser(...).parse(`), a local whose every binding is a construction of
+/// the class, or a setup-hook or literal fixture instance the body does not
+/// rebind. The calls are read from the parsed body, so one split across lines
+/// counts, and so does any other binding of the receiver, which then may hold
+/// another object at the call (#18340 review): a parameter, a walrus, `for`,
+/// comprehension, `with` or `except` target, an import, a nested `def`,
+/// `class` or parameter, or a `case` capture.
 fn calls_caller_on_class_bound_receiver(
     test: &PythonTest,
     owner: &PythonOwner,
     caller: &PythonOwner,
 ) -> bool {
     let class = owner.class_path.as_str();
-    owner_class_locals(test, caller, class).iter().any(|local| {
-        body_calls_method_on_owner_bound_receiver(&test.body_text, local, &caller.name)
-    }) || !instance_bound_receivers(test, caller, class, &caller.name).is_empty()
+    let Some((parameters, statements)) =
+        super::super::sink_alignment::parse_test_function_scope(&test.body_text)
+    else {
+        return false;
+    };
+    let is_parameter = |name: &str| parameters.iter().any(|parameter| parameter == name);
+    let mut spellings = owner_class_locals(test, caller, class);
+    spellings.retain(|spelling| {
+        let root = spelling.split('.').next().unwrap_or_default();
+        let bindings = NameBindings::read(&statements, root, &[]);
+        !is_parameter(root) && !bindings.other
+    });
+    let held = instance_bound_receivers(test, caller, class, &caller.name);
+    if held.iter().any(|receiver| {
+        let bindings = NameBindings::read(&statements, receiver, &spellings);
+        !bindings.other && !bindings.imported
+    }) {
+        return true;
+    }
+    if spellings.is_empty() {
+        return false;
+    }
+    let mut reached = false;
+    visit_exprs_in_statements(&statements, &mut |expr| {
+        if reached {
+            return;
+        }
+        if let Expr::Call(call) = expr
+            && let Expr::Attribute(attribute) = &*call.func
+            && attribute.attr.as_str() == caller.name
+        {
+            let receiver = &*attribute.value;
+            reached = constructs_class(receiver, &spellings)
+                || dotted_name(receiver).is_some_and(|name| spellings.contains(&name))
+                || matches!(receiver, Expr::Name(name) if {
+                    let bindings = NameBindings::read(&statements, name.id.as_str(), &spellings);
+                    !is_parameter(name.id.as_str())
+                        && bindings.constructed
+                        && !bindings.other
+                        && !bindings.imported
+                });
+        }
+    });
+    reached
+}
+
+/// How the test body binds one name, nested scopes included.
+#[derive(Default)]
+struct NameBindings {
+    /// Bound to a construction of the class.
+    constructed: bool,
+    /// Bound by an import in the body.
+    imported: bool,
+    /// Bound to anything else.
+    other: bool,
+}
+
+impl NameBindings {
+    fn read(statements: &[Stmt], name: &str, spellings: &[String]) -> Self {
+        let mut found = Self::default();
+        visit_statements(statements, &mut |statement| {
+            found.read_statement(statement, name, spellings);
+        });
+        visit_exprs_in_statements(statements, &mut |expr| match expr {
+            Expr::NamedExpr(named) => found.target(
+                &named.target,
+                name,
+                constructs_class(&named.value, spellings),
+            ),
+            Expr::Lambda(lambda) => found.parameters(&lambda.args, name),
+            Expr::ListComp(comp) => found.generators(&comp.generators, name),
+            Expr::SetComp(comp) => found.generators(&comp.generators, name),
+            Expr::DictComp(comp) => found.generators(&comp.generators, name),
+            Expr::GeneratorExp(comp) => found.generators(&comp.generators, name),
+            _ => {}
+        });
+        found
+    }
+
+    fn read_statement(&mut self, statement: &Stmt, name: &str, spellings: &[String]) {
+        match statement {
+            Stmt::Assign(assign) => {
+                let constructs = constructs_class(&assign.value, spellings);
+                for target in &assign.targets {
+                    self.target(target, name, constructs);
+                }
+            }
+            // `parser: Parser` alone declares and binds nothing.
+            Stmt::AnnAssign(assign) => {
+                if let Some(value) = assign.value.as_deref() {
+                    self.target(&assign.target, name, constructs_class(value, spellings));
+                }
+            }
+            Stmt::AugAssign(assign) => self.target(&assign.target, name, false),
+            Stmt::For(stmt) => self.target(&stmt.target, name, false),
+            Stmt::AsyncFor(stmt) => self.target(&stmt.target, name, false),
+            Stmt::With(stmt) => self.with_items(&stmt.items, name),
+            Stmt::AsyncWith(stmt) => self.with_items(&stmt.items, name),
+            Stmt::Try(stmt) => self.handlers(&stmt.handlers, name),
+            Stmt::TryStar(stmt) => self.handlers(&stmt.handlers, name),
+            Stmt::Match(stmt) => {
+                self.other |= stmt.cases.iter().any(|case| {
+                    super::super::sink_alignment::pattern_binds_name(&case.pattern, name)
+                });
+            }
+            Stmt::Import(import) => {
+                self.imported |= import.names.iter().any(|alias| match &alias.asname {
+                    Some(asname) => asname.as_str() == name,
+                    None => alias.name.split('.').next() == Some(name),
+                });
+            }
+            Stmt::ImportFrom(import) => {
+                self.imported |= import
+                    .names
+                    .iter()
+                    .any(|alias| alias.asname.as_ref().unwrap_or(&alias.name).as_str() == name);
+            }
+            Stmt::Global(global) => {
+                self.other |= global.names.iter().any(|global| global.as_str() == name);
+            }
+            Stmt::FunctionDef(function) => {
+                self.other |= function.name.as_str() == name;
+                self.parameters(&function.args, name);
+            }
+            Stmt::AsyncFunctionDef(function) => {
+                self.other |= function.name.as_str() == name;
+                self.parameters(&function.args, name);
+            }
+            Stmt::ClassDef(class) => self.other |= class.name.as_str() == name,
+            _ => {}
+        }
+    }
+
+    /// An assignment-form target. A name inside a tuple, list or starred
+    /// target receives an element ripr does not pair with its value.
+    fn target(&mut self, target: &Expr, name: &str, constructs: bool) {
+        match target {
+            Expr::Name(bound) if bound.id.as_str() == name => {
+                self.constructed |= constructs;
+                self.other |= !constructs;
+            }
+            Expr::Tuple(tuple) => {
+                for element in &tuple.elts {
+                    self.target(element, name, false);
+                }
+            }
+            Expr::List(list) => {
+                for element in &list.elts {
+                    self.target(element, name, false);
+                }
+            }
+            Expr::Starred(starred) => self.target(&starred.value, name, false),
+            _ => {}
+        }
+    }
+
+    /// `with Parser() as p` binds what `Parser.__enter__` returns, which need
+    /// not be the constructed instance.
+    fn with_items(&mut self, items: &[ast::WithItem], name: &str) {
+        for item in items {
+            if let Some(target) = item.optional_vars.as_deref() {
+                self.target(target, name, false);
+            }
+        }
+    }
+
+    fn handlers(&mut self, handlers: &[ast::ExceptHandler], name: &str) {
+        self.other |= handlers.iter().any(|handler| {
+            let ast::ExceptHandler::ExceptHandler(handler) = handler;
+            handler
+                .name
+                .as_ref()
+                .is_some_and(|bound| bound.as_str() == name)
+        });
+    }
+
+    fn generators(&mut self, generators: &[ast::Comprehension], name: &str) {
+        for generator in generators {
+            self.target(&generator.target, name, false);
+        }
+    }
+
+    fn parameters(&mut self, args: &ast::Arguments, name: &str) {
+        self.other |= super::arguments_name_parameter(args, name);
+    }
+}
+
+/// Whether `expr` is `Class(...)` for one of the class's `spellings`, directly
+/// or through a walrus (`(p := Parser("a"))`).
+fn constructs_class(expr: &Expr, spellings: &[String]) -> bool {
+    match expr {
+        Expr::Call(call) => dotted_name(&call.func).is_some_and(|name| spellings.contains(&name)),
+        Expr::NamedExpr(named) => constructs_class(&named.value, spellings),
+        _ => false,
+    }
+}
+
+/// `a.b.c` for a name or an attribute chain on a name.
+fn dotted_name(expr: &Expr) -> Option<String> {
+    match expr {
+        Expr::Name(name) => Some(name.id.to_string()),
+        Expr::Attribute(attribute) => {
+            dotted_name(&attribute.value).map(|base| format!("{base}.{}", attribute.attr))
+        }
+        _ => None,
+    }
 }
 
 /// Whether the test body may replace the owner's method: a patch helper or

@@ -50,6 +50,8 @@ enum Outcome {
     Some(i128),
     /// `Err(..)`: the payload is not evaluated.
     Err,
+    /// The scalar payload of the one requested and authenticated enum variant.
+    SelectedErr(i128),
     None,
 }
 
@@ -320,6 +322,7 @@ enum Ret {
     Plain(Expr),
     Ok(Expr),
     Some(Expr),
+    SelectedErr(Expr),
     Err,
     None,
 }
@@ -361,6 +364,7 @@ struct Parser<'a> {
     tokens: &'a [Token],
     at: usize,
     parameters: &'a [String],
+    selected_err: Option<(&'a str, &'a str)>,
 }
 
 impl<'a> Parser<'a> {
@@ -820,6 +824,22 @@ impl<'a> Parser<'a> {
 
     fn ret(&mut self) -> Option<Ret> {
         if self.eat_ident("Err") {
+            let start = self.at;
+            if let Some((ty, variant)) = self.selected_err
+                && self.eat_sym("(")
+                && self.eat_ident(ty)
+                && self.eat_sym(":")
+                && self.eat_sym(":")
+                && self.eat_ident(variant)
+            {
+                if !self.eat_sym("(") {
+                    return None;
+                }
+                let payload = self.expr()?;
+                return (self.eat_sym(")") && self.eat_sym(")"))
+                    .then_some(Ret::SelectedErr(payload));
+            }
+            self.at = start;
             self.skip_group()?;
             return Some(Ret::Err);
         }
@@ -876,6 +896,16 @@ impl ClosedOwner {
 
     /// [`Self::read`] without the `&str` reading: the integer subset only.
     pub(super) fn read_ints(definition: &str, name: &str) -> Option<Self> {
+        Self::read_ints_with_selected_err(definition, name, None)
+    }
+
+    /// [`Self::read_ints`], also evaluating the scalar payload of one
+    /// requested `Err(Type::Variant(..))` (#17309).
+    fn read_ints_with_selected_err(
+        definition: &str,
+        name: &str,
+        selected_err: Option<(&str, &str)>,
+    ) -> Option<Self> {
         #[cfg(test)]
         CLOSED_OWNER_READS.with(|reads| reads.set(reads.get() + 1));
         let masked = crate::analysis::extract::mask_comments_and_strings(definition);
@@ -937,6 +967,7 @@ impl ClosedOwner {
             tokens: &body,
             at: 0,
             parameters: &parameters,
+            selected_err,
         };
         let mut guards = Vec::new();
         let mut tail = None;
@@ -1047,6 +1078,7 @@ impl ClosedOwner {
             tokens: &body,
             at: 0,
             parameters: &parameters,
+            selected_err: None,
         };
         // #19534 residual: the exact rebuild `let`s may precede the guards;
         // only a parameter they rebuild may take a `ParamEq` guard.
@@ -1203,6 +1235,7 @@ impl ClosedOwner {
             tokens: &body,
             at: 0,
             parameters: &parameters,
+            selected_err: None,
         };
         let guards = Self::leading_guards(&mut parser, body.len(), Parser::int_guard)?;
         let fits = |ret: &Ret| match ret {
@@ -1357,7 +1390,7 @@ impl ClosedOwner {
             return None;
         }
         let returned = |ret: &Ret| match ret {
-            Ret::Plain(expr) | Ret::Ok(expr) | Ret::Some(expr) => {
+            Ret::Plain(expr) | Ret::Ok(expr) | Ret::Some(expr) | Ret::SelectedErr(expr) => {
                 self.strict(expr, arguments).err().flatten()
             }
             // A literal cannot panic and the opaque tail is never evaluated.
@@ -1501,6 +1534,9 @@ impl ClosedOwner {
             Ret::Ok(expr) => Outcome::Ok(self.wrapped(expr, arguments, &mut overflowed)?),
             Ret::Some(expr) => Outcome::Some(self.wrapped(expr, arguments, &mut overflowed)?),
             Ret::Err => Outcome::Err,
+            Ret::SelectedErr(expr) => {
+                Outcome::SelectedErr(self.wrapped(expr, arguments, &mut overflowed)?)
+            }
             Ret::None => Outcome::None,
             // A literal payload or an opaque tail is the `&str` reading's,
             // which the overflow rule never reads.
@@ -1548,6 +1584,7 @@ impl ClosedOwner {
             Ret::Ok(expr) => Outcome::Ok(self.eval(expr, arguments)?),
             Ret::Some(expr) => Outcome::Some(self.eval(expr, arguments)?),
             Ret::Err => Outcome::Err,
+            Ret::SelectedErr(expr) => Outcome::SelectedErr(self.eval(expr, arguments)?),
             Ret::None => Outcome::None,
         })
     }
@@ -1683,6 +1720,8 @@ fn outcome_differs(returned: Outcome, pinned: Outcome) -> bool {
     match (returned, pinned) {
         // A float, bool or string literal is only ever credited, never refused.
         (Outcome::Lit(_), _) | (_, Outcome::Lit(_)) => false,
+        // A pin names no payload value, so a selected payload is no evidence.
+        (Outcome::SelectedErr(_), _) | (_, Outcome::SelectedErr(_)) => false,
         (Outcome::Ok(a), Outcome::Ok(b))
         | (Outcome::Some(a), Outcome::Some(b))
         | (Outcome::Plain(a), Outcome::Plain(b)) => a != b,
@@ -1784,6 +1823,55 @@ impl ClosedChange {
     /// owner-level declaration checks the caller owes.
     pub(super) fn reads_int_guards(&self) -> bool {
         self.after.int_guards
+    }
+
+    /// Read the same authenticated error variant on both sides of a sole
+    /// payload edit. Keep both owners' guards and distinguish every other exit.
+    pub(super) fn selected_err(
+        definition: &str,
+        name: &str,
+        changed_line: usize,
+        before: &str,
+        ty: &str,
+        variant: &str,
+    ) -> Option<Self> {
+        if before.is_empty() || before.contains('\n') {
+            return None;
+        }
+        let mut lines: Vec<_> = definition.lines().collect();
+        *lines.get_mut(changed_line)? = before;
+        let read = |source: &str| {
+            ClosedOwner::read_ints_with_selected_err(source, name, Some((ty, variant)))
+        };
+        let change = Self {
+            after: read(definition)?,
+            before: read(&lines.join("\n"))?,
+        };
+        // The same-variant witness must exist in a reachable branch. An
+        // equivalent rewrite, or a guard admitting only the coincident input,
+        // supplies none. Bound this search to a unary primitive integer owner.
+        if change.after.parameters.len() != 1 {
+            return None;
+        }
+        crate::analysis::test_grip_evidence::SEPARATION_WIDE_GRID
+            .iter()
+            .any(|value| {
+                matches!(
+                    (change.before.run(&[*value]), change.after.run(&[*value])),
+                    (Some(Outcome::SelectedErr(old)), Some(Outcome::SelectedErr(new))) if old != new
+                )
+            })
+            .then_some(change)
+    }
+
+    /// Both owner versions selected this variant at this exact call and
+    /// returned the same payload. Unknown tags or argument values are inconclusive.
+    pub(super) fn selected_err_agrees_at(&self, name: &str, call: &str) -> bool {
+        let Some(arguments) = call_arguments(call, name) else {
+            return false;
+        };
+        matches!((self.before.run(&arguments), self.after.run(&arguments)),
+            (Some(Outcome::SelectedErr(old)), Some(Outcome::SelectedErr(new))) if old == new)
     }
 
     /// #12394 item 5: the two versions of one struct field's initializer,
