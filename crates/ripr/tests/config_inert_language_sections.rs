@@ -74,6 +74,9 @@ fn sections_for_unlisted_languages_are_named_as_inert() -> Result<(), String> {
         let warnings: Vec<&str> = stdout
             .lines()
             .filter(|line| line.starts_with("warning: "))
+            // The empty list has its own warning (#17363), pinned in
+            // `empty_enabled_languages_advisory.rs`.
+            .filter(|line| !line.starts_with("warning: `[languages] enabled` is empty"))
             .collect();
         if code != Some(0) || !stdout.starts_with("✓ ripr.toml valid") || warnings != expected {
             failures.push(format!(
