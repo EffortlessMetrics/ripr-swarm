@@ -94,7 +94,7 @@ impl SuppressBindings {
             || value.ends_with(['(', '[', '{', '\\'])
             || value.contains("suppress")
             || value
-                .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                 .any(|word| self.names.contains(word) || self.modules.contains(word))
     }
 
@@ -216,7 +216,7 @@ impl SuppressBindings {
             let start = before
                 .char_indices()
                 .rev()
-                .find(|(_, ch)| !(ch.is_alphanumeric() || *ch == '_'))
+                .find(|(_, ch)| !(crate::analysis::is_name_letter(ch) || *ch == '_'))
                 .map_or(0, |(at, ch)| at + ch.len_utf8());
             if let Some(name) = before.get(start..).filter(|name| !name.is_empty()) {
                 self.other.insert(name.to_string());
@@ -355,7 +355,7 @@ fn attribute_targets(targets: &str) -> Vec<String> {
             target.contains('.')
                 && target
                     .chars()
-                    .all(|ch| ch.is_alphanumeric() || ch == '_' || ch == '.')
+                    .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.')
         })
         .map(str::to_string)
         .collect()
@@ -411,7 +411,7 @@ fn import_items(items: &str) -> Vec<(&str, &str)> {
 
 fn leading_identifier(text: &str) -> Option<&str> {
     let end = text
-        .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .unwrap_or(text.len());
     let name = &text[..end];
     (!name.is_empty() && !name.starts_with(|ch: char| ch.is_ascii_digit())).then_some(name)

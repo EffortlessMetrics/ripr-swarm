@@ -1297,7 +1297,7 @@ const NON_BINDING_MACROS: &[&str] = &[
 /// Comments between the name and the `!` are skipped, as rustc does.
 fn text_invokes_unknown_macro(text: &str) -> bool {
     let bytes = text.as_bytes();
-    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let is_ident = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     let mut index = 0;
     while index < bytes.len() {
         if !is_ident(bytes[index]) {
@@ -1427,7 +1427,7 @@ fn text_defines_nested_scope(text: &str) -> bool {
         return true;
     }
     let mut functions = 0;
-    for word in text.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
+    for word in text.split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_')) {
         if SCOPE_WORDS.contains(&word) {
             return true;
         }

@@ -5463,7 +5463,9 @@ impl<'a> FieldSeamAdmission<'a> {
                         while let Some(dot) = rest.find('.') {
                             rest = &rest[dot + 1..];
                             let end = rest
-                                .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                                .find(|ch: char| {
+                                    !(crate::analysis::is_name_letter(ch) || ch == '_')
+                                })
                                 .unwrap_or(rest.len());
                             if end > 0 {
                                 names.insert(rest[..end].to_string());
@@ -5712,7 +5714,7 @@ fn field_declared_public(source: &str, field: &str) -> bool {
         let word_start = source[..at]
             .chars()
             .next_back()
-            .is_none_or(|before| !(before.is_alphanumeric() || before == '_'));
+            .is_none_or(|before| !(crate::analysis::is_name_letter(before) || before == '_'));
         let rest = &source[at + 3..];
         let Some(after_name) = rest
             .strip_prefix(char::is_whitespace)

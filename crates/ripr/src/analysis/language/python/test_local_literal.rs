@@ -395,7 +395,7 @@ fn plain_sequence(test: &PythonTest, iter: &Expr) -> Option<Vec<String>> {
                 }
                 text.chars()
                     .map(|ch| {
-                        (ch.is_ascii_alphanumeric() || ch == ' ' || ch == '_')
+                        (crate::analysis::is_name_letter(ch) || ch == ' ' || ch == '_')
                             .then(|| format!("'{ch}'"))
                     })
                     .collect()

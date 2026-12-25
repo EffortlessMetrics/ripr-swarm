@@ -451,7 +451,7 @@ fn is_path_byte(byte: u8) -> bool {
 fn starts_like_ident(text: &str) -> bool {
     text.bytes()
         .next()
-        .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+        .is_some_and(|byte| (byte.is_ascii_alphabetic() || !byte.is_ascii()) || byte == b'_')
 }
 
 /// The whole operand ending just before the operator at `op_at`: a path with
@@ -540,7 +540,7 @@ fn index_access(masked: &str, at: usize, mut_borrowed: bool) -> Option<IndexAcce
     if statement.starts_with('(')
         || (!mut_borrowed && statement.contains("&mut"))
         || statement
-            .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+            .split(|ch: char| !crate::analysis::is_name_letter(ch) && ch != '_')
             .collect::<Vec<_>>()
             .windows(2)
             .any(|pair| pair == ["ref", "mut"])

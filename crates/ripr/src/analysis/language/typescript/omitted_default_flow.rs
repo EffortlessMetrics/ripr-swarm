@@ -26,7 +26,6 @@
 //! assignment all refuse.
 
 use super::mock_payload_guard::{identifier_offsets, is_identifier_part, owner_body_from_mask};
-use super::ts_mask_literals_and_comments;
 
 /// `true` when the changed statement `line_text` of the owner `owner_source`
 /// is a top-level `return` or `const` whose value reaches the first `return`.
@@ -40,7 +39,7 @@ pub(super) fn default_reaches_result(
 
 fn reaches_result(owner_source: &str, line_text: &str, params: &[String]) -> Option<()> {
     let head = line_text.trim();
-    let masked = ts_mask_literals_and_comments(owner_source);
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(owner_source);
     if masked.len() != owner_source.len() {
         return None;
     }

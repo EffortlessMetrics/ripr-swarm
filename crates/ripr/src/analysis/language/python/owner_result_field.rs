@@ -941,8 +941,8 @@ pub(super) fn plain_identifier(value: &str) -> bool {
     let mut chars = value.chars();
     chars
         .next()
-        .is_some_and(|first| first == '_' || first.is_ascii_alphabetic())
-        && chars.all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+        .is_some_and(|first| first == '_' || first.is_alphabetic())
+        && chars.all(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
 }
 
 pub(super) fn dedent(source: &str) -> String {
@@ -990,7 +990,7 @@ fn straight_line_method_body(body: &[Stmt]) -> bool {
 
 /// Whether `text` holds `name` as a whole identifier.
 pub(super) fn names_identifier(text: &str, name: &str) -> bool {
-    let is_ident = |c: char| c == '_' || c.is_alphanumeric();
+    let is_ident = |c: char| c == '_' || crate::analysis::is_name_letter(c);
     text.match_indices(name).any(|(start, _)| {
         let before = text.get(..start).and_then(|head| head.chars().next_back());
         let after = text

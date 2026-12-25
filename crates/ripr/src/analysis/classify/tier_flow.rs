@@ -69,7 +69,7 @@ fn bounded_masked(
             MAX_RECURSIVE_KEYWORDS,
         )
     };
-    let words = || masked.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'));
+    let words = || masked.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'));
     if words()
         .filter(|word| *word == "if")
         .take(max_ifs + 1)
@@ -594,11 +594,11 @@ fn owner_call_counts(masked: &str, test: &TestSummary, name: &str) -> BTreeMap<u
         for (offset, _) in text.match_indices(name) {
             let before = text[..offset].chars().next_back();
             let after = &text[offset + name.len()..];
-            if before.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+            if before.is_some_and(|c| crate::analysis::is_name_letter(c) || c == '_')
                 || after
                     .chars()
                     .next()
-                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+                    .is_some_and(|c| crate::analysis::is_name_letter(c) || c == '_')
             {
                 continue;
             }

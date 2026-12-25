@@ -570,7 +570,7 @@ fn without_test_bodies(source: &str, statements: &[Stmt]) -> String {
     // characters that `char::is_alphanumeric` rejects, such as `\u{2118}`) is
     // not a word of its own, so it keeps the per-name scan.
     let named_outside_its_def = {
-        let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+        let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
         let mut final_counts: std::collections::HashMap<&str, usize> =
             std::collections::HashMap::new();
         for word in words(&blanked) {
@@ -1777,7 +1777,7 @@ fn writes_namespace_dynamically(source: &str) -> bool {
                 if !kind.is_any_fstring()
                     && !value.trim().contains(char::is_whitespace)
                     && value
-                        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                        .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
                         .any(|part| {
                             DYNAMIC_NAMESPACE_WRITERS.contains(&part)
                                 && (part != "patch" || patch_reachable)
@@ -1847,7 +1847,7 @@ fn patch_writer_reachable(tokens: &[(Tok, TextRange)]) -> bool {
             // writer (review on #18337).
             Tok::String { value, .. }
                 if value
-                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
                     .any(names_patch_source) =>
             {
                 return true;
@@ -1967,7 +1967,7 @@ fn names_spelled_as_data(source: &str) -> Vec<String> {
             Ok((token, _)) => tokens.push(token),
             Err(_) => {
                 return source
-                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
                     .filter(|word| !word.is_empty())
                     .map(str::to_string)
                     .collect();
@@ -1979,7 +1979,7 @@ fn names_spelled_as_data(source: &str) -> Vec<String> {
         match token {
             Tok::String { value, .. } => names.extend(
                 value
-                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
                     .filter(|word| !word.is_empty())
                     .map(str::to_string),
             ),
@@ -2010,7 +2010,7 @@ pub(super) fn watched_names_used_beyond_construction(
             Ok((token, _)) => tokens.push(token),
             Err(_) => {
                 return source
-                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
                     .filter(|word| !word.is_empty() && watched(word))
                     .map(str::to_string)
                     .collect::<BTreeSet<_>>()
@@ -2050,7 +2050,7 @@ pub(super) fn watched_names_used_beyond_construction(
             }
             Tok::String { value, .. } => names.extend(
                 value
-                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
                     .filter(|word| !word.is_empty() && watched(word))
                     .map(str::to_string),
             ),
@@ -2525,7 +2525,7 @@ fn walrus_targets(text: &str, name: &str) -> bool {
 /// `bound_names`), and a hash order made a cached envelope differ from a fresh
 /// extraction of the same file.
 fn walrus_target_names(text: &str) -> std::collections::BTreeSet<&str> {
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     text.match_indices(":=")
         .filter_map(|(start, _)| {
             let before = text[..start].trim_end();
@@ -2548,13 +2548,13 @@ pub(super) fn mentions_identifier(text: &str, identifier: &str) -> bool {
 /// The identifier-like words of `text`, split on anything that is not
 /// alphanumeric or `_` (the same boundary [`identifier_offsets`] uses).
 fn words(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+    text.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .filter(|word| !word.is_empty())
 }
 
 /// End offsets of every whole-word occurrence of `identifier` in `text`.
 fn identifier_offsets<'a>(text: &'a str, identifier: &'a str) -> impl Iterator<Item = usize> + 'a {
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     text.match_indices(identifier)
         .filter_map(move |(start, _)| {
             let end = start + identifier.len();

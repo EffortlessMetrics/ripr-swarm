@@ -49,7 +49,7 @@ fn is_dotted_name(text: &str, allow_dots: bool) -> bool {
             chars
                 .next()
                 .is_some_and(|ch| ch.is_alphabetic() || ch == '_')
-                && chars.all(|ch| ch.is_alphanumeric() || ch == '_')
+                && chars.all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         })
         && (allow_dots || !text.contains('.'))
 }

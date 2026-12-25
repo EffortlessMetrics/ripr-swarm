@@ -112,7 +112,7 @@ fn json_normal_form(value: &str) -> Option<String> {
     // of its value, and is dropped only between tokens.
     let mut chars = value.trim().chars();
     while let Some(ch) = chars.next() {
-        if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '+' | '-') {
+        if crate::analysis::is_name_letter(ch) || matches!(ch, '_' | '.' | '+' | '-') {
             token.push(ch);
             continue;
         }
@@ -426,7 +426,7 @@ fn literal_expected(side: &str) -> bool {
     let mut literal = String::new();
     let mut word = String::new();
     for ch in stripped.chars().chain(std::iter::once(' ')) {
-        if ch.is_alphanumeric() || ch == '_' {
+        if crate::analysis::is_name_letter(ch) || ch == '_' {
             if word.is_empty() && ch.is_ascii_digit() {
                 literal.push(ch);
             } else {
@@ -551,6 +551,6 @@ fn plain_key_subscript(text: &str) -> Option<&str> {
         !key.is_empty()
             && key
                 .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+                .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '-')
     })
 }

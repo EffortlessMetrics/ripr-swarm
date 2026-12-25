@@ -600,7 +600,7 @@ fn mount_tokens(source: &str) -> Vec<MountToken> {
             tokens.push(MountToken::Other);
         } else if ch.is_alphabetic() || ch == '_' {
             let start = i;
-            while i < len && (chars[i].is_alphanumeric() || chars[i] == '_') {
+            while i < len && (crate::analysis::is_name_letter(chars[i]) || chars[i] == '_') {
                 i += 1;
             }
             let word: String = chars[start..i].iter().collect();
@@ -620,7 +620,7 @@ fn mount_tokens(source: &str) -> Vec<MountToken> {
                 tokens.push(MountToken::Ident(word));
             }
         } else if ch.is_ascii_digit() {
-            while i < len && (chars[i].is_alphanumeric() || chars[i] == '_') {
+            while i < len && (crate::analysis::is_name_letter(chars[i]) || chars[i] == '_') {
                 i += 1;
             }
             tokens.push(MountToken::Other);
@@ -1196,7 +1196,9 @@ fn module_may_be_declared_invisibly(
                         !text[at + declaration.len()..]
                             .chars()
                             .next()
-                            .is_some_and(|next| next.is_alphanumeric() || next == '_')
+                            .is_some_and(|next| {
+                                crate::analysis::is_name_letter(next) || next == '_'
+                            })
                     })
             }
             Err(_) => source != &package_dir.join("build.rs"),

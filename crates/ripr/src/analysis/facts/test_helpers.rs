@@ -974,7 +974,7 @@ fn plain_assert_checks_every_call(assertion_text: &str, name: &str) -> bool {
 
 /// How many whole-word method calls `.name(` the masked text holds.
 fn method_call_mentions(masked: &str, name: &str) -> usize {
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     masked
         .match_indices(name)
         .filter(|(at, _)| {
@@ -994,7 +994,7 @@ fn method_call_mentions(masked: &str, name: &str) -> usize {
 /// index: the relation stage types only an identifier receiver.
 fn only_receiver_call_mentions(line: &str, name: &str) -> bool {
     let masked = crate::analysis::language::mask_rust_comments_and_strings(line);
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut mentions = 0usize;
     for (at, _) in masked.match_indices(name) {
         let before = &masked[..at];
@@ -1474,7 +1474,7 @@ fn reads_visible_module_static(text: &str, statics: &BTreeSet<String>) -> bool {
 
 /// Whole identifiers of `text` with their byte offsets.
 fn identifier_spans(text: &str) -> impl Iterator<Item = (usize, &str)> {
-    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut spans = Vec::new();
     let mut start: Option<usize> = None;
     for (at, ch) in text

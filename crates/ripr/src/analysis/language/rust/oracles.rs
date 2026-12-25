@@ -632,7 +632,7 @@ fn only_credited_local_macros_supply_an_oracle(finding: &Finding) -> bool {
             !name.is_empty()
                 && name
                     .chars()
-                    .all(|c| c.is_alphanumeric() || c == '_' || c == ':')
+                    .all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == ':')
                 && rest.trim_start().starts_with(['(', '[', '{'])
         });
         if !(macro_call
@@ -953,10 +953,11 @@ fn first_executed_in_masked(masked: &str) -> Option<String> {
                 // enough.
                 after_macro_rules = u8::from(masked[..index].trim_end().ends_with("macro_rules"));
             }
-            c if c.is_ascii_alphanumeric() || c == b'_' => {
+            c if (c.is_ascii_alphanumeric() || !c.is_ascii()) || c == b'_' => {
                 let start = index;
                 while index + 1 < bytes.len()
-                    && (bytes[index + 1].is_ascii_alphanumeric() || bytes[index + 1] == b'_')
+                    && ((bytes[index + 1].is_ascii_alphanumeric() || !bytes[index + 1].is_ascii())
+                        || bytes[index + 1] == b'_')
                 {
                     index += 1;
                 }
@@ -1127,7 +1128,7 @@ fn macro_arguments_call(masked: &str, after_bang: usize, owner_name: &str) -> bo
             .trim_end()
             .chars()
             .next_back()
-            .is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '_' | ':' | '.'));
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || matches!(ch, '_' | ':' | '.'));
         let after = &arguments[start + owner_name.len()..];
         !qualified_or_ident && after.trim_start().starts_with('(')
     })
@@ -1146,7 +1147,7 @@ fn macro_input_ranges(text: &str) -> Option<Vec<std::ops::Range<usize>>> {
         let invoked = before
             .chars()
             .next_back()
-            .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
             && after.starts_with(['(', '[', '{']);
         if !invoked {
             continue;
@@ -1184,7 +1185,7 @@ fn macro_name_before_bang(line: &str, bang: usize) -> Option<String> {
     }
     let mut start = end;
     for (idx, ch) in prefix.char_indices().rev() {
-        if ch.is_ascii_alphanumeric() || ch == '_' || ch == ':' {
+        if crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':' {
             start = idx;
         } else {
             break;
@@ -1213,13 +1214,13 @@ fn assertion_macro_import_aliases(source: &str) -> Vec<String> {
         let boundary = rest[..found]
             .chars()
             .next_back()
-            .is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'));
+            .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'));
         let after = &rest[found + 4..];
         let end = after.find(';').unwrap_or(after.len());
         if boundary {
             let statement = &after[..end];
             let words: Vec<&str> = statement
-                .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                 .filter(|word| !word.is_empty())
                 .collect();
             for pair in words.windows(3) {

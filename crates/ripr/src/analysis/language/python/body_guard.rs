@@ -99,7 +99,7 @@ pub(super) fn body_guard(test: &PythonTest) -> Option<BodyGuard> {
 /// Whether `text` has `if` as a whole word: `if x`, `if(x)` and `if\tx` all
 /// count (review on #18189). A cheap prefilter; the parse decides.
 fn mentions_if_keyword(text: &str) -> bool {
-    let word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     text.match_indices("if").any(|(at, _)| {
         !text[..at].chars().next_back().is_some_and(word)
             && !text[at + 2..].chars().next().is_some_and(word)

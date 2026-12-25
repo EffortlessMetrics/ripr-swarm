@@ -831,7 +831,7 @@ fn fixture_statements_text(body_text: &str) -> Option<&str> {
 /// request method call (`client.get(`) or as a whole `return`/`yield` value,
 /// which hands the test the client it already gets.
 fn client_uses_other_than_requests(body: &str, client: &str) -> bool {
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     body.match_indices(client).any(|(start, _)| {
         let end = start + client.len();
         let whole_word = !body[..start].chars().next_back().is_some_and(is_word)

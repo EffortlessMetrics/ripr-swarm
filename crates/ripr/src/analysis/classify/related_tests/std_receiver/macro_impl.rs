@@ -344,14 +344,14 @@ fn macro_tokens(node: &SyntaxNode) -> Vec<String> {
 }
 
 fn is_word_start(character: char) -> bool {
-    character.is_ascii_alphanumeric() || character == '_'
+    crate::analysis::is_name_letter(character) || character == '_'
 }
 
 fn is_plain_ident(token: &str) -> bool {
     token
         .chars()
         .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        .is_some_and(|first| first.is_alphabetic() || first == '_')
         && token.chars().all(is_word_start)
 }
 

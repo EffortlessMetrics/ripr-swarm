@@ -278,7 +278,9 @@ fn expect_subject(before: &str) -> Option<String> {
         && !head[..head.len() - "expect".len()]
             .chars()
             .next_back()
-            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$' || c == '.');
+            .is_some_and(|c| {
+                crate::analysis::is_name_letter(c) || c == '_' || c == '$' || c == '.'
+            });
     named_expect.then(|| normalized(&before[open + 1..inner_end]))
 }
 
@@ -312,7 +314,7 @@ fn subject_is_callee_mock(body_text: &str, subject: &str, callee: &str) -> bool 
     let plain_name = !subject.is_empty()
         && subject
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$');
+            .all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == '$');
     if !plain_name {
         return false;
     }
@@ -352,7 +354,7 @@ fn subject_is_callee_mock(body_text: &str, subject: &str, callee: &str) -> bool 
 /// occurrence it cannot place counts as a possible rebinding.
 fn bound_once(body_text: &str, name: &str) -> bool {
     let bytes = body_text.as_bytes();
-    let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
+    let is_ident = |b: u8| (b.is_ascii_alphanumeric() || !b.is_ascii()) || b == b'_' || b == b'$';
     let mut values = 0usize;
     let mut declarations = 0usize;
     let mut from = 0usize;
@@ -472,7 +474,7 @@ fn property_text(line: &str) -> Option<(String, String)> {
     let simple_key = !key.is_empty()
         && key
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$' || c == '-');
+            .all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == '$' || c == '-');
     (simple_key && !value.trim().is_empty()).then(|| (key.to_string(), normalized(value)))
 }
 

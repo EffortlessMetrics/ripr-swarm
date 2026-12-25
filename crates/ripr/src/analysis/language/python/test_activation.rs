@@ -304,7 +304,7 @@ pub(super) fn withhold_shadowed_skips(statements: &[Stmt], tests: &mut [PythonTe
 /// earlier definition alive under another collected name, so a later
 /// rebinding does not prove it never runs.
 pub(super) fn only_bindings_mention(source: &str, statements: &[Stmt], name: &str) -> bool {
-    let is_ident = |c: char| c == '_' || c.is_alphanumeric();
+    let is_ident = |c: char| c == '_' || crate::analysis::is_name_letter(c);
     let mentions = source
         .match_indices(name)
         .filter(|(start, _)| {
@@ -1055,7 +1055,7 @@ fn binds_name(target: &Expr, name: &str) -> bool {
 /// Whether `name` occurs in `text` as a whole identifier, so `test_p_helper`
 /// or `xtest_p` does not count as a read of `test_p`.
 fn mentions_identifier(text: &str, name: &str) -> bool {
-    let is_ident = |c: char| c == '_' || c.is_alphanumeric();
+    let is_ident = |c: char| c == '_' || crate::analysis::is_name_letter(c);
     text.match_indices(name).any(|(start, _)| {
         let before = text[..start].chars().next_back();
         let after = text[start + name.len()..].chars().next();

@@ -2559,7 +2559,7 @@ fn namespace_member_replaced(body: &str, local: &str) -> bool {
         return true;
     }
     let needle = format!("{local}.");
-    let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let is_ident = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
     let mut search = 0;
     while let Some(found) = body[search..].find(&needle) {
         let start = search + found;
@@ -4597,7 +4597,7 @@ fn class_name_bound_to_other_import(
 fn body_declares_class_named(body_text: &str, name: &str) -> bool {
     let masked = super::classifier::ts_mask_literals_and_comments(body_text);
     masked.match_indices("class").any(|(at, keyword)| {
-        let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+        let is_ident = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
         let before_ok = masked
             .get(..at)
             .and_then(|before| before.chars().next_back())
@@ -7264,7 +7264,7 @@ fn owner_name_destructure_binding_mismatch(
             // unrelated binding) is.
             let init_ident: String = init
                 .chars()
-                .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '$')
+                .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_' || *ch == '$')
                 .collect();
             let resolutions: Vec<ImportSourceResolution> = test
                 .imports_in_file
@@ -7330,7 +7330,7 @@ fn owner_name_destructured_from_owner_source(
             }
             let init_ident: String = init
                 .chars()
-                .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_' || *ch == '$')
+                .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_' || *ch == '$')
                 .collect();
             test.imports_in_file.iter().any(|import| {
                 import.namespace
@@ -10499,7 +10499,7 @@ fn body_has_arrow_or_function_param_binding(masked: &str, identifier: &str) -> b
             }
             // Optional function name.
             if let Some(first) = rest.chars().next()
-                && (first.is_ascii_alphabetic() || first == '_' || first == '$')
+                && (first.is_alphabetic() || first == '_' || first == '$')
             {
                 let name_len: usize = rest
                     .char_indices()
@@ -10695,7 +10695,7 @@ pub(super) fn header_declares_identifier(header: &str, identifier: &str) -> bool
 /// its inner `in`; slicing only at char boundaries.
 fn split_for_of_left(header: &str) -> &str {
     fn is_ident_char(c: char) -> bool {
-        c.is_alphanumeric() || c == '_' || c == '$'
+        crate::analysis::is_name_letter(c) || c == '_' || c == '$'
     }
     let mut depth = 0usize;
     for (offset, c) in header.char_indices() {
@@ -11235,7 +11235,7 @@ pub(crate) fn line_prefix_looks_like_comment_or_string(body_text: &str, idx: usi
 }
 
 pub(crate) fn is_javascript_identifier_char(ch: char) -> bool {
-    ch == '_' || ch == '$' || ch.is_alphanumeric()
+    ch == '_' || ch == '$' || crate::analysis::is_name_letter(ch)
 }
 
 fn same_file_proximity_related(test: &TypeScriptTest, owner: &TypeScriptOwner) -> bool {
@@ -11300,17 +11300,17 @@ fn normalize_similarity_key(input: &str) -> String {
     let mut last_was_separator = true;
     let mut previous_was_lower_or_digit = false;
     for ch in input.chars() {
-        if ch.is_ascii_alphanumeric() {
-            if ch.is_ascii_uppercase()
+        if crate::analysis::is_name_letter(ch) {
+            if ch.is_uppercase()
                 && !out.is_empty()
                 && !last_was_separator
                 && previous_was_lower_or_digit
             {
                 out.push('_');
             }
-            out.push(ch.to_ascii_lowercase());
+            out.extend(ch.to_lowercase());
             last_was_separator = false;
-            previous_was_lower_or_digit = ch.is_ascii_lowercase() || ch.is_ascii_digit();
+            previous_was_lower_or_digit = ch.is_lowercase() || ch.is_ascii_digit();
         } else if !out.is_empty() && !last_was_separator {
             out.push('_');
             last_was_separator = true;

@@ -626,7 +626,7 @@ fn right_atom_end(
     let first = rest.chars().next()?;
     if first.is_ascii_digit() {
         let len = rest
-            .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '.' || ch == '_'))
+            .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '.' || ch == '_'))
             .unwrap_or(rest.len());
         return Some(start + len);
     }

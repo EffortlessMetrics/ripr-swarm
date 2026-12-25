@@ -646,8 +646,9 @@ fn valid_identifier(text: &str) -> bool {
     let Some(first) = characters.next() else {
         return false;
     };
-    (first.is_ascii_alphabetic() || first == '_')
-        && characters.all(|character| character.is_ascii_alphanumeric() || character == '_')
+    (first.is_alphabetic() || first == '_')
+        && characters
+            .all(|character| crate::analysis::is_name_letter(character) || character == '_')
 }
 
 fn arm_source_matches(arm: &ast::MatchArm, claimed: &str) -> Option<bool> {

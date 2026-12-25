@@ -21,7 +21,7 @@ pub(crate) struct LookupTableChange {
 /// `let`, with an optional type annotation) whose entries are all
 /// `key: scalar literal`, or `None`.
 fn table_declaration(line_text: &str) -> Option<(String, Vec<(String, String)>)> {
-    let masked = ts_mask_literals_and_comments(line_text);
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(line_text);
     if masked.len() != line_text.len() {
         return None;
     }
@@ -81,14 +81,14 @@ fn table_key(raw_key: &str) -> Option<&str> {
     let key = match string_literal_content(raw_key) {
         Some(quoted) => quoted
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '-'))
+            .all(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$' | '-'))
             .then_some(quoted)?,
         None => {
             let identifier = raw_key
-                .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_' || c == '$')
+                .starts_with(|c: char| c.is_alphabetic() || c == '_' || c == '$')
                 && raw_key
                     .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$'));
+                    .all(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$'));
             // Past 15 digits a number key may round (`12345678901234567890`
             // is stored as `"12345678901234567000"`).
             let integer = raw_key == "0"

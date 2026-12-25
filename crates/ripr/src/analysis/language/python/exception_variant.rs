@@ -189,7 +189,7 @@ fn plain_class_import<'a>(
 /// How many times `name` is spelled as a whole identifier in `text`, strings
 /// and comments included.
 pub(super) fn identifier_count(text: &str, name: &str) -> usize {
-    text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+    text.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .filter(|word| *word == name)
         .count()
 }
@@ -986,7 +986,7 @@ const CONSTRUCTOR_CHECKED_EXCEPTIONS: [&str; 6] = [
 /// may rebind it somewhere the raise can see.
 fn only_raised_or_declared(source: &str, name: &str, class_headers: usize) -> bool {
     let blanked = super::sink_alignment::blank_quoted_strings(source);
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut headers = 0;
     for (start, _) in blanked.match_indices(name) {
         let before = blanked[..start].chars().next_back();

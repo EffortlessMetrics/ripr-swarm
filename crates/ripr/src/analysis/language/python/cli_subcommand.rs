@@ -188,11 +188,11 @@ fn spelled_count(source: &str, needle: &str) -> usize {
             source[..*index]
                 .chars()
                 .next_back()
-                .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_' || ch == '.'))
+                .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.'))
                 && source[index + needle.len()..]
                     .chars()
                     .next()
-                    .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_'))
+                    .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         })
         .count()
 }

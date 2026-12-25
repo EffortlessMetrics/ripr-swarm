@@ -719,7 +719,11 @@ fn named_entry_kinds(text: &str, callee_name: &str) -> Vec<NamedEntryKind> {
             let raw_before = masked[..before_name].chars().next_back();
             let prefix = masked[..before_name].trim_end();
             let enters = match raw_before {
-                Some(character) if character.is_ascii_alphanumeric() || character == '_' => false,
+                Some(character)
+                    if crate::analysis::is_name_letter(character) || character == '_' =>
+                {
+                    false
+                }
                 _ => {
                     !matches!(prefix.chars().next_back(), Some('.'))
                         && !prefix_introduces_fn_item(prefix)
@@ -772,7 +776,10 @@ fn type_path_self_type(before_colon: &str) -> Option<String> {
     let stripped = strip_trailing_generic_args(before_colon)?;
     let bytes = stripped.as_bytes();
     let mut start = bytes.len();
-    while start > 0 && (bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_') {
+    while start > 0
+        && ((bytes[start - 1].is_ascii_alphanumeric() || !bytes[start - 1].is_ascii())
+            || bytes[start - 1] == b'_')
+    {
         start -= 1;
     }
     let ident = &stripped[start..];
@@ -1087,7 +1094,7 @@ fn constructed_receiver(receiver: &str) -> Option<MethodReceiver> {
     }
     let head = receiver[..start?].trim_end();
     let ty = head
-        .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':'))
+        .rsplit(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == ':'))
         .next()
         .unwrap_or("")
         .split("::")
@@ -1261,7 +1268,10 @@ fn direct_call_paren(text: &str, callee_name: &str) -> Option<usize> {
         let direct = match text[..at].chars().next_back() {
             None => true,
             Some(before) => {
-                !before.is_ascii_alphanumeric() && before != '_' && before != '.' && before != ':'
+                !crate::analysis::is_name_letter(before)
+                    && before != '_'
+                    && before != '.'
+                    && before != ':'
             }
         };
         if direct {
@@ -1572,7 +1582,9 @@ fn direct_call_count(text: &str, callee_name: &str) -> usize {
                 *start > 0 && bytes[start - 1] == b'.' && (*start < 2 || bytes[start - 2] != b'.');
             let word_start = !method_dot
                 && (*start == 0
-                    || !(bytes[start - 1].is_ascii_alphanumeric() || bytes[start - 1] == b'_'));
+                    || !((bytes[start - 1].is_ascii_alphanumeric()
+                        || !bytes[start - 1].is_ascii())
+                        || bytes[start - 1] == b'_'));
             let after = text[end..].trim_start();
             word_start && (after.starts_with('(') || after.starts_with("::<"))
         })
@@ -2024,7 +2036,7 @@ fn chain_callers<'a>(callee_name: &str, index: &'a RustIndex) -> Vec<&'a Functio
 /// (a turbofish, a macro) keeps its caller.
 pub(crate) fn mentions_only_as_receiver_call(text: &str, name: &str) -> bool {
     let masked = crate::analysis::language::mask_rust_comments_and_strings(text);
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut mentions = 0usize;
     for (at, _) in masked.match_indices(name) {
         if masked[..at].chars().next_back().is_some_and(is_word)
@@ -2235,7 +2247,7 @@ fn receivers_are_typed_by(
     };
     let masked = crate::analysis::extract::mask_comments_and_strings(line);
     let needle = format!(".{}(", entry.name);
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mentions = masked
         .match_indices(entry.name.as_str())
         .filter(|(at, _)| {
@@ -2286,7 +2298,7 @@ pub(in crate::analysis) fn strip_borrow_prefix(argument: &str) -> &str {
 /// different type).
 fn ufcs_call_offsets(masked: &str, entry_type: &str, name: &str) -> Vec<usize> {
     let needle = format!("{entry_type}::{name}");
-    let is_path = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':';
+    let is_path = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':';
     masked
         .match_indices(&needle)
         // A spaced qualifier (`other:: Window::name`, whitespace or a masked
@@ -2381,7 +2393,7 @@ pub(in crate::analysis::classify) fn receiver_field_values_at_entry_calls(
 /// `make().grow(..)` is a call head, read as `make()`), which is not read.
 pub(super) fn receiver_expression(masked: &str, dot: usize) -> Option<String> {
     let before = masked[..dot].trim_end();
-    let is_path = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == ':';
+    let is_path = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':';
     let last = before.chars().next_back()?;
     let start = if last == ')' || last == '}' {
         let (open, close) = if last == ')' { ('(', ')') } else { ('{', '}') };
@@ -2410,12 +2422,12 @@ pub(super) fn receiver_expression(masked: &str, dot: usize) -> Option<String> {
             return None;
         }
         head.len() - head_len
-    } else if last.is_ascii_alphanumeric() || last == '_' {
+    } else if crate::analysis::is_name_letter(last) || last == '_' {
         before.len()
             - before
                 .chars()
                 .rev()
-                .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+                .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
                 .map(char::len_utf8)
                 .sum::<usize>()
     } else {
@@ -2710,7 +2722,7 @@ pub(crate) fn test_reaches_through_chain(
 /// matches, which only refuses (missed credit), never credits.
 fn has_raw_string_opener(body: &str) -> bool {
     let bytes = body.as_bytes();
-    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let is_ident = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     bytes.iter().enumerate().any(|(index, &byte)| {
         if byte != b'r' {
             return false;
@@ -2793,7 +2805,7 @@ pub(crate) fn helper_return_value(
             // literal something other than the value the call yields.
             let word = |name: &str| {
                 masked
-                    .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                    .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                     .any(|token| token == name)
             };
             // A `;` makes it a discarded expression statement, not the
@@ -2853,10 +2865,10 @@ pub(crate) fn helper_return_value(
         && tail
             .chars()
             .next()
-            .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+            .is_some_and(|ch| ch.is_alphabetic() || ch == '_')
         && tail
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
     if !is_identifier {
         return None;
     }
@@ -3184,7 +3196,7 @@ pub(crate) fn chain_entry_pin_admits(
         let before_ok = masked[..*at]
             .chars()
             .next_back()
-            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+            .is_none_or(|c| !crate::analysis::is_name_letter(c) && c != '_');
         before_ok
             && masked[at + entry_name.len()..]
                 .trim_start()
@@ -3623,7 +3635,7 @@ fn file_declares_module(masked: &str, name: &str) -> bool {
                 .trim_start()
                 .strip_prefix(name)
                 .is_some_and(|after| {
-                    !after.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')
+                    !after.starts_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
                 })
         })
 }
@@ -3910,7 +3922,7 @@ fn caller_names_callee_only_as_a_call(caller_text: &str, callee: &str) -> bool {
     if masked.len() != caller_text.len() || callee.is_empty() {
         return false;
     }
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     if contains_word(&masked, "use") || contains_word(&masked, "macro_rules") {
         return false;
     }
@@ -4270,7 +4282,7 @@ fn glob_stays_in_file(masked: &str, offset: usize, path: &str) -> bool {
 /// Every `use` declaration of the masked source with its byte offset, the
 /// statement text running through its `;` (a raw `r#use` is not the keyword).
 fn use_statement_offsets(masked: &str) -> Vec<(usize, String)> {
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '#';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '#';
     super::owner_pin::whole_word_offsets(masked, "use")
         .into_iter()
         .filter(|offset| {
@@ -4610,7 +4622,7 @@ fn caller_body_rebinds_free_callee_name(body: &str, callee: &str) -> bool {
         return true;
     }
     let masked = crate::analysis::language::mask_rust_comments_and_strings(body);
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     if ["fn ", "let ", "let mut ", "static ", "const "]
         .iter()
         .any(|prefix| {
@@ -5098,11 +5110,11 @@ fn receiver_is_whole_expression(receiver: &str) -> bool {
                 return !head.is_empty()
                     && head
                         .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == ':')
+                        .all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == ':')
                     && head
                         .chars()
                         .next()
-                        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+                        .is_some_and(|c| c.is_alphabetic() || c == '_');
             }
         }
     }
@@ -5229,7 +5241,7 @@ enum BlockScope {
 /// of the masked `source`, outermost first. `None` when the item cannot be
 /// located on that line or the braces do not balance.
 fn scopes_enclosing_fn(masked: &str, line: usize, name: &str) -> Option<Vec<BlockScope>> {
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let line_start: usize = masked
         .split_inclusive('\n')
         .take(line.checked_sub(1)?)
@@ -5498,7 +5510,7 @@ fn name_only_used_as_handler(caller: &FunctionSummary, path: &str, name: &str) -
     }
     let call = format!(".unwrap_or_else({path})");
     let rest = masked.replace(&call, ".unwrap_or_else()");
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     !rest.match_indices(name).any(|(at, _)| {
         !rest[..at].chars().next_back().is_some_and(is_word)
             && !rest[at + name.len()..].chars().next().is_some_and(is_word)
@@ -5513,7 +5525,7 @@ fn std_name_rebound(index: &RustIndex) -> bool {
         "mod", "as", "struct", "enum", "fn", "const", "static", "type", "union", "trait", "let",
         "crate",
     ];
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     index.files().values().any(|file| {
         if !file.source.contains("std") {
             return false;
@@ -5792,8 +5804,8 @@ pub(crate) fn caller_rebinds_parameter(body: &str, parameter: &str) -> bool {
     let word_at = |text: &str, at: usize| {
         let before = text[..at].chars().next_back();
         let after = text[at + parameter.len()..].chars().next();
-        !before.is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-            && !after.is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        !before.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+            && !after.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
     };
     let mentions = |segment: &str| {
         segment
@@ -5820,7 +5832,7 @@ pub(crate) fn caller_rebinds_parameter(body: &str, parameter: &str) -> bool {
         if inner[..at]
             .chars()
             .next_back()
-            .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         {
             continue;
         }
@@ -5976,7 +5988,7 @@ fn has_top_level_arrow(text: &str) -> bool {
 /// outside any bracket. Patterns cannot contain `if`, so the last top-level
 /// one opens the guard; without a guard the whole arm is the pattern.
 fn match_arm_pattern(arm: &str) -> &str {
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut depth = 0usize;
     let mut guard = None;
     for (at, character) in arm.char_indices() {
@@ -6025,18 +6037,18 @@ fn matching_close(text: &str, open: usize) -> Option<usize> {
 pub(super) fn is_identifier(text: &str) -> bool {
     text.chars()
         .next()
-        .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+        .is_some_and(|ch| ch.is_alphabetic() || ch == '_')
         && text
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 fn contains_word(text: &str, word: &str) -> bool {
     text.match_indices(word).any(|(at, _)| {
         let before = text[..at].chars().next_back();
         let after = text[at + word.len()..].chars().next();
-        !before.is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-            && !after.is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        !before.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
+            && !after.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
     })
 }
 

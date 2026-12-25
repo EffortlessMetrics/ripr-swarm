@@ -375,7 +375,7 @@ fn argument_exprs(args: &ast::Arguments, visit: &mut dyn FnMut(&Expr)) {
 }
 
 fn source_words(source: &str) -> impl Iterator<Item = &str> {
-    source.split(|c: char| c != '_' && !c.is_alphanumeric())
+    source.split(|c: char| c != '_' && !crate::analysis::is_name_letter(c))
 }
 
 /// The namespace-writer words `source` spells ([`NAMESPACE_WRITER_WORDS`]),
@@ -1438,7 +1438,7 @@ pub(in super::super) fn settle_method_receivers(
 /// How many whole-word occurrences of `name` the text holds (comments, strings
 /// and attribute names included: a false match only refuses).
 fn word_occurrences(text: &str, name: &str) -> usize {
-    text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+    text.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .filter(|word| *word == name)
         .count()
 }

@@ -53,10 +53,10 @@ fn parse_call(argument: &str) -> Option<(&str, &str)> {
 fn is_identifier(text: &str) -> bool {
     text.chars()
         .next()
-        .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+        .is_some_and(|ch| ch.is_alphabetic() || ch == '_')
         && text
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 /// The largest value a narrow integer type holds; wider types are bounded by
@@ -142,7 +142,7 @@ fn is_unwrapped_parse(body: &str, parameter: &str, return_type: &str) -> bool {
 /// declaration as tokens so spacing and a `mut` between them do not hide it.
 fn declaration_count(masked: &str, keywords: &[&str], name: &str) -> usize {
     let words: Vec<&str> = masked
-        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .filter(|word| !word.is_empty())
         .collect();
     let mut count = 0;

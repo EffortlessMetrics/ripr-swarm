@@ -276,7 +276,7 @@ fn case_folds_the_value(line: &str) -> bool {
             let prefixed = code
                 .strip_suffix(['"', '\''])
                 .and_then(|before| before.chars().next_back())
-                .is_some_and(|c| c.is_alphanumeric() || c == '_');
+                .is_some_and(|c| crate::analysis::is_name_letter(c) || c == '_');
             // `'%s-a' % x` to `'%S-A' % x` changes a format spec, not the
             // case of the result (`%S` raises), so no `%` operator may sit on
             // the line (#19496).
@@ -393,15 +393,14 @@ fn edge_literal(old: &str, new: &str) -> Option<EdgeLiteral> {
                     code.trim_start_matches(['"', '\''])
                 };
                 let code = code.trim_end_matches(['"', '\'']);
-                !code
-                    .chars()
-                    .any(|c| !(c.is_alphanumeric() || matches!(c, '_' | '.' | '+' | ' ')))
-                    && !code.split([' ', '+', '.']).any(|word| {
-                        matches!(
-                            word,
-                            "or" | "and" | "if" | "else" | "not" | "in" | "is" | "lambda" | "await"
-                        )
-                    })
+                !code.chars().any(|c| {
+                    !(crate::analysis::is_name_letter(c) || matches!(c, '_' | '.' | '+' | ' '))
+                }) && !code.split([' ', '+', '.']).any(|word| {
+                    matches!(
+                        word,
+                        "or" | "and" | "if" | "else" | "not" | "in" | "is" | "lambda" | "await"
+                    )
+                })
             }
         });
     let only_literal = at == 1 && matches!(before, "return" | "yield") && after.is_empty();
@@ -494,28 +493,26 @@ fn outer_displays(line: &str) -> Vec<Display> {
             '(' | '[' | '{' => {
                 let before = line[..at].trim_end();
                 let word = before
-                    .rsplit(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                    .rsplit(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                     .next()
                     .unwrap_or("");
-                let after_value = before
-                    .chars()
-                    .next_back()
-                    .is_some_and(|p| p.is_alphanumeric() || matches!(p, '_' | ')' | ']' | '}'))
-                    && !matches!(
-                        word,
-                        "return"
-                            | "yield"
-                            | "in"
-                            | "not"
-                            | "and"
-                            | "or"
-                            | "is"
-                            | "if"
-                            | "else"
-                            | "assert"
-                            | "await"
-                            | "lambda"
-                    );
+                let after_value = before.chars().next_back().is_some_and(|p| {
+                    crate::analysis::is_name_letter(p) || matches!(p, '_' | ')' | ']' | '}')
+                }) && !matches!(
+                    word,
+                    "return"
+                        | "yield"
+                        | "in"
+                        | "not"
+                        | "and"
+                        | "or"
+                        | "is"
+                        | "if"
+                        | "else"
+                        | "assert"
+                        | "await"
+                        | "lambda"
+                );
                 let kind = match (c, after_value) {
                     ('(', true) => Bracket::Call,
                     ('[', true) => Bracket::Subscript,
@@ -767,7 +764,7 @@ fn runs_no_code(element: &str) -> bool {
             Segment::Literal(_) => code.push('_'),
         }
     }
-    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let is_word = |c: char| crate::analysis::is_name_letter(c) || c == '_';
     if code.contains(":=")
         || code
             .split(|c: char| !is_word(c))

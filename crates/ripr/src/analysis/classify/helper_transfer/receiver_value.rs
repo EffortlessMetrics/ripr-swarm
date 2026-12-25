@@ -213,7 +213,7 @@ fn tuple_struct(
     name: &str,
     typed_file: Option<&std::path::Path>,
 ) -> Option<TupleStruct> {
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut declaration: Option<(String, usize)> = None;
     let mut declarations = 0usize;
     for (file, facts) in index.files().iter() {

@@ -476,7 +476,7 @@ fn first_param_is_shared_self(body: &str, method: &str) -> bool {
 /// Whether `character` may be part of an identifier (Unicode identifiers
 /// included, so a scan never stops inside a multi-byte character).
 fn is_ident_char(character: char) -> bool {
-    character.is_alphanumeric() || character == '_'
+    crate::analysis::is_name_letter(character) || character == '_'
 }
 
 /// The byte offset where the trailing run of identifier characters (and

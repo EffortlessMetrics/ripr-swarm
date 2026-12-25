@@ -351,10 +351,9 @@ fn has_computed_module_load(source: &str) -> bool {
         .iter()
         .any(|keyword| {
             source.match_indices(keyword).any(|(at, _)| {
-                let head_is_word = source[..at]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == '$' || ch == '.');
+                let head_is_word = source[..at].chars().next_back().is_some_and(|ch| {
+                    crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$' || ch == '.'
+                });
                 if head_is_word {
                     return false;
                 }
@@ -432,10 +431,9 @@ fn import_specifiers(source: &str) -> Vec<String> {
                 .iter()
                 .any(|keyword| {
                     before.strip_suffix(keyword).is_some_and(|head| {
-                        !head
-                            .chars()
-                            .next_back()
-                            .is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == '$')
+                        !head.chars().next_back().is_some_and(|ch| {
+                            crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$'
+                        })
                     })
                 })
         };

@@ -289,7 +289,7 @@ fn named_elsewhere(file: &Path, name: &str, sources: &HashMap<PathBuf, String>) 
         let mut hidden = PythonHiddenCode::new(text);
         text.match_indices(name).any(|(at, _)| {
             let end = at + name.len();
-            let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+            let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
             if text[..at].chars().next_back().is_some_and(is_word)
                 || text[end..].chars().next().is_some_and(is_word)
             {

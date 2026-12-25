@@ -535,7 +535,7 @@ fn flush_punctuation(punctuation: &mut String, tokens: &mut Vec<String>) {
 /// (#15537 review). Whitespace inside a punctuation run is dropped, so the
 /// run continues across it.
 fn push_code_tokens(code: &str, punctuation: &mut String, tokens: &mut Vec<String>) {
-    let is_word = |ch: char| ch == '_' || ch.is_alphanumeric();
+    let is_word = |ch: char| ch == '_' || crate::analysis::is_name_letter(ch);
     let mut rest = code;
     while let Some(first) = rest.chars().next() {
         if first.is_whitespace() {

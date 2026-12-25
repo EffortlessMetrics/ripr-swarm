@@ -97,7 +97,7 @@ fn spreads_identifier(text: &str, root: &str) -> bool {
     text.match_indices("...").any(|(at, _)| {
         let rest = text[at + 3..].trim_start();
         rest.strip_prefix(root).is_some_and(|after| {
-            !after.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$')
+            !after.starts_with(|c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$')
         })
     })
 }
@@ -122,7 +122,7 @@ fn member_call_after(text: &str, root: &str) -> bool {
                 return true;
             }
             let name_len = after_dot
-                .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+                .find(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == '$'))
                 .unwrap_or(after_dot.len());
             if name_len == 0 {
                 return false;
@@ -155,7 +155,7 @@ fn parameter_field_write(line_text: &str) -> Option<(&str, Vec<&str>, &str)> {
             .is_some_and(|c| c.is_alphabetic() || c == '_' || c == '$')
             && text
                 .chars()
-                .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+                .all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == '$')
     };
     if root == "this" || !is_identifier(root) || !members.iter().all(|m| is_identifier(m)) {
         return None;
@@ -204,7 +204,7 @@ pub(crate) fn observes_only_owner_call(masked: &str, owner: &str) -> bool {
         let after_dot = after_dot.trim_start();
         let name_len = after_dot
             .char_indices()
-            .find(|(_, c)| !(c.is_alphanumeric() || *c == '_' || *c == '$'))
+            .find(|(_, c)| !(crate::analysis::is_name_letter(c) || *c == '_' || *c == '$'))
             .map_or(after_dot.len(), |(index, _)| index);
         if name_len == 0 {
             return false;

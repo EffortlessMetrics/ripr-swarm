@@ -361,7 +361,9 @@ fn is_empty_block(body: &str) -> bool {
 /// rejects.
 /// Whether `text` holds `name` as a whole JS identifier.
 fn mentions_identifier(text: &str, name: &str) -> bool {
-    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$';
+    let is_ident = |byte: u8| {
+        (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_' || byte == b'$'
+    };
     !name.is_empty()
         && text.match_indices(name).any(|(start, _)| {
             let end = start + name.len();

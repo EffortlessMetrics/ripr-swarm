@@ -161,7 +161,7 @@ fn plain_property_write(rest: &str, name: &str) -> bool {
     let rest = rest.trim_start();
     let property_len = rest
         .chars()
-        .take_while(|ch| ch.is_alphanumeric() || *ch == '_' || *ch == '$')
+        .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_' || *ch == '$')
         .map(char::len_utf8)
         .sum::<usize>();
     let property = &rest[..property_len];
@@ -240,7 +240,10 @@ pub(super) fn member_chain_is_assigned(rest: &str) -> bool {
             }
             '.' => saw_member = true,
             '?' if rest[at..].starts_with("?.") => {}
-            ch if ch.is_whitespace() || ch.is_alphanumeric() || ch == '_' || ch == '$' => {}
+            ch if ch.is_whitespace()
+                || crate::analysis::is_name_letter(ch)
+                || ch == '_'
+                || ch == '$' => {}
             _ => {
                 end = at;
                 break;

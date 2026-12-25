@@ -103,7 +103,7 @@ pub(crate) fn contains_macro_invocation(line: &str, macro_name: &str) -> bool {
             || !line[..index]
                 .chars()
                 .next_back()
-                .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+                .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
         let suffix_start = index + macro_name.len();
         let suffix_ok = line[suffix_start..]
             .trim_start()
@@ -195,7 +195,7 @@ fn err_constructor_is_not_directly_credited(line: &str) -> bool {
 
 fn is_err_constructor_token(masked: &str, index: usize) -> bool {
     let is_token =
-        |ch: Option<char>| ch.is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'));
+        |ch: Option<char>| ch.is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'));
     let before_ok = is_token(masked[..index].chars().next_back());
     let after = &masked[index + "Err".len()..];
     before_ok && after.trim_start().starts_with('(')
@@ -309,7 +309,7 @@ fn enclosing_frame(prefix: &str) -> Option<(&str, usize, bool)> {
                 let start = head
                     .char_indices()
                     .rev()
-                    .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '_'))
+                    .find(|(_, c)| !(crate::analysis::is_name_letter(c) || *c == '_'))
                     .map_or(0, |(i, c)| i + c.len_utf8());
                 let name = &head[start..];
                 // A grouping parenthesis has no callee: keep walking outward to
@@ -472,7 +472,7 @@ fn has_replacing_adapter_call(masked: &str, name: &str) -> bool {
         let before_ok = masked[..index]
             .chars()
             .next_back()
-            .is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'));
+            .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'));
         let after = masked[index + name.len()..].trim_start();
         before_ok && after.starts_with('(')
     })
@@ -582,7 +582,9 @@ fn literal_has_fixed_payload_text(literal: &str) -> bool {
 pub(crate) fn contains_named_enum_variant(line: &str) -> bool {
     // Split on non-identifier chars, find tokens containing "::" with an
     // uppercase final component.
-    for token in line.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == ':')) {
+    for token in
+        line.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':'))
+    {
         if !token.contains("::") {
             continue;
         }
@@ -606,13 +608,13 @@ fn line_references_variable(line: &str, var: &str) -> bool {
             || !line[..idx]
                 .chars()
                 .next_back()
-                .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+                .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
         let after_start = idx + var.len();
         let after_ok = after_start >= line.len()
             || !line[after_start..]
                 .chars()
                 .next()
-                .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+                .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
         before_ok && after_ok
     })
 }
@@ -769,8 +771,8 @@ fn is_method_ident(name: &str) -> bool {
     let mut bytes = name.bytes();
     bytes
         .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == b'_')
-        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        .is_some_and(|first| (first.is_ascii_alphabetic() || !first.is_ascii()) || first == b'_')
+        && bytes.all(|byte| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_')
 }
 
 fn balanced(text: &str) -> bool {
@@ -803,7 +805,7 @@ fn receiver_start(masked: &str, end: usize) -> usize {
             b'(' | b'[' if depth > 0 => depth -= 1,
             _ if depth > 0 => {}
             b'.' | b':' | b'_' | b'&' | b'*' | b'?' => {}
-            _ if byte.is_ascii_alphanumeric() => {}
+            _ if (byte.is_ascii_alphanumeric() || !byte.is_ascii()) => {}
             _ => break,
         }
         index -= 1;
@@ -833,7 +835,7 @@ fn has_method_segment(text: &str, name: &str) -> bool {
         let whole = !rest
             .chars()
             .next()
-            .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
         let called = rest.trim_start().starts_with('(');
         whole && ((method && called) || path)
     })
@@ -895,7 +897,7 @@ fn is_struct_literal(operand: &str) -> bool {
             !segment.is_empty()
                 && segment
                     .chars()
-                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                    .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         })
 }
 
@@ -1225,7 +1227,7 @@ pub(super) fn boolean_literal_value(operand: &str) -> Option<bool> {
 pub(super) fn pattern_invocation_spans(text: &str) -> Vec<(usize, usize)> {
     let masked = mask_comments_and_strings(text);
     let bytes = masked.as_bytes();
-    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let is_ident = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     masked
         .match_indices("matches!")
         .filter_map(|(found, name)| {
@@ -1297,7 +1299,7 @@ pub(super) fn contains_negated_pattern(line: &str) -> bool {
     };
     let masked = mask_comments_and_strings(&condition);
     let bytes = masked.as_bytes();
-    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let is_ident = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     pattern_invocation_spans(&condition)
         .into_iter()
         .any(|(start, end)| {
@@ -1332,7 +1334,7 @@ pub(super) fn is_inequality_named_assertion_macro(line: &str) -> bool {
 fn first_macro_name(line: &str) -> Option<String> {
     let masked = mask_comments_and_strings(line);
     let bytes = masked.as_bytes();
-    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let is_ident = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     masked.match_indices('!').find_map(|(bang, _)| {
         let opens = masked
             .get(bang + 1..)?
@@ -1753,7 +1755,7 @@ fn result_ufcs_expect_err_start(masked: &str, name_at: usize) -> Option<usize> {
 }
 
 fn is_expect_err_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
 /// `line` with every `Result::expect_err(<message>)` call reduced to `.()`,
@@ -1887,12 +1889,12 @@ fn identifiers_with_position(text: &str) -> impl Iterator<Item = (usize, &str)> 
         .char_indices()
         .chain(std::iter::once((text.len(), ' ')))
     {
-        let ident = ch.is_ascii_alphanumeric() || ch == '_';
+        let ident = crate::analysis::is_name_letter(ch) || ch == '_';
         match (start, ident) {
             (None, true) => start = Some(index),
             (Some(begin), false) => {
                 let word = &text[begin..index];
-                if word.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+                if word.starts_with(|c: char| c.is_alphabetic() || c == '_') {
                     out.push((begin, word));
                 }
                 start = None;
@@ -2331,8 +2333,8 @@ fn is_ident_or_index(text: &str) -> bool {
     let mut bytes = text.bytes();
     bytes
         .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == b'_')
-        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        .is_some_and(|first| (first.is_ascii_alphabetic() || !first.is_ascii()) || first == b'_')
+        && bytes.all(|byte| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_')
 }
 
 /// The bound parameter and masked body of a `|param| body` closure with a
@@ -2504,7 +2506,11 @@ fn split_decimal_exponent(digits: &str) -> (&str, Option<&str>) {
 fn is_decimal_mantissa(mantissa: &str) -> bool {
     let mut parts = mantissa.split('.');
     let int = parts.next().unwrap_or_default();
-    if int.is_empty() || !int.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+    if int.is_empty()
+        || !int
+            .bytes()
+            .all(|b| (b.is_ascii_alphanumeric() || !b.is_ascii()) || b == b'_')
+    {
         return false;
     }
     match parts.next() {
@@ -2512,7 +2518,9 @@ fn is_decimal_mantissa(mantissa: &str) -> bool {
         Some(frac) => {
             !frac.is_empty()
                 && frac.bytes().next().is_some_and(|b| b.is_ascii_digit())
-                && frac.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && frac
+                    .bytes()
+                    .all(|b| (b.is_ascii_alphanumeric() || !b.is_ascii()) || b == b'_')
                 && parts.next().is_none()
         }
     }
@@ -2621,8 +2629,8 @@ fn is_path_ident(text: &str) -> bool {
     let mut bytes = text.bytes();
     bytes
         .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == b'_')
-        && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        .is_some_and(|first| (first.is_ascii_alphabetic() || !first.is_ascii()) || first == b'_')
+        && bytes.all(|byte| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_')
 }
 
 #[cfg(test)]

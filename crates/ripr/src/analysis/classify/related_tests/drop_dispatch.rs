@@ -302,7 +302,7 @@ fn is_single_operand(text: &str) -> bool {
     while end < bytes.len() && (is_ident_byte(bytes[end]) || bytes[end] == b':') {
         end += 1;
     }
-    if end == 0 || !(bytes[0].is_ascii_alphabetic() || bytes[0] == b'_') {
+    if end == 0 || !((bytes[0].is_ascii_alphabetic() || !bytes[0].is_ascii()) || bytes[0] == b'_') {
         return false;
     }
     match bytes.get(end) {

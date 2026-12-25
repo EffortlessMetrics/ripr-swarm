@@ -426,7 +426,7 @@ fn is_path_head(head: &str) -> bool {
             b'{' | b'}' => return false,
             _ if generics > 0 => {}
             b':' | b'_' => {}
-            _ if byte.is_ascii_alphanumeric() => {}
+            _ if (byte.is_ascii_alphanumeric() || !byte.is_ascii()) => {}
             _ if byte.is_ascii_whitespace() && beside_separator(index) => {}
             _ => return false,
         }
@@ -599,7 +599,7 @@ fn wrapper_contents(text: &str) -> Option<&str> {
     let open = final_group_open(masked)?;
     let callee = masked.get(..open)?.trim_end();
     let callee = without_turbofish(callee).map_or(callee, str::trim_end);
-    let path = callee.trim_end_matches(|ch: char| ch.is_alphanumeric() || ch == '_');
+    let path = callee.trim_end_matches(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_');
     let name = callee.get(path.len()..)?;
     let constructor = name.starts_with(|ch: char| ch.is_ascii_uppercase())
         && (path.is_empty() || is_path_head(path));
@@ -620,9 +620,9 @@ fn peel_references_and_groups(text: &str) -> &str {
             // `mut` is a keyword only when no name character follows it
             // (`&mut(..)`, `&mut\nx`, but not `&mutable`).
             let rest = rest.trim_start();
-            let after_mut = rest
-                .strip_prefix("mut")
-                .filter(|after| !after.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_'));
+            let after_mut = rest.strip_prefix("mut").filter(|after| {
+                !after.starts_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
+            });
             text = after_mut.unwrap_or(rest).trim_start();
         } else if let Some(inner) = grouped_value(text) {
             text = inner.trim();
@@ -782,8 +782,10 @@ fn member_receiver(text: &str) -> Option<(&str, bool)> {
     let (receiver, member) = callee.rsplit_once('.')?;
     let receiver = receiver.trim_end();
     let member = member.trim();
-    let is_member =
-        !member.is_empty() && member.chars().all(|ch| ch.is_alphanumeric() || ch == '_');
+    let is_member = !member.is_empty()
+        && member
+            .chars()
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
     // `1.5` is a float, and `a..b` a range.
     // A chain (`X.0.0`) ends its receiver in a name or digit.
     let after_value = receiver.ends_with([')', ']', '}']) || call || receiver.contains('.');
@@ -808,7 +810,7 @@ fn index_receiver(masked: &str) -> Option<&str> {
                 if depth == 0 {
                     let receiver = masked.get(..index)?.trim_end();
                     let reads_a_value = receiver.ends_with(|ch: char| {
-                        ch.is_alphanumeric() || matches!(ch, '_' | ')' | ']' | '}')
+                        crate::analysis::is_name_letter(ch) || matches!(ch, '_' | ')' | ']' | '}')
                     });
                     return (bytes.get(index) == Some(&b'[') && reads_a_value).then_some(receiver);
                 }
@@ -846,7 +848,7 @@ fn record_contents(text: &str) -> Option<&str> {
     let open = open?;
     let head = masked.get(..open)?.trim_end();
     let head = without_turbofish(head).map_or(head, str::trim_end);
-    let path = head.trim_end_matches(|ch: char| ch.is_alphanumeric() || ch == '_');
+    let path = head.trim_end_matches(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_');
     let name = head.get(path.len()..)?;
     let capitalized = name.starts_with(|ch: char| ch.is_ascii_uppercase());
     (capitalized && (path.is_empty() || is_path_head(path)))
@@ -869,7 +871,10 @@ fn field_value(element: &str) -> &str {
                 let name = masked.get(..index).map(str::trim);
                 if !separator
                     && name.is_some_and(|name| {
-                        !name.is_empty() && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+                        !name.is_empty()
+                            && name
+                                .chars()
+                                .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
                     })
                 {
                     return element.get(index + 1..).unwrap_or(element).trim();
@@ -1022,7 +1027,7 @@ fn replace_path(text: &str, from: &str, to: &str) -> String {
     while let Some(at) = rest.find(from) {
         let before = rest[..at].chars().next_back().or(previous);
         out.push_str(&rest[..at]);
-        if before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_') {
+        if before.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_') {
             out.push_str(from);
         } else {
             out.push_str(to);
@@ -1331,7 +1336,9 @@ fn indexed_by_test(side: &str) -> bool {
                         .trim_end()
                         .chars()
                         .next_back()
-                        .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ')' | ']'));
+                        .is_some_and(|c| {
+                            crate::analysis::is_name_letter(c) || matches!(c, '_' | ')' | ']')
+                        });
                     let index = masked[open + 1..at].trim();
                     if indexes_a_value
                         && (is_bool_test(index)
@@ -1363,7 +1370,7 @@ fn arithmetic_over_test(side: &str) -> bool {
             || (term.starts_with(|c: char| c.is_ascii_digit())
                 && term
                     .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.')))
+                    .all(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '.')))
     };
     let Some(test) = terms
         .iter()
@@ -1391,8 +1398,9 @@ fn arithmetic_terms(text: &str) -> Vec<&str> {
             '(' | '[' | '{' => depth += 1,
             ')' | ']' | '}' => depth = depth.saturating_sub(1),
             '+' | '-' | '*' | '/' | '%' if depth == 0 => {
-                let after_operand = previous
-                    .is_some_and(|p| p.is_alphanumeric() || matches!(p, '_' | ')' | ']' | '}'));
+                let after_operand = previous.is_some_and(|p| {
+                    crate::analysis::is_name_letter(p) || matches!(p, '_' | ')' | ']' | '}')
+                });
                 let arrow = ch == '-' && chars.peek().is_some_and(|&(_, next)| next == '>');
                 if after_operand && !arrow {
                     if let Some(term) = text.get(start..index) {
@@ -1517,7 +1525,7 @@ fn blank_call_arguments(text: &str) -> String {
 /// test from the bitwise operator around it (review of #8101).
 fn carries_test_through(head: &str) -> bool {
     let head = head.trim_end();
-    let path = head.trim_end_matches(|ch: char| ch.is_alphanumeric() || ch == '_');
+    let path = head.trim_end_matches(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_');
     let name = head.get(path.len()..).unwrap_or_default();
     matches!(name, "from" | "into" | "not") && path.trim_end().ends_with("::")
 }
@@ -1648,7 +1656,8 @@ fn has_top_level_bitwise_operator(text: &str) -> bool {
             // `conjoin_single_ampersands` reads it as one.
             b'|' if depth == 0
                 && previous.is_some_and(|byte| {
-                    byte.is_ascii_alphanumeric() || matches!(byte, b')' | b']' | b' ' | b'_')
+                    (byte.is_ascii_alphanumeric() || !byte.is_ascii())
+                        || matches!(byte, b')' | b']' | b' ' | b'_')
                 })
                 && masked
                     .get(..index)
@@ -1787,7 +1796,7 @@ fn method_on_pattern(before: &str, after: &str) -> bool {
     {
         let rest = rest.trim_end();
         if rest.ends_with(|ch: char| {
-            ch.is_alphanumeric() || matches!(ch, '_' | '!' | ')' | ']' | '>' | '|')
+            crate::analysis::is_name_letter(ch) || matches!(ch, '_' | '!' | ')' | ']' | '>' | '|')
         }) {
             break;
         }
@@ -1872,7 +1881,7 @@ fn closing_parenthesis(text: &str) -> Option<usize> {
 /// `if`, `while` or `match` keyword whose condition is still open there
 /// (`flag == if ready && matches!(..) { false } else { true }`).
 fn in_keyword_condition(before: &str) -> bool {
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     // `#` joins `r#match`, a raw identifier, not a keyword.
     let joins = |ch: char| is_word(ch) || ch == '#';
     ["if", "while", "match"].iter().any(|keyword| {
@@ -1933,7 +1942,8 @@ fn conjoin_single_ampersands(text: &str) -> String {
             b'&' if depth == 0 => {
                 let head = text.get(..index).unwrap_or_default();
                 let binary = head.trim_end().ends_with(|ch: char| {
-                    ch.is_alphanumeric() || matches!(ch, '_' | ')' | ']' | '}' | '?' | '"' | '\'')
+                    crate::analysis::is_name_letter(ch)
+                        || matches!(ch, '_' | ')' | ']' | '}' | '?' | '"' | '\'')
                 });
                 if binary {
                     out.push_str(text.get(copied..index).unwrap_or_default());
@@ -1994,7 +2004,7 @@ fn binary_bar_before(before: &str) -> bool {
             b'|' if depth == 0 => {
                 let head = group.get(..index).unwrap_or_default().trim_end();
                 let operand_end = head.ends_with(|ch: char| {
-                    ch.is_alphanumeric() || matches!(ch, '_' | ')' | ']' | '}' | '?')
+                    crate::analysis::is_name_letter(ch) || matches!(ch, '_' | ')' | ']' | '}' | '?')
                 }) && !head.ends_with("move")
                     && !head.ends_with("return");
                 binary = operand_end;
@@ -2033,15 +2043,16 @@ fn strip_grouping_opens(before: &str) -> &str {
 /// a turbofish such as `foo::<T>`) and not with a keyword.
 fn opens_call_after(head: &str) -> bool {
     let head = head.trim_end();
-    (head.ends_with(|ch: char| ch.is_alphanumeric() || matches!(ch, '_' | ')' | ']' | '?'))
-        && !ends_with_keyword(head))
+    (head.ends_with(|ch: char| {
+        crate::analysis::is_name_letter(ch) || matches!(ch, '_' | ')' | ']' | '?')
+    }) && !ends_with_keyword(head))
         || closes_turbofish(head)
 }
 
 /// Whether `text` ends with a keyword after which a parenthesis groups an
 /// expression rather than opening call arguments (`if (..)`, `match (..)`).
 fn ends_with_keyword(text: &str) -> bool {
-    let head = text.trim_end_matches(|ch: char| ch.is_alphanumeric() || ch == '_');
+    let head = text.trim_end_matches(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_');
     let word = text.get(head.len()..).unwrap_or_default();
     !head.ends_with("r#")
         && matches!(
@@ -2165,7 +2176,7 @@ fn is_callee(callee: &str) -> bool {
             true
         }
         _ if depth > 0 => true,
-        _ => ch.is_alphanumeric() || matches!(ch, '_' | ':' | '.' | '<' | '>' | ','),
+        _ => crate::analysis::is_name_letter(ch) || matches!(ch, '_' | ':' | '.' | '<' | '>' | ','),
     })
 }
 

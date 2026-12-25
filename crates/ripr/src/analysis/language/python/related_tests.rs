@@ -523,7 +523,7 @@ fn keep_attribute_helper_rows_first(
 /// Whether `text` mentions `name` as a bare name. An attribute of the same
 /// spelling (`policy.max_age`) is another value, not the parameter.
 fn reads_python_name(text: &str, name: &str) -> bool {
-    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let is_ident = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     !name.is_empty()
         && text.match_indices(name).any(|(start, _)| {
             let before = &text.as_bytes()[..start];
@@ -7048,7 +7048,7 @@ pub(super) fn normalize_similarity_key(text: &str) -> String {
     let mut out = String::new();
     let mut last_was_separator = true;
     for ch in text.chars().flat_map(char::to_lowercase) {
-        if ch.is_ascii_alphanumeric() {
+        if crate::analysis::is_name_letter(ch) {
             out.push(ch);
             last_was_separator = false;
         } else if !last_was_separator {

@@ -586,7 +586,9 @@ fn names_alias_component(haystack: &str, needle: &str) -> bool {
         haystack[start + needle.len()..]
             .chars()
             .next()
-            .is_none_or(|next| !(next.is_alphanumeric() || matches!(next, '_' | '-' | '$' | '@')))
+            .is_none_or(|next| {
+                !(crate::analysis::is_name_letter(next) || matches!(next, '_' | '-' | '$' | '@'))
+            })
     })
 }
 

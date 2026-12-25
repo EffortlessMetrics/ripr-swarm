@@ -145,7 +145,7 @@ fn declared_fn_name(text: &str) -> Option<String> {
             .unwrap_or(rest.trim_start());
         let end = declared
             .char_indices()
-            .find(|(_, character)| !character.is_ascii_alphanumeric() && *character != '_')
+            .find(|(_, character)| !crate::analysis::is_name_letter(character) && *character != '_')
             .map(|(index, _)| index)
             .unwrap_or(declared.len());
         let name = declared.get(..end)?;

@@ -2046,7 +2046,7 @@ fn spells_include_invocation(source: &str) -> bool {
         if at
             .checked_sub(1)
             .and_then(|before| bytes.get(before))
-            .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+            .is_some_and(|byte| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || *byte == b'_')
         {
             return false;
         }
@@ -6273,7 +6273,9 @@ fn use_item_first_segment(masked: &str, at: usize) -> Option<(&str, bool)> {
         .is_none_or(|c| matches!(c, ';' | '{' | '}'));
     let path = before[keyword + 3..].trim_start();
     let path_text_only = path.chars().all(|c| {
-        c.is_alphanumeric() || c.is_whitespace() || matches!(c, '_' | ':' | '{' | '}' | ',' | '*')
+        crate::analysis::is_name_letter(c)
+            || c.is_whitespace()
+            || matches!(c, '_' | ':' | '{' | '}' | ',' | '*')
     });
     if !opens_statement || !path_text_only {
         return None;
@@ -6283,7 +6285,7 @@ fn use_item_first_segment(masked: &str, at: usize) -> Option<(&str, bool)> {
         None => (path, false),
     };
     let end = path
-        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .find(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
         .unwrap_or(path.len());
     (end > 0 && path[end..].trim_start().starts_with("::")).then(|| (&path[..end], extern_prelude))
 }

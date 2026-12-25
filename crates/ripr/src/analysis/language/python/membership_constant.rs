@@ -47,7 +47,7 @@ pub(super) fn spell_module_tuples(
         out.push_str(" in ");
         let name_end = part
             .char_indices()
-            .find(|(_, ch)| !(ch.is_ascii_alphanumeric() || *ch == '_'))
+            .find(|(_, ch)| !(crate::analysis::is_name_letter(ch) || *ch == '_'))
             .map_or(part.len(), |(index, _)| index);
         let (name, rest) = part.split_at(name_end);
         // The name must be the whole right operand: `in COLORS`,
@@ -83,7 +83,7 @@ fn tuple_display(
     related_candidates: &[PythonRelatedCandidate<'_>],
 ) -> Option<String> {
     let first = name.chars().next()?;
-    if !(first.is_ascii_alphabetic() || first == '_') {
+    if !(first.is_alphabetic() || first == '_') {
         return None;
     }
     if owner

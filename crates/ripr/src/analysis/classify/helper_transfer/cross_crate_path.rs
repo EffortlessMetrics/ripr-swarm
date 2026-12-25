@@ -211,7 +211,7 @@ fn presence_may_change(function: &ast::Fn) -> bool {
             .syntax()
             .text()
             .to_string()
-            .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             .any(|word| word == "cfg");
         match name {
             "cfg" => true,

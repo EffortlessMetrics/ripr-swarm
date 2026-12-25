@@ -105,13 +105,12 @@ pub(super) fn through_local(body: &str, argument: &str) -> Option<String> {
         Some(field) if is_plain_decimal(field) => Some(field.parse::<usize>().ok()?),
         Some(_) => return None,
     };
-    let is_name = name
-        .bytes()
-        .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == b'_')
-        && name
+    let is_name =
+        name.bytes().next().is_some_and(|first| {
+            (first.is_ascii_alphabetic() || !first.is_ascii()) || first == b'_'
+        }) && name
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+            .all(|byte| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_');
     if !is_name || !body.contains(name) || !body.contains("let") {
         return None;
     }

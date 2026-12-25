@@ -830,7 +830,10 @@ fn preserving_attribute(
             };
             match name.as_str() {
                 "crate_name" => {
-                    !value.is_empty() && value.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+                    !value.is_empty()
+                        && value
+                            .chars()
+                            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
                 }
                 "crate_type" => matches!(
                     value.as_str(),
@@ -1684,12 +1687,11 @@ fn positioned_tokens(text: &str) -> Option<Vec<PositionedToken>> {
                 index = skip_raw_string(bytes, quote_index, hashes)?;
                 Some(Token::Literal)
             }
-            _ if byte.is_ascii_alphabetic() || byte == b'_' => {
+            _ if (byte.is_ascii_alphabetic() || !byte.is_ascii()) || byte == b'_' => {
                 let mut end = index;
-                while bytes
-                    .get(end)
-                    .is_some_and(|current| current.is_ascii_alphanumeric() || *current == b'_')
-                {
+                while bytes.get(end).is_some_and(|current| {
+                    (current.is_ascii_alphanumeric() || !current.is_ascii()) || *current == b'_'
+                }) {
                     end += 1;
                 }
                 let word = text.get(index..end)?;
@@ -1699,7 +1701,9 @@ fn positioned_tokens(text: &str) -> Option<Vec<PositionedToken>> {
             _ if byte.is_ascii_digit() => {
                 let mut end = index;
                 while bytes.get(end).is_some_and(|current| {
-                    current.is_ascii_alphanumeric() || *current == b'_' || *current == b'.'
+                    (current.is_ascii_alphanumeric() || !current.is_ascii())
+                        || *current == b'_'
+                        || *current == b'.'
                 }) {
                     end += 1;
                 }

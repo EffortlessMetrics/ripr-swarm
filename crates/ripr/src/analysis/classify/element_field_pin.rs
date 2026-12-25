@@ -342,7 +342,7 @@ fn attribute_is_closed(attribute: &ast::Attr, allowed: &dyn Fn(&str) -> bool) ->
     // `path` anywhere, `#[cfg_attr(.., path = "..")]` included, may name a
     // module file the index does not read.
     if text
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .any(|word| word == "path")
     {
         return false;
@@ -360,7 +360,7 @@ fn attribute_is_closed(attribute: &ast::Attr, allowed: &dyn Fn(&str) -> bool) ->
         let root_start = before
             .char_indices()
             .rev()
-            .find(|(_, ch)| !(ch.is_alphanumeric() || *ch == '_'))
+            .find(|(_, ch)| !(crate::analysis::is_name_letter(ch) || *ch == '_'))
             .map_or(0, |(found, ch)| found + ch.len_utf8());
         let root = &before[root_start..];
         let qualified = before[..root_start].trim_end().ends_with("::");
@@ -696,7 +696,9 @@ fn same_type_name_pairs(tree: &ast::SourceFile) -> Vec<(String, String)> {
         let last = text.strip_prefix("r#").unwrap_or(text);
         (!last.is_empty()
             && !matches!(last, "self" | "Self" | "super" | "crate")
-            && last.chars().all(|ch| ch.is_alphanumeric() || ch == '_'))
+            && last
+                .chars()
+                .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_'))
         .then(|| last.to_string())
     };
     let ident = |text: &str| text.strip_prefix("r#").unwrap_or(text).to_string();
@@ -1115,7 +1117,7 @@ impl ReturnedArray {
         let type_name = path?;
         if !type_name
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            .all(|byte| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_')
         {
             return None;
         }

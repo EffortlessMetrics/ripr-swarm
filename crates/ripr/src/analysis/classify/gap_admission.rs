@@ -905,7 +905,7 @@ fn free_call_offsets(code: &str, name: &str) -> Vec<usize> {
                     .any(|local| before.ends_with(local));
             !path_prefix
                 && !code[..*at].chars().next_back().is_some_and(|before| {
-                    before.is_alphanumeric() || before == '_' || before == '.'
+                    crate::analysis::is_name_letter(before) || before == '_' || before == '.'
                 })
         })
         .map(|(at, _)| at)
@@ -921,7 +921,7 @@ fn let_binding_at(code: &str, at: usize) -> Option<String> {
     let rest = statement.strip_prefix("let ")?.trim_start();
     let rest = rest.strip_prefix("mut ").map_or(rest, str::trim_start);
     let end = rest
-        .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .unwrap_or(rest.len());
     let binding = &rest[..end];
     (is_ident(binding) && rest[end..].trim_start().starts_with(['=', ':']))
@@ -933,13 +933,13 @@ fn is_ident(text: &str) -> bool {
     chars
         .next()
         .is_some_and(|first| first.is_alphabetic() || first == '_')
-        && chars.all(|ch| ch.is_alphanumeric() || ch == '_')
+        && chars.all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         && text != "_"
 }
 
 fn names(text: &str, ident: &str) -> bool {
     text.match_indices(ident).any(|(at, name)| {
-        let boundary = |ch: char| !(ch.is_alphanumeric() || ch == '_');
+        let boundary = |ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_');
         text[..at].chars().next_back().is_none_or(boundary)
             && text[at + name.len()..].chars().next().is_none_or(boundary)
     })
@@ -1405,7 +1405,7 @@ pub(in crate::analysis) fn withhold_debug_assertion_gap(finding: &mut Finding) -
 /// `debug_assert!` is not `assert!`, and `todo != 0` is a comparison). An
 /// invocation whose brackets do not close in the body is left out.
 fn panic_macro_arguments(masked: &str, from: usize) -> Vec<std::ops::Range<usize>> {
-    let boundary = |ch: char| !(ch.is_alphanumeric() || ch == '_');
+    let boundary = |ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_');
     let mut arguments = Vec::new();
     for name in PANIC_MACROS {
         for (at, _) in masked.match_indices(name).filter(|(at, _)| *at >= from) {

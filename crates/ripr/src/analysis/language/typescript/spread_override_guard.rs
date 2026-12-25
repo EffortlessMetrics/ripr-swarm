@@ -156,7 +156,7 @@ pub(crate) fn ts_test_local_object(body: &str, name: &str, callees: &[&str]) -> 
             let before_ok = body[..start]
                 .chars()
                 .next_back()
-                .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'));
+                .is_none_or(|c| !(crate::analysis::is_name_letter(c) || c == '_' || c == '$'));
             let after = &body[start + keyword.len()..];
             offset = start + keyword.len();
             rest = after;
@@ -170,7 +170,7 @@ pub(crate) fn ts_test_local_object(body: &str, name: &str, callees: &[&str]) -> 
             if tail
                 .chars()
                 .next()
-                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+                .is_some_and(|c| crate::analysis::is_name_letter(c) || c == '_' || c == '$')
             {
                 continue;
             }
@@ -231,8 +231,9 @@ fn bound_as_parameter(masked: &str, name: &str) -> bool {
         .map(|(at, _)| at + 3)
         .filter(|&at| {
             masked[at..].starts_with(name)
-                && !masked[at + name.len()..]
-                    .starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+                && !masked[at + name.len()..].starts_with(|c: char| {
+                    crate::analysis::is_name_letter(c) || c == '_' || c == '$'
+                })
         });
     identifier_offsets(masked, name)
         .into_iter()
@@ -272,7 +273,7 @@ fn bound_as_parameter(masked: &str, name: &str) -> bool {
             };
             let follows = masked[close..].trim_start();
             let head = masked[..open].trim_end();
-            let word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$';
+            let word = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
             // `(name): T => ...` is an arrow; `owner(name) : x` ends a ternary.
             follows.starts_with("=>")
                 || (follows.starts_with(':') && !head.ends_with(word))
@@ -432,8 +433,8 @@ pub(super) fn is_identifier(text: &str) -> bool {
     let mut chars = text.chars();
     chars
         .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+        .is_some_and(|c| c.is_alphabetic() || c == '_' || c == '$')
+        && chars.all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == '$')
 }
 
 #[cfg(test)]

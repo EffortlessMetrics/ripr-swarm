@@ -233,7 +233,8 @@ fn collect_helpers(source: &str, body: &[Stmt]) -> BTreeMap<String, Helper> {
 
 /// Whole-word mentions of `name`: the `def name` token and `name(` calls only.
 fn every_mention_is_definition_or_direct_call(source: &str, name: &str) -> bool {
-    let word = |ch: Option<char>| ch.is_some_and(|ch| ch == '_' || ch.is_alphanumeric());
+    let word =
+        |ch: Option<char>| ch.is_some_and(|ch| ch == '_' || crate::analysis::is_name_letter(ch));
     source.match_indices(name).all(|(at, _)| {
         let before = source[..at].chars().next_back();
         let after = source[at + name.len()..].chars().next();
@@ -248,7 +249,7 @@ fn every_mention_is_definition_or_direct_call(source: &str, name: &str) -> bool 
 }
 
 fn word_char(ch: char) -> bool {
-    ch == '_' || ch.is_alphanumeric()
+    ch == '_' || crate::analysis::is_name_letter(ch)
 }
 
 /// `name(arg, ...)` as an expression statement: the helper name and the

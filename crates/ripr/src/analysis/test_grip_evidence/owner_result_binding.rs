@@ -1081,8 +1081,9 @@ fn valid_identifier(text: &str) -> bool {
     let Some(first) = characters.next() else {
         return false;
     };
-    (first.is_ascii_alphabetic() || first == '_')
-        && characters.all(|character| character.is_ascii_alphanumeric() || character == '_')
+    (first.is_alphabetic() || first == '_')
+        && characters
+            .all(|character| crate::analysis::is_name_letter(character) || character == '_')
 }
 
 fn binding_invalidated_before(
@@ -1199,7 +1200,7 @@ fn assertion_macro_open(text: &str) -> Option<(&'static str, usize)> {
                     || !text[..index]
                         .chars()
                         .next_back()
-                        .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+                        .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
                 let suffix_start = index + macro_name.len();
                 let open_offset = text[suffix_start..]
                     .char_indices()

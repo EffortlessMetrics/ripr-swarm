@@ -263,7 +263,7 @@ fn calls_bool(body: &str) -> bool {
         !body[..at]
             .chars()
             .next_back()
-            .is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == '.')
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.')
     })
 }
 
@@ -508,7 +508,7 @@ fn listable_base(base: &Expr, module_body: &[Stmt], source: &str, depth: usize) 
 /// Whether `text` reads `.attribute` as a whole identifier (`obj.years(...)`,
 /// `self.years`, a property read).
 fn reads_attribute(text: &str, attribute: &str) -> bool {
-    let is_word = |c: char| c == '_' || c.is_alphanumeric();
+    let is_word = |c: char| c == '_' || crate::analysis::is_name_letter(c);
     let needle = format!(".{attribute}");
     let mut from = 0usize;
     while let Some(rel) = text.get(from..).and_then(|rest| rest.find(&needle)) {

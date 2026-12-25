@@ -144,7 +144,7 @@ struct TopLevel {
 }
 
 fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_' || byte == b'$'
 }
 
 /// The operators at nesting depth zero, or `None` when one of them makes the

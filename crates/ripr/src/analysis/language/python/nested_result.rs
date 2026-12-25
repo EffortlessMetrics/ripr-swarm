@@ -309,7 +309,7 @@ pub(super) fn plain_return(line: &str) -> Option<Expr> {
     if !expr.starts_with([' ', '\t'])
         || expr.contains(['(', ':'])
         || expr
-            .split(|ch: char| !(ch == '_' || ch.is_alphanumeric()))
+            .split(|ch: char| !(ch == '_' || crate::analysis::is_name_letter(ch)))
             .any(|word| matches!(word, "await" | "yield" | "lambda"))
     {
         return None;

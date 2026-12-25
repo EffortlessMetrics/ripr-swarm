@@ -156,7 +156,7 @@ pub(super) fn integer_spellings_normalized(text: &str) -> Option<String> {
         if ch.is_ascii_digit() && !previous_is_ident {
             let mut end = start + ch.len_utf8();
             while let Some(&(index, next)) = chars.peek() {
-                if next.is_ascii_alphanumeric() || next == '_' {
+                if crate::analysis::is_name_letter(next) || next == '_' {
                     end = index + next.len_utf8();
                     chars.next();
                 } else {
@@ -171,7 +171,7 @@ pub(super) fn integer_spellings_normalized(text: &str) -> Option<String> {
             previous_is_ident = true;
             continue;
         }
-        previous_is_ident = ch.is_alphanumeric() || ch == '_';
+        previous_is_ident = crate::analysis::is_name_letter(ch) || ch == '_';
         out.push(ch);
     }
     Some(out)
@@ -665,8 +665,12 @@ fn input_value(text: &str, file: &SourceFile) -> Option<Val> {
         return (!text.contains('\\')).then(|| Val::Text(text.to_string()));
     }
     let (enum_name, variant) = text.split_once("::")?;
-    let ident =
-        |part: &str| !part.is_empty() && part.chars().all(|c| c.is_alphanumeric() || c == '_');
+    let ident = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| crate::analysis::is_name_letter(c) || c == '_')
+    };
     if !ident(enum_name) || !ident(variant) || enum_name == "Self" {
         return None;
     }

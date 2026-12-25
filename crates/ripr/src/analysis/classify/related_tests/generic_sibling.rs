@@ -503,7 +503,7 @@ fn file_rebinds_name(source: &str, name: &str, owner_line: usize) -> bool {
         }
         let before = masked[..at].trim_end();
         let previous_word_start = before
-            .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .rfind(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
             .map_or(0, |i| i + 1);
         if DECLARING.contains(&&before[previous_word_start..]) {
             return true;

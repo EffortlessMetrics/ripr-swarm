@@ -74,7 +74,7 @@ fn extend_mentions(source: &str) -> usize {
         .filter(|(index, matched)| {
             source.get(index + matched.len()..).is_some_and(|rest| {
                 !rest.starts_with(|next: char| {
-                    next.is_ascii_alphanumeric() || next == '_' || next == '$'
+                    crate::analysis::is_name_letter(next) || next == '_' || next == '$'
                 })
             })
         })
@@ -194,7 +194,7 @@ fn computed_member_access(source: &str) -> bool {
         "throw",
         "extends",
     ];
-    let is_identifier = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$';
+    let is_identifier = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$';
     source.match_indices('[').any(|(index, _)| {
         let before = source.get(..index).unwrap_or_default().trim_end();
         let Some(last) = before.chars().next_back() else {
@@ -504,13 +504,13 @@ fn decode_unicode_escape(text: &str, start: usize) -> Option<(char, usize)> {
 }
 
 fn is_identifier_char(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$')
+    crate::analysis::is_name_letter(ch) || matches!(ch, '_' | '$')
 }
 
 /// `true` when `source[index..index + len]` is not inside a longer
 /// identifier.
 fn word_at(source: &str, index: usize, len: usize) -> bool {
-    let is_identifier = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$';
+    let is_identifier = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$';
     let before = source
         .get(..index)
         .and_then(|text| text.chars().next_back());

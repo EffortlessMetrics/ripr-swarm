@@ -597,7 +597,7 @@ fn placeholder_reads(placeholder: &str, name: &str) -> bool {
             spec[at + name.len()..].starts_with('$')
                 && !spec[..at]
                     .trim_end_matches(|c: char| c.is_ascii_digit())
-                    .ends_with(|c: char| c.is_alphanumeric() || c == '_')
+                    .ends_with(|c: char| crate::analysis::is_name_letter(c) || c == '_')
         })
 }
 

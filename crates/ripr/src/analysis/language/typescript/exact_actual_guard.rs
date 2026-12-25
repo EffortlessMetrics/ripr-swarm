@@ -19,7 +19,7 @@
 use super::classifier::ts_mask_literals_and_comments;
 
 fn is_ident_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_' || c == '$'
+    crate::analysis::is_name_letter(c) || c == '_' || c == '$'
 }
 
 fn is_ident_byte(b: u8) -> bool {
@@ -631,7 +631,7 @@ fn callee_start_before(code: &[u8], open: usize) -> usize {
 /// aligned to the source; the extent is then the pre-#18185 one-line read and
 /// the caller keeps its prior reading.
 pub(super) fn initializer_extent(tail: &str) -> (&str, bool) {
-    let masked = ts_mask_literals_and_comments(tail);
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(tail);
     if masked.len() != tail.len() {
         return (first_line_statement(tail), false);
     }

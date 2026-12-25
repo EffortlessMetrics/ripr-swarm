@@ -74,7 +74,7 @@ pub(crate) fn ts_changed_return_literal(
         return None;
     }
     let masked = ts_mask_literals_and_comments(owner.source_text.as_deref()?);
-    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let is_word = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
     let words = |word: &str| {
         masked
             .split(|c: char| !is_word(c))

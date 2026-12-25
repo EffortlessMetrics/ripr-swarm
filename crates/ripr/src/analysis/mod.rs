@@ -39,10 +39,12 @@ pub(crate) use input_facts::{
 pub(crate) mod language;
 pub(crate) mod language_outcome;
 mod linguist_attributes;
+mod name_letter;
 pub(crate) mod new_test_target;
 pub(crate) mod owner_opt_out;
 pub(crate) mod path_glob;
 mod pipeline;
+pub(crate) use name_letter::is_name_letter;
 pub(crate) mod python_env;
 pub(crate) use extract::{mask_comments_and_strings, rust_identity_spans};
 // Source-role recognition stays with the cfg-predicate authority (#3530/#3534);

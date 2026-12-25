@@ -61,12 +61,12 @@ pub(super) fn custom_assertion_call_offset(text: &str) -> Option<usize> {
         if prefix
             .chars()
             .next_back()
-            .is_some_and(|ch| ch == '_' || ch.is_alphanumeric())
+            .is_some_and(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
         {
             return None;
         }
-        let tail =
-            masked[offset..].trim_start_matches(|ch: char| ch == '_' || ch.is_alphanumeric());
+        let tail = masked[offset..]
+            .trim_start_matches(|ch: char| ch == '_' || crate::analysis::is_name_letter(ch));
         tail.trim_start().starts_with('(').then_some(offset)
     })
 }
@@ -180,7 +180,7 @@ fn operand_is_literal_only(operand: &str) -> bool {
         return false;
     }
     mask_comments_and_strings(operand)
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .filter(|word| !word.is_empty())
         .all(|word| {
             word.starts_with(|ch: char| ch.is_ascii_digit()) || matches!(word, "true" | "false")
@@ -300,7 +300,7 @@ fn matcher_computation_expression(statement: &str) -> &str {
         }
         Some(index)
             if masked[..index].chars().all(|character| {
-                character.is_ascii_alphanumeric()
+                crate::analysis::is_name_letter(character)
                     || character.is_whitespace()
                     || matches!(character, '_' | ':' | '.')
             }) =>
@@ -453,7 +453,7 @@ fn macro_invocation_arguments_at(
             || !masked[..index]
                 .chars()
                 .next_back()
-                .is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+                .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
         let suffix_start = index + macro_name.len();
         let (offset, opening) = masked[suffix_start..]
             .char_indices()

@@ -111,7 +111,7 @@ fn unique_alias(module: &str, taken: &mut BTreeSet<String>) -> String {
     let mut base: String = stem
         .chars()
         .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '$' {
+            if crate::analysis::is_name_letter(c) || c == '_' || c == '$' {
                 c
             } else {
                 '_'

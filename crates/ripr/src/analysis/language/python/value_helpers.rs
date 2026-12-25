@@ -309,7 +309,7 @@ fn calls_a_method_on_self(body: &str) -> bool {
     body.match_indices("self.").any(|(idx, needle)| {
         let rest = &body[idx + needle.len()..];
         let end = rest
-            .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             .unwrap_or(rest.len());
         end > 0 && rest[end..].trim_start_matches([' ', '\t']).starts_with('(')
     })
@@ -328,7 +328,7 @@ fn test_may_rebind_self(body: &str) -> bool {
         .filter(|(idx, needle)| {
             super::static_limits::python_callee_start_has_boundary(body, *idx)
                 && !body[idx + needle.len()..]
-                    .starts_with(|ch: char| ch.is_alphanumeric() || ch == '_')
+                    .starts_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
         })
         .skip(1)
         .any(|(idx, needle)| {

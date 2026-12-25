@@ -85,7 +85,7 @@ fn assertion_spans(masked: &str) -> Vec<(usize, usize)> {
             continue;
         }
         let word_end = masked[at..]
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .find(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
             .map_or(masked.len(), |len| at + len);
         let word = &masked[at..word_end];
         let after = masked[word_end..].trim_start();

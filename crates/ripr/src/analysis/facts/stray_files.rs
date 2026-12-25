@@ -327,7 +327,7 @@ pub(super) fn collect_declared_modules(source: &str, out: &mut BTreeSet<String>)
 fn collect_modules_in(source: &str, out: &mut BTreeSet<String>) {
     for (at, _) in source.match_indices("mod") {
         let before = source[..at].chars().next_back();
-        if before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_') {
+        if before.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_') {
             continue;
         }
         if !source[at + 3..]
@@ -341,7 +341,7 @@ fn collect_modules_in(source: &str, out: &mut BTreeSet<String>) {
         let after = after.strip_prefix("r#").unwrap_or(after);
         let name: String = after
             .chars()
-            .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
+            .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
             .collect();
         if !name.is_empty() {
             out.insert(name.to_ascii_lowercase());

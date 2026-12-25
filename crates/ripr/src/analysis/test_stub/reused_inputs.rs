@@ -218,7 +218,7 @@ pub(super) fn reused_inputs(
         })
         .collect();
     let type_shadowed = |ty: &str| {
-        ty.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        ty.split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
             .any(|word| !word.is_empty() && declared.iter().any(|name| name == word))
     };
     let (arguments, test) = file
@@ -547,9 +547,8 @@ pub(super) fn literal_fits(ty_text: &str, literal: &str) -> bool {
         };
         let rest = rest.trim_start();
         let rest = match rest.strip_prefix('\'') {
-            Some(lifetime) => {
-                lifetime.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_')
-            }
+            Some(lifetime) => lifetime
+                .trim_start_matches(|c: char| crate::analysis::is_name_letter(c) || c == '_'),
             None => rest,
         };
         rest.split_whitespace().collect::<String>() == inner

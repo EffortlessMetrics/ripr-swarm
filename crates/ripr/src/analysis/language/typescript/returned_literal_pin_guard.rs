@@ -348,7 +348,7 @@ fn only_reading_call(
 }
 
 fn is_word(c: char) -> bool {
-    c.is_alphanumeric() || c == '_' || c == '$'
+    crate::analysis::is_name_letter(c) || c == '_' || c == '$'
 }
 
 fn words(text: &str) -> impl Iterator<Item = &str> {
@@ -725,7 +725,9 @@ fn import_lines(
         match super::classifier::closed_import_statement(&statement) {
             Some(true) => {
                 let words: Vec<&str> = statement
-                    .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '$'))
+                    .split(|ch: char| {
+                        !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$')
+                    })
                     .filter(|word| !word.is_empty())
                     .collect();
                 if words.windows(3).any(|three| {

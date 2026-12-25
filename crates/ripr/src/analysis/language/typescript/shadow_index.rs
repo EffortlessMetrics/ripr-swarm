@@ -258,7 +258,7 @@ fn extract_binding_regions(masked: &str) -> BindingRegions {
             rest = stripped.trim_start();
         }
         if let Some(first) = rest.chars().next()
-            && (first.is_ascii_alphabetic() || first == '_' || first == '$')
+            && (first.is_alphabetic() || first == '_' || first == '$')
         {
             let name_len: usize = rest
                 .char_indices()

@@ -322,7 +322,7 @@ struct Credit {
 /// A `use` item can import a same-named macro over the local definition.
 fn test_holds_use_item(test: &TestFact) -> bool {
     mask_comments_and_strings(&test.body)
-        .split(|character: char| !(character.is_alphanumeric() || character == '_'))
+        .split(|character: char| !(crate::analysis::is_name_letter(character) || character == '_'))
         .any(|word| word == "use")
 }
 
@@ -413,15 +413,18 @@ fn transcriber_makes_its_own_call(statement: &str, names: &[String]) -> bool {
     let masked = mask_comments_and_strings(statement);
     masked.match_indices('(').any(|(open, _)| {
         let before = &masked[..open];
-        let head = before
-            .trim_end_matches(|character: char| character.is_alphanumeric() || character == '_');
+        let head = before.trim_end_matches(|character: char| {
+            crate::analysis::is_name_letter(character) || character == '_'
+        });
         let callee = &before[head.len()..];
         if callee.is_empty() || matches!(callee, "Some" | "Ok" | "Err") {
             return false;
         }
         if let Some(receiver) = head.strip_suffix('.') {
             let name = receiver
-                .rsplit(|character: char| !(character.is_alphanumeric() || character == '_'))
+                .rsplit(|character: char| {
+                    !(crate::analysis::is_name_letter(character) || character == '_')
+                })
                 .next()
                 .unwrap_or_default();
             if receiver.ends_with(&format!("${name}"))
@@ -463,9 +466,9 @@ fn expr_fragment_names(matcher: &str) -> Option<Vec<String>> {
         .map(|part| {
             let (name, kind) = part.strip_prefix('$')?.split_once(':')?;
             let name_ok = !name.is_empty()
-                && name
-                    .chars()
-                    .all(|character| character.is_alphanumeric() || character == '_');
+                && name.chars().all(|character| {
+                    crate::analysis::is_name_letter(character) || character == '_'
+                });
             (name_ok && kind.trim() == "expr").then(|| name.to_string())
         })
         .collect()
@@ -509,10 +512,9 @@ fn single_assertion_statement(transcriber: &str) -> Option<&str> {
     let masked = mask_comments_and_strings(text);
     let (name, rest) = masked.split_once('!')?;
     let name_ok = !name.trim().is_empty()
-        && name
-            .trim()
-            .chars()
-            .all(|character| character.is_alphanumeric() || character == '_' || character == ':');
+        && name.trim().chars().all(|character| {
+            crate::analysis::is_name_letter(character) || character == '_' || character == ':'
+        });
     (name_ok && parenthesized_whole(rest.trim()).is_some()).then_some(text)
 }
 
@@ -528,7 +530,9 @@ fn substitute_fragments(statement: &str, names: &[String], arguments: &[&str]) -
         if let Some(after) = rest.strip_prefix('$') {
             let name = after
                 .chars()
-                .take_while(|character| character.is_alphanumeric() || *character == '_')
+                .take_while(|character| {
+                    crate::analysis::is_name_letter(character) || *character == '_'
+                })
                 .collect::<String>();
             let position = names.iter().position(|candidate| *candidate == name)?;
             let argument = arguments.get(position)?;
@@ -567,7 +571,7 @@ fn is_atomic_operand(argument: &str) -> bool {
         }
         _ => {
             depth > 0
-                || character.is_alphanumeric()
+                || crate::analysis::is_name_letter(character)
                 || matches!(character, '_' | ':' | '.' | '"' | '\'')
         }
     })
@@ -667,7 +671,7 @@ fn may_not_run_every_time(masked: &str) -> bool {
         return true;
     }
     if masked
-        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == '$'))
         .any(|word| KEYWORDS.contains(&word))
     {
         return true;
@@ -688,7 +692,7 @@ fn invokes_macro(masked: &str, name: &str) -> bool {
         !masked[..index]
             .chars()
             .next_back()
-            .is_some_and(|before| before.is_alphanumeric() || before == '_')
+            .is_some_and(|before| crate::analysis::is_name_letter(before) || before == '_')
     })
 }
 
@@ -703,7 +707,7 @@ fn matcher_fragments(matcher: &str) -> Vec<String> {
         }
         let name = characters[index + 1..]
             .iter()
-            .take_while(|c| c.is_alphanumeric() || **c == '_')
+            .take_while(|c| crate::analysis::is_name_letter(*c) || **c == '_')
             .collect::<String>();
         let after = index + 1 + name.chars().count();
         if !name.is_empty() && characters.get(after) == Some(&':') {
@@ -724,7 +728,7 @@ fn assertion_uses_fragment(assertion: &str, fragments: &[String]) -> bool {
             !asserted[index + needle.len()..]
                 .chars()
                 .next()
-                .is_some_and(|after| after.is_alphanumeric() || after == '_')
+                .is_some_and(|after| crate::analysis::is_name_letter(after) || after == '_')
         })
     })
 }

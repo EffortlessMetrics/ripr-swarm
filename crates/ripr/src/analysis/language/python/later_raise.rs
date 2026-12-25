@@ -111,7 +111,7 @@ fn line_can_raise(text: &str) -> bool {
             return true;
         }
         let name_start = head
-            .trim_end_matches(|ch: char| ch.is_alphanumeric() || ch == '_')
+            .trim_end_matches(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
             .len();
         let name = head.get(name_start..).unwrap_or("");
         !name.is_empty() && !NON_CALL_KEYWORDS.contains(&name)
@@ -168,7 +168,7 @@ const NON_CALL_KEYWORDS: &[&str] = &[
 ];
 
 fn words(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+    text.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .filter(|word| !word.is_empty())
 }
 

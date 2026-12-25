@@ -315,7 +315,7 @@ fn invoke_at_boundary(body: &str, index: usize) -> bool {
         && body[..index]
             .chars()
             .next_back()
-            .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_' || ch == '.'))
+            .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.'))
 }
 
 fn invokes_receiver(body: &str, receiver: &str) -> bool {
@@ -329,5 +329,5 @@ fn is_identifier(text: &str) -> bool {
     chars
         .next()
         .is_some_and(|first| first == '_' || first.is_alphabetic())
-        && chars.all(|ch| ch == '_' || ch.is_alphanumeric())
+        && chars.all(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
 }

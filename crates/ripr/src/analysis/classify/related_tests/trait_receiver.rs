@@ -230,7 +230,10 @@ fn bounded_impl_type_parameters(
                         return None;
                     }
                     let name = text.rsplit("::").next()?.trim_start_matches("r#");
-                    if name.is_empty() || !name.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+                    if name.is_empty()
+                        || !name
+                            .chars()
+                            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
                     {
                         return None;
                     }
@@ -522,7 +525,8 @@ fn unbounded_impl_parameters(source: &str, site: ImplSite<'_>) -> Option<Vec<Str
                     .trim_end()
                     .strip_suffix("fn")
                     .is_some_and(|before| {
-                        !before.ends_with(|ch: char| ch.is_alphanumeric() || ch == '_')
+                        !before
+                            .ends_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
                     })
             })?;
     // An item-level `impl` starts a statement; `-> impl Iterator` and an
@@ -586,7 +590,7 @@ fn unbounded_impl_parameters(source: &str, site: ImplSite<'_>) -> Option<Vec<Str
         }
         if !parameter
             .chars()
-            .all(|ch| ch.is_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         {
             return None;
         }
@@ -607,7 +611,7 @@ fn a_variant_shaped_path_names_no_declared_variant(
 ) -> bool {
     let body = test.body.as_str();
     let prefix = format!("{impl_type}::");
-    let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     body.match_indices(&prefix).any(|(at, _)| {
         if body[..at].ends_with(ident) {
             return false;
@@ -636,7 +640,9 @@ fn an_enum_declares_the_variant(impl_type: &str, variant: &str, index: &RustInde
                 let Some(after_name) = rest.strip_prefix(impl_type) else {
                     return false;
                 };
-                if after_name.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_') {
+                if after_name
+                    .starts_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
+                {
                     return false;
                 }
                 let Some(open) = after_name.find('{') else {
@@ -743,7 +749,7 @@ fn a_borrowed_receiver_meets_a_by_value_owner(test: &TestSummary, owner: &Functi
     let bytes = body.as_bytes();
     // `).name(`, with any whitespace, comment or line break between the tokens.
     let closes = body.match_indices(name).filter_map(|(at, _)| {
-        let word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+        let word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
         let before = &body[..at];
         let after = &body[at + name.len()..];
         if before.chars().next_back().is_some_and(word) || !after.trim_start().starts_with('(') {

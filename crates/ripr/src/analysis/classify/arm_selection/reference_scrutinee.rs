@@ -46,12 +46,12 @@ pub(super) fn is_shared_reference_type(ty: &str) -> bool {
     let mut rest = rest.trim_start();
     if let Some(lifetime) = rest.strip_prefix('\'') {
         rest = lifetime
-            .trim_start_matches(|ch: char| ch.is_alphanumeric() || ch == '_')
+            .trim_start_matches(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
             .trim_start();
     }
-    let mutable = rest
-        .strip_prefix("mut")
-        .is_some_and(|after| !after.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_'));
+    let mutable = rest.strip_prefix("mut").is_some_and(|after| {
+        !after.starts_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
+    });
     !rest.is_empty() && !rest.starts_with('&') && !mutable
 }
 
@@ -66,9 +66,9 @@ pub(super) fn is_by_value_type(ty: &str) -> bool {
 /// `&`, not `&mut`, not `&&`. Anything else is unreadable.
 pub(super) fn borrowed_argument(argument: &str) -> Option<&str> {
     let rest = argument.trim().strip_prefix('&')?.trim_start();
-    let mutable = rest
-        .strip_prefix("mut")
-        .is_some_and(|after| !after.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_'));
+    let mutable = rest.strip_prefix("mut").is_some_and(|after| {
+        !after.starts_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
+    });
     (!rest.is_empty() && !rest.starts_with('&') && !mutable).then_some(rest)
 }
 

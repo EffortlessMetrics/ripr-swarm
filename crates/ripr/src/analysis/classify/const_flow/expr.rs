@@ -166,7 +166,7 @@ fn tokenize_in(text: &str, extended: bool) -> Option<Vec<Token>> {
         } else if ch == '\'' {
             let after = &rest[1..];
             let end = after
-                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .find(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
                 .unwrap_or(after.len());
             // `'static` is a lifetime; `'a'` is a char literal, unreadable.
             if end == 0 || after[end..].starts_with('\'') {
@@ -182,7 +182,7 @@ fn tokenize_in(text: &str, extended: bool) -> Option<Vec<Token>> {
             };
             let digits = &rest[2..];
             let end = digits
-                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .find(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
                 .unwrap_or(digits.len());
             let (word, after) = digits.split_at(end);
             // A suffix (`0x0fu8`) is not a digit of the radix and is refused.
@@ -222,9 +222,9 @@ fn tokenize_in(text: &str, extended: bool) -> Option<Vec<Token>> {
             }
             tokens.push(Token::Int(digits.replace('_', "").parse().ok()?));
             rest = after;
-        } else if ch.is_ascii_alphabetic() || ch == '_' {
+        } else if ch.is_alphabetic() || ch == '_' {
             let end = rest
-                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .find(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
                 .unwrap_or(rest.len());
             let (word, after) = rest.split_at(end);
             // `r"raw"`, `b"bytes"`, `r#"..."#`: prefixed literals are not read.
@@ -1529,7 +1529,7 @@ fn eval(expr: &Expr, scope: &Scope<'_>, machine: Option<&Machine<'_>>) -> Option
                         loop {
                             match chars.next()? {
                                 '}' => break,
-                                c if c.is_ascii_alphanumeric() || c == '_' => name.push(c),
+                                c if crate::analysis::is_name_letter(c) || c == '_' => name.push(c),
                                 _ => return None,
                             }
                         }

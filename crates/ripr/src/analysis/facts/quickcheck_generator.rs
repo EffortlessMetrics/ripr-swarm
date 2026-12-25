@@ -465,7 +465,7 @@ fn trait_segments(text: &str, provider: Provider) -> Option<Vec<String>> {
 }
 
 fn is_ident_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
+    crate::analysis::is_name_letter(c) || c == '_'
 }
 
 /// Whether a `use` item directly in `scope` (the impl's own module: a file

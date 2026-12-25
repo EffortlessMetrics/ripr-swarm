@@ -50,7 +50,9 @@ impl StaleRaisedTypePin {
         let identifier = |text: &str| {
             !text.is_empty()
                 && !text.starts_with(|ch: char| ch.is_ascii_digit())
-                && text.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+                && text
+                    .chars()
+                    .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         };
         (identifier(old_type)
             && identifier(new_type)

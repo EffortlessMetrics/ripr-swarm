@@ -333,7 +333,9 @@ fn module_name_selected(
     unittest_class: impl FnOnce() -> bool,
 ) -> bool {
     let stem = file_stem(file);
-    let importable = stem.chars().all(|ch| ch.is_alphanumeric() || ch == '_');
+    let importable = stem
+        .chars()
+        .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
     if stem.starts_with("test_") || stem.ends_with("_test") {
         return true;
     }
@@ -461,7 +463,7 @@ fn words_of(text: &str) -> FileWords {
     for line in text.lines() {
         let code = line.split('#').next().unwrap_or(line);
         let words = || {
-            code.split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+            code.split(|ch: char| !crate::analysis::is_name_letter(ch) && ch != '_')
                 .filter(|word| !word.is_empty())
                 .map(str::to_string)
         };

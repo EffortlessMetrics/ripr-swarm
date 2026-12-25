@@ -51,7 +51,7 @@ fn rounding_calls(line: &str) -> Vec<(usize, &'static str)> {
         if line[..index]
             .chars()
             .next_back()
-            .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))
+            .is_some_and(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$' | '.'))
         {
             continue;
         }

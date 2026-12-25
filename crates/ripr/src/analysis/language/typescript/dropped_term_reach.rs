@@ -135,7 +135,8 @@ fn bracket_keeps_value(masked: &[char], open: usize, close: usize) -> bool {
     let after = masked[close + 1..].iter().find(|c| !c.is_whitespace());
     let opened_by_value = |c: Option<&char>| {
         c.is_some_and(|c| {
-            c.is_alphanumeric() || matches!(c, '_' | '$' | ')' | ']' | '}' | '.' | '>' | '?' | '!')
+            crate::analysis::is_name_letter(c)
+                || matches!(c, '_' | '$' | ')' | ']' | '}' | '.' | '>' | '?' | '!')
         })
     };
     if opened_by_value(before) {
@@ -219,7 +220,7 @@ fn segment_is_plain_sum(
         return false;
     }
     !text
-        .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == '$'))
         .any(|word| {
             matches!(
                 word,
@@ -242,7 +243,7 @@ pub(crate) fn ts_one_line_returned_expression(line_text: &str) -> Option<String>
     let open = masked.iter().position(|&c| c == '{')?;
     let signature: String = masked[..open].iter().collect();
     let words = |text: &str| {
-        text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+        text.split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == '$'))
             .map(str::to_string)
             .collect::<Vec<_>>()
     };

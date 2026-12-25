@@ -294,7 +294,7 @@ pub(in super::super) fn rebinds_builtin_dict(source: &str) -> bool {
             Tok::String { value, kind, .. }
                 if kind.is_any_fstring()
                     || value
-                        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                         .any(|word| word == "dict" || NAMESPACE_WRITERS.contains(&word)) =>
             {
                 return true;
@@ -395,7 +395,7 @@ pub(in super::super) fn workspace_registers_routes_indirectly<'a>(
             .filter(|ch| !ch.is_whitespace())
             .collect()
     };
-    let identifier = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let identifier = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut aliases: std::collections::BTreeSet<Vec<char>> = std::collections::BTreeSet::new();
     for source in sources.clone() {
         for line in source.lines() {

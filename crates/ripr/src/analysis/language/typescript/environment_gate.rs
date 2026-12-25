@@ -52,10 +52,9 @@ pub(crate) fn reads_environment(condition: &str) -> bool {
     ENVIRONMENT_READS.iter().any(|(root, member)| {
         let needle = format!("{root}{member}");
         compact.match_indices(&needle).any(|(at, _)| {
-            compact[..at]
-                .chars()
-                .next_back()
-                .is_none_or(|before| !(before.is_alphanumeric() || before == '_' || before == '$'))
+            compact[..at].chars().next_back().is_none_or(|before| {
+                !(crate::analysis::is_name_letter(before) || before == '_' || before == '$')
+            })
         })
     })
 }

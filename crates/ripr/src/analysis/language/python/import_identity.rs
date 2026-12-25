@@ -196,8 +196,8 @@ fn module_identifier(name: &str) -> bool {
     let mut characters = name.chars();
     characters
         .next()
-        .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
-        && characters.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        .is_some_and(|ch| ch.is_alphabetic() || ch == '_')
+        && characters.all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 fn module_file_components(file: &Path) -> bool {

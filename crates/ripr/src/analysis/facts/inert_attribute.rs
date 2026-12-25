@@ -97,13 +97,13 @@ pub(crate) fn source_rebinds_builtin_derive(file: &ast::SourceFile) -> bool {
 /// anywhere in the item still is.
 fn binds_builtin_derive_name(text: &str) -> bool {
     let names_derive = text
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .any(|token| BUILTIN_DERIVES.contains(&token));
     if !names_derive {
         return false;
     }
     let renamed = text
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .any(|token| token == "as");
     let compact: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
     let std_rooted = compact

@@ -116,7 +116,7 @@ pub(crate) fn assertion_reads_placeholder(
     };
     let introduces_scope = operand_text.contains('|')
         || operand_text
-            .split(|ch: char| ch != '_' && !ch.is_alphanumeric())
+            .split(|ch: char| ch != '_' && !crate::analysis::is_name_letter(ch))
             .any(|word| matches!(word, "let" | "match" | "for"));
     if introduces_scope
         && let Some(open) = operand_text.find('(')
@@ -159,7 +159,7 @@ pub(crate) fn without_unfilled_expected_parts(
 /// field and an item, not the local `expected`; `expected.field` and
 /// `&expected` read it (#14882 review).
 fn reads_local_name(masked: &str, name: &str) -> bool {
-    let is_ident = |ch: char| ch == '_' || ch.is_alphanumeric();
+    let is_ident = |ch: char| ch == '_' || crate::analysis::is_name_letter(ch);
     let mut start = 0;
     while let Some(offset) = masked[start..].find(name) {
         let at = start + offset;
@@ -212,7 +212,7 @@ fn opens_format_string(prefix: &str, raw: bool) -> bool {
     };
     let name = path
         .trim_end()
-        .rsplit(|ch: char| !(ch == '_' || ch.is_alphanumeric()))
+        .rsplit(|ch: char| !(ch == '_' || crate::analysis::is_name_letter(ch)))
         .next();
     // An unresolved macro can be an imported formatting alias. Preserve the
     // previous conservative read for quoted templates. Raw literals require
@@ -689,10 +689,9 @@ fn is_simple_path(text: &str) -> bool {
     }
     text.replace("::", ".").split('.').all(|segment| {
         let mut bytes = segment.bytes();
-        bytes
-            .next()
-            .is_some_and(|first| first.is_ascii_alphabetic() || first == b'_')
-            && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        bytes.next().is_some_and(|first| {
+            (first.is_ascii_alphabetic() || !first.is_ascii()) || first == b'_'
+        }) && bytes.all(|byte| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_')
     })
 }
 

@@ -17,7 +17,7 @@ use super::*;
 /// Callers pass only matcher arguments `is_literal_argument` accepted, whose
 /// values are scalar literals.
 pub(crate) fn flat_object_keys(object_text: &str) -> Option<Vec<String>> {
-    let masked = ts_mask_literals_and_comments(object_text);
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(object_text);
     if masked.len() != object_text.len() {
         return None;
     }
@@ -181,8 +181,9 @@ pub(super) fn literal_object_before(
 /// How many times `word` occurs in `text` as a whole identifier word,
 /// strings and comments included (an extra mention only withholds).
 pub(crate) fn whole_word_count(text: &str, word: &str) -> usize {
-    let part =
-        |ch: Option<char>| ch.is_some_and(|ch| ch == '_' || ch == '$' || ch.is_alphanumeric());
+    let part = |ch: Option<char>| {
+        ch.is_some_and(|ch| ch == '_' || ch == '$' || crate::analysis::is_name_letter(ch))
+    };
     text.match_indices(word)
         .filter(|(at, _)| {
             !part(text[..*at].chars().next_back()) && !part(text[at + word.len()..].chars().next())
@@ -243,7 +244,7 @@ pub(crate) fn ts_owner_returned_field_key(owner_source: &str, line_text: &str) -
     if before_return
         .chars()
         .next_back()
-        .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))
+        .is_some_and(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$' | '.'))
     {
         return None;
     }
@@ -432,7 +433,7 @@ fn ts_match_object_pin_keys(assertion: &TypeScriptAssertion) -> Option<Vec<Strin
 /// the next `,` or `}` outside brackets and quotes. A ternary `c ? key : d`
 /// or a type annotation `(key: T)` is not a key position.
 pub(crate) fn ts_line_object_key_value<'a>(line_text: &'a str, key: &str) -> Option<&'a str> {
-    let part = |ch: char| ch == '_' || ch == '$' || ch.is_alphanumeric();
+    let part = |ch: char| ch == '_' || ch == '$' || crate::analysis::is_name_letter(ch);
     line_text.match_indices(key).find_map(|(at, _)| {
         let mut before = line_text[..at].trim_end();
         let mut after = &line_text[at + key.len()..];

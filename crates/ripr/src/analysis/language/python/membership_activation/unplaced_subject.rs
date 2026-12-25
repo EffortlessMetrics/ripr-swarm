@@ -405,7 +405,7 @@ fn single_expression_chain(value: &str) -> bool {
                 None => return false,
             },
             _ if depth > 0 => {}
-            c if c.is_alphanumeric() || c == '_' || c == '.' => {}
+            c if crate::analysis::is_name_letter(c) || c == '_' || c == '.' => {}
             c if c.is_whitespace() => {
                 let tail = value[at..].trim_start();
                 return tail.is_empty() || tail.starts_with('#');

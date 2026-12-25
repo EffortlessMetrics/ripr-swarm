@@ -45,7 +45,11 @@ impl AppendedRow {
             let name = name.trim();
             // A single local bound to an integer; calls, compound targets or
             // an intervening effect could observe something other than the slot.
-            if name.is_empty() || !name.chars().all(|ch| ch == '_' || ch.is_alphanumeric()) {
+            if name.is_empty()
+                || !name
+                    .chars()
+                    .all(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
+            {
                 return None;
             }
             let value = literal_index(&Expr::parse(value.trim(), "<row index>").ok()?)?;

@@ -404,7 +404,7 @@ fn writes_names_dynamically(source: &str) -> bool {
 }
 
 fn is_word(ch: Option<char>) -> bool {
-    ch.is_some_and(|ch| ch == '_' || ch.is_alphanumeric())
+    ch.is_some_and(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
 }
 
 fn import_line(line: &str) -> bool {

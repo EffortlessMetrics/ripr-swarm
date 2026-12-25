@@ -210,7 +210,7 @@ fn plain_type(ty: &str) -> bool {
                 None => return false,
             },
             ',' if angle == 0 => return false,
-            c if c.is_ascii_alphanumeric()
+            c if crate::analysis::is_name_letter(c)
                 || matches!(c, '_' | '$' | '.' | '[' | ']' | '|' | '&' | ' ' | ',') => {}
             _ => return false,
         }

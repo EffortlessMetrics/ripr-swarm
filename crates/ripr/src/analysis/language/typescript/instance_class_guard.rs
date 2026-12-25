@@ -89,7 +89,7 @@ impl PinFacts {
 pub(crate) fn leading_identifier(text: &str) -> Option<&str> {
     let end = text
         .char_indices()
-        .find(|(_, c)| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+        .find(|(_, c)| !(crate::analysis::is_name_letter(c) || matches!(c, '_' | '$')))
         .map_or(text.len(), |(index, _)| index);
     let name = &text[..end];
     name.chars()
@@ -126,10 +126,9 @@ fn module_classes(masked_module: &str) -> Option<Vec<ModuleClass>> {
             .trim_end()
             .strip_suffix("export")
             .is_some_and(|head| {
-                !head
-                    .chars()
-                    .next_back()
-                    .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))
+                !head.chars().next_back().is_some_and(|c| {
+                    crate::analysis::is_name_letter(c) || matches!(c, '_' | '$' | '.')
+                })
             });
         let header = &rest[name.len()..];
         let header = &header[..header.find('{')?];
@@ -165,7 +164,7 @@ fn module_rebinds(masked_module: &str, name: &str) -> bool {
         .any(|at| {
             let before = masked_module[..at].trim_end();
             let previous = before
-                .rsplit(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+                .rsplit(|c: char| !(crate::analysis::is_name_letter(c) || matches!(c, '_' | '$')))
                 .next()
                 .unwrap_or("");
             let after = masked_module[at + name.len()..].trim_start();
@@ -764,7 +763,7 @@ fn module_is_plain(source: &str) -> bool {
                         // A type name, union, intersection or generic only:
                         // a scan to the next `{` must not cross a statement.
                         if !annotation[..open].chars().all(|c| {
-                            c.is_alphanumeric()
+                            crate::analysis::is_name_letter(c)
                                 || matches!(c, ' ' | '\t' | '_' | '$' | '|' | '&' | '<' | '>' | ',')
                         }) {
                             return false;

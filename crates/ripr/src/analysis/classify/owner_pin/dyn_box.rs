@@ -121,7 +121,9 @@ pub(in crate::analysis::classify) fn boxed_receiver_calls_impl(
         let start = masked[..dot]
             .char_indices()
             .rev()
-            .find(|&(_, character)| !(character.is_alphanumeric() || character == '_'))
+            .find(|&(_, character)| {
+                !(crate::analysis::is_name_letter(character) || character == '_')
+            })
             .map_or(0, |(at, character)| at + character.len_utf8());
         let receiver = &masked[start..dot];
         if !is_plain_identifier(receiver) || masked[..start].trim_end().ends_with(['.', ':']) {
@@ -180,7 +182,7 @@ pub(in crate::analysis::classify) fn trait_object_receiver_types<'t>(
     let start = masked_body[..dot]
         .char_indices()
         .rev()
-        .find(|&(_, character)| !(character.is_alphanumeric() || character == '_'))
+        .find(|&(_, character)| !(crate::analysis::is_name_letter(character) || character == '_'))
         .map_or(0, |(offset, character)| offset + character.len_utf8());
     let receiver = &masked_body[start..dot];
     // #15752 residual: an indexed (`v[0].area()`) or field (`h.s.area()`)
@@ -307,7 +309,9 @@ fn local_receiver_types_at<'t>(
                     .or_else(|| plain_box_value(binding))
                     .filter(|_| !mutable)?;
                 let head_len = value
-                    .find(|character: char| !(character.is_alphanumeric() || character == '_'))
+                    .find(|character: char| {
+                        !(crate::analysis::is_name_letter(character) || character == '_')
+                    })
                     .unwrap_or(value.len());
                 let head = &value[..head_len];
                 (is_plain_identifier(head) && constructs(value, head)).then_some(head)
@@ -492,7 +496,7 @@ fn factory_returns_trait_value(binding: &str, trait_name: &str, index: &RustInde
     let name_start = callee
         .char_indices()
         .rev()
-        .find(|&(_, character)| !(character.is_alphanumeric() || character == '_'))
+        .find(|&(_, character)| !(crate::analysis::is_name_letter(character) || character == '_'))
         .map_or(0, |(offset, character)| offset + character.len_utf8());
     let name = &callee[name_start..];
     if !is_plain_identifier(name) {
@@ -503,9 +507,9 @@ fn factory_returns_trait_value(binding: &str, trait_name: &str, index: &RustInde
     let method = callee[..name_start].trim_end().ends_with('.')
         && !callee[..name_start].trim_end().ends_with("..");
     if !method
-        && !callee
-            .chars()
-            .all(|character| character.is_alphanumeric() || matches!(character, '_' | ':'))
+        && !callee.chars().all(|character| {
+            crate::analysis::is_name_letter(character) || matches!(character, '_' | ':')
+        })
     {
         return false;
     }
@@ -590,7 +594,7 @@ fn plain_box_value(binding: &str) -> Option<&str> {
     let (pointer, turbofish) = smart_pointer_constructor(&callee)?;
     let value = binding.get(start + open + 1..end - 1)?.trim();
     let head_len = value
-        .find(|character: char| !(character.is_alphanumeric() || character == '_'))
+        .find(|character: char| !(crate::analysis::is_name_letter(character) || character == '_'))
         .unwrap_or(value.len());
     let head = &value[..head_len];
     if value.is_empty() || turbofish.is_some_and(|ty| ty != head) {
@@ -632,7 +636,7 @@ pub(in crate::analysis::classify) fn last_statement_end(
                 let rest = window[offset + 1..].trim_start();
                 let next_word: String = rest
                     .chars()
-                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .take_while(|c| crate::analysis::is_name_letter(c) || *c == '_')
                     .collect();
                 // A block-like statement ends at its `}` unless the block
                 // continues as an expression (`else`, `as`, `.f()`, `?`, a
@@ -697,7 +701,7 @@ pub(in crate::analysis::classify) fn method_receiver_is_untyped(
     let start = masked_body[..dot]
         .char_indices()
         .rev()
-        .find(|&(_, character)| !(character.is_alphanumeric() || character == '_'))
+        .find(|&(_, character)| !(crate::analysis::is_name_letter(character) || character == '_'))
         .map_or(0, |(offset, character)| offset + character.len_utf8());
     let receiver = &masked_body[start..dot];
     if receiver.is_empty() {
@@ -727,7 +731,7 @@ pub(in crate::analysis::classify) fn method_receiver_local(
     let start = masked_body[..dot]
         .char_indices()
         .rev()
-        .find(|&(_, character)| !(character.is_alphanumeric() || character == '_'))
+        .find(|&(_, character)| !(crate::analysis::is_name_letter(character) || character == '_'))
         .map_or(0, |(offset, character)| offset + character.len_utf8());
     let receiver = &masked_body[start..dot];
     (is_plain_identifier(receiver) && !masked_body[..start].trim_end().ends_with(['.', ':']))
@@ -804,7 +808,7 @@ fn declares_type(head: &str, index: &RustIndex) -> bool {
                         .strip_prefix(head)
                         .is_some_and(|tail| {
                             !tail.starts_with(|character: char| {
-                                character.is_alphanumeric() || character == '_'
+                                crate::analysis::is_name_letter(character) || character == '_'
                             })
                         })
                 })
@@ -955,7 +959,7 @@ fn generic_parameter_names(text: &str) -> Vec<String> {
         }
         let name: String = piece
             .chars()
-            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .take_while(|c| crate::analysis::is_name_letter(c) || *c == '_')
             .collect();
         if !name.is_empty() {
             names.push(name);
@@ -994,7 +998,7 @@ fn angle_bracket_identifiers(segment: &str) -> Vec<String> {
             '>' => depth = depth.saturating_sub(1),
             _ => {}
         }
-        if depth > 0 && (character.is_alphanumeric() || character == '_') {
+        if depth > 0 && (crate::analysis::is_name_letter(character) || character == '_') {
             current.push(character);
         } else if !current.is_empty() {
             names.push(std::mem::take(&mut current));
@@ -1022,7 +1026,9 @@ fn trait_parameter_names(
         .find_map(|at| {
             let rest = masked[at + "trait".len()..].trim_start();
             rest.strip_prefix(last)
-                .filter(|tail| !tail.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+                .filter(|tail| {
+                    !tail.starts_with(|c: char| crate::analysis::is_name_letter(c) || c == '_')
+                })
                 .map(|tail| generic_parameter_names(tail.trim_start()))
         })
         .unwrap_or_default()
@@ -1111,9 +1117,9 @@ fn local_concrete_type(
         .unwrap_or(constructor)
         .trim();
     if closes_at_end
-        && constructor
-            .chars()
-            .all(|character| character.is_alphanumeric() || matches!(character, '_' | ':'))
+        && constructor.chars().all(|character| {
+            crate::analysis::is_name_letter(character) || matches!(character, '_' | ':')
+        })
         && declares_type(head, index)
     {
         return Some(head.to_owned());
@@ -1178,16 +1184,16 @@ fn initializer_returns_typed(
     let name_start = callee
         .char_indices()
         .rev()
-        .find(|&(_, character)| !(character.is_alphanumeric() || character == '_'))
+        .find(|&(_, character)| !(crate::analysis::is_name_letter(character) || character == '_'))
         .map_or(0, |(offset, character)| offset + character.len_utf8());
     let name = &callee[name_start..];
     let method = callee[..name_start].trim_end().ends_with('.')
         && !callee[..name_start].trim_end().ends_with("..");
     if !is_plain_identifier(name)
         || (!method
-            && !callee
-                .chars()
-                .all(|character| character.is_alphanumeric() || matches!(character, '_' | ':')))
+            && !callee.chars().all(|character| {
+                crate::analysis::is_name_letter(character) || matches!(character, '_' | ':')
+            }))
     {
         return Vec::new();
     }
@@ -1268,7 +1274,7 @@ pub(in crate::analysis::classify) fn method_call_receiver_returns(
     let name_start = callee
         .char_indices()
         .rev()
-        .find(|&(_, character)| !(character.is_alphanumeric() || character == '_'))
+        .find(|&(_, character)| !(crate::analysis::is_name_letter(character) || character == '_'))
         .map_or(0, |(offset, character)| offset + character.len_utf8());
     let name = &callee[name_start..];
     let before = callee[..name_start].trim_end();
@@ -1296,7 +1302,7 @@ pub(in crate::analysis::classify) fn method_call_receiver_returns(
     let inner_start = inner
         .char_indices()
         .rev()
-        .find(|&(_, character)| !(character.is_alphanumeric() || character == '_'))
+        .find(|&(_, character)| !(crate::analysis::is_name_letter(character) || character == '_'))
         .map_or(0, |(offset, character)| offset + character.len_utf8());
     let self_type = (inner_start == 0
         || !inner[..inner_start].trim_end().ends_with(['.', ':', ')']))
@@ -1336,7 +1342,9 @@ fn path_qualifier_before(text: &str, name_start: usize) -> Option<Vec<String>> {
         let start = before
             .char_indices()
             .rev()
-            .find(|&(_, character)| !(character.is_alphanumeric() || character == '_'))
+            .find(|&(_, character)| {
+                !(crate::analysis::is_name_letter(character) || character == '_')
+            })
             .map_or(0, |(offset, character)| offset + character.len_utf8());
         let segment = &before[start..];
         // A leading `::` (`::shapes::Circle::new`) roots the path at an
@@ -1397,7 +1405,9 @@ fn only_read_as_a_value(masked: &str, original: &str, name: &str) -> bool {
             let segment_start = callee
                 .char_indices()
                 .rev()
-                .find(|&(_, character)| !(character.is_alphanumeric() || character == '_'))
+                .find(|&(_, character)| {
+                    !(crate::analysis::is_name_letter(character) || character == '_')
+                })
                 .map_or(0, |(position, character)| position + character.len_utf8());
             let segment = &callee[segment_start..];
             segment.starts_with(|character: char| character.is_ascii_lowercase())
@@ -1485,7 +1495,7 @@ fn spells_trait_path(text: &str, keyword: &str, trait_name: &str) -> bool {
             let after = masked[offset + keyword.len()..].trim_start();
             let path_len = after
                 .find(|character: char| {
-                    !(character.is_alphanumeric() || matches!(character, '_' | ':'))
+                    !(crate::analysis::is_name_letter(character) || matches!(character, '_' | ':'))
                 })
                 .unwrap_or(after.len());
             after[..path_len].rsplit("::").next() == Some(trait_name)
@@ -1600,7 +1610,7 @@ fn workspace_may_extend_dyn_or_box(trait_name: &str, index: &RustIndex) -> bool 
                 let after = masked[at + trait_name.len()..].trim_start();
                 after.strip_prefix("as").is_some_and(|rest| {
                     !rest.starts_with(|character: char| {
-                        character.is_alphanumeric() || character == '_'
+                        crate::analysis::is_name_letter(character) || character == '_'
                     })
                 })
             });
@@ -1620,7 +1630,9 @@ fn workspace_may_extend_dyn_or_box(trait_name: &str, index: &RustIndex) -> bool 
 fn names_trait_outside_annotation(masked: &str, offset: usize, trait_name: &str) -> bool {
     let after = masked[offset + "dyn".len()..].trim_start();
     let path_len = after
-        .find(|character: char| !(character.is_alphanumeric() || matches!(character, '_' | ':')))
+        .find(|character: char| {
+            !(crate::analysis::is_name_letter(character) || matches!(character, '_' | ':'))
+        })
         .unwrap_or(after.len());
     let path = &after[..path_len];
     if path.rsplit("::").next() != Some(trait_name) {
@@ -1707,7 +1719,7 @@ fn trait_declared_once_bare(trait_name: &str, index: &RustIndex) -> bool {
                 let after = masked[offset + "trait".len()..].trim_start();
                 let rest = after.strip_prefix(trait_name)?;
                 if rest.starts_with(|character: char| {
-                    character.is_ascii_alphanumeric() || character == '_'
+                    crate::analysis::is_name_letter(character) || character == '_'
                 }) {
                     return None;
                 }

@@ -344,7 +344,7 @@ fn receiver_has_source_type(
 /// braces (`S { field: v }` with no `{` inside it).
 fn may_leave_early(text: &str) -> bool {
     let words = text
-        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
         .any(|word| matches!(word, "return" | "break" | "continue" | "await" | "yield"));
     let braces = text.matches('{').count();
     let literal_braces = braces == 1
@@ -510,7 +510,7 @@ fn workspace_from_impls_mentioning(
     target_type: &str,
 ) -> Option<usize> {
     let mentions = |text: &str, name: &str| {
-        text.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        text.split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
             .any(|word| word == name || word.strip_prefix("r#") == Some(name))
     };
     let mut count = 0usize;

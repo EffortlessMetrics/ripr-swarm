@@ -313,7 +313,9 @@ fn crate_path_import(item: &ast::Use) -> Option<CratePathImport> {
     let plain = |name: &str| {
         !name.is_empty()
             && !matches!(name, "self" | "super" | "crate")
-            && name.chars().all(|c| c.is_alphanumeric() || c == '_')
+            && name
+                .chars()
+                .all(|c| crate::analysis::is_name_letter(c) || c == '_')
     };
     let squeeze =
         |text: String| -> String { text.chars().filter(|c| !c.is_whitespace()).collect() };

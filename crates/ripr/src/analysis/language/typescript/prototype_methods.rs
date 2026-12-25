@@ -252,7 +252,7 @@ fn may_define_members_indirectly(code: &str) -> bool {
 /// `Name.prototype.KEY` and `ns.Name.prototype.KEY` on other objects
 /// (`Array.prototype.slice`, `http.IncomingMessage.prototype`) stay plain.
 fn reaches_a_prototype_indirectly(code: &str) -> bool {
-    let is_identifier = |ch: char| ch == '_' || ch == '$' || ch.is_alphanumeric();
+    let is_identifier = |ch: char| ch == '_' || ch == '$' || crate::analysis::is_name_letter(ch);
     if code.contains("getPrototypeOf") {
         return true;
     }
@@ -305,7 +305,8 @@ fn constructor_use_keeps_prototype(code: &str, at: usize, class_name: &str) -> b
     let after = code[at + class_name.len()..].trim_start();
     let keyword_before = |keyword: &str| {
         before.strip_suffix(keyword).is_some_and(|rest| {
-            !rest.ends_with(|ch: char| ch == '_' || ch == '$' || ch.is_alphanumeric())
+            !rest
+                .ends_with(|ch: char| ch == '_' || ch == '$' || crate::analysis::is_name_letter(ch))
         })
     };
     if keyword_before("function") || keyword_before("instanceof") || after.starts_with('(') {
@@ -319,7 +320,7 @@ fn constructor_use_keeps_prototype(code: &str, at: usize, class_name: &str) -> b
     };
     let member = member.trim_start();
     let key_len = member
-        .find(|ch: char| !(ch == '_' || ch == '$' || ch.is_alphanumeric()))
+        .find(|ch: char| !(ch == '_' || ch == '$' || crate::analysis::is_name_letter(ch)))
         .unwrap_or(member.len());
     if key_len == 0 {
         return false;
@@ -359,7 +360,7 @@ fn export_write_value(before: &str) -> bool {
     let property_len = target
         .chars()
         .rev()
-        .take_while(|ch| *ch == '_' || *ch == '$' || ch.is_alphanumeric())
+        .take_while(|ch| *ch == '_' || *ch == '$' || crate::analysis::is_name_letter(ch))
         .map(char::len_utf8)
         .sum::<usize>();
     let Some(object) = target[..target.len() - property_len].strip_suffix('.') else {
@@ -370,7 +371,7 @@ fn export_write_value(before: &str) -> bool {
             || object.ends_with("module.exports")
             || object.strip_suffix("exports").is_some_and(|rest| {
                 rest.ends_with(|ch: char| {
-                    !(ch == '_' || ch == '$' || ch == '.' || ch.is_alphanumeric())
+                    !(ch == '_' || ch == '$' || ch == '.' || crate::analysis::is_name_letter(ch))
                 })
             }))
 }
@@ -386,7 +387,8 @@ fn member_written_once(code: &str, name: &str) -> bool {
             let after = code[at + name.len()..].chars().next();
             before.ends_with('.')
                 && !before.ends_with("...")
-                && !after.is_some_and(|ch| ch == '_' || ch == '$' || ch.is_alphanumeric())
+                && !after
+                    .is_some_and(|ch| ch == '_' || ch == '$' || crate::analysis::is_name_letter(ch))
                 && super::commonjs_default_class::member_chain_is_assigned(
                     &code[before.len() - 1..],
                 )

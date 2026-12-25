@@ -1188,7 +1188,7 @@ fn container_holds_identifier(text: &str) -> bool {
             _ if c.is_alphabetic() || c == '_' || c == '$' => {
                 let start = i;
                 while i < chars.len()
-                    && (chars[i].is_alphanumeric() || matches!(chars[i], '_' | '$'))
+                    && (crate::analysis::is_name_letter(chars[i]) || matches!(chars[i], '_' | '$'))
                 {
                     i += 1;
                 }
@@ -1654,10 +1654,10 @@ pub(crate) fn derived_boundary_operand_limitation(
     let is_identifier = |text: &str| {
         text.chars()
             .next()
-            .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_' || ch == '$')
+            .is_some_and(|ch| ch.is_alphabetic() || ch == '_' || ch == '$')
             && text
                 .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
+                .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$')
             && !matches!(text, "true" | "false" | "null" | "undefined")
     };
     let is_literal = |text: &str| {
@@ -1698,16 +1698,16 @@ pub(crate) fn derived_boundary_operand_limitation(
         let callee = initializer.get(..open)?;
         let args = initializer.get(open + 1..)?.strip_suffix(')')?;
         if callee.is_empty()
-            || !callee
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$' || ch == '.')
+            || !callee.chars().all(|ch| {
+                crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$' || ch == '.'
+            })
             || args.contains(['(', ')', '`'])
             || args.contains("...")
         {
             return None;
         }
         let mentions_parameter = args
-            .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '$'))
+            .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$'))
             .any(|token| owner.params.iter().any(|param| param == token));
         if mentions_parameter {
             return None;

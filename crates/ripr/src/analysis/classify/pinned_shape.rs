@@ -541,17 +541,17 @@ fn degenerate_input(call: &str) -> bool {
     let bytes = compact.as_bytes();
     bytes.iter().enumerate().any(|(at, &byte)| {
         byte == b'0'
-            && !bytes[..at]
-                .last()
-                .is_some_and(|prev| prev.is_ascii_alphanumeric() || matches!(prev, b'_' | b'.'))
-            && !bytes[at + 1..]
-                .first()
-                .is_some_and(|next| next.is_ascii_alphanumeric() || matches!(next, b'_' | b'.'))
+            && !bytes[..at].last().is_some_and(|prev| {
+                (prev.is_ascii_alphanumeric() || !prev.is_ascii()) || matches!(prev, b'_' | b'.')
+            })
+            && !bytes[at + 1..].first().is_some_and(|next| {
+                (next.is_ascii_alphanumeric() || !next.is_ascii()) || matches!(next, b'_' | b'.')
+            })
     })
 }
 
 fn contains_name(text: &str, name: &str) -> bool {
-    let boundary = |ch: char| !(ch.is_alphanumeric() || ch == '_');
+    let boundary = |ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_');
     text.match_indices(name).any(|(at, _)| {
         text[..at].chars().next_back().is_none_or(boundary)
             && text[at + name.len()..].chars().next().is_none_or(boundary)

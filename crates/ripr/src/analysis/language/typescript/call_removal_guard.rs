@@ -22,7 +22,7 @@ pub(crate) fn replaced_call_with_discard(new: &str, old: Option<&str>) -> bool {
             !name.is_empty()
                 && name
                     .chars()
-                    .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+                    .all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == '$')
         });
     is_discard
         && old.is_some_and(|old| {

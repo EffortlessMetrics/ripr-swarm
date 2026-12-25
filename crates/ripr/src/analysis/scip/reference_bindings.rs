@@ -350,7 +350,7 @@ fn unique_callee_span(source_line: &str, callee: &str) -> Option<(usize, usize)>
     let mut calls = masked.match_indices(callee).filter_map(|(start, _)| {
         let end = start + callee.len();
         let before = masked[..start].chars().next_back();
-        if before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+        if before.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
             || !is_call_suffix(masked[end..].trim_start())
         {
             return None;

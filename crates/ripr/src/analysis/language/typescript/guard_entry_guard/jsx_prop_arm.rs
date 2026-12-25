@@ -147,8 +147,8 @@ fn line_sits_in_owner_jsx(owner_source: &str, line_text: &str, source_type: Sour
     let (Some(at), None) = (found.next(), found.next()) else {
         return false;
     };
-    let owner_masked = ts_mask_literals_and_comments_for_source_type(owner_source, source_type);
-    let line_masked = ts_mask_literals_and_comments_for_source_type(line, source_type);
+    let owner_masked = byte_mask(owner_source, source_type);
+    let line_masked = byte_mask(line, source_type);
     if owner_masked.len() != owner_source.len() || line_masked.len() != line.len() {
         return false;
     }
@@ -177,7 +177,7 @@ impl Line {
         // JSX text keeps its spaces (`<b>a b</b>` renders them), so text
         // outside the containers is compared as written, past the indent.
         let text = text.trim();
-        let masked = ts_mask_literals_and_comments_for_source_type(text, source_type);
+        let masked = byte_mask(text, source_type);
         if masked.len() != text.len() {
             return None;
         }
@@ -217,7 +217,7 @@ impl Line {
 /// `cond ? a : b` split into its three parts, or `None` for anything with a
 /// nested or second top-level conditional, `?.`, `??`, or no `:`.
 fn conditional_parts(text: &str, source_type: SourceType) -> Option<(&str, &str, &str)> {
-    let masked = ts_mask_literals_and_comments_for_source_type(text, source_type);
+    let masked = byte_mask(text, source_type);
     if masked.len() != text.len() {
         return None;
     }
@@ -257,7 +257,7 @@ fn conditional_parts(text: &str, source_type: SourceType) -> Option<(&str, &str,
 /// binds `prop` by its own name with no default, and names `prop` exactly
 /// once after its parameter list (the condition itself).
 fn owner_binds_prop_plainly(owner_source: &str, prop: &str, source_type: SourceType) -> bool {
-    let masked = ts_mask_literals_and_comments_for_source_type(owner_source, source_type);
+    let masked = byte_mask(owner_source, source_type);
     if masked.len() != owner_source.len() {
         return false;
     }
@@ -387,7 +387,7 @@ fn rendered_prop_values(
     prop: &str,
     source_type: SourceType,
 ) -> Option<Vec<(String, Lit)>> {
-    let masked = ts_mask_literals_and_comments_for_source_type(body, source_type);
+    let masked = byte_mask(body, source_type);
     if masked.len() != body.len() {
         return None;
     }
@@ -608,3 +608,12 @@ fn word_count(text: &str, word: &str) -> usize {
 
 #[cfg(test)]
 mod tests;
+
+/// The shared mask with one space per masked byte, so its offsets index
+/// `text` past a masked letter such as `é`.
+fn byte_mask(text: &str, source_type: SourceType) -> String {
+    super::super::module_value_reads::byte_preserving_mask(
+        text,
+        &ts_mask_literals_and_comments_for_source_type(text, source_type),
+    )
+}

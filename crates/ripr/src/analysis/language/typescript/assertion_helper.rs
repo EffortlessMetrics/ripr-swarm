@@ -153,7 +153,7 @@ fn replacement(helper: &Helper<'_>, source: &str, at: usize) -> Option<(usize, u
     for (param, argument) in helper.params.iter().zip(&arguments) {
         let identifier = argument
             .chars()
-            .all(|c| c == '_' || c == '$' || c.is_ascii_alphanumeric())
+            .all(|c| c == '_' || c == '$' || crate::analysis::is_name_letter(c))
             && !argument.starts_with(|c: char| c.is_ascii_digit());
         let number = !argument.is_empty()
             && argument.chars().all(|c| c.is_ascii_digit())
@@ -208,7 +208,7 @@ fn free_identifiers(body: &str, params: &[String]) -> Vec<String> {
         word.clear();
     };
     for (at, c) in body.char_indices() {
-        if c == '_' || c == '$' || c.is_ascii_alphanumeric() {
+        if c == '_' || c == '$' || crate::analysis::is_name_letter(c) {
             word.push(c);
         } else {
             flush(&mut word, at, &mut names);
@@ -228,7 +228,9 @@ fn declaration_count(source: &str, name: &str) -> usize {
                 .iter()
                 .any(|keyword| {
                     before.strip_suffix(keyword).is_some_and(|rest| {
-                        !rest.ends_with(|c: char| c == '_' || c == '$' || c.is_ascii_alphanumeric())
+                        !rest.ends_with(|c: char| {
+                            c == '_' || c == '$' || crate::analysis::is_name_letter(c)
+                        })
                     })
                 })
         })

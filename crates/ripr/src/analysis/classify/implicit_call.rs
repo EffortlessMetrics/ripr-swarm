@@ -514,7 +514,10 @@ fn impl_self_type_is_unqualified(owner_id: &str) -> bool {
         .rsplit_once(" for ")
         .map_or(impl_body, |(_, ty)| ty);
     let bare = self_ty.trim_start_matches('&').trim();
-    !bare.is_empty() && bare.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+    !bare.is_empty()
+        && bare
+            .chars()
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 /// How the language reaches the owner without a call that names it.
@@ -622,7 +625,7 @@ fn trait_is_shadowed(
         .map(|file| {
             let masked = crate::analysis::extract::mask_comments_and_strings(&file.source);
             let tokens: Vec<&str> = masked
-                .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                 .filter(|token| !token.is_empty())
                 .collect();
             tokens
@@ -687,7 +690,8 @@ fn binary(code: &str, op: char) -> bool {
     code.match_indices(op).any(|(at, _)| {
         let before = code[..at].trim_end().chars().next_back();
         let after = code[at + 1..].chars().next();
-        before.is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '_' | ')' | ']'))
+        before
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || matches!(ch, '_' | ')' | ']'))
             && after != Some(op)
             && after != Some('=')
             && !code[..at].ends_with(op)
@@ -728,7 +732,7 @@ fn indexes(code: &str) -> bool {
         code[..at]
             .chars()
             .next_back()
-            .is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '_' | ')' | ']'))
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || matches!(ch, '_' | ')' | ']'))
     })
 }
 
@@ -750,7 +754,8 @@ fn not_operator(code: &str) -> bool {
     code.match_indices('!').any(|(at, _)| {
         let after = code[at + 1..].chars().next();
         let before = code[..at].chars().next_back();
-        after != Some('=') && !before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+        after != Some('=')
+            && !before.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
     })
 }
 
@@ -923,11 +928,9 @@ pub(in crate::analysis) fn operator_positions(
 
 /// Whether the nearest non-space character before `at` ends an operand.
 fn operand_char_before(code: &str, at: usize) -> bool {
-    code[..at]
-        .trim_end()
-        .chars()
-        .next_back()
-        .is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '_' | ')' | ']' | '}'))
+    code[..at].trim_end().chars().next_back().is_some_and(|ch| {
+        crate::analysis::is_name_letter(ch) || matches!(ch, '_' | ')' | ']' | '}')
+    })
 }
 
 /// The `Self` operand ending just before byte `end`.
@@ -937,7 +940,7 @@ fn operand_before(code: &str, end: usize, ty: &str) -> Operand {
     }
     let head = code[..end].trim_end();
     let token_start = head
-        .rfind(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '_' | '.')))
+        .rfind(|ch: char| !(crate::analysis::is_name_letter(ch) || matches!(ch, '_' | '.')))
         .map_or(0, |i| {
             i + head[i..].chars().next().map_or(1, char::len_utf8)
         });
@@ -987,7 +990,7 @@ fn operand_after(code: &str, start: usize, ty: &str) -> Operand {
     let rest = rest.strip_prefix('&').map_or(rest, str::trim_start);
     let rest = rest.strip_prefix("mut ").map_or(rest, str::trim_start);
     let path_len = rest
-        .find(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '_' | ':' | '.')))
+        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || matches!(ch, '_' | ':' | '.')))
         .unwrap_or(rest.len());
     let path = &rest[..path_len];
     if is_literal_token(path) {
@@ -1124,7 +1127,7 @@ pub(in crate::analysis) fn result_is_used(code: &str, at: usize) -> bool {
         .strip_prefix("mut ")
         .map_or(pattern, str::trim_start);
     let len = pattern
-        .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .unwrap_or(pattern.len());
     let name = &pattern[..len];
     // `let Money(v) = ..` and `let P { x } = ..` bind names after the head.
@@ -1205,7 +1208,7 @@ fn calls_any_method(code: &str) -> bool {
     code.match_indices('.').any(|(dot, _)| {
         let rest = &code[dot + 1..];
         let len = rest
-            .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             .unwrap_or(rest.len());
         len > 0
             && !rest.starts_with(|ch: char| ch.is_ascii_digit())
@@ -1233,7 +1236,7 @@ fn ident_before(code: &str, end: usize) -> Option<&str> {
     let start = head
         .char_indices()
         .rev()
-        .find(|(_, ch)| !(ch.is_alphanumeric() || *ch == '_'))
+        .find(|(_, ch)| !(crate::analysis::is_name_letter(ch) || *ch == '_'))
         .map_or(0, |(i, ch)| i + ch.len_utf8());
     let name = &head[start..];
     let preceded_by_dot = head[..start].trim_end().ends_with('.');
@@ -1474,7 +1477,7 @@ const NEGATION_HEADS: &[&str] = &[
 ];
 
 fn is_word_char(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_'
+    crate::analysis::is_name_letter(ch) || ch == '_'
 }
 
 /// Macros of `std`/`core` that expand to expressions or diagnostics, never to
@@ -2112,7 +2115,7 @@ fn masked_text(node: &ra_ap_syntax::SyntaxNode) -> String {
 }
 
 fn words_of(text: &str) -> Vec<&str> {
-    text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+    text.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .filter(|word| !word.is_empty())
         .collect()
 }
@@ -2241,7 +2244,7 @@ fn plain_name(name: &str) -> String {
 /// through that name may then name a different type (`use crate::other::Money;
 /// Money::add(..)`), so no path call of it is attributed to this impl.
 fn rebinds_type_name(code: &str, self_type: &str) -> bool {
-    let word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let whole =
         |at: usize, len: usize| !code[..at].ends_with(word) && !code[at + len..].starts_with(word);
     let imports = code.match_indices("use").any(|(at, _)| {
@@ -2273,7 +2276,7 @@ fn rebinds_type_name(code: &str, self_type: &str) -> bool {
 /// text inside `stringify!` (never evaluated) are not a call of this impl and
 /// leave the test syntax-only (#10551).
 fn calls_by_type_path(code: &str, name: &str, owner: &TypePathOwner) -> bool {
-    let word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let self_type = owner.self_type.as_str();
     if rebinds_type_name(code, self_type) {
         return false;

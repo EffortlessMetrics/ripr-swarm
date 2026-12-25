@@ -790,9 +790,9 @@ fn ident_end(bytes: &[u8], start: usize) -> usize {
 }
 
 fn is_ident_start(byte: u8) -> bool {
-    byte.is_ascii_alphabetic() || byte == b'_'
+    (byte.is_ascii_alphabetic() || !byte.is_ascii()) || byte == b'_'
 }
 
 fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }

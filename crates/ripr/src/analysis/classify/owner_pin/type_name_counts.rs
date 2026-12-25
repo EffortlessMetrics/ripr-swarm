@@ -123,7 +123,7 @@ pub(super) fn declared_type_names(masked: &str) -> Vec<&str> {
 fn declared_name(masked: &str, after_keyword: usize) -> Option<&str> {
     let rest = masked.get(after_keyword..)?.trim_start();
     let end = rest
-        .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .unwrap_or(rest.len());
     if end > 0 {
         Some(&rest[..end])
@@ -178,7 +178,7 @@ fn heads_associated_items(header: &str) -> bool {
             continue;
         }
         let end = rest
-            .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+            .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             .unwrap_or(rest.len());
         let (word, after) = rest.split_at(end);
         match word {
@@ -231,7 +231,7 @@ fn heads_opaque_macro_call(header: &str) -> bool {
     // `macro_rules! name {`: the definition's own name follows the `!`.
     let name_start = header
         .char_indices()
-        .rfind(|&(_, ch)| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .rfind(|&(_, ch)| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .map_or(0, |(index, ch)| index + ch.len_utf8());
     let before_name = header.get(..name_start).unwrap_or("").trim_end();
     match before_name.strip_suffix('!') {
@@ -241,7 +241,7 @@ fn heads_opaque_macro_call(header: &str) -> bool {
 }
 
 fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
 #[cfg(test)]

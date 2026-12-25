@@ -448,7 +448,9 @@ fn generated_owner_row(related: &[RelatedTest]) -> Option<&RelatedTest> {
 fn is_ident(text: &str) -> bool {
     !text.is_empty()
         && !text.starts_with(|ch: char| ch.is_ascii_digit())
-        && text.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+        && text
+            .chars()
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 /// Whether the owner-name mentions inside `oracle_text`, as it appears in the
@@ -969,7 +971,7 @@ fn body_has_no_owner_item_syntax(source: &str, name: &str) -> bool {
     if identifier_offsets(source, "fn").any(|at| {
         !source[at + "fn".len()..]
             .trim_start()
-            .starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
+            .starts_with(|ch: char| ch.is_alphabetic() || ch == '_')
     }) {
         return false;
     }

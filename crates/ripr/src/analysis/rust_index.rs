@@ -574,7 +574,7 @@ fn wraps_argument(prefix: &str, inner_is_err: bool) -> bool {
         && !path.starts_with(|c: char| c.is_ascii_digit())
         && path
             .chars()
-            .all(|c| c.is_alphanumeric() || c == '_' || c == ':');
+            .all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == ':');
     let name = path.rsplit("::").next().unwrap_or(path);
     let builds_error = path
         .split("::")
@@ -728,7 +728,7 @@ fn keeps_error(chain: &str) -> bool {
                     .get(at + 1..)
                     .unwrap_or_default()
                     .chars()
-                    .take_while(|c| c.is_alphanumeric() || *c == '_')
+                    .take_while(|c| crate::analysis::is_name_letter(c) || *c == '_')
                     .collect();
                 if !KEEPS.contains(&name.as_str()) {
                     return false;
@@ -795,7 +795,7 @@ fn err_call_opening(prefix: &str) -> Option<usize> {
         _ => callee,
     };
     let named_err = callee
-        .rsplit(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .rsplit(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
         .next()
         .is_some_and(|name| name == "Err");
     (opening > 0 && named_err).then_some(opening)
@@ -1030,7 +1030,7 @@ pub(crate) fn source_may_hold_rust_tests(source: &str) -> bool {
 /// Conservative token check. A mention may withhold first-test guidance,
 /// but never establishes a runnable test or credits a test with reach.
 pub(crate) fn mentions_rust_test_marker(text: &str) -> bool {
-    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+    text.split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
         .any(|token| {
             token == "test"
                 || token.starts_with("test_")

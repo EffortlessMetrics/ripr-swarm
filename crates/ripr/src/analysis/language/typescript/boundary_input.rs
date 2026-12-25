@@ -363,7 +363,7 @@ fn line_tokens(line: &str) -> Vec<String> {
         }
         let word_len = rest
             .char_indices()
-            .find(|(_, ch)| !(ch.is_alphanumeric() || *ch == '_' || *ch == '$'))
+            .find(|(_, ch)| !(crate::analysis::is_name_letter(ch) || *ch == '_' || *ch == '$'))
             .map_or(rest.len(), |(at, _)| at);
         let len = if word_len > 0 {
             word_len
@@ -514,8 +514,9 @@ fn slashes_are_plain_division(line: &str) -> bool {
             let before = line[..at].trim_end();
             match before.chars().next_back() {
                 Some(')' | ']') => true,
-                Some(ch) if ch.is_alphanumeric() || ch == '_' || ch == '$' => {
-                    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+                Some(ch) if crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$' => {
+                    let is_word =
+                        |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
                     // `rfind` yields the separator's start byte; step over its
                     // whole UTF-8 width so a multibyte separator (`€`, `…`)
                     // cannot split a character.
@@ -536,10 +537,10 @@ fn slashes_are_plain_division(line: &str) -> bool {
 /// or `const|let|var NAME =`.
 fn statement_opens_with_comparison(prefix: &[&str]) -> bool {
     let is_name = |word: &str| {
-        word.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_' || ch == '$')
+        word.starts_with(|ch: char| ch.is_alphabetic() || ch == '_' || ch == '$')
             && word
                 .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
+                .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$')
     };
     match prefix {
         ["if", "("] | ["return"] => true,

@@ -552,11 +552,11 @@ const CALL_LIKE_KEYWORDS: [&str; 10] = [
 const MOCK_FACTORIES: [&str; 2] = ["jest.fn", "vi.fn"];
 
 fn is_identifier_start(c: char) -> bool {
-    c.is_ascii_alphabetic() || c == '_' || c == '$'
+    c.is_alphabetic() || c == '_' || c == '$'
 }
 
 pub(super) fn is_identifier_part(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_' || c == '$'
+    crate::analysis::is_name_letter(c) || c == '_' || c == '$'
 }
 
 /// `const send = jest.fn()` (or `let`, `var`, `vi.fn`, a type argument).

@@ -2702,7 +2702,7 @@ fn body_import_may_rebind(masked: &str, line: usize, name: &str) -> bool {
             text.split(';')
                 .filter_map(|statement| statement.rsplit_once("use "))
                 .any(|(_, tree)| {
-                    tree.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                    tree.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                         .any(|word| word == name)
                 })
         })
@@ -2717,7 +2717,9 @@ fn body_import_may_rebind(masked: &str, line: usize, name: &str) -> bool {
 fn body_declares_value_item(body: &str, name: &str) -> bool {
     let masked = crate::analysis::extract::mask_comments_and_strings(body);
     let mut words = masked
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '#' || ch == ':'))
+        .split(|ch: char| {
+            !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '#' || ch == ':')
+        })
         .filter(|word| !word.is_empty())
         .peekable();
     while let Some(word) = words.next() {
@@ -3058,7 +3060,7 @@ pub(in crate::analysis::test_grip_evidence) fn direct_function_import_aliases(
 
 fn segment_declares_module(segment: &str) -> bool {
     segment
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .any(|token| token == "mod")
 }
 
@@ -3879,11 +3881,11 @@ pub(in crate::analysis::test_grip_evidence) fn direct_receiver_method_prefix_is_
     !receiver.is_empty()
         && receiver
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         && receiver
             .chars()
             .next()
-            .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+            .is_some_and(|ch| ch.is_alphabetic() || ch == '_')
 }
 
 pub(in crate::analysis::test_grip_evidence) fn direct_receiver_method_condition_receiver(
@@ -3902,7 +3904,7 @@ pub(in crate::analysis::test_grip_evidence) fn direct_receiver_method_condition_
 pub(in crate::analysis::test_grip_evidence) fn trailing_rust_identifier(text: &str) -> String {
     text.chars()
         .rev()
-        .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+        .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
         .collect::<String>()
         .chars()
         .rev()
@@ -3926,7 +3928,7 @@ fn every_named_call_is_type_parameter_qualified(
 ) -> bool {
     let masked = crate::analysis::extract::mask_comments_and_strings(body);
     let header = format!("fn {function_name}");
-    let word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     // Match the declaration on identifier boundaries so `fn route_more<..>`
     // is not read as `fn route`.
     let Some(at) = masked.match_indices(&header).map(|(at, _)| at).find(|at| {
@@ -3979,7 +3981,7 @@ pub(in crate::analysis::test_grip_evidence) fn call_text_contains_named_call(
             return false;
         }
         let before = text[..start].chars().next_back();
-        if before.is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
+        if before.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_') {
             return false;
         }
         let after = &text[start + name.len()..];
@@ -4073,7 +4075,7 @@ pub(in crate::analysis::test_grip_evidence) fn direct_delegate_post_owner_method
     let cleaned = strip_comments_and_strings(text);
     cleaned.match_indices(owner_name).any(|(start, _)| {
         let before = cleaned[..start].chars().next_back();
-        if before.is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
+        if before.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_') {
             return false;
         }
         let after_name = &cleaned[start + owner_name.len()..];
@@ -4105,7 +4107,7 @@ pub(in crate::analysis::test_grip_evidence) fn direct_delegate_std_identity_call
             return false;
         }
         let before_owner = cleaned[..start].chars().next_back();
-        if before_owner.is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_') {
+        if before_owner.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_') {
             return false;
         }
         cleaned[start + owner_name.len()..]
@@ -4162,7 +4164,7 @@ pub(in crate::analysis::test_grip_evidence) fn owner_token_is_specific_enough(
 }
 
 pub(in crate::analysis::test_grip_evidence) fn is_helper_token_boundary(ch: Option<char>) -> bool {
-    ch.is_none_or(|ch| ch == '_' || !ch.is_alphanumeric())
+    ch.is_none_or(|ch| ch == '_' || !crate::analysis::is_name_letter(ch))
 }
 
 pub(in crate::analysis::test_grip_evidence) fn common_helper_owner_calls(
@@ -4394,7 +4396,7 @@ pub(in crate::analysis::test_grip_evidence) fn code_contains_qualified_helper_ca
 }
 
 pub(in crate::analysis::test_grip_evidence) fn is_rust_path_identifier_char(ch: char) -> bool {
-    ch == '_' || ch == ':' || ch.is_ascii_alphanumeric()
+    ch == '_' || ch == ':' || crate::analysis::is_name_letter(ch)
 }
 
 pub(in crate::analysis::test_grip_evidence) fn helper_owner_call_names_from_unique_helpers(
@@ -4455,9 +4457,9 @@ pub(in crate::analysis::test_grip_evidence) fn ambiguous_owner_call_names_from_p
 fn call_text_contains_unqualified_named_call(text: &str, name: &str) -> bool {
     text.match_indices(name).any(|(start, _)| {
         let before = text[..start].chars().next_back();
-        if before
-            .is_some_and(|ch| ch == ':' || ch == '.' || ch.is_ascii_alphanumeric() || ch == '_')
-        {
+        if before.is_some_and(|ch| {
+            ch == ':' || ch == '.' || crate::analysis::is_name_letter(ch) || ch == '_'
+        }) {
             return false;
         }
         text[start + name.len()..].trim_start().starts_with('(')

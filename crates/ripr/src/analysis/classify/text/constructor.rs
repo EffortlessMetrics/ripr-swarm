@@ -162,7 +162,7 @@ fn token_boundary_before(text: &str, index: usize) -> bool {
         || !text[..index]
             .chars()
             .next_back()
-            .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 fn constructor_path_before_open(text: &str, open: usize) -> Option<String> {
@@ -271,7 +271,7 @@ fn is_error_constructor_path(path: &str) -> bool {
 }
 
 fn is_rust_path_char(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || ch == '_' || ch == ':'
+    crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':'
 }
 
 fn string_literals(text: &str) -> Vec<String> {

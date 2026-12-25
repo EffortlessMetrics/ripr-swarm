@@ -193,7 +193,7 @@ fn uses_only_imports_and_globals(
     masked: &str,
     is_import: &dyn Fn(&str) -> bool,
 ) -> bool {
-    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let is_word = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
     let mut rest_at = 0;
     while let Some(found) = masked[rest_at..].find(is_word) {
         let start = rest_at + found;
@@ -395,7 +395,7 @@ fn has_top_level_comma(arguments: &str) -> bool {
 fn names_word(text: &str, word: &str) -> bool {
     !word.is_empty()
         && text
-            .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+            .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == '$'))
             .any(|token| token == word)
 }
 
@@ -403,7 +403,7 @@ fn names_word(text: &str, word: &str) -> bool {
 /// name: no `.` (or `?.`) before it, ignoring whitespace. A spread
 /// (`...word`) is a bare reference.
 fn names_bare_word(text: &str, word: &str) -> bool {
-    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let is_word = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
     !word.is_empty()
         && text.match_indices(word).any(|(start, _)| {
             let end = start + word.len();
@@ -421,7 +421,7 @@ fn is_plain_identifier(text: &str) -> bool {
         .is_some_and(|c| c.is_alphabetic() || c == '_' || c == '$')
         && text
             .chars()
-            .all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+            .all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == '$')
 }
 
 struct LocalBinding<'a> {
@@ -514,10 +514,9 @@ fn names_bracket_key(observed: &str, word: &str) -> bool {
             observed.match_indices(&key).any(|(start, _)| {
                 // A member access follows a receiver (`lib[...]`, `f()[...]`),
                 // not an operator or `(`: `other(['parse'])` is data.
-                observed[..start]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | ')' | ']'))
+                observed[..start].chars().next_back().is_some_and(|c| {
+                    crate::analysis::is_name_letter(c) || matches!(c, '_' | '$' | ')' | ']')
+                })
             })
         })
 }

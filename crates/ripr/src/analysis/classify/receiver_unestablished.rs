@@ -202,7 +202,7 @@ fn forwarded_macro_resolves_owner(
 }
 
 fn is_ident_char(character: char) -> bool {
-    character.is_alphanumeric() || character == '_'
+    crate::analysis::is_name_letter(character) || character == '_'
 }
 
 /// Whether `word` appears in `text` as a whole identifier.

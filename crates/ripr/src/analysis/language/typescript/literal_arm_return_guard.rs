@@ -297,7 +297,7 @@ fn mentions_constant(text: &str, constant: &ArmConstant) -> bool {
             .iter()
             .any(|quote| text.contains(&format!("{quote}{inner}{quote}"))),
         ArmConstant::Number(_) | ArmConstant::Boolean(_) | ArmConstant::Null => text
-            .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '$')))
+            .split(|c: char| !(crate::analysis::is_name_letter(c) || matches!(c, '.' | '_' | '$')))
             .filter_map(scalar_constant)
             .any(|token| token == *constant),
         ArmConstant::Undefined | ArmConstant::Member(_) => false,

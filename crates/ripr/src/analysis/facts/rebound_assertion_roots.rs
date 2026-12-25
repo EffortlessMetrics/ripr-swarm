@@ -76,7 +76,11 @@ fn qualified_root(text: &str) -> Option<&'static str> {
     let root = root.trim();
     let leaf_end = rest.find('!')?;
     let leaf = rest[..leaf_end].trim();
-    if leaf.is_empty() || !leaf.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+    if leaf.is_empty()
+        || !leaf
+            .chars()
+            .all(|c| crate::analysis::is_name_letter(c) || c == '_')
+    {
         return None;
     }
     ["std", "core"].into_iter().find(|known| *known == root)

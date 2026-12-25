@@ -527,7 +527,7 @@ fn numeric_literals(text: &str) -> Vec<f64> {
     };
     let mut previous_word = false;
     for c in text.chars().chain(std::iter::once(' ')) {
-        let word = c == '_' || c == '$' || c.is_alphanumeric();
+        let word = c == '_' || c == '$' || crate::analysis::is_name_letter(c);
         if (c.is_ascii_digit() || (c == '.' && !token.is_empty()))
             && (!token.is_empty() || !previous_word)
         {
@@ -734,7 +734,7 @@ fn same_type(a: &Val, b: &Val) -> bool {
 pub(crate) fn conversion_globals_unshadowed(source: &str) -> bool {
     let masked = ts_mask_literals_and_comments(source);
     let bytes = masked.as_bytes();
-    let word = |ch: u8| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'$');
+    let word = |ch: u8| (ch.is_ascii_alphanumeric() || !ch.is_ascii()) || matches!(ch, b'_' | b'$');
     let mut index = 0;
     while index < bytes.len() {
         if !word(bytes[index]) {
@@ -763,7 +763,7 @@ pub(crate) fn conversion_globals_unshadowed(source: &str) -> bool {
             continue;
         }
         let previous_word = before
-            .rsplit(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+            .rsplit(|c: char| !(crate::analysis::is_name_letter(c) || matches!(c, '_' | '$')))
             .next()
             .unwrap_or("");
         if matches!(

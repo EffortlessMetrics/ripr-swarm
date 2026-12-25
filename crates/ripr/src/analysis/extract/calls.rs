@@ -148,7 +148,7 @@ pub(crate) fn runs_its_arguments(attribute: &str) -> bool {
     let inner = attribute.trim_start_matches('#').trim_start();
     let inner = inner.strip_prefix('[').unwrap_or(inner).trim_start();
     let path_end = inner
-        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == ':'))
+        .find(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == ':'))
         .unwrap_or(inner.len());
     let name = inner[..path_end].rsplit("::").next().unwrap_or_default();
     matches!(
@@ -211,14 +211,14 @@ pub(crate) fn attribute_ranges(masked: &str) -> Vec<std::ops::Range<usize>> {
 
 fn is_call_name_char(ch: char) -> bool {
     if ch.is_ascii() {
-        ch.is_ascii_alphanumeric() || ch == '_'
+        crate::analysis::is_name_letter(ch) || ch == '_'
     } else {
         !ch.is_whitespace() && !matches!(ch, '\u{200e}' | '\u{200f}')
     }
 }
 
-fn is_ascii_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+fn is_name_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || !byte.is_ascii() || byte == b'_'
 }
 
 fn skip_ascii_whitespace(source: &str, start: usize) -> usize {
@@ -246,14 +246,11 @@ fn macro_rules_definition_opens_delimiter(
     let Some(&first) = bytes.get(cursor) else {
         return false;
     };
-    if !(first.is_ascii_alphabetic() || first == b'_') {
+    if !((first.is_ascii_alphabetic() || !first.is_ascii()) || first == b'_') {
         return false;
     }
     cursor += 1;
-    while bytes
-        .get(cursor)
-        .is_some_and(|byte| is_ascii_ident_byte(*byte))
-    {
+    while bytes.get(cursor).is_some_and(|byte| is_name_byte(*byte)) {
         cursor += 1;
     }
     skip_ascii_whitespace(before_delimiter, cursor) == before_delimiter.len()

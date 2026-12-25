@@ -146,7 +146,7 @@ fn pinned_object_text(object: &ObjectExpression<'_>, source: &str) -> String {
                 && key != "__proto__"
                 && key
                     .chars()
-                    .all(|ch| ch == '_' || ch == '$' || ch.is_ascii_alphanumeric())
+                    .all(|ch| ch == '_' || ch == '$' || crate::analysis::is_name_letter(ch))
         });
         let Some(key) = key else {
             pinned.clear();

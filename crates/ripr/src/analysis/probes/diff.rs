@@ -1548,7 +1548,7 @@ fn bare_literal_body(text: &str) -> Option<&str> {
             .next()
             .is_some_and(|first| first.is_ascii_digit())
         && digits.chars().all(|character| {
-            character.is_ascii_alphanumeric() || character == '_' || character == '.'
+            crate::analysis::is_name_letter(character) || character == '_' || character == '.'
         });
     numeric.then_some(body)
 }
@@ -1940,10 +1940,9 @@ fn canonical_integer_literals(text: &str) -> String {
     let mut at = 0;
     while at < bytes.len() {
         let byte = bytes[at];
-        let free_start = text[..at]
-            .chars()
-            .next_back()
-            .is_none_or(|prev| !(prev.is_alphanumeric() || matches!(prev, '_' | '.')));
+        let free_start = text[..at].chars().next_back().is_none_or(|prev| {
+            !(crate::analysis::is_name_letter(prev) || matches!(prev, '_' | '.'))
+        });
         if !(byte.is_ascii_digit() && free_start) {
             let ch = text[at..].chars().next().unwrap_or(' ');
             out.push(ch);
@@ -1972,7 +1971,7 @@ fn canonical_integer_literals(text: &str) -> String {
             .copied()
             .unwrap_or("");
         let after = rest[suffix.len()..].chars().next();
-        let boundary = after.is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_'))
+        let boundary = after.is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             && !(rest.starts_with('.') && rest[1..].starts_with(|ch: char| ch.is_ascii_digit()));
         let value = u128::from_str_radix(&digits, radix).ok();
         match value {
@@ -2291,7 +2290,7 @@ fn use_continuation_lines(source: &str) -> std::collections::BTreeSet<usize> {
                         break 'scan Some(text[offset + 1..].trim().is_empty());
                     }
                     ':' | ',' | '*' | '_' | '#' | '$' => {}
-                    ch if ch.is_alphanumeric() || ch.is_whitespace() => {}
+                    ch if crate::analysis::is_name_letter(ch) || ch.is_whitespace() => {}
                     _ => break 'scan None,
                 }
             }
@@ -2531,7 +2530,8 @@ fn custom_macro_lines(source: &str) -> std::collections::BTreeSet<usize> {
                 let start = skip_rust_whitespace(&masked, after + 1);
                 let mut end = start;
                 while end < bytes.len()
-                    && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
+                    && ((bytes[end].is_ascii_alphanumeric() || !bytes[end].is_ascii())
+                        || bytes[end] == b'_')
                 {
                     end += 1;
                 }
@@ -2551,12 +2551,14 @@ fn custom_macro_lines(source: &str) -> std::collections::BTreeSet<usize> {
     let mut at = 0usize;
     while at < bytes.len() {
         let byte = bytes[at];
-        if !(byte.is_ascii_alphabetic() || byte == b'_') {
+        if !((byte.is_ascii_alphabetic() || !byte.is_ascii()) || byte == b'_') {
             at += 1;
             continue;
         }
         let start = at;
-        while at < bytes.len() && (bytes[at].is_ascii_alphanumeric() || bytes[at] == b'_') {
+        while at < bytes.len()
+            && ((bytes[at].is_ascii_alphanumeric() || !bytes[at].is_ascii()) || bytes[at] == b'_')
+        {
             at += 1;
         }
         let name = &masked[start..at];
@@ -2747,10 +2749,9 @@ fn neutral_spelling(line: &str) -> String {
                 while let Some(at) = rest.find(&from) {
                     // Only a free-standing path: a longer path or identifier
                     // ending in `core`/`std` resolves differently.
-                    let free = rest[..at]
-                        .chars()
-                        .next_back()
-                        .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_' || ch == ':'));
+                    let free = rest[..at].chars().next_back().is_none_or(|ch| {
+                        !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':')
+                    });
                     rewritten.push_str(&rest[..at]);
                     rewritten.push_str(if free { &to } else { &from });
                     rest = &rest[at + from.len()..];
@@ -3119,7 +3120,8 @@ fn helper_call_open_paren_index(call: &str, helper: &str) -> Option<usize> {
     while let Some(rel) = call[search_from..].find(&suffix) {
         let start = search_from + rel;
         let valid_callee = start == 0
-            || (!call.as_bytes()[start - 1].is_ascii_alphanumeric()
+            || (call.as_bytes()[start - 1].is_ascii()
+                && !call.as_bytes()[start - 1].is_ascii_alphanumeric()
                 && call.as_bytes()[start - 1] != b'_');
         if valid_callee {
             return Some(start + helper.len());
@@ -3158,7 +3160,7 @@ fn expression_significant_literals(expression: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut token = String::new();
     for character in masked.chars() {
-        if character.is_ascii_alphanumeric() || character == '_' || character == '.' {
+        if crate::analysis::is_name_letter(character) || character == '_' || character == '.' {
             token.push(character);
         } else {
             push_literal_token(&token, &mut out);
@@ -3196,10 +3198,9 @@ fn declares_fn_named(text: &str, name: &str) -> bool {
         keyword_starts
             && rest.len() != declared.len()
             && declared.starts_with(name)
-            && !declared[name.len()..]
-                .bytes()
-                .next()
-                .is_some_and(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            && !declared[name.len()..].bytes().next().is_some_and(|byte| {
+                (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
+            })
     })
 }
 
@@ -3859,7 +3860,7 @@ fn added_run_start(
 /// line, so they are operands of one comparison (#14132).
 fn bindings_share_a_comparison(predicate_line: &str, first: &str, second: &str) -> bool {
     let names = |term: &str, name: &str| {
-        term.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        term.split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
             .any(|word| word == name)
     };
     // Comment and string text is not an operand: `a < lo && c < hi { // a`.
@@ -4000,10 +4001,13 @@ fn has_unpaired_quote_literal(text: &str) -> bool {
             *byte == b'r'
                 && matches!(bytes.get(offset + 1), Some(b'"' | b'#'))
                 && (offset == 0
-                    || !(bytes[offset - 1].is_ascii_alphanumeric() || bytes[offset - 1] == b'_')
+                    || !((bytes[offset - 1].is_ascii_alphanumeric()
+                        || !bytes[offset - 1].is_ascii())
+                        || bytes[offset - 1] == b'_')
                     || (matches!(bytes[offset - 1], b'b' | b'c')
                         && (offset == 1
-                            || !(bytes[offset - 2].is_ascii_alphanumeric()
+                            || !((bytes[offset - 2].is_ascii_alphanumeric()
+                                || !bytes[offset - 2].is_ascii())
                                 || bytes[offset - 2] == b'_'))))
         })
 }
@@ -4079,10 +4083,9 @@ pub(crate) fn same_connectives(after: &str, before: &str) -> bool {
             // (#7943 review).
             let ends_with_word = |word: &str| {
                 before.strip_suffix(word).is_some_and(|head| {
-                    !head
-                        .chars()
-                        .next_back()
-                        .is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == '#')
+                    !head.chars().next_back().is_some_and(|ch| {
+                        crate::analysis::is_name_letter(ch) || ch == '_' || ch == '#'
+                    })
                 })
             };
             before.is_empty()

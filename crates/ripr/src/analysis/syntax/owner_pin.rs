@@ -9452,7 +9452,7 @@ fn is_identifier(text: &str) -> bool {
     chars
         .next()
         .is_some_and(|first| first.is_alphabetic() || first == '_')
-        && chars.all(|ch| ch.is_alphanumeric() || ch == '_')
+        && chars.all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 /// Whether an rstest attribute on `test` leaves each generated test running
@@ -10667,7 +10667,7 @@ fn cfg_if_macro_use_modules(tree: &ast::TokenTree) -> Option<Vec<(TextSize, Stri
                     .text()
                     .trim_start_matches("r#")
                     .chars()
-                    .all(|c| c.is_alphanumeric() || c == '_')
+                    .all(|c| crate::analysis::is_name_letter(c) || c == '_')
             {
                 return None;
             }
@@ -11221,7 +11221,9 @@ pub(crate) fn dereferenced_identifier(argument: &str) -> &str {
         Some(rest)
             if !rest.is_empty()
                 && !rest.starts_with(|ch: char| ch.is_ascii_digit())
-                && rest.chars().all(|ch| ch.is_alphanumeric() || ch == '_') =>
+                && rest
+                    .chars()
+                    .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_') =>
         {
             rest
         }
@@ -12741,7 +12743,7 @@ fn std_thread_item(path: &ast::PathExpr, function: &ast::Fn) -> Option<String> {
     };
     if !item
         .chars()
-        .all(|character| character.is_alphanumeric() || character == '_')
+        .all(|character| crate::analysis::is_name_letter(character) || character == '_')
     {
         return None;
     }

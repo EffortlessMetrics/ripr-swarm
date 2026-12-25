@@ -219,24 +219,44 @@ pub(crate) fn enclosing_conditions(
     let index = changed_line
         .checked_sub(start_line)
         .filter(|at| lines.get(*at).is_some_and(|line| line.trim() == wanted))?;
-    let line_start: usize = lines[..index].iter().map(|line| line.len() + 1).sum();
+    let line_start: usize = lines[..index]
+        .iter()
+        .map(|line| line.chars().count() + 1)
+        .sum();
 
     if body_declares_methods(owner_source) {
         return None;
     }
     let masked = ts_mask_literals_and_comments(owner_source);
-    let original: Vec<char> = owner_source.chars().collect();
+    let mut original: Vec<char> = owner_source.chars().collect();
     let masked_chars: Vec<char> = masked.chars().collect();
     if original.len() != masked_chars.len() {
         return None;
     }
-    // Character offset of the changed line's start. Lines were split on
-    // `\n` (a `\r` stays in the line), so byte math matches char math only
-    // for ASCII; any other text is refused.
-    if !owner_source.is_ascii() {
+    // The scan counts characters. The condition readers below also slice the
+    // original text at offsets of the mask, which writes one space for each
+    // character of a comment or literal, so those characters must be one byte
+    // wide: a comment's text is dropped, a non-ASCII literal is refused.
+    if !owner_source.is_ascii()
+        && let Some(code) = super::committed_snapshot::blank_comments(owner_source)
+    {
+        for (slot, kept) in original.iter_mut().zip(code.chars()) {
+            if kept == ' ' && !slot.is_ascii() {
+                *slot = ' ';
+            }
+        }
+    }
+    if original
+        .iter()
+        .zip(&masked_chars)
+        .any(|(ch, kept)| ch.len_utf8() != kept.len_utf8())
+    {
         return None;
     }
     let target = line_start.min(original.len());
+    // An entry prefix is read back from the source text, by byte.
+    let byte_offsets: Vec<usize> = owner_source.char_indices().map(|(at, _)| at).collect();
+    let byte_offset = |at: usize| byte_offsets.get(at).copied().unwrap_or(owner_source.len());
 
     let mut stack: Vec<Block> = Vec::new();
     // Conditions a following `else` arm inherits from the block just closed.
@@ -277,7 +297,7 @@ pub(crate) fn enclosing_conditions(
                     chain.take().unwrap_or_default(),
                     body_start
                         .filter(|_| stack.len() == 1)
-                        .map(|start| start..segment_start),
+                        .map(|start| byte_offset(start)..byte_offset(segment_start)),
                 );
                 let exit = prior_exits.arm(&stack, &header, &next_chain);
                 closing_conditions.push(next_chain);
@@ -661,7 +681,7 @@ fn unlabeled_head<'a>(masked: &'a str, original: &'a str) -> (&'a str, &'a str) 
     }
     let name_len = masked
         .bytes()
-        .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'$')
+        .take_while(|b| (b.is_ascii_alphanumeric() || !b.is_ascii()) || *b == b'_' || *b == b'$')
         .count();
     if name_len == 0 {
         return (masked, original);
@@ -863,7 +883,7 @@ fn for_of_parameter(masked_head: &str) -> Option<&str> {
 }
 
 fn is_identifier_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_' || c == '$'
+    crate::analysis::is_name_letter(c) || c == '_' || c == '$'
 }
 
 /// Remove `//` and `/* */` comments (outside quotes) from condition text.
@@ -1142,9 +1162,8 @@ pub(crate) struct ParameterShapes {
 }
 
 pub(crate) fn parameter_shapes(owner_source: &str) -> Option<ParameterShapes> {
-    let masked = ts_mask_literals_and_comments(owner_source);
-    // The masked text lines up byte for byte with the source only when no
-    // multi-byte character was replaced.
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(owner_source);
+    // Offsets found in the mask are read from the source below.
     if masked.len() != owner_source.len() {
         return None;
     }
@@ -2097,7 +2116,7 @@ pub(crate) fn early_exits_before(
     let index = changed_line
         .checked_sub(start_line)
         .filter(|at| lines.get(*at).is_some_and(|line| line.trim() == wanted))?;
-    let masked = ts_mask_literals_and_comments(owner_source);
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(owner_source);
     let masked_lines: Vec<&str> = masked.lines().collect();
     if masked_lines.len() != lines.len() {
         return None;
@@ -2124,8 +2143,9 @@ pub(crate) fn early_exits_before(
         if count == 0 {
             continue;
         }
-        // The readers below index bytes; a lone CR or non-ASCII text is refused.
-        if count > 1 || owner_source.contains('\r') || !owner_source.is_ascii() {
+        // The readers below index bytes, so a lone CR or a non-ASCII literal
+        // or comment on the line is refused.
+        if count > 1 || owner_source.contains('\r') || masked_line.len() != lines[at].len() {
             return None;
         }
         if let Some(condition) = inline_if_exit(masked_line, lines[at]) {
@@ -2297,7 +2317,7 @@ pub(crate) fn owner_reference_count(masked: &str, name: &str) -> usize {
 /// or `return`). A shorthand `{ name }`, a ternary arm, a typed callback
 /// parameter and a block label are left as they are.
 pub(crate) fn blank_object_keys(masked: &str, name: &str) -> String {
-    if name.is_empty() || !masked.is_ascii() || !name.is_ascii() {
+    if name.is_empty() {
         return masked.to_string();
     }
     let mut blanked = masked.as_bytes().to_vec();
@@ -2326,7 +2346,7 @@ pub(crate) fn blank_object_keys(masked: &str, name: &str) -> String {
 /// a longer chain (`a.item.price`) and optional chaining are left as they
 /// are.
 pub(crate) fn blank_parameter_members(masked: &str, name: &str, params: &[&str]) -> String {
-    if name.is_empty() || !masked.is_ascii() || !name.is_ascii() {
+    if name.is_empty() {
         return masked.to_string();
     }
     let mut blanked = masked.as_bytes().to_vec();
@@ -2340,9 +2360,7 @@ pub(crate) fn blank_parameter_members(masked: &str, name: &str, params: &[&str])
         let Some(receiver_end) = masked[..at].strip_suffix('.') else {
             continue;
         };
-        let start = receiver_end
-            .rfind(|c: char| !is_identifier_char(c))
-            .map_or(0, |index| index + 1);
+        let start = receiver_end.trim_end_matches(is_identifier_char).len();
         let receiver = &receiver_end[start..];
         let chained = masked[..start].trim_end().ends_with('.');
         if !chained && params.contains(&receiver) {
@@ -2704,10 +2722,7 @@ fn wraps_whole(masked: &str, open: char, close: char) -> bool {
 /// An array, object or arrow-function literal argument; `None` otherwise.
 fn argument_shape(argument: &str) -> Option<Shape> {
     let text = argument.trim();
-    if !text.is_ascii() {
-        return None;
-    }
-    let masked = ts_mask_literals_and_comments(text);
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(text);
     if masked.len() != text.len() {
         return None;
     }

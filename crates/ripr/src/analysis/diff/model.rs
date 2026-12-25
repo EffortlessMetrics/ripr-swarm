@@ -601,7 +601,7 @@ fn none_arm_return(text: &str) -> Option<String> {
 /// `name: value,` struct-literal field line; the one kind of line that may
 /// move within its literal without changing meaning.
 fn is_field_line(text: &str) -> bool {
-    let rest = text.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_');
+    let rest = text.trim_start_matches(|c: char| crate::analysis::is_name_letter(c) || c == '_');
     rest.len() < text.len() && rest.starts_with(": ") && text.ends_with(',')
 }
 
@@ -707,7 +707,7 @@ fn code_tokens(line: &str) -> Option<Vec<&str>> {
     let mut chars = line.char_indices().peekable();
     let mut token_start = None;
     while let Some((index, ch)) = chars.next() {
-        let is_word = ch.is_alphanumeric() || ch == '_' || ch == '$';
+        let is_word = crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$';
         if is_word {
             token_start.get_or_insert(index);
             continue;

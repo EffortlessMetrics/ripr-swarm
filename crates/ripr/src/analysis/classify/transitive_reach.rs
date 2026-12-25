@@ -346,7 +346,7 @@ fn called_with_method_syntax(text: &str, name: &str) -> bool {
         return false;
     }
     let masked = crate::analysis::extract::mask_comments_and_strings(text);
-    let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut found = false;
     for (start, _) in masked.match_indices(name) {
         let before = masked.get(..start).unwrap_or_default();
@@ -395,7 +395,7 @@ impl ReceiverTypes {
         let (by_identifier, unindexed): (Vec<String>, Vec<String>) =
             types.into_iter().partition(|impl_type| {
                 !impl_type.is_empty()
-                    && impl_type.bytes().all(is_ascii_ident_byte)
+                    && impl_type.bytes().all(is_name_byte)
                     && !NUMERIC_PRIMITIVES.contains(&impl_type.as_str())
             });
         Self {
@@ -728,7 +728,7 @@ impl<'a> ReachGraph<'a> {
     /// Whether a macro edge to `owner_name` is possible: false only when no
     /// macro passes [`Self::macro_definition_mentions_owner`] for it.
     fn macro_may_mention(&self, owner_name: &str) -> bool {
-        if owner_name.bytes().all(is_ascii_ident_byte) {
+        if owner_name.bytes().all(is_name_byte) {
             return self.unique_macro_identifiers.contains_key(owner_name);
         }
         self.macro_bodies
@@ -1242,7 +1242,7 @@ fn fmt_only_dispatch_types(
             || generic_self
             || !base
                 .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                .all(|byte| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_')
         {
             return None;
         }
@@ -1452,14 +1452,14 @@ fn names_capitalized_item(body: &str) -> bool {
         "Extend",
         "ToOwned",
     ];
-    body.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+    body.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .any(|word| {
             word.starts_with(|ch: char| ch.is_ascii_uppercase()) && !PRELUDE.contains(&word)
         })
 }
 
 fn is_ident(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
 pub(super) const IMPLICIT_DISPATCH_METHODS: &[&str] = &[
@@ -2393,7 +2393,9 @@ fn returns_static_str(function: &FunctionSummary, index: &RustIndex) -> bool {
                                 .syntax()
                                 .text()
                                 .to_string()
-                                .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                                .split(|ch: char| {
+                                    !(crate::analysis::is_name_letter(ch) || ch == '_')
+                                })
                                 .any(|word| word == "str");
                         }
                         _ => None,
@@ -3417,7 +3419,7 @@ fn macro_edge_candidate_indexes(
     sweep: &mut ReachSweep<'_, '_>,
     owner_name: &str,
 ) -> Vec<usize> {
-    if !owner_name.bytes().all(is_ascii_ident_byte) {
+    if !owner_name.bytes().all(is_name_byte) {
         return (0..graph.all_tests.len()).collect();
     }
     let invocations = graph.macro_invocations();
@@ -3789,7 +3791,7 @@ fn starts_with_item_keyword(source: &str, keyword: &str) -> bool {
         && source
             .as_bytes()
             .get(keyword.len())
-            .is_none_or(|byte| !is_ascii_ident_byte(*byte))
+            .is_none_or(|byte| !is_name_byte(*byte))
 }
 
 /// Skip a leading `pub`, `pub(crate)`, `pub(super)`, or `pub(in path)` prefix.
@@ -3888,7 +3890,7 @@ fn attribute_call_args<'s>(attribute: &'s str, name: &str) -> Option<&'s str> {
 /// The last `::` segment of a path, when it is a plain identifier.
 fn last_path_segment(path: &str) -> Option<String> {
     let segment = path.rsplit("::").next()?.trim();
-    (!segment.is_empty() && segment.bytes().all(is_ascii_ident_byte)).then(|| segment.to_string())
+    (!segment.is_empty() && segment.bytes().all(is_name_byte)).then(|| segment.to_string())
 }
 
 /// The name of the first `fn` item in `text`, skipping further attributes,
@@ -3897,7 +3899,7 @@ fn next_fn_name(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut i = 0;
     while i + 2 <= bytes.len() {
-        let boundary = i == 0 || !is_ascii_ident_byte(bytes[i - 1]);
+        let boundary = i == 0 || !is_name_byte(bytes[i - 1]);
         // Compare bytes: `text[i..]` would panic inside a multi-byte
         // identifier character such as `naïve`.
         if boundary
@@ -3986,7 +3988,7 @@ impl<'g, 'a> ReachSweep<'g, 'a> {
     /// owner made of identifier bytes this is a lookup in one reverse walk
     /// for the owner, instead of one forward walk per start name.
     fn reaches_owner_macro(&mut self, start_name: &str) -> bool {
-        if !self.owner_name.bytes().all(is_ascii_ident_byte) {
+        if !self.owner_name.bytes().all(is_name_byte) {
             return self.has_macro_edge(start_name);
         }
         self.macro_reachers().contains(start_name)
@@ -4155,13 +4157,13 @@ fn macro_name_before_bang(line: &str, bang_index: usize) -> Option<String> {
         end -= 1;
     }
     let mut start = end;
-    while start > 0 && is_ascii_ident_byte(bytes[start - 1]) {
+    while start > 0 && is_name_byte(bytes[start - 1]) {
         start -= 1;
     }
     if start == end {
         return None;
     }
-    if start > 0 && is_ascii_ident_byte(bytes[start - 1]) {
+    if start > 0 && is_name_byte(bytes[start - 1]) {
         return None;
     }
     line.get(start..end).map(ToString::to_string)
@@ -4522,7 +4524,7 @@ fn generated_test_name(body: &str) -> Option<GeneratedTestName> {
                 !rest
                     .as_bytes()
                     .first()
-                    .is_some_and(|byte| is_ascii_ident_byte(*byte))
+                    .is_some_and(|byte| is_name_byte(*byte))
             });
         return Some(if leads {
             GeneratedTestName::FirstArgument
@@ -4684,7 +4686,7 @@ fn is_mod_header(header: &str) -> bool {
     let trimmed = header.trim_end();
     let name_start = trimmed
         .bytes()
-        .rposition(|byte| !is_ascii_ident_byte(byte))
+        .rposition(|byte| !is_name_byte(byte))
         .map_or(0, |index| index + 1);
     if name_start == trimmed.len() {
         return false;
@@ -4699,7 +4701,7 @@ fn is_mod_header(header: &str) -> bool {
     !prefix
         .as_bytes()
         .last()
-        .is_some_and(|byte| is_ascii_ident_byte(*byte) || *byte == b'#')
+        .is_some_and(|byte| is_name_byte(*byte) || *byte == b'#')
 }
 
 /// Whether every cfg attribute in `header` is exactly `cfg(test)`; any
@@ -4714,12 +4716,12 @@ fn only_test_cfg(header: &str) -> bool {
             && compact
                 .as_bytes()
                 .get(start - 1)
-                .is_some_and(|byte| is_ascii_ident_byte(*byte));
+                .is_some_and(|byte| is_name_byte(*byte));
         let rest = compact.get(start + 3..).unwrap_or_default();
         let after_ident = rest
             .as_bytes()
             .first()
-            .is_some_and(|byte| is_ascii_ident_byte(*byte));
+            .is_some_and(|byte| is_name_byte(*byte));
         before_ident || after_ident || rest.starts_with("(test)")
     })
 }
@@ -4734,7 +4736,7 @@ fn macro_bang_column(line: &str, macro_name: &str) -> Option<usize> {
                 || !line
                     .as_bytes()
                     .get(start - 1)
-                    .is_some_and(|byte| is_ascii_ident_byte(*byte))
+                    .is_some_and(|byte| is_name_byte(*byte))
         })
 }
 
@@ -4768,7 +4770,7 @@ fn first_identifier_argument(text: &str, macro_name: &str) -> Option<String> {
             || !text
                 .as_bytes()
                 .get(start - 1)
-                .is_some_and(|byte| is_ascii_ident_byte(*byte))
+                .is_some_and(|byte| is_name_byte(*byte))
     })?;
     let after = text.get(start + needle.len()..)?.trim_start();
     let args = after.strip_prefix(['(', '[', '{'])?.trim_start();
@@ -4800,7 +4802,7 @@ fn skip_ascii_whitespace(source: &str, start: usize) -> usize {
 fn ascii_ident_end(source: &str, start: usize) -> usize {
     let bytes = source.as_bytes();
     let mut cursor = start;
-    while cursor < bytes.len() && is_ascii_ident_byte(bytes[cursor]) {
+    while cursor < bytes.len() && is_name_byte(bytes[cursor]) {
         cursor += 1;
     }
     cursor
@@ -4843,7 +4845,7 @@ fn line_macro_rules_name(line: &str) -> Option<String> {
     let suffix = line.get(start..)?.trim_start();
     let name_len = suffix
         .bytes()
-        .take_while(|byte| is_ascii_ident_byte(*byte))
+        .take_while(|byte| is_name_byte(*byte))
         .count();
     if name_len == 0 {
         return None;
@@ -4861,12 +4863,12 @@ fn contains_identifier(text: &str, needle: &str) -> bool {
             || !text
                 .as_bytes()
                 .get(start - 1)
-                .is_some_and(|byte| is_ascii_ident_byte(*byte));
+                .is_some_and(|byte| is_name_byte(*byte));
         let after_ok = end >= text.len()
             || !text
                 .as_bytes()
                 .get(end)
-                .is_some_and(|byte| is_ascii_ident_byte(*byte));
+                .is_some_and(|byte| is_name_byte(*byte));
         before_ok && after_ok
     })
 }
@@ -4875,12 +4877,12 @@ fn contains_identifier(text: &str, needle: &str) -> bool {
 /// `needle` made only of such bytes, `contains_identifier(text, needle)` holds
 /// exactly when `needle` is one of these runs.
 fn identifier_runs(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+    text.split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
         .filter(|run| !run.is_empty())
 }
 
-fn is_ascii_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+fn is_name_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || !byte.is_ascii() || byte == b'_'
 }
 
 /// Trait-impl header from parser-backed container facts, falling back to the
@@ -4927,7 +4929,7 @@ fn blanket_impl_type_param(header: &str) -> Option<String> {
     }
     self_ty = self_ty.strip_prefix("mut ").unwrap_or(self_ty).trim();
     let param = self_ty.split('<').next()?.trim();
-    if param.is_empty() || !param.bytes().all(is_ascii_ident_byte) {
+    if param.is_empty() || !param.bytes().all(is_name_byte) {
         return None;
     }
     // Only the generics that directly lead the header (after an optional
@@ -4962,16 +4964,16 @@ fn head_opens_nested_item(head: &str) -> bool {
             let boundary_before = head[..at]
                 .chars()
                 .next_back()
-                .is_none_or(|ch| !(ch == '_' || ch.is_ascii_alphanumeric()));
+                .is_none_or(|ch| !(ch == '_' || crate::analysis::is_name_letter(ch)));
             // The keyword must end at a word boundary: `module` and `fn_name`
             // continue the identifier, so they are not the `mod`/`fn` keyword.
             let boundary_after = head[after..]
                 .chars()
                 .next()
-                .is_none_or(|ch| !(ch == '_' || ch.is_ascii_alphanumeric()));
+                .is_none_or(|ch| !(ch == '_' || crate::analysis::is_name_letter(ch)));
             let rest = head[after..].trim_start();
             let opens_item = rest.starts_with('<')
-                || rest.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_');
+                || rest.starts_with(|ch: char| ch.is_alphabetic() || ch == '_');
             if boundary_before && boundary_after && opens_item {
                 return true;
             }
@@ -5113,7 +5115,7 @@ fn header_trait_path(header: &str) -> Option<String> {
 /// no second trait of that name exists.
 fn bare_trait_name(path: &str) -> Option<&str> {
     let path = path.trim();
-    (!path.is_empty() && path.bytes().all(is_ascii_ident_byte)).then_some(path)
+    (!path.is_empty() && path.bytes().all(is_name_byte)).then_some(path)
 }
 
 /// The bounds written on impl generic `param`, verbatim (`Render<u16>`,
@@ -5239,12 +5241,12 @@ fn impl_substring_has_word_boundaries(masked: &str, at: usize, after_impl: usize
         || masked[..at]
             .chars()
             .next_back()
-            .is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+            .is_none_or(|c| !(crate::analysis::is_name_letter(c) || c == '_'));
     let right_ok = after_impl >= masked.len()
         || masked[after_impl..]
             .chars()
             .next()
-            .is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+            .is_none_or(|c| !(crate::analysis::is_name_letter(c) || c == '_'));
     left_ok && right_ok
 }
 
@@ -5560,7 +5562,7 @@ pub(in crate::analysis) fn calls_after_definition<'c>(
 
 /// Whether every call-shaped `name(` in `line` follows `fn`.
 fn only_declares(line: &str, name: &str) -> bool {
-    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let is_ident = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     let bytes = line.as_bytes();
     let mut declarations = 0usize;
     let mut calls = 0usize;
@@ -5582,7 +5584,7 @@ fn only_declares(line: &str, name: &str) -> bool {
                     before
                         .chars()
                         .last()
-                        .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_'))
+                        .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                 })
         {
             declarations += 1;

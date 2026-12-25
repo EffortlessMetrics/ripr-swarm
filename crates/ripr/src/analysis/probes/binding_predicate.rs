@@ -386,7 +386,7 @@ fn pattern_rebinds_binding(let_line: &str, binding: &str) -> bool {
     let Some((lhs, _)) = let_line.split_once('=') else {
         return false;
     };
-    lhs.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+    lhs.split(|ch: char| !crate::analysis::is_name_letter(ch) && ch != '_')
         .any(|token| token == binding)
 }
 
@@ -407,7 +407,7 @@ fn pattern_control_rebinds(line: &str, binding: &str) -> bool {
         return false;
     };
     pattern
-        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+        .split(|ch: char| !crate::analysis::is_name_letter(ch) && ch != '_')
         .any(|token| token == binding)
 }
 
@@ -436,7 +436,7 @@ fn binding_is_plain_operand(text: &str, binding: &str) -> bool {
     };
     match rest.chars().next_back() {
         None => true,
-        Some(ch) => !(ch == '_' || ch.is_ascii_alphanumeric() || ch == '.'),
+        Some(ch) => !(ch == '_' || crate::analysis::is_name_letter(ch) || ch == '.'),
     }
 }
 
@@ -744,7 +744,7 @@ fn is_macro_invocation_line(line: &str) -> bool {
             && line[..at]
                 .chars()
                 .next_back()
-                .is_some_and(|prev| prev.is_ascii_alphanumeric() || prev == '_')
+                .is_some_and(|prev| crate::analysis::is_name_letter(prev) || prev == '_')
     })
 }
 
@@ -816,7 +816,10 @@ fn earliest_operation(trimmed: &str) -> Option<String> {
                     .chars()
                     .next_back()
                     .is_some_and(|prev| {
-                        prev.is_ascii_alphanumeric() || prev == '_' || prev == ')' || prev == ']'
+                        crate::analysis::is_name_letter(prev)
+                            || prev == '_'
+                            || prev == ')'
+                            || prev == ']'
                     }) =>
             {
                 consider(at, character.to_string());

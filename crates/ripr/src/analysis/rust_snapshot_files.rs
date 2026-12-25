@@ -259,7 +259,7 @@ fn collect_snapshot_macro_definitions(source: &str, out: &mut BTreeSet<String>) 
         let name: String = after_bang
             .trim_start()
             .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .take_while(|c| crate::analysis::is_name_letter(c) || *c == '_')
             .collect();
         if name.starts_with("assert_") && name.ends_with("snapshot") {
             out.insert(name);
@@ -366,7 +366,7 @@ fn snapshot_call(text: &str, file_source: &str) -> Option<SnapshotCall> {
     let start = before
         .char_indices()
         .rev()
-        .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '_' || *c == ':'))
+        .find(|(_, c)| !(crate::analysis::is_name_letter(c) || *c == '_' || *c == ':'))
         .map_or(0, |(index, c)| index + c.len_utf8());
     let path = &before[start..];
     let macro_name = path.rsplit("::").next()?;

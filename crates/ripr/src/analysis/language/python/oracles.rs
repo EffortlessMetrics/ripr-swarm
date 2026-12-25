@@ -1678,10 +1678,9 @@ fn is_property_compare(compare: &ast::ExprCompare, loops: &[String], source: &st
                     // The shared call must start at an identifier boundary,
                     // so `f(1)` is not found inside `xf(1)`.
                     arguments.match_indices(&inner).any(|(start, _)| {
-                        !arguments[..start]
-                            .chars()
-                            .next_back()
-                            .is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == '.')
+                        !arguments[..start].chars().next_back().is_some_and(|ch| {
+                            crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.'
+                        })
                     })
                 }
                 _ => false,

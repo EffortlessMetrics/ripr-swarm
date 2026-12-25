@@ -128,7 +128,7 @@ fn code_mask(line: &[char]) -> Vec<bool> {
 }
 
 fn is_identifier_char(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '$')
+    crate::analysis::is_name_letter(c) || matches!(c, '_' | '$')
 }
 
 /// The comparison operator starting at `chars[at]`, longest first, with its

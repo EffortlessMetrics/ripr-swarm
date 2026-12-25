@@ -380,7 +380,7 @@ fn is_assertion_call(expression: &Expression<'_>) -> bool {
 fn is_direct_call_at(code: &str, at: usize, name: &str) -> bool {
     let before = code[..at].trim_end();
     let declares = before.strip_suffix("function").is_some_and(|rest| {
-        !rest.ends_with(|ch: char| ch == '_' || ch == '$' || ch.is_alphanumeric())
+        !rest.ends_with(|ch: char| ch == '_' || ch == '$' || crate::analysis::is_name_letter(ch))
     });
     !before.ends_with(['.', '#', '*']) && !declares && code[at + name.len()..].starts_with('(')
 }

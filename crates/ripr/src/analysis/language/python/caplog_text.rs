@@ -402,11 +402,12 @@ fn rebinds_caplog(body: &str) -> bool {
         let at = from + offset;
         from = at + "caplog".len();
         let before = body[..at].chars().next_back();
-        if before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == '.') {
+        if before.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.') {
             continue;
         }
-        let rest = body[from..]
-            .trim_start_matches(|ch: char| ch.is_alphanumeric() || ch == '_' || ch == '.');
+        let rest = body[from..].trim_start_matches(|ch: char| {
+            crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.'
+        });
         let rest = rest.trim_start_matches([' ', '\t']);
         let assigned = rest.starts_with(":=")
             || (rest.starts_with('=') && !rest.starts_with("=="))
@@ -631,7 +632,7 @@ fn body_calls_only_the_owner(body: &str, test: &PythonTest, owner: &PythonOwner)
         index = at + 1;
         let mut start = at;
         while start > 0
-            && (bytes[start - 1].is_ascii_alphanumeric()
+            && ((bytes[start - 1].is_ascii_alphanumeric() || !bytes[start - 1].is_ascii())
                 || bytes[start - 1] == b'_'
                 || bytes[start - 1] == b'.')
         {
@@ -682,7 +683,9 @@ fn caplog_aliases(body: &str) -> Vec<CaplogAlias<'_>> {
             let (name, value) = (name.trim(), value.trim());
             let identifier = !name.is_empty()
                 && !name.starts_with(|ch: char| ch.is_ascii_digit())
-                && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_');
+                && name
+                    .chars()
+                    .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
             let read = CAPLOG_READS.iter().find(|read| **read == value)?;
             (identifier && !value.starts_with('=')).then_some(CaplogAlias { name, read, index })
         })
@@ -735,7 +738,7 @@ impl StringScan {
 /// alias, and a read inserted for one alias (`caplog.text`) is never rescanned
 /// as another alias named `text`. An attribute (`caplog.text`) is never a local.
 pub(super) fn replace_identifiers(text: &str, replacements: &[(&str, &str)]) -> String {
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut out = String::with_capacity(text.len());
     let mut scan = StringScan::default();
     let mut index = 0;
@@ -784,7 +787,7 @@ fn mentions_local_name(text: &str, name: &str) -> bool {
 }
 
 fn local_name_offsets<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = usize> + 'a {
-    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     text.match_indices(name).filter_map(move |(start, _)| {
         let before = text[..start].trim_end();
         (!before.ends_with('.')

@@ -159,7 +159,7 @@ impl Clone for MacroVisibility {
 /// some Unicode characters (U+200E, U+0085, ...) as whitespace there.
 fn may_call_generator(source: &str, names: &BTreeSet<String>) -> bool {
     let bytes = source.as_bytes();
-    let is_ident = |byte: u8| byte == b'_' || byte.is_ascii_alphanumeric();
+    let is_ident = |byte: u8| byte == b'_' || (byte.is_ascii_alphanumeric() || !byte.is_ascii());
     names.iter().any(|name| {
         // Raw names can overlap in a token tree: `r#ar#r#r!` contains
         // a rejected spelling inside `r#ar` and then the token `r#r`.
@@ -203,7 +203,7 @@ fn is_lexer_whitespace(c: char) -> bool {
 /// visibility) before the `mod`.
 fn may_declare_module_named(source: &str, name: &str, attributed: bool) -> bool {
     let bytes = source.as_bytes();
-    let is_ident = |byte: u8| byte == b'_' || byte.is_ascii_alphanumeric();
+    let is_ident = |byte: u8| byte == b'_' || (byte.is_ascii_alphanumeric() || !byte.is_ascii());
     if name.is_empty() {
         return true;
     }
@@ -956,7 +956,7 @@ impl MacroVisibility {
 /// fragment) can name any file, so each counts as a mount.
 fn may_mount_file_named(source: &str, file_name: &str) -> bool {
     let bytes = source.as_bytes();
-    let is_ident = |byte: u8| byte == b'_' || byte.is_ascii_alphanumeric();
+    let is_ident = |byte: u8| byte == b'_' || (byte.is_ascii_alphanumeric() || !byte.is_ascii());
     source.match_indices("path").any(|(start, word)| {
         let end = start + word.len();
         if start > 0 && is_ident(bytes[start - 1]) {

@@ -294,9 +294,9 @@ fn attribute_path_before_arguments(attribute: &str) -> Option<String> {
         .collect::<String>();
     let path = path.trim_start_matches("::");
     let is_path = !path.is_empty()
-        && path
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '_' | ':'));
+        && path.chars().all(|character| {
+            crate::analysis::is_name_letter(character) || matches!(character, '_' | ':')
+        });
     is_path.then(|| path.to_string())
 }
 

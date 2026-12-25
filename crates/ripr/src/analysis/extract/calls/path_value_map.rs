@@ -116,7 +116,7 @@ fn parse_chain_at(line: &str, map_at: usize) -> Option<IteratorChain> {
     // `rows[0].iter()` indexes a value and `my_vec![1].iter()` is another
     // macro: neither is the literal receiver.
     if before_walk[..receiver_start]
-        .ends_with(|c: char| c.is_alphanumeric() || matches!(c, '_' | ')' | ']'))
+        .ends_with(|c: char| crate::analysis::is_name_letter(c) || matches!(c, '_' | ')' | ']'))
     {
         return None;
     }
@@ -178,7 +178,7 @@ fn simple_value_path(path: &str) -> bool {
         !segment.is_empty()
             && segment
                 .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                .all(|b| (b.is_ascii_alphanumeric() || !b.is_ascii()) || b == b'_')
             && !segment.starts_with(|c: char| c.is_ascii_digit())
     })
 }

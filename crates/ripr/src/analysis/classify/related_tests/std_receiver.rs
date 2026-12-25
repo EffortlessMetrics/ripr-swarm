@@ -292,7 +292,7 @@ fn annotation_head(annotation: &str) -> Option<String> {
 }
 
 fn is_ident_char(character: char) -> bool {
-    character.is_ascii_alphanumeric() || character == '_'
+    crate::analysis::is_name_letter(character) || character == '_'
 }
 
 /// `vec![..]`, `Vec::new()`, `HashSet::with_capacity(n)`, `String::from(..)`

@@ -814,7 +814,7 @@ fn binds_mutable_reference(root: &ra_ap_syntax::SyntaxNode, name: &str) -> bool 
 
 fn has_identifier(text: &str, name: &str) -> bool {
     mask_comments_and_strings(text)
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .any(|part| part == name)
 }
 
@@ -1054,7 +1054,8 @@ impl Reader<'_> {
         }
         let masked = mask_comments_and_strings(text);
         let bytes = masked.as_bytes();
-        let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+        let is_ident =
+            |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
         masked.match_indices(self.owner).any(|(start, name)| {
             let end = start + name.len();
             let before = start.checked_sub(1).and_then(|at| bytes.get(at));
@@ -1098,7 +1099,7 @@ impl Reader<'_> {
                 // Opaque macro inputs have tokens rather than parsed paths.
                 ast::TokenTree::cast(child).is_some_and(|tree| {
                     let text = mask_comments_and_strings(&tree.syntax().text().to_string());
-                    text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                    text.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                         .any(|word| self.owner_connected_locals().contains(word))
                 })
             });
@@ -1837,7 +1838,9 @@ impl Reader<'_> {
                     pending.push(local.as_str());
                 }
                 let masked = mask_comments_and_strings(source);
-                for word in masked.split(|ch: char| !(ch.is_alphanumeric() || ch == '_')) {
+                for word in
+                    masked.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
+                {
                     if let Some((key, _)) = initializers.get_key_value(word) {
                         reverse.entry(key.as_str()).or_default().push(local);
                     }
@@ -1883,7 +1886,7 @@ impl Reader<'_> {
                     .syntax()
                     .text()
                     .to_string()
-                    .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                    .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                     .any(|word| unstable.contains(word));
                 if !reads_unstable {
                     return self.same_value_key(&initializer, depth + 1);
@@ -1947,7 +1950,7 @@ impl Reader<'_> {
                     .syntax()
                     .text()
                     .to_string()
-                    .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                    .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                     .find(|word| !word.is_empty())
             {
                 unstable.insert(name.to_string());
@@ -2446,7 +2449,7 @@ fn binding_scope(pattern: &ast::IdentPat) -> Option<ra_ap_syntax::SyntaxNode> {
 /// by `(` or a `::` turbofish. A mention in a string counts too, which only
 /// keeps the binding (fail closed).
 fn calls_name(text: &str, name: &str) -> bool {
-    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     text.match_indices(name).any(|(start, _)| {
         let before = text[..start].strip_suffix("r#").unwrap_or(&text[..start]);
         let after = text[start + name.len()..].trim_start();

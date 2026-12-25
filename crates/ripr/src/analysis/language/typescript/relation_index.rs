@@ -232,7 +232,7 @@ thread_local! {
 /// literal (`spyOn(obj, "name")`) and the unresolved-ownership reference
 /// check without context-aware parsing.
 fn body_name_tokens(body: &str) -> impl Iterator<Item = &str> {
-    body.split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
+    body.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$'))
         .filter(|token| !token.is_empty())
 }
 

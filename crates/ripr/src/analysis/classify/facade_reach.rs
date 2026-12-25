@@ -173,7 +173,9 @@ fn manifest_lib_crate_name(root: &Path, directory: &str) -> Option<String> {
         .replace('-', "_");
     let identifier = !name.is_empty()
         && !name.as_bytes()[0].is_ascii_digit()
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        && name
+            .bytes()
+            .all(|b| (b.is_ascii_alphanumeric() || !b.is_ascii()) || b == b'_');
     (identifier
         && !matches!(
             name.as_str(),
@@ -368,7 +370,7 @@ fn declares_pub_item(statement: &str, keyword: &str, name: &str) -> bool {
         !after
             .bytes()
             .next()
-            .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
+            .is_some_and(|b| (b.is_ascii_alphanumeric() || !b.is_ascii()) || b == b'_')
     })
 }
 
@@ -475,7 +477,7 @@ fn strip_attributes(statement: &str, strict: bool) -> Option<&str> {
             let name: String = body
                 .trim_start()
                 .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .take_while(|c| crate::analysis::is_name_letter(c) || *c == '_')
                 .collect();
             let allowed = if strict {
                 matches!(
@@ -509,7 +511,7 @@ fn pub_use_tree(statement: &str) -> Option<String> {
     // means the statement splitter swallowed more than one item.
     tree.chars()
         .all(|c| {
-            c.is_ascii_alphanumeric()
+            crate::analysis::is_name_letter(c)
                 || c.is_whitespace()
                 || matches!(c, '_' | ':' | '{' | '}' | ',' | '*')
         })
@@ -535,7 +537,7 @@ fn use_tree_covers(tree: &str, crate_name: &str, owner_path: &[String]) -> bool 
     if rest
         .bytes()
         .next()
-        .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
+        .is_some_and(|b| (b.is_ascii_alphanumeric() || !b.is_ascii()) || b == b'_')
     {
         return false;
     }
@@ -567,7 +569,7 @@ fn path_covers(path: &str, owner: &[String]) -> bool {
     let name: String = segment
         .trim()
         .chars()
-        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .take_while(|c| crate::analysis::is_name_letter(c) || *c == '_')
         .collect();
     if name.is_empty() || owner.first() != Some(&name) {
         return false;
@@ -624,10 +626,9 @@ fn file_names_path_root(index: &RustIndex, file: &std::path::Path, root: &str) -
     stripped.match_indices(root).any(|(at, _)| {
         let end = at + root.len();
         let before_ok = at == 0
-            || !stripped
-                .as_bytes()
-                .get(at - 1)
-                .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b':');
+            || !stripped.as_bytes().get(at - 1).is_some_and(|b| {
+                (b.is_ascii_alphanumeric() || !b.is_ascii()) || *b == b'_' || *b == b':'
+            });
         before_ok && stripped[end..].starts_with("::")
     })
 }
@@ -655,10 +656,9 @@ fn file_ties_to_owner(
 fn globs_root(stripped: &str, root: &str) -> bool {
     stripped.match_indices(root).any(|(at, _)| {
         let before_ok = at == 0
-            || !stripped
-                .as_bytes()
-                .get(at - 1)
-                .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b':');
+            || !stripped.as_bytes().get(at - 1).is_some_and(|b| {
+                (b.is_ascii_alphanumeric() || !b.is_ascii()) || *b == b'_' || *b == b':'
+            });
         let Some(after) = stripped[at + root.len()..].strip_prefix("::") else {
             return false;
         };
@@ -690,7 +690,7 @@ fn braced_prefix(text: &str) -> Option<&str> {
 }
 
 fn contains_word(text: &str, word: &str) -> bool {
-    let ident = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_';
+    let ident = |b: &u8| (b.is_ascii_alphanumeric() || !b.is_ascii()) || *b == b'_';
     !word.is_empty()
         && text.match_indices(word).any(|(at, _)| {
             let before = at.checked_sub(1).and_then(|i| text.as_bytes().get(i));

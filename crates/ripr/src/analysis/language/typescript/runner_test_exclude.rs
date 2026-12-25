@@ -228,7 +228,7 @@ pub(crate) fn looks_like_test_source(source: &str) -> bool {
 /// ``it.each` ``. A preceding identifier character or `.` (`regex.test(`)
 /// does not count.
 fn call_at(source: &str, name: &str) -> bool {
-    let is_ident = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let is_ident = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
     source.match_indices(name).any(|(at, _)| {
         if source[..at]
             .chars()

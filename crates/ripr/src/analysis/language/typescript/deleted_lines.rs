@@ -572,7 +572,7 @@ fn slash_starts_regex_literal(code: &str) -> bool {
     if "(,=:[!&|?{};+-*%<>~^".contains(prev) {
         return true;
     }
-    if !(prev.is_alphanumeric() || prev == '_' || prev == '$') {
+    if !(crate::analysis::is_name_letter(prev) || prev == '_' || prev == '$') {
         return false;
     }
     matches!(
@@ -585,7 +585,7 @@ fn trailing_word(text: &str) -> &str {
     let start = text
         .char_indices()
         .rev()
-        .find(|(_, ch)| !(ch.is_alphanumeric() || *ch == '_' || *ch == '$'))
+        .find(|(_, ch)| !(crate::analysis::is_name_letter(ch) || *ch == '_' || *ch == '$'))
         .map(|(index, ch)| index + ch.len_utf8())
         .unwrap_or(0);
     &text[start..]
@@ -651,7 +651,8 @@ fn is_type_open_angle(bytes: &[u8], at: usize) -> bool {
     let Some(prev) = at.checked_sub(1).and_then(|i| bytes.get(i).copied()) else {
         return false;
     };
-    prev.is_ascii_alphanumeric() || matches!(prev, b'_' | b'$' | b')' | b']' | b'>')
+    (prev.is_ascii_alphanumeric() || !prev.is_ascii())
+        || matches!(prev, b'_' | b'$' | b')' | b']' | b'>')
 }
 
 /// A `{` that closes `=>` is a callback body, not a destructured parameter
@@ -691,8 +692,10 @@ const MODIFIERS: &[&str] = &[
 
 /// Length of the identifier that opens `text`.
 fn identifier_len(text: &str) -> usize {
-    text.find(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$' || ch == '#'))
-        .unwrap_or(text.len())
+    text.find(|ch: char| {
+        !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$' || ch == '#')
+    })
+    .unwrap_or(text.len())
 }
 
 /// Whether a line opens a function, method, class or named arrow function:

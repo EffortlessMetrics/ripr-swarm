@@ -600,7 +600,7 @@ fn targets_attribute(target: &Expr, name: &str) -> bool {
 }
 
 fn contains_word(text: &str, word: &str) -> bool {
-    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let ident = |c: char| crate::analysis::is_name_letter(c) || c == '_';
     text.match_indices(word).any(|(idx, _)| {
         !text[..idx].chars().next_back().is_some_and(ident)
             && !text[idx + word.len()..].chars().next().is_some_and(ident)

@@ -448,7 +448,7 @@ fn inline_class_within(receiver: &str, groups_left: usize) -> Option<&str> {
 }
 
 fn is_word(c: char) -> bool {
-    c.is_alphanumeric() || matches!(c, '_' | '$')
+    crate::analysis::is_name_letter(c) || matches!(c, '_' | '$')
 }
 
 /// Whether `text` mentions `name` as a free identifier: a whole word that no
@@ -1208,7 +1208,7 @@ fn reduce_receiver(receiver: &str, budget: &mut usize) -> String {
         let spaced = end[..open].ends_with(char::is_whitespace);
         let before = end[..open].trim_end();
         let word = before
-            .rsplit(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+            .rsplit(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == '$'))
             .next()
             .unwrap_or("");
         // `=>`, a comparison `>` and a `)` that closes `if (…)` lead a body or an
@@ -1242,7 +1242,7 @@ fn reduce_receiver(receiver: &str, budget: &mut usize) -> String {
 }
 
 fn is_word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_' || c == '$'
+    crate::analysis::is_name_letter(c) || c == '_' || c == '$'
 }
 
 /// The expression a cast or non-null group stands for (the last element of a

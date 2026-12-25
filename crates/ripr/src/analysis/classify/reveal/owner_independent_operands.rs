@@ -200,7 +200,7 @@ impl Body<'_> {
 fn single_let_initializer(body: &str, name: &str) -> Option<std::ops::Range<usize>> {
     let mut found = None;
     for (start, word) in body.match_indices("let") {
-        let word_char = |ch: char| ch.is_alphanumeric() || ch == '_';
+        let word_char = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
         let after = &body[start + word.len()..];
         if body[..start].ends_with(word_char) || after.starts_with(word_char) {
             continue;
@@ -209,7 +209,7 @@ fn single_let_initializer(body: &str, name: &str) -> Option<std::ops::Range<usiz
         let Some(rest) = rest.strip_prefix(name) else {
             continue;
         };
-        if rest.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_') {
+        if rest.starts_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_') {
             continue;
         }
         let rest = rest.trim_start();
@@ -261,9 +261,9 @@ fn inline_capture(operand: &str, masked: &str) -> bool {
 /// The next identifier or number at or after byte `from`.
 fn next_word(text: &str, from: usize) -> Option<(usize, &str)> {
     let rest = text.get(from..)?;
-    let start = from + rest.find(|ch: char| ch.is_alphanumeric() || ch == '_')?;
+    let start = from + rest.find(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')?;
     let len = text[start..]
-        .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .unwrap_or(text.len() - start);
     Some((start, &text[start..start + len]))
 }

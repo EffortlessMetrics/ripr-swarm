@@ -316,7 +316,7 @@ fn calls_with_string_or_named_arguments(body: &str, reader: &str) -> bool {
         let preceded_by_name = body[..at]
             .chars()
             .next_back()
-            .is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
         if preceded_by_name {
             return true;
         }
@@ -332,7 +332,7 @@ fn calls_with_string_or_named_arguments(body: &str, reader: &str) -> bool {
         }
         let word: String = rest
             .chars()
-            .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
+            .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
             .collect();
         !matches!(word.as_str(), "True" | "False" | "None")
     })

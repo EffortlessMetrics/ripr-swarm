@@ -291,7 +291,7 @@ fn is_direct_call(relation: PythonRelationKind) -> bool {
 
 /// Identifier-shaped words of `text`, in one pass.
 fn identifier_tokens(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+    text.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .filter(|word| !word.is_empty())
 }
 

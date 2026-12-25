@@ -239,7 +239,7 @@ pub(super) fn some_matches_pins_a_value(text: &str) -> bool {
         if before
             .chars()
             .next_back()
-            .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         {
             // A user macro whose name ends in `matches!` (`expect_matches!`)
             // is not the std pattern test, so it keeps today's reading.
@@ -282,7 +282,7 @@ fn is_std_macro_path(before: &str) -> bool {
         let start = prefix
             .char_indices()
             .rev()
-            .find(|(_, ch)| !(ch.is_alphanumeric() || *ch == '_'))
+            .find(|(_, ch)| !(crate::analysis::is_name_letter(ch) || *ch == '_'))
             .map_or(0, |(index, ch)| index + ch.len_utf8());
         let segment = prefix.get(start..).unwrap_or_default();
         if segment.is_empty() {
@@ -458,7 +458,7 @@ fn match_root_ident(side: &str) -> Option<(&str, bool)> {
 }
 
 fn is_ident_char(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || ch == '_'
+    crate::analysis::is_name_letter(ch) || ch == '_'
 }
 
 fn is_ident(name: &str) -> bool {
@@ -466,7 +466,7 @@ fn is_ident(name: &str) -> bool {
     let Some(first) = chars.next() else {
         return false;
     };
-    (first.is_ascii_alphabetic() || first == '_') && chars.all(is_ident_char)
+    (first.is_alphabetic() || first == '_') && chars.all(is_ident_char)
 }
 
 /// `.field` / `.0` chain and nothing else. A method call (`.len()`) or
@@ -609,7 +609,7 @@ fn split_guard(pattern: &str) -> (&str, Option<&str>) {
 }
 
 fn is_identifier_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
 /// Split on a separator outside delimiters, comments and literals. `|` is
@@ -786,7 +786,7 @@ fn is_binding(text: &str) -> bool {
             .is_some_and(|ch| ch.is_ascii_lowercase() || ch == '_')
         && name
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 /// `(path, delimited payload)` for `Path(..)`, `Path { .. }` or a bare path.

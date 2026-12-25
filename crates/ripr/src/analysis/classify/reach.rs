@@ -273,7 +273,7 @@ pub(in crate::analysis) fn owner_unreferenced_in_workspace(
             .trim_start();
         let name: String = inner
             .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ':')
+            .take_while(|c| crate::analysis::is_name_letter(c) || *c == '_' || *c == ':')
             .collect();
         INERT_OWNER_ATTRS.contains(&name.as_str())
     };
@@ -316,7 +316,7 @@ pub(in crate::analysis) fn owner_unreferenced_in_workspace(
 }
 
 fn contains_word(line: &str, word: &str) -> bool {
-    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let is_ident = |c: char| crate::analysis::is_name_letter(c) || c == '_';
     line.match_indices(word).any(|(at, _)| {
         !line[..at].chars().next_back().is_some_and(is_ident)
             && !line[at + word.len()..].chars().next().is_some_and(is_ident)
@@ -754,7 +754,7 @@ fn member_trait_names(directories: &[PathBuf]) -> HashSet<String> {
             {
                 let masked = mask_comments_and_strings(&text);
                 let mut tokens = masked
-                    .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
                     .filter(|token| !token.is_empty());
                 while let Some(token) = tokens.next() {
                     if token == "trait"
@@ -871,7 +871,7 @@ fn scan_imported_names(
     mut visit: impl FnMut(&str, &str),
 ) {
     let masked = mask_comments_and_strings(source);
-    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let is_ident = |c: char| crate::analysis::is_name_letter(c) || c == '_';
     let mut from = 0;
     while let Some(found) = masked[from..].find("use") {
         let at = from + found;
@@ -1140,7 +1140,7 @@ fn reference_shaped_outside_code(source: &str, at: usize, ident: &str) -> bool {
         return !on_line_comment_that_cannot_run(source, at);
     }
     let path_start = source[..at]
-        .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == ':')
+        .trim_end_matches(|c: char| crate::analysis::is_name_letter(c) || c == '_' || c == ':')
         .len();
     if !after.starts_with('"') {
         return false;
@@ -1160,7 +1160,7 @@ fn reference_shaped_outside_code(source: &str, at: usize, ident: &str) -> bool {
         return false;
     };
     let macro_name = line[..bang]
-        .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_')
+        .trim_end_matches(|c: char| crate::analysis::is_name_letter(c) || c == '_')
         .len();
     !TRANSPARENT_TEST_MACROS.contains(&&line[macro_name..bang])
 }
@@ -1210,7 +1210,7 @@ fn on_line_comment_that_cannot_run(source: &str, at: usize) -> bool {
             && !continued;
     }
     let before_path = source[line_start..at]
-        .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == ':');
+        .trim_end_matches(|c: char| crate::analysis::is_name_letter(c) || c == '_' || c == ':');
     before_path.ends_with('`') && !before_path.ends_with("``")
 }
 
@@ -1368,7 +1368,7 @@ fn identifier_namings(source: &str) -> impl Iterator<Item = (&str, bool)> {
 fn identifiers_outside_fn_definition(source: &str) -> impl Iterator<Item = &str> {
     #[cfg(test)]
     IDENTIFIER_WALKS.with(|walks| walks.set(walks.get() + 1));
-    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let is_ident = |c: char| crate::analysis::is_name_letter(c) || c == '_';
     let mut start = 0;
     std::iter::from_fn(move || {
         while start < source.len() {
@@ -1451,7 +1451,7 @@ pub(in crate::analysis) fn invokes_opaque_macro(body: &str) -> bool {
         let start = body[..bang]
             .char_indices()
             .rev()
-            .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '_'))
+            .find(|(_, c)| !(crate::analysis::is_name_letter(c) || *c == '_'))
             .map_or(0, |(index, c)| index + c.len_utf8());
         let name = &body[start..bang];
         !name.is_empty() && !TRANSPARENT_TEST_MACROS.contains(&name)

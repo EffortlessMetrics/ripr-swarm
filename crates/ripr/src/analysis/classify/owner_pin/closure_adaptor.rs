@@ -887,7 +887,9 @@ fn slice_like_type(ty: &str) -> bool {
         rest = referent.trim_start();
         if let Some(lifetime) = rest.strip_prefix('\'') {
             let end = lifetime
-                .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+                .find(|character: char| {
+                    !(crate::analysis::is_name_letter(character) || character == '_')
+                })
                 .unwrap_or(lifetime.len());
             rest = lifetime[end..].trim_start();
         }

@@ -1034,7 +1034,7 @@ fn token_tree_mentions_off_root(body: &SyntaxNode, name: &str) -> bool {
     let is_segment = |text: &str| {
         text.chars()
             .next()
-            .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$')
+            .is_some_and(|c| crate::analysis::is_name_letter(c) || c == '_' || c == '$')
     };
     let separator_at = |at: usize| tokens.get(at).is_some_and(|text| text == "::");
     tokens.iter().enumerate().any(|(at, text)| {

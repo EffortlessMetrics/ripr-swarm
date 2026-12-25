@@ -452,7 +452,7 @@ fn straight_line_call(source: &str, test_start_line: usize, call: &Range<usize>)
     !body.contains('?')
         && !has_closure_head(body)
         && !body
-            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
             .any(|word| {
                 matches!(
                     word,

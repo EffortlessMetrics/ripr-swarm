@@ -161,7 +161,7 @@ fn derive(
                         .all(|c| c.is_alphanumeric() || "_:|-".contains(c));
                 let field_plain = field
                     .chars()
-                    .all(|c| c.is_alphanumeric() || c == '_' || c == '.');
+                    .all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == '.');
                 found.state.push(if plain && field_plain {
                     format!("`{field}` matches `{text}`")
                 } else if field_plain {
@@ -641,7 +641,9 @@ pub(super) fn is_str_ref(raw: &str) -> bool {
     };
     let rest = rest.trim_start();
     let rest = match rest.strip_prefix('\'') {
-        Some(lifetime) => lifetime.trim_start_matches(|c: char| c.is_alphanumeric() || c == '_'),
+        Some(lifetime) => {
+            lifetime.trim_start_matches(|c: char| crate::analysis::is_name_letter(c) || c == '_')
+        }
         None => rest,
     };
     rest.trim() == "str"

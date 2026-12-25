@@ -203,7 +203,7 @@ fn constructor_is_clear(index: &RustIndex, owner: &FunctionSummary, name: &str, 
                     return !matches!(path.as_str(), "super::*" | "std::ops::*" | "core::ops::*");
                 }
                 return path
-                    .split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .split(|c: char| !crate::analysis::is_name_letter(c) && c != '_')
                     .any(|word| word == name || word == ty || word == owner.name);
             }
             ast::MacroRules::can_cast(node.kind())

@@ -159,7 +159,7 @@ pub(in crate::analysis) fn threshold_move_oracle_pairs(
 
 /// Byte offsets of `name` as a whole identifier token in `text`.
 fn token_positions<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = usize> + 'a {
-    let ident = |ch: char| ch == '_' || ch.is_alphanumeric();
+    let ident = |ch: char| ch == '_' || crate::analysis::is_name_letter(ch);
     text.match_indices(name).filter_map(move |(start, _)| {
         let before = text[..start].chars().next_back();
         let after = text[start + name.len()..].chars().next();
@@ -594,8 +594,8 @@ fn path_qualified_whole_call<'a>(subject: &'a str, name: &str) -> Option<&'a str
             let mut chars = segment.chars();
             chars
                 .next()
-                .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-                && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+                .is_some_and(|first| first.is_alphabetic() || first == '_')
+                && chars.all(|c| crate::analysis::is_name_letter(c) || c == '_')
         });
     if !plain_path {
         return None;
@@ -1716,7 +1716,7 @@ fn assertion_column(
         return Some(None);
     };
     let masked_line = masked.text.lines().nth(offset).unwrap_or(line);
-    let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let ident = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     // Occurrences that are code: not inside a comment or string, and not the
     // tail of a longer name (`debug_assert_eq!(`).
     let places: Vec<usize> = line
@@ -1778,7 +1778,7 @@ fn assertion_observes_boundary_local(
 
 /// The ASCII identifier words of `text`, the unit [`contains_ident`] finds.
 fn identifier_words(text: &str) -> std::collections::BTreeSet<&str> {
-    text.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+    text.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .filter(|word| !word.is_empty())
         .collect()
 }
@@ -2032,7 +2032,7 @@ fn mutable_let_names(masked: &str) -> std::collections::BTreeSet<String> {
         let name: String = after_mut
             .trim_start()
             .chars()
-            .take_while(|ch| ch.is_alphanumeric() || *ch == '_' || *ch == '#')
+            .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_' || *ch == '#')
             .collect();
         if !name.is_empty() {
             names.insert(name.trim_start_matches("r#").to_string());
@@ -2123,7 +2123,7 @@ fn place_pattern_assigns_bound_name(segment: &str, name: &str) -> bool {
     // directly before an opening bracket (a call or an index).
     let mut previous_is_name = false;
     for ch in left.chars() {
-        let is_name = ch.is_alphanumeric() || ch == '_';
+        let is_name = crate::analysis::is_name_letter(ch) || ch == '_';
         if !(is_name || ch.is_whitespace() || matches!(ch, ',' | '(' | ')' | '[' | ']')) {
             return false;
         }
@@ -2147,7 +2147,7 @@ fn let_binding_name(line: &str) -> Option<String> {
     if rest
         .chars()
         .next()
-        .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
     {
         return None;
     }
@@ -2155,7 +2155,7 @@ fn let_binding_name(line: &str) -> Option<String> {
     let rest = rest.strip_prefix("mut ").unwrap_or(rest).trim_start();
     let name: String = rest
         .chars()
-        .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+        .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_')
         .collect();
     if name.is_empty() || name == "_" || name.starts_with(|ch: char| ch.is_ascii_digit()) {
         return None;
@@ -2218,7 +2218,7 @@ fn mutably_borrowed_before(segment: &str, at: usize) -> bool {
     if before_mut
         .as_bytes()
         .last()
-        .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        .is_some_and(|byte| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || *byte == b'_')
     {
         return false;
     }
@@ -2232,7 +2232,7 @@ fn mutably_borrowed_before(segment: &str, at: usize) -> bool {
         && !name.is_empty()
         && name
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            .all(|byte| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_')
         && !trimmed[..tick].ends_with('\'')
     {
         trimmed = trimmed[..tick].trim_end();
@@ -2617,7 +2617,7 @@ fn argument_list_activates_boundary(
         && !field.is_empty()
         && field
             .chars()
-            .all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+            .all(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
         && let Some(argument) = arguments.get(index)
         && let Some(initializer) =
             super::activation::record_field_argument(owner, parameter, field, argument)
@@ -2730,7 +2730,7 @@ fn owner_call_argument_lists(text: &str, name: &str) -> Vec<(usize, Vec<String>)
         let abs = from + rel;
         if abs > 0 {
             let before = masked.as_bytes()[abs - 1];
-            if before.is_ascii_alphanumeric() || before == b'_' {
+            if (before.is_ascii_alphanumeric() || !before.is_ascii()) || before == b'_' {
                 from = abs + name.chars().next().map_or(1, char::len_utf8);
                 continue;
             }
@@ -2757,12 +2757,12 @@ fn find_ident_at(text: &str, name: &str) -> Option<usize> {
         let abs = from + rel;
         let before_ok = abs == 0 || {
             let before = text.as_bytes()[abs - 1];
-            !(before.is_ascii_alphanumeric() || before == b'_')
+            !((before.is_ascii_alphanumeric() || !before.is_ascii()) || before == b'_')
         };
         let end = abs + name.len();
         let after_ok = end >= text.len() || {
             let after = text.as_bytes()[end];
-            !(after.is_ascii_alphanumeric() || after == b'_')
+            !((after.is_ascii_alphanumeric() || !after.is_ascii()) || after == b'_')
         };
         if before_ok && after_ok {
             return Some(abs);
@@ -2779,7 +2779,7 @@ fn find_marker(text: &str, marker: &str) -> Option<usize> {
         let abs = from + rel;
         let before_ok = abs == 0 || {
             let before = text.as_bytes()[abs - 1];
-            !(before.is_ascii_alphanumeric() || before == b'_')
+            !((before.is_ascii_alphanumeric() || !before.is_ascii()) || before == b'_')
         };
         if before_ok {
             return Some(abs);
@@ -2936,7 +2936,7 @@ fn argument_is_plain_identifier(text: &str) -> bool {
         && !text.starts_with(|ch: char| ch.is_ascii_digit())
         && text
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 fn argument_is_whole_scalar_literal(argument: &str) -> bool {
@@ -2963,7 +2963,7 @@ pub(in crate::analysis) fn argument_is_whole_byte_string_literal(text: &str) -> 
     }
     if bytes.len() > 1 {
         let next = bytes[1];
-        if (next.is_ascii_alphanumeric() || next == b'_') && next != b'r' {
+        if ((next.is_ascii_alphanumeric() || !next.is_ascii()) || next == b'_') && next != b'r' {
             return false;
         }
     }
@@ -3096,7 +3096,8 @@ fn argument_is_whole_numeric_literal(argument: &str) -> bool {
             return false;
         }
         while idx < bytes.len() {
-            if !bytes[idx].is_ascii_alphanumeric() && bytes[idx] != b'_' {
+            if !(bytes[idx].is_ascii_alphanumeric() || !bytes[idx].is_ascii()) && bytes[idx] != b'_'
+            {
                 return false;
             }
             idx += 1;

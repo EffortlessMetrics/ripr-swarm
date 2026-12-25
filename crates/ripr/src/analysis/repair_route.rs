@@ -1130,7 +1130,7 @@ fn text_has_cross_language_marker(text: &str) -> bool {
         "uniffi",
     ];
     let has_token_marker = text
-        .split(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+        .split(|character: char| !(crate::analysis::is_name_letter(character) || character == '_'))
         .filter(|token| !token.is_empty())
         .any(|token| {
             TOKEN_MARKERS.iter().any(|marker| {

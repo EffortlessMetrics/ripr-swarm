@@ -417,7 +417,9 @@ fn is_module_assignment(text: &str) -> bool {
     }
     let name = before.split(':').next().unwrap_or("").trim();
     !name.is_empty()
-        && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+        && name
+            .chars()
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         && !name.chars().next().is_some_and(|ch| ch.is_ascii_digit())
 }
 
@@ -467,10 +469,11 @@ pub(super) fn guard_names_only_parameters(condition: &str, parameters: &[String]
             index += 1;
             continue;
         }
-        if byte.is_ascii_alphanumeric() || byte == b'_' {
+        if (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_' {
             let start = index;
             while index < bytes.len()
-                && (bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_')
+                && ((bytes[index].is_ascii_alphanumeric() || !bytes[index].is_ascii())
+                    || bytes[index] == b'_')
             {
                 index += 1;
             }

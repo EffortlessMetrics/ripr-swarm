@@ -548,7 +548,7 @@ pub(super) fn is_python_constructor_callee(callee: &str) -> bool {
     chars
         .next()
         .is_some_and(|first| first == '_' || first.is_ascii_uppercase())
-        && chars.all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+        && chars.all(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
 }
 
 pub(super) fn first_python_keyword_argument(args: &str) -> Option<(&str, &str)> {
@@ -706,7 +706,7 @@ fn python_appended_value_discriminator(text: &str) -> Option<String> {
     let method = ".append(";
     let idx = text.find(method)?;
     let receiver = text[..idx]
-        .rsplit(|ch: char| !(ch == '_' || ch.is_ascii_alphanumeric()))
+        .rsplit(|ch: char| !(ch == '_' || crate::analysis::is_name_letter(ch)))
         .next()
         .filter(|receiver| is_simple_python_identifier(receiver))?;
     let argument = text[idx + method.len()..]
@@ -1069,10 +1069,11 @@ fn python_minus_is_unary(before: &str) -> bool {
     match before.chars().next_back() {
         None => true,
         Some(ch)
-            if ch.is_alphanumeric() || matches!(ch, '_' | ')' | ']' | '}' | '.' | '"' | '\'') =>
+            if crate::analysis::is_name_letter(ch)
+                || matches!(ch, '_' | ')' | ']' | '}' | '.' | '"' | '\'') =>
         {
             let word = before
-                .rsplit(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                .rsplit(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
                 .next()
                 .unwrap_or("");
             matches!(
@@ -1106,6 +1107,6 @@ fn unsigned_operand(value: &str) -> &str {
 fn is_simple_python_discriminator_operand(value: &str) -> bool {
     !value.is_empty()
         && value.chars().all(|ch| {
-            ch.is_ascii_alphanumeric() || ch == '_' || ch == '.' || ch == '"' || ch == '\''
+            crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.' || ch == '"' || ch == '\''
         })
 }

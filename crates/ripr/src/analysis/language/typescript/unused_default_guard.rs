@@ -152,7 +152,7 @@ fn binds_plain_identifier(binding: &str) -> bool {
     chars
         .next()
         .is_some_and(|first| first.is_alphabetic() || first == '_' || first == '$')
-        && chars.all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+        && chars.all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == '$')
 }
 
 /// Whether a call argument is definitely not `undefined`, so a default at
@@ -221,10 +221,9 @@ fn strip_type_casts(argument: &str) -> &str {
             if let Some(at) = argument.rfind(keyword) {
                 let cast = argument[at + keyword.len()..].trim();
                 let plain = !cast.is_empty()
-                    && cast
-                        .trim_end_matches("[]")
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$' | '.'));
+                    && cast.trim_end_matches("[]").chars().all(|c| {
+                        crate::analysis::is_name_letter(c) || matches!(c, '_' | '$' | '.')
+                    });
                 if plain {
                     argument = argument[..at].trim_end();
                 }

@@ -112,7 +112,7 @@ fn find_err_segment(text: &str, pattern: &str) -> Option<usize> {
 /// characters other than whitespace (`U+2028`, `U+0085`) and the
 /// direction marks Rust also reads as whitespace can only be part of one.
 fn continues_identifier(ch: char) -> bool {
-    ch.is_alphanumeric()
+    crate::analysis::is_name_letter(ch)
         || ch == '_'
         || (!ch.is_ascii() && !ch.is_whitespace() && !matches!(ch, '\u{200E}' | '\u{200F}'))
 }
@@ -217,7 +217,7 @@ pub(in crate::analysis) fn question_mark_error_variant(text: &str) -> Option<Str
     };
     let head: String = value
         .chars()
-        .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_' || *ch == ':')
+        .take_while(|ch| crate::analysis::is_name_letter(ch) || *ch == '_' || *ch == ':')
         .collect();
     let payload = value[head.len()..].trim();
     let payload_ok = payload.is_empty()

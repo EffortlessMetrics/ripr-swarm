@@ -924,7 +924,7 @@ fn masked_header_opens_string(trimmed: &str, masked: bool, starts_in_code: bool)
     // Read the keyword boundary, not a required ASCII space: Python accepts
     // `for\ts in ...`, `for(s)in ...` and `while(...)` on these headers.
     let keyword = trimmed
-        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+        .split(|ch: char| !crate::analysis::is_name_letter(ch) && ch != '_')
         .next();
     masked
         && starts_in_code
@@ -1115,7 +1115,7 @@ fn for_iterable(trimmed: &str) -> Option<&str> {
     (!iterable.is_empty()
         && iterable
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         && !iterable.starts_with(|ch: char| ch.is_ascii_digit()))
     .then_some(iterable)
 }
@@ -1281,7 +1281,7 @@ pub(super) fn keyword_outside_quotes(text: &str, keyword: &str) -> bool {
 }
 
 fn is_identifier_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
 /// True when `line` contains an assignment `=` — one not part of `==`,
@@ -1650,9 +1650,9 @@ fn def_header_end(owner_source: &str, start_line: usize, end_line: usize) -> Opt
             .strip_prefix("async")
             .unwrap_or(trimmed)
             .trim_start();
-        trimmed
-            .strip_prefix("def")
-            .is_some_and(|rest| !rest.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_'))
+        trimmed.strip_prefix("def").is_some_and(|rest| {
+            !rest.starts_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
+        })
     };
     let earlier_definition = owner_source
         .lines()
@@ -1903,7 +1903,7 @@ fn eval_comparison(
             && operand
                 .chars()
                 .next()
-                .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+                .is_some_and(|ch| ch.is_alphabetic() || ch == '_')
             && parameter_rebound_before(owner_source, owner_start, condition_line, operand)
         {
             return None;

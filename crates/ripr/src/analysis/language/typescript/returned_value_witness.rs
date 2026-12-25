@@ -87,7 +87,7 @@ fn separating_pins_and_first_observer(
     // globals and cannot see a module binding that rebinds one, so a grant
     // never rests on a fold of them.
     let mentions_global = |text: &str| {
-        text.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+        text.split(|c: char| !(crate::analysis::is_name_letter(c) || matches!(c, '_' | '$')))
             .any(|token| matches!(token, "String" | "JSON" | "Math"))
     };
     if mentions_global(old_expression) || mentions_global(new_expression) {

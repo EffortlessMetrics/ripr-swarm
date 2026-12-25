@@ -32,7 +32,7 @@ use super::related_tests::{
     awaited_import_binding_before, has_member_call_boundary, is_javascript_identifier_char,
     owner_spy_call_fabricated,
 };
-use super::{TypeScriptOwner, TypeScriptTest, ts_mask_literals_and_comments};
+use super::{TypeScriptOwner, TypeScriptTest};
 
 /// Entry in [`replaced_function_member_names`]: every member of every object
 /// may be replaced (a whole-object stub or a computed member name on a target
@@ -269,7 +269,7 @@ fn writes_module_table_or_loader(source: &str) -> bool {
     // (`const example = "require.cache[id] = stub"`) writes nothing. When
     // the mask cannot keep offsets, the raw text is read, which only
     // withholds.
-    let masked = ts_mask_literals_and_comments(source);
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(source);
     let source = if masked.len() == source.len() {
         masked.as_str()
     } else {

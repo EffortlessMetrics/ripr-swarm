@@ -587,7 +587,7 @@ fn generic_item_name(item: &str) -> Option<&str> {
         return None;
     }
     let end = item
-        .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+        .find(|character: char| !(crate::analysis::is_name_letter(character) || character == '_'))
         .unwrap_or(item.len());
     (end > 0).then(|| &item[..end])
 }
@@ -599,13 +599,13 @@ fn generic_item_name(item: &str) -> Option<&str> {
 /// found anywhere later in the function body regardless of relevance.
 fn predicate_operand_tokens(expression: &str) -> Vec<String> {
     expression
-        .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+        .split(|ch: char| !crate::analysis::is_name_letter(ch) && ch != '_')
         .filter(|token| !token.is_empty())
         .filter(|token| {
             token
                 .chars()
                 .next()
-                .is_some_and(|ch| ch == '_' || ch.is_ascii_alphabetic())
+                .is_some_and(|ch| ch == '_' || ch.is_alphabetic())
         })
         .filter(|token| !token.chars().all(|ch| ch == '_'))
         .map(str::to_string)
@@ -635,7 +635,7 @@ fn contains_operand_token(text: &str, token: &str) -> bool {
 }
 
 fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
 fn return_value_sink(
@@ -939,12 +939,12 @@ fn compares_one_parameter_to_items(expression: &str, function: &FunctionSummary)
 /// Each identifier in `text` with the character before it and the text after
 /// it.
 fn identifiers(text: &str) -> impl Iterator<Item = (&str, Option<char>, &str)> {
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut at = 0;
     std::iter::from_fn(move || {
         loop {
             let rest = text.get(at..)?;
-            let start = at + rest.find(|ch: char| ch.is_ascii_alphabetic() || ch == '_')?;
+            let start = at + rest.find(|ch: char| ch.is_alphabetic() || ch == '_')?;
             let before = text[..start].chars().next_back();
             let len = text[start..]
                 .find(|ch: char| !is_word(ch))
@@ -2105,11 +2105,11 @@ fn is_plain_identifier(text: &str) -> bool {
     !text.is_empty()
         && text
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         && text
             .chars()
             .next()
-            .is_some_and(|ch| ch == '_' || ch.is_ascii_alphabetic())
+            .is_some_and(|ch| ch == '_' || ch.is_alphabetic())
 }
 
 /// A plain identifier or a `::` path of plain identifiers (`Level::High`,
@@ -2152,7 +2152,9 @@ fn is_multi_line_err_payload(probe: &Probe, owner_fn: Option<&FunctionSummary>) 
         .expression
         .trim_start()
         .strip_prefix("return")
-        .is_some_and(|rest| !rest.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_'))
+        .is_some_and(|rest| {
+            !rest.starts_with(|ch: char| crate::analysis::is_name_letter(ch) || ch == '_')
+        })
     {
         return false;
     }
@@ -2245,7 +2247,9 @@ fn is_multi_line_err_payload(probe: &Probe, owner_fn: Option<&FunctionSummary>) 
                     .trim()
                     .strip_prefix(variant.as_str())
                     .is_some_and(|rest| {
-                        !rest.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_')
+                        !rest.starts_with(|ch: char| {
+                            crate::analysis::is_name_letter(ch) || ch == '_'
+                        })
                     })
         })
 }
@@ -2837,7 +2841,7 @@ fn collection_receiver(text: &str) -> Option<String> {
             // Walk backwards to find the receiver name
             let before = &text[..dot_pos];
             let receiver = before
-                .split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+                .split(|ch: char| !crate::analysis::is_name_letter(ch) && ch != '_')
                 .next_back()
                 .unwrap_or("")
                 .to_string();
@@ -3110,7 +3114,7 @@ fn owner_error_type_names_variant_enum(owner_fn: Option<&FunctionSummary>, varia
     let error_type = local_path(error_type);
     !error_type.is_empty()
         && error_type.chars().all(|character| {
-            character.is_ascii_alphanumeric() || character == '_' || character == ':'
+            crate::analysis::is_name_letter(character) || character == '_' || character == ':'
         })
         && error_type == enum_path
         && fn_generic_parameters(&function.body).is_some_and(|names| !names.contains(&error_type))
@@ -3124,7 +3128,7 @@ fn fn_generic_parameters(definition: &str) -> Option<Vec<&str>> {
     let masked_fn = definition.find("fn ")?;
     let after_fn = definition[masked_fn + "fn ".len()..].trim_start();
     let name_len = after_fn
-        .find(|character: char| !(character.is_ascii_alphanumeric() || character == '_'))
+        .find(|character: char| !(crate::analysis::is_name_letter(character) || character == '_'))
         .unwrap_or(after_fn.len());
     let rest = after_fn[name_len..].trim_start();
     if rest.starts_with('(') {
@@ -3240,7 +3244,9 @@ fn plain_block_head(head: &str) -> bool {
     !head.contains('|')
         && !head.contains('!')
         && !head
-            .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+            .split(|character: char| {
+                !crate::analysis::is_name_letter(character) && character != '_'
+            })
             .any(|word| {
                 matches!(
                     word,
@@ -3311,11 +3317,11 @@ fn looks_like_field_assignment(text: &str) -> bool {
     !field.is_empty()
         && field
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         && field
             .chars()
             .next()
-            .is_some_and(|ch| ch == '_' || ch.is_ascii_alphabetic())
+            .is_some_and(|ch| ch == '_' || ch.is_alphabetic())
 }
 
 fn looks_like_branch_tail_expression(text: &str) -> bool {

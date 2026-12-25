@@ -340,7 +340,7 @@ fn function_local_assignment_target<'a>(
     }
     let trimmed = line_text.trim_start();
     let name_end = trimmed
-        .find(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .unwrap_or(trimmed.len());
     let name = &trimmed[..name_end];
     if name.is_empty() || name.starts_with(|ch: char| ch.is_ascii_digit()) {
@@ -410,7 +410,10 @@ pub(super) fn owner_global_names(owner_source: &str, owner: &PythonOwner) -> Vec
                 .split(',')
                 .map(str::trim)
                 .take_while(|name| {
-                    !name.is_empty() && name.chars().all(|ch| ch.is_alphanumeric() || ch == '_')
+                    !name.is_empty()
+                        && name
+                            .chars()
+                            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
                 })
                 .map(str::to_string),
         );
@@ -629,7 +632,7 @@ pub(super) fn oracle_compares_whole_collection(oracle: &str) -> bool {
 /// any identifier boundary (`build()\tor ok`, `build()or ok`), and a backslash
 /// line continuation does not end the operand.
 fn leading_operand(text: &str) -> Option<&str> {
-    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let is_ident = |c: char| crate::analysis::is_name_letter(c) || c == '_';
     let mut depth = 0usize;
     // Where the operand ends once an `and` conjunct follows; later conjuncts
     // may compare, but an `or` or conditional still bypasses the equality.
@@ -701,7 +704,7 @@ fn strip_string_prefixes(operand: &str) -> String {
     let mut out = String::with_capacity(operand.len());
     let mut word = String::new();
     for c in operand.chars() {
-        if c.is_alphanumeric() || c == '_' {
+        if crate::analysis::is_name_letter(c) || c == '_' {
             word.push(c);
             continue;
         }
@@ -748,14 +751,14 @@ fn display_reads_other_data(display: &str) -> bool {
                 .trim_end()
                 .chars()
                 .next_back()
-                .is_some_and(|p| p.is_alphanumeric() || matches!(p, '_' | ')' | ']'))
+                .is_some_and(|p| crate::analysis::is_name_letter(p) || matches!(p, '_' | ')' | ']'))
     });
     calls
         || display.contains(".get")
         || display.char_indices().any(|(i, c)| {
             c == '['
                 && display[..i].chars().next_back().is_some_and(|p| {
-                    p.is_alphanumeric() || matches!(p, '_' | ']' | ')' | '"' | '\'')
+                    crate::analysis::is_name_letter(p) || matches!(p, '_' | ']' | ')' | '"' | '\'')
                 })
         })
 }
@@ -805,7 +808,7 @@ pub(super) fn oracle_contains_value_literal(oracle: &str, value: &str) -> bool {
     if !numeric {
         return oracle.contains(literal);
     }
-    let adjacent = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
+    let adjacent = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '.';
     oracle.match_indices(literal).any(|(start, found)| {
         let before = oracle[..start].chars().next_back();
         let after = oracle[start + found.len()..].chars().next();
@@ -2431,7 +2434,7 @@ fn asserted_attribute_receivers(text: &str, attr: &str) -> Vec<String> {
     let needle = format!(".{attr}");
     for (dot, _) in text.match_indices(&needle) {
         let after = &text[dot + needle.len()..];
-        if after.starts_with(|ch: char| ch == '_' || ch.is_ascii_alphanumeric()) {
+        if after.starts_with(|ch: char| ch == '_' || crate::analysis::is_name_letter(ch)) {
             continue;
         }
         let before = text[..dot].trim_end();
@@ -2441,14 +2444,14 @@ fn asserted_attribute_receivers(text: &str, attr: &str) -> Vec<String> {
             let start = head
                 .char_indices()
                 .rev()
-                .find(|(_, ch)| !(*ch == '_' || ch.is_ascii_alphanumeric() || *ch == '.'))
+                .find(|(_, ch)| !(*ch == '_' || crate::analysis::is_name_letter(ch) || *ch == '.'))
                 .map_or(0, |(idx, ch)| idx + ch.len_utf8());
             format!("{}()", &head[start..])
         } else {
             let start = before
                 .char_indices()
                 .rev()
-                .find(|(_, ch)| !(*ch == '_' || ch.is_ascii_alphanumeric() || *ch == '.'))
+                .find(|(_, ch)| !(*ch == '_' || crate::analysis::is_name_letter(ch) || *ch == '.'))
                 .map_or(0, |(idx, ch)| idx + ch.len_utf8());
             before[start..].to_string()
         };
@@ -2465,7 +2468,7 @@ fn asserted_attribute_receivers(text: &str, attr: &str) -> Vec<String> {
         let first_arg: String = rest
             .trim_start()
             .chars()
-            .take_while(|ch| *ch == '_' || ch.is_ascii_alphanumeric() || *ch == '.')
+            .take_while(|ch| *ch == '_' || crate::analysis::is_name_letter(ch) || *ch == '.')
             .collect();
         if !first_arg.is_empty() && !receivers.contains(&first_arg) {
             receivers.push(first_arg);
@@ -2689,12 +2692,12 @@ pub(super) fn binds_by_walrus(body_text: &str, name: &str) -> bool {
         let before_ok = body_text[..idx]
             .chars()
             .next_back()
-            .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_' || ch == '.'));
+            .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.'));
         let rest = &body_text[idx + name.len()..];
         let after_ok = rest
             .chars()
             .next()
-            .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_'));
+            .is_none_or(|ch| !(crate::analysis::is_name_letter(ch) || ch == '_'));
         before_ok && after_ok && rest.trim_start().starts_with(":=")
     })
 }

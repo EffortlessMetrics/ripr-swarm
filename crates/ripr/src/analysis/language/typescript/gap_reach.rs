@@ -598,10 +598,9 @@ fn references_leave_the_scan(config: &serde_json::Value, dir: &Path, root: &Path
 /// `typescript/no-this-alias` is not a resolution alias.
 fn mentions_alias_key(text: &str) -> bool {
     text.match_indices("alias").any(|(at, _)| {
-        !text[..at]
-            .chars()
-            .next_back()
-            .is_some_and(|prev| prev.is_alphanumeric() || matches!(prev, '_' | '$' | '-'))
+        !text[..at].chars().next_back().is_some_and(|prev| {
+            crate::analysis::is_name_letter(prev) || matches!(prev, '_' | '$' | '-')
+        })
     })
 }
 
@@ -707,7 +706,7 @@ fn module_specifiers(source: &str) -> Option<Vec<String>> {
 }
 
 fn is_call_name_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_' || byte == b'$'
 }
 
 /// `text` without leading whitespace and `/* ... */` or `// ...` comments.
@@ -728,7 +727,10 @@ fn skip_trivia(mut text: &str) -> &str {
 }
 
 fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'$' || byte == b'.'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii())
+        || byte == b'_'
+        || byte == b'$'
+        || byte == b'.'
 }
 
 /// The literal that is the whole first argument: its closing quote must be

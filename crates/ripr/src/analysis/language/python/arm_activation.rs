@@ -241,7 +241,7 @@ fn match_arm(owner: &PythonOwner, owner_source: &str, changed_line: usize) -> Op
     let bare = !subject.is_empty()
         && subject
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         && !subject.chars().next()?.is_ascii_digit();
     if !bare {
         return None;
@@ -445,10 +445,9 @@ fn patches_builtin(lines: &[&str], index: usize, name: &str, modules: &[String])
         .any(|target| {
             binds_in_header(&spaced, target)
                 || compact.match_indices(target.as_str()).any(|(start, _)| {
-                    let boundary = compact[..start]
-                        .chars()
-                        .next_back()
-                        .is_none_or(|ch| !(ch.is_alphanumeric() || ch == '_' || ch == '.'));
+                    let boundary = compact[..start].chars().next_back().is_none_or(|ch| {
+                        !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.')
+                    });
                     boundary && rebinds_target(&compact, target)
                 })
         })
@@ -531,7 +530,7 @@ fn mask_strings(text: &str) -> Vec<u8> {
 }
 
 fn is_word_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
 /// Whether `word` stands alone at `at` (not part of a longer name or an attribute).
@@ -794,8 +793,8 @@ fn is_capture_name(text: &str) -> bool {
     let mut chars = text.chars();
     chars
         .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        .is_some_and(|first| first.is_alphabetic() || first == '_')
+        && chars.all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         && !matches!(text, "None" | "True" | "False")
 }
 
@@ -953,7 +952,7 @@ fn get_call(line: &str) -> Option<GetCall> {
     let table_start = line[..marker]
         .char_indices()
         .rev()
-        .find(|(_, ch)| !(ch.is_ascii_alphanumeric() || *ch == '_'))
+        .find(|(_, ch)| !(crate::analysis::is_name_letter(ch) || *ch == '_'))
         .map_or(0, |(position, ch)| position + ch.len_utf8());
     let table = &line[table_start..marker];
     if table.is_empty() || line[..table_start].ends_with('.') {
@@ -1058,7 +1057,7 @@ pub(super) fn table_mutated(source: &str, table: &str) -> bool {
         }
         for (start, _) in line.match_indices(table) {
             let end = start + table.len();
-            let word = |ch: char| ch.is_alphanumeric() || ch == '_';
+            let word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
             if line[..start].chars().next_back().is_some_and(word)
                 || line[end..].chars().next().is_some_and(word)
             {
@@ -1150,7 +1149,7 @@ fn default_excludes(
     let is_name = key
         .chars()
         .next()
-        .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_');
+        .is_some_and(|ch| ch.is_alphabetic() || ch == '_');
     if is_name && parameter_rebound_before(owner_source, owner.start_line, site.line_index, key) {
         return None;
     }
@@ -1318,15 +1317,15 @@ fn is_identifier(text: &str) -> bool {
     let mut chars = text.chars();
     chars
         .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
-        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        .is_some_and(|first| first.is_alphabetic() || first == '_')
+        && chars.all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 /// Every method the assertion calls on the result of an owner call. `None`
 /// when any mention of the owner is not exactly `owner(...).method(`: a bare
 /// reference, an attribute read, a property or the object compared directly.
 fn chained_methods(assertion: &str, owner_name: &str) -> Option<Vec<String>> {
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let mut methods = Vec::new();
     for (start, _) in assertion.match_indices(owner_name) {
         let after = &assertion[start + owner_name.len()..];

@@ -1341,7 +1341,7 @@ fn declared_under_a_cfg(module: &ast::Module) -> bool {
                     return true;
                 };
                 let name = body
-                    .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '#'))
+                    .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == '#'))
                     .next()
                     .unwrap_or_default();
                 match cfg_predicates::rust_ident_name(name) {
@@ -1461,7 +1461,9 @@ fn simple_cfg_guard(attributes: &[String]) -> Option<(String, bool)> {
     let simple = match predicate.split_once('=') {
         Some((name, value)) => {
             !name.is_empty()
-                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && name
+                    .chars()
+                    .all(|c| crate::analysis::is_name_letter(c) || c == '_')
                 && value.len() >= 2
                 && value.starts_with('"')
                 && value.ends_with('"')
@@ -1471,7 +1473,7 @@ fn simple_cfg_guard(attributes: &[String]) -> Option<(String, bool)> {
             !predicate.is_empty()
                 && predicate
                     .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    .all(|c| crate::analysis::is_name_letter(c) || c == '_')
         }
     };
     simple.then(|| (predicate.to_string(), negated))
@@ -2783,10 +2785,10 @@ pub(crate) fn field_assignment_path(bin_expr: &ast::BinExpr) -> Option<String> {
                 let plain = name
                     .chars()
                     .next()
-                    .is_some_and(|ch| ch == '_' || ch.is_ascii_alphabetic())
+                    .is_some_and(|ch| ch == '_' || ch.is_alphabetic())
                     && name
                         .chars()
-                        .all(|ch| ch == '_' || ch.is_ascii_alphanumeric());
+                        .all(|ch| ch == '_' || crate::analysis::is_name_letter(ch));
                 if !plain {
                     return None;
                 }

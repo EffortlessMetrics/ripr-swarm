@@ -355,7 +355,7 @@ fn brace_opens_control_arm(body_chars: &[char], brace_at: usize) -> bool {
     }
     let mut kw_start = kw_end;
     while kw_start > 0
-        && (body_chars[kw_start - 1].is_alphanumeric()
+        && (crate::analysis::is_name_letter(body_chars[kw_start - 1])
             || matches!(body_chars[kw_start - 1], '_' | '$'))
     {
         kw_start -= 1;
@@ -420,7 +420,7 @@ fn word_boundary_before(chars: &[char], at: usize) -> bool {
     !chars[..at]
         .iter()
         .next_back()
-        .is_some_and(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+        .is_some_and(|c| crate::analysis::is_name_letter(c) || *c == '_' || *c == '$')
 }
 
 fn find_word_start(haystack: &[char], word: &str, from: usize) -> Option<usize> {
@@ -437,8 +437,10 @@ fn find_word_start(haystack: &[char], word: &str, from: usize) -> Option<usize> 
         {
             let before = at.checked_sub(1).and_then(|idx| haystack.get(idx));
             let after = haystack.get(at + word_chars.len());
-            let boundary = !before.is_some_and(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
-                && !after.is_some_and(|c| c.is_alphanumeric() || *c == '_' || *c == '$');
+            let boundary = !before
+                .is_some_and(|c| crate::analysis::is_name_letter(c) || *c == '_' || *c == '$')
+                && !after
+                    .is_some_and(|c| crate::analysis::is_name_letter(c) || *c == '_' || *c == '$');
             if boundary {
                 return Some(at);
             }
@@ -455,7 +457,7 @@ fn callee_word(body_chars: &[char], open_paren: usize) -> Option<String> {
     }
     let mut start = end;
     while start > 0
-        && (body_chars[start - 1].is_alphanumeric()
+        && (crate::analysis::is_name_letter(body_chars[start - 1])
             || matches!(body_chars[start - 1], '_' | '$' | '.'))
     {
         start -= 1;
@@ -493,7 +495,7 @@ fn call_expression_byte_span(
     }
     let mut start = end;
     while start > 0
-        && (body_chars[start - 1].is_alphanumeric()
+        && (crate::analysis::is_name_letter(body_chars[start - 1])
             || matches!(body_chars[start - 1], '_' | '$' | '.'))
     {
         start -= 1;
@@ -651,7 +653,7 @@ fn is_plain_decimal(text: &str) -> bool {
 /// or the name inside a destructuring or parameter list. The class then is
 /// whatever the owner was handed or declared.
 fn rebinds_builtin_error_class(masked: &str, owner_params: &[String]) -> bool {
-    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let is_word = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
     BUILTIN_ERROR_CLASSES.iter().any(|class| {
         owner_params.iter().any(|param| param == class)
             || keyword_starts(masked, class).into_iter().any(|at| {
@@ -692,7 +694,9 @@ fn continuation_start(masked: &str, end: usize) -> Option<usize> {
         .iter()
         .find(|word| {
             line.strip_prefix(**word).is_some_and(|after| {
-                !after.starts_with(|c: char| c.is_alphanumeric() || c == '_' || c == '$')
+                !after.starts_with(|c: char| {
+                    crate::analysis::is_name_letter(c) || c == '_' || c == '$'
+                })
             })
         })
         .map(|word| end + offset + word.len())
@@ -706,12 +710,12 @@ fn is_punctuation(token: &LineToken, punctuation: &str) -> bool {
 /// than one punctuation character.
 fn is_word(text: &str) -> bool {
     text.chars()
-        .all(|c| c.is_alphanumeric() || c == '_' || c == '$' || c == '.')
+        .all(|c| crate::analysis::is_name_letter(c) || c == '_' || c == '$' || c == '.')
 }
 
 /// Byte offsets where `word` starts as a whole word in masked code.
 fn keyword_starts(masked: &str, word: &str) -> Vec<usize> {
-    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let is_word = |c: char| crate::analysis::is_name_letter(c) || c == '_' || c == '$';
     masked
         .match_indices(word)
         .filter(|(at, _)| {

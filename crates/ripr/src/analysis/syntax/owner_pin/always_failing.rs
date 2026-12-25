@@ -512,7 +512,7 @@ fn has_cfg_attribute(node: &ra_ap_syntax::SyntaxNode) -> bool {
         let text = text.trim_start_matches(['#', '!', '[', ' ']);
         let name: String = text
             .chars()
-            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .take_while(|c| crate::analysis::is_name_letter(c) || *c == '_')
             .collect();
         matches!(name.as_str(), "cfg" | "cfg_attr")
     })

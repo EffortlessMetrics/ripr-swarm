@@ -215,7 +215,7 @@ fn returned_literal_site(owner_body: &str, offset: usize, expression: &str) -> O
 }
 
 fn is_boundary(ch: char) -> bool {
-    !(ch.is_ascii_alphanumeric() || ch == '_' || ch == ':')
+    !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == ':')
 }
 
 /// The byte offset of the `}` closing the `{` at `open` in `masked`.

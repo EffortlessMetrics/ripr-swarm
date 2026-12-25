@@ -1176,7 +1176,9 @@ fn local_uses_are_calls(code: &str, local: &str, declarator: oxc_span::Span) -> 
                     break;
                 };
                 let name_len = after_dot
-                    .find(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
+                    .find(|ch: char| {
+                        !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$')
+                    })
                     .unwrap_or(after_dot.len());
                 if name_len == 0 {
                     return false;

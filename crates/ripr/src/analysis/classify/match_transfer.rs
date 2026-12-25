@@ -262,7 +262,7 @@ fn bare_binding(pattern: &str) -> Option<String> {
 fn mentions_word(text: &str, word: &str) -> bool {
     let masked = mask_rust_comments_and_strings(text);
     masked.match_indices(word).any(|(at, _)| {
-        let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+        let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
         !masked[..at].chars().next_back().is_some_and(is_word)
             && !masked[at + word.len()..]
                 .chars()
@@ -333,7 +333,7 @@ fn binding_may_name_item(
         return true;
     }
     let masked = mask_rust_comments_and_strings(&source);
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     // `include!` and item-level macro invocations (a line starting at
     // column 0 with `name!`) can declare a constant this text never shows.
     let item_macro = masked.lines().any(|line| {
@@ -607,7 +607,7 @@ fn direct_call(text: &str) -> Option<()> {
     if name.is_empty()
         || !name
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         || !trimmed.contains('(')
         || !trimmed.ends_with(')')
     {

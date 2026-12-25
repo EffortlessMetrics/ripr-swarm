@@ -314,14 +314,14 @@ fn is_type_name(text: &str) -> bool {
     text.starts_with(|ch: char| ch.is_ascii_uppercase())
         && text
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 fn is_field_name(text: &str) -> bool {
     text.starts_with(|ch: char| ch.is_ascii_lowercase() || ch == '_')
         && text
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 fn strip_unsafe_wrapper(tail: &str) -> &str {
@@ -336,13 +336,13 @@ fn is_plain_path(text: &str) -> bool {
     !text.is_empty()
         && text
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '.')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '.')
         && !text.starts_with('.')
         && !text.ends_with('.')
 }
 
 fn contains_token(text: &str, token: &str) -> bool {
-    text.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+    text.split(|ch: char| !crate::analysis::is_name_letter(ch) && ch != '_')
         .any(|part| part == token)
 }
 

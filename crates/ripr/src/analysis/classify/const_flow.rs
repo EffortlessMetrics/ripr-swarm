@@ -544,7 +544,7 @@ impl Explain<'_> {
 /// A trait default method reached through another type, a generic parameter
 /// or an unqualified path is not the one the edited `impl` binds.
 fn calls_name_the_type(text: &str, name: &str, self_type: &str) -> bool {
-    let word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     let qualifier = format!("{self_type}::");
     text.match_indices(name)
         .filter(|(at, _)| {
@@ -563,7 +563,7 @@ fn calls_name_the_type(text: &str, name: &str, self_type: &str) -> bool {
 
 /// Whether `text` calls `name(`: a whole-word occurrence followed by `(`.
 pub(super) fn mentions_call(text: &str, name: &str) -> bool {
-    let word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     text.match_indices(name).any(|(at, _)| {
         text[..at].chars().next_back().is_none_or(|ch| !word(ch))
             && text[at + name.len()..].trim_start().starts_with('(')

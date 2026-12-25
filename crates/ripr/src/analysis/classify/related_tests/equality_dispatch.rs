@@ -167,7 +167,7 @@ pub(super) fn is_local_root(words: &[&str]) -> bool {
 }
 
 pub(super) fn path_words(path: &str) -> Vec<&str> {
-    path.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '*'))
+    path.split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == '*'))
         .filter(|word| !word.is_empty())
         .collect()
 }
@@ -980,7 +980,7 @@ fn signature_returns(masked: &str, line: usize, ty: &str) -> bool {
         return false;
     };
     if head
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .split(|c: char| !crate::analysis::is_name_letter(c) && c != '_')
         .any(|word| word == "async")
     {
         return false;

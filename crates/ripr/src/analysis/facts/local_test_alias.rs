@@ -211,7 +211,7 @@ pub(crate) fn imported_test_alias_crate(source: &str) -> Option<String> {
 fn spells_test_alias(source: &str) -> bool {
     source.match_indices("as").any(|(at, _)| {
         let before = source[..at].chars().next_back();
-        if before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_') {
+        if before.is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_') {
             return false;
         }
         let rest = source[at + 2..].trim_start();
@@ -220,7 +220,7 @@ fn spells_test_alias(source: &str) -> bool {
             !after
                 .chars()
                 .next()
-                .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+                .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         })
     })
 }

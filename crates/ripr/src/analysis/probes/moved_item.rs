@@ -252,7 +252,7 @@ fn strip_word<'t>(text: &'t str, word: &str) -> Option<&'t str> {
     let continues = after
         .bytes()
         .next()
-        .is_some_and(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+        .is_some_and(|byte| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_');
     (!continues).then_some(after)
 }
 
@@ -292,7 +292,7 @@ fn masked_text<'s>(side: &'s Side<'_>, (first, last): (usize, usize)) -> Option<
 /// comments (blanked here) between a macro's name and its `!`, also across
 /// lines.
 fn observes_source_position(masked: &str) -> bool {
-    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let is_word = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     let bytes = masked.as_bytes();
     let whole_word = |at: usize, len: usize| {
         !at.checked_sub(1)
@@ -323,7 +323,9 @@ fn observes_source_position(masked: &str) -> bool {
         // (`\u{85}` is trimmed as a blank but `e\u{301}` is not).
         let name_start = masked[..name_end]
             .char_indices()
-            .rfind(|(_, character)| !(character.is_ascii_alphanumeric() || *character == '_'))
+            .rfind(|(_, character)| {
+                !(crate::analysis::is_name_letter(character) || *character == '_')
+            })
             .map_or(0, |(before, character)| before + character.len_utf8());
         let name = &masked[name_start..name_end];
         !name.is_empty()

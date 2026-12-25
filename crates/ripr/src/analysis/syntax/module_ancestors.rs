@@ -272,7 +272,7 @@ pub(super) fn attribute_name(attr: &ast::Attr) -> String {
     text.strip_prefix("r#")
         .unwrap_or(text)
         .chars()
-        .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | ':'))
+        .take_while(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | ':'))
         .collect()
 }
 

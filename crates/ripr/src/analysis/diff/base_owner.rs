@@ -285,7 +285,9 @@ fn without_qualifiers(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find("::") {
-        out.push_str(rest[..at].trim_end_matches(|c: char| c.is_alphanumeric() || c == '_'));
+        out.push_str(
+            rest[..at].trim_end_matches(|c: char| crate::analysis::is_name_letter(c) || c == '_'),
+        );
         rest = &rest[at + 2..];
     }
     out.push_str(rest);
@@ -1501,7 +1503,7 @@ fn blank_literals_and_comments(source: &str) -> String {
         index
             .checked_sub(1)
             .and_then(at)
-            .is_some_and(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || !byte.is_ascii() || byte == b'_')
     };
     let mut index = 0;
     while let Some(byte) = at(index) {
@@ -1627,7 +1629,7 @@ fn has_word(text: &str, word: &str) -> bool {
 }
 
 fn is_ident_char(character: char) -> bool {
-    character.is_alphanumeric() || character == '_'
+    crate::analysis::is_name_letter(character) || character == '_'
 }
 
 /// Byte offsets of every occurrence of `word` in `text` delimited by
@@ -2611,7 +2613,7 @@ pub(crate) fn may_declare_module(source: &str) -> bool {
     source.match_indices("mod").any(|(at, _)| {
         let before = source.get(..at).and_then(|text| text.chars().next_back());
         let after = source.get(at + 3..).and_then(|text| text.chars().next());
-        let word_edge = |c: char| !(c.is_alphanumeric() || c == '_');
+        let word_edge = |c: char| !(crate::analysis::is_name_letter(c) || c == '_');
         before.is_none_or(word_edge) && after.is_some_and(word_edge)
     })
 }

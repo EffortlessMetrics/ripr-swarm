@@ -142,7 +142,7 @@ fn owner_literal_runs(
         if name.is_empty()
             || !name
                 .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                .all(|byte| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_')
         {
             return None;
         }
@@ -584,7 +584,7 @@ fn closes_at_end(rest: &str) -> bool {
 }
 
 fn is_ident_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_'
+    (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_'
 }
 
 /// Byte offsets of each `name(` call-shaped use of `name` in `text`.
@@ -909,7 +909,7 @@ fn unread_macro_arguments(body: &str) -> Vec<(String, std::ops::Range<usize>, St
         let name_start = masked[..name_end]
             .char_indices()
             .rev()
-            .find(|(_, ch)| !(ch.is_ascii_alphanumeric() || *ch == '_'))
+            .find(|(_, ch)| !(crate::analysis::is_name_letter(ch) || *ch == '_'))
             .map_or(0, |(index, ch)| index + ch.len_utf8());
         let name = &masked[name_start..name_end];
         if name.is_empty()
@@ -953,7 +953,7 @@ fn local_macro_calls(body: &str, name: &str, owner: &str) -> bool {
         if tail
             .chars()
             .next()
-            .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         {
             return false;
         }
@@ -994,7 +994,7 @@ fn balanced_close(bytes: &[u8], open: usize) -> Option<usize> {
 fn call_arguments(text: &str, owner: &str) -> Vec<String> {
     let masked = mask_comments_and_strings(text);
     let bytes = masked.as_bytes();
-    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let is_word = |byte: u8| (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || byte == b'_';
     masked
         .match_indices(owner)
         .filter_map(|(at, _)| {
@@ -2495,7 +2495,7 @@ fn chain_is_first_decision(function: &str, chain: &str) -> bool {
     if !tail.starts_with([',', ';', '}']) {
         return false;
     }
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     !head.split(|ch: char| !is_word(ch)).any(|word| {
         matches!(
             word,
@@ -2597,7 +2597,7 @@ fn is_conditional_initializer(initializer: &str) -> bool {
     let Some(after_if) = initializer.trim_start().strip_prefix("if") else {
         return false;
     };
-    !after_if.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+    !after_if.starts_with(|c: char| crate::analysis::is_name_letter(c) || c == '_')
 }
 
 fn conditional_literal_results(initializer: &str) -> Vec<String> {
@@ -2922,7 +2922,7 @@ fn is_plain_path(operand: &str) -> bool {
     !operand.is_empty()
         && operand
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | ':'))
+            .all(|ch| crate::analysis::is_name_letter(ch) || matches!(ch, '_' | '.' | ':'))
         && !operand.starts_with(|ch: char| ch.is_ascii_digit())
 }
 

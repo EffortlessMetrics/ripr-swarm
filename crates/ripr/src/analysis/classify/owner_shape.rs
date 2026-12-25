@@ -302,7 +302,7 @@ fn contains_word_call(text: &str, needle: &str) -> bool {
             || !text[..index]
                 .chars()
                 .last()
-                .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+                .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_');
         if boundary {
             return true;
         }

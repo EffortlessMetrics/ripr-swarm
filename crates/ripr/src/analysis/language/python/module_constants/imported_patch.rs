@@ -111,7 +111,9 @@ fn is_dotted_patch_path(value: &str) -> bool {
 fn is_identifier(part: &str) -> bool {
     !part.is_empty()
         && !part.starts_with(|c: char| c.is_ascii_digit())
-        && part.chars().all(|c| c.is_alphanumeric() || c == '_')
+        && part
+            .chars()
+            .all(|c| crate::analysis::is_name_letter(c) || c == '_')
 }
 
 /// The logical statements. A compound statement's header ends at its suite

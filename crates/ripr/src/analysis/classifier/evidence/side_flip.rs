@@ -239,7 +239,7 @@ fn canonical_tokens(node: &SyntaxNode, skip: Option<&ast::GenericArgList>) -> St
 
 /// Keep adjacent words apart (`let mut d`), nothing else.
 fn needs_space(text: &str, next: &str) -> bool {
-    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let word = |c: char| crate::analysis::is_name_letter(c) || c == '_';
     text.ends_with(word) && next.starts_with(word)
 }
 
@@ -924,8 +924,8 @@ fn is_plain_identifier(text: &str) -> bool {
     let mut chars = text.chars();
     chars
         .next()
-        .is_some_and(|first| first == '_' || first.is_ascii_alphabetic())
-        && chars.all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+        .is_some_and(|first| first == '_' || first.is_alphabetic())
+        && chars.all(|ch| ch == '_' || crate::analysis::is_name_letter(ch))
 }
 
 /// A `cfg` gate that requires a test build and is enabled in one

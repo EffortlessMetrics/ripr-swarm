@@ -170,6 +170,6 @@ fn handler_binds(handlers: &[ast::ExceptHandler], watched: &impl Fn(&str) -> boo
 }
 
 fn words(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+    text.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .filter(|word| !word.is_empty())
 }

@@ -164,7 +164,7 @@ fn reads_only_custom_attributes(expression: &str, source: &str) -> bool {
         !text.is_empty()
             && text
                 .bytes()
-                .all(|byte| byte == b'_' || byte.is_ascii_alphanumeric())
+                .all(|byte| byte == b'_' || (byte.is_ascii_alphanumeric() || !byte.is_ascii()))
     };
     let Some(own) = left.trim().strip_prefix("self.") else {
         return false;
@@ -238,7 +238,7 @@ fn is_constructor(text: &str, class: &str) -> bool {
     };
     arguments
         .chars()
-        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | ' ' | ',' | '.' | '-'))
+        .all(|ch| crate::analysis::is_name_letter(ch) || matches!(ch, '_' | ' ' | ',' | '.' | '-'))
 }
 
 fn is_foreign_literal(text: &str) -> bool {

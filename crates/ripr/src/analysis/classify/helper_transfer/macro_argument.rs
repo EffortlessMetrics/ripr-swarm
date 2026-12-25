@@ -77,7 +77,7 @@ pub(super) fn macro_argument_caller<'a>(
 /// would otherwise parse most bodies. The body must invoke some macro and
 /// mention `name` as a whole word; the parse below stays the authority.
 fn may_hand_name_to_macro(body: &str, name: &str) -> bool {
-    let is_word = |c: char| c == '_' || c.is_alphanumeric();
+    let is_word = |c: char| c == '_' || crate::analysis::is_name_letter(c);
     body.contains('!')
         && body.match_indices(name).any(|(at, _)| {
             let before = body.get(..at).and_then(|head| head.chars().next_back());

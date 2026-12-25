@@ -363,13 +363,15 @@ fn one_prefix_operator_apart(old: &str, new: &str) -> Option<(UnaryOperator, boo
     let starts_name = long
         .as_bytes()
         .get(at + 1)
-        .is_some_and(|byte| byte.is_ascii_alphabetic() || *byte == b'_');
+        .is_some_and(|byte| (byte.is_ascii_alphabetic() || !byte.is_ascii()) || *byte == b'_');
     let after_operand = long
         .get(..at)?
         .trim_end()
         .bytes()
         .next_back()
-        .is_some_and(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b')' | b']'));
+        .is_some_and(|byte| {
+            (byte.is_ascii_alphanumeric() || !byte.is_ascii()) || matches!(byte, b'_' | b')' | b']')
+        });
     (starts_name && !after_operand).then_some((operator, inserted))
 }
 

@@ -96,7 +96,7 @@ pub(super) fn owner_prelude(
         !masked[..*start]
             .chars()
             .next_back()
-            .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .is_some_and(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
     });
     let (let_at, _) = declarations.next()?;
     if declarations.next().is_some() || let_at <= open {
@@ -173,10 +173,10 @@ pub(super) fn owner_prelude(
 fn is_identifier(text: &str) -> bool {
     text.chars()
         .next()
-        .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+        .is_some_and(|ch| ch.is_alphabetic() || ch == '_')
         && text
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
 }
 
 fn is_decimal_literal(text: &str) -> bool {
@@ -187,7 +187,7 @@ fn is_decimal_literal(text: &str) -> bool {
 
 /// How many times `name` occurs in `text` as a whole identifier token.
 fn token_count(text: &str, name: &str) -> usize {
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     text.match_indices(name)
         .filter(|(start, _)| {
             !text[..*start].chars().next_back().is_some_and(is_word)
@@ -204,7 +204,7 @@ fn token_count(text: &str, name: &str) -> usize {
 /// A keyword before a negated group (`return !(x)`) also matches, which only
 /// declines.
 fn has_macro_call(text: &str) -> bool {
-    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let is_word = |ch: char| crate::analysis::is_name_letter(ch) || ch == '_';
     text.match_indices('!').any(|(at, _)| {
         text[..at]
             .trim_end()

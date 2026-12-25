@@ -703,7 +703,7 @@ pub(super) fn numeric_literals(line: &str) -> Vec<f64> {
         let starts_number = byte.is_ascii_digit()
             || (byte == b'.' && bytes.get(index + 1).is_some_and(u8::is_ascii_digit));
         let inside_identifier = index > 0
-            && (bytes[index - 1].is_ascii_alphanumeric()
+            && ((bytes[index - 1].is_ascii_alphanumeric() || !bytes[index - 1].is_ascii())
                 || bytes[index - 1] == b'_'
                 || (byte != b'.' && bytes[index - 1] == b'.'));
         if !starts_number || inside_identifier {
@@ -716,7 +716,10 @@ pub(super) fn numeric_literals(line: &str) -> Vec<f64> {
             let exponent_sign = matches!(current, b'+' | b'-')
                 && index > start
                 && matches!(bytes[index - 1], b'e' | b'E');
-            if current.is_ascii_alphanumeric() || matches!(current, b'.' | b'_') || exponent_sign {
+            if (current.is_ascii_alphanumeric() || !current.is_ascii())
+                || matches!(current, b'.' | b'_')
+                || exponent_sign
+            {
                 index += 1;
             } else {
                 break;

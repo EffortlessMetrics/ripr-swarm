@@ -355,7 +355,7 @@ fn return_text(text: &str) -> String {
 
 pub(super) fn has_dynamic_word(source: &str) -> bool {
     source
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
         .any(|word| DYNAMIC_WORDS.contains(&word))
 }
 

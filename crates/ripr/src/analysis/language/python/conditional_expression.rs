@@ -208,7 +208,8 @@ fn name_bound_by_statement(owner_source: &str, owner: &PythonOwner, name: &str) 
         .take(owner.end_line.saturating_sub(owner.start_line))
         .map(str::trim)
         .any(|line| {
-            let mut words = line.split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'));
+            let mut words =
+                line.split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'));
             let first = words.find(|word| !word.is_empty());
             match first {
                 Some("import" | "from" | "del" | "global" | "nonlocal") => {
@@ -239,8 +240,8 @@ fn is_identifier(text: &str) -> bool {
     let mut chars = text.chars();
     chars
         .next()
-        .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
-        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        .is_some_and(|ch| ch.is_alphabetic() || ch == '_')
+        && chars.all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')
         && !matches!(text, "True" | "False" | "None")
 }
 

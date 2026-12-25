@@ -166,7 +166,7 @@ pub(crate) fn local_type_equality(source: &str, name: &str) -> Option<LocalTypeE
             .trim()
             .trim_start_matches("#[")
             .trim_start()
-            .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+            .split(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_'))
             .next()
             .unwrap_or("")
             .to_string();
@@ -1171,7 +1171,11 @@ fn implemented_trait_items(item: &ast::Impl) -> Option<ast::AssocItemList> {
     // Only a bare identifier: no qualifier, leading `::` or generic arguments.
     let written = trait_ty.syntax().text().to_string();
     let name = rust_ident_name(written.trim()).to_string();
-    if name.is_empty() || !name.chars().all(|c| c == '_' || c.is_alphanumeric()) {
+    if name.is_empty()
+        || !name
+            .chars()
+            .all(|c| c == '_' || crate::analysis::is_name_letter(c))
+    {
         return None;
     }
     let mut declared = item
