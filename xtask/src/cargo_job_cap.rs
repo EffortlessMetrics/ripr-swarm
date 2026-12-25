@@ -17,7 +17,8 @@
 //! (#14201): a `covered_by` build or listing that selects only small
 //! integration-test targets of `ripr`. Those programs depend on the `ripr`
 //! library, so they compile after it rather than beside it, and the library
-//! may generate code in parallel. See
+//! may generate code in parallel. A host with less than 12 GiB keeps one job
+//! for that child too. See
 //! [`selects_only_small_integration_tests`] and RIPR-SPEC-0280 Rule 8.
 
 use std::sync::OnceLock;
@@ -42,6 +43,11 @@ pub(crate) const SMALL_TEST_SOURCE_BYTES: u64 = 2 * 1024 * 1024;
 
 /// The widest job count measured for the small-integration-test exception.
 const SMALL_TEST_JOBS_CEILING: usize = 4;
+
+/// Below this much memory the exception does not apply. It was measured on a
+/// 15 GB host, where the build peaked at 10.1 GB with four jobs against
+/// 8.9 GB with one. A smaller host can have room for the one-job build only.
+const SMALL_TEST_MIN_MEMORY_BYTES: u64 = 12 * 1024 * 1024 * 1024;
 
 type JobEnv = (&'static str, &'static str);
 
@@ -164,10 +170,14 @@ pub(crate) fn job_envs(
     cpus: Option<usize>,
 ) -> JobEnvs {
     match (capped_jobs(explicit_jobs, memory_bytes, cpus), cpus) {
-        (Some(jobs), Some(cpus)) => JobEnvs {
-            capped: vec![(JOBS_VARIABLE, jobs)],
-            small_tests: vec![(JOBS_VARIABLE, small_test_jobs(cpus))],
-        },
+        (Some(jobs), Some(cpus)) => {
+            let roomy = memory_bytes.is_some_and(|bytes| bytes >= SMALL_TEST_MIN_MEMORY_BYTES);
+            let small = if roomy { small_test_jobs(cpus) } else { jobs };
+            JobEnvs {
+                capped: vec![(JOBS_VARIABLE, jobs)],
+                small_tests: vec![(JOBS_VARIABLE, small)],
+            }
+        }
         _ => JobEnvs::default(),
     }
 }
@@ -447,8 +457,13 @@ pub(crate) fn local_precommit_job_envs() -> &'static JobEnvs {
         let envs = job_envs(explicit, memory, cpus);
         if let (Some((_, jobs)), Some((_, small))) = (envs.capped.first(), envs.small_tests.first())
         {
+            let exception = if small == jobs {
+                String::new()
+            } else {
+                format!(", or {small} for a covered_by build of only small integration tests")
+            };
             eprintln!(
-                "precommit: host memory is below 24 GiB; running cargo with {JOBS_VARIABLE}={jobs}, or {small} for a covered_by build of only small integration tests (set {JOBS_VARIABLE} to override)"
+                "precommit: host memory is below 24 GiB; running cargo with {JOBS_VARIABLE}={jobs}{exception} (set {JOBS_VARIABLE} to override)"
             );
         }
         envs
@@ -464,10 +479,10 @@ pub(crate) fn local_precommit_envs() -> &'static [(&'static str, &'static str)] 
 #[cfg(test)]
 mod tests {
     use super::{
-        JobEnvs, LOW_MEMORY_BYTES, SMALL_TEST_SOURCE_BYTES, WINDOWS_PROBE_REMOVED_ENVS,
-        WindowsMemoryUnit, capped_jobs, cgroup_limit_bytes, integration_test_only_sources,
-        job_envs, meminfo_total_bytes, parse_windows_memory, selects_only_small_integration_tests,
-        smallest_memory_bound, windows_memory_bytes_with,
+        JobEnvs, LOW_MEMORY_BYTES, SMALL_TEST_MIN_MEMORY_BYTES, SMALL_TEST_SOURCE_BYTES,
+        WINDOWS_PROBE_REMOVED_ENVS, WindowsMemoryUnit, capped_jobs, cgroup_limit_bytes,
+        integration_test_only_sources, job_envs, meminfo_total_bytes, parse_windows_memory,
+        selects_only_small_integration_tests, smallest_memory_bound, windows_memory_bytes_with,
     };
     use std::cell::RefCell;
     use std::collections::BTreeMap;
@@ -728,6 +743,21 @@ mod tests {
                 envs.for_cargo_args(&tests_only, &|_| None),
                 [("CARGO_BUILD_JOBS", "1")],
                 "unreadable sources keep one job"
+            );
+        }
+        // Under the memory the exception was measured with, the same argv
+        // keeps one job: the one-job build may be the only one that fits.
+        for (memory, expected) in [
+            (SMALL_TEST_MIN_MEMORY_BYTES - 1, "1"),
+            (8 * GIB, "1"),
+            (SMALL_TEST_MIN_MEMORY_BYTES, "4"),
+        ] {
+            let envs = job_envs(false, Some(memory), Some(4));
+            assert_eq!(envs.capped(), [("CARGO_BUILD_JOBS", "1")], "{memory}");
+            assert_eq!(
+                envs.for_cargo_args(&tests_only, &small_source),
+                [("CARGO_BUILD_JOBS", expected)],
+                "{memory} bytes"
             );
         }
         // No cap, no exception: nothing is imposed for any argv.

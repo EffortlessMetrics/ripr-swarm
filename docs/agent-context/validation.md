@@ -181,7 +181,8 @@ In a 4-core, 15 GB container, whole-workspace Clippy was stopped by the memory
 limit at the default job count and once at two jobs (#13705). A `covered_by`
 build or listing that selects only small `ripr` integration tests
 (`-p ripr --test …`, each root source at most 2 MiB) has one large unit and
-runs with up to four jobs instead (RIPR-SPEC-0280 Rule 8, #14201).
+runs with up to four jobs instead on a host with at least 12 GiB
+(RIPR-SPEC-0280 Rule 8, #14201).
 `CARGO_INCREMENTAL=0` keeps `target/` from filling a small disk.
 
 ### Lib unit tests on a small host

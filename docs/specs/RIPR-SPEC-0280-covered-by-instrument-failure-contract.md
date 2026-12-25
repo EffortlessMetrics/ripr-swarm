@@ -291,9 +291,11 @@ to keep two large units apart, and a `covered_by` build or listing that
 selects only small integration tests of `ripr` has one: the `ripr` library.
 The test programs depend on it, so they compile after it, not beside it. Such
 a child runs with `CARGO_BUILD_JOBS` set to the CPU count, at most 4 (the
-widest count measured). The decision is made from the child's arguments and
-keeps the one-job cap unless all of these hold:
+widest count measured). The decision is made from the host's memory and the
+child's arguments, and keeps the one-job cap unless all of these hold:
 
+- the host has at least 12 GiB of memory (the exception was measured on a
+  15 GB host, and the four-job build peaked 1.2 GB above the one-job build);
 - the arguments are `test`, exactly one `-p`/`--package` naming `ripr`, one
   or more `--test NAME`, and otherwise only `--no-run`, `--locked`,
   `--offline` and test-name filters before `--`;
@@ -539,7 +541,7 @@ succeeds, the existing enumeration mode and packet acceptance checks apply.
    `cargo test --no-run -p ripr --test mcp_stdio --test npm_consumer` and
    the listings of those two selectors run with `CARGO_BUILD_JOBS=4`;
    adding `--lib` to the selection, or a test whose root source is over
-   2 MiB, puts it back to 1.
+   2 MiB, puts it back to 1. On an 8 GB host all of them run with 1.
 12. Local `precommit` with only `crates/ripr/src/analysis/sort.rs` changed:
    the `xtask` and `repo-policy` selectors are not built and their rows say
    `package_unreached_by_local_change`; the `ripr` selectors are built and
