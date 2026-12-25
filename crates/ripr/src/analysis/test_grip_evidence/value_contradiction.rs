@@ -583,6 +583,12 @@ impl PointerReturnChange {
             .is_some_and(|expected| expected != changed && expected != unchanged)
     }
 
+    /// #21004: whether both versions are evaluated at `call` and return
+    /// different values there.
+    pub(in crate::analysis) fn versions_differ_at_call(&self, call: &str) -> bool {
+        self.versions_agree_at_call(call, None) == Some(false)
+    }
+
     /// Both versions folded at the literal arguments of `call`: `Some(true)`
     /// when they return one value, `Some(false)` when they differ, `None`
     /// when either version or an argument is not read.
