@@ -263,9 +263,11 @@ fn owner_calls(body: &str, name: &str) -> Option<Vec<(String, Vec<String>)>> {
         if bytes.get(end) != Some(&b'(') {
             return None;
         }
-        let inside = super::super::delimited_contents_at(body, end)?;
-        let read = read_quoted_literals(&inside, true);
-        let arguments = split_arguments(read.as_deref().unwrap_or(&inside));
+        // Measured in the masked text: `'('` opens nothing.
+        let length = super::super::delimited_contents_at(&masked, end)?.len();
+        let inside = body.get(end + 1..end + 1 + length)?;
+        let read = read_quoted_literals(inside, true);
+        let arguments = split_arguments(read.as_deref().unwrap_or(inside));
         calls.push((format!("{name}({})", inside.trim()), arguments));
     }
     (!calls.is_empty()).then_some(calls)
