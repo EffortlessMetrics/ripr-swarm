@@ -713,8 +713,8 @@ that [RELEASE_TRANSACTION.md](RELEASE_TRANSACTION.md) gives: create the GitHub
 Release, then dispatch `release-server-binaries.yml`, then
 `publish-extension.yml` on the tag (`--ref v0.11.0`) with exactly one of
 `publish_vs_marketplace=true` or `publish_open_vsx=true`; the workflow refuses
-zero or two channels. The extension workflow attaches its VSIX to the existing
-`v<version>` Release without creating or replacing it.
+zero or two channels. The extension workflow publishes the VSIX that is already
+on the `v<version>` Release and never writes to that Release.
 
 Update docs or release notes if the install command or package metadata changed.
 
@@ -752,13 +752,12 @@ existing GitHub Release rather than replacing it.
    `publish-extension.yml`. Its dispatch requires `source_sha` (the full 40-hex
    release head the `v<version>` tag peels to) and `manifest_sha256` (the raw-byte
    digest of the published server manifest) besides `version`, and the run
-   must be dispatched at `source_sha`; the second channel also needs
-   `vsix_sha256`. Exactly one channel (`publish_vs_marketplace` or
+   must be dispatched at `source_sha`. It also requires `vsix_sha256`, the digest
+   of the VSIX on the Release. Exactly one channel (`publish_vs_marketplace` or
    `publish_open_vsx`) may be `true` per dispatch; the workflow refuses zero or
    two. Use the exact commands in
    [RELEASE_TRANSACTION.md](RELEASE_TRANSACTION.md) section 6 rather than
-   composing the inputs by hand. The VSIX attaches to the `v<version>` Release
-   named by `version`.
+   composing the inputs by hand.
 4. Do not retag and do not delete the GitHub Release. Leave the tag at
    the release-prep commit; the fix-forward commit is on `main` and any
    subsequent point release will include it.
