@@ -830,6 +830,7 @@ fn evidence(sinks: Vec<FlowSinkFact>, related_tests: Vec<RelatedTest>) -> Classi
         infect: yes.clone(),
         propagate: StageEvidence::new(StageState::Weak, Confidence::Low, "propagation weak"),
         literal_fixture_receiver_pinned: false,
+        owner_pin_credited: false,
         observe: yes.clone(),
         discriminate: yes,
         reach_ruled_out: true,
