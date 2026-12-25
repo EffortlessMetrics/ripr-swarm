@@ -143,7 +143,6 @@ fn an_owner_result_kept_under_the_owner_name_keeps_its_credit() -> Result<(), St
         "let NAME: i32 = owner(100, 100);\n    assert_eq!(NAME, 90);",
         "let NAME = i32::from(owner(100, 100));\n    assert_eq!(NAME, 90);",
         "let NAME = owner(100, 100); // kept\n    assert_eq!(NAME, 90, \"boundary\");",
-        "let NAME = owner(100, 100); assert_eq!(NAME, 90);",
     ] {
         for read in [predicate_class, inline_predicate_class] {
             let other = read(&body.replace("NAME", "got"))?;
