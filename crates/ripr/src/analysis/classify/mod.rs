@@ -20,6 +20,7 @@ pub(in crate::analysis) use constant_tail_change::{
 mod tier_flow;
 #[cfg(feature = "lang-rust")]
 pub(in crate::analysis) use tier_flow::{TierFlow, evaluate_tier_flow};
+pub(in crate::analysis) use owner_pin::two_runs::{SeparatingTest, SoleChange, TwoRuns, run_both_versions};
 mod compile_time_guard;
 mod const_readers;
 mod context;

@@ -16233,6 +16233,13 @@ id = "RIPR-SPEC-0197"
 name = "Owner-return pins through calls that name the owner"
 spec = "docs/specs/RIPR-SPEC-0197-owner-return-pins.md"
 tests = [
+  "crates/ripr/tests/two_runs_credit.rs::a_test_that_one_version_fails_is_credited_and_no_other_is",
+  "crates/ripr/tests/two_runs_credit.rs::a_project_method_macro_or_type_of_a_standard_name_leaves_the_change_unread",
+  "crates/ripr/src/analysis/classify/owner_pin/two_runs/tests.rs::a_closed_function_runs_on_the_values_of_the_test",
+  "crates/ripr/src/analysis/classify/owner_pin/two_runs/tests.rs::a_failed_assertion_ends_the_test",
+  "crates/ripr/src/analysis/classify/owner_pin/two_runs/tests.rs::a_struct_is_built_changed_and_read",
+  "crates/ripr/src/analysis/classify/owner_pin/two_runs/tests.rs::a_struct_the_build_or_a_type_parameter_decides_is_not_read",
+  "crates/ripr/src/analysis/classify/owner_pin/two_runs/tests.rs::what_the_machine_cannot_run_has_no_answer",
   "crates/ripr/tests/entered_exit_credit.rs::an_exit_the_pinned_call_takes_is_credited_and_no_other_is",
   "crates/ripr/tests/entered_exit_credit.rs::a_workspace_to_string_method_leaves_the_exit_unread",
   "crates/ripr/tests/entered_exit_credit.rs::a_rebound_format_macro_leaves_the_exit_unread",
@@ -17012,6 +17019,10 @@ fixtures = [
   "fixtures/undeclared_target_glob_public_call",
 ]
 code = [
+  "crates/ripr/src/analysis/classify/owner_pin/two_runs.rs",
+  "crates/ripr/src/analysis/classify/owner_pin/two_runs/machine.rs",
+  "crates/ripr/src/analysis/classify/owner_pin/two_runs/scope.rs",
+  "crates/ripr/src/analysis/classify/owner_pin/two_runs/value.rs",
   "crates/ripr/src/analysis/classify/owner_pin/entered_exit.rs",
   "crates/ripr/src/analysis/test_grip_evidence/boolean_boundary_pin.rs",
   "crates/ripr/src/analysis/test_grip_evidence.rs",

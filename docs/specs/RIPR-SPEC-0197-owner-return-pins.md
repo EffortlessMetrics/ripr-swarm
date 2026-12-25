@@ -6658,3 +6658,60 @@ also reads `(x >= 100) && flag` and `!(x >= 100) || flag` (#21403). Readers that
 give credit keep the plain form.
 
 The tests are `crates/ripr/tests/entered_exit_credit.rs`.
+
+### A test run on both versions (#21440, #21436)
+
+`assert_eq!(big(&[10, 20]), vec![20])` notices `x > 10` become `x >= 10` in
+`xs.iter().copied().filter(|&x| x > 10).collect()`. The readings above ask for
+integers or texts, so functions over lists, maps, `Option`, `Result` and structs
+kept their good tests uncredited. When the diff changes one line of a function,
+ripr follows each related test itself through the function, once with the old
+line and once with the new one.
+
+- A test that passes on one version and fails on the other notices the change.
+  The finding is `exposed`, and its evidence names the assertion that fails.
+- When every related test passes on both versions, no input reaches a
+  difference. An `exposed` predicate, return-value or call finding then becomes
+  `weakly_exposed`. This part is skipped when a macro or another function may
+  run the owner, because a test ripr did not relate may use that. A helper that
+  only the related tests name is no such function: it ran with them.
+- Anything else leaves the finding as it was.
+
+This is still a reading of the source. ripr compiles and executes nothing.
+
+The owner is a plain free function, or a function of a struct declared in the
+same file, without generics. Values are integers, `bool`, `char`, `&str`,
+`String`, lists, arrays, `Vec`, tuples, `Option`, `Result`, `HashMap`,
+`BTreeMap`, and structs of the owner's file whose fields are such values.
+Bodies may use `let`, `if`, `if let`, `match`, `for`, `while`, `return`,
+assignment to a local or to a part of one, closures that write nothing outside
+themselves, `vec!`, `matches!`, `format!` with `{}`, `{name}` and a width such
+as `{:03}`, and the common methods of these types (`sort_by` and `max_by_key`
+among them). When nothing else in the file
+changed, the owner may also call functions and read constants at the file's
+root. The test may bind locals, build a struct, call its functions, and hold
+several `assert!`, `assert_eq!` and `assert_ne!`; an assertion that fails on
+both versions ends the test there, so nothing after it counts. It may loop over
+a table (`let rows = vec![(2000, true), (1900, false)];` or a constant beside
+the test, #21476) and call a helper beside it (`check(1900, false)`, where
+`check` holds the assertion). When the package has another function of the
+owner's name, the test's import or path must settle which one it calls.
+
+There is no answer, and so no credit, when:
+
+- the owner or the test uses a form or a method that is not read, a function or
+  constant of another file included;
+- a value overflows its type, an index is out of range, or the code panics. A
+  number of no stated type must fit every integer type, and `usize` holds only
+  what it holds on every target;
+- a text that is not ASCII changes its case;
+- the order of a map is used;
+- a struct has a type parameter, a `Drop`, a field or an attribute the build
+  may leave out, or is compared or cloned without the derive;
+- the project declares a type, value, macro or trait method under one of the
+  standard names the owner or the test uses, or imports `HashMap` from another
+  crate, or has a trait method of the name the test calls on a struct;
+- the test calls the function through a path ripr cannot resolve to the owner,
+  or has an attribute other than `#[test]`.
+
+The tests are `crates/ripr/tests/two_runs_credit.rs`.

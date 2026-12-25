@@ -188,37 +188,135 @@ impl ClassifiedProbeEvidence {
     ) -> ExposureClass {
         let stage =
             |summary: String| StageEvidence::new(StageState::Yes, Confidence::Medium, summary);
-        self.reach = stage(format!("`{}` calls `{}`", flow.test, flow.owner));
-        self.infect = stage(format!(
-            "The selected branch contains the changed literal `{}`",
-            flow.literal
-        ));
-        self.propagate = stage(format!(
-            "The selected branch value reaches `{}`'s whole return",
-            flow.owner
-        ));
-        self.observe = stage(format!(
-            "`{}` compares that return to an exact value",
-            flow.assertion
-        ));
-        self.discriminate = stage(format!(
-            "`{}` distinguishes the selected tier value",
-            flow.assertion
-        ));
-        self.flow_sinks = vec![FlowSinkFact {
-            kind: FlowSinkKind::ReturnValue,
-            text: flow.sink.clone(),
-            line: flow.sink_line,
-            owner: None,
-        }];
+        self.credit_run_assertion(
+            [
+                stage(format!("`{}` calls `{}`", flow.test, flow.owner)),
+                stage(format!(
+                    "The selected branch contains the changed literal `{}`",
+                    flow.literal
+                )),
+                stage(format!(
+                    "The selected branch value reaches `{}`'s whole return",
+                    flow.owner
+                )),
+                stage(format!(
+                    "`{}` compares that return to an exact value",
+                    flow.assertion
+                )),
+                stage(format!(
+                    "`{}` distinguishes the selected tier value",
+                    flow.assertion
+                )),
+            ],
+            FlowSinkFact {
+                kind: FlowSinkKind::ReturnValue,
+                text: flow.sink.clone(),
+                line: flow.sink_line,
+                owner: None,
+            },
+            (&flow.test, &flow.file, flow.line),
+            &flow.assertion,
+        );
+        ExposureClass::Exposed
+    }
+
+    /// #21440: the test that running it on both versions of the owner showed
+    /// to notice the change.
+    #[cfg(feature = "lang-rust")]
+    pub(in crate::analysis) fn apply_separating_test(
+        &mut self,
+        run: &crate::analysis::classify::SeparatingTest,
+        probe: &Probe,
+    ) -> ExposureClass {
+        let stage =
+            |summary: String| StageEvidence::new(StageState::Yes, Confidence::Medium, summary);
+        self.credit_run_assertion(
+            [
+                stage(format!("`{}` calls `{}`", run.test, run.owner)),
+                stage(format!(
+                    "The inputs of `{}` make the old and the new `{}` differ",
+                    run.test, run.owner
+                )),
+                stage(if run.returns {
+                    format!("The difference reaches what `{}` returns", run.owner)
+                } else {
+                    format!(
+                        "The difference stays in the value `{}` writes to",
+                        run.owner
+                    )
+                }),
+                stage(format!("`{}` checks that result", run.assertion)),
+                stage(format!(
+                    "`{}` holds on one version of `{}` and not on the other",
+                    run.assertion, run.owner
+                )),
+            ],
+            FlowSinkFact {
+                kind: if run.returns {
+                    FlowSinkKind::ReturnValue
+                } else {
+                    FlowSinkKind::StateWrite
+                },
+                text: probe.expression.clone(),
+                line: probe.location.line,
+                owner: None,
+            },
+            (&run.test, &run.file, run.line),
+            &run.assertion,
+        );
+        ExposureClass::Exposed
+    }
+
+    /// #21440: every related test gives one result on both versions of the
+    /// owner, so no input reaches a difference. Withholding only.
+    #[cfg(feature = "lang-rust")]
+    pub(in crate::analysis) fn withhold_agreeing_runs(
+        &mut self,
+        test: &str,
+        probe: &Probe,
+    ) -> ExposureClass {
+        self.infect = StageEvidence::new(
+            StageState::Weak,
+            Confidence::Medium,
+            format!(
+                "Every related test passes on the changed owner and on its baseline alike (for example `{test}`), so no test input reaches a difference"
+            ),
+        );
+        self.ripr.infect = self.infect.clone();
+        self.evidence = evidence_summaries([
+            &self.reach,
+            &self.infect,
+            &self.propagate,
+            &self.observe,
+            &self.discriminate,
+        ]);
+        self.classify(probe)
+    }
+
+    /// Credits `assertion` of `test`, which a run of the owner showed to
+    /// notice the change, with the five `stages` that run established.
+    #[cfg(feature = "lang-rust")]
+    fn credit_run_assertion(
+        &mut self,
+        stages: [StageEvidence; 5],
+        sink: FlowSinkFact,
+        test: (&str, &Path, usize),
+        assertion: &str,
+    ) {
+        let [reach, infect, propagate, observe, discriminate] = stages;
+        self.reach = reach;
+        self.infect = infect;
+        self.propagate = propagate;
+        self.observe = observe;
+        self.discriminate = discriminate;
+        self.flow_sinks = vec![sink];
         // Add a verified assertion only when all earlier rows fit and the
         // renderer has a free slot; the classifier checks those preconditions.
         // Keep every existing assertion and its own evidence intact.
-        let matches_test = |row: &RelatedTest| {
-            row.name == flow.test && row.file == flow.file && row.line == flow.line
-        };
+        let matches_test =
+            |row: &RelatedTest| row.name == test.0 && row.file == test.1 && row.line == test.2;
         let mark = |row: &mut RelatedTest| {
-            row.oracle = Some(flow.assertion.clone());
+            row.oracle = Some(assertion.to_string());
             row.oracle_kind = OracleKind::ExactValue;
             row.oracle_strength = OracleStrength::Strong;
             row.miss = None;
@@ -228,7 +326,7 @@ impl ClassifiedProbeEvidence {
         if let Some(row) = self
             .related_tests
             .iter_mut()
-            .find(|row| matches_test(row) && row.oracle.as_deref() == Some(flow.assertion.as_str()))
+            .find(|row| matches_test(row) && row.oracle.as_deref() == Some(assertion))
         {
             mark(row);
         } else if let Some(mut row) = self
@@ -261,8 +359,8 @@ impl ClassifiedProbeEvidence {
             &self.discriminate,
         ]);
         self.assertion_refusal = None;
-        ExposureClass::Exposed
     }
+
     pub(in crate::analysis) fn gather(
         context: &ProbeContext<'_>,
         reveal_expression: &str,
@@ -5136,7 +5234,7 @@ fn identifier_spellings<'t>(
 
 /// True when `name` occurs as a whole identifier in the code of `text`,
 /// ignoring comments and string contents.
-fn mentions_identifier(text: &str, name: &str) -> bool {
+pub(super) fn mentions_identifier(text: &str, name: &str) -> bool {
     if name.is_empty() || !text.contains(name) {
         return false;
     }
@@ -5146,7 +5244,7 @@ fn mentions_identifier(text: &str, name: &str) -> bool {
 }
 
 /// The brace-delimited bodies of every `macro_rules!` item in `source`.
-fn macro_rules_bodies(source: &str) -> Vec<String> {
+pub(super) fn macro_rules_bodies(source: &str) -> Vec<String> {
     if !source.contains("macro_rules!") {
         return Vec::new();
     }

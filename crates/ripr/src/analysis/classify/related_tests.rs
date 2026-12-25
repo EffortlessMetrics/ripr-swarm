@@ -11768,6 +11768,18 @@ fn dispatch_operand_has_type(
     bracketed_expr_has_type(expr, expr.len(), impl_type, preceding, true)
 }
 
+/// Whether `ty`, a struct of the owner's file, may be another type where `test`
+/// writes the name (#21436).
+pub(in crate::analysis::classify) fn type_is_hidden_in_test(
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    ty: &str,
+    test_source: &str,
+    index: &RustIndex,
+) -> bool {
+    impl_identity_is_shadowed(test, owner, ty, Some(test_source), index)
+}
+
 /// Whether the test's own scope rebinds the owner's impl type or trait (the
 /// #6951 / #6950 / #7067 / #7053 / #7087 entity-identity refusals), so a
 /// receiver named like the type is not the production type. Shared by the

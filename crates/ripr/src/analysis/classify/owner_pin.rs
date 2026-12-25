@@ -69,6 +69,7 @@ mod scalar_exits;
 mod shared_macro_scan;
 pub(super) mod short_circuit;
 mod tuple_receiver;
+pub(in crate::analysis) mod two_runs;
 mod type_name_counts;
 mod unseen_member;
 mod value_collapse;
@@ -16731,7 +16732,33 @@ pub(in crate::analysis) fn targeted_free_call_reaches_owner(
     index: &RustIndex,
     syntax: &OwnerPinSyntax,
 ) -> bool {
-    free_call_reaches_definition(test, owner, prefix, index, syntax, false)
+    free_call_reaches_definition(test, owner, prefix, index, syntax, None, false)
+}
+
+/// [`targeted_free_call_reaches_owner`], where the import or the path that
+/// spells the call may tell the owner from another function of its name in the
+/// package (#6544).
+pub(super) fn settled_free_call_reaches_owner(
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    prefix: Option<&str>,
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+) -> bool {
+    let identity = super::call_identity::shared_owner_call_identity(index, owner);
+    let qualifier = prefix.map(path_prefix_segments).unwrap_or_default();
+    identity
+        .as_deref()
+        .is_none_or(|identity| identity.resolve_call(test, index, &qualifier) == CallTarget::Owner)
+        && free_call_reaches_definition(
+            test,
+            owner,
+            prefix,
+            index,
+            syntax,
+            identity.as_deref(),
+            false,
+        )
 }
 
 /// A polling helper is available in the test build, unlike the production
@@ -16743,7 +16770,7 @@ pub(super) fn polling_helper_call_reaches_definition(
     index: &RustIndex,
     syntax: &OwnerPinSyntax,
 ) -> bool {
-    free_call_reaches_definition(test, helper, None, index, syntax, true)
+    free_call_reaches_definition(test, helper, None, index, syntax, None, true)
 }
 
 fn free_call_reaches_definition(
@@ -16752,11 +16779,12 @@ fn free_call_reaches_definition(
     prefix: Option<&str>,
     index: &RustIndex,
     syntax: &OwnerPinSyntax,
+    settled_per_test: Option<&OwnerCallIdentity>,
     test_build_helper: bool,
 ) -> bool {
     if !owner.item.has_body
         || !matches!(pin_call(owner, index), Some(PinCall::Bare))
-        || other_definition_competes(owner, index, CallKind::Bare, None)
+        || other_definition_competes(owner, index, CallKind::Bare, settled_per_test)
         || index
             .files()
             .get(&owner.file)

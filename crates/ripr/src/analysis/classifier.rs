@@ -1,3 +1,5 @@
+#[cfg(feature = "lang-rust")]
+mod both_runs;
 mod evidence;
 mod finding;
 mod owner;
@@ -841,6 +843,22 @@ fn classify_with_owner(
         .tier_flow
         .as_ref()
         .map_or(class, |flow| evidence.apply_tier_flow(flow));
+    // #21440: last, so that a change every other reading left open, or
+    // credited, is decided by running the related tests on both versions.
+    #[cfg(feature = "lang-rust")]
+    let (class, separated) = if context.const_flow.is_none()
+        && context.binding_return_flow.is_none()
+        && context.tier_flow.is_none()
+    {
+        both_runs::decide_by_both_runs(
+            &context,
+            &mut evidence,
+            class,
+            candidate_index.owner_pin_syntax(),
+        )
+    } else {
+        (class, None)
+    };
     // #7532: `build_finding` rewrites a `no_static_path` finding's misses;
     // keep reveal's so a withheld finding can report them again.
     let reveal_misses: Vec<Option<RelatedTestMiss>> = evidence
@@ -853,7 +871,7 @@ fn classify_with_owner(
     let direct_rows = std::mem::take(&mut evidence.direct_rows);
     let mut finding = build_finding_with_origins(&context, class, evidence, value_origins);
     #[cfg(feature = "lang-rust")]
-    if context.tier_flow.is_some() {
+    if context.tier_flow.is_some() || separated == Some(true) {
         finding.probe.expected_sinks = vec!["return value".to_string()];
         finding.probe.required_oracles = vec!["exact assertion on returned value".to_string()];
     }
