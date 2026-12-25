@@ -510,6 +510,7 @@ fn write_agent_start_with_report(
         )
     })?;
 
+    prepare_agent_brief_workflow_dir(&input.root, &mut selection);
     let agent_brief_json = output::agent_brief::render_agent_brief_json(
         &input.root,
         &input.mode,
@@ -634,6 +635,7 @@ fn render_agent_brief(options: &AgentBriefOptions) -> Result<String, CoreError> 
     route_preview_only_empty_brief(&input.root, &config, &working_set, &mut selection);
     add_agent_brief_provenance_warning(&input.root, &mut selection);
     crate::app::agent_brief::attach_agent_brief_arm_results(&input.root, &mut selection);
+    prepare_agent_brief_workflow_dir(&input.root, &mut selection);
     let render = if options.line_ranges {
         output::agent_brief::render_agent_brief_line_ranges_json
     } else {
@@ -781,6 +783,35 @@ fn add_agent_brief_provenance_warning(root: &Path, selection: &mut AgentBriefSel
         selection.warnings.push(format!(
             "{} This root's Git/revision provenance is unavailable: {error}. Saved-patch analysis and agent brief remain supported; use an existing Git checkout with a committed HEAD and available worktree status for the snapshot/verify flow.",
             crate::agent::artifact::VERIFY_GIT_PROVENANCE_REQUIREMENT,
+        ));
+    }
+}
+
+/// Create the directory the brief's `next` redirects write into, so each
+/// printed command can be pasted first in a fresh checkout as one plain
+/// command: no shell's redirect creates parent directories, and a `mkdir -p
+/// &&` prefix does not run on cmd.exe or Windows PowerShell (#20656). A brief
+/// with no seam prints no commands and creates nothing. A directory that
+/// cannot be created, or that a link would place outside the root, is a brief
+/// warning and not a refusal.
+fn prepare_agent_brief_workflow_dir(root: &Path, selection: &mut AgentBriefSelection<'_>) {
+    if selection.top_seams.is_empty() {
+        return;
+    }
+    let artifact = Path::new(crate::agent::loop_commands::WORKFLOW_BEFORE_SNAPSHOT_ARTIFACT);
+    let Some(relative) = artifact.parent() else {
+        return;
+    };
+    let dir = root.join(relative);
+    let created = crate::atomic_file::ensure_path_within_root(
+        root,
+        &dir,
+        "the agent brief workflow directory",
+    )
+    .and_then(|()| std::fs::create_dir_all(&dir).map_err(|error| error.to_string()));
+    if let Err(error) = created {
+        selection.warnings.push(format!(
+            "could not create target/ripr/workflow under the analyzed root: {error}. Create that directory before running the `next` commands that redirect into it."
         ));
     }
 }

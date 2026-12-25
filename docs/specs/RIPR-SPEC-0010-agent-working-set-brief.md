@@ -346,9 +346,10 @@ Field contract:
 - `next.before_snapshot_command` and `next.after_snapshot_command` — the
   commands that capture static evidence before and after a focused test. Each,
   like `next.inspect_packet`, is one plain command with one redirect into
-  `target/ripr/workflow`, with no `mkdir -p` or `&&` (#20656). The shell opens
-  the redirect before `ripr` starts and creates no parent directories, so
-  create that directory under the analyzed root first, as its own step.
+  `target/ripr/workflow`, with no `mkdir -p` or `&&` (#20656). A shell
+  redirect creates no parent directories, so the brief creates that directory
+  under the analyzed root and each command runs when pasted first in a fresh
+  checkout (#4592, #7289).
 - When `top_seams` is empty, every `next` command (`inspect_packet`,
   `before_snapshot_command`, `after_snapshot_command`, `verify_after_edit`)
   is `null`: no seam names a packet to inspect or a focused test whose effect
@@ -576,7 +577,10 @@ required.
 
 - JSON on stdout for `--json`.
 - A future human summary may be added after the JSON contract is implemented.
-- No files are written by default.
+- No files are written by default, apart from the analysis cache.
+- When the brief selects a seam, it creates the empty `target/ripr/workflow`
+  directory under the analyzed root, so the `next` redirects have a parent.
+  A failure is reported in `warnings` and does not fail the brief (#20656).
 - No source files are edited.
 
 ## Non-Goals

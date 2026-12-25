@@ -19889,10 +19889,12 @@ Field contract:
   at the analyzed root, so they run from any directory. `next.inspect_packet`
   and both snapshot commands are each one plain `ripr check` command with a
   single redirect (#20656, as in the seam packet `next` block): no `mkdir -p`
-  or `&&`, which cmd.exe and Windows PowerShell do not run. The shell opens the
-  redirect before `ripr` starts and creates no parent directories, so create
-  `target/ripr/workflow` under the analyzed root first, as its own step, with
-  the shell's own command. `suggested_test_command` is a bare
+  or `&&`, which cmd.exe and Windows PowerShell do not run. A shell redirect
+  creates no parent directories, so a brief that selects a seam creates
+  `target/ripr/workflow` under the analyzed root itself and each printed
+  command can be pasted first in a fresh checkout (#4592, #7289). If it cannot,
+  the brief still succeeds and `warnings` says to create the directory first.
+  `suggested_test_command` is a bare
   `cargo test <name>` and runs from the analyzed root.
 - When `top_seams` is empty, every `next` command is `null`: there is no
   packet to inspect and no focused test for the snapshot pair to measure, and
@@ -20008,7 +20010,9 @@ Configured-off or suppressed seams:
 ```
 
 The working-set brief must not write files, generate tests, change cache or LSP
-refresh behavior, or emit runtime mutation claims.
+refresh behavior, or emit runtime mutation claims. Creating the empty
+`target/ripr/workflow` directory for its `next` commands is its one directory
+step beside the analysis cache; it writes no artifact there (#20656).
 
 ## Pilot Summary
 

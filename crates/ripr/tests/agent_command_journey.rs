@@ -782,9 +782,10 @@ fn gap_bound_verify_refuses_valid_repo_exposure_snapshots() -> Result<(), String
     result
 }
 
-/// #20656: each artifact command in a brief is one plain command. The workflow
-/// directory is its own step; once it exists, the command writes into the
-/// selected root even when pasted from a foreign cwd.
+/// #20656: each artifact command in a brief is one plain command that can be
+/// pasted first in a fresh checkout, because the brief itself created the
+/// directory the redirect writes into. It writes into the selected root even
+/// when pasted from a foreign cwd.
 #[test]
 fn brief_artifact_command_inspect_packet_writes_into_the_selected_root() -> Result<(), String> {
     brief_artifact_command_journey("/next/inspect_packet", "agent-seam-packets.json", "packets")
@@ -808,6 +809,61 @@ fn brief_artifact_command_before_snapshot_writes_into_the_selected_root() -> Res
     )
 }
 
+/// A workflow directory the brief cannot create is a warning on a successful
+/// brief, not a refusal (#20656).
+#[test]
+fn brief_warns_when_it_cannot_create_the_workflow_directory() -> Result<(), String> {
+    let base = unique_temp_workspace("brief-blocked-workflow");
+    let result = (|| -> Result<(), String> {
+        let root = base.join("repo");
+        std::fs::create_dir_all(&root).map_err(|error| format!("create root: {error}"))?;
+        init_producer_fixture_repo(&root)?;
+        std::fs::create_dir_all(root.join("target/ripr"))
+            .map_err(|error| format!("create target: {error}"))?;
+        // A regular file where the directory belongs.
+        std::fs::write(root.join("target/ripr/workflow"), "occupied")
+            .map_err(|error| format!("occupy workflow path: {error}"))?;
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/boundary_gap/diff.patch"),
+            root.join("diff.patch"),
+        )
+        .map_err(|error| format!("copy brief diff: {error}"))?;
+        let output = run_ripr(
+            &base,
+            &[
+                "agent",
+                "brief",
+                "--root",
+                "repo",
+                "--diff",
+                "diff.patch",
+                "--json",
+            ],
+        )?;
+        assert_success(&output, "ripr agent brief with a blocked workflow path")?;
+        let brief: Value = serde_json::from_slice(&output.stdout)
+            .map_err(|error| format!("parse brief JSON: {error}"))?;
+        if brief
+            .pointer("/next/before_snapshot_command")
+            .is_none_or(Value::is_null)
+        {
+            return Err(format!("brief selected no seam: {brief}"));
+        }
+        let warned = brief["warnings"].as_array().is_some_and(|warnings| {
+            warnings
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|warning| warning.starts_with("could not create target/ripr/workflow"))
+        });
+        if !warned {
+            return Err(format!("brief did not warn about the directory: {brief}"));
+        }
+        Ok(())
+    })();
+    cleanup(&base);
+    result
+}
+
 fn brief_artifact_command_journey(
     pointer: &str,
     artifact: &str,
@@ -828,6 +884,10 @@ fn brief_artifact_command_journey(
             &diff,
         )
         .map_err(|error| format!("copy brief diff: {error}"))?;
+        let workflow = root.join("target/ripr/workflow");
+        if workflow.exists() {
+            return Err("fixture unexpectedly has a workflow directory".to_string());
+        }
         let output = run_ripr(
             &base,
             &[
@@ -853,9 +913,10 @@ fn brief_artifact_command_journey(
             .and_then(Value::as_str)
             .filter(|command| !command.is_empty())
             .ok_or_else(|| format!("brief has no {pointer}: {brief}"))?;
-        let workflow = root.join("target/ripr/workflow");
-        if workflow.exists() {
-            return Err("brief setup unexpectedly prepared the workflow directory".to_string());
+        let mut prepared = std::fs::read_dir(&workflow)
+            .map_err(|error| format!("brief did not create {}: {error}", workflow.display()))?;
+        if prepared.next().is_some() {
+            return Err("brief wrote into the workflow directory".to_string());
         }
         let journey = Journey {
             root_arg: root_arg_of(&root),
@@ -868,19 +929,8 @@ fn brief_artifact_command_journey(
         if command.contains("mkdir") || command.contains("&&") {
             return Err(format!("{pointer} is not one plain command: {command}"));
         }
-        // Negative control: the redirect creates no directory, so the
-        // command fails at the redirect until the directory step has run.
-        let output = run_in_shell(&journey, command)?;
-        if output.status.success()
-            || !String::from_utf8_lossy(&output.stderr).contains(artifact)
-            || workflow_artifact(&journey.root, artifact).exists()
-        {
-            return Err(format!(
-                "{pointer} did not fail at its redirect without the directory: {output:?}"
-            ));
-        }
-        std::fs::create_dir_all(&workflow).map_err(|error| format!("create workflow: {error}"))?;
-        // A rerun must also succeed and remain bound to the selected root.
+        // The first run is pasted straight after the brief; a rerun must also
+        // succeed and remain bound to the selected root.
         for _ in 0..2 {
             let output = run_in_shell(&journey, command)?;
             assert_success(&output, &format!("printed {pointer}: {command}"))?;
@@ -900,6 +950,18 @@ fn brief_artifact_command_journey(
             if journey.launch_dir.join("target").exists() || base.join("target").exists() {
                 return Err("printed brief command wrote outside the selected root".to_string());
             }
+        }
+        // Removal control: the redirect creates no directory, so the same
+        // command fails once the directory the brief made is gone.
+        std::fs::remove_dir_all(&workflow).map_err(|error| format!("remove workflow: {error}"))?;
+        let output = run_in_shell(&journey, command)?;
+        if output.status.success()
+            || !String::from_utf8_lossy(&output.stderr).contains(artifact)
+            || workflow_artifact(&journey.root, artifact).exists()
+        {
+            return Err(format!(
+                "{pointer} did not fail at its redirect without the directory: {output:?}"
+            ));
         }
         Ok(())
     })();

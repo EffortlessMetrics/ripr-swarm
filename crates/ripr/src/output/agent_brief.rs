@@ -138,7 +138,8 @@ fn agent_brief_value(
         // Each command is one plain command with one redirect, as in the
         // seam packet's `next` block (#4330, #20656): a `mkdir -p &&` prefix
         // does not run on cmd.exe or PowerShell. The redirect creates no
-        // directory, so `target/ripr/workflow` is its own setup step.
+        // directory, so the CLI adapter creates `target/ripr/workflow` before
+        // rendering; this renderer does no I/O.
         "next": {
             "inspect_packet": agent_seam_packets_command(
                 &command_root,
