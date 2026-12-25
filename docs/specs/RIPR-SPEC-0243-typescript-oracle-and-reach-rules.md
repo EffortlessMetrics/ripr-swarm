@@ -2979,7 +2979,7 @@ The existing import, shadow and assertion rules still apply.
 ### Changed-line shapes
 
 **Rule 15. A changed line whose value reaches the owner's return reads as a
-return-value change (#9435, 2026-10-22).** Four shapes carry no `return`
+return-value change (#9435, 2026-10-22).** Five shapes carry no `return`
 keyword, so the probe-shape classifier reads them as unrecognised and a
 strong exact assertion on the owner stays `weakly_exposed` with
 `preview_advisory_only`. Each now reads as `ReturnValue` when the structure
@@ -3079,6 +3079,34 @@ prove its condition costs an abstention or a gap, never a credit.
    a conditional `yield` and a non-generator owner keep the old reading:
    an extra iteration of a search or accumulation need not change the
    result.
+5. **Text only one version can return (#21009, #21141).** A strict equality
+   assertion (`toBe`, `toEqual`, `toStrictEqual` or an identity assertion) on
+   the owner's whole result expects a string literal, and exactly one version
+   of the owner can return it for the arguments of that call. The assertion
+   passes on that version, so it fails on the other. What a version can return
+   is an over-estimate. It is any sequence of the texts that reach a `return`
+   through `+`, templates, names, properties, `join`, `concat` and the
+   functions of the same module, whatever the conditions and the order. A text
+   that may be cut or recased on the way (`slice`, `replace`, an index)
+   counts as its characters in any letter case. So do the texts of the
+   arguments, property names where they are listed or serialised (the
+   positions of a text or an array are such names), patterns, and the digits of
+   numbers. Any member read may be a `length` or an `index`, and so gives
+   digits. `undefined`, `null`, `true`, `NaN` and the `typeof` words count
+   where such a value can appear: `JSON.stringify` writes `null` for `NaN`, and
+   a function with a block may end without a value. Code under a literal `if (false)`
+   does not run.
+   The reading is refused, and nothing is credited, when a value that reaches
+   the result comes from an import, a class instance, or a function, method or
+   syntax form the reader does not list. It is also refused for a method
+   owner, a generator, an argument that is not a literal in the assertion, an
+   object or array that an imported function may change or that code outside
+   the module can reach (exported, or passed on whole), a test that replaces
+   anything (`mock`, `spyOn`, `stubGlobal`), and an assertion that is not a
+   plain statement of a test body without branches, early exits or
+   assignments. An added or deleted line of a larger edit also needs the same
+   difference between its module with and without the line, and a line that
+   decides something (`if`, a loop, `case`, `?:`, `&&`) keeps its own reading.
 
 **Rule 16. Playwright Test specs of pure functions (#9434, #9651, #9652).** A spec
 that imports `expect` and `test` from `@playwright/test` reads like its
