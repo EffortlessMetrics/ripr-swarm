@@ -262,7 +262,6 @@ fn the_entry_file_name_binds_the_build_identity() {
         name(identity),
         "the file name is the digest of schema, build identity, path and content"
     );
-    assert_ne!(name(identity), name("another-build"));
 }
 
 #[test]

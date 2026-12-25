@@ -131,6 +131,25 @@ fn an_entry_from_another_build_is_never_served() -> Result<(), String> {
     Ok(())
 }
 
+// #20594: the entry file name binds the build identity too.
+#[test]
+fn the_entry_file_name_binds_the_build_identity() {
+    let parts = [
+        TYPESCRIPT_FILE_FACT_SCHEMA_VERSION,
+        crate::build_identity::cache_identity(),
+        "src/a.ts",
+        "hash",
+    ];
+    assert_eq!(
+        TypeScriptFileFactKey::filename_for("src/a.ts", "hash"),
+        format!(
+            "{:016x}.json",
+            seam_cache::fnv1a_64(parts.join("\0").as_bytes())
+        ),
+        "the file name is the digest of schema, build identity, path and content"
+    );
+}
+
 #[test]
 fn store_prunes_old_builds_and_schemas_and_a_hit_marks_this_build_used() -> Result<(), String> {
     let root = super::super::tests::ts_unique_tempdir("ts-fact-retention")?;

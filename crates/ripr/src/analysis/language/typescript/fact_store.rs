@@ -38,13 +38,18 @@ pub(crate) use crate::analysis::language::adapter::render_fact_cache_line;
 ///
 /// **When to bump (#20594).** A new, renamed or retyped fact field needs no
 /// new number. An entry's file name and its envelope both bind
-/// [`crate::build_identity::cache_identity`], which differs between any two
-/// builds whose sources differ, so a build opens only entries it wrote itself
-/// and can never read another build's field layout
-/// (`an_entry_from_another_build_is_never_served`). Bump only when the part
-/// read across builds changes: the leading envelope fields the retention
-/// prune and the known-path scan read (`typescript_file_fact_schema_version`,
-/// `analyzer_version`, `file_path`) or the directory layout.
+/// [`crate::build_identity::cache_identity`]: the commit of a clean checkout
+/// or of a packaged crate, a digest of the sources for a dirty or commit-less
+/// release build, and a value unique to the process otherwise. Builds from
+/// different commits or different digested sources therefore never share an
+/// entry, and this build is not served another build's field layout
+/// (`an_entry_from_another_build_is_never_served`). Bump when the part read
+/// across builds changes: the leading envelope fields the retention prune
+/// and the known-path scan read (`typescript_file_fact_schema_version`,
+/// `analyzer_version`, `file_path`) or the directory layout. One case the
+/// identity does not separate: a packaged crate edited after packaging keeps
+/// its recorded commit, so a patch applied that way which changes a fact
+/// field must change this number too.
 ///
 /// History of the earlier rule, which bumped for every serialized fact
 /// spelling; do not add to it. `13`: module
