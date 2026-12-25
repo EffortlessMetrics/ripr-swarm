@@ -2887,6 +2887,21 @@ prove its condition costs an abstention or a gap, never a credit.
    result then holds text that only the changed line writes, so the line ran
    and the other version's result differs, wherever the line sits. Text that a function
    of another module also writes is outside this reading.
+6. **Text of a switched arm seen in the expected value (#21009).** The whole
+   condition of an `if`, or one string `case` label, changes, and the
+   expected value holds text that item 5 would accept from a literal of an
+   arm (same assertion, same uniqueness in the module and the test). Two
+   readings credit it. Replaced by `false` (or `false` replaced), the
+   `if` arm never runs in one version; with `true`, the `else` arm never
+   runs. Negated (`x` and `!x`, `!(..)`, `===` and `!==`, `==` and `!=`), the
+   two versions choose opposite arms; a replaced `case` label that no other
+   case runs on into decides the same way. The negated reading holds only
+   when no earlier decision can change what the condition reads. It is
+   refused in a loop or a nested function, when the condition calls an
+   imported function, when the module calls the owner, and when the module
+   keeps or changes state: a module-level `let` or `var`, a write to a
+   member, `delete`, a method that changes its receiver (`push`, `set`,
+   `next`, ...), or a module-level pattern with the `g` or `y` flag.
 
 **Rule 16. Playwright Test specs of pure functions (#9434, #9651, #9652).** A spec
 that imports `expect` and `test` from `@playwright/test` reads like its

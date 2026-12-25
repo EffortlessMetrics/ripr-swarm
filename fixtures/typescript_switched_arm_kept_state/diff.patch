@@ -1,0 +1,12 @@
+diff --git a/src/greet.ts b/src/greet.ts
+--- a/src/greet.ts
++++ b/src/greet.ts
+@@ -2,7 +2,7 @@
+ 
+ export function greet(name: string): string {
+   let text = name + ": ";
+-  if (!seen) {
++  if (seen) {
+     seen = true;
+     text += "hello";
+   } else {

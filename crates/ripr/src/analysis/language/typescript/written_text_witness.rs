@@ -16,10 +16,15 @@
 //! it. Where the line sits (branch, loop, `switch`) and how the
 //! text reaches the result do not matter: the expected value shows both.
 //!
+//! An edited condition is read the same way through the text its arm writes
+//! (`guarded_arm`).
+//!
 //! Fail-closed: the literal must be a piece of a written, declared or
 //! returned value (never a comparison, a call argument or a key), the rest of
 //! the line must be unchanged, and the literal's other version must not hold
 //! the text in any letter case.
+
+mod guarded_arm;
 
 use super::returned_value_witness::strict_primitive_equality;
 use super::*;
@@ -41,7 +46,7 @@ pub(super) fn observer(
     workspace_root: Option<&Path>,
 ) -> Option<usize> {
     let (line, old, new) = edit;
-    let texts = changed_texts(&owner.file, source, line, old, new)?;
+    let texts = changed_texts(owner, source, line, old, new)?;
     texts
         .iter()
         .find_map(|text| shown_by(text, owner, candidates, alias_map, workspace_root))
@@ -91,10 +96,12 @@ fn shown_by(
     })
 }
 
-/// The old and the new text of the one literal the edit changed, each only
-/// when nothing else of either version of the module holds it.
+/// The texts that exactly one version of the line can write: the old and the
+/// new text of the one literal the edit changed, or the texts of an arm whose
+/// condition the edit switched. Each only when nothing else of either version
+/// of the module holds it.
 pub(super) fn changed_texts(
-    file: &Path,
+    owner: &TypeScriptOwner,
     source: &str,
     line: usize,
     old: &str,
@@ -112,8 +119,9 @@ pub(super) fn changed_texts(
         return None;
     }
     let old = old.to_string();
+    let name = owner.name.clone();
     let end = start + current.len();
-    parse_on_worker(file, source, move |file, source, allocator| {
+    parse_on_worker(&owner.file, source, move |file, source, allocator| {
         let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
         if parsed.panicked || !parsed.errors.is_empty() {
             return None;
@@ -141,16 +149,12 @@ pub(super) fn changed_texts(
             }
             changed = Some((*piece, was.to_string()));
         }
-        let (piece, was) = changed?;
-        let now = source.get(piece.start as usize..piece.end as usize)?;
-        if now.contains('\\') {
-            return None;
-        }
         // Whatever holds the text in another letter case could still write
         // it, so the search ignores case.
-        let only_here = |text: &str, other_version: &str| {
+        let only_here = |text: &str, piece: oxc_span::Span, other_version: &str| {
             let text = text.to_lowercase();
             text.trim().chars().count() >= MIN_TEXT
+                && !text.contains('\\')
                 && !other_version.to_lowercase().contains(&text)
                 && texts
                     .all
@@ -162,9 +166,35 @@ pub(super) fn changed_texts(
                             .is_some_and(|held| !held.to_lowercase().contains(&text))
                     })
         };
+        let Some((piece, was)) = changed else {
+            let line = guarded_arm::Line {
+                source,
+                start,
+                end,
+                old: &old,
+            };
+            let arms = guarded_arm::switched_arms(&parsed.program, &line, &name);
+            let found: Vec<String> = texts
+                .written
+                .iter()
+                .filter(|piece| {
+                    arms.iter()
+                        .any(|arm| arm.start <= piece.start && piece.end <= arm.end)
+                })
+                .filter_map(|piece| {
+                    let text = source.get(piece.start as usize..piece.end as usize)?;
+                    only_here(text, *piece, &old).then(|| text.to_string())
+                })
+                .collect();
+            return (!found.is_empty()).then_some(found);
+        };
+        let now = source.get(piece.start as usize..piece.end as usize)?;
+        if now.contains('\\') {
+            return None;
+        }
         let found: Vec<String> = [(was.as_str(), now), (now, was.as_str())]
             .into_iter()
-            .filter(|(text, other)| only_here(text, other))
+            .filter(|(text, other)| only_here(text, piece, other))
             .map(|(text, _)| text.to_string())
             .collect();
         (!found.is_empty()).then_some(found)

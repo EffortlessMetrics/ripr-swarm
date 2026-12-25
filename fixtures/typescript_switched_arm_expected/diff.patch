@@ -1,0 +1,11 @@
+diff --git a/src/serialize.ts b/src/serialize.ts
+--- a/src/serialize.ts
++++ b/src/serialize.ts
+@@ -1,6 +1,6 @@
+ export function serialize(name: string, value: string, opts: { httpOnly?: boolean } = {}): string {
+   let text = name + "=" + value;
+-  if (opts.httpOnly) {
++  if (!opts.httpOnly) {
+     text += "; HttpOnly";
+   }
+   return text;
