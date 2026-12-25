@@ -130,7 +130,9 @@ head it analyzed.
   `node_modules`, `.venv`, `venv`, `site-packages`, `bower_components` or
   `vendor` component, or whose first component is `dist` or `build`, stays
   excluded but is not listed, so the repair is never offered for vendored
-  code.
+  code. Coverage reports (`lcov-report`, `htmlcov`, `.nyc_output`, a root
+  `coverage`) and root `dist-<name>` directories are left out the same way,
+  and none of these trees turns off the clean-branch last-commit run (#20453).
 - **LSP and library callers are unchanged.** The LSP already reads the
   working tree for every refresh (`check_workspace_worktree_*`), and the
   public `check_workspace*` library entry points keep their committed-history
