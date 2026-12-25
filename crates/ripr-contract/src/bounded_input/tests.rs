@@ -201,9 +201,7 @@ fn metadata_toml_refuses_directories_without_reading() -> Result<(), String> {
     Ok(())
 }
 
-/// A user-named input that is not a regular file is refused before it is
-/// opened, so a FIFO at that path cannot block the read forever (#19227).
-
+/// A FIFO with no writer in a fresh temp dir (Unix-only `mkfifo`).
 #[cfg(unix)]
 fn make_fifo(name: &str) -> Result<std::path::PathBuf, String> {
     let path = temp_file(name, b"")?;

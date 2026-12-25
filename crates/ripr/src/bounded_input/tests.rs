@@ -59,6 +59,8 @@ fn read_required_input_reads_existing_file() -> Result<(), String> {
     Ok(())
 }
 
+/// A user-named input that is not a regular file is refused before it is
+/// opened, so a FIFO at that path cannot block the read forever (#19227).
 #[cfg(unix)]
 #[test]
 fn a_user_named_input_refuses_a_fifo_instead_of_blocking() -> Result<(), String> {
@@ -96,7 +98,6 @@ fn a_user_named_input_refuses_a_fifo_instead_of_blocking() -> Result<(), String>
 
 /// The control for the case above: a regular file is still read, and the
 /// artifact reader still decodes the UTF-16 mark a shell redirect writes.
-
 #[test]
 fn a_user_named_input_reads_a_regular_file() -> Result<(), String> {
     let path = temp_file("regular-ok", b"plain text")?;
@@ -127,7 +128,6 @@ fn a_user_named_input_reads_a_regular_file() -> Result<(), String> {
 }
 
 /// A FIFO with no writer in a fresh temp dir (Unix-only `mkfifo`).
-
 #[cfg(unix)]
 fn make_fifo(name: &str) -> Result<std::path::PathBuf, String> {
     let path = temp_file(name, b"")?;
