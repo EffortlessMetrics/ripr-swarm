@@ -190,6 +190,7 @@ fn a_parameter_that_binds_or_reads_the_class_name_records_no_entry() -> Result<(
         "input: number, make = Colord",
         "input: number, { make = Colord }: { make?: typeof Colord }",
         "...Colord: never[]",
+        "input: number, [...Colord]: never[]",
     ] {
         let source = plain.replace("(input: number | Colord)", &format!("({params})"));
         assert_ne!(source, plain, "{params}");

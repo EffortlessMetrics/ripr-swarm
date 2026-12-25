@@ -888,9 +888,12 @@ fn word_offsets<'t>(text: &'t str, word: &'t str) -> impl Iterator<Item = usize>
     text.match_indices(word).filter_map(move |(idx, _)| {
         let before = text[..idx].chars().next_back();
         let after = text[idx + word.len()..].chars().next();
-        (before.is_none_or(|ch| !is_javascript_identifier_char(ch) && ch != '.')
-            && after.is_none_or(|ch| !is_javascript_identifier_char(ch)))
-        .then_some(idx)
+        // A member (`shop.Cart`) is another name; a spread or a rest binding
+        // (`...Cart`) is this one.
+        let starts = before.is_none_or(|ch| !is_javascript_identifier_char(ch) && ch != '.')
+            || text[..idx].ends_with("...");
+        let ends = after.is_none_or(|ch| !is_javascript_identifier_char(ch));
+        (starts && ends).then_some(idx)
     })
 }
 
