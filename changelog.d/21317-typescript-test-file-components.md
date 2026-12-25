@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a hook or composable that a test runs inside a small component of its own file (`function Probe() { const { text } = useLabel('a') ... }` with `render(<Probe />)`, or `mount(Control)` for a Vue `defineComponent`) now relates to that test. The finding reads `static_unknown` and names the component, instead of `no_static_path` with advice to add a test that already exists (#21317).

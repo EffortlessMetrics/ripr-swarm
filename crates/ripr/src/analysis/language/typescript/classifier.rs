@@ -11841,6 +11841,17 @@ fn classify_resolved_owner_once(
             alias_map,
             workspace_root,
         ));
+    // #21317: the tests reach the owner only through a component of their file.
+    let reach_only_by_test_component = reach_only_through_module_entry
+        && called_module_entries(
+            owner,
+            related_candidates,
+            reexport_index,
+            alias_map,
+            workspace_root,
+        )
+        .iter()
+        .all(|entry| entry.in_test_file());
     // Mixed entry reach: some related test reaches the owner through another
     // module's export, but not every one does, so neither "same-module" nor
     // "cross-module" alone describes it.
@@ -13689,6 +13700,8 @@ fn classify_resolved_owner_once(
         "TypeScript preview adapter: the changed counted-loop header is observed only through a mock call count; the iteration count is not modeled, so discriminate unknown (RIPR-SPEC-0246 rule 8).".to_string()
     } else if ladder_entry_unknown && reach_only_by_rendering {
         "TypeScript preview adapter: the related tests reach the changed method only by rendering its component; when React calls it is not modeled, so discriminate unknown (RIPR-SPEC-0243).".to_string()
+    } else if ladder_entry_unknown && reach_only_by_test_component {
+        "TypeScript preview adapter: the related tests reach the changed owner only through a component their own file declares; when that component runs is not modeled, so discriminate unknown (RIPR-SPEC-0243).".to_string()
     } else if ladder_entry_unknown && reach_through_closure_entry {
         // #13592: the path to the owner passes a function or constant used
         // as a value (a callback, a reviver, a combinator-built rule).
@@ -13856,6 +13869,9 @@ fn classify_resolved_owner_once(
         }
         ExposureClass::ReachableUnrevealed if infection.is_some() => {
             "TypeScript preview advisory: no related test call enters the changed branch; add a test input that enters it before strengthening any assertion. No repair packet is emitted.".to_string()
+        }
+        ExposureClass::StaticUnknown if ladder_entry_unknown && reach_only_by_test_component => {
+            "TypeScript preview advisory: the related test uses a component of its own file that runs the changed owner, so that evidence cannot show whether a new assertion is needed; check by hand that an assertion reads what the changed line produces. No repair packet is emitted.".to_string()
         }
         ExposureClass::StaticUnknown if ladder_entry_unknown && reach_through_closure_entry => {
             "TypeScript preview advisory: the related test reaches the changed owner only through a callback or a value passed between functions, so that evidence cannot show whether a new assertion is needed; check that path by hand. No repair packet is emitted.".to_string()
@@ -18897,7 +18913,10 @@ fn exported_entry_names(owner: &TypeScriptOwner) -> String {
         .module_entries
         .iter()
         .filter(|entry| {
-            entry.class_member.is_none() && entry.decorated.is_none() && !entry.instance_factory
+            entry.class_member.is_none()
+                && entry.decorated.is_none()
+                && !entry.instance_factory
+                && !entry.in_test_file()
         })
         .map(|entry| entry.name.as_str())
         .collect();
@@ -19093,8 +19112,13 @@ fn module_entry_reach_summary(
         .all(|entry| entry.closure || entry.cross_module.is_some());
     // #20703: every entry is the class component or is built from it.
     let rendered = entries_are_all_components(&called_entries);
+    // #21317: every entry is a component of the tests' own file.
+    let in_test_file =
+        !called_entries.is_empty() && called_entries.iter().all(|entry| entry.in_test_file());
     let scope = if rendered {
         "a rendered"
+    } else if in_test_file {
+        "a test-file"
     } else if owner.class_name.is_some() {
         "same-class"
     } else if closure_called && opaque_only {
@@ -19123,7 +19147,7 @@ fn module_entry_reach_summary(
         .filter(|entry| entry.beyond_call_bound())
         .count();
     let max_hops = super::module_entries::MODULE_ENTRY_MAX_HOPS;
-    let (callers, entries) = if rendered {
+    let (callers, entries) = if rendered || in_test_file {
         ("component".to_string(), entries)
     } else if deep_called > 0 && deep_called == called_entries.len() {
         (format!("callers more than {max_hops} calls away"), entries)

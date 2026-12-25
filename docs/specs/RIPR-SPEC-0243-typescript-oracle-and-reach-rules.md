@@ -1951,9 +1951,19 @@ Candidates come from the first non-empty tier:
    subclass, a component that renders it), directly or through the module's
    other declarations, is a closure entry as well, and so is such an export
    of a module that imports the class, within the closure bound. None of
-   these is ever `exposed`. A wrapper declared in the test file is not
-   followed. A method is never matched to an import of its own bare name, so
+   these is ever `exposed`. A method is never matched to an import of its own bare name, so
    a `render` imported from a testing library names no missing path alias.
+   **Components of the test file (2026-12-25, #21317).** A top-level
+   declaration of a test file is a component when its name is capitalized or
+   its value is a `defineComponent(...)` call. A component whose code uses an
+   import by name and does not bind that name itself, directly or through the
+   file's other declarations, is a closure entry of the owner the import
+   binds, across product modules within the closure bound. Only a test of the
+   same file that names the component, without rebinding it, relates through
+   it (`mount(Control)`, `render(<Probe />)`), and a test that mocks a module
+   on the way does not. Such reach is unknown and never `exposed`. These
+   entries do not count toward the fan-in limit and are not offered as calls
+   to add. At most 32 are kept per owner.
    **Closure continuation (#13592).** The same-module graph also records
    closure edges: a reference to another top-level declaration that is not a
    recorded bare call, read from the AST of the declaration's code (a

@@ -1,0 +1,11 @@
+diff --git a/src/useGreeting.ts b/src/useGreeting.ts
+index 6aaae23..f317d5e 100644
+--- a/src/useGreeting.ts
++++ b/src/useGreeting.ts
+@@ -2,5 +2,5 @@ export function useGreeting(name?: string) {
+   if (name) {
+     return `Hello ${name}`
+   }
+-  return 'Hello stranger'
++  return 'Hello there'
+ }

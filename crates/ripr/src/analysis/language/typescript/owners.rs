@@ -237,6 +237,11 @@ pub(crate) fn owners_from_program(
         file,
         &entry_imports,
     ));
+    outbound.extend(super::test_file_components::outbound(
+        program,
+        file,
+        &entry_imports,
+    ));
     reshare_owner_imports(&mut owners);
     (owners, outbound)
 }

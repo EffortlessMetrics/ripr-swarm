@@ -336,6 +336,15 @@ impl ReExportIndex {
         for relative in workspace_files {
             let module = normalized_module_path(relative);
             if is_test(relative) {
+                // A test file is no barrel; only the components its tests
+                // name call into other modules (#21317).
+                outbound_calls.extend(
+                    known
+                        .get(relative)
+                        .into_iter()
+                        .flat_map(super::test_file_components::calls)
+                        .map(|call| (relative.clone(), call.clone())),
+                );
                 indexed_modules.remove(&module);
                 continue;
             }
@@ -600,6 +609,7 @@ impl ReExportIndex {
             });
         }
         let mut best = std::collections::BTreeMap::<_, TypeScriptModuleEntry>::new();
+        let mut test_file_entries = 0usize;
         while let Some(frame) = frontier.pop_front() {
             let target_module = normalized_module_path(&frame.stand_in.file);
             let mut imported_names: BTreeSet<&str> = BTreeSet::from([frame.stand_in.name.as_str()]);
@@ -617,10 +627,15 @@ impl ReExportIndex {
                 .collect();
             for position in candidates {
                 let (file, call) = &self.outbound_calls[position];
-                if component != (call.receiver == Some(TypeScriptImportReceiver::Component)) {
+                // A component a test file declares may use the owner's class
+                // component or call the owner (#21317).
+                let in_test_file = call.receiver == Some(TypeScriptImportReceiver::TestFile);
+                if !in_test_file
+                    && component != (call.receiver == Some(TypeScriptImportReceiver::Component))
+                {
                     continue;
                 }
-                let receiver = call.receiver.clone().filter(|_| !component);
+                let receiver = call.receiver.clone().filter(|_| !component || in_test_file);
                 // Same-module reach is the owner module's own entry graph.
                 if normalized_module_path(file) == target_module {
                     continue;
@@ -640,7 +655,7 @@ impl ReExportIndex {
                     // it never collides with another class's member or a
                     // function export of the same name (#17560).
                     let key = (normalized_module_path(file), exported.display_name());
-                    let bound = if frame.closure {
+                    let bound = if frame.closure || in_test_file {
                         MODULE_CLOSURE_MAX_HOPS
                     } else {
                         MODULE_ENTRY_MAX_HOPS
@@ -655,6 +670,14 @@ impl ReExportIndex {
                     if best.get(&key).is_some_and(|seen| {
                         (seen.closure, usize::from(seen.hops)) <= (frame.closure, total)
                     }) {
+                        continue;
+                    }
+                    // Test files never count toward the fan-in limit: past it
+                    // the callers in product code would be dropped.
+                    if in_test_file
+                        && !best.contains_key(&key)
+                        && test_file_entries == MAX_CROSS_MODULE_ENTRIES
+                    {
                         continue;
                     }
                     let mut via = frame.via.clone();
@@ -674,7 +697,7 @@ impl ReExportIndex {
                         class_member: None,
                         decorated: None,
                         instance_factory: false,
-                        instance_kind: if component {
+                        instance_kind: if component && !in_test_file {
                             TypeScriptInstanceKind::Component
                         } else {
                             TypeScriptInstanceKind::default()
@@ -686,12 +709,14 @@ impl ReExportIndex {
                             via_modules: via.iter().cloned().collect(),
                             chain_names: names.iter().cloned().collect(),
                         }),
-                        closure: frame.closure,
+                        closure: frame.closure || in_test_file,
                         commonjs_whole: false,
                         exported_class: exported.exported_class.clone(),
                     };
-                    best.insert(key, entry.clone());
-                    if best.len() > MAX_CROSS_MODULE_ENTRIES {
+                    if best.insert(key, entry.clone()).is_none() && in_test_file {
+                        test_file_entries += 1;
+                    }
+                    if best.len() - test_file_entries > MAX_CROSS_MODULE_ENTRIES {
                         return CrossModuleEntries {
                             entries: Vec::new(),
                             over_fan_in_limit: true,
@@ -3452,8 +3477,18 @@ pub(crate) fn related_test_candidates<'a>(
         heuristic_tried = true;
     }
     // Same-module entry reach is admitted only when no test calls the owner
-    // itself, so a direct relation's oracle alone decides exposure.
-    if candidates.is_empty() && !owner.module_entries.is_empty() {
+    // itself, so a direct relation's oracle alone decides exposure. A component
+    // of the test file (#21317) is read only when no test calls product code
+    // that leads to the owner, which is nearer evidence.
+    for in_test_file in [false, true] {
+        if !candidates.is_empty()
+            || !owner
+                .module_entries
+                .iter()
+                .any(|entry| entry.in_test_file() == in_test_file)
+        {
+            continue;
+        }
         // Each entry's stand-in owner has its own name/import keys. Index the
         // entries by the tests that can relate to them, so each test checks
         // only the entries it could call (entries x tests never runs), and
@@ -3462,6 +3497,9 @@ pub(crate) fn related_test_candidates<'a>(
         let mut entries_by_test: std::collections::BTreeMap<u32, Vec<usize>> =
             std::collections::BTreeMap::new();
         for (position, stand_in) in stand_ins.iter().enumerate() {
+            if owner.module_entries[position].in_test_file() != in_test_file {
+                continue;
+            }
             for index in relation_index.candidate_indices(stand_in, all_tests.len()) {
                 entries_by_test.entry(index).or_default().push(position);
             }
@@ -4284,6 +4322,10 @@ fn reaching_module_entry_positions(
                 }) {
                     return None;
                 }
+            }
+            if let Some(TypeScriptImportReceiver::TestFile) = receiver {
+                return super::test_file_components::test_names_component(test, stand_in)
+                    .then_some(position);
             }
             if let Some(TypeScriptImportReceiver::Namespace) = receiver {
                 let (namespace, member) = entry.name.split_once('.')?;
@@ -8124,7 +8166,7 @@ fn test_references_owner(
 /// not inside a comment or string literal. Boundaries use the Unicode
 /// alphanumeric identifier set of `is_javascript_identifier_char`, so a
 /// non-ASCII letter next to the name extends it instead of ending it.
-fn contains_identifier_reference(body_text: &str, identifier: &str) -> bool {
+pub(super) fn contains_identifier_reference(body_text: &str, identifier: &str) -> bool {
     if !is_safe_javascript_identifier(identifier) {
         return false;
     }

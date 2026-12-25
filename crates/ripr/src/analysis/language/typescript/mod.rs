@@ -343,6 +343,7 @@ mod returned_value_witness;
 #[path = "tests/snapshot_subject_binding_tests.rs"]
 mod snapshot_subject_binding_tests;
 mod suite_factory;
+mod test_file_components;
 mod tests_extract;
 #[cfg(test)]
 mod tests_extract_tests;
@@ -1338,6 +1339,9 @@ impl TypeScriptAdapter {
                         condition: test.conditional_registration.clone().unwrap_or_default(),
                         sites: Vec::new(),
                     });
+                }
+                if let Some(callers) = test_file_components::callers_only(&facts.export_facts) {
+                    export_facts_by_file.insert(relative.clone(), callers);
                 }
                 if let Some(local) = &facts.export_facts.plain_require_local {
                     plain_require_locals.insert(relative.clone(), local.clone());

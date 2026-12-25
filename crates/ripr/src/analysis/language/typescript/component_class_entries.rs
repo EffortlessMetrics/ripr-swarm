@@ -167,7 +167,7 @@ pub(super) fn outbound_component_uses(
 
 /// The names each top-level declaration's code uses, and what is exported.
 #[derive(Default)]
-struct DeclarationUses<'a> {
+pub(super) struct DeclarationUses<'a> {
     declared: Vec<(&'a str, BTreeSet<&'a str>)>,
     /// `(local, exported, is the default export)`.
     exported: Vec<(&'a str, String, bool)>,
@@ -176,7 +176,7 @@ struct DeclarationUses<'a> {
 }
 
 impl<'a> DeclarationUses<'a> {
-    fn of(program: &'a Program<'a>) -> Self {
+    pub(super) fn of(program: &'a Program<'a>) -> Self {
         let mut uses = Self::default();
         for statement in &program.body {
             match statement {
@@ -275,9 +275,9 @@ impl<'a> DeclarationUses<'a> {
         }
     }
 
-    /// The exports whose code uses `name`, through any number of the module's
-    /// own declarations, as `(exported name, is the default export)`.
-    fn exports_using(&self, name: &str) -> BTreeSet<(String, bool)> {
+    /// `name` and every declaration whose code uses it, through any number of
+    /// the module's own declarations.
+    pub(super) fn users_of<'n>(&'n self, name: &'n str) -> BTreeSet<&'n str> {
         let mut users: BTreeSet<&str> = BTreeSet::from([name]);
         loop {
             let before = users.len();
@@ -287,9 +287,15 @@ impl<'a> DeclarationUses<'a> {
                 }
             }
             if users.len() == before {
-                break;
+                return users;
             }
         }
+    }
+
+    /// The exports whose code uses `name`, as `(exported name, is the default
+    /// export)`.
+    fn exports_using(&self, name: &str) -> BTreeSet<(String, bool)> {
+        let users = self.users_of(name);
         let mut exports: BTreeSet<(String, bool)> = self
             .exported
             .iter()

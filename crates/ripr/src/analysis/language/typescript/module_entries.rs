@@ -124,6 +124,13 @@ pub(crate) struct TypeScriptModuleEntry {
 }
 
 impl TypeScriptModuleEntry {
+    /// `true` for a component a test file declares (#21317).
+    pub(crate) fn in_test_file(&self) -> bool {
+        self.cross_module
+            .as_ref()
+            .is_some_and(|link| link.receiver == Some(TypeScriptImportReceiver::TestFile))
+    }
+
     /// The entry as finding text names it: `Class.member` for a member of an
     /// exported class, the exported name otherwise.
     pub(crate) fn display_name(&self) -> String {
@@ -198,6 +205,9 @@ pub(crate) enum TypeScriptImportReceiver {
     /// Not a receiver: the export is built from an imported component. Read
     /// only for a class component the import binds (#20703).
     Component,
+    /// Not a receiver: the entry is a component a test file declares, which
+    /// only the tests of that file can reach (#21317).
+    TestFile,
 }
 
 /// Where a cross-module entry lives and which modules and bindings its reach
