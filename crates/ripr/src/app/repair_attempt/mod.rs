@@ -5070,12 +5070,7 @@ fn lock_manifest_for_commit(
     attempt_id: &RepairAttemptId,
 ) -> Result<ManifestCommitLock, String> {
     let lock_path = attempt_dir.join(REPAIR_ATTEMPT_COMMIT_LOCK);
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&lock_path)
+    let file = crate::output::file_write::open_lock(&lock_path)
         .map_err(|error| format!("open {} failed: {error}", lock_path.display()))?;
     if let Err(error) = fs2::FileExt::try_lock_exclusive(&file) {
         if error.kind() == std::io::ErrorKind::WouldBlock

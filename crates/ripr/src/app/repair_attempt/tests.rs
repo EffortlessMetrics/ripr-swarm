@@ -2522,6 +2522,37 @@ fn race_two_finishes_at(root: &Path, label: &str) -> Result<RaceOutcome, String>
 
 /// A commit attempted while another holder owns the attempt lock is
 /// refused as contention without touching the manifest (#5287).
+/// The lock is opened for writing inside the repository's `target/`, so a link
+/// planted at its name must not create or open the file it points at.
+#[cfg(unix)]
+#[test]
+fn manifest_commit_lock_does_not_follow_a_link() -> Result<(), String> {
+    let root = test_repo_root("commit-lock-link")?;
+    let prepared = prepare_sample_attempt(&root, "seam:sample", "commit-lock-link")?;
+    let attempt_id = prepared.manifest.repair_attempt_id.clone();
+    let (_store, manifest_path, _manifest) = open_attempt(&root, None, &attempt_id)?;
+    let attempt_dir = manifest_path
+        .parent()
+        .ok_or_else(|| "manifest path has no parent".to_string())?;
+    let outside = root.join("linked-elsewhere");
+    let link = attempt_dir.join(super::REPAIR_ATTEMPT_COMMIT_LOCK);
+    std::os::unix::fs::symlink(&outside, &link)
+        .map_err(|error| format!("link {} failed: {error}", link.display()))?;
+    let refused = lock_manifest_for_commit(attempt_dir, &attempt_id).is_err();
+    let created = outside.exists();
+    std::fs::remove_file(&link)
+        .map_err(|error| format!("remove {} failed: {error}", link.display()))?;
+    let regular = lock_manifest_for_commit(attempt_dir, &attempt_id).map(|_| ());
+    std::fs::remove_dir_all(&root)
+        .map_err(|error| format!("remove {} failed: {error}", root.display()))?;
+    if !refused || created {
+        return Err(format!(
+            "lock through a link: refused {refused}, target created {created}"
+        ));
+    }
+    regular
+}
+
 #[test]
 fn manifest_commit_under_a_held_lock_is_refused_as_contention() -> Result<(), String> {
     let root = test_repo_root("commit-contention")?;
