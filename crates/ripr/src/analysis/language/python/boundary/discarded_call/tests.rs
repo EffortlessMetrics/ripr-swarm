@@ -197,7 +197,7 @@ fn a_branch_that_may_raise_keeps_the_credit_of_every_read() -> Result<(), String
         "assert n < 5",
         "check(n)",
         "return f\"{TABLE[n]}\"",
-        "return f\"{n:>3}\"",
+        "return f\"{n:d}\"",
         "return \"big\" + n",
         "return \"%d\" % n",
         "return [look(n)]",
@@ -227,7 +227,7 @@ fn a_branch_that_may_raise_keeps_the_credit_of_every_read() -> Result<(), String
 
 #[test]
 fn branches_that_only_choose_a_value_stay_unread() -> Result<(), String> {
-    let owner = "def f(n):\n    if n >= 5:\n        return f\"big {n}\"\n    elif n == 0 or not n:\n        return f\"none {n}\"\n    return f\"small {n}\"\n";
+    let owner = "def f(n):\n    if n >= 5:\n        return f\"big {n}\"\n    elif not n or n == 0:\n        return f\"none {n}\"\n    return f\"small {n}\"\n";
     for read in [
         "        r = f(5)\n        assert r is not None\n",
         "        r = f(5)\n        assert r\n",
