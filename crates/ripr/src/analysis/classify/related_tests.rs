@@ -3547,8 +3547,10 @@ pub(super) fn own_crate_qualified_entry_path(
 }
 
 /// The path a test in the entry's own file calls it by with no `use`:
-/// `super::entry(..)` from `mod tests`, or `crate::<module>::entry(..)`. The
-/// same-file call resolver decides that the path names the entry.
+/// `super::entry(..)` from `mod tests`, or `crate::entry(..)` in a crate root
+/// file (with the entry's inline modules between). The same-file call resolver
+/// decides that the path names the entry; it settles no `crate::` path in any
+/// other file, whose own module path a same-file reading cannot establish.
 fn same_file_qualified_entry_path(
     index: &RustIndex,
     test: &TestSummary,
