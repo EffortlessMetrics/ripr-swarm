@@ -126,6 +126,47 @@ fn a_test_of_code_that_leads_to_the_function_is_named() -> Result<(), String> {
     Ok(())
 }
 
+/// A default export whose members ripr does not know leads to most of a
+/// package: calling it says something, reading a member of it does not.
+#[test]
+fn a_whole_default_export_counts_only_when_the_test_uses_it_whole() -> Result<(), String> {
+    let test = |uses: &str| {
+        format!(
+            "import {{ expect, it }} from \"vitest\";\nimport lib from \"../src/lib\";\nconst size = () => {uses};\nit(\"has a size\", () => {{\n  expect(size()).toBe(2);\n}});\n"
+        )
+    };
+    let lib = "import { width } from \"./width\";\nconst create = (deps: any): any => Object.assign((n: number) => deps.width(n), { zero: () => 0 });\nconst lib = create({ width });\nexport default lib;\n";
+    let class = |label: &str, uses: &str| {
+        finding(
+            label,
+            "src/width.ts",
+            &[
+                ("src/width.ts", CHANGED),
+                ("src/lib.ts", lib),
+                ("test/lib.test.ts", &test(uses)),
+            ],
+        )
+        .map(|finding| finding.class)
+    };
+    for (label, uses, expected) in [
+        ("default-called", "lib(1)", ExposureClass::StaticUnknown),
+        (
+            "default-handed-on",
+            "[1].map(lib)[0]",
+            ExposureClass::StaticUnknown,
+        ),
+        ("default-member", "lib.zero()", ExposureClass::NoStaticPath),
+        (
+            "default-computed-member",
+            "lib[\"zero\"]()",
+            ExposureClass::NoStaticPath,
+        ),
+    ] {
+        assert_eq!(class(label, uses)?, expected, "{label}");
+    }
+    Ok(())
+}
+
 #[test]
 fn a_function_no_tested_code_leads_to_keeps_no_test_found() -> Result<(), String> {
     let caller = "import { width } from \"./width\";\nexport const persist = (n: number) => [n].map(width)[0];\nexport const plain = (n: number) => n;\n";

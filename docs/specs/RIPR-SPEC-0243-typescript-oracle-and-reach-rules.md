@@ -677,7 +677,11 @@ calls the methods of a component class itself, so a use of a class that
 extends `Component` or `PureComponent`, or that has a parent and a `render`
 method, is a use of all its members. A declaration of the test file itself,
 such as `function Probe() { useLabel("a") }`, counts when the file's tests use
-it, also for the changed function's own name; the finding then names it. A test
+it, also for the changed function's own name; the finding then names it. When
+only a default export as a whole leads to the function, as with
+`export default create(deps)`, the test file has to use that export itself,
+as in `lib(1)` or `mount(Lib)`: `lib.parse()` runs one member, and which
+member leads to the function is not known. A test
 file does not count when it mocks a module on the way or spies on a name on
 the way, and a module that writes `module.exports` twice exports nothing here.
 The walk ignores conditions and argument values, so it says only that the code

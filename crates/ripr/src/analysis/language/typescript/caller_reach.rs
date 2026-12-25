@@ -105,6 +105,8 @@ struct Declared {
 #[derive(Clone, Debug, Default)]
 struct Uses {
     names: BTreeSet<String>,
+    /// Those of them used other than as `name.member`.
+    whole: BTreeSet<String>,
     /// Property names read or called on anything.
     properties: BTreeSet<String>,
     /// Names the function or block being read binds, which hide the ones
@@ -492,6 +494,11 @@ impl<'a> CallerReachIndex<'a> {
         let locals = std::slice::from_ref(&import.local);
         let found = declarations_using(module, path, locals, member.as_deref());
         if is_test_file(file) && self.asserting.contains_key(&normalized_path(file)) {
+            // `lib.parse(..)` runs one member of a default export, and which
+            // one leads to the owner is not known here.
+            if place.name == DEFAULT && member.is_none() && !module.uses_whole(&import.local) {
+                return;
+            }
             if module.loose.has(locals, member.as_deref()) {
                 users.push(User::Test(file.clone(), None));
             } else if let Some(through) = used_by_a_test(module, path, found) {
@@ -646,6 +653,15 @@ impl ModuleNames {
                 declared.name == member
                     || reads(&declared.uses)
                     || declared.members.iter().any(|(_, uses)| reads(uses))
+            })
+    }
+
+    /// Whether any code here uses `local` other than as `local.member`.
+    fn uses_whole(&self, local: &str) -> bool {
+        let uses = |uses: &Uses| uses.whole.contains(local);
+        uses(&self.loose)
+            || self.declarations.iter().any(|declared| {
+                uses(&declared.uses) || declared.members.iter().any(|(_, value)| uses(value))
             })
     }
 
@@ -989,6 +1005,7 @@ fn uses_of(read: impl FnOnce(&mut Uses)) -> Uses {
 impl Uses {
     fn add(&mut self, other: Self) {
         self.names.extend(other.names);
+        self.whole.extend(other.whole);
         self.properties.extend(other.properties);
         self.this.extend(other.this);
     }
@@ -997,10 +1014,13 @@ impl Uses {
     fn inside(&mut self, read: impl FnOnce(&mut Self)) {
         let outer = std::mem::take(&mut self.bound);
         let names = std::mem::take(&mut self.names);
+        let whole = std::mem::take(&mut self.whole);
         read(self);
         let own = std::mem::replace(&mut self.bound, outer);
         self.names.retain(|name| !own.contains(name));
         self.names.extend(names);
+        self.whole.retain(|name| !own.contains(name));
+        self.whole.extend(whole);
     }
 
     /// Whether one of `locals` is used, and `member` of something.
@@ -1014,6 +1034,7 @@ impl Uses {
 impl<'a> Visit<'a> for Uses {
     fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
         self.names.insert(name.name.to_string());
+        self.whole.insert(name.name.to_string());
     }
 
     fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
@@ -1042,7 +1063,16 @@ impl<'a> Visit<'a> for Uses {
                 self.this.insert(name.to_string());
             }
         }
-        walk::walk_member_expression(self, member);
+        match (member.object(), member) {
+            (Expression::Identifier(object), MemberExpression::ComputedMemberExpression(at)) => {
+                self.names.insert(object.name.to_string());
+                self.visit_expression(&at.expression);
+            }
+            (Expression::Identifier(object), _) => {
+                self.names.insert(object.name.to_string());
+            }
+            _ => walk::walk_member_expression(self, member),
+        }
     }
 
     fn visit_jsx_member_expression(&mut self, member: &JSXMemberExpression<'a>) {

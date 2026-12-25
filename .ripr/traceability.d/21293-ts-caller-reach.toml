@@ -7,4 +7,5 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/tests/caller_reach_tests.rs::a_component_of_the_test_file_leads_to_the_hook",
   "crates/ripr/src/analysis/language/typescript/tests/caller_reach_tests.rs::a_class_component_leads_to_what_its_methods_render",
   "crates/ripr/src/analysis/language/typescript/tests/caller_reach_tests.rs::the_test_named_after_the_module_is_preferred",
+  "crates/ripr/src/analysis/language/typescript/tests/caller_reach_tests.rs::a_whole_default_export_counts_only_when_the_test_uses_it_whole",
 ]
