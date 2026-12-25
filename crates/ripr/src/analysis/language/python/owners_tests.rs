@@ -876,6 +876,7 @@ fn owner_from_function(
         route_app_aliases: Vec::new(),
         pydantic_validator: false,
         generated_machine_reach: Vec::new(),
+        returned_by_decorators: Vec::new(),
     }
 }
 
@@ -1023,6 +1024,7 @@ fn owner_from_class(
         route_app_aliases: Vec::new(),
         pydantic_validator: false,
         generated_machine_reach: Vec::new(),
+        returned_by_decorators: Vec::new(),
     }
 }
 
@@ -1081,6 +1083,7 @@ pub(super) fn module_owner(
         route_app_aliases: Vec::new(),
         pydantic_validator: false,
         generated_machine_reach: Vec::new(),
+        returned_by_decorators: Vec::new(),
     }
 }
 
