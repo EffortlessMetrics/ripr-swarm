@@ -3133,9 +3133,9 @@ returned error with a brace payload such as `E::At { p: 0 }`, are not read
 here. Comparisons and `&&`/`||` chains keep their own reading, which can name
 an input the tests do not try.
 
-A test that reads the error through `matches!(owner(..), Err(E::V))`,
-`owner(..).unwrap_err()` or a wrapper that calls the owner does not match the
-pin, so its guard stays `infection_unknown`.
+A test that reads the error through `matches!(owner(..), Err(E::V))` or a
+wrapper that calls the owner does not match the pin, so its guard stays
+`infection_unknown`.
 
 Fixtures: `fixtures/err_early_return_converted_tail_exact_pin` (the guard reads
 `exposed`) and `fixtures/err_early_return_converted_same_variant_control` (the
