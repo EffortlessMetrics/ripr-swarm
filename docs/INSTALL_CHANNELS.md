@@ -196,9 +196,10 @@ In VS Code, check the installed extension and the server version/path shown in
 RIPR's status/output. Updating the CLI does not update the extension, and an
 explicit `ripr.server.path` or `ripr.server.version` keeps selecting the server
 it names. The 0.11 extension refuses a 0.10.0 server, so ripr's editor features
-stop until you update that binary or version, or clear the setting. The same
-happens when a 0.10.0 `ripr` on `PATH` is the one it finds. The 0.11
-extension forwards `ripr.seamDiagnostics` and `ripr.diagnosticProfile` to the
+stop until you update that binary or version, or clear the setting. A 0.10.0
+`ripr` on `PATH` is passed over for the automatic download; it stops the editor
+features only when `ripr.server.autoDownload` is off or the download fails. The
+0.11 extension forwards `ripr.seamDiagnostics` and `ripr.diagnosticProfile` to the
 server only when a VS Code settings layer sets them, so `ripr.toml`
 `[lsp] seam_diagnostics = false` applies again. Check explicit
 user, workspace and folder settings when `[lsp]` configuration appears ignored;
