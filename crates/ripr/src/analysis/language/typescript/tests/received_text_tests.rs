@@ -140,6 +140,75 @@ fn a_mock_that_gets_a_text_only_the_changed_line_holds_is_credited() -> Result<(
     )
 }
 
+/// `TEST` after a test that gives the owner the text.
+fn beside_a_giving_test(test: &str) -> String {
+    test.replace(
+        "it(\"falls back\"",
+        "it(\"hands left over\", () => {\n  view({ spot: \"left\" });\n  expect(setSpotMock).toHaveBeenCalledTimes(1);\n});\nit(\"falls back\"",
+    )
+}
+
+/// As in the TanStack devtools: the call stands in a callback, and another
+/// test of the file gives the owner the text.
+#[test]
+fn a_call_in_a_callback_and_a_cleared_mock_keep_the_credit() -> Result<(), String> {
+    let effect = Edit {
+        module: "export function view(props: { spot?: string }): void {\n  effect(() => {\nROW\n  });\n}\nfunction effect(run: () => void): void {\n  run();\n}\n",
+        ..EDIT
+    };
+    credited("received-in-callback", &effect, TEST)?;
+    let beside = beside_a_giving_test(TEST);
+    credited("received-cleared", &EDIT, &beside)?;
+    let all = beside.replace("setSpotMock.mockClear();", "vi.clearAllMocks();");
+    credited("received-all-cleared", &EDIT, &all)?;
+    credited(
+        "received-title",
+        &EDIT,
+        &TEST.replace("falls back", "falls back to left"),
+    )?;
+    let hook = "beforeEach(() => {\n  setSpotMock.mockClear();\n});\n";
+    let count = "  expect(setSpotMock).toHaveBeenCalledTimes(1);\n";
+    for (label, test) in [
+        (
+            "received-not-cleared",
+            beside.replace(hook, "").replace(count, ""),
+        ),
+        (
+            "received-other-cleared",
+            beside
+                .replace("setSpotMock.mockClear", "otherMock.mockClear")
+                .replace("const setSpot", "const otherMock = vi.fn();\nconst setSpot")
+                .replace(count, ""),
+        ),
+        (
+            "received-cleared-elsewhere",
+            beside
+                .replace(hook, &format!("describe(\"other\", () => {{\n{hook}}});\n"))
+                .replace(count, ""),
+        ),
+        (
+            "received-cleared-in-branch",
+            beside
+                .replace(
+                    "  setSpotMock.mockClear();",
+                    "  if (process.env.CLEAR) setSpotMock.mockClear();",
+                )
+                .replace(count, ""),
+        ),
+        (
+            "received-given-in-hook",
+            TEST.replace(
+                "mockClear();\n",
+                "mockClear();\n  view({ spot: \"left\" });\n",
+            )
+            .replace(count, ""),
+        ),
+    ] {
+        refused(label, &EDIT, &test, &[])?;
+    }
+    Ok(())
+}
+
 #[test]
 fn a_text_the_mock_can_get_elsewhere_is_not_credited() -> Result<(), String> {
     let call = |with: &str| TEST.replace("view({});", with);

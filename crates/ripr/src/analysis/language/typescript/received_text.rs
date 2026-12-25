@@ -28,6 +28,7 @@ use oxc_ast::ast::{
     TemplateLiteral, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
+use oxc_span::Span;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Project files read behind the owner's module and the test file.
@@ -43,8 +44,51 @@ struct Handed {
     inputs: BTreeSet<String>,
 }
 
-/// The index in `candidates` of the first test that expects a mock to receive
-/// a text only the changed `line` holds.
+/// A related test that expects a mock to receive the changed line's text.
+pub(super) struct Observer {
+    /// Its place among the related tests.
+    pub(super) index: usize,
+    text: String,
+}
+
+impl Observer {
+    fn is_expected_by(&self, assertion: &TypeScriptAssertion) -> bool {
+        // `toHaveBeenCalledWith` states its arguments in the payload, the
+        // other matchers only in the expected value.
+        assertion
+            .mock_payload
+            .as_ref()
+            .map(|payload| payload.expected.as_str())
+            .or(assertion.expected_value_or_variant.as_deref())
+            .is_some_and(|expected| expected.trim_matches(['"', '\'', '`']) == self.text)
+    }
+
+    /// The related tests, with the call assertion that tells the versions
+    /// apart as strong as an exact value.
+    pub(super) fn tests(
+        &self,
+        candidates: &[TypeScriptRelatedCandidate<'_>],
+    ) -> Vec<TypeScriptTest> {
+        candidates
+            .iter()
+            .enumerate()
+            .map(|(index, candidate)| {
+                let mut test = candidate.test.clone();
+                if index == self.index {
+                    for assertion in &mut test.assertions {
+                        if is_called_with(&assertion.matcher) && self.is_expected_by(assertion) {
+                            assertion.oracle_strength = OracleStrength::Strong;
+                        }
+                    }
+                }
+                test
+            })
+            .collect()
+    }
+}
+
+/// The first of `candidates` that expects a mock to receive a text only the
+/// changed `line` holds.
 pub(super) fn observer(
     owner: &TypeScriptOwner,
     versions: &Versions,
@@ -52,7 +96,7 @@ pub(super) fn observer(
     candidates: &[TypeScriptRelatedCandidate<'_>],
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
-) -> Option<usize> {
+) -> Option<Observer> {
     let root = workspace_root?;
     if owner.class_name.is_some() {
         return None;
@@ -72,7 +116,7 @@ pub(super) fn observer(
         return None;
     }
     let mut read: BTreeMap<&Path, bool> = BTreeMap::new();
-    candidates.iter().position(|candidate| {
+    let index = candidates.iter().position(|candidate| {
         let test = candidate.test;
         let imports_owner = |import: &TypeScriptImport| {
             import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
@@ -99,6 +143,10 @@ pub(super) fn observer(
             })
             && read_small_source(root, &test.file)
                 .is_some_and(|source| expects_text(test, &source, &handed, &locals))
+    })?;
+    Some(Observer {
+        index,
+        text: handed.text,
     })
 }
 
@@ -554,12 +602,16 @@ fn expects_text(
     }
     let handed = handed.clone();
     let owners = owners.clone();
+    let body = test.body_text.clone();
     parse_on_worker(&test.file, source, move |file, source, allocator| {
         let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
         if parsed.panicked || !parsed.errors.is_empty() {
             return false;
         }
+        let mut suites = Suites::default();
+        suites.visit_program(&parsed.program);
         let mut reading = TestFile {
+            other_tests: suites.others(source, &body, &mocks),
             handed: &handed,
             owners: &owners,
             in_factory: false,
@@ -620,13 +672,7 @@ fn asserted_mocks(test: &TypeScriptTest, text: &str, owners: &BTreeSet<String>) 
             {
                 return Vec::new();
             }
-            let body = registration.arguments.iter().find_map(|argument| {
-                match argument.as_expression()? {
-                    Expression::ArrowFunctionExpression(arrow) => Some(&arrow.body),
-                    Expression::FunctionExpression(function) => function.body.as_ref(),
-                    _ => None,
-                }
-            });
+            let body = registration.arguments.iter().find_map(callback_body);
             let mut mocks = Vec::new();
             for statement in body.iter().flat_map(|body| &body.statements) {
                 match statement {
@@ -684,7 +730,115 @@ impl Mock {
     }
 }
 
+/// The tests of a file and the hooks that clear its mocks before each.
+#[derive(Default)]
+struct Suites {
+    tests: Vec<Span>,
+    /// The function body a clearing `beforeEach` stands in, `None` for the
+    /// file, and the one mock it clears, `None` for all.
+    clears: Vec<(Option<Span>, Option<String>)>,
+    around: Vec<Span>,
+}
+
+impl Suites {
+    /// Where the tests other than `body` start. What they give the owner is
+    /// gone when a hook clears every one of `mocks` before `body` runs;
+    /// otherwise a call of another test could satisfy its assertion.
+    fn others(&self, source: &str, body: &str, mocks: &[String]) -> BTreeSet<u32> {
+        let body = body.trim().trim_end_matches(';');
+        let text = |test: &Span| source.get(test.start as usize..test.end as usize);
+        let Some(own) = self.tests.iter().find(|test| text(test) == Some(body)) else {
+            return BTreeSet::new();
+        };
+        let cleared = |mock: &String| {
+            self.clears.iter().any(|(suite, only)| {
+                suite.is_none_or(|suite| suite.start <= own.start && own.end <= suite.end)
+                    && only.as_ref().is_none_or(|only| only == mock)
+            })
+        };
+        if source.contains("concurrent") || !mocks.iter().all(cleared) {
+            return BTreeSet::new();
+        }
+        self.tests
+            .iter()
+            .filter(|test| text(test) != Some(body))
+            .map(|test| test.start)
+            .collect()
+    }
+}
+
+impl<'a> Visit<'a> for Suites {
+    fn visit_function_body(&mut self, body: &oxc_ast::ast::FunctionBody<'a>) {
+        self.around.push(body.span);
+        walk::walk_function_body(self, body);
+        self.around.pop();
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        match registered(&call.callee) {
+            Some("it" | "test") if holds_a_callback(call) => self.tests.push(call.span),
+            Some("beforeEach") => {
+                let body = call.arguments.iter().find_map(callback_body);
+                for statement in body.iter().flat_map(|body| &body.statements) {
+                    let Statement::ExpressionStatement(statement) = statement else {
+                        continue;
+                    };
+                    if let Some(cleared) = clears(&statement.expression) {
+                        self.clears.push((self.around.last().copied(), cleared));
+                    }
+                }
+            }
+            _ => walk::walk_call_expression(self, call),
+        }
+    }
+}
+
+/// `it`, `describe` or `beforeEach` in `it(..)`, `it.each(rows)(..)` and
+/// `describe.only(..)`.
+fn registered<'e>(callee: &'e Expression<'_>) -> Option<&'e str> {
+    match callee.get_inner_expression() {
+        Expression::Identifier(name) => Some(name.name.as_str())
+            .filter(|name| matches!(*name, "it" | "test" | "describe" | "suite" | "beforeEach")),
+        Expression::StaticMemberExpression(member) => registered(&member.object),
+        Expression::CallExpression(call) => registered(&call.callee),
+        _ => None,
+    }
+}
+
+fn callback_body<'e, 'a>(argument: &'e Argument<'a>) -> Option<&'e oxc_ast::ast::FunctionBody<'a>> {
+    match argument.as_expression()? {
+        Expression::ArrowFunctionExpression(arrow) => Some(&arrow.body),
+        Expression::FunctionExpression(function) => function.body.as_deref(),
+        _ => None,
+    }
+}
+
+fn holds_a_callback(call: &CallExpression<'_>) -> bool {
+    call.arguments.iter().any(|it| callback_body(it).is_some())
+}
+
+/// `Some(None)` for `vi.clearAllMocks()`, `Some(Some(mock))` for
+/// `mock.mockClear()`.
+fn clears(expression: &Expression<'_>) -> Option<Option<String>> {
+    let Expression::CallExpression(call) = expression.get_inner_expression() else {
+        return None;
+    };
+    let Expression::StaticMemberExpression(member) = call.callee.get_inner_expression() else {
+        return None;
+    };
+    let Expression::Identifier(object) = member.object.get_inner_expression() else {
+        return None;
+    };
+    match (object.name.as_str(), member.property.name.as_str()) {
+        ("vi" | "jest", "clearAllMocks" | "resetAllMocks") => Some(None),
+        (mock, "mockClear" | "mockReset") => Some(Some(mock.to_string())),
+        _ => None,
+    }
+}
+
 struct TestFile<'h> {
+    /// Where the tests start whose calls are cleared before this one.
+    other_tests: BTreeSet<u32>,
     handed: &'h Handed,
     owners: &'h BTreeSet<String>,
     /// Inside `vi.mock(..)`.
@@ -852,6 +1006,19 @@ impl<'a> Visit<'a> for TestFile<'_> {
     }
 
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if self.other_tests.contains(&call.span.start) {
+            return;
+        }
+        // A title is no text the owner gets.
+        if registered(&call.callee).is_some()
+            && let Some((Argument::StringLiteral(_), rest)) = call.arguments.split_first()
+        {
+            self.visit_expression(&call.callee);
+            for argument in rest {
+                self.visit_argument(argument);
+            }
+            return;
+        }
         let method = call.callee.get_inner_expression().as_member_expression();
         if let Some(member) = method
             && let Expression::Identifier(object) = member.object().get_inner_expression()

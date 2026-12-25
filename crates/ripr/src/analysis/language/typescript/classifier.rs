@@ -11568,21 +11568,7 @@ fn classify_resolved_owner_once(
                 workspace_root,
             )
         })
-        .flatten()
-        // #21212: a mocked method receives a text only the changed line holds.
-        .or_else(|| {
-            if context.deleted_line.is_some() {
-                return None;
-            }
-            super::received_text::observer(
-                owner,
-                context.versions.as_ref()?,
-                line,
-                related_candidates,
-                alias_map,
-                workspace_root,
-            )
-        });
+        .flatten();
     let probe_shape = if lookup_change.is_some()
         || returns_changed_state
         || arm_change_witnessed
@@ -11658,6 +11644,41 @@ fn classify_resolved_owner_once(
         (
             TypeScriptProbeShape::new(ProbeFamily::SideEffect, DeltaKind::Effect),
             &closure_candidates,
+        )
+    } else {
+        (probe_shape, related_candidates)
+    };
+    // #21212: a mocked method receives a text only the changed line holds.
+    let received = context
+        .versions
+        .as_ref()
+        .filter(|_| context.deleted_line.is_none() && separating_observer.is_none())
+        .and_then(|versions| {
+            super::received_text::observer(
+                owner,
+                versions,
+                line,
+                related_candidates,
+                alias_map,
+                workspace_root,
+            )
+        });
+    let received_tests;
+    let received_candidates;
+    let (probe_shape, related_candidates) = if let Some(received) = &received {
+        received_tests = received.tests(related_candidates);
+        received_candidates = related_candidates
+            .iter()
+            .copied()
+            .zip(&received_tests)
+            .map(|(mut candidate, test)| {
+                candidate.test = test;
+                candidate
+            })
+            .collect::<Vec<_>>();
+        (
+            TypeScriptProbeShape::new(ProbeFamily::SideEffect, DeltaKind::Effect),
+            &received_candidates,
         )
     } else {
         (probe_shape, related_candidates)
@@ -12354,7 +12375,7 @@ fn classify_resolved_owner_once(
     });
     // #15285: a change that only differs for a named input class is not
     // observed unless a related call supplies that class.
-    let unwitnessed_input_class = if strong_oracle_present {
+    let unwitnessed_input_class = if strong_oracle_present && received.is_none() {
         ts_unwitnessed_input_class_change(
             old_line_text,
             line_text,
@@ -12394,6 +12415,7 @@ fn classify_resolved_owner_once(
         && (field_update_witnessed
             || message_witnessed
             || separating_observer.is_some()
+            || received.is_some()
             || ts_changed_value_is_observed(
                 &probe_shape,
                 line_text,
@@ -12870,7 +12892,7 @@ fn classify_resolved_owner_once(
         && !unrecognized_runner_unknown
         && only_conditionally_registered_tests(related_candidates);
     let post_ladder_context = TsPostLadderContext {
-        versions_separated: separating_observer.is_some(),
+        versions_separated: separating_observer.is_some() || received.is_some(),
         single_line_replacement: context.single_line_replacement,
         single_owner_replacement: context.single_owner_replacement,
         all_tests,
@@ -14012,6 +14034,7 @@ fn classify_resolved_owner_once(
             .position(|activation| *activation == TypeScriptPredicateActivation::Witnessed)
             .or(exact_return_observer)
             .or(separating_observer)
+            .or(received.as_ref().map(|received| received.index))
         && let Some(row) = related.get(index)
     {
         evidence.push(row.headline_observer_evidence());

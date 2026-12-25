@@ -2960,8 +2960,12 @@ prove its condition costs an abstention or a gap, never a credit.
    the text stands nowhere else, only that line can make the assertion pass, so
    it fails on the other version. "Nowhere else" covers the rest of the module,
    its old version, and the project files that the module and the test file
-   import. The test file holds no part of the text outside its call
+   import. The test file holds no part of the text outside its titles and call
    assertions, and gives the owner only literals under the names `input` reads.
+   Other tests of the file are left out of that when a `beforeEach` around the
+   asserting test clears the mock (`vi.clearAllMocks()`, `mock.mockClear()`) as
+   a plain statement and no test is concurrent. The line may stand in a callback
+   such as an effect: without its call the assertion fails.
    The reading is refused when another call of the method stands in the new
    module or a project file it imports, when an old call hands over anything
    but a text or an input, when the test renders another component or passes
