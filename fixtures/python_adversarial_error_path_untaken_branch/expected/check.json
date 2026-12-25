@@ -30,9 +30,9 @@
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
         {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
-        {"code": "oracle_below_strong", "summary": "related tests hold no exact-value oracle (weak or smoke assertion)"}
+        {"code": "observation_not_confirmed", "summary": "the assertion is not confirmed to observe the changed value"}
       ],
-      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.",
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.",
       "probe": {
         "id": "probe:src_parseint.py:python_preview:0f645328",
         "family": "error_path",
@@ -53,10 +53,10 @@
         {"stage":"reach","state":"yes","confidence":"low"},
         {"stage":"infect","state":"yes","confidence":"low"},
         {"stage":"propagate","state":"yes","confidence":"low"},
-        {"stage":"observe","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `parse`", "infection yes: Changed Python error path can alter raised exception/control behavior: `raise KeyError(\"empty\")`", "propagation yes: Changed Python error path propagates through the exception/control boundary.", "observation weak: No related Python assertion observes the changed error path; the strongest related assertion observes another behavior (`exact_value`).", "discriminator weak: Python preview adapter found no strong discriminator; missing proof: `raises KeyError matching \"empty\"`.", "local flow reaches error variant: raise KeyError(\"empty\") (line 3)", "related test tests/test_parseint.py:4 test_parse_ok uses no oracle", "missing discriminator raises KeyError matching \"empty\": changed Python exception at line 3 lacks a concrete repair discriminator"],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `parse`", "infection yes: Changed Python error path can alter raised exception/control behavior: `raise KeyError(\"empty\")`", "propagation yes: Changed Python error path propagates through the exception/control boundary.", "observation weak: No related Python assertion observes the changed error path; the strongest related assertion observes another behavior (`exact_value`).", "discriminator weak: Python preview adapter found no strong discriminator; missing proof: `raises KeyError matching \"empty\"`.", "local flow reaches error variant: raise KeyError(\"empty\") (line 3)", "related test tests/test_parseint.py:4 test_parse_ok uses exact value oracle, not graded against this probe: assert parse(\"42\") == 42", "missing discriminator raises KeyError matching \"empty\": changed Python exception at line 3 lacks a concrete repair discriminator"],
       "flow_sinks": [
         {"kind":"error_variant","text":"raise KeyError(\"empty\")","line":3}
       ],
@@ -91,8 +91,10 @@
           "file": "tests/test_parseint.py",
           "line": 4,
           "oracle_strength": "unknown",
-          "oracle_kind": "unknown",
-          "oracle": ""
+          "oracle_kind": "exact_value",
+          "oracle": "assert parse(\"42\") == 42",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
         }
       ],
       "repair_placement": {
@@ -112,9 +114,9 @@
         "repair_action": "strengthen_existing_test",
         "changed_owner": "parse",
         "changed_behavior": "exception_path changed at src/parseint.py:3: `raise KeyError(\"empty\")`",
-        "current_test_evidence": "tests/test_parseint.py:4 test_parse_ok currently has oracle_strength=unknown, oracle_kind=unknown",
+        "current_test_evidence": "tests/test_parseint.py:4 test_parse_ok currently has oracle_strength=unknown, oracle_kind=exact_value: assert parse(\"42\") == 42",
         "missing_discriminator": "raises KeyError matching \"empty\"",
-        "recommended_test_shape": "Strengthen the existing pytest exception assertion for `raises KeyError matching \"empty\"`.",
+        "recommended_test_shape": "Add a pytest exception assertion for `raises KeyError matching \"empty\"`.",
         "suggested_assertion": "with pytest.raises(KeyError, match=\"empty\"): ...",
         "suggested_location": {
           "test_file": "tests/test_parseint.py",
@@ -134,7 +136,7 @@
         "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
        },
       "stop_reasons": [],
-      "oracle_kind": "unknown",
+      "oracle_kind": "exact_value",
       "oracle_strength": "unknown",
       "recommended_next_step": "Python preview: strengthen the existing related test with an exception assertion for the missing check `raises KeyError matching \"empty\"`.",
       "suggested_next_action": "Python preview: strengthen the existing related test with an exception assertion for the missing check `raises KeyError matching \"empty\"`.",
