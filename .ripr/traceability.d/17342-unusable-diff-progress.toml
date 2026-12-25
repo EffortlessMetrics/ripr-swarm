@@ -1,0 +1,6 @@
+# An unsupported_input refusal projects no `failed` progress line (#17342).
+[[extend]]
+id = "RIPR-SPEC-0185"
+tests = [
+  "crates/ripr/tests/cli_progress.rs::check_unusable_diff_prints_error_without_a_failed_progress_line",
+]
