@@ -598,7 +598,8 @@ fn a_row_shows_the_changed_code_and_what_the_tests_may_miss() -> Result<(), Stri
 
 /// #18748: inside the changed-code span a comparison keeps its operators,
 /// while a backtick or `|` that would end the span or the cell is still
-/// replaced, and the prose cell still turns `<` into `(`. Other code spans
+/// replaced. The prose cell keeps a spaced comparison too (#17926) and still
+/// turns an angle bracket before a name into a parenthesis. Other code spans
 /// (gate text, paths) keep the stricter mapping, pinned in
 /// `gate_text_from_the_analyzed_change_cannot_inject_markup_or_mentions`.
 #[test]
@@ -606,9 +607,15 @@ fn the_changed_code_cell_keeps_comparison_operators() -> Result<(), String> {
     let mut compare = row("src/lib.rs", 3);
     compare["seam"]["expression"] = json!("a < b && c <= d || e > `f`");
     compare["missing_discriminator"] = json!("a < b");
+    let body = body_of(vec![compare.clone()])?;
+    assert!(
+        body.contains("| `src/lib.rs:3` | `a < b && c <= d // e > 'f'` in `discount` | a < b |"),
+        "{body}"
+    );
+    compare["missing_discriminator"] = json!("a <b");
     let body = body_of(vec![compare])?;
     assert!(
-        body.contains("| `src/lib.rs:3` | `a < b && c <= d // e > 'f'` in `discount` | a ( b |"),
+        body.contains("| `src/lib.rs:3` | `a < b && c <= d // e > 'f'` in `discount` | a (b |"),
         "{body}"
     );
     Ok(())
