@@ -146,8 +146,33 @@ its separate module/global scope; class-local imports are not method globals.
 When no independent eligible test supplies a relation, report
 `decorator_indirection` with the test activation reason and emit no repair
 packet. A separate active test can still supply its own evidence. Module-level
-`pytestmark`, dynamic `skipTest`, custom decorator semantics and imported-base
-activation remain outside this rule.
+`pytestmark`, custom decorator semantics and imported-base activation remain
+outside this rule.
+
+A guard in the test body is the body form of a conditional skip (#17881). It
+counts when its condition names at least one thing and nothing the test
+supplies: no parameter of the test (a fixture, a parametrize argument, `self`)
+and no name the body binds. `if not os.environ.get("RUN_SLOW"): return`,
+`if sys.platform == "plan9":` and a module flag are such conditions; they are
+not evaluated. The test carries the control only when every assertion its body
+shows is behind the guard: nested under the guarded `if` (unless the chain ends
+in `else` and every branch asserts), or after a guarded `if` at the top level
+of the body one of whose branches directly returns, calls `pytest.skip`,
+`pytest.xfail` or `self.skipTest`, or raises `SkipTest`. One assertion, one
+`raises`/`warns` block or one call that may assert in a helper (a bare name or
+a `self.` method) outside the guard keeps the test active. So does a branch on
+a test input (`if expected is None:`), on a computed local, and
+`sys.version_info >= (3, N)` for `N` up to 8, a floor every supported
+interpreter is past. A walrus, `global`, `nonlocal` or `match` in the body
+leaves the test unread by this rule. An exit counts only when every condition
+on the way to it reads outside names, so `elif expected is None: return` keeps
+the test active. A name the test sets through a call is the test's own: a
+mutating method on it (`os.environ.update(..)`), a `monkeypatch` method or a
+`mock.patch` family call or decorator that names it (`monkeypatch.setattr(sys,
+..)`, `patch.dict(os.environ, ..)`), and `os` for `setenv`/`delenv`. A
+condition that calls a bare name (`if is_adult(18):`) runs code the test
+imports and is not a guard. The finding reads `test_activation_unresolved`
+with the guard's line and condition.
 
 Oracle admission does not prove the absence of side effects. Expected-failure
 bodies may execute, conditional skips may be inactive, and a pytest-skipped
@@ -2023,7 +2048,7 @@ operand the owner rebinds keeps the same limitation. A constructor dunder
 not such a case: when the constructor rows cannot read what those builds
 pass (a base class other than `object` or a class of the module holding
 only undecorated, non-dunder methods with no defaults or computed
-annotations that nothing else in the module spells, a body that replaces the input, a factory, subclass or setup-side build), the
+annotations that nothing else in the module spells, a body that replaces the input or rebinds its receiver, such as `import defaults as self` (#20167), a factory, subclass or setup-side build), the
 finding fails closed the same way and says the inputs of those builds could
 not be read (#19864; before, it kept the oracle verdict, and a test whose
 inputs never reached the boundary read `exposed`). A dataclass field that
@@ -2295,6 +2320,11 @@ read-out: the boolean the classifier uses is derived from the surfaced
   `def` with no `yield` or `yield from` (an `async def` or a generator returns
   unrun), and the decorator must be the standard library's `dataclass`, not a
   module-level function of that name, which may pass `init=False` (#19746).
+  The class body names `__post_init__` nowhere else outside quoted text and
+  other methods' bodies (a sibling that calls `self.__post_init__()` keeps the
+  credit), and the `def` carries no decorator: a later rebinding (`__post_init__ = ...`),
+  `del __post_init__`, a second `def` under an `if` or a decorator leaves the
+  generated `__init__` calling something else (#20167).
   `strong_oracle_observes_removed_type_guard` (`direct`) credits an `__eq__`
   edit that deletes the leading `isinstance(other, <own class>) and` from the
   method's only `return`, when the remaining expression is exactly
@@ -2685,7 +2715,7 @@ an open string literal so a deeply bracketed literal still declines, but a
 closed literal cannot leave a bracket open for the code after it. Unbalanced
 brackets in separate literals such as `"\x1b[31m"` therefore do not accumulate
 into file nesting (#8561): covered by
-`crates/ripr/src/analysis/language/python/parse_budget.rs::tests::unbalanced_brackets_in_separate_strings_do_not_accumulate`
+`crates/ripr/src/analysis/language/python/parse_budget/tests.rs::unbalanced_brackets_in_separate_strings_do_not_accumulate`
 (including real nesting after the table still declining) and the CLI test
 `crates/ripr/tests/python_parse_nesting.rs::unbalanced_bracket_string_literals_do_not_trip_the_nesting_budget`.
 
@@ -3178,8 +3208,8 @@ Tests: `call_variant_tests.rs::inputs_without_trailing_whitespace_do_not_expose_
 `call_variant_tests.rs::an_exact_tie_rounds_to_the_even_digit`,
 `call_variant_tests.rs::a_count_past_the_leading_digit_keeps_a_round_change_exposed`,
 `call_variant_tests.rs::a_float_on_a_decimal_tie_keeps_a_round_change_exposed`,
-`boundary.rs::an_int_spelling_its_float_spelling_above_two_to_the_53rd`,
-`boundary.rs::a_float_spelling_is_the_nearest_double_not_its_digits`,
+`crates/ripr/src/analysis/language/python/boundary/literals_equal_tests.rs::an_int_spelling_its_float_spelling_above_two_to_the_53rd`,
+`crates/ripr/src/analysis/language/python/boundary/literals_equal_tests.rs::a_float_spelling_is_the_nearest_double_not_its_digits`,
 `call_variant_tests.rs::dicts_holding_the_key_do_not_expose_a_get_fallback_change`,
 `call_variant_tests.rs::a_dict_without_the_key_keeps_a_get_fallback_change_exposed`,
 `call_variant_tests.rs::an_unpacked_dict_keeps_a_get_fallback_change_exposed`,

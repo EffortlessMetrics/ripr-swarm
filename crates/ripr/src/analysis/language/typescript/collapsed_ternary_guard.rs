@@ -40,6 +40,20 @@ impl CollapsedTernary {
             self.condition, self.condition, self.removed_arm, self.condition
         )
     }
+
+    /// #20257: the missing-evidence line when the diff changes other lines of
+    /// the owner's file and the owner's own change is not shown to be this
+    /// one line. A line pair alone cannot show that the arm is gone:
+    /// `return m ? m[1] : undefined;` becoming `if (!m || ..) { return
+    /// undefined; } return m[1];` keeps both arms. The credit stays withheld,
+    /// because no tested call is shown to tell the versions apart, but the
+    /// line does not claim an arm was removed or name an input.
+    pub(crate) fn limitation_among_other_changes(&self, owner: &str) -> String {
+        format!(
+            "This line of `{owner}` used to hold the conditional `{} ? .. : ..` and now holds one of its arms. The diff also changes other lines in this file, so ripr cannot tell whether an arm was removed or moved. No related test is shown to pass an input on which the old and the new code return different values. If no test yet asserts the exact result for an input the change affects, add one. ripr credits such a case only on a returned expression that it reads as running on every call and that it can evaluate, old and new, on literal arguments, so this line can stay listed after the case is there.",
+            self.condition
+        )
+    }
 }
 
 /// `text` without the whitespace outside its literals, so a reformatted line
