@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: advice for hooks and composables no longer says things that are false or cannot be done. A hook called without an option inside `renderHook(...)` is not reported as "no related test calls" it that way; a `useCallback` body no longer asks for "a test in which `useCallback` runs it"; an arrow function is never quoted as a value to assert (`onEnter == () => ...`); and a trailing comma is dropped from the missing check (#20706).
