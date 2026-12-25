@@ -1005,6 +1005,7 @@ fn a_test_with_one_result_for_both_values_does_not_clear_the_constant() -> Resul
         // The test's own check of the constant still expects the old value.
         "if fx::FACTOR != 3 { panic!(); }\n    assert_eq!(scale(2), 10);",
         "assert_eq!(format!(\"{FACTOR}\"), \"3\");\n    assert_eq!(scale(2), 10);",
+        "assert_eq!(fx :: scale(2), 10);",
         "use fx::FACTOR as MAX;\n    assert_eq!(MAX, 3);\n    assert_eq!(scale(2), 10);",
         "let same = scale;\n    assert_eq!(same(2), 6);\n    assert_eq!(scale(2), 10);",
         // u32 underflow with either value.
@@ -1104,6 +1105,45 @@ fn a_length_below_zero_is_no_result() -> Result<(), String> {
     };
     let test = "use fx::short;\n\n#[test]\nfn shorts() {\n    assert!(short(\"ab\"));\n}\n";
     let repo = Repo::create(&source(false), &source(true), test)?;
+    let check = text(&repo.ripr(&["check", "--base", "main"])?);
+    assert!(check.contains("0 appear noticed"), "{check}");
+    Ok(())
+}
+
+/// `{:>WIDTH$}` reads the constant too: this test fails with both widths.
+#[test]
+fn a_constant_used_as_a_format_width_is_read_by_the_test() -> Result<(), String> {
+    let source = |width: usize| {
+        format!(
+            "pub const WIDTH: usize = {width};\n\npub fn indent(level: usize) -> usize {{\n    level * WIDTH\n}}\n"
+        )
+    };
+    let test = "use fx::{WIDTH, indent};\n\n#[test]\nfn indents() {\n    assert_eq!(format!(\"{:>WIDTH$}\", \"ab\"), \"  ab\");\n    assert_eq!(indent(2), 16);\n}\n";
+    let repo = Repo::create(&source(4), &source(8), test)?;
+    let check = text(&repo.ripr(&["check", "--base", "main"])?);
+    assert!(check.contains("0 appear noticed"), "{check}");
+    Ok(())
+}
+
+/// A test that is left out takes nothing from another test, and no gap is
+/// claimed for "every test" without it.
+#[test]
+fn a_test_left_out_neither_cancels_a_credit_nor_supports_a_gap() -> Result<(), String> {
+    let left_out = "}\n\n#[test]\nfn adds() {\n    assert_eq!(scale(2) + 1, 11);";
+    let credited = scale_check(&format!("assert_eq!(scale(2), 10);\n{left_out}"))?;
+    assert!(credited.contains("1 exposed"), "{credited}");
+    let unknown = scale_check(&format!("assert_eq!(scale(0), 0);\n{left_out}"))?;
+    assert!(unknown.contains("0 weakly_exposed"), "{unknown}");
+    assert!(unknown.contains("0 exposed"), "{unknown}");
+    Ok(())
+}
+
+/// `const _: () = assert!(..)` may stop the build with the old value.
+#[test]
+fn a_constant_checked_at_compile_time_is_not_cleared() -> Result<(), String> {
+    let checked = |source: &str| format!("{source}\nconst _: () = assert!(FACTOR % 2 == 1);\n");
+    let test = "use fx::scale;\n\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n}\n";
+    let repo = Repo::create(&checked(SCALE_OLD), &checked(SCALE_NEW), test)?;
     let check = text(&repo.ripr(&["check", "--base", "main"])?);
     assert!(check.contains("0 appear noticed"), "{check}");
     Ok(())

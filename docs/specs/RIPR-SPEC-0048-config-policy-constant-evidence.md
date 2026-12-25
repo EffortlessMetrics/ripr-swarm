@@ -250,8 +250,8 @@ evaluates the test's assertion on each result.
   constant in a way not evaluated is left out too.
 - A test's direct check of the constant (`assert_eq!(LIMIT, 10)`) counts when
   deciding which initializer the test passes with, but is not evidence itself.
-- The assertion does no arithmetic on a reader's result, which could overflow in
-  the result's type.
+- A test whose assertion does arithmetic on a reader's result, which could
+  overflow in the result's type, is left out in the same way.
 - Integer arithmetic stays inside the declared type and `i64`, and arithmetic
   on a `len()` stays at zero or above; an overflow,
   underflow or division by zero makes the flow unevaluable.

@@ -398,7 +398,7 @@ pub(in crate::analysis) fn evaluate_const_flow(
     let mut broke: Vec<Option<ConstFlowDetail>> = vec![None; afters.len()];
     // Whether some test was left out, so that no answer holds for "every test".
     let mut unread = false;
-    for test in tests {
+    'tests: for test in tests {
         if !decides(test) {
             unread = true;
             continue;
@@ -442,9 +442,14 @@ pub(in crate::analysis) fn evaluate_const_flow(
             {
                 return None;
             }
+            // `scale(2) - 7` may overflow in the result's type, which is not
+            // known here: this test is left out, another may still decide.
+            if assertion.computes_on_a_call() {
+                unread = true;
+                continue 'tests;
+            }
             let names = assertion.call_names();
             if !assertion.has_literal_expectation()
-                || assertion.computes_on_a_call()
                 || names.is_empty()
                 || !names
                     .iter()

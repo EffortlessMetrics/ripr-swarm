@@ -153,12 +153,17 @@ pub(super) fn spellings_past_imports(body: &str, name: &str) -> usize {
     whole_word_count(&masked, name).saturating_sub(imported)
 }
 
-/// Whether a string in `text` prints `name` inline, as `"{NAME}"` does.
+/// Whether a string in `text` formats with `name` inline, as `"{NAME}"` and
+/// `"{:>NAME$}"` do.
 pub(super) fn formats_inline(text: &str, name: &str) -> bool {
-    text.match_indices('{').any(|(at, _)| {
-        text[at + 1..]
-            .trim_start()
-            .strip_prefix(name)
-            .is_some_and(|after| after.trim_start().starts_with(['}', ':']))
-    })
+    let sizes = text
+        .match_indices(name)
+        .any(|(at, _)| text[at + name.len()..].starts_with('$'));
+    sizes
+        || text.match_indices('{').any(|(at, _)| {
+            text[at + 1..]
+                .trim_start()
+                .strip_prefix(name)
+                .is_some_and(|after| after.trim_start().starts_with(['}', ':']))
+        })
 }

@@ -10,4 +10,9 @@ tests = [
   "crates/ripr/tests/const_reader_repair_start.rs::a_path_call_and_an_ignored_sibling_keep_the_credit",
   "crates/ripr/tests/const_reader_repair_start.rs::a_test_of_another_function_of_the_name_does_not_clear_the_constant",
   "crates/ripr/tests/const_reader_repair_start.rs::a_constant_or_reader_behind_a_cfg_is_not_cleared",
+  "crates/ripr/tests/const_reader_repair_start.rs::an_old_value_test_through_a_re_export_keeps_its_credit",
+  "crates/ripr/tests/const_reader_repair_start.rs::a_length_below_zero_is_no_result",
+  "crates/ripr/tests/const_reader_repair_start.rs::a_constant_used_as_a_format_width_is_read_by_the_test",
+  "crates/ripr/tests/const_reader_repair_start.rs::a_test_left_out_neither_cancels_a_credit_nor_supports_a_gap",
+  "crates/ripr/tests/const_reader_repair_start.rs::a_constant_checked_at_compile_time_is_not_cleared",
 ]
