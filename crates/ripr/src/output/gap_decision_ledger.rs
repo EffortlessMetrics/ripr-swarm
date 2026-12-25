@@ -4161,4 +4161,7 @@ mod tests;
 mod candidate_actionable_ledger_tests;
 
 #[cfg(test)]
+mod identity_checks_tests;
+
+#[cfg(test)]
 mod source_currentness_authority_tests;
