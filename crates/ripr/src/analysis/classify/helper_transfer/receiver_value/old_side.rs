@@ -961,7 +961,13 @@ const STANDARD_DERIVES: [&str; 11] = [
 
 /// Takes in the names that imports give to one of `names`, in any file.
 fn add_renamed(names: &mut Names, sources: &[&str]) {
-    let renames = |source: &str, name: &String| source.contains(&format!("{name} as "));
+    // A cheap look before the parse: the name, then `as` or a comment.
+    let renames = |source: &str, name: &String| {
+        source.split(name.as_str()).skip(1).any(|rest| {
+            let next = rest.trim_start();
+            next.starts_with("as") && next.len() < rest.len() || next.starts_with('/')
+        })
+    };
     loop {
         let known = names.len();
         for source in sources {

@@ -1542,7 +1542,10 @@ fn another_crates_trait_in_scope_may_answer_the_call() -> Result<(), String> {
     let sorted = |text: &str| text.replace("over", "is_sorted");
     let iterates = "impl Iterator for Quota {\n    type Item = u8;\n    fn next(&mut self) -> Option<u8> { None }\n}\n";
     let plain = outside.replace("use external::Cmp;", "");
-    let shown = outside.replace("external::Cmp", "receiver_boundary::ext::Shown");
+    // No glob import, which would reach the trait by itself.
+    let shown = outside
+        .replace("receiver_boundary::*", "receiver_boundary::Quota")
+        .replace("external::Cmp", "receiver_boundary::ext::Shown");
     let glob = outside.replace("external::Cmp", "external::prelude::*");
     let derefs = "impl std::ops::Deref for Quota {\n    type Target = u64;\n    fn deref(&self) -> &u64 { &self.limit }\n}\n";
     for (source, other, test, exposed) in [
@@ -1600,6 +1603,21 @@ fn another_crates_trait_in_scope_may_answer_the_call() -> Result<(), String> {
             ("src/ext.rs", "pub use external::Cmp as Shown;\n"),
             Some(shown.as_str()),
             false,
+        ),
+        (
+            format!("{owner}pub mod ext;\n"),
+            (
+                "src/ext.rs",
+                "pub use external::Cmp /* the gauge */\n    as Shown;\n",
+            ),
+            Some(shown.as_str()),
+            false,
+        ),
+        (
+            format!("{owner}pub mod ext;\n"),
+            ("src/ext.rs", "pub use external::Other as Shown;\n"),
+            Some(shown.as_str()),
+            true,
         ),
         // `ext` hands on the whole crate, trait and all.
         (
