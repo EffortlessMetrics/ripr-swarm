@@ -33,6 +33,17 @@ pub(super) fn cache_store_failure_note(
         (Some(Some(reason)), _) | (_, Some(Some(reason))) => format!(" ({reason})"),
         _ => String::new(),
     };
+    // #20604: a cache location that is a file gets its own sentence. The
+    // generic one ends in an OS error ("Not a directory (os error 20)") and
+    // asks for a "writable" directory, which does not say what is wrong.
+    if std::fs::metadata(cache_base).is_ok_and(|metadata| !metadata.is_dir()) {
+        return Some(format!(
+            "ripr: the cache location {} is a file, not a directory, so nothing was cached; \
+             results are correct, but the next run recomputes them. Point RIPR_CACHE_DIR at a \
+             directory (it is created if missing), or unset it to use target/ripr/cache.",
+            crate::output::path::human_path(cache_base)
+        ));
+    }
     Some(format!(
         "ripr: could not write the cache under {}{reason}; results are correct, but the next \
          run recomputes them. Point RIPR_CACHE_DIR at a writable directory to reuse them.",
