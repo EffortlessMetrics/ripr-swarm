@@ -1705,9 +1705,10 @@ Candidates come from the first non-empty tier:
    direct test of the value, never `exposed`, and a test that never calls a
    reading function stays `no_static_path`. Reach through a factory const's
    bare-call edges does not extend to its own `ModuleFunction` owner.
-   Module-const (`ModuleFunction` value) reach stays same-module only: it
-   does not continue across an import, and an exported value is not followed
-   as a value node (its readers can be closure entries; see below).
+   Module-const (`ModuleFunction` value) reach through a value node stays
+   same-module only, and an exported value is not followed as a value node
+   (its readers, here or in an importing module, can be closure entries; see
+   below).
    **Exported value readers (#18431).** An exported module value is still
    never a followable node, but one that is not call-built and that a
    same-module node references (in its body or a default parameter,
@@ -2026,13 +2027,24 @@ Candidates come from the first non-empty tier:
    references, and a named function expression's own name
    (`const label = function helper() { ... }`) binds inside its body, so it is
    never an edge to a top-level `helper`. A module value (B2) continues across
-   importers only on its closure entries. A reference that
+   importers only on its closure entries and on the importers that read it
+   (next paragraph). A reference that
    invokes nothing (`typeof helper === "function"`, an identity comparison)
    still adds an edge; that can only turn a `no_static_path` into
    `static_unknown`, never credit a test. When some related tests reach the
    owner through plain same-module calls and others through closure entries,
    the same-module rule decides the class and the text says "same-module or
    callback callers".
+   **Imported value readers (#12950).** A module that imports a module value
+   by name (ES import, directly or through re-exports) and references it in a
+   function or a method of an exported class, without bare-calling it, reaches
+   it as a closure entry of every export that runs that code. A test that calls such an export relates to
+   a change of the value, which reads `static_unknown`, never `no_static_path`
+   and never `exposed` or `weakly_exposed`. A name the function binds, a type
+   position, a test that replaces either module, and a reader no tested export
+   reaches add no entry. A namespace member (`config.LIMIT`), a CommonJS
+   `require` in the reader's exports, a default import of a value and another
+   module value's initializer are not followed.
    Closure entries continue across importers like call entries, within the
    closure bound, and a call chain is preferred over a closure chain for the
    same importer export. Reach whose every entry is cross-module or closure
@@ -5186,6 +5198,12 @@ keys); do not take the next number.
   cast as closure entries reading `static_unknown` (exact or weak oracle), and
   the uncalled-reader, unexported-reader, shadowing-parameter, export-list,
   dynamic-code and same-name rebinding controls.
+- #12950 (module value read by code that imports it): `tests/module_value_import_reader_tests.rs`
+  pins the template, comparison, default-parameter, renamed, barrel,
+  helper-hop and class-method readers as `static_unknown` under exact and weak
+  oracles, and the shadowed, type-only, mocked, unreached-reader and
+  imported-function controls. Fixture `typescript_imported_constant_read` reads
+  `static_unknown` through the function that imports its constant.
 - #18431 (exported value read by a same-module function): `tests/module_value_export_reader_tests.rs`
   pins the body, default-parameter and destructured-option readers as closure
   entries, the called-reader `static_unknown` reading, the uncalled-reader

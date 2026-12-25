@@ -37,7 +37,9 @@
 
 use super::class_entries::{assigns_member_named, rebinds_this_member};
 use super::module_class_nodes::mentions_literal_key;
-use super::module_entries::{blank_spans, returned_functions, returned_generators};
+use super::module_entries::{
+    blank_spans, function_references, returned_functions, returned_generators,
+};
 use super::*;
 use oxc_ast::ast::{Class, ClassElement, Function, MethodDefinitionKind, PropertyKey};
 use std::collections::BTreeMap;
@@ -58,6 +60,9 @@ pub(super) struct ExportedClassMember<'s> {
     /// Params and body only: the member's own `name(...) {` header must not
     /// count as a shadowing declaration of `name` (#19507).
     pub(super) shadow_scope: std::borrow::Cow<'s, str>,
+    /// Names the member's code reads and never binds, nested functions
+    /// included: the imported values it may use (#12950).
+    pub(super) references: Vec<&'s str>,
 }
 
 /// An exported class declaration the graph may follow, before the
@@ -201,6 +206,7 @@ pub(super) fn exported_class_members<'s>(
                 text,
                 calls,
                 shadow_scope,
+                references: function_references(&method.value),
             });
         }
     }

@@ -18944,8 +18944,13 @@ fn observed_evidence_label(related: &[RelatedTest]) -> &'static str {
 /// because more than `MAX_CROSS_MODULE_ENTRIES` of them call it (#13592,
 /// RIPR-SPEC-0243).
 pub(crate) fn cross_module_fan_in_limit_missing(owner: &TypeScriptOwner) -> String {
+    let uses = if owner.owner_kind == OwnerKind::ModuleFunction {
+        "read"
+    } else {
+        "call"
+    };
     format!(
-        "More than {MAX_CROSS_MODULE_ENTRIES} exported functions of other modules import and call `{}`, past the limit ripr follows, so reach through one of them was not checked.",
+        "More than {MAX_CROSS_MODULE_ENTRIES} exported functions of other modules import and {uses} `{}`, past the limit ripr follows, so reach through one of them was not checked.",
         owner.name
     )
 }

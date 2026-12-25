@@ -2433,6 +2433,7 @@ golden fixtures/typescript_factory_passes_instance_through/expected human-full.t
 golden fixtures/typescript_field_comparison_far_input/expected human-full.txt human.txt
 golden fixtures/typescript_finally_completion/expected human-full.txt human.txt
 golden fixtures/typescript_floating_promise_static_unknown/expected human-full.txt human.txt
+golden fixtures/typescript_imported_constant_read/expected human.txt
 golden fixtures/typescript_infection_shapes/expected github.txt human.txt sarif.json
 golden fixtures/typescript_jest_only_literal_timeout_push_argument_length/expected human-full.txt human.txt
 golden fixtures/typescript_jest_only_push_argument_length/expected human-full.txt human.txt

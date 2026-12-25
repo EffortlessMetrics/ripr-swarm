@@ -1,0 +1,18 @@
+# Registers the imported-const reader proof (#12950) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/module_value_import_reader_tests.rs::a_method_of_an_exported_class_reads_the_value",
+  "crates/ripr/src/analysis/language/typescript/tests/module_value_import_reader_tests.rs::a_tested_reader_in_another_module_reads_unknown_whatever_the_oracle",
+  "crates/ripr/src/analysis/language/typescript/tests/module_value_import_reader_tests.rs::a_renamed_import_a_barrel_and_a_private_helper_relate",
+  "crates/ripr/src/analysis/language/typescript/tests/module_value_import_reader_tests.rs::a_reader_the_test_does_not_run_relates_nothing",
+  "crates/ripr/src/analysis/language/typescript/tests/module_value_import_reader_tests.rs::a_test_that_replaces_a_module_on_the_path_relates_nothing",
+  "crates/ripr/src/analysis/language/typescript/tests/module_value_import_reader_tests.rs::an_imported_function_passed_as_a_value_keeps_its_reading",
+  "crates/ripr/src/analysis/language/typescript/tests/module_value_import_reader_tests.rs::many_readers_past_the_limit_are_disclosed",
+]
+fixtures = [
+  "fixtures/typescript_imported_constant_read",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/module_entries.rs::outbound_value_reads",
+]

@@ -542,13 +542,13 @@ impl ReExportIndex {
         alias_map: Option<&TsAliasMap>,
         workspace_root: Option<&Path>,
     ) -> CrossModuleEntries {
-        // A call-built constant is no callable export itself; only its
-        // closure entries (#13592) can be imported and called.
+        // A module value is no callable export itself: its closure entries
+        // (#13592) can be imported and called, and code of another module can
+        // read the value (#12950).
         let module_value = owner.owner_kind == OwnerKind::ModuleFunction;
         if self.outbound_calls.is_empty()
             || namespace_functions::member_name(owner).is_some()
             || owner.class_name.is_some()
-            || (module_value && !owner.module_entries.iter().any(|entry| entry.closure))
             || owner.commonjs_whole_function
         {
             return CrossModuleEntries::default();
@@ -561,19 +561,21 @@ impl ReExportIndex {
             /// The chain passed a same-module closure edge (#13592), so it
             /// takes the closure bound and its entries read unknown.
             closure: bool,
+            /// The stand-in is the changed value itself, so importers reach it
+            /// by reading the binding, not by calling it (#12950).
+            value: bool,
         }
         let owner_module = normalized_module_path(&owner.file);
         let skeleton = owner_skeleton(owner);
         let mut frontier: std::collections::VecDeque<Frame> = std::collections::VecDeque::new();
-        if !module_value {
-            frontier.push_back(Frame {
-                stand_in: skeleton.clone(),
-                hops: 0,
-                via: BTreeSet::new(),
-                names: BTreeSet::from([owner.name.clone()]),
-                closure: false,
-            });
-        }
+        frontier.push_back(Frame {
+            stand_in: skeleton.clone(),
+            hops: 0,
+            via: BTreeSet::new(),
+            names: BTreeSet::from([owner.name.clone()]),
+            closure: module_value,
+            value: module_value,
+        });
         // The owner's own exported wrappers are importable too: a caller of
         // `parseQuery` reaches the owner `parseQuery` calls in its module.
         // A module value (#13592 B2) stays same-module on its call entries;
@@ -595,6 +597,7 @@ impl ReExportIndex {
                 via: BTreeSet::new(),
                 names: BTreeSet::from([owner.name.clone(), entry.name.clone()]),
                 closure: entry.closure,
+                value: false,
             });
         }
         let mut best = std::collections::BTreeMap::<_, TypeScriptModuleEntry>::new();
@@ -615,6 +618,9 @@ impl ReExportIndex {
                 .collect();
             for position in candidates {
                 let (file, call) = &self.outbound_calls[position];
+                if call.value_read != frame.value {
+                    continue;
+                }
                 // Same-module reach is the owner module's own entry graph.
                 if normalized_module_path(file) == target_module {
                     continue;
@@ -703,6 +709,7 @@ impl ReExportIndex {
                         via,
                         names,
                         closure: frame.closure,
+                        value: false,
                     });
                 }
             }
