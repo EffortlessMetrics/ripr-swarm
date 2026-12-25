@@ -3284,12 +3284,32 @@ fn result_error_text(text: &str) -> String {
 }
 
 fn return_sink_text(text: &str) -> String {
-    text.trim()
+    without_trailing_comment(text)
+        .trim()
         .trim_start_matches("return ")
         .trim_end_matches(';')
         .trim_end_matches(',')
         .trim()
         .to_string()
+}
+
+/// `text` without a comment that ends it (`Some(0) // note`,
+/// `Some(0) /* note */`). Return facts keep the whole source line, so a
+/// trailing comment would otherwise become part of the sink's identity and
+/// no witness of the returned expression could match it. Comment markers
+/// inside a string or char literal are not comments: the cut is made only
+/// where the masked text ends and a real comment starts.
+fn without_trailing_comment(text: &str) -> &str {
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    let code_end = masked.trim_end().len();
+    match text.get(code_end..) {
+        Some(rest)
+            if rest.trim_start().starts_with("//") || rest.trim_start().starts_with("/*") =>
+        {
+            &text[..code_end]
+        }
+        _ => text,
+    }
 }
 
 fn call_effect_text(text: &str) -> String {
