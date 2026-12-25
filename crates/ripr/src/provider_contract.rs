@@ -35,7 +35,7 @@ pub use adapter_substrate::{
     substrate_classes_compatible,
 };
 
-#[cfg(feature = "lang-typescript")]
+#[cfg(all(test, feature = "lang-typescript"))]
 pub(crate) use cross_language_edge::CrossLanguageEdgeProducerRegistrationV1;
 pub use cross_language_edge::{
     BoundaryFamilyV1, CrossLanguageEdgeDirectionV1, CrossLanguageEdgeEffectiveRecordV1,
