@@ -5357,9 +5357,9 @@ fn fold_expression_with_width(
 /// oracle's call (#14496). `None` when the seam is not the tail expression or
 /// `return` statement of a single `if` branch of the owner, the oracle does not
 /// name a bare owner call with literal arguments (integers, `true`, `false`),
-/// the owner rebinds or mutates a parameter, or a condition does not fold. `Some(false)` only when every
-/// condition on the path folds and one of them is not the taken branch, so a
-/// caller can withhold credit without guessing.
+/// the owner rebinds or mutates a parameter, or a condition does not fold.
+/// `Some(false)` only when every condition on the path folds and one of them
+/// is not the taken branch, so a caller can withhold credit without guessing.
 ///
 /// The call shape is the bare `owner(..)` form, read through a `let` the
 /// assertion pins when there is one, or through a single-identifier wrapper
