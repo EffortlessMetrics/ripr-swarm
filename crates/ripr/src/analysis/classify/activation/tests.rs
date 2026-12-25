@@ -6814,6 +6814,58 @@ fn rebound_answers_are_reused_per_requested_name_set() {
 }
 
 #[test]
+fn a_repeat_check_reads_only_the_edited_file_for_rebound_macros() -> Result<(), String> {
+    // #11613: a check after a one-line edit parsed every file that may bind
+    // an assertion macro, once per name set asked. Each check has its own
+    // index, so only the stored scans can spare the unchanged files.
+    use crate::analysis::syntax::take_binding_free_index_count;
+    let root = std::env::temp_dir().join(format!(
+        "ripr-rebound-reuse-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    let check = |files: &[&str]| {
+        let mut index = crate::analysis::rust_index::RustIndex::default();
+        index.drop_in_manifests = crate::analysis::facts::drop_in::DropInManifests::new(&root);
+        for (number, source) in files.iter().enumerate() {
+            let path = PathBuf::from(format!("src/file{number}.rs"));
+            index.insert_file_only(
+                path.clone(),
+                crate::analysis::facts::FileFacts {
+                    path,
+                    source: (*source).into(),
+                    ..Default::default()
+                },
+            );
+        }
+        let _ = take_binding_free_index_count();
+        let rebound = macro_names_rebound(&index, &["assert", "assert_eq"]);
+        (rebound, take_binding_free_index_count())
+    };
+    let wrapper = "macro_rules! check { ($e:expr) => { assert!($e) }; }\n#[test]\nfn t() { check!(1 == 1); }\n";
+    let other = "macro_rules! same { ($e:expr) => { assert_eq!($e, 1) }; }\n#[test]\nfn u() { same!(1); }\n";
+    let edited = "macro_rules! check { ($e:expr) => { assert!($e) }; }\n#[test]\nfn t() { check!(2 == 2); }\n";
+    let rebinds = "macro_rules! assert { ($e:expr) => {}; }\n";
+    let first = check(&[wrapper, other]);
+    let repeat = check(&[wrapper, other]);
+    let after_edit = check(&[edited, other]);
+    let after_rebind = check(&[wrapper, rebinds]);
+    let rebind_again = check(&[wrapper, rebinds]);
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(first, (false, 2));
+    assert_eq!(repeat, (false, 0));
+    assert_eq!(after_edit, (false, 1));
+    // The stored answers still tell a file that rebinds the name.
+    assert_eq!(after_rebind, (true, 1));
+    assert_eq!(rebind_again, (true, 0));
+    Ok(())
+}
+
+#[test]
 fn rebound_memo_keeps_binding_detection_behavior() {
     // #10977: the memoized answer reports the same binding a fresh
     // scan would: a `macro_rules!` rebinding the name is rebound,

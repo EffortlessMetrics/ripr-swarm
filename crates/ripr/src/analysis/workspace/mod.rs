@@ -70,6 +70,7 @@ pub(crate) use discover::{
     worktree_regular_source_file,
 };
 pub(crate) use discover::{is_ignored_dir_name, path_enters_ignored_dir};
+pub(crate) use module_graph::{keep_module_tree_scans, stored_module_tree_edges};
 pub(crate) use named_dependent_scope::{
     composes_modules, withheld_source_disables_crate_root_routing,
 };
