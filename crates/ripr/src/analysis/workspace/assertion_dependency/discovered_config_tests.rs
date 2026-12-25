@@ -212,7 +212,7 @@ fn identity_probe_never_runs_a_wrapper_the_analyzed_tree_names() -> Result<(), S
     // those; the production path above keeps the caller's environment.
     let output =
         std::fs::File::create(fixture.root.join("control.json")).map_err(|e| e.to_string())?;
-    let mut control = metadata_command(&fixture.root, output);
+    let mut control = metadata_command(&fixture.root, None, output);
     for key in [
         "RUSTC",
         "RUSTC_WRAPPER",
