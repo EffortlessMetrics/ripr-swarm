@@ -43,6 +43,37 @@ fn assert_credited(files: &[(&str, &str)], case: &str) -> Result<(), String> {
     Ok(())
 }
 
+const KIND: &str = "def kind(text):\n    text = text.upper().strip()\n    if \"INT\" in text:\n        return \"int\"\n    return \"str\"\n";
+const KIND_TEST: &str = "from utils import kind\n\n\ndef test_kind():\n    assert kind(\"int\") == \"int\"\n    assert kind(\"text\") == \"str\"\n";
+
+/// The `if` of `kind` was `"INX" in text`.
+fn classify_kind(source: &str, test: &str, conftest: &str) -> Result<Finding, String> {
+    let (owners, tests) = workspace(&[
+        ("utils.py", source),
+        (
+            "db.py",
+            "class Database:\n    def __init__(self):\n        self.open = True\n",
+        ),
+        ("tests/conftest.py", conftest),
+        ("tests/test_utils.py", test),
+    ]);
+    let new = "    if \"INT\" in text:";
+    let line = source
+        .lines()
+        .position(|line| line == new)
+        .ok_or_else(|| "the changed line is in the source".to_string())?;
+    classify::classify_change_with_source(
+        Path::new("utils.py"),
+        line + 1,
+        new,
+        Some("    if \"INX\" in text:"),
+        &owners,
+        &tests,
+        Some(source),
+    )
+    .ok_or_else(|| "the changed line must classify".to_string())
+}
+
 fn autouse_fixture(body: &str) -> String {
     format!(
         "import calc\nimport pytest\n\n\n@pytest.fixture(autouse=True)\ndef _m(monkeypatch):\n{body}"
@@ -52,6 +83,122 @@ fn autouse_fixture(body: &str) -> String {
 #[test]
 fn a_plain_test_with_no_fixture_keeps_its_credit() -> Result<(), String> {
     assert_credited(&[("tests/test_calc.py", TEST)], "positive control")
+}
+
+/// The body's patch cannot reach the owner, and the fixture replaces it: the
+/// readings that clear a harmless body patch do not cover the fixture
+/// (#20841).
+#[test]
+fn a_harmless_body_patch_does_not_clear_a_substituting_fixture() -> Result<(), String> {
+    let conftest = autouse_fixture(PATCHING_BODY);
+    let test = "from unittest.mock import patch\n\nimport calc\n\n\ndef test_p():\n    with patch(\"os.getcwd\", return_value=\"/x\"):\n        assert calc.price(3) == 6\n";
+    let read = |files: &[(&str, &str)]| {
+        let mut all = vec![("calc.py", CALC)];
+        all.extend_from_slice(files);
+        let (owners, tests) = workspace(&all);
+        classify::classify_change_with_source(
+            Path::new("calc.py"),
+            2,
+            "    return x * 3",
+            Some("    return x * 2"),
+            &owners,
+            &tests,
+            Some(CALC),
+        )
+        .ok_or_else(|| "the changed line must classify".to_string())
+    };
+    let replaced = read(&[
+        ("tests/conftest.py", &conftest),
+        ("tests/test_calc.py", test),
+    ])?;
+    assert_eq!(
+        replaced.static_limit_kind,
+        Some(StaticLimitKind::MockedModule)
+    );
+    assert_ne!(replaced.class, ExposureClass::Exposed);
+    // Without the fixture the same patch keeps its credit (#9098).
+    let plain = read(&[("tests/test_calc.py", test)])?;
+    assert_eq!(plain.static_limit_kind, None, "{:?}", plain.evidence);
+    assert_eq!(plain.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+/// `conftest.py` replaces an attribute that `kind` and its test cannot reach
+/// (#20401). Each row was run with pytest before and after the edit: the
+/// credited rows notice it.
+#[test]
+fn an_attribute_store_the_owner_cannot_reach_keeps_its_credit() -> Result<(), String> {
+    for conftest in [
+        "import sqlite3\n\n\ndef pytest_configure(config):\n    real = sqlite3.connect\n\n    def logging(*args, **kwargs):\n        return real(*args, **kwargs)\n\n    sqlite3.connect = logging\n",
+        "import sqlite3\n\nsqlite3.connect = None\n",
+        "import pytest\nfrom db import Database\n\n\n@pytest.fixture(autouse=True)\ndef _track():\n    real = Database.__init__\n    Database.__init__ = lambda self: real(self)\n    yield\n    Database.__init__ = real\n",
+    ] {
+        let finding = classify_kind(KIND, KIND_TEST, conftest)?;
+        assert_eq!(finding.static_limit_kind, None, "{conftest}");
+        assert_eq!(finding.class, ExposureClass::Exposed, "{conftest}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_attribute_store_the_owner_may_reach_keeps_the_limit() -> Result<(), String> {
+    let helper = "def norm(text):\n    return text.upper()\n\n\ndef kind(text):\n    text = norm(text)\n    if \"INT\" in text:\n        return \"int\"\n    return \"str\"\n";
+    let imported = "import sqlite3\n\n\ndef kind(text):\n    sqlite3.connect(text)\n    if \"INT\" in text:\n        return \"int\"\n    return \"str\"\n";
+    for (source, conftest) in [
+        // The owner, a function it calls, and a builtin it calls.
+        (KIND, "import utils\n\nutils.kind = lambda text: \"int\"\n"),
+        (
+            helper,
+            "import utils\n\nutils.norm = lambda text: \"INT\"\n",
+        ),
+        (KIND, "import utils\n\nutils.len = lambda text: 0\n"),
+        // The owner under another name.
+        (
+            KIND,
+            "from utils import kind as k\n\nk.__code__ = (lambda text: \"int\").__code__\n",
+        ),
+        // The module the test imports.
+        (KIND, "import pkg\n\npkg.utils = None\n"),
+        // The owner leaves its file.
+        (imported, "import sqlite3\n\nsqlite3.connect = print\n"),
+        // Another substitution beside the store.
+        (
+            KIND,
+            "import sqlite3\nimport utils\n\nsqlite3.connect = None\nsetattr(utils, \"kind\", None)\n",
+        ),
+    ] {
+        let finding = classify_kind(source, KIND_TEST, conftest)?;
+        assert_eq!(
+            finding.static_limit_kind,
+            Some(StaticLimitKind::MockedModule),
+            "{conftest}"
+        );
+        assert_ne!(finding.class, ExposureClass::Exposed, "{conftest}");
+    }
+    // What the test itself uses to compare.
+    let compares = "import sqlite3\n\nfrom utils import kind\n\n\ndef test_kind():\n    assert kind(\"int\") == sqlite3.threadsafety\n";
+    let finding = classify_kind(
+        KIND,
+        compares,
+        "import sqlite3\n\nsqlite3.threadsafety = \"int\"\n",
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed);
+    Ok(())
+}
+
+#[test]
+fn the_limit_names_the_conftest_line_that_stores() -> Result<(), String> {
+    let finding = classify_kind(
+        KIND,
+        KIND_TEST,
+        "import utils\n\n\ndef pytest_configure(config):\n    utils.kind = str\n",
+    )?;
+    let missing = finding.missing.join("\n");
+    assert!(
+        missing.contains("`tests/conftest.py:5` replaces `utils.kind`"),
+        "{missing}"
+    );
+    Ok(())
 }
 
 #[test]

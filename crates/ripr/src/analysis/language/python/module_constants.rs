@@ -818,6 +818,11 @@ pub(super) struct PythonTestRebinding {
     /// test may assert on a stand-in rather than the changed code. Filled by
     /// the workspace pass.
     pub(super) fixture_substitution: bool,
+    /// The attribute stores those fixtures and hooks make and the files they
+    /// are in, when they substitute in no other way (`attribute_store.rs`,
+    /// #20401). Filled by the workspace pass.
+    #[serde(default)]
+    pub(super) attribute_stores: Vec<(PathBuf, super::attribute_store::AttributeStore)>,
     /// The test module's own scalar-literal constants: bound once at module
     /// scope, never `global`-rebound or attribute-assigned (#10707). Shared by
     /// every test of the module.
@@ -946,6 +951,7 @@ pub(super) fn python_test_rebinding(
         header_reach: false,
         plain_test_module: false,
         fixture_substitution: false,
+        attribute_stores: Vec::new(),
         module_constants: Arc::default(),
         module_approx_bands: Arc::default(),
         foreign_attributes: Arc::default(),

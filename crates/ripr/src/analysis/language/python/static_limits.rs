@@ -27,7 +27,7 @@ use super::related_tests::{
 use super::sink_alignment::CreditedAssertion;
 use super::source_utils::{SourceText, signature_colon_end};
 use super::template_registration::is_template_registration_decorator;
-use super::unrelated_patch::unrelated_literal_patch;
+use super::unrelated_patch::{attribute_stores_miss_owner, unrelated_literal_patch};
 use super::{
     PythonImport, PythonOracleShape, PythonOwner, PythonTest, expr_full_name,
     split_python_assignment,
@@ -354,6 +354,7 @@ pub(super) fn static_limit_for_focused_change(
     // zero-argument stand-ins the edit cannot hide behind (`literal_patch`).
     let mut substituted_calls: Vec<String> = Vec::new();
     let mut mocked = false;
+    let mut stored = None;
     for candidate in related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
@@ -362,6 +363,18 @@ pub(super) fn static_limit_for_focused_change(
                 || candidate.test.constant_rebinding.fixture_substitution
         })
     {
+        // The readings below cover the test's own body. A fixture that
+        // substitutes is not in it, so the test keeps the limit (#20841).
+        if candidate.test.constant_rebinding.fixture_substitution {
+            if !attribute_stores_miss_owner(candidate.test, owner, owner_source) {
+                mocked = true;
+                stored = stored.or(candidate.test.constant_rebinding.attribute_stores.first());
+                continue;
+            }
+            if !test_has_mocked_module(candidate.test) {
+                continue;
+            }
+        }
         match literal_patch_calls(
             candidate.test,
             owner,
@@ -390,7 +403,14 @@ pub(super) fn static_limit_for_focused_change(
             kind: StaticLimitKind::MockedModule,
             evidence: "static_limit mocked_module: related test uses patch/mock/monkeypatch module syntax"
                 .to_string(),
-            missing: "Static limit `mocked_module`: a related Python test uses patch/mock/monkeypatch module syntax; the preview adapter does not resolve runtime substitution semantics.".to_string(),
+            missing: match stored {
+                Some((file, store)) => format!(
+                    "Static limit `mocked_module`: `{}` replaces `{}` around a related Python test; the preview adapter does not establish that the changed code never reaches it.",
+                    store.site(file),
+                    store.target
+                ),
+                None => "Static limit `mocked_module`: a related Python test uses patch/mock/monkeypatch module syntax; the preview adapter does not resolve runtime substitution semantics.".to_string(),
+            },
         });
     }
     if related_candidates_have_property_based_test_limit(related_candidates, focus) {
