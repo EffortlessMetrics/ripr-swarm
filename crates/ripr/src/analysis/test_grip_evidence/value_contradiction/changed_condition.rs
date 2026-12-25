@@ -265,10 +265,37 @@ fn owner_calls(body: &str, name: &str) -> Option<Vec<(String, Vec<String>)>> {
         }
         let inside = super::super::delimited_contents_at(body, end)?;
         let read = read_quoted_literals(&inside, true);
-        let arguments = super::super::split_top_level_commas(read.as_deref().unwrap_or(&inside));
+        let arguments = split_arguments(read.as_deref().unwrap_or(&inside));
         calls.push((format!("{name}({})", inside.trim()), arguments));
     }
     (!calls.is_empty()).then_some(calls)
+}
+
+/// The arguments in `inside`, a call's text between its parentheses. A comma
+/// or a bracket in a string separates nothing.
+fn split_arguments(inside: &str) -> Vec<String> {
+    let masked = mask_comments_and_strings(inside);
+    let mut depth = 0usize;
+    let mut ends = Vec::new();
+    for (at, byte) in masked.bytes().enumerate() {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b',' if depth == 0 => ends.push(at),
+            _ => {}
+        }
+    }
+    ends.push(inside.len());
+    let mut start = 0;
+    let mut arguments = Vec::new();
+    for end in ends {
+        let argument = inside.get(start..end).unwrap_or_default().trim();
+        start = end + 1;
+        if !argument.is_empty() {
+            arguments.push(argument.to_string());
+        }
+    }
+    arguments
 }
 
 #[cfg(test)]

@@ -10,7 +10,7 @@ fn agreement(
 ) -> Result<Option<String>, String> {
     let owner = |condition: &str| {
         format!(
-            "pub fn owner({parameters}) -> String {{\n    if {condition} {{\n        side();\n        return \"big\".to_string();\n    }}\n    \"small\".to_string()\n}}"
+            "fn owner({parameters}) -> String {{\n    if {condition} {{\n        side();\n        return \"big\".to_string();\n    }}\n    \"small\".to_string()\n}}"
         )
     };
     let source = format!("{}\n\n#[test]\nfn holds() {{\n    {body}\n}}\n", owner(new));
@@ -152,7 +152,7 @@ fn a_condition_read_at_another_value_than_the_argument_refuses() -> Result<(), S
 
 /// Whether the agreement of `n > 5` and `n >= 5` at `owner(4)` is read.
 fn reads_the_call_with(body: &str) -> Result<bool, String> {
-    let current = format!("pub fn owner(n: i32) -> i32 {{\n    {body}\n}}");
+    let current = format!("fn owner(n: i32) -> i32 {{\n    {body}\n}}");
     let source = format!("{current}\n\n#[test]\nfn holds() {{\n    owner(4);\n}}\n");
     let facts = RaRustSyntaxAdapter
         .summarize_file(std::path::Path::new("src/lib.rs"), &source)
