@@ -6,31 +6,6 @@ Summary: 16 changed behaviors checked on 8 candidate lines: 2 appear noticed by 
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 16 changed line(s), 8 candidate line(s), 16 changed behavior(s) checked, 16 finding(s)
-
-Start here:
-  State: a test gap to inspect or repair
-  Safe next action: follow the Next step below; this is static advisory evidence only
-  File: ./src/lib.rs:48
-  Static exposure: weak (severity: warning, confidence 0.92)
-  Why weak: a related test reaches this change but does not observe the exact changed value
-  Gap ID (for scripts): gap:rust:src/lib.rs:try_parse_summary:error_variant:error_path:err_parsesummaryerror_malformedsource
-  Changed behavior: return Err(ParseSummaryError::MalformedSource)
-  Missing check: No assertion on the exact error variant was detected
-  Related test: tests/errors.rs:8 parse_summary_fails_closed_on_malformed_source
-  Next step: Assert the exact error variant or payload instead of only is_err()
-  Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach try_parse_summary: parse_summary_fails_closed_on_malformed_source
-    - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 7 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/error_variant_boxed_wrapper_downcast_witness/input --diff <cwd>/fixtures/error_variant_boxed_wrapper_downcast_witness/diff.patch --mode fast probe:src_lib.rs:error_path:5c979117.2
-  ripr context --root <cwd>/fixtures/error_variant_boxed_wrapper_downcast_witness/input --diff <cwd>/fixtures/error_variant_boxed_wrapper_downcast_witness/diff.patch --mode fast --at probe:src_lib.rs:error_path:5c979117.2
-  no repair start offered: `ripr check` reads a gap or limit for this change, but `ripr repair` judges the surrounding code as a whole and finds its tests already notice changes there (exposed), so it has no gap to start from. The two read different evidence (your changed lines versus the surrounding code as a whole) and ripr does not start a repair on conflicting evidence; follow the Next step above
-Write a test for it:
-  ripr agent stub --root <cwd>/fixtures/error_variant_boxed_wrapper_downcast_witness/input --at src/lib.rs:48 --kind error_path
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -43,6 +18,30 @@ Write a test for it:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+
+Start here:
+  State: a test gap to inspect or repair
+  Safe next action: follow the Next step below; this is static advisory evidence only
+  File: ./src/lib.rs:48
+  Static exposure: weak (severity: warning, confidence 0.92)
+  Why weak: a related test reaches this change but does not observe the exact changed value
+  Gap ID (for scripts): gap:rust:src/lib.rs:try_parse_summary:error_variant:error_path:err_parsesummaryerror_malformedsource
+  Changed behavior: return Err(ParseSummaryError::MalformedSource)
+  Missing check: No assertion of the exact error variant was detected
+  Related test: tests/errors.rs:8 parse_summary_fails_closed_on_malformed_source
+  Next step: Assert the exact error variant or payload instead of only is_err()
+  Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
+    - reach yes: Related tests appear to reach try_parse_summary: parse_summary_fails_closed_on_malformed_source
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 7 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/error_variant_boxed_wrapper_downcast_witness/input --diff <cwd>/fixtures/error_variant_boxed_wrapper_downcast_witness/diff.patch --mode fast probe:src_lib.rs:error_path:5c979117.2
+  ripr context --root <cwd>/fixtures/error_variant_boxed_wrapper_downcast_witness/input --diff <cwd>/fixtures/error_variant_boxed_wrapper_downcast_witness/diff.patch --mode fast --at probe:src_lib.rs:error_path:5c979117.2
+  no repair start offered: `ripr check` reads a gap or limit for this change, but `ripr repair` judges the surrounding code as a whole and finds its tests already notice changes there (exposed), so it has no gap to start from. The two read different evidence (your changed lines versus the surrounding code as a whole) and ripr does not start a repair on conflicting evidence; follow the Next step above
+Write a test for it:
+  ripr agent stub --root <cwd>/fixtures/error_variant_boxed_wrapper_downcast_witness/input --at src/lib.rs:48 --kind error_path
 
 Hidden:
   15 lower-priority finding(s) omitted from default human output.
