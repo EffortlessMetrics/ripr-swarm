@@ -407,7 +407,7 @@ It does not claim:
   `production_cap_is_256_mib`, `exit_code_constants_match_documented_table`,
   `generation_counter_saturates_at_max`, `default_budget_is_valid`.
 - Command-error constructor domain:
-  `crates/ripr/src/cli/exit_proof_domain.rs`:
+  `crates/ripr/src/cli/exit_proof_domain/tests.rs`:
   `command_error_domain_is_nonempty_and_unique`,
   `every_command_error_matches_the_documented_exit_code`;
   `crates/ripr/src/cli/exit_kani.rs`:
