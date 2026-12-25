@@ -278,6 +278,11 @@ fn other_removed_code_note(others: &[&Finding]) -> Option<String> {
 /// Bound on findings rendered in one line hover; the rest are counted.
 const MAX_LINE_HOVER_FINDINGS: usize = 5;
 
+/// How many related tests a finding hover lists, as the seam hover does. A
+/// changed line in a widely used function can have dozens, and the full list
+/// pushed every other section out of view.
+const HOVER_RELATED_TESTS: usize = 5;
+
 /// Actionable-profile guidance for a line that has snapshot findings but no
 /// published diagnostic. Names routes that exist for every LSP client: the
 /// server key `diagnosticProfile` (initializationOptions or the pulled
@@ -821,11 +826,6 @@ fn value_at<'a>(value: &'a Value, path: &[&str]) -> Option<&'a Value> {
     }
     Some(current)
 }
-
-/// How many related tests a finding hover lists, as the seam hover does. A
-/// changed line in a widely used function can have dozens, and the full list
-/// pushed every other section out of view.
-const HOVER_RELATED_TESTS: usize = 5;
 
 fn finding_hover_markdown(diagnostic: &Diagnostic, finding: &Finding) -> String {
     let classification = diagnostic
