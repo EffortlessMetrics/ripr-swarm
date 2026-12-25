@@ -189,6 +189,13 @@ pub(super) fn source_only_reads_global(text: &str, name: &str) -> bool {
             // A method head (`parseInt(s) { .. }`) binds no variable.
             return true;
         }
+        if let Some(after) = rest.strip_prefix(')') {
+            // `f(items, String)` hands it over; `(String) =>` and a function
+            // head bind the name.
+            let after = after.trim_start();
+            return (before.ends_with('(') || before.ends_with(','))
+                && !["=>", "{", ":"].iter().any(|head| after.starts_with(head));
+        }
         let Some(member) = rest.strip_prefix('.') else {
             return false;
         };

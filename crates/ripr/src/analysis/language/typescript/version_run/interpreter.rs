@@ -57,8 +57,12 @@ pub(super) struct Run<'a> {
     pub(super) looped: bool,
     /// Built-in globals the run read.
     pub(super) globals: BTreeSet<&'static str>,
-    /// Module or test `const`s that hold an array or an object.
+    /// `const`s of the owner's module that hold an array or an object.
     pub(super) shared: BTreeSet<&'a str>,
+    /// The same for the test file.
+    pub(super) test_shared: BTreeSet<&'a str>,
+    /// The frame of the owner's module.
+    module: usize,
 }
 
 impl<'a> Run<'a> {
@@ -73,6 +77,8 @@ impl<'a> Run<'a> {
             owner_calls: Vec::new(),
             globals: BTreeSet::new(),
             shared: BTreeSet::new(),
+            test_shared: BTreeSet::new(),
+            module: 0,
         }
     }
 
@@ -93,6 +99,7 @@ impl<'a> Run<'a> {
     /// Reads the owner `name` of the module in `frame` and starts recording
     /// its calls.
     pub(super) fn follow_owner(&mut self, name: &'a str, frame: usize) -> Option<Value<'a>> {
+        self.module = frame;
         let owner = self.read(name, frame)?;
         let Value::Func(function) = &owner else {
             return None;
@@ -117,6 +124,14 @@ impl<'a> Run<'a> {
             at = scope.parent;
         }
         None
+    }
+
+    /// The file-level frame that `frame` stands in.
+    fn root(&self, mut frame: usize) -> Option<usize> {
+        while let Some(parent) = self.frames.get(frame)?.parent {
+            frame = parent;
+        }
+        Some(frame)
     }
 
     fn read(&mut self, name: &'a str, frame: usize) -> Option<Value<'a>> {
@@ -147,7 +162,13 @@ impl<'a> Run<'a> {
             }
         };
         if lasting && matches!(value, Value::Arr(_) | Value::Obj(_)) {
-            self.shared.insert(name);
+            // Each file answers for its own: a parameter of the owner may
+            // share its name with a constant of the test.
+            if self.root(at)? == self.module {
+                self.shared.insert(name);
+            } else {
+                self.test_shared.insert(name);
+            }
         }
         Some(value)
     }
@@ -1038,6 +1059,9 @@ fn binary_value<'a>(
                 } else {
                     Value::Bool(false)
                 }
+            }
+            (Value::Str(name), Value::Builtin(super::values::OBJECT_PROTOTYPE)) => {
+                Value::Bool(super::values::INHERITED.contains(&&**name))
             }
             _ => return None,
         },

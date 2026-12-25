@@ -261,3 +261,196 @@ fn a_tested_caller_leaves_a_loop_local_write_unknown() -> Result<(), String> {
     );
     Ok(())
 }
+
+/// The class of the one-line edit `old` to `new` under one exact assertion.
+fn class_of_edit(
+    label: &str,
+    source: &str,
+    (old, new): (&str, &str),
+    assertion: &str,
+) -> Result<ExposureClass, String> {
+    let root = ts_unique_tempdir(label)?;
+    let changed_source = source.replace(old, new);
+    let row = |text: &str, part: &str| -> Result<crate::analysis::diff::ChangedLine, String> {
+        let (at, text) = text
+            .lines()
+            .enumerate()
+            .find(|(_, line)| line.contains(part))
+            .ok_or_else(|| format!("{label}: no line with {part}"))?;
+        Ok(crate::analysis::diff::ChangedLine {
+            line: at + 1,
+            text: text.to_string(),
+            new_side_line: at + 1,
+        })
+    };
+    let changed = ChangedFile {
+        path: PathBuf::from("src/scan.ts"),
+        added_lines: vec![row(&changed_source, new)?],
+        removed_lines: vec![row(source, old)?],
+    };
+    ts_write_file(&root.join("src/scan.ts"), &changed_source)?;
+    let test = format!(
+        "import {{ expect, test }} from \"vitest\";\nimport {{ scan }} from \"../src/scan\";\n\ntest(\"x\", () => {{\n  {assertion}\n}});\n"
+    );
+    ts_write_file(&root.join("test/scan.test.ts"), &test)?;
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed],
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    result?
+        .findings
+        .first()
+        .map(|finding| finding.class.clone())
+        .ok_or_else(|| format!("{label}: expected a finding"))
+}
+
+/// A loop over the text that writes `write` when it meets `{`.
+fn flagged(declared: &str, write: &str, returned: &str) -> String {
+    format!(
+        "export function scan(text: string): any {{\n  {declared}\n  for (const ch of text) {{\n    if (ch === \"{{\") {{\n      {write}\n    }}\n  }}\n  return {returned};\n}}\n"
+    )
+}
+
+/// #21003 review: the assertion that states what only one version returns
+/// keeps its credit, and its twin on an input that skips the branch does not
+/// get any.
+#[test]
+fn an_input_that_takes_the_branch_keeps_the_credit() -> Result<(), String> {
+    let found = |returned: &str| flagged("let found = false;", "found = true;", returned);
+    let quoted = "export function scan(text: string): any {\n  let out = \"\";\n  let quoted = false;\n  for (const ch of text) {\n    if (ch === \"'\") {\n      quoted = true;\n      continue;\n    }\n    out += quoted ? ch.toUpperCase() : ch;\n  }\n  return out;\n}\n";
+    let two = "export function scan(text: string): any {\n  let kind = \"n\";\n  for (const ch of text) {\n    if (ch === \"{\") {\n      kind = \"b\";\n    } else if (ch === \"[\") {\n      kind = \"s\";\n    }\n  }\n  return kind;\n}\n";
+    let flag = ("found = true", "found = false");
+    let kind = ("\"b\"", "\"c\"");
+    for (label, source, edit, caught, missed) in [
+        (
+            "seen-ternary",
+            found("found ? \"yes\" : \"no\""),
+            flag,
+            "expect(scan(\"a{\")).toBe(\"yes\");",
+            "expect(scan(\"a\")).toBe(\"no\");",
+        ),
+        (
+            "seen-negated",
+            found("!found"),
+            flag,
+            "expect(scan(\"a{\")).toBe(false);",
+            "expect(scan(\"a\")).toBe(true);",
+        ),
+        (
+            "seen-member",
+            found("{ found }"),
+            flag,
+            "expect(scan(\"a{\")).toEqual({ found: true });",
+            "expect(scan(\"a\")).toEqual({ found: false });",
+        ),
+        (
+            "seen-joined",
+            flagged("let kind = \"n\";", "kind = \"b\";", "\"x\" + kind"),
+            kind,
+            "expect(scan(\"{\")).toBe(\"xb\");",
+            "expect(scan(\"a\")).toBe(\"xn\");",
+        ),
+        (
+            "seen-second-write",
+            two.to_string(),
+            kind,
+            "expect(scan(\"{\")).toBe(\"b\");",
+            "expect(scan(\"[\")).toBe(\"s\");",
+        ),
+        (
+            "seen-later",
+            quoted.to_string(),
+            ("quoted = true", "quoted = !1"),
+            "expect(scan(\"a'b\")).toBe(\"aB\");",
+            "expect(scan(\"ab\")).toBe(\"ab\");",
+        ),
+        (
+            "seen-returned-object",
+            flagged(
+                "const token: any = { open: false };",
+                "token.open = true;",
+                "token",
+            ),
+            ("token.open = true", "token.open = false"),
+            "expect(scan(\"{\")).toEqual({ open: true });",
+            "expect(scan(\"a\")).toEqual({ open: false });",
+        ),
+    ] {
+        assert_eq!(
+            class_of_edit(label, &source, edit, caught)?,
+            ExposureClass::Exposed,
+            "{label}"
+        );
+        assert_ne!(
+            class_of_edit(label, &source, edit, missed)?,
+            ExposureClass::Exposed,
+            "{label} missed"
+        );
+    }
+    Ok(())
+}
+
+/// #21003 review, cut down from cookie-es and es-toolkit: the owner asks
+/// `Object.prototype` for a name, or hands the array on to the test's
+/// function, `String` included.
+#[test]
+fn a_member_written_in_a_loop_keeps_the_credit_its_test_earns() -> Result<(), String> {
+    let cookie = "const inherited = /* @__PURE__ */ Object.getPrototypeOf({}) as Record<string, unknown>;\nconst digits = /^-?\\d+$/;\n\nexport function scan(text: string): any {\n  const parsed: any = { text: text.charAt(0) };\n  for (const part of text.split(\";\")) {\n    const [name, value] = part.split(\"=\");\n    switch (name.toLowerCase()) {\n      case \"httponly\": {\n        parsed.httpOnly = true;\n        break;\n      }\n      case \"max-age\": {\n        if (value && digits.test(value)) {\n          parsed.maxAge = Math.min(Number(value), 34560000);\n        }\n        break;\n      }\n      default: {\n        if (!(name in inherited)) parsed.rest = name;\n      }\n    }\n  }\n  return parsed;\n}\n";
+    let count = "export function scan(items: readonly any[], by: any): any {\n  const result = {} as any;\n  for (let i = 0; i < items.length; i++) {\n    const key = by(items[i], i, items);\n    if (key === \"__proto__\") {\n      continue;\n    }\n    const seen = result[key];\n    if (typeof seen === \"number\") {\n      result[key] = seen + 1;\n    } else {\n      result[key] = 1;\n    }\n  }\n  return result;\n}\n";
+    let flag = ("httpOnly = true", "httpOnly = false");
+    let one = ("result[key] = 1;", "result[key] = 2;");
+    for (label, source, edit, assertion, class) in [
+        (
+            "member-taken",
+            cookie,
+            flag,
+            "expect(scan(\"foo;Max-Age=1000;HttpOnly\")).toStrictEqual({ text: \"f\", rest: \"foo\", maxAge: 1000, httpOnly: true });",
+            ExposureClass::Exposed,
+        ),
+        (
+            "member-skipped",
+            cookie,
+            flag,
+            "expect(scan(\"foo;Max-Age=1000\")).toStrictEqual({ text: \"f\", rest: \"foo\", maxAge: 1000 });",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "count-by-string",
+            count,
+            one,
+            "expect(scan([1, 1], String)).toEqual({ \"1\": 2 });",
+            ExposureClass::Exposed,
+        ),
+        (
+            "count-const-items",
+            count,
+            one,
+            "const items = [1, 1];\n  expect(scan(items, (item: any) => (item ? \"a\" : \"b\"))).toEqual({ a: 2 });",
+            ExposureClass::Exposed,
+        ),
+        // The test changes its own array first.
+        (
+            "count-changed-items",
+            count,
+            one,
+            "const items = [1, 1];\n  items.length = 0;\n  expect(scan(items, () => \"a\")).toEqual({ a: 2 });",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "count-skipped",
+            count,
+            one,
+            "expect(scan([1, 1], () => \"__proto__\")).toEqual({});",
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        assert_eq!(
+            class_of_edit(label, source, edit, assertion)?,
+            class,
+            "{label}"
+        );
+    }
+    Ok(())
+}

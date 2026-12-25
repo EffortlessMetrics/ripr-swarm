@@ -11,15 +11,24 @@
 use super::projected_read::source_only_reads_global;
 use super::unseen_change::{CONTENT_MATCHERS, analyzed_source, owner_versions};
 use super::*;
+use crate::analysis::language::typescript::deleted_lines::DeletedStatement;
 use crate::analysis::language::typescript::version_run::{
-    Observed, ObservingFile, Pin, PinnedFile, Witness, change_is_witnessed,
+    Observed, ObservingFile, OwnerVersions, Pin, PinnedFile, Witness, change_is_witnessed,
 };
+
+/// The change to look for.
+pub(super) struct Edit<'a> {
+    /// The replaced line: its number, its text and the old text.
+    pub(super) replaced: (usize, &'a str, Option<&'a str>),
+    /// Set for a deleted statement instead of a replaced line.
+    pub(super) deleted: Option<&'a DeletedStatement>,
+    /// Whether the owner may run a loop.
+    pub(super) loops: bool,
+}
 
 /// The sentence for a change that a related assertion tells apart.
 pub(super) fn ts_computed_value_witness(
-    line: usize,
-    line_text: &str,
-    old_line_text: Option<&str>,
+    edit: &Edit<'_>,
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
     alias_map: Option<&TsAliasMap>,
@@ -67,13 +76,24 @@ pub(super) fn ts_computed_value_witness(
         .iter()
         .map(|file| (file.file.path.clone(), file.file.source.clone()))
         .collect();
-    let versions = owner_versions(line, line_text, old_line_text?, owner, root)?;
+    let versions = match edit.deleted {
+        Some(statement) => {
+            // The statement itself has to matter, and so does the edit.
+            let whole = versions_around_deletion(statement, owner, root, false)?;
+            change_is_witnessed(whole, files.clone(), edit.loops)?;
+            versions_around_deletion(statement, owner, root, true)?
+        }
+        None => {
+            let (line, text, old_text) = edit.replaced;
+            owner_versions(line, text, old_text?, owner, root)?
+        }
+    };
     let Witness {
         path,
         line: asserted,
         results,
         globals,
-    } = change_is_witnessed(versions, files)?;
+    } = change_is_witnessed(versions, files, edit.loops)?;
     if globals.iter().any(|global| {
         sources
             .iter()
@@ -92,6 +112,36 @@ pub(super) fn ts_computed_value_witness(
         normalized_path(&path),
         owner.name
     ))
+}
+
+/// The old owner beside the new one or, with `alone`, beside the old owner
+/// without the deleted statement.
+fn versions_around_deletion(
+    statement: &DeletedStatement,
+    owner: &TypeScriptOwner,
+    root: &Path,
+    alone: bool,
+) -> Option<OwnerVersions> {
+    let old_source = statement.old_source.as_deref()?;
+    let row = old_source
+        .split_inclusive('\n')
+        .nth(statement.line.checked_sub(1)?)?;
+    let start = row.as_ptr() as usize - old_source.as_ptr() as usize;
+    let end = start + row.trim_end_matches(['\r', '\n']).len();
+    let new_source = if alone {
+        format!("{}{}", &old_source[..start], &old_source[end..])
+    } else {
+        analyzed_source(root, &owner.file)?
+    };
+    // The owner is found by its name; the deleted row stands in the old one.
+    Some(OwnerVersions {
+        file: owner.file.clone(),
+        name: owner.name.clone(),
+        old_line: u32::try_from(start).ok()?..u32::try_from(end).ok()?,
+        new_line: 0..u32::MAX,
+        old_source: old_source.to_string(),
+        new_source,
+    })
 }
 
 /// Whether the names the evaluator binds to the owner are the owner's own:

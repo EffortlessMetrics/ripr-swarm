@@ -17,6 +17,7 @@ use super::*;
 use oxc_ast_visit::{Visit, walk};
 
 /// One exact assertion with a written-down expected value.
+#[derive(Clone)]
 pub(in crate::analysis::language::typescript) struct Pin {
     pub(in crate::analysis::language::typescript) observed: Observed,
     /// The expected side as written.
@@ -26,6 +27,7 @@ pub(in crate::analysis::language::typescript) struct Pin {
 }
 
 /// The exact assertions of one test file. `file.observed` stays empty.
+#[derive(Clone)]
 pub(in crate::analysis::language::typescript) struct PinnedFile {
     pub(in crate::analysis::language::typescript) file: ObservingFile,
     pub(in crate::analysis::language::typescript) pins: Vec<Pin>,
@@ -61,6 +63,7 @@ const RUNNING_OPTIONS: [&str; 5] = ["timeout", "retry", "repeats", "concurrent",
 pub(in crate::analysis::language::typescript) fn change_is_witnessed(
     owner: OwnerVersions,
     files: Vec<PinnedFile>,
+    loops: bool,
 ) -> Option<Witness> {
     if owner.new_source.len() > MAX_SOURCE || files.is_empty() {
         return None;
@@ -86,11 +89,11 @@ pub(in crate::analysis::language::typescript) fn change_is_witnessed(
                     return None;
                 }
                 left -= 1;
-                if let Some(results) = separated(pin, &test, &mut old, &mut new, allocator)
+                if let Some(results) = separated(pin, &test, &mut old, &mut new, loops, allocator)
                     && new.keeps_shared()
                     && old.keeps_shared()
-                    && test.leaves_alone(&new.run.shared).is_some()
-                    && test.leaves_alone(&old.run.shared).is_some()
+                    && test.leaves_alone(&new.run.test_shared).is_some()
+                    && test.leaves_alone(&old.run.test_shared).is_some()
                 {
                     return Some(Witness {
                         path: file.path.clone(),
@@ -115,6 +118,7 @@ fn separated<'a>(
     test: &test_scope::TestFile<'a>,
     old: &mut Version<'a>,
     new: &mut Version<'a>,
+    loops: bool,
     allocator: &'a Allocator,
 ) -> Option<Shown> {
     if !test.runs_with_its_test(pin) {
@@ -123,7 +127,7 @@ fn separated<'a>(
     let value = |version: &mut Version<'a>| {
         version.run.looped = false;
         let value = test.value(&pin.observed, version, allocator)?;
-        (!version.run.looped).then_some(value)
+        (loops || !version.run.looped).then_some(value)
     };
     let before = value(old)?;
     let after = value(new)?;

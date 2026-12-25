@@ -1974,3 +1974,38 @@ fn a_statement_deleted_without_an_undecided_branch_reads_as_before() -> Result<(
     );
     Ok(())
 }
+
+/// #21003 review: a tested input that takes the deleted branch, and whose
+/// stated result only the old version returns, keeps the credit.
+#[test]
+fn a_tested_input_that_takes_the_deleted_branch_keeps_the_credit() -> Result<(), String> {
+    let lines = [
+        " export function scan(size: number): number {",
+        "   let wide = 0;",
+        "   if (size > 50) {",
+        "     wide = 1;",
+        "-  } else {",
+        "-    wide = 2;",
+        "-  }",
+        "+  }",
+        "   return wide;",
+        " }",
+    ];
+    for (label, call, read) in [
+        (
+            "deleted-else-taken",
+            "scan(10)).to.equal(2)",
+            credited("wide = 2;"),
+        ),
+        (
+            "deleted-else-skipped",
+            "scan(80)).to.equal(1)",
+            weak("wide = 2;"),
+        ),
+    ] {
+        let test = SCAN_TEST.replace("scan(10, [])).to.equal(11)", call);
+        let findings = analyze_with_test(label, &lines, &test)?;
+        assert_eq!(deleted_classes(&findings), vec![read], "{findings:?}");
+    }
+    Ok(())
+}

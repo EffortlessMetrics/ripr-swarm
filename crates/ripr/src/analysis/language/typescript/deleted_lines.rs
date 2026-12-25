@@ -22,13 +22,21 @@ use crate::analysis::diff::ChangedLine;
 use crate::domain::SourceCurrentness;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// A statement deleted together with a branch no test is shown to take.
+#[derive(Clone, Debug)]
+pub(crate) struct DeletedStatement {
+    /// Its line in the old file.
+    pub(crate) line: usize,
+    pub(crate) old_source: Option<std::sync::Arc<str>>,
+}
+
 /// One base-side finding per removed behavior line that no added line pairs
 /// with. `counterparts` is the file's one pairing
 /// (`ChangedFile::aligned_counterparts`); `new_source` is the candidate file
 /// when it was read; `findings` holds the findings so far so a repeated
 /// probe id gets an ordinal suffix. `classify` classifies a line at a
-/// resolved owner; its last argument says that the line went with a branch
-/// whose own row is not credited (see [`removed_branch`]). The work is linear
+/// resolved owner; its last argument is the old-file line when the line went
+/// with a branch whose own row is not credited (see [`removed_branch`]). The work is linear
 /// in the diff: each removed run is read once, in old-file order.
 pub(super) fn deleted_line_findings(
     changed: &ChangedFile,
@@ -36,7 +44,7 @@ pub(super) fn deleted_line_findings(
     new_source: Option<&str>,
     owners: &[TypeScriptOwner],
     findings: &[Finding],
-    mut classify: impl FnMut(usize, &str, &TypeScriptOwner, bool) -> Option<Finding>,
+    mut classify: impl FnMut(usize, &str, &TypeScriptOwner, Option<usize>) -> Option<Finding>,
 ) -> Vec<Finding> {
     let paired: BTreeSet<usize> = counterparts.values().map(|removed| removed.line).collect();
     let runs = removed_runs(changed, new_source);
@@ -135,7 +143,7 @@ pub(super) fn deleted_line_findings(
             removed.new_side_line,
             classified_text,
             owner,
-            branch_undecided,
+            branch_undecided.then_some(removed.line),
         ) else {
             continue;
         };

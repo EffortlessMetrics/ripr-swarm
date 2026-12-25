@@ -421,6 +421,7 @@ fn witnessed(source: &str, old: &str, new: &str, observed: &str, test: &str) -> 
                 line: 3,
             }],
         }],
+        false,
     )
 }
 

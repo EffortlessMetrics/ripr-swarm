@@ -10967,7 +10967,7 @@ pub(crate) struct OwnerLineContext<'a> {
     /// The line was deleted together with the `if`, `else`, `switch` or
     /// `catch` it sat in, and the row of that opener is not credited
     /// (#20891). Set per deleted line by the diff-owning driver.
-    pub(crate) removed_branch_undecided: bool,
+    pub(crate) removed_branch_undecided: Option<super::deleted_lines::DeletedStatement>,
     /// One aligned replacement in the owner. Other owners can have their
     /// own aligned edits. Only a proof confined to this owner can use it.
     pub(crate) single_owner_replacement: bool,
@@ -11054,7 +11054,7 @@ pub(crate) fn owner_line_context<'a>(
         named_limitations_from_ownership,
         named_limitations_from_spy,
         single_line_replacement: false,
-        removed_branch_undecided: false,
+        removed_branch_undecided: None,
         single_owner_replacement: false,
         removed_throw_candidates: Vec::new(),
         cross_module_fan_in_limited: false,
@@ -12442,7 +12442,7 @@ fn classify_resolved_owner_once(
     // that takes the branch. Assertions on the owner's result alone do not
     // show one; an assertion on the effect itself (a mock, a spy) still does.
     let removed_branch_unentered = strong_oracle_present
-        && context.removed_branch_undecided
+        && context.removed_branch_undecided.is_some()
         && matches!(
             probe_shape.family,
             ProbeFamily::FieldConstruction | ProbeFamily::SideEffect | ProbeFamily::CallDeletion
@@ -13410,7 +13410,11 @@ fn classify_resolved_owner_once(
     // the changed line reads a value the owner computes, they cannot; running
     // both versions on the test's literal inputs can. It only adds credit, and
     // a limit on what a test reaches or runs keeps its reading.
-    let computed_value_witness = if context.single_line_replacement
+    //
+    // It also answers the two rules that ask whether a tested input takes a
+    // branch (#20851, #20891). Those hold back credit the text rules gave, so
+    // the run may take a loop there.
+    let computed_value_witness = if (context.single_line_replacement || removed_branch_unentered)
         && static_limit.is_none()
         && matches!(
             verdict.class,
@@ -13421,9 +13425,14 @@ fn classify_resolved_owner_once(
         && strongest_strength >= OracleStrength::Strong.rank()
     {
         computed_value_witness::ts_computed_value_witness(
-            line,
-            line_text,
-            old_line_text,
+            &computed_value_witness::Edit {
+                replaced: (line, line_text, old_line_text),
+                deleted: context
+                    .removed_branch_undecided
+                    .as_ref()
+                    .filter(|_| removed_branch_unentered),
+                loops: loop_flag_write.is_some() || removed_branch_unentered,
+            },
             owner,
             related_candidates,
             alias_map,

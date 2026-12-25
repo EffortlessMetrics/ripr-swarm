@@ -2202,6 +2202,7 @@ impl TypeScriptAdapter {
                     findings.push(finding);
                 }
             }
+            let mut old_source: Option<Option<std::sync::Arc<str>>> = None;
             let deleted = deleted_lines::deleted_line_findings(
                 changed,
                 &counterparts,
@@ -2255,7 +2256,20 @@ impl TypeScriptAdapter {
                             workspace_read_complete;
                         context
                     });
-                    context.removed_branch_undecided = branch_undecided;
+                    context.removed_branch_undecided =
+                        branch_undecided.map(|line| deleted_lines::DeletedStatement {
+                            line,
+                            old_source: old_source
+                                .get_or_insert_with(|| {
+                                    comment_whitespace_only::reconstruct_old_source(
+                                        source_by_normalized.get(&changed_norm)?,
+                                        &changed.added_lines,
+                                        &changed.removed_lines,
+                                    )
+                                    .map(std::sync::Arc::from)
+                                })
+                                .clone(),
+                        });
                     classify_resolved_owner(
                         &changed.path,
                         line,

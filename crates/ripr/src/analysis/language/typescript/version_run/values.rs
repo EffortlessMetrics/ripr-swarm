@@ -36,8 +36,28 @@ pub(super) enum Value<'a> {
     Promise(Rc<Value<'a>>),
 }
 
+/// The value of `Object.getPrototypeOf({})`, which a file cannot spell this
+/// way: only `in` reads it.
+pub(super) const OBJECT_PROTOTYPE: &str = "Object.prototype";
+
+/// The members of `Object.prototype`.
+pub(super) const INHERITED: [&str; 12] = [
+    "constructor",
+    "__defineGetter__",
+    "__defineSetter__",
+    "hasOwnProperty",
+    "__lookupGetter__",
+    "__lookupSetter__",
+    "isPrototypeOf",
+    "propertyIsEnumerable",
+    "toString",
+    "valueOf",
+    "__proto__",
+    "toLocaleString",
+];
+
 /// The built-ins read by name; anything else unbound is not read.
-const BUILTINS: [&str; 27] = [
+const BUILTINS: [&str; 28] = [
     "Math",
     "Math.min",
     "Math.max",
@@ -62,6 +82,7 @@ const BUILTINS: [&str; 27] = [
     "Object.values",
     "Object.entries",
     "Object.freeze",
+    "Object.getPrototypeOf",
     "isNaN",
     "isFinite",
     "parseInt",
@@ -113,7 +134,7 @@ impl<'a> Value<'a> {
             Value::Num(_) => "number",
             Value::Str(_) => "string",
             Value::Func(_) => "function",
-            Value::Builtin(name) if *name != "Math" => "function",
+            Value::Builtin(name) if !matches!(*name, "Math" | OBJECT_PROTOTYPE) => "function",
             _ => "object",
         }
     }

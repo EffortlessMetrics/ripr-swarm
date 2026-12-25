@@ -142,6 +142,10 @@ package's own exact assertions pass on the edited code.
    result expects a scalar other than that initial value.
    A test local declared once from that call (`const r = scan(..)`), never
    rewritten or passed on, counts as the result (#20988).
+4. The credit also stays when an exact assertion with a literal expected side
+   passes on only one version of the owner, run on the literal inputs of the
+   test (RIPR-SPEC-0243, #21049). The run may take a loop here. An owner or a
+   test that cannot be read this way leaves the finding weak.
 
 The limitation names the local and asks for an input whose result differs
 only when the branch runs. No repair packet is offered.

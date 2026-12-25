@@ -4228,7 +4228,8 @@ passes on exactly one of the two versions:
 - a strong exact matcher compares a call of the owner, imported from the
   owner's own module, with an expected side that reads no name: a literal,
   `undefined`, or an expression of literals;
-- both versions can be read on the call, and no loop runs;
+- both versions can be read on the call, and no loop runs, except for a write
+  in a loop or a deleted branch (RIPR-SPEC-0098, RIPR-SPEC-0156);
 - the two results differ in a way every equality matcher sees. Zeros of either
   sign, a missing member beside an `undefined` one and member order do not
   count;

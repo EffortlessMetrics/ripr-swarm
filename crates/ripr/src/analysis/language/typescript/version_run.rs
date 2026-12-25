@@ -52,6 +52,7 @@ pub(super) struct OwnerVersions {
 
 /// One assertion: what it observes, where, and whether its matcher
 /// compares arrays and objects by content.
+#[derive(Clone)]
 pub(super) struct Observed {
     pub(super) text: String,
     /// `None` for a table row: the text then holds the row's values and
@@ -61,6 +62,7 @@ pub(super) struct Observed {
 }
 
 /// The assertions of one test file.
+#[derive(Clone)]
 pub(super) struct ObservingFile {
     pub(super) path: PathBuf,
     pub(super) source: String,
@@ -125,7 +127,7 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
                     return None;
                 }
             }
-            test.leaves_alone(&new.run.shared)?;
+            test.leaves_alone(&new.run.test_shared)?;
         }
         if new.run.owner_calls.is_empty() || !new.keeps_shared() || !old.keeps_shared() {
             return None;

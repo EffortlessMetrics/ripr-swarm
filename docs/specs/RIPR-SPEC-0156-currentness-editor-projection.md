@@ -73,6 +73,9 @@ no end-to-end corpus a downstream consumer could run against.
     that opener is not `exposed`, or it has no row (`else`), an exact
     assertion on the owner's result does not credit the deleted statement:
     it reads `weakly_exposed` and asks for an input that takes the branch.
+    The credit stays when an exact assertion passes on only one of the old
+    and the new owner, and only one of the old owner with and without the
+    statement, run on the literal inputs of the test.
     It reads `static_unknown` when a test with an assertion also reaches the
     owner through an exported caller (RIPR-SPEC-0243, tested callers, #21048).
     An assertion on the effect itself (a mock or spy, a value the test

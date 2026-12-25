@@ -582,6 +582,9 @@ pub(super) fn call_builtin<'a>(path: &str, args: &[Value<'a>]) -> Option<Value<'
             Some(Value::array(listed))
         }
         "Object.freeze" => Some(first),
+        "Object.getPrototypeOf" if matches!(&first, Value::Obj(_)) => {
+            Some(Value::Builtin(super::values::OBJECT_PROTOTYPE))
+        }
         _ => None,
     }
 }
