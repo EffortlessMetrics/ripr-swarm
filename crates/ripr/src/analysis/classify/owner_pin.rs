@@ -4819,6 +4819,7 @@ impl AssertionRefusal {
                 | AssertionContextRefusal::DuplicateSpelling
                 | AssertionContextRefusal::DuplicateSpellingOneRuns
                 | AssertionContextRefusal::ModelCheckClosure
+                | AssertionContextRefusal::UnreadMacro(_)
                 | AssertionContextRefusal::StaleSource => true,
                 AssertionContextRefusal::TestAttribute(attribute) => {
                     !attribute_settles_test_outcome(attribute)
@@ -4994,7 +4995,8 @@ impl AssertionRefusal {
                 AssertionContextRefusal::GatedItem(attribute) => format!(
                     "an enclosing module carries `{attribute}`, which ripr cannot evaluate for test builds"
                 ),
-                AssertionContextRefusal::OpaqueMacro(name) => format!(
+                AssertionContextRefusal::OpaqueMacro(name)
+                | AssertionContextRefusal::UnreadMacro(name) => format!(
                     "the test calls `{name}!`, whose expansion ripr cannot see, so a hidden `return` or `?` could skip the assertion"
                 ),
                 AssertionContextRefusal::MacroOperandExit(name) => format!(

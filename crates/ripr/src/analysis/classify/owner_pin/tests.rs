@@ -7760,7 +7760,7 @@ fn each_refusal_names_the_gate_that_failed() {
     assert_eq!(
         refusal(&format!("t!(x); {pin}"), ""),
         Some(AssertionRefusal::Syntax(
-            AssertionContextRefusal::OpaqueMacro("t".to_string())
+            AssertionContextRefusal::UnreadMacro("t".to_string())
         ))
     );
     // trap-shine-debug-exact-control: a plain nested `format!` expands

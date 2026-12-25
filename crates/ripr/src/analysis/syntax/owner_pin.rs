@@ -18,6 +18,7 @@ use literal_json::{
     crate_namespace_rebound, json_namespace_rebound, literal_json_import_visible_among,
     literal_json_tokens, literal_json_tree, literal_json_uses,
 };
+mod macro_exit;
 mod slice_table;
 pub(crate) use fallible_check::{decimal_u8, literal_check_syntax, literal_owner_syntax};
 pub(crate) use slice_table::{
@@ -199,6 +200,10 @@ pub(crate) enum AssertionContextRefusal {
     /// The body invokes a macro whose expansion ripr cannot see, so a hidden
     /// `return` or `?` could skip the assertion.
     OpaqueMacro(String),
+    /// Like [`Self::OpaqueMacro`], but neither the call's operands nor a
+    /// definition in this file spells an exit, so the refusal is a limit of
+    /// ripr's reading (#20465).
+    UnreadMacro(String),
     /// An argument of this trusted macro holds a `return`, `?` or nested
     /// macro, which may leave the test before the comparison runs.
     MacroOperandExit(String),
@@ -5070,6 +5075,7 @@ fn owner_pin_assertions_with_matches(
     result.file_binds_test = file_binds_test_name(parse.tree().syntax());
     let lines = LineIndex::new(source);
     let empty_macros = local_empty_macros(parse.tree().syntax());
+    let exiting_macros = std::cell::OnceCell::new();
     let json_uses = literal_json_uses(&parse.tree());
     // A guard twin's discrimination assumes its `return Err(..)` is the
     // prelude variant: only then does a changed owner fail the test. A file
@@ -5187,7 +5193,22 @@ fn owner_pin_assertions_with_matches(
                 },
                 operand_try,
             ) {
-                if let AssertionContextRefusal::OpaqueMacro(ref path) = refusal {
+                // #20465: a macro this file defines with an exit in its text.
+                let refusal = match refusal {
+                    AssertionContextRefusal::UnreadMacro(path)
+                        if exiting_macros
+                            .get_or_init(|| {
+                                macro_exit::macros_defined_with_an_exit(parse.tree().syntax())
+                            })
+                            .contains(macro_exit::last_segment(&path)) =>
+                    {
+                        AssertionContextRefusal::OpaqueMacro(path)
+                    }
+                    refusal => refusal,
+                };
+                if let AssertionContextRefusal::OpaqueMacro(ref path)
+                | AssertionContextRefusal::UnreadMacro(ref path) = refusal
+                {
                     if super::bolero::bolero_macro_escape_allowed(&function, source, path) {
                         None
                     } else {
@@ -10301,7 +10322,11 @@ fn has_escape_among(
                             .token_tree()
                             .is_some_and(|tree| literal_json_tree(&tree)))
             {
-                return Some(AssertionContextRefusal::OpaqueMacro(path));
+                return Some(if macro_exit::call_shows_an_exit(&call) {
+                    AssertionContextRefusal::OpaqueMacro(path)
+                } else {
+                    AssertionContextRefusal::UnreadMacro(path)
+                });
             }
             // Macro operands are opaque to AST descendant walks. Refuse
             // hidden exits and nested expansion, but not boolean negation.
