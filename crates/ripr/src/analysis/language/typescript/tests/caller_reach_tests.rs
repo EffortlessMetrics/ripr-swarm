@@ -142,6 +142,9 @@ fn a_function_no_tested_code_leads_to_keeps_no_test_found() -> Result<(), String
     };
     let spied = "import { expect, it, vi } from \"vitest\";\nimport * as sizes from \"../src/width\";\nimport { persist } from \"../src/persist\";\nit(\"persists\", () => {\n  vi.spyOn(sizes, \"width\").mockReturnValue(2);\n  expect(persist(1)).toBe(2);\n});\n";
     let twice = "const { width } = require(\"./width\");\nconst persist = (n) => [n].map(width)[0];\nmodule.exports = { persist };\nmodule.exports = { persist: (n) => n + 1 };\n";
+    // As in zod's `core.util`.
+    let whole = "export * as sizes from \"./width\";\n";
+    let other_member = "import { expect, it } from \"vitest\";\nimport * as core from \"../src/persist\";\nconst { height } = core.sizes as any;\nit(\"has no height\", () => {\n  expect(height).toBe(undefined);\n});\n";
     for (label, persist, test) in [
         // A parameter hides the import.
         ("unreached-shadowed", shadowed, TEST_PERSIST),
@@ -157,6 +160,7 @@ fn a_function_no_tested_code_leads_to_keeps_no_test_found() -> Result<(), String
         ("unreached-exported-twice", twice, TEST_PERSIST),
         // The test uses something else of the caller's module.
         ("unreached-other-export", caller, uses_plain),
+        ("unreached-other-member", whole, other_member),
         ("unreached-no-assertion", caller, asserts_nothing),
         // Only a type names the function.
         ("unreached-type", typed, TEST_PERSIST),

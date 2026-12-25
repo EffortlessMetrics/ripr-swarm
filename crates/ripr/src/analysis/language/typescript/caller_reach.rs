@@ -435,6 +435,15 @@ impl<'a> CallerReachIndex<'a> {
                 // Among the named ones.
                 Link::Import(_) if place.name == DEFAULT && default_import => continue,
                 Link::Import(_) if place.name == DEFAULT => place.member.clone(),
+                // `core.util.width`: the file has to name `width` too.
+                Link::Import(_)
+                    if place
+                        .member
+                        .as_deref()
+                        .is_some_and(|member| !importer.module.names_member(member)) =>
+                {
+                    continue;
+                }
                 Link::Import(_) => Some(place.name.clone()),
             };
             self.link_users(place, importer, member, &mut users);
@@ -629,6 +638,17 @@ fn module_names(file: &Path, source: &str) -> Option<ModuleNames> {
 }
 
 impl ModuleNames {
+    /// Whether any code here reads a property `member`, or destructures it.
+    fn names_member(&self, member: &str) -> bool {
+        let reads = |uses: &Uses| uses.properties.contains(member);
+        reads(&self.loose)
+            || self.declarations.iter().any(|declared| {
+                declared.name == member
+                    || reads(&declared.uses)
+                    || declared.members.iter().any(|(_, uses)| reads(uses))
+            })
+    }
+
     fn read(&mut self, statement: &Statement<'_>) {
         match statement {
             Statement::ImportDeclaration(import) if !import.import_kind.is_type() => {
