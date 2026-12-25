@@ -22811,6 +22811,7 @@ mod rethrow_catch_tests;
 mod returned_closure_count_tests;
 mod returned_dataflow_tests;
 mod returned_expression_tests;
+mod returned_literal_pin_tests;
 mod returned_value_witness_tests;
 mod rounding_mode_tests;
 mod runner_test_exclude_tests;

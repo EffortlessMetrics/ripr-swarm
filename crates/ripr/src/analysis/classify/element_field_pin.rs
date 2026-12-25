@@ -254,19 +254,16 @@ fn closed_field_workspace(index: &RustIndex, methods: &[&str], manifest: bool) -
                 return false;
             }
             if let Some(item) = ast::Use::cast(node.clone()) {
-                // #20154: importing an include macro under any name
+                // #20154: importing `include` under any name
                 // (`use std::include as pull;`) brings in source the scan
-                // cannot see, whatever root it comes from.
+                // cannot see, whatever root it comes from. #20194:
+                // `include_str` and `include_bytes` expand to a literal and
+                // bring in no item, so they pass.
                 let imports_include = item
                     .syntax()
                     .descendants_with_tokens()
                     .filter_map(|element| element.into_token())
-                    .any(|token| {
-                        matches!(
-                            token.text().trim_start_matches("r#"),
-                            "include" | "include_bytes" | "include_str"
-                        )
-                    });
+                    .any(|token| token.text().trim_start_matches("r#") == "include");
                 return !imports_include
                     && item
                         .use_tree()
@@ -275,12 +272,8 @@ fn closed_field_workspace(index: &RustIndex, methods: &[&str], manifest: bool) -
             if let Some(call) = ast::MacroCall::cast(node.clone()) {
                 return call.path().is_some_and(|path| {
                     path.segment().is_some_and(|last| {
-                        last.name_ref().is_none_or(|name| {
-                            !matches!(
-                                name.text().trim_start_matches("r#"),
-                                "include" | "include_bytes" | "include_str"
-                            )
-                        })
+                        last.name_ref()
+                            .is_none_or(|name| name.text().trim_start_matches("r#") != "include")
                     }) && path_root(&path)
                         .is_some_and(|(root, qualified)| !qualified || allowed(&root))
                 });
@@ -298,7 +291,7 @@ fn closed_field_workspace(index: &RustIndex, methods: &[&str], manifest: bool) -
                     .all(|token| {
                         !matches!(
                             token.text().trim_start_matches("r#"),
-                            "use" | "extern" | "include" | "include_bytes" | "include_str"
+                            "use" | "extern" | "include"
                         ) && token.kind() != SyntaxKind::MOD_KW
                     });
             }

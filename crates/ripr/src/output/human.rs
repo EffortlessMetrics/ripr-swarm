@@ -611,7 +611,7 @@ pub(crate) fn render_full_with_config_and_navigation(
             &output.root,
             JsonPointerWording::CheckFlag,
             shared_sections,
-            output.source_value_files(finding),
+            shown_value_files(&output.value_origins, finding).as_deref(),
             sections::FindingBlockStyle {
                 plain_repair_card_wording: false,
                 full_record_command: None,
@@ -2065,7 +2065,7 @@ pub(crate) fn render_finding_with_context_command_and_files(
     config: &RiprConfig,
     commands: ExplainCommands<'_>,
     root: &Path,
-    files: Option<&[Option<std::path::PathBuf>]>,
+    files: Option<&[Option<&Path>]>,
 ) -> String {
     let context_command = commands.context;
     // #7476: explain reuses check's evidence window, but rejects the
@@ -2186,6 +2186,7 @@ mod evidence_lines;
 /// The glossary rewrite of internal reason phrases, for app-built refusals
 /// that quote a classifier reason in default human text.
 pub(crate) use evidence_lines::plain_internal_wording;
+pub(crate) use evidence_lines::shown_value_files;
 mod explain;
 #[cfg(test)]
 mod hidden_locations_tests;
