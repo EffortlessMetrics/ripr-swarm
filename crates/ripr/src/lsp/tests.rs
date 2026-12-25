@@ -4168,6 +4168,7 @@ fn refresh_completion_log_message_counts_gap_artifact_state() -> Result<(), Stri
                     related_paths: vec!["tests/test_pricing.py".to_string()],
                     static_limit_kinds: vec!["missing_import_graph".to_string()],
                     has_text_static_limit: false,
+                    verify_cwd: None,
                 },
                 corpus_currentness: GapArtifactCorpusCurrentness::PreviewOrMixedUnavailable,
                 identities: vec![GapArtifactIdentity {
@@ -6049,6 +6050,7 @@ fn seam_repair_card_binds_only_through_the_complete_raw_candidates() -> Result<(
                 missing_discriminators: Vec::new(),
                 statically_contradicted_related_tests: 0,
                 new_test_target: None,
+                repair_target_spelled_function_names: BTreeMap::new(),
             },
             class: crate::analysis::seams::SeamGripClass::WeaklyGripped,
         }
@@ -7113,6 +7115,56 @@ fn collect_evidence_context_packet_with_config(
             .map_err(|err| format!("execute_command failed: {err}"))?
             .ok_or_else(|| "expected evidence context packet".to_string())
     })
+}
+
+#[test]
+fn evidence_context_packet_withholds_a_lone_different_arm_pin_as_related_test() -> Result<(), String>
+{
+    let mut seam = sample_classified_seam();
+    let template = (*seam.evidence.related_tests[0]).clone();
+    let mut pin = template;
+    pin.test_name = "pins_the_err_arm".to_string();
+    pin.oracle_kind = OracleKind::ExactErrorVariant;
+    pin.oracle_strength = OracleStrength::None;
+    pin.evidence_summary =
+        "exact error-variant assertion on a different arm than this seam's returned value"
+            .to_string();
+    seam.evidence.related_tests = vec![std::sync::Arc::new(pin)];
+    let value = collect_evidence_context_packet_for(seam)?;
+    assert!(
+        value
+            .get("related_test")
+            .is_none_or(serde_json::Value::is_null)
+    );
+    assert!(
+        value
+            .get("related_test_location")
+            .is_none_or(serde_json::Value::is_null)
+    );
+    Ok(())
+}
+
+#[test]
+fn evidence_context_packet_prefers_a_followable_related_test_over_a_different_arm_pin()
+-> Result<(), String> {
+    let mut seam = sample_classified_seam();
+    let template = (*seam.evidence.related_tests[0]).clone();
+    let mut pin = template.clone();
+    pin.test_name = "pins_the_err_arm".to_string();
+    pin.oracle_kind = OracleKind::ExactErrorVariant;
+    pin.oracle_strength = OracleStrength::None;
+    pin.evidence_summary =
+        "exact error-variant assertion on a different arm than this seam's returned value"
+            .to_string();
+    seam.evidence.related_tests = vec![std::sync::Arc::new(pin), std::sync::Arc::new(template)];
+    let value = collect_evidence_context_packet_for(seam)?;
+    assert_eq!(
+        value
+            .get("related_test")
+            .and_then(|related| related.as_str()),
+        Some("tests/pricing.rs::below_threshold_has_no_discount")
+    );
+    Ok(())
 }
 
 #[test]
@@ -11103,6 +11155,33 @@ fn unconfirmed_reach_finding_diagnostic_is_information_like_ci() {
             diagnostic_for_finding(root, &base_side).severity,
             Some(DiagnosticSeverity::INFORMATION),
             "{class:?}: base-side evidence"
+        );
+    }
+}
+
+/// #18971: an `infection_unknown` finding whose reach is not `yes` is shown at
+/// Information in the editor, like its GitHub `notice` and SARIF `note`. Reach
+/// `yes` (from `sample_finding`) is the control that keeps Warning.
+#[test]
+fn infection_unknown_without_reach_diagnostic_is_information_like_ci() {
+    use crate::domain::{Confidence, StageEvidence, StageState};
+    let root = Path::new("/workspace");
+    let mut control = sample_finding();
+    control.class = ExposureClass::InfectionUnknown;
+    assert_eq!(control.ripr.reach.state, StageState::Yes);
+    assert_eq!(
+        diagnostic_for_finding(root, &control).severity,
+        Some(DiagnosticSeverity::WARNING),
+        "established reach keeps Warning"
+    );
+    for state in [StageState::Weak, StageState::Unknown, StageState::No] {
+        let mut finding = control.clone();
+        finding.ripr.reach =
+            StageEvidence::new(state.clone(), Confidence::Medium, "reach not established");
+        assert_eq!(
+            diagnostic_for_finding(root, &finding).severity,
+            Some(DiagnosticSeverity::INFORMATION),
+            "{state:?}"
         );
     }
 }
@@ -16209,6 +16288,7 @@ fn not_analyzed_marker_names_typescript_and_javascript_labels() -> Result<(), St
             language,
             path,
             &super::config::LspAnalysisConfig::default(),
+            None,
         );
         let name = language.as_str();
         if !marker
@@ -17958,6 +18038,7 @@ fn validated_gap_artifact() -> ValidatedGapArtifact {
             related_paths: vec!["tests/test_pricing.py".to_string()],
             static_limit_kinds: vec!["missing_import_graph".to_string()],
             has_text_static_limit: false,
+            verify_cwd: None,
         },
         corpus_currentness: GapArtifactCorpusCurrentness::PreviewOrMixedUnavailable,
         identities: vec![GapArtifactIdentity {
@@ -19065,6 +19146,7 @@ fn sample_classified_seam() -> crate::analysis::ClassifiedSeam {
                 drafted_boundary: None,
             }],
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
             statically_contradicted_related_tests: 0,
         },
         class: SeamGripClass::WeaklyGripped,
@@ -19105,6 +19187,7 @@ fn sample_side_effect_seam_without_related_tests() -> crate::analysis::Classifie
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         class: SeamGripClass::Ungripped,
     }
@@ -22344,6 +22427,7 @@ fn execute_command_collect_workspace_status_with_actionable_gap_and_rejection_re
                         related_paths: vec!["src/pricing.rs".to_string()],
                         static_limit_kinds: Vec::new(),
                         has_text_static_limit: false,
+                        verify_cwd: None,
                     },
                     corpus_currentness: GapArtifactCorpusCurrentness::CurrentRustWorkspace,
                     identities: vec![GapArtifactIdentity {
@@ -27317,6 +27401,10 @@ fn python_disabled_adapter_coverage(
                 .iter()
                 .map(|path| (*path).to_string())
                 .collect(),
+            changed_paths: sample_paths
+                .iter()
+                .map(|path| (*path).to_string())
+                .collect(),
             javascript_file_count: 0,
             enabled: false,
             nested_packages: Vec::new(),
@@ -27869,6 +27957,7 @@ async fn workspace_status_uncompiled_perl_recovery_does_not_claim_enablement() -
                 language: "perl".to_string(),
                 file_count: 1,
                 sample_paths: vec!["pricing.pl".to_string()],
+                changed_paths: Vec::new(),
                 javascript_file_count: 0,
                 enabled: false,
                 nested_packages: Vec::new(),
@@ -30450,7 +30539,9 @@ fn incomplete_analysis_marker_count(params: &serde_json::Value) -> Option<usize>
 /// incomplete-analysis scope marker (#13562) rather than the empty-scope one.
 /// A file-mode flip (#17359) or an asset no adapter routes, such as a
 /// `logo.png` (#17362), is no longer such a fixture: neither changes a source
-/// byte, so each is an empty scope.
+/// byte, so each is an empty scope. Only the Unix-gated framed push-client
+/// tests use this fixture.
+#[cfg(unix)]
 fn incomplete_binary_only_push_root(name: &str) -> Result<TempLspRoot, String> {
     let temp = boundary_gap_git_fixture_root(name)?;
     commit_and_edit_binary_asset(temp.path())?;
@@ -33684,7 +33775,14 @@ fn framed_lsp_component_degradation_is_typed_logged_and_recovers() -> Result<(),
             return Err(format!("unexpected causal_projection outcome: {causal}"));
         }
         let recovery = causal["recovery"].as_str().unwrap_or("");
-        if !recovery.contains("ripr check") {
+        let detail = causal["message"].as_str().unwrap_or("");
+        if !detail.contains("`ripr pr-evidence --canonical-delta`")
+            || !recovery.contains("`ripr pr-evidence --canonical-delta`")
+            || !recovery.contains(
+                "remove `target/ripr/pr/canonical-delta.json` to omit the causal projection",
+            )
+            || recovery.contains("ripr check")
+        {
             return Err(format!(
                 "the degraded outcome must name a concrete recovery route: {causal}"
             ));
@@ -33784,12 +33882,74 @@ fn framed_lsp_component_degradation_is_typed_logged_and_recovers() -> Result<(),
             ));
         }
 
+        // Refresh 5 (stale, #18061): a well-formed delta recorded for another
+        // head is not projected; it is disclosed as a stale component.
+        // Refresh 6 (control): the same file recorded for this checkout's
+        // HEAD loads, so the refusal is bound to identity, not to the file.
+        let head = crate::git::run_git(&root, &["rev-parse", "HEAD"])
+            .map_err(|err| format!("git rev-parse HEAD: {err}"))?;
+        if head.len() < 40 {
+            return Err(format!(
+                "fixture checkout must have a HEAD commit: {head:?}"
+            ));
+        }
+        let causal_outcome = |messages: &[serde_json::Value]| -> Result<serde_json::Value, String> {
+            let status = analysis_status_params(messages)
+                .last()
+                .cloned()
+                .ok_or_else(|| "refresh published no analysis status".to_string())?;
+            status["components"]
+                .as_array()
+                .and_then(|components| {
+                    components
+                        .iter()
+                        .find(|outcome| outcome["component"].as_str() == Some("causal_projection"))
+                        .cloned()
+                })
+                .ok_or_else(|| format!("components must include causal_projection: {status}"))
+        };
+        let delta_for = |recorded_head: &str| {
+            serde_json::json!({
+                "schema_version": "0.1",
+                "base": {"revision": "HEAD", "commit": recorded_head},
+                "head": {"revision": "HEAD", "commit": recorded_head},
+                "coverage": {"base_items": 0, "head_items": 0, "matched_items": 0,
+                             "ambiguous_items": 0, "unknown_items": 0, "complete": true},
+                "deltas": []
+            })
+            .to_string()
+        };
+        let other_head = "0000000000000000000000000000000000000000";
+        std::fs::write(&delta_path, delta_for(other_head))
+            .map_err(|err| format!("write stale delta failed: {err}"))?;
+        let stale = run_wire_refresh_collecting(&mut client_read, &mut client_write, 6).await?;
+        let stale_outcome = causal_outcome(&stale)?;
+        let stale_message = stale_outcome["message"].as_str().unwrap_or("");
+        if stale_outcome["state"].as_str() != Some("failed")
+            || stale_outcome["kind"].as_str() != Some("causal_projection_stale")
+            || !stale_message.contains(other_head)
+            || !stale_message.contains(&head)
+        {
+            return Err(format!(
+                "a stale delta must be disclosed as stale: {stale_outcome}"
+            ));
+        }
+        std::fs::write(&delta_path, delta_for(&head))
+            .map_err(|err| format!("write current delta failed: {err}"))?;
+        let current = run_wire_refresh_collecting(&mut client_read, &mut client_write, 7).await?;
+        let current_outcome = causal_outcome(&current)?;
+        if current_outcome["state"].as_str() != Some("complete") {
+            return Err(format!(
+                "a delta recorded for this HEAD must load: {current_outcome}"
+            ));
+        }
+
         write_lsp_message(
             &mut client_write,
-            serde_json::json!({"jsonrpc": "2.0", "id": 6, "method": "shutdown", "params": null}),
+            serde_json::json!({"jsonrpc": "2.0", "id": 8, "method": "shutdown", "params": null}),
         )
         .await?;
-        let shutdown = read_lsp_response(&mut client_read, 6).await?;
+        let shutdown = read_lsp_response(&mut client_read, 8).await?;
         if shutdown.get("error").is_some() {
             return Err(format!("shutdown failed: {shutdown}"));
         }

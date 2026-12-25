@@ -211,6 +211,15 @@ pub(crate) const VERIFICATION_CORPUS_BINDINGS: &[Binding] = &[
         excluded: &[],
     },
     Binding {
+        schema_path: "schemas/ripr/readiness-rehearsal-plan.schema.json",
+        pointer: None,
+        corpus: Corpus::Authority(
+            "narrower authority: rehearsal_plan_producer_output_conforms_to_the_published_schema in xtask/src/readiness_snapshot/tests.rs validates the receipt the plan producer builds, encoded as `cargo xtask readiness-rehearsal --sha <rev> --plan --json` prints it, and is its own negative experiment (an executing profile, a recorded write, a claimed release cut, the 1.0 version and a 1.0 receipt with no plan block are all refused); the command writes only to stdout and the receipt names the host and the planned commit and tree, so the committed plan is illustrative data kept as an edge fixture",
+        ),
+        edge_fixtures: &["fixtures/readiness-snapshot/rehearsal-receipt.plan.json"],
+        excluded: &[],
+    },
+    Binding {
         schema_path: "schemas/ripr/repo-exposure-summary.schema.json",
         pointer: None,
         corpus: Corpus::Authority(
@@ -2546,7 +2555,12 @@ mod tests {
     fn exempt_rows_name_authorities_that_still_exist() -> Result<(), String> {
         // (name, is_test_fn, source). A helper must be defined and called; a
         // test fn must sit directly under `#[test]`.
-        let pins: [(&str, bool, &str); 6] = [
+        let pins: [(&str, bool, &str); 7] = [
+            (
+                "rehearsal_plan_producer_output_conforms_to_the_published_schema",
+                true,
+                include_str!("readiness_snapshot/tests.rs"),
+            ),
             (
                 "native_muse_fixture_routes_without_inventing_repair",
                 true,
@@ -2605,6 +2619,91 @@ mod tests {
                 })
             {
                 return Err(format!("no exempt binding cites authority `{name}`"));
+            }
+        }
+        Ok(())
+    }
+
+    fn authority_binding_row_id(schema_path: &str, pointer: Option<&str>) -> String {
+        match pointer {
+            Some(pointer) => format!("{schema_path}#{pointer}"),
+            None => schema_path.to_string(),
+        }
+    }
+
+    #[test]
+    fn every_authority_row_is_live_replayed_or_named_in_the_audit_doc() -> Result<(), String> {
+        use std::collections::BTreeSet;
+
+        use crate::schema_cut_replay::LIVE_REPLAY_AUTHORITY_BINDING_IDS;
+
+        let audit = include_str!("../../docs/verification/schema-producer-audit.md");
+        let section = audit
+            .split("<!-- live-replay-authority-integration-only:start -->")
+            .nth(1)
+            .and_then(|rest| {
+                rest.split("<!-- live-replay-authority-integration-only:end -->")
+                    .next()
+            })
+            .ok_or(
+                "docs/verification/schema-producer-audit.md is missing the \
+                 live-replay-authority-integration-only markers",
+            )?;
+        let live: BTreeSet<&str> = LIVE_REPLAY_AUTHORITY_BINDING_IDS.iter().copied().collect();
+        let mut integration_only = BTreeSet::new();
+        for line in section.lines() {
+            let line = line.trim();
+            if !line.starts_with('|') || line.starts_with("| ---") {
+                continue;
+            }
+            let cells: Vec<_> = line
+                .split('|')
+                .map(str::trim)
+                .filter(|cell| !cell.is_empty())
+                .collect();
+            if cells.first().is_some_and(|cell| *cell == "schema binding") {
+                continue;
+            }
+            let Some(binding) = cells.first() else {
+                continue;
+            };
+            let binding = binding.trim_matches('`');
+            if binding.is_empty() {
+                continue;
+            }
+            integration_only.insert(binding);
+        }
+        for binding in VERIFICATION_CORPUS_BINDINGS {
+            let Corpus::Authority(_) = &binding.corpus else {
+                continue;
+            };
+            let id = authority_binding_row_id(binding.schema_path, binding.pointer);
+            if live.contains(id.as_str()) {
+                continue;
+            }
+            if integration_only.contains(id.as_str()) {
+                continue;
+            }
+            return Err(format!(
+                "authority row `{id}` has no --live-replay producer and is not listed under \
+                 live-replay-authority-integration-only in docs/verification/schema-producer-audit.md"
+            ));
+        }
+        for id in integration_only {
+            if live.contains(id) {
+                return Err(format!(
+                    "`{id}` is both live-replayed and listed as integration-test-only"
+                ));
+            }
+            let listed = VERIFICATION_CORPUS_BINDINGS.iter().any(|binding| {
+                matches!(&binding.corpus, Corpus::Authority(_))
+                    && authority_binding_row_id(binding.schema_path, binding.pointer) == id
+            });
+            if !listed {
+                return Err(format!(
+                    "audit lists integration-only authority `{id}` that is not a \
+                     Corpus::Authority binding"
+                ));
             }
         }
         Ok(())

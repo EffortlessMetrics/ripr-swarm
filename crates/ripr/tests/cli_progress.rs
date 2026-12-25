@@ -1778,6 +1778,7 @@ const HAS_NARRATION: &[&str] = &[
     "check",
     "context",
     "continue",
+    "doctor",
     "evidence-health",
     "explain",
     "pilot",
@@ -1814,11 +1815,11 @@ const NO_NARRATION: &[&str] = &[
     "capabilities",
     "completions",
     "config",
+    "config show",
     "config validate",
     "coverage-grip",
     "coverage-grip frontier",
     "diff",
-    "doctor",
     "feedback",
     "feedback export",
     "feedback record",
@@ -2070,6 +2071,7 @@ impl Drop for QuietScratch {
 const MUST_EMIT_NARRATION: &[&str] = &[
     "check",
     "context",
+    "doctor",
     "evidence-health",
     "explain",
     "pilot",
@@ -2117,6 +2119,14 @@ fn narration_argv(
             finding.into(),
         ],
         "continue" => vec!["continue".into(), "--root".into(), root.into()],
+        // Human output includes measured durations. Use stable JSON so the
+        // catalog compares all stdout bytes while ripr() forces progress.
+        "doctor" => vec![
+            "doctor".into(),
+            "--root".into(),
+            root.into(),
+            "--json".into(),
+        ],
         "evidence-health" => vec!["evidence-health".into(), "--root".into(), root.into()],
         "explain" => vec![
             "explain".into(),

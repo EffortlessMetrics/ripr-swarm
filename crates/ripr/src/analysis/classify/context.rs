@@ -124,6 +124,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// added line with no positional replacement or a removed line that
     /// replaces nothing, so its old text is not shown.
     pub owner_old_body: Option<String>,
+    /// #19572: no diff line after the probe's field line changed inside the
+    /// owner, so the rebuilt old owner's suffix matches the new one.
+    pub owner_suffix_unchanged: bool,
     pub byte_peek_change: Option<super::byte_peek::BytePeekChange>,
     /// #13037: the probe's return sink comes from the bare-name tail rule
     /// ([`super::returns_bare_name_tail`]), and the diff removes lines inside
@@ -139,9 +142,24 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// new owner, so a removed arm or early return may have built the pinned
     /// error at the test's input too.
     pub owner_removes_unpaired: bool,
+    /// #20124 review: the owner file's source and every line the diff
+    /// removes from it hold only attributes that rewrite no function body
+    /// ([`super::attributes_inert`]), so a float literal the owner returns
+    /// is the value a call returns in both versions.
+    pub owner_file_attributes_inert: bool,
 }
 
 impl<'a> ProbeContext<'a> {
+    /// #19793: the owner's whole text before the diff, when the diff changes
+    /// more than the probe's line and shows every old line: the rebuilt text
+    /// up to that line ([`Self::owner_old_body`]) with nothing changed after
+    /// it. `None` otherwise.
+    pub(in crate::analysis) fn whole_old_owner(&self) -> Option<&str> {
+        self.owner_old_body
+            .as_deref()
+            .filter(|_| self.owner_suffix_unchanged)
+    }
+
     pub(in crate::analysis) fn new(
         probe: &'a Probe,
         owner_fn: Option<&'a FunctionSummary>,
@@ -187,9 +205,11 @@ impl<'a> ProbeContext<'a> {
             moved_threshold_probe: None,
             owner_file_changed_lines: None,
             owner_old_body: None,
+            owner_suffix_unchanged: false,
             byte_peek_change: None,
             bare_name_tail_unpaired: false,
             owner_removes_unpaired: false,
+            owner_file_attributes_inert: false,
         }
     }
 
@@ -306,48 +326,42 @@ impl<'a> ProbeContext<'a> {
         // #7985: a macro in the test file that may define an item of the
         // name rebinds it just as a foreign import does.
         memo.imports_foreign_callee_name(file, source, callee, &names)
-            || memo.macro_may_define_callee_name(file, source, callee)
+            || memo.macro_may_define_callee_name(
+                file,
+                source,
+                callee,
+                self.generated_owner_invocation(file, source, callee),
+            )
     }
 
-    /// Crate names whose imports bind the owner for a test in `file`: the
-    /// root manifest's `package_names`, plus the names under which the
-    /// test's crate imports the owner's workspace-member library, read from
-    /// the manifests (`MemberCrates`; RIPR-SPEC-0197 rule 5).
+    /// The start of the owner-macro invocation in `file` that generates the
+    /// owner named `callee` (RIPR-SPEC-0197, #9478), so the #7985 gate does
+    /// not read the owner's own definition site as a rival definer. Only a
+    /// one-line owner in the same file can be generated; anything else, or
+    /// an invocation that is not the bounded owner-macro shape, reads `None`
+    /// and every macro still counts.
+    fn generated_owner_invocation(
+        &self,
+        file: &std::path::Path,
+        source: &str,
+        callee: &str,
+    ) -> Option<u32> {
+        let owner = self.owner_fn?;
+        if owner.name != callee || owner.file != file || owner.start_line != owner.end_line {
+            return None;
+        }
+        let memo = self
+            .file_use_statements
+            .unwrap_or(&self.index.call_identity_memos.file_use_statements);
+        memo.generated_owner_invocation(file, source, callee, owner.start_line)
+    }
+
     fn own_crate_names(
         &self,
         file: &std::path::Path,
         callee: &str,
     ) -> std::borrow::Cow<'_, std::collections::BTreeSet<String>> {
-        // The owner's crate root from module composition, so a `src/` module
-        // of a binary target is never taken for the library.
-        let owner_root = self.owner_fn.and_then(|owner| {
-            super::owner_pin::target_root(&owner.file, self.index, &Default::default())
-        });
-        let Some(owner_root) = owner_root else {
-            return if self.owner_fn.is_some() {
-                std::borrow::Cow::Owned(Default::default())
-            } else {
-                std::borrow::Cow::Borrowed(&self.index.package_names)
-            };
-        };
-        let member = self.index.member_crates.import_names(file, &owner_root);
-        // A `pub use` of a foreign item under the callee's name means the
-        // import may bind that item instead of the owner.
-        if member
-            .iter()
-            .all(|name| self.index.package_names.contains(name))
-            || self
-                .index
-                .member_crates
-                .may_export_foreign(&owner_root, callee, || {
-                    super::owner_pin::library_may_export_other(self.index, &owner_root, callee)
-                })
-        {
-            return std::borrow::Cow::Borrowed(&self.index.package_names);
-        }
-        let mut names = self.index.package_names.clone();
-        names.extend(member);
-        std::borrow::Cow::Owned(names)
+        owner_import_crate_names(self.index, self.owner_fn, file, callee)
     }
 
     /// Borrow just the `TestSummary` references for callers that don't need
@@ -355,6 +369,44 @@ impl<'a> ProbeContext<'a> {
     pub(in crate::analysis) fn related_test_summaries(&self) -> Vec<&TestSummary> {
         self.related_tests.iter().map(|(t, _)| *t).collect()
     }
+}
+
+/// Crate names whose imports bind the owner for a test in `file`: the
+/// root manifest's `package_names`, plus the names under which the
+/// test's crate imports the owner's workspace-member library, read from
+/// the manifests (`MemberCrates`; RIPR-SPEC-0197 rule 5).
+pub(in crate::analysis) fn owner_import_crate_names<'i>(
+    index: &'i RustIndex,
+    owner_fn: Option<&FunctionSummary>,
+    file: &std::path::Path,
+    callee: &str,
+) -> std::borrow::Cow<'i, std::collections::BTreeSet<String>> {
+    // The owner's crate root from module composition, so a `src/` module
+    // of a binary target is never taken for the library.
+    let owner_root = owner_fn
+        .and_then(|owner| super::owner_pin::target_root(&owner.file, index, &Default::default()));
+    let Some(owner_root) = owner_root else {
+        return if owner_fn.is_some() {
+            std::borrow::Cow::Owned(Default::default())
+        } else {
+            std::borrow::Cow::Borrowed(&index.package_names)
+        };
+    };
+    let member = index.member_crates.import_names(file, &owner_root);
+    // A `pub use` of a foreign item under the callee's name means the
+    // import may bind that item instead of the owner.
+    if member.iter().all(|name| index.package_names.contains(name))
+        || index
+            .member_crates
+            .may_export_foreign(&owner_root, callee, || {
+                super::owner_pin::library_may_export_other(index, &owner_root, callee)
+            })
+    {
+        return std::borrow::Cow::Borrowed(&index.package_names);
+    }
+    let mut names = index.package_names.clone();
+    names.extend(member);
+    std::borrow::Cow::Owned(names)
 }
 
 #[cfg(test)]

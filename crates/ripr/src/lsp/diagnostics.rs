@@ -19,7 +19,10 @@ use crate::analysis::inventory_classified_seams_at_with_config;
 use crate::analysis::language_outcome::LanguageCompletenessView;
 use crate::analysis::seams::SeamGripClass;
 use crate::analysis_outcome::AnalysisOutcome;
-use crate::app::causal_projection::{CausalDeltaArtifact, insert_canonical_delta_fields};
+use crate::app::causal_projection::{
+    CANONICAL_DELTA_RECOVERY, CanonicalDeltaLoad, CausalDeltaArtifact,
+    insert_canonical_delta_fields,
+};
 use crate::app::check_workspace_worktree_with_sources_open_rust_paths_and_progress;
 use crate::config::{ConfigSeverity, LspDiagnosticProfile, SeverityConfig};
 use crate::core_error::{CheckFailureKind, CoreError};
@@ -1063,10 +1066,20 @@ fn push_unlisted_language_not_analyzed(
         .unavailable_adapter
         .not_enabled_language(&relative, snapshot.language_view.as_ref())
     {
+        let nested_suffix = snapshot
+            .unavailable_adapter
+            .nested_python_disclosure(&snapshot.root)
+            .map(|disclosure| disclosure.lsp_notice_suffix());
+        let suffix = if language == crate::domain::LanguageId::Python {
+            nested_suffix.as_deref()
+        } else {
+            None
+        };
         diagnostics.push(language_not_analyzed_diagnostic(
             language,
             &relative.to_string_lossy().replace('\\', "/"),
             &super::config::LspAnalysisConfig::default(),
+            suffix,
         ));
     }
 }
@@ -1833,20 +1846,39 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
     );
     component_outcomes.push(cache_component_outcome(&gap_artifact_report.rejections));
 
-    let (causal_projection, causal_projection_warning) = CausalDeltaArtifact::load_optional(&root);
-    if let Some(warning) = causal_projection_warning {
-        component_outcomes.push(ComponentOutcome::failed(
-            AnalysisComponent::CausalProjection,
-            "causal_projection_unusable",
-            warning,
-            true,
-            "run ripr check to regenerate the causal delta artifact",
-        ));
-    } else if causal_projection.is_some() {
-        component_outcomes.push(ComponentOutcome::complete(
-            AnalysisComponent::CausalProjection,
-        ));
-    }
+    // #18061: the canonical delta applies only to the commit it compared. A
+    // file left from another branch or an older head is disclosed as stale,
+    // not projected onto the current checkout.
+    let causal_subject = crate::app::causal_projection::CausalDeltaSubject::checkout_head(&root);
+    let causal_projection = match CausalDeltaArtifact::read(&root, causal_subject.as_ref()) {
+        Ok(CanonicalDeltaLoad::Loaded(projection)) => {
+            component_outcomes.push(ComponentOutcome::complete(
+                AnalysisComponent::CausalProjection,
+            ));
+            Some(projection)
+        }
+        Ok(CanonicalDeltaLoad::Absent) => None,
+        Ok(CanonicalDeltaLoad::NotApplicable(reason)) => {
+            component_outcomes.push(ComponentOutcome::failed(
+                AnalysisComponent::CausalProjection,
+                "causal_projection_stale",
+                reason,
+                true,
+                CANONICAL_DELTA_RECOVERY,
+            ));
+            None
+        }
+        Err(error) => {
+            component_outcomes.push(ComponentOutcome::failed(
+                AnalysisComponent::CausalProjection,
+                "causal_projection_unusable",
+                format!("causal comparison artifact omitted from projection: {error}"),
+                true,
+                CANONICAL_DELTA_RECOVERY,
+            ));
+            None
+        }
+    };
 
     // Read, validate, and parse the gap decision ledger once per refresh so
     // the typed component outcome and the diagnostic projection share one
@@ -2606,6 +2638,9 @@ fn append_unavailable_language_diagnostics(
     view: Option<&LanguageCompletenessView>,
     grouped: &mut BTreeMap<Uri, Vec<Diagnostic>>,
 ) {
+    let nested_suffix = coverage
+        .nested_python_disclosure(root)
+        .map(|disclosure| disclosure.lsp_notice_suffix());
     for path in &coverage.named_paths {
         let Some(language) = coverage.not_enabled_language(Path::new(path), view) else {
             continue;
@@ -2613,10 +2648,17 @@ fn append_unavailable_language_diagnostics(
         let Ok(uri) = file_uri_for_path(&root.join(path)) else {
             continue;
         };
+        let suffix = if language == crate::domain::LanguageId::Python {
+            nested_suffix.as_deref()
+        } else {
+            None
+        };
         grouped
             .entry(uri)
             .or_default()
-            .push(language_not_analyzed_diagnostic(language, path, config));
+            .push(language_not_analyzed_diagnostic(
+                language, path, config, suffix,
+            ));
     }
 }
 
@@ -2774,8 +2816,10 @@ pub(super) fn language_not_analyzed_diagnostic(
     language: LanguageId,
     path: &str,
     config: &super::config::LspAnalysisConfig,
+    nested_python_suffix: Option<&str>,
 ) -> Diagnostic {
     let recovery = super::backend::language_adapter_not_enabled_recovery(language, Some(config), 1);
+    let nested = nested_python_suffix.unwrap_or("");
     let name = language.as_str();
     Diagnostic {
         range: Range::default(),
@@ -2786,7 +2830,7 @@ pub(super) fn language_not_analyzed_diagnostic(
         source: Some("ripr".to_string()),
         message: format!(
             "ripr did not analyze this file: the {name} adapter is not enabled, so having no \
-             findings here does not mean it is clean. Fix: {recovery}."
+             findings here does not mean it is clean. Fix: {recovery}.{nested}"
         ),
         data: Some(serde_json::json!({
             // Producer delivery stamp (#4325 model): the governed code is an
@@ -2916,14 +2960,15 @@ fn workspace_analysis_error_diagnostics(
             error,
         ));
     }
-    // Oversized-diff and cancellation retain their existing String owners.
-    let message = error.to_string();
-    if crate::analysis::is_diff_scope_oversized(&message) {
+    // #4861: classify the typed diff-scope family before Display; repo scope
+    // guards stay on the legacy no-snapshot `Err` path until a sibling slice
+    // types them.
+    if error.is_diff_scope_oversized() {
         return Ok(oversized_diff_limited_diagnostics(
             root,
             config,
             defer_seam_inventory,
-            message,
+            error.to_string(),
         ));
     }
     // The typed family survives `with_context`; classify before the Display
@@ -3059,7 +3104,7 @@ pub(super) fn oversized_diff_limited_diagnostics(
 ) -> WorkspaceDiagnostics {
     let component_outcomes = vec![ComponentOutcome::failed(
         AnalysisComponent::Diff,
-        crate::analysis::DIFF_SCOPE_OVERSIZED_PREFIX,
+        crate::diff_scope_guard::DIFF_SCOPE_OVERSIZED_KIND,
         message.clone(),
         false,
         "split the diff or raise the guarded budget as the diagnostic message names",
@@ -3938,7 +3983,7 @@ fn oversized_diff_error_converts_to_a_committed_limited_snapshot_with_one_warnin
             outcome.component.as_str()
         ));
     }
-    if outcome.kind != Some(crate::analysis::DIFF_SCOPE_OVERSIZED_PREFIX) {
+    if outcome.kind != Some(crate::diff_scope_guard::DIFF_SCOPE_OVERSIZED_KIND) {
         return Err(format!("expected the named kind, got {:?}", outcome.kind));
     }
     if outcome.findings_trustworthy {
@@ -3960,40 +4005,39 @@ fn oversized_diff_error_converts_to_a_committed_limited_snapshot_with_one_warnin
 
 #[cfg(test)]
 #[test]
-fn repo_scope_and_wrapped_guard_errors_do_not_convert() -> Result<(), String> {
-    // #2299: the conversion guard matches ONLY the raw, unwrapped
-    // `diff_scope_oversized` guard error — the distinct `repo_scope_oversized`
-    // guard (#2109), wrapped errors, and forged lookalikes keep the
-    // no-snapshot `Err` path.
+fn diff_scope_snapshot_requires_a_typed_guard_including_through_context() -> Result<(), String> {
+    // #2299 / #4861: conversion matches ONLY the typed diff-scope family —
+    let config = LspAnalysisConfig::default();
+    let convert = |error| {
+        workspace_analysis_error_diagnostics(Path::new("/workspace"), &config, false, error)
+    };
     for lookalike in [
         "repo_scope_oversized: 900 indexed files exceed the repo guard",
-        "workspace analysis failed: diff_scope_oversized: wrapped must not match",
-        "adiff_scope_oversized: forged prefix must not match",
-        "diff_scope_oversizedness: unrelated failure",
-        "diff_scope_oversized_metadata: unrelated failure",
-        "diff_scope_oversized",
-        "diff_scope_oversized : invalid delimiter",
-        "diff_scope_oversized\n: invalid delimiter",
-        "diff_scope_oversized\r\n: invalid delimiter",
-        " diff_scope_oversized: not raw",
-        "\ndiff_scope_oversized: not raw",
-        "ripr: diff_scope_oversized: wrapped",
-        "git_invocation_timeout: a different guard",
-        "review_guidance_oversized: a different guard",
+        "diff_scope_oversized: 900 indexed Rust files exceed the 800-file guard",
     ] {
-        if crate::analysis::is_diff_scope_oversized(lookalike) {
-            return Err(format!("non-guard error matched the guard: {lookalike}"));
+        if convert(CoreError::message(lookalike)).is_ok() {
+            return Err(format!(
+                "ordinary error produced a limited snapshot: {lookalike}"
+            ));
         }
     }
+    let typed =
+        CoreError::from(crate::diff_scope_guard::DiffScopeOversized::rust_indexed_files(900, 800));
     for error in [
-        "diff_scope_oversized: 900 indexed Rust files exceed the 800-file guard",
-        "diff_scope_oversized:	900 indexed files",
-        "diff_scope_oversized:\n900 indexed files",
+        typed.clone(),
+        typed.with_context("workspace analysis failed"),
     ] {
-        if !crate::analysis::is_diff_scope_oversized(error) {
-            return Err(format!(
-                "the named guard error must match the guard: {error:?}"
-            ));
+        let diagnostics = convert(error)?;
+        let limited = diagnostics
+            .snapshot
+            .component_outcomes
+            .iter()
+            .any(|outcome| {
+                outcome.kind == Some(crate::diff_scope_guard::DIFF_SCOPE_OVERSIZED_KIND)
+                    && !outcome.findings_trustworthy
+            });
+        if !limited || !diagnostics.snapshot.findings.is_empty() {
+            return Err("expected an empty snapshot with its typed diff-scope limitation".into());
         }
     }
     Ok(())

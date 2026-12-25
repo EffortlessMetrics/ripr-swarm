@@ -940,7 +940,7 @@ pub(super) fn render_header_summary(
         .filter(|&n| n > 0)
     {
         let noun = if count == 1 { "file" } else { "files" };
-        out.push_str(&format!("Repo scope excluded {count} discovered TypeScript/JavaScript {noun} by role (declarations, docs-site files or tool configs).\n\n"));
+        out.push_str(&format!("Repo scope excluded {count} discovered TypeScript/JavaScript {noun} by role (declarations, docs-site files, tool configs or root `scripts/` files).\n\n"));
     }
     out
 }
@@ -1610,6 +1610,23 @@ fn render_all_no_path_disclosure(out: &mut String, output: &CheckOutput) {
     } else {
         "add co-located tests that observe the changed behavior"
     };
+    // #17336: a finding whose next step says tests cannot close its analyzer
+    // limitation must not be told here to add tests; the route comes from the
+    // shared next-step owner, never a second judgment in this renderer.
+    let analyzer_limited_count = output
+        .findings
+        .iter()
+        .filter(|finding| crate::output::next_step::tests_cannot_close_limitation(finding))
+        .count();
+    let tail = if analyzer_limited_count == output.findings.len() && analyzer_limited_count > 0 {
+        "tests through the public API cannot close ripr's tracing limitation, so add a test only if an independent check (for example running the real tests) confirms none does".to_string()
+    } else if analyzer_limited_count > 0 {
+        format!(
+            "if none does, {repair}; where a finding's next step says tests through the public API cannot close its limitation, add a test only for an independently confirmed gap"
+        )
+    } else {
+        format!("if none does, {repair}")
+    };
     // #8389: the lead sentence follows the classes, not the reach rollup. A
     // `no_static_path` finding is the only class that asserts absence of a
     // path; the three unknown classes mean ripr could not classify the change,
@@ -1638,7 +1655,7 @@ fn render_all_no_path_disclosure(out: &mut String, output: &CheckOutput) {
         format!("Note: {lead} {scope_summary} ripr found no Rust tests in the analyzed workspace.")
     } else {
         format!(
-            "Note: {lead} {scope_summary} This is not a coverage assessment. A test may already exercise these changes through macros, helper-call chains, or integration tests that ripr's static model does not yet trace; if none does, {repair}."
+            "Note: {lead} {scope_summary} This is not a coverage assessment. A test may already exercise these changes through macros, helper-call chains, or integration tests that ripr's static model does not yet trace; {tail}."
         )
     };
     // #6340: name the tests ripr cannot link to a Rust change. Human output
@@ -1763,7 +1780,12 @@ fn render_preview_language_advisories(out: &mut String, output: &CheckOutput, co
             if snippet_count == 1 {
                 out.push_str(&enable_snippet_block(output, config));
             }
-            if let Some(hint) = nested_python_root_hint(advisory, &output.root) {
+            if let Some(hint) = crate::output::nested_python_preview::disclosure_from_advisory(
+                advisory,
+                &output.root,
+            )
+            .and_then(|disclosure| disclosure.human_hint())
+            {
                 out.push_str(&hint);
             }
             if advisory.language == "typescript" && advisory.javascript_file_count > 0 {
@@ -1888,65 +1910,6 @@ fn enable_snippet_block(output: &CheckOutput, config: &RiprConfig) -> String {
             "\nTo enable, set the `enabled` field of `languages` in {target}:\n\n{enabled_line}\n"
         ),
     }
-}
-
-/// The `--root` hint for a not-enabled Python advisory at a monorepo root
-/// (#13618), from the typed `nested_packages` the pipeline computed. Picks the
-/// package that contains a changed sample path; otherwise lists the packages
-/// without choosing. The suggested path is the analysis root joined with the
-/// package, so it is correct from any working directory.
-///
-/// A `--root <package>` run reads only that package's tests, so the hint says
-/// so (#17537). When the changed files span several packages, no single
-/// `--root` covers them; the hint names each one and points back at enabling
-/// Python at this root instead of picking the first.
-fn nested_python_root_hint(
-    advisory: &crate::analysis::PreviewLanguageAdvisory,
-    root: &Path,
-) -> Option<String> {
-    if advisory.nested_packages.is_empty() {
-        return None;
-    }
-    let containing: Vec<&String> = advisory
-        .nested_packages
-        .iter()
-        .filter(|package| {
-            advisory
-                .sample_paths
-                .iter()
-                .any(|path| path.starts_with(&format!("{package}/")))
-        })
-        .collect();
-    let quoted = |packages: &mut dyn Iterator<Item = &String>| {
-        packages
-            .map(|package| format!("`{package}`"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let names = quoted(&mut advisory.nested_packages.iter());
-    Some(match containing.as_slice() {
-        [] => format!(
-            "\nPython packages found below this root: {names}. Pick the one with your changes and pass it as `ripr check --root <package>`.\n"
-        ),
-        [package] => {
-            // Bind the root to an absolute path with the shared helper so the
-            // command is cwd-independent, and shell-quote it so a hostile
-            // directory name cannot execute when pasted.
-            let target = crate::agent::loop_commands::bound_root_path(&root.join(package));
-            let target = crate::agent::loop_commands::shell_arg(
-                &crate::agent::loop_commands::root_path_display(&target),
-            );
-            format!(
-                "\nPython packages found below this root: {names}. Or analyze the package with the changed files directly: `ripr check --root {target}`; tests in the other packages are then not read.\n"
-            )
-        }
-        several => {
-            let changed = quoted(&mut several.iter().copied());
-            format!(
-                "\nPython packages found below this root: {names}. Your changes are in {changed}; a `--root <package>` run reads one package and none of the others' tests, so enable Python at this root to analyze them together.\n"
-            )
-        }
-    })
 }
 
 /// Copy-paste `[languages] enabled` line for a not-enabled preview advisory.
@@ -2283,8 +2246,9 @@ pub(crate) use evidence_lines::{
 pub(crate) use sections::HUMAN_EVIDENCE_LEGEND;
 pub(crate) use sections::render_finding_with_config;
 pub(crate) use triage::{
-    last_commit_retry_applies, last_commit_retry_command, multi_comparison_predicate,
-    uncredited_boundary_reason_and_step, uncredited_boundary_test, unresolved_boundary_operand,
+    has_unresolved_strong_calls, last_commit_retry_applies, last_commit_retry_command,
+    multi_comparison_predicate, python_no_card_generic_reason, uncredited_boundary_reason_and_step,
+    uncredited_boundary_test, unresolved_boundary_operand,
 };
 
 #[cfg(test)]

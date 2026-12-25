@@ -9,7 +9,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_subclass_in_file_overrides_helper_when_base_helper_changes_then_unrelated",
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_getattr_dispatch_when_helper_changes_then_unrelated",
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_call_only_inside_nested_function_when_helper_changes_then_unrelated",
-  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_six_self_hops_when_innermost_method_changes_then_unrelated",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_nine_self_hops_when_innermost_method_changes_then_unrelated",
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_test_calls_the_helper_itself_when_it_changes_then_direct_relation_kept",
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_test_uses_subclass_from_another_file_that_overrides_helper_then_unrelated",
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_test_patches_the_helper_when_it_changes_then_unrelated",
@@ -18,6 +18,8 @@ tests = [
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_subclass_defined_in_the_test_overrides_helper_then_unrelated",
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_test_decorator_patches_the_helper_when_it_changes_then_no_same_class_reach",
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_test_names_an_overriding_subclass_beside_the_owner_class_then_no_same_class_reach",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_receiver_also_bound_to_something_else_then_no_same_class_reach",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_receiver_only_ever_built_from_the_class_then_same_class_reach",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/related_tests/same_class_callers.rs",

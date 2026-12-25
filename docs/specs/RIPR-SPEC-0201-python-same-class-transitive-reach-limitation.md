@@ -15,6 +15,10 @@ Linked issues:
   reached function is a silent `no_static_path`.
 - [#18332](https://github.com/EffortlessMetrics/ripr-swarm/issues/18332) —
   slice 2: relate the tests that call a same-class caller as `helper_owner_call`.
+- [#18366](https://github.com/EffortlessMetrics/ripr-swarm/issues/18366) —
+  raise the same-class caller relation depth from five to eight `self.` hops.
+- [#17437](https://github.com/EffortlessMetrics/ripr-swarm/issues/17437) —
+  a closure returned by its factory reads `no_static_path` with "add a test".
 
 Linked PRs:
 
@@ -90,6 +94,49 @@ non-receiver attributes are not edges. A same-named class imported from another
 module does not fire. A cross-module function façade that never constructs the
 owner class does not fire.
 
+### Enclosing-factory route (#17437)
+
+When the same-class route finds no witness, a nested function owner gets the
+same limitation through a function that encloses it, when:
+
+1. The owner is a nested `Function` whose qualified parent is a `Function`,
+   `Method` or `ClassMethod` owner in the same file that encloses it.
+2. The enclosing body never calls it itself (`nested_called_by_parent` is
+   false; a called nested function already relates through that call, #12141).
+   Such a nested def runs only after it escapes: as the factory's return value
+   (`make_safe(f)("0.1")`) or as a callback the enclosing body passes on
+   (`re.sub(pattern, repl, text)`).
+3. Some test reaches the enclosing function: it relates to it under the
+   ordinary relation rules, or through the weak `helper_owner_call` caller
+   relation, or, for a method, through the same-class route above. On the
+   direct and caller relations, a test related only by name proximity (same
+   file stem, a similar test name, a fixture name) only mentions the function
+   and is not a witness; neither is a test that never runs (an unconditional
+   skip; a `skipif` condition is not evaluated) or one whose activation is not
+   established. For an enclosing method, a directly related test must also
+   import the method's class in its own file. The same-class route keeps its
+   own witness rules, unchanged here.
+
+When the enclosing function has no such test and is itself a nested `Function`
+its own enclosing body never calls (a decorator's `wrapper` inside `decorator`
+inside the factory), rule 3 is tried on the next enclosing function, at most
+four functions up. A nested function with no reached enclosing function stays a
+plain `no_static_path`.
+
+The witness names the function the test reaches as the entry, the first
+unresolved edge reads `a function value the enclosing function may return or
+pass on`, and the analyzer route is
+`analysis/python-enclosing-factory-reach`. The class stays `no_static_path` and
+the witness is not a related test. The missing line and the Static limitation
+block name the cause (a test may run the nested function through a value its
+enclosing function returns or passes on as a callback, which ripr does not
+trace) and the next step: check the tests that reach the enclosing function
+first; for a returned function,
+call it and assert on that call's result or the exception it raises; for a
+callback, assert on the enclosing function's result. The rule does not check
+that the nested function escapes: one that is never used gets the same line,
+which withdraws the "add a test" advice and grants nothing.
+
 Since slice 2, a test that calls a class method reaching the owner is usually
 related through `helper_owner_call` first, so that entry call names the
 limitation only when that relation is withheld (see "Same-class caller
@@ -157,7 +204,7 @@ relates through that dunder (#13776, example 7):
    defines a method of that name (a subclass there may override the method the
    `self.` call dispatches to).
 2. A caller is a method of the same file and class whose `same_class_callees`
-   path reaches the owner within five hops (the edges of the trigger
+   path reaches the owner within eight hops (the edges of the trigger
    condition: `self.` / `cls.` calls and bound-method aliases; no `getattr`,
    `super()`, nested function, lambda or `@staticmethod` edges).
    `__init_subclass__` and `__del__` are never callers; `__init__` is. A
@@ -169,10 +216,20 @@ relates through that dunder (#13776, example 7):
    or constructs the class for `__init__` (`constructor_call`). For a caller
    that is not a dunder, the call itself must be on such a receiver: the class
    imported from the owner's module called through (`Parser.parse(`),
-   constructed inline (`Parser(...).parse(`), bound once to a local (`p =
+   constructed inline (`Parser(...).parse(`), bound to a local (`p =
    Parser(...)` then `p.parse(`), or a setup-hook or literal fixture instance
    of the class. A separate reference to the class beside `Other().parse()`
-   relates nothing (#18375). The nearest
+   relates nothing (#18375). The calls are read from the parsed body, so
+   `Parser(...)` and `.parse(` on separate lines are one call. Every binding
+   of a local receiver in the body must be a construction of the class. Any
+   other one withholds the relation, because the call may then run on another
+   object: a test parameter, a walrus, `for`, comprehension, `with`, tuple or
+   `except` target, an import, a `case` capture, a `global` declaration, or a
+   nested `def`, `class` or parameter of that name (#18332). `with
+   Parser(...) as p` counts among them, because `__enter__` may return
+   another object. The reading does
+   not follow order or scope, so a name reused in an unrelated comprehension
+   withholds it too. The nearest
    caller the test relates to is named in the `helper_owner_call: <caller>
    calls ...` evidence line.
 
@@ -233,7 +290,8 @@ move with them, so the reading stays weak.
 - Unit tests in `crates/ripr/src/analysis/language/python/transitive_reach.rs`
   covering construction, alias/module import, bound-method alias, classmethod
   `cls.` edges, import-without-construct, other-module class, missing self-path,
-  getattr/foreign receiver, nested function, lambda, depth 5 vs 6, direct
+  getattr/foreign receiver, nested function, lambda, same-class depth 8 vs 9,
+  transitive-reach depth 5 vs 6, direct
   `.owner(` remaining related, and a `requests.post`-style façade staying silent.
 
 ## Non-Goals
@@ -266,7 +324,7 @@ read as written below.
 3. `from src.table import Table` with no construct/call: silent `no_static_path`.
 4. `table._get_padding_width(` in the test: related test; this limitation does not attach.
 5. `requests.post(...)` without constructing `PreparedRequest`: silent `no_static_path` (#4568).
-6. six-hop `self.` chain: silent `no_static_path`.
+6. nine-hop `self.` chain beyond the slice 2 caller bound: silent `no_static_path`.
 6a. `self.parser = Parser()` in a unittest `setUp` (or `from pkg import
     parser`, then `parser.Parser()`) and `self.parser.parse(...)` in the test,
     with `parse` → `_do_parse` → `_parse` via `self.`: `no_static_path` +
@@ -307,7 +365,7 @@ read as written below.
    (#18332). A helper `__init__` reaches relates a test that constructs the
    class through `Parser.__init__`. A same-file subclass overriding the helper,
    a same-named class from another module, a `getattr` dispatch, a call only
-   inside a nested function, and a six-hop chain relate nothing.
+   inside a nested function, and a nine-hop chain relate nothing.
 
 ## Test Mapping
 
@@ -325,7 +383,7 @@ read as written below.
 - `crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs`
 - `crates/ripr/src/analysis/language/python/tests.rs::unbound_dunder_reach_stage_is_unknown_while_ordinary_untested_owner_stays_no`
 - `fixtures/python_dunder_truthiness_foreign_import/`
-- `crates/ripr-contract/src/domain/language.rs::tests::static_limit_kind_wire_strings_are_stable`
+- `crates/ripr-contract/src/domain/language/tests.rs::static_limit_kind_wire_strings_are_stable`
 - `fixtures/python_transitive_reach_positive/`
 - `fixtures/python_transitive_reach_negative/`
 - `fixtures/python_public_method_helper_reach/` (same-class caller relation and row order)
@@ -351,7 +409,8 @@ read as written below.
 - Unit tests in `crates/ripr/src/analysis/language/python/transitive_reach.rs` cover
   construction, alias/module import, bound-method alias, classmethod, import-without-use,
   other-module class, missing self-path, getattr/foreign receiver, nested function, lambda,
-  depth 5 vs 6, direct owner call, and a cross-module façade staying silent.
+  transitive-reach depth 5 vs 6, same-class caller depth 8 vs 9, direct owner
+  call, and a cross-module façade staying silent.
 
 ## Follow-up Boundary
 

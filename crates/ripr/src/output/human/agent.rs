@@ -41,6 +41,12 @@ use crate::output::python_repair_card::{
 use std::collections::BTreeMap;
 use std::path::Path;
 
+/// Suppressed-finding preview lines when an explicit `--suppression-policy`
+/// ran (#13185). Further entries keep an exact omitted count.
+pub(super) const MAX_SUPPRESSED_PREVIEW_LINES: usize = 5;
+/// Policy-warning preview lines for the same explicit policy run (#13185).
+pub(super) const MAX_POLICY_WARNING_LINES: usize = 3;
+
 /// Gap lines printed when there are few gaps, before the explicit `+N more` line.
 pub(super) const MIN_GAP_LINES: usize = 5;
 /// Hard ceiling on printed gap lines, however large the diff (#13081). Sized so
@@ -166,7 +172,9 @@ fn render_report(
             repairable: startable,
         },
     );
+    push_suppression_policy_disclosure(&mut out, output);
     out.push_str(&incomplete_lines);
+    out.push_str(&preview_python_nested_agent_lines(output));
     out.push_str(&requested_scope_note_line(output));
     // #19556: changed files outside a nested --root, on stdout too.
     if let Some(changes) = output.outside_root_changes.as_ref() {
@@ -301,6 +309,19 @@ fn render_report(
 /// `--path`, `--exclude` or a configured pattern. The requested scope was
 /// analyzed in full, so this is a note, not a limitation, and a run with no
 /// such files prints nothing.
+/// #13761: nested Python package facts for a not-enabled Python advisory.
+fn preview_python_nested_agent_lines(output: &CheckOutput) -> String {
+    output
+        .preview_language_advisories
+        .iter()
+        .find(|advisory| advisory.language == "python" && !advisory.enabled)
+        .and_then(|advisory| {
+            crate::output::nested_python_preview::disclosure_from_advisory(advisory, &output.root)
+        })
+        .map(|disclosure| disclosure.agent_lines())
+        .unwrap_or_default()
+}
+
 fn requested_scope_note_line(output: &CheckOutput) -> String {
     let Some(outcome) = output.analysis_outcome.as_ref() else {
         return String::new();
@@ -956,6 +977,33 @@ fn limited_record_projects_missing(finding: &Finding) -> bool {
         && !finding.activation.missing_discriminators.is_empty()
 }
 
+/// A `weakly_exposed` arm whose match input is computed inside its owner,
+/// beside an exact pin on the owner (#15320).
+fn is_computed_arm_input(finding: &Finding) -> bool {
+    finding.static_limit_kind == Some(crate::domain::StaticLimitKind::RustComputedArmInput)
+}
+
+/// #15320: when several current findings carry the computed-arm-input limit,
+/// the one terminal `stop=` must be true for each record rather than name the
+/// selected finding's owner as if it were the only one.
+fn shared_computed_arm_stop(selected: Option<&Finding>, output: &CheckOutput) -> Option<String> {
+    if !selected.is_some_and(is_computed_arm_input) {
+        return None;
+    }
+    let count = output
+        .findings
+        .iter()
+        .filter(|finding| {
+            is_computed_arm_input(finding) && !finding.source_currentness.is_base_side()
+        })
+        .count();
+    (count > 1).then(|| {
+        format!(
+            "stop={count} findings are changed arms whose input is computed inside their function, so ripr cannot tell statically which arm a test selects. For each, make sure one exact assertion uses inputs that take that arm (add one if none does) and check that it fails on the base revision; further tests will not change these static results; static advisory, not runtime proof"
+        )
+    })
+}
+
 /// The fail-closed terminal state for a run whose remaining findings are all
 /// static- or preview-limited. Bounded records name each limited finding that
 /// carries a concrete discriminator (location, id, strongest related test),
@@ -982,13 +1030,18 @@ fn render_limited_records(
     // first so the cap never drops the more actionable ones.
     let mut records: Vec<&Finding> = limited.to_vec();
     records.sort_by_key(|finding| !limited_record_projects_missing(finding));
+    // #15320: a computed-arm-input row names the exact test that pins the
+    // owner, the one its `stop=` line is about.
     let mut tests: Vec<TestRef> = Vec::new();
     // Findings on one owner print one `owner=` line, not one per row.
     let mut last_owner: Option<String> = None;
     for finding in records.iter().take(MIN_GAP_LINES) {
-        let test_ref = finding
-            .headline_related_test()
-            .map(|test| intern_test(&mut tests, &output.root, test));
+        let test = if is_computed_arm_input(finding) {
+            finding.exact_owner_pin()
+        } else {
+            finding.headline_related_test()
+        };
+        let test_ref = test.map(|test| intern_test(&mut tests, &output.root, test));
         let with_missing = limited_record_projects_missing(finding);
         let row = if with_missing {
             gap_line(&output.root, finding, test_ref, true)
@@ -1139,6 +1192,69 @@ struct HeaderCounts {
     repairable: bool,
 }
 
+/// Bounded explicit-policy disclosure (#13185): the path that ran,
+/// reconciled counts, a few suppressed selectors, and expired/unmatched
+/// warnings. Emits nothing without `CheckOutput.suppression`, so default
+/// bytes stay unchanged.
+fn push_suppression_policy_disclosure(out: &mut String, output: &CheckOutput) {
+    let Some(suppression) = &output.suppression else {
+        return;
+    };
+    let original = output.findings.len();
+    let suppressed = suppression.suppressed.len();
+    let withheld = output.withheld_finding_ids();
+    let considered = output
+        .findings
+        .iter()
+        .filter(|finding| !withheld.contains(finding.id.as_str()))
+        .count();
+    let mut line = format!(
+        "policy={}|original={original}|considered={considered}|suppressed={suppressed}",
+        field(&suppression.policy_path),
+    );
+    let opt_out_only = output
+        .owner_opt_outs
+        .iter()
+        .filter(|opt_out| {
+            !suppression
+                .suppressed
+                .iter()
+                .any(|entry| entry.finding_id == opt_out.finding_id)
+        })
+        .count();
+    if opt_out_only > 0 {
+        line.push_str(&format!("|opt_out={opt_out_only}"));
+    }
+    out.push_str(&line);
+    out.push('\n');
+    for entry in suppression
+        .suppressed
+        .iter()
+        .take(MAX_SUPPRESSED_PREVIEW_LINES)
+    {
+        out.push_str(&format!(
+            "suppressed={}|selector={}\n",
+            field(&entry.finding_id),
+            field(&entry.selector),
+        ));
+    }
+    if suppression.suppressed.len() > MAX_SUPPRESSED_PREVIEW_LINES {
+        out.push_str(&format!(
+            "+{} more suppressed findings; `--format json` lists all\n",
+            suppression.suppressed.len() - MAX_SUPPRESSED_PREVIEW_LINES
+        ));
+    }
+    for warning in suppression.warnings.iter().take(MAX_POLICY_WARNING_LINES) {
+        out.push_str(&format!("policy_warning={}\n", field(warning)));
+    }
+    if suppression.warnings.len() > MAX_POLICY_WARNING_LINES {
+        out.push_str(&format!(
+            "+{} more policy warnings; `--format json` lists all\n",
+            suppression.warnings.len() - MAX_POLICY_WARNING_LINES
+        ));
+    }
+}
+
 fn header_line(output: &CheckOutput, considered: &[&Finding], counts: HeaderCounts) -> String {
     let mut by_class: BTreeMap<&'static str, usize> = BTreeMap::new();
     for finding in considered {
@@ -1214,7 +1330,9 @@ fn terminal_line(
             // shared human action (tests cannot close that limitation);
             // otherwise it names the documented co-located-test route. The
             // bounded records above carry the locations.
-            match triage.selected.and_then(unresolved_edge_stop) {
+            match shared_computed_arm_stop(triage.selected, output)
+                .or_else(|| triage.selected.and_then(unresolved_edge_stop))
+            {
                 Some(stop) => format!("{stop}\n"),
                 None => "stop=ripr cannot tell from reading the code whether tests would notice; the documented route is a co-located test that reaches and observes the changed behavior; static advisory, not runtime proof\n"
                     .to_string(),
@@ -1674,14 +1792,10 @@ fn gap_row(
 
 /// The agent `stop=` line for a static limit whose producer named the
 /// unresolved edge: the shared human-surface action from
-/// [`crate::output::next_step::unresolved_edge_guidance`], collapsed to one
-/// field (#17221). `None` keeps the generic co-located-test route. A
-/// base-side finding never takes it; it is not a current edit target.
+/// [`crate::output::next_step::analyzer_limitation_guidance`], collapsed to
+/// one field (#17221). `None` keeps the generic co-located-test route.
 fn unresolved_edge_stop(finding: &Finding) -> Option<String> {
-    if finding.source_currentness.is_base_side() {
-        return None;
-    }
-    let guidance = crate::output::next_step::unresolved_edge_guidance(finding)?;
+    let guidance = crate::output::next_step::analyzer_limitation_guidance(finding)?;
     Some(format!(
         "stop={}; static advisory, not runtime proof",
         field(guidance.trim_end_matches('.'))

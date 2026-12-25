@@ -242,7 +242,7 @@ static limit, one row at a time, in `python/row_miss.rs`:
   The row guard is a closed-world allowlist: a callee read from a subscript
   or call result (a subscripted or called value that is then called), a test decorator other than an inert
   `pytest.mark.*` or skip mark, a `pytest_*` function in the test module, or a
-  rebound import alias keeps no miss, as does a star import into the test module, an `assert*`/`check*`/`verify*` helper or any non-test method defined in the module, or a relational change that reverses direction (`>` to `<`) instead of moving only inclusivity. A keyword argument binds an operand only when it names a declared parameter; one captured by `**kwargs` never stands for a body local of the same name. The changed line must be identical on both sides once the one relational operator is blanked (an `and` to `or` edit keeps no miss), and an equality change must be the whole condition. An owner that calls its own name, another project function, or a same-class callee keeps no miss (recursion can reach the boundary); the self-call read is textual and covers `name(`, `self.name(` and `module.name(`. So does an owner that makes any call in its body or a parameter default other than a method of a literal (`", ".join(..)`) or an inert builtin it neither binds nor takes as a parameter and hands no callable as `key=` or through a `**` spread (`sorted(xs, key=score)` counts; a lambda key's body is read like other code): any method call (`registry.retry(cls, qty)`, `type(cls).retry(..)`, `self.store.retry(..)`, `super().retry(..)`, `math.floor(..)`, `cls.max(..)`), a call of a parameter, local, subscript or call result, and any owner with a nested `def`, `class` or `match`. Such a call may run project code that calls the owner back with inputs no test names (#19501). The owner's own decorators, lambda parameter defaults and the dunder methods builtins and operators run on its arguments (`qty + other`, `len(items)`) are not read. A builtin counts as inert only while the test and its module do not rebind it (import alias, assignment, `def`, parameter), and a framework API name is trusted only on an established receiver: `self` in a `unittest.TestCase` class, or the real `pytest` import for `raises`/`warns`/`approx`; any other receiver is unknown. The arguments of a trusted call may only be literals, unshadowed builtins and builtin exceptions, plain locals (assigned once, on one balanced physical line, from such expressions, and otherwise used only as bare operands: never indexed, attributed, called, augmented, unpacked or stored through) and nested calls: a project callable passed by reference (`pytest.raises(E, probe)`, `sorted(x, key=probe)`, an attribute or an import-bound local) keeps no miss, as does a test that mentions or imports `builtins`. A test may call only the real `unittest.TestCase` assertion API and `pytest.raises`/`warns`/`approx` besides the owner. An instance method is never claimed,
+  rebound import alias keeps no miss, as does a star import into the test module, an `assert*`/`check*`/`verify*` helper or any non-test method defined in the module when the test can run a definition of its own file (the file names one of its non-test functions outside every function body, or the test takes a parameter, carries a decorator other than `pytest.mark.parametrize`, or its source from `def` on spells a name the file binds, a dynamic lookup such as `getattr`, or any non-ASCII character; a helper no test can name reaches no test, #19567), or a relational change that reverses direction (`>` to `<`) instead of moving only inclusivity. A keyword argument binds an operand only when it names a declared parameter; one captured by `**kwargs` never stands for a body local of the same name. The changed line must be identical on both sides once the one relational operator is blanked (an `and` to `or` edit keeps no miss), and an equality change must be the whole condition. An owner that calls its own name, another project function, or a same-class callee keeps no miss (recursion can reach the boundary); the self-call read is textual and covers `name(`, `self.name(` and `module.name(`. So does an owner that makes any call in its body or a parameter default other than a method of a literal (`", ".join(..)`) or an inert builtin it neither binds nor takes as a parameter and hands no callable as `key=` or through a `**` spread (`sorted(xs, key=score)` counts; a lambda key's body is read like other code): any method call (`registry.retry(cls, qty)`, `type(cls).retry(..)`, `self.store.retry(..)`, `super().retry(..)`, `math.floor(..)`, `cls.max(..)`), a call of a parameter, local, subscript or call result, and any owner with a nested `def`, `class` or `match`. Such a call may run project code that calls the owner back with inputs no test names (#19501). The owner's own decorators, lambda parameter defaults and the dunder methods builtins and operators run on its arguments (`qty + other`, `len(items)`) are not read. A builtin counts as inert only while the test and its module do not rebind it (import alias, assignment, `def`, parameter), and a framework API name is trusted only on an established receiver: `self` in a `unittest.TestCase` class, or the real `pytest` import for `raises`/`warns`/`approx`; any other receiver is unknown. The arguments of a trusted call may only be literals, unshadowed builtins and builtin exceptions, plain locals (assigned once, on one balanced physical line, from such expressions, and otherwise used only as bare operands: never indexed, attributed, called, augmented, unpacked or stored through) and nested calls: a project callable passed by reference (`pytest.raises(E, probe)`, `sorted(x, key=probe)`, an attribute or an import-bound local) keeps no miss, as does a test that mentions or imports `builtins`. A test may call only the real `unittest.TestCase` assertion API and `pytest.raises`/`warns`/`approx` besides the owner. An instance method is never claimed,
   because its constructor (`__init__`, `__new__`, `__post_init__`) is unread;
   a classmethod or staticmethod called on its class can be. Decorators of an
   unnamed shape (`@registry['x']`) are another invisible limit. Compared parameters must be
@@ -875,13 +875,13 @@ finding-wide missing discriminators unchanged.
   `output/agent_seam_packets.rs` pin ungraded classified and unclassified rows,
   graded rows, reason-only absent-assertion hover and producer-owned fix-site
   selection beside a stronger row.
-- `crates/ripr/src/analysis/classify/reveal.rs::tests` — examined misses are
+- `crates/ripr/src/analysis/classify/reveal/tests.rs` — examined misses are
   listed and rank after matched tests.
-- `crates/ripr/src/analysis/classify/reveal.rs::tests::near_owner_rows_name_tests_that_call_the_owner_or_its_caller`,
-  `crates/ripr/src/analysis/classify/reveal.rs::tests::finalized_related_tests_lead_with_rows_near_the_owner_within_a_tier`
+- `crates/ripr/src/analysis/classify/reveal/tests.rs::near_owner_rows_name_tests_that_call_the_owner_or_its_caller`,
+  `crates/ripr/src/analysis/classify/reveal/tests.rs::finalized_related_tests_lead_with_rows_near_the_owner_within_a_tier`
   and `crates/ripr/tests/related_window_near_owner.rs::wrapper_tests_fill_the_window_before_file_only_neighbours`
   — rows near the owner lead their tier and fill the window (#15026).
-- `crates/ripr/src/output/related_test_miss.rs::tests` — reason prose and the
+- `crates/ripr/src/output/related_test_miss/tests.rs` — reason prose and the
   row-owned support controls (#5564): per-row boundaries, no cross-row or
   finding-wide borrowing, typed-family wording, absent support, row-order
   permutation and serde ownership.
@@ -893,14 +893,14 @@ finding-wide missing discriminators unchanged.
   packet-backed matrix: advisory, deferred, weak, missing and limited rows keep
   no miss; the reason follows relation, test and oracle IDs under reordered
   packet arrays; and the rule writes no field but `miss`.
-- `crates/ripr/src/output/related_test_miss.rs::tests`,
-  `crates/ripr/src/output/human.rs::tests`, `crates/ripr/src/lsp/tests.rs`,
-  `crates/ripr/src/mcp/gaps.rs::tests` — the same packet-backed row, token and
+- `crates/ripr/src/output/related_test_miss/tests.rs`,
+  `crates/ripr/src/output/human/tests.rs`, `crates/ripr/src/lsp/tests.rs`,
+  `crates/ripr/src/mcp/gaps/tests.rs` — the same packet-backed row, token and
   shared sentence in check JSON, the context packet, human-full, `ripr
   explain`, the human digest, LSP hover, related information and diagnostic
   data, and MCP gap evidence; no projected surface adds a decision that reads
   `miss` beyond the Rust gaps listed above.
-- `crates/ripr/src/output/human/explain.rs::tests` — an unconfirmed row is not
+- `crates/ripr/src/output/human/explain/tests.rs` — an unconfirmed row is not
   labelled a miss.
 - `crates/ripr/src/analysis/language/python/python_tests.rs` and
   `crates/ripr/src/analysis/language/typescript/admission_tests.rs`
@@ -920,7 +920,7 @@ finding-wide missing discriminators unchanged.
 - `crates/ripr/src/analysis/language/typescript/owner_path_tests.rs` — the
   owner-path disposition controls: each parsed case asserts relation,
   disposition, parity with the frozen pre-#5523 boolean, and the row oracle.
-- `crates/ripr/src/output/typescript_packet_projection.rs`
+- `crates/ripr/src/output/typescript_packet_projection/tests.rs`
   (`moved_assertion_selection_is_never_agent_packet_eligible`) — a moved row
   keeps the finding out of the repair packet.
 - `crates/ripr/src/app/tests/python_family_selection_packets.rs` — end-to-end

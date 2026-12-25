@@ -83,6 +83,24 @@ selects: a configured [suppressions] path that does not exist fails, and a
 present manifest (default .ripr/suppressions.toml) must parse.
 Exact-path keys (analysis.production_like_targets, analysis.test_harnesses
 target, languages.*.handwritten_files) must each name a file under the root.
+Use `ripr config show` to inspect the resolved root, active languages, and
+effective settings.
+"#;
+pub(super) const CONFIG_SHOW_HELP: &str = r#"Show effective configuration and where language settings come from.
+
+Usage: ripr config show [--root PATH] [--json]
+
+Options:
+  --root PATH  Workspace root. Defaults to the current directory, then walks up
+               to the enclosing workspace or package, or the git top level;
+               `--root .` pins this directory.
+  --json       Print the effective configuration as JSON.
+
+Read-only inspection of the resolved workspace root, governing ripr.toml (or
+built-in defaults), active languages and whether each is `explicit` or
+`auto-detected`, effective analysis.mode, analysis.include_unchanged_tests, oracles, severity, lsp,
+reports.max_related_tests, and suppressions.path. Exits 0 on valid
+configuration and 2 on invalid configuration or usage errors.
 "#;
 pub(super) const PILOT_HELP: &str = r#"Find the top test gap in this repo and write a packet you can act on.
 
@@ -401,18 +419,22 @@ Options:
                            Apply a suppressions TOML (same schema as
                            .ripr/suppressions.toml) to the findings-based
                            formats (human, human-full, json, json-compact,
-                           github, missed-txt) and to sarif and
+                           github, missed-txt, agent) and to sarif and
                            sarif-compact. exposure_gap entries select
                            findings by finding_id, by path + function, or by
                            a path glob (with optional static_class
                            narrowing). Suppressed findings stay visible in
                            JSON with suppressed: true and in SARIF with a
                            suppressions entry; per-class summary counts cover
-                           unsuppressed findings only. Relative PATH
-                           resolves against --root; a missing or malformed
-                           policy fails the run. Every other format (agent,
-                           json-terse, badge and repo formats) refuses the
-                           flag as a usage error. Without the flag, sarif,
+                           unsuppressed findings only. `--format agent`
+                           keeps unsuppressed findings in the bounded body
+                           and records the explicit policy on `policy=`,
+                           `suppressed=` and `policy_warning=` lines.
+                           Relative PATH resolves against --root; a missing
+                           or malformed policy fails the run. Every other
+                           format (json-terse, badge and repo formats)
+                           refuses the flag as a usage error. Without the
+                           flag, sarif,
                            sarif-compact, badge-json, badge-shields and the
                            badge-plus formats read [suppressions] path from
                            ripr.toml (default .ripr/suppressions.toml); the
@@ -875,7 +897,7 @@ To keep it, add that line to your shell startup file (for example ~/.bashrc,
 "#;
 pub(super) const DOCTOR_HELP: &str = r#"Diagnose the local ripr setup (workspace, config, toolchains, paths).
 
-Usage: ripr doctor [--root PATH] [--json] [--timings]
+Usage: ripr doctor [--root PATH] [--json] [--timings] [--quiet]
                    [--profile analysis|source-build]
 
 Options:
@@ -889,6 +911,8 @@ Options:
                 that changed nothing: timing fields are omitted. The human
                 screen always prints its run-time summary; --timings only
                 affects --json.
+  --quiet       Suppress stderr progress lines (same as RIPR_QUIET=1). Does not
+                change stdout or exit status.
   --profile NAME  Select the doctor profile: analysis (default; checks the
                   installed binary) or source-build (prerequisites for
                   building RIPR from source).

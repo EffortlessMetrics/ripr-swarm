@@ -3,8 +3,8 @@
 //! through the part of the result it reads.
 use super::super::owners_tests::{extract_owners, extract_tests};
 use super::{
-    assertion_runs_after_bind, changed_result_selectors, line_selectors, oracle_reads_result_local,
-    result_local_mutated,
+    assertion_runs_after_bind, changed_result_selectors, condition_header_suite, line_selectors,
+    oracle_reads_result_local, result_local_mutated,
 };
 use std::path::Path;
 
@@ -228,6 +228,306 @@ fn a_decimal_dict_key_is_an_integer_selector() -> Result<(), String> {
     Ok(())
 }
 
+/// #19558: a condition whose closing `):` sits on the next line at the
+/// header's indentation still credits branch stores.
+#[test]
+fn a_continued_condition_header_selects_its_branch_stores() -> Result<(), String> {
+    const OWNER: &str = "class View:\n    def build(self, status):\n        out = {\"stable\": 1}\n        if (status >= 500\n        ):\n            out[\"a\"] = 1\n        else:\n            out[\"b\"] = 2\n        return out\n";
+    let owners = extract_owners(Path::new("src/view.py"), OWNER);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    assert_eq!(
+        changed_result_selectors(
+            Some(OWNER),
+            owner,
+            4,
+            OWNER.lines().nth(3).ok_or("line")?,
+            Some("        if (status > 500\n        ):")
+        ),
+        Some(vec!["a".to_string(), "b".to_string()])
+    );
+    Ok(())
+}
+
+/// #19558: a later store whose value reads a changed name on a continuation
+/// line selects that store.
+#[test]
+fn a_continued_store_value_reads_the_changed_name() -> Result<(), String> {
+    const OWNER: &str = "class View:\n    def build(self):\n        mode = \"strict\"\n        out = {}\n        out[\"policy\"] = (\n            mode\n        )\n        return out\n";
+    let owners = extract_owners(Path::new("src/view.py"), OWNER);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    assert_eq!(
+        changed_result_selectors(
+            Some(OWNER),
+            owner,
+            3,
+            OWNER.lines().nth(2).ok_or("line")?,
+            Some("        mode = \"loose\"")
+        ),
+        Some(vec!["policy".to_string()])
+    );
+    Ok(())
+}
+
+/// #19558: a continuation line must not extend into the next statement.
+#[test]
+fn a_continued_store_does_not_read_a_later_plain_name() -> Result<(), String> {
+    const OWNER: &str = "class View:\n    def build(self):\n        mode = \"strict\"\n        out = {}\n        out[\"policy\"] = (\n            \"fixed\"\n        )\n        out[\"other\"] = mode\n        return out\n";
+    let owners = extract_owners(Path::new("src/view.py"), OWNER);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    assert_eq!(
+        changed_result_selectors(
+            Some(OWNER),
+            owner,
+            3,
+            OWNER.lines().nth(2).ok_or("line")?,
+            Some("        mode = \"loose\"")
+        ),
+        Some(vec!["other".to_string()])
+    );
+    assert!(!oracle_reads_result_local(
+        "assert response[\"policy\"] == \"strict\"",
+        "response",
+        Some(&["other".to_string()])
+    ));
+    Ok(())
+}
+
+/// #19558 review: a closed store on the same line must not absorb a later
+/// selector's continuation lines.
+#[test]
+fn a_closed_same_line_store_does_not_borrow_another_selectors_continuation() -> Result<(), String> {
+    const OWNER: &str = "class View:\n    def build(self):\n        mode = \"strict\"\n        return {\"a\": 1, \"b\": (\n            mode\n        )}\n";
+    let owners = extract_owners(Path::new("src/view.py"), OWNER);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    assert_eq!(
+        changed_result_selectors(
+            Some(OWNER),
+            owner,
+            3,
+            OWNER.lines().nth(2).ok_or("line")?,
+            Some("        mode = \"loose\"")
+        ),
+        Some(vec!["b".to_string()])
+    );
+    Ok(())
+}
+
+/// #19558 Devin: a wrapped dict value must not borrow a sibling entry on the
+/// continuation lines that close only the wrapped value's brackets.
+#[test]
+fn a_wrapped_dict_value_does_not_borrow_sibling_reads() -> Result<(), String> {
+    const OWNER: &str = "class View:\n    def build(self):\n        mode = \"strict\"\n        return {\"policy\": (\n            \"fixed\"\n        ), \"other\": mode}\n";
+    let owners = extract_owners(Path::new("src/view.py"), OWNER);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    assert_eq!(
+        changed_result_selectors(
+            Some(OWNER),
+            owner,
+            3,
+            OWNER.lines().nth(2).ok_or("line")?,
+            Some("        mode = \"loose\"")
+        ),
+        Some(vec!["other".to_string()])
+    );
+    Ok(())
+}
+
+/// #19558 Devin: continuation lines append quote-masked text, so a string
+/// literal spelling the changed name does not credit the store.
+#[test]
+fn a_continued_store_value_does_not_read_a_quoted_name_literal() -> Result<(), String> {
+    const FIXED: &str = "class View:\n    def build(self):\n        mode = \"strict\"\n        out = {}\n        out[\"policy\"] = (\n            \"mode\"\n        )\n        return out\n";
+    let owners = extract_owners(Path::new("src/view.py"), FIXED);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    assert_eq!(
+        changed_result_selectors(
+            Some(FIXED),
+            owner,
+            3,
+            FIXED.lines().nth(2).ok_or("line")?,
+            Some("        mode = \"loose\"")
+        ),
+        None
+    );
+    const INTERPOLATED: &str = "class View:\n    def build(self):\n        mode = \"strict\"\n        out = {}\n        out[\"policy\"] = (\n            f\"{mode}\"\n        )\n        return out\n";
+    let owners = extract_owners(Path::new("src/view.py"), INTERPOLATED);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    assert_eq!(
+        changed_result_selectors(
+            Some(INTERPOLATED),
+            owner,
+            3,
+            INTERPOLATED.lines().nth(2).ok_or("line")?,
+            Some("        mode = \"loose\"")
+        ),
+        Some(vec!["policy".to_string()])
+    );
+    Ok(())
+}
+
+/// #19558 Devin: a header uses `lambda` as an identifier only when it is a
+/// standalone keyword outside string literals.
+#[test]
+fn a_lambda_identifier_in_a_condition_header_is_not_the_lambda_keyword() -> Result<(), String> {
+    const OWNER: &str = "class View:\n    def build(self, lambda_count):\n        out = {\"stable\": 1}\n        if lambda_count >= 500:\n            out[\"tier\"] = \"hot\"\n        else:\n            out[\"cold\"] = 2\n        return out\n";
+    let owners = extract_owners(Path::new("src/view.py"), OWNER);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    assert_eq!(
+        changed_result_selectors(
+            Some(OWNER),
+            owner,
+            4,
+            OWNER.lines().nth(3).ok_or("line")?,
+            Some("        if lambda_count > 500:")
+        ),
+        Some(vec!["tier".to_string(), "cold".to_string()])
+    );
+    assert_eq!(
+        condition_header_suite("if kind == \"lambda\": return 1"),
+        Some("return 1")
+    );
+    assert_eq!(
+        condition_header_suite("if (lambda: 1)() and ready: return 2"),
+        Some("return 2")
+    );
+    assert_eq!(
+        condition_header_suite("if pick(lambda value: value, 1): return 3"),
+        Some("return 3")
+    );
+    assert_eq!(
+        condition_header_suite("if any(map(lambda x: x > 1, items)): return 4"),
+        Some("return 4")
+    );
+    assert_eq!(condition_header_suite("if apply(lambda: 1,"), None);
+    Ok(())
+}
+
+/// #19558 Devin: a later overwrite removes a selector that a wrapped store had
+/// credited before the result is returned.
+#[test]
+fn a_later_overwrite_drops_a_wrapped_store_selector_credited_from_a_changed_name()
+-> Result<(), String> {
+    const OWNER: &str = "class View:\n    def build(self):\n        mode = \"strict\"\n        out = {}\n        out[\"policy\"] = (\n            mode\n        )\n        out[\"policy\"] = \"fixed\"\n        return out\n";
+    let owners = extract_owners(Path::new("src/view.py"), OWNER);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    assert_eq!(
+        changed_result_selectors(
+            Some(OWNER),
+            owner,
+            3,
+            OWNER.lines().nth(2).ok_or("line")?,
+            Some("        mode = \"loose\"")
+        ),
+        None
+    );
+    Ok(())
+}
+
+/// #19881 review: `dict(mode=1)` and `self.mode` inside a wrapped value do
+/// not load the changed local; a comparison still does.
+#[test]
+fn a_wrapped_keyword_or_attribute_is_not_a_read_of_the_local() -> Result<(), String> {
+    const KEYWORD: &str = "class View:\n    def build(self):\n        mode = \"strict\"\n        out = {}\n        out[\"policy\"] = dict(\n            mode=1\n        )\n        return out\n";
+    let owners = extract_owners(Path::new("src/view.py"), KEYWORD);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    assert_eq!(
+        changed_result_selectors(
+            Some(KEYWORD),
+            owner,
+            3,
+            KEYWORD.lines().nth(2).ok_or("line")?,
+            Some("        mode = \"loose\"")
+        ),
+        None
+    );
+    const ATTRIBUTE: &str = "class View:\n    def build(self):\n        mode = \"strict\"\n        out = {}\n        out[\"policy\"] = (\n            self.mode\n        )\n        return out\n";
+    let owners = extract_owners(Path::new("src/view.py"), ATTRIBUTE);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    assert_eq!(
+        changed_result_selectors(
+            Some(ATTRIBUTE),
+            owner,
+            3,
+            ATTRIBUTE.lines().nth(2).ok_or("line")?,
+            Some("        mode = \"loose\"")
+        ),
+        None
+    );
+    const COMPARED: &str = "class View:\n    def build(self):\n        mode = \"strict\"\n        out = {}\n        out[\"policy\"] = (\n            mode == \"strict\"\n        )\n        return out\n";
+    let owners = extract_owners(Path::new("src/view.py"), COMPARED);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    assert_eq!(
+        changed_result_selectors(
+            Some(COMPARED),
+            owner,
+            3,
+            COMPARED.lines().nth(2).ok_or("line")?,
+            Some("        mode = \"loose\"")
+        ),
+        Some(vec!["policy".to_string()])
+    );
+    Ok(())
+}
+
+/// #19881 review: a conditional later overwrite leaves the wrapped store
+/// credited when the replacement does not run on every path.
+#[test]
+fn a_conditional_later_overwrite_keeps_the_wrapped_store_selected() -> Result<(), String> {
+    const OWNER: &str = "class View:\n    def build(self, flag):\n        mode = \"strict\"\n        out = {}\n        out[\"policy\"] = (\n            mode\n        )\n        if flag:\n            out[\"policy\"] = \"fixed\"\n        return out\n";
+    let owners = extract_owners(Path::new("src/view.py"), OWNER);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    assert_eq!(
+        changed_result_selectors(
+            Some(OWNER),
+            owner,
+            3,
+            OWNER.lines().nth(2).ok_or("line")?,
+            Some("        mode = \"loose\"")
+        ),
+        Some(vec!["policy".to_string()])
+    );
+    Ok(())
+}
+
 #[test]
 fn line_selectors_read_stores_keys_and_keywords() {
     assert_eq!(line_selectors("    out[\"a\"] = 1"), vec!["a"]);
@@ -239,18 +539,29 @@ fn line_selectors_read_stores_keys_and_keywords() {
         line_selectors("    out[9223372036854775808] = 1"),
         vec!["#9223372036854775808"]
     );
-    assert_eq!(line_selectors("    self.kind = \"plain\""), vec!["kind"]);
+    // #18742: an attribute selector starts with `.`, apart from string keys.
+    assert_eq!(line_selectors("    self.kind = \"plain\""), vec![".kind"]);
+    assert_eq!(line_selectors("    out[\".kind\"] = 1"), vec!["#.kind"]);
+    // A keyword builds a dict or an object, so it selects both.
     assert_eq!(
         line_selectors("    return Out(kind=\"plain\", status=200)"),
-        vec!["kind", "status"]
+        vec!["kind", ".kind", "status", ".status"]
     );
+    // #18742: a bytes key is not the string key; `r` and `u` prefixes are.
+    assert_eq!(
+        line_selectors("    return {b\"k\": 1, rb'j': 2, r\"m\": 3, u'n': 4}"),
+        vec!["#b:k", "#b:j", "m", "n"]
+    );
+    assert_eq!(line_selectors("    out[b\"k\"] = 1"), vec!["#b:k"]);
+    assert!(line_selectors("    out[f\"k\"] = 1").is_empty());
+    assert!(line_selectors("    return {f\"k\": 1}").is_empty());
     assert_eq!(
         line_selectors("    return {'k': 1, \"j\": x}"),
         vec!["k", "j"]
     );
     assert_eq!(
         line_selectors("    setattr(out, \"kind\", v)"),
-        vec!["kind"]
+        vec![".kind"]
     );
     // Reads, comparisons and plain locals store nothing a result carries.
     assert!(line_selectors("    if out[\"a\"] == 1 and x.y >= 2:").is_empty());
@@ -261,8 +572,9 @@ fn line_selectors_read_stores_keys_and_keywords() {
 fn only_the_whole_local_or_a_changed_selector_is_read() {
     let keys = [
         "Cache-Control".to_string(),
-        "kind".to_string(),
+        ".kind".to_string(),
         "#1".to_string(),
+        "#b:raw".to_string(),
     ];
     let keys = Some(&keys[..]);
     for read in [
@@ -273,6 +585,9 @@ fn only_the_whole_local_or_a_changed_selector_is_read() {
         "assert response.get(\"Cache-Control\") == \"no-store\"",
         "assert response.kind == \"plain\"",
         "assert response[1] == 2",
+        "assert response[b\"raw\"] == 2",
+        "assert response.get(rb'raw') == 2",
+        "assert response[r\"Cache-Control\"] == \"no-store\"",
         "self.assertEqual(response, expected)",
         "self.assertDictEqual(expected, response)",
     ] {
@@ -288,6 +603,12 @@ fn only_the_whole_local_or_a_changed_selector_is_read() {
         // #18730 review: nor is the string key "#1".
         "assert response[\"#1\"] == 2",
         "assert response.get('#1') == 2",
+        // #18742: the attribute `kind` is not the key "kind", nor is the
+        // bytes key b"raw" the string key "raw".
+        "assert response[\"kind\"] == \"plain\"",
+        "assert response.get(\"kind\") == \"plain\"",
+        "assert response[\"raw\"] == 2",
+        "assert response[f\"Cache-Control\"] == \"no-store\"",
         "assert response[key] == 1",
         "assert len(response) == 2",
         "assert response.items() == []",
@@ -468,7 +789,7 @@ fn a_changed_line_selects_only_the_re_valued_selectors() {
             "        return Resp(status=200, body=\"x\" * n, kind=\"plain\")",
             &[],
         ),
-        vec!["kind"]
+        vec!["kind", ".kind"]
     );
     assert_eq!(
         super::changed_line_selectors(
@@ -499,11 +820,11 @@ fn a_nested_key_selects_only_the_key_that_holds_it() -> Result<(), String> {
     );
     assert_eq!(
         line_selectors("    return Resp(meta=Inner(kind=\"x\"), status=1)"),
-        vec!["meta", "status"]
+        vec!["meta", ".meta", "status", ".status"]
     );
     assert_eq!(
         line_selectors("    return Resp(Inner(kind=\"x\"), status=1)"),
-        vec!["status"]
+        vec!["status", ".status"]
     );
     assert_eq!(line_selectors("    out[\"a\"] = {\"b\": 1}"), vec!["a"]);
     assert!(line_selectors("    out[\"a\"][\"b\"] = 1").is_empty());
@@ -537,6 +858,270 @@ fn a_nested_key_selects_only_the_key_that_holds_it() -> Result<(), String> {
         Some(vec!["stable".to_string()])
     );
     Ok(())
+}
+
+fn selectors_in(owner_source: &str, line: usize, old: &str) -> Result<Option<Vec<String>>, String> {
+    let owners = extract_owners(Path::new("src/view.py"), owner_source);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    let text = owner_source
+        .lines()
+        .nth(line - 1)
+        .ok_or("expected the line")?;
+    Ok(changed_result_selectors(
+        Some(owner_source),
+        owner,
+        line,
+        text,
+        Some(old),
+    ))
+}
+
+/// #19801: a key the changed line writes and a later write replaces before
+/// the return never reaches the result; the empty list says so.
+#[test]
+fn a_key_replaced_by_a_later_write_is_not_selected() -> Result<(), String> {
+    let cases: [(&str, usize, &str, Option<Vec<String>>); 7] = [
+        // A later duplicate key in the same display wins.
+        (
+            "class View:\n    def build(self):\n        return {'k': [7, 8], 'k': [1]}\n",
+            3,
+            "        return {'k': [8, 7], 'k': [1]}",
+            Some(vec![]),
+        ),
+        // The last duplicate is the changed one: it reaches the result.
+        (
+            "class View:\n    def build(self):\n        return {'k': [1], 'k': [7, 8]}\n",
+            3,
+            "        return {'k': [1], 'k': [8, 7]}",
+            Some(vec!["k".to_string()]),
+        ),
+        // A duplicate key on a later line of the same display.
+        (
+            "class View:\n    def build(self):\n        return {\n            'k': [7, 8],\n            'j': 1,\n            'k': [1],\n        }\n",
+            4,
+            "            'k': [8, 7],",
+            Some(vec![]),
+        ),
+        // A later plain store into the built name.
+        (
+            "class View:\n    def build(self):\n        r = {'k': [7, 8], 'j': 1}\n        r['k'] = [9]\n        return r\n",
+            3,
+            "        r = {'k': [8, 7], 'j': 1}",
+            Some(vec![]),
+        ),
+        // Integer subscript stores, and a store after the changed branch.
+        (
+            "class View:\n    def build(self, flag):\n        r = {}\n        if flag:\n            r[16] = [7, 8]\n        r[16] = [9]\n        return r\n",
+            5,
+            "            r[16] = [8, 7]",
+            Some(vec![]),
+        ),
+        // A later store whose value reads the name carries the change.
+        (
+            "class View:\n    def build(self):\n        r = {'k': [7, 8]}\n        r['k'] = r['k'] + [9]\n        return r\n",
+            3,
+            "        r = {'k': [8, 7]}",
+            Some(vec!["k".to_string()]),
+        ),
+        // A store into another name replaces nothing.
+        (
+            "class View:\n    def build(self):\n        r = {'k': [7, 8]}\n        other = {}\n        other['k'] = [9]\n        return r\n",
+            3,
+            "        r = {'k': [8, 7]}",
+            Some(vec!["k".to_string()]),
+        ),
+    ];
+    for (source, line, old, expected) in cases {
+        assert_eq!(selectors_in(source, line, old)?, expected, "{source}");
+    }
+    Ok(())
+}
+
+/// #19801: a later store that some path skips does not replace the key: a
+/// sibling branch, a store inside a later branch, a store after an early
+/// return, or a store after the name escapes to an alias.
+#[test]
+fn a_later_store_some_path_skips_does_not_replace_the_key() -> Result<(), String> {
+    let kept = Some(vec!["k".to_string()]);
+    let cases: [(&str, usize, &str); 4] = [
+        (
+            "class View:\n    def build(self, flag):\n        r = {}\n        if flag:\n            r['k'] = [7, 8]\n        else:\n            r['k'] = [9]\n        return r\n",
+            5,
+            "            r['k'] = [8, 7]",
+        ),
+        (
+            "class View:\n    def build(self, flag):\n        r = {'k': [7, 8]}\n        if flag:\n            r['k'] = [9]\n        return r\n",
+            3,
+            "        r = {'k': [8, 7]}",
+        ),
+        (
+            "class View:\n    def build(self, flag):\n        r = {'k': [7, 8]}\n        if flag:\n            return r\n        r['k'] = [9]\n        return r\n",
+            3,
+            "        r = {'k': [8, 7]}",
+        ),
+        (
+            "class View:\n    def build(self):\n        r = {'k': [7, 8]}\n        out = dict(r)\n        r['k'] = [9]\n        return out\n",
+            3,
+            "        r = {'k': [8, 7]}",
+        ),
+    ];
+    for (source, line, old) in cases {
+        assert_eq!(selectors_in(source, line, old)?, kept, "{source}");
+    }
+    Ok(())
+}
+
+/// #19808 review: a later store or use the scan cannot fully read does not
+/// replace the key: a value continued onto later lines, an f-string that
+/// reads the name, a continuation line that uses the name, an assignment
+/// expression that carries the changed value into a duplicate key, and a
+/// `try` or `with` around the changed statement that can skip the store.
+#[test]
+fn a_store_the_scan_cannot_fully_read_does_not_replace_the_key() -> Result<(), String> {
+    let kept = Some(vec!["k".to_string()]);
+    let cases: [(&str, usize, &str); 10] = [
+        (
+            "class View:\n    def build(self):\n        r = {'k': [7, 8]}\n        r['k'] = f\"\"\"\n{r['k']}\n\"\"\"\n        return r\n",
+            3,
+            "        r = {'k': [8, 7]}",
+        ),
+        (
+            "class View:\n    def build(self):\n        r = Box()\n        r.k = [7, 8]\n        r.k = f\"{r.k}\"\n        return r\n",
+            4,
+            "        r.k = [8, 7]",
+        ),
+        (
+            "class View:\n    def build(self):\n        return {\n            'k': (v := [7, 8]),\n            'k': v,\n        }\n",
+            4,
+            "            'k': (v := [8, 7]),",
+        ),
+        (
+            "class View:\n    def build(self):\n        r = {'k': [7, 8]}\n        r['k'] = (\n            r['k'] + [9]\n        )\n        return r\n",
+            3,
+            "        r = {'k': [8, 7]}",
+        ),
+        (
+            "class View:\n    def build(self):\n        r = {'k': [7, 8]}\n        r['k'] = (\n            [9]\n        )\n        return r\n",
+            3,
+            "        r = {'k': [8, 7]}",
+        ),
+        (
+            "class View:\n    def build(self):\n        r = {'k': [7, 8]}\n        r['k'] = f\"{r['k']}\"\n        return r\n",
+            3,
+            "        r = {'k': [8, 7]}",
+        ),
+        (
+            "class View:\n    def build(self):\n        r = {'k': [7, 8]}\n        out = dict(\n            r,\n        )\n        r['k'] = [9]\n        return out\n",
+            3,
+            "        r = {'k': [8, 7]}",
+        ),
+        (
+            "class View:\n    def build(self):\n        return {'k': (v := [7, 8]), 'k': v}\n",
+            3,
+            "        return {'k': (v := [8, 7]), 'k': v}",
+        ),
+        (
+            "class View:\n    def build(self, text):\n        try:\n            r = {'k': [7, 8]}\n            int(text)\n            r['k'] = [9]\n        except ValueError:\n            pass\n        return r\n",
+            4,
+            "            r = {'k': [8, 7]}",
+        ),
+        (
+            "class View:\n    def build(self, text):\n        with suppress(ValueError):\n            r = {'k': [7, 8]}\n            int(text)\n            r['k'] = [9]\n        return r\n",
+            4,
+            "            r = {'k': [8, 7]}",
+        ),
+    ];
+    for (source, line, old) in cases {
+        let expected = if source.contains("r.k") {
+            Some(vec![".k".to_string()])
+        } else {
+            kept.clone()
+        };
+        assert_eq!(selectors_in(source, line, old)?, expected, "{source}");
+    }
+    // Control: a later plain attribute store replaces the attribute.
+    assert_eq!(
+        selectors_in(
+            "class View:\n    def build(self):\n        r = Box()\n        r.k = [7, 8]\n        r.k = [9]\n        return r\n",
+            4,
+            "        r.k = [8, 7]",
+        )?,
+        Some(vec![])
+    );
+    // Controls: a one-line constant f-string and a plain store outside any
+    // `try` still replace the key.
+    for source in [
+        "class View:\n    def build(self):\n        r = {'k': [7, 8]}\n        r['k'] = f\"x\"\n        return r\n",
+        "class View:\n    def build(self, text):\n        if text:\n            r = {'k': [7, 8]}\n            r['k'] = [9]\n            return r\n        return {}\n",
+    ] {
+        let line = if source.contains("if text") { 4 } else { 3 };
+        let old = if source.contains("if text") {
+            "            r = {'k': [8, 7]}"
+        } else {
+            "        r = {'k': [8, 7]}"
+        };
+        assert_eq!(selectors_in(source, line, old)?, Some(vec![]), "{source}");
+    }
+    Ok(())
+}
+
+/// #19808 review, second pass: a walrus-bound value stored back, an inline
+/// exit, and a multi-line string before an enclosing `try` keep the key;
+/// a duplicate key in one display still replaces it inside a `try`.
+#[test]
+fn walrus_stores_inline_exits_and_multiline_strings_keep_the_key() -> Result<(), String> {
+    let kept = Some(vec!["k".to_string()]);
+    let cases: [(&str, usize, &str); 4] = [
+        (
+            "class View:\n    def build(self):\n        r = {'k': (v := [7, 8])}\n        r['k'] = v\n        return r\n",
+            3,
+            "        r = {'k': (v := [8, 7])}",
+        ),
+        (
+            "class View:\n    def build(self, stop):\n        r = {}\n        for item in [0]:\n            r['k'] = [7, 8]\n            if stop: break\n            r['k'] = [9]\n        return r\n",
+            5,
+            "            r['k'] = [8, 7]",
+        ),
+        (
+            "class View:\n    def build(self, stop):\n        r = {}\n        for item in [0]:\n            r['k'] = [7, 8]\n            if stop: continue\n            r['k'] = [9]\n        return r\n",
+            5,
+            "            r['k'] = [8, 7]",
+        ),
+        (
+            "class View:\n    def build(self, text):\n        try:\n            note = \"\"\"\ntext\n\"\"\"\n            r = {'k': [7, 8]}\n            int(text)\n            r['k'] = [9]\n        except ValueError:\n            pass\n        return r\n",
+            7,
+            "            r = {'k': [8, 7]}",
+        ),
+    ];
+    for (source, line, old) in cases {
+        assert_eq!(selectors_in(source, line, old)?, kept, "{source}");
+    }
+    let in_try = "class View:\n    def build(self):\n        try:\n            return {\n                'k': [7, 8],\n                'k': [9],\n            }\n        except ValueError:\n            return {}\n";
+    assert_eq!(
+        selectors_in(in_try, 5, "                'k': [8, 7],")?,
+        Some(vec![])
+    );
+    Ok(())
+}
+
+/// #19801: when every key the changed line writes is replaced, no read of
+/// the local observes the change, not even a whole-result comparison.
+#[test]
+fn no_read_counts_when_every_changed_key_is_replaced() {
+    let none: &[String] = &[];
+    for read in [
+        "assert response['k'] == [9]",
+        "assert response == {'k': [9]}",
+        "self.assertEqual(response, {'k': [9]})",
+    ] {
+        assert!(
+            !oracle_reads_result_local(read, "response", Some(none)),
+            "{read}"
+        );
+    }
 }
 
 /// #19685: a read below a selected key observes the change only through a
@@ -591,7 +1176,13 @@ fn changed_member_paths_follow_dicts_and_keyword_calls() {
         "Status(code=1, text=\"ok\")",
         &mut paths,
     );
-    assert_eq!(paths, vec![super::nested::member_path("status", "code")]);
+    assert_eq!(
+        paths,
+        vec![
+            super::nested::member_path("status", "code"),
+            super::nested::member_path("status", ".code"),
+        ]
+    );
     let mut paths = Vec::new();
     super::nested::push_changed_member_paths(
         "outer",
@@ -652,5 +1243,344 @@ fn an_attribute_store_lists_its_re_valued_keywords() -> Result<(), String> {
         "result",
         Some(&added[..])
     ));
+    Ok(())
+}
+
+/// #18742: an attribute and a string key of the same name are different
+/// selectors, so a store into one neither replaces nor is read through the
+/// other.
+#[test]
+fn attributes_and_string_keys_are_separate_selectors() -> Result<(), String> {
+    let attribute = selectors_in(
+        "class View:\n    def build(self):\n        r = Box()\n        r.k = [7, 8]\n        r['k'] = [9]\n        return r\n",
+        4,
+        "        r.k = [8, 7]",
+    )?;
+    assert_eq!(attribute, Some(vec![".k".to_string()]));
+    let keys = attribute.unwrap_or_default();
+    assert!(oracle_reads_result_local(
+        "assert r.k == [7, 8]",
+        "r",
+        Some(&keys)
+    ));
+    assert!(!oracle_reads_result_local(
+        "assert r['k'] == [9]",
+        "r",
+        Some(&keys)
+    ));
+    let key = selectors_in(
+        "class View:\n    def build(self):\n        r = Box()\n        r['k'] = [7, 8]\n        r.k = [9]\n        return r\n",
+        4,
+        "        r['k'] = [8, 7]",
+    )?;
+    assert_eq!(key, Some(vec!["k".to_string()]));
+    let keys = key.unwrap_or_default();
+    assert!(oracle_reads_result_local(
+        "assert r['k'] == [7, 8]",
+        "r",
+        Some(&keys)
+    ));
+    assert!(!oracle_reads_result_local(
+        "assert r.k == [9]",
+        "r",
+        Some(&keys)
+    ));
+    // A keyword is read either way.
+    let keyword = line_selectors("    return dict(k=[7, 8])");
+    assert!(oracle_reads_result_local(
+        "assert r['k'] == [7, 8]",
+        "r",
+        Some(&keyword)
+    ));
+    assert!(oracle_reads_result_local(
+        "assert r.k == [7, 8]",
+        "r",
+        Some(&keyword)
+    ));
+    Ok(())
+}
+
+/// #18735: list-literal return edits select changed indices only.
+#[test]
+fn list_literal_return_edits_select_changed_indices() -> Result<(), String> {
+    const SOURCE: &str = "class View:\n    def pairs(self):\n        return [10, 7]\n";
+    let owners = extract_owners(Path::new("src/view.py"), SOURCE);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.pairs")
+        .ok_or("expected the pairs owner")?;
+    let line = SOURCE.lines().nth(2).ok_or("expected the return line")?;
+    assert_eq!(
+        changed_result_selectors(Some(SOURCE), owner, 3, line, Some("        return [20, 7]")),
+        Some(vec!["#0".to_string()])
+    );
+    assert_eq!(
+        changed_result_selectors(Some(SOURCE), owner, 3, line, Some("        return [10, 8]")),
+        Some(vec!["#1".to_string()])
+    );
+    // Without the old line (repo mode) every element may be the changed one.
+    assert_eq!(
+        changed_result_selectors(Some(SOURCE), owner, 3, line, None),
+        Some(vec!["#0".to_string(), "#1".to_string()])
+    );
+    assert!(oracle_reads_result_local(
+        "assert response[0] == 10",
+        "response",
+        Some(&["#0".to_string()])
+    ));
+    assert!(!oracle_reads_result_local(
+        "assert response[1] == 7",
+        "response",
+        Some(&["#0".to_string()])
+    ));
+    Ok(())
+}
+
+/// #18735 fail-closed controls for list-index selectors.
+#[test]
+fn list_literal_index_selectors_fail_closed() -> Result<(), String> {
+    const SOURCE: &str = "class View:\n    def pairs(self):\n        return [10, 7]\n";
+    let owners = extract_owners(Path::new("src/view.py"), SOURCE);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.pairs")
+        .ok_or("expected the pairs owner")?;
+    let line = SOURCE.lines().nth(2).ok_or("expected the return line")?;
+    assert_eq!(
+        changed_result_selectors(
+            Some(SOURCE),
+            owner,
+            3,
+            line,
+            Some("        return [10, 7, 8]")
+        ),
+        None
+    );
+    assert_eq!(
+        changed_result_selectors(
+            Some(SOURCE),
+            owner,
+            3,
+            line,
+            Some("        return [*items, 7]")
+        ),
+        None
+    );
+    assert!(line_selectors("    return [{\"k\": 1}]").is_empty());
+    assert!(!oracle_reads_result_local(
+        "assert response[9] == 1",
+        "response",
+        Some(&["#0".to_string()])
+    ));
+    assert_eq!(
+        super::top_level_list_literal_elements("return [10, 7] + [1]"),
+        None
+    );
+    assert_eq!(
+        changed_result_selectors(
+            Some(SOURCE),
+            owner,
+            3,
+            "        return [20, 7,]",
+            Some("        return [10, 7,]")
+        ),
+        Some(vec!["#0".to_string()])
+    );
+    Ok(())
+}
+
+/// #18735: `setattr` attribute names survive nested commas in the first argument.
+#[test]
+fn setattr_selector_uses_depth_zero_comma_scan() {
+    assert_eq!(
+        line_selectors("    setattr(get_obj(x, y), \"attr\", v)"),
+        vec![".attr"]
+    );
+    assert_eq!(
+        line_selectors("    setattr(obj, \"a, b\", v)"),
+        vec![".a, b"]
+    );
+    assert!(line_selectors("    setattr(obj, \"a\"), \"b\", v)").is_empty());
+    assert!(line_selectors("    setattr(obj, \"a\", v, extra)").is_empty());
+    assert_eq!(line_selectors("    setattr(obj, \"a\", v)"), vec![".a"]);
+    assert_eq!(line_selectors("    setattr(obj, \"a\", v,)"), vec![".a"]);
+}
+
+/// The selectors of `out = [20, 7]` to `out = [10, 7]` (line 3) with `after`
+/// as the rest of the method body.
+fn list_local_selectors(after: &str) -> Result<Option<Vec<String>>, String> {
+    let source = format!("class View:\n    def pairs(self, xs):\n        out = [10, 7]\n{after}");
+    let owners = extract_owners(Path::new("src/view.py"), &source);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.pairs")
+        .ok_or("expected the pairs owner")?;
+    Ok(changed_result_selectors(
+        Some(&source),
+        owner,
+        3,
+        "        out = [10, 7]",
+        Some("        out = [20, 7]"),
+    ))
+}
+
+/// #18735 review: an index names the changed element only while the list is
+/// returned as written. Each refused body passes `r[0] == ...` on both
+/// versions under pytest.
+#[test]
+fn list_literal_local_is_indexed_only_when_returned_as_written() -> Result<(), String> {
+    let lambda_source = "class View:\n    def pairs(self, xs):\n        f = lambda: out.reverse()\n        out = [10, 7]\n        f()\n        return out\n";
+    let owners = extract_owners(Path::new("src/view.py"), lambda_source);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.pairs")
+        .ok_or("expected the pairs owner")?;
+    assert!(
+        changed_result_selectors(
+            Some(lambda_source),
+            owner,
+            4,
+            "        out = [10, 7]",
+            Some("        out = [20, 7]"),
+        )
+        .is_none_or(|keys| !keys.iter().any(|known| known == "#0"))
+    );
+    for after in [
+        "        return out\n",
+        "\n        # unchanged below\n        total = len(xs)\n        return out\n",
+        "        out[1] = 1\n        return out\n",
+    ] {
+        assert_eq!(
+            list_local_selectors(after)?,
+            Some(vec!["#0".to_string()]),
+            "{after}"
+        );
+    }
+    assert_eq!(
+        list_local_selectors("        out[0] = 1\n        return out\n")?,
+        Some(Vec::new())
+    );
+    for after in [
+        "        out.reverse()\n        return out\n",
+        "        out.sort()\n        return out\n",
+        "        return sorted(out)\n",
+        "        out.insert(0, 1)\n        return out\n",
+        "        out.pop(0)\n        return out\n",
+        "        del out[0]\n        return out\n",
+        "        return out[1:]\n",
+        "        return out[::-1]\n",
+        "        return [1] + out\n",
+        "        return [1, out]\n",
+        "        return [out[1], out[0]]\n",
+        "        out = [1, 2]\n        return out\n",
+        "        if xs:\n            out = [1, 2]\n        return out\n",
+        "        if xs:\n            return [1, 2]\n        return out\n",
+        "        if xs: return [1, 2]\n        return out\n",
+        "        f = lambda: out.reverse()\n        f()\n        return out\n",
+        "        out[1] = out[0]\n        return out\n",
+        "        out[-2] = 1\n        return out\n",
+        "        other = out\n        other.reverse()\n        return out\n",
+        "        out += xs\n        return out\n",
+        "        self.pairs = out\n",
+        "        if not xs:\n            return out\n        out.reverse()\n        return out\n",
+        "        if not xs: return out\n        return [1, 2]\n",
+        "        if xs == 0:\n            return out\n        return list(reversed(out))\n",
+        "        def g(): return out\n        g().reverse()\n        return out\n",
+        "        try:\n            return out\n        finally:\n            out.reverse()\n",
+        "        if xs: out[0] = 5\n        return out\n",
+        "        if xs:\n            out[0] = 5\n        return out\n",
+        "        note = f\"{out.reverse()}\"\n        return out\n",
+        "        note = f\"{out.__setitem__(0, 1)}\"\n        return out\n",
+        "        def cb(): f\"{out.reverse()}\"\n        cb()\n        return out\n",
+        "        cb = lambda: f\"{out.reverse()}\"\n        cb()\n        return out\n",
+        "        note = f\"{len(out)}\"\n        return out\n",
+    ] {
+        let selectors = list_local_selectors(after)?;
+        assert!(
+            selectors.is_none_or(|selectors| !selectors.iter().any(|known| known == "#0")),
+            "{after}"
+        );
+    }
+    Ok(())
+}
+
+/// #18735 review: a comprehension is one expression, not a one-element list.
+#[test]
+fn list_comprehension_and_overridden_return_name_no_index() -> Result<(), String> {
+    assert_eq!(
+        super::top_level_list_literal_elements("return [x * x for x in xs]"),
+        None
+    );
+    assert_eq!(
+        super::top_level_list_literal_elements("return [sum(x for x in xs), \"a for b\"]"),
+        Some(vec![
+            "sum(x for x in xs)".to_string(),
+            "\"a for b\"".to_string()
+        ])
+    );
+    const SOURCE: &str = "class View:\n    def pairs(self):\n        try:\n            return [10, 7]\n        finally:\n            return [1, 7]\n";
+    let owners = extract_owners(Path::new("src/view.py"), SOURCE);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.pairs")
+        .ok_or("expected the pairs owner")?;
+    assert_eq!(
+        changed_result_selectors(
+            Some(SOURCE),
+            owner,
+            4,
+            "            return [10, 7]",
+            Some("            return [20, 7]")
+        ),
+        None
+    );
+    const ELSE_FINALLY: &str = "class View:\n    def pairs(self, xs):\n        try:\n            pass\n        except ValueError:\n            pass\n        else:\n            return [10, 7]\n        finally:\n            return [1, 7]\n";
+    let owners = extract_owners(Path::new("src/view.py"), ELSE_FINALLY);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.pairs")
+        .ok_or("expected the pairs owner")?;
+    assert_eq!(
+        changed_result_selectors(
+            Some(ELSE_FINALLY),
+            owner,
+            8,
+            "            return [10, 7]",
+            Some("            return [20, 7]")
+        ),
+        None
+    );
+    Ok(())
+}
+
+/// #18735: large owners with plain assignments do not re-scan every later
+/// line. Counted in line scans, so a slow machine cannot turn it red.
+#[test]
+fn thousand_assignment_owner_selector_scan_is_bounded() -> Result<(), String> {
+    let mut source = String::from("class View:\n    def build(self):\n        seed = 1\n");
+    for index in 1..1000 {
+        source.push_str(&format!("        v{index} = v{}\n", index - 1));
+    }
+    source.push_str("        out[\"k\"] = v999\n        return out\n");
+    let owners = extract_owners(Path::new("src/view.py"), &source);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    let before = super::LINE_SCANS.with(std::cell::Cell::get);
+    let _ = changed_result_selectors(
+        Some(&source),
+        owner,
+        3,
+        "        seed = 2",
+        Some("        seed = 1"),
+    );
+    let scans = super::LINE_SCANS.with(std::cell::Cell::get) - before;
+    let lines = source.lines().count();
+    assert!(scans > 0, "the scan must be counted");
+    assert!(
+        scans <= 4 * lines,
+        "{scans} line scans for {lines} owner lines"
+    );
     Ok(())
 }

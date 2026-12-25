@@ -189,6 +189,7 @@ records that distinction.
 | `schemas/ripr/diff.schema.json` | `0.1` | `crates/ripr/src/output/diff_report.rs`; `ripr_diff` report (`ripr diff --json`) |
 | `schemas/ripr/diff-refusal.schema.json` | `0.1` | `crates/ripr/src/cli/commands.rs`; the refusal envelope `ripr diff --json` writes when it cannot produce a report, keyed with the diff report's version |
 | `schemas/ripr/help.schema.json` | `5` | `crates/ripr/src/cli/help_json.rs` (`HELP_JSON_SCHEMA_VERSION`, an integer); command and workflow discovery (`ripr help --json`) |
+| `schemas/ripr/readiness-rehearsal-plan.schema.json` | `1.1` | `xtask/src/readiness_snapshot/model.rs` (`REHEARSAL_PLAN_SCHEMA_VERSION`); plan-only no-publish rehearsal receipt (`cargo xtask readiness-rehearsal --sha <rev> --plan --json`) |
 | `schemas/ripr/rerun.schema.json` | `ripr-targeted-rerun-v1` | `crates/ripr/src/cli/rerun.rs` (`TARGETED_RERUN_SCHEMA_VERSION`); targeted rerun report (`ripr rerun --json`) |
 | `schemas/ripr/rerun-refusal.schema.json` | `ripr-targeted-rerun-v1` | `crates/ripr/src/cli/rerun.rs`; the refusal envelope `ripr rerun --json` writes when it cannot produce a targeted rerun report, keyed with that report's version |
 | `schemas/ripr/agent-brief-refusal.schema.json` | `0.2` | `crates/ripr/src/output/agent_brief.rs`; the refusal envelope `ripr agent brief --json` writes when it cannot produce a brief, keyed with the brief's version |
@@ -964,9 +965,9 @@ document.
 | `unanalyzed_source_languages[]` | Source in languages no adapter reads: `language` and `file_count`. A non-coverage disclosure, never a finding. Omitted when no such source exists. |
 | `preview_language_gaps[]` | Detected preview languages `ripr check` skips until they are enabled: `config_entry` (what `[languages] enabled` accepts) and `detected_language` (the source it analyzes). The two differ for a JavaScript-only workspace, which the `typescript` entry analyzes. Omitted when there is no such gap. |
 | `config_defaults` | The effective configuration: `source_path` (`null` when the built-in defaults apply), `analysis_mode`, `lsp_seam_diagnostics`, `suppressions_path`, `bun_ub_profile_configured`, `bun_ub_test_roots[]`, `bun_ub_bridge_hints` (the bridge-hints path, `null` when the profile is absent). The whole field is `null` when the configuration could not be loaded, so it never claims a default the run did not verify. |
-| `cache` | Always an object in a released document, never `null`: `cache_dir`, `relocated_by_env` (whether `RIPR_CACHE_DIR` relocated it), `size_bytes`, `size_display`, and `artifact_ignore` (whether git ignore rules cover ripr's own artifact root `target/ripr`: `no_artifacts`, `ignored`, `not_checked`, or `unignored` with the exact warning line the human screen prints), and `artifact_tracking` (whether git's index tracks files under `target/ripr`, independent of ignore rules: `untracked`, `not_checked`, or `tracked` with the exact warning line naming `git rm --cached -r -- target/ripr`). `size_bytes` is `0` when the directory does not exist or cannot be read, which is a legitimate state, not a failed measurement. A producer that stopped reporting the cache fails the published schema instead of validating. |
+| `cache` | Always an object in a released document, never `null`: `cache_dir`, `relocated_by_env` (whether `RIPR_CACHE_DIR` relocated it), `size_bytes`, `size_display`, and `artifact_ignore` (whether git ignore rules cover ripr's own artifact root `target/ripr`: `no_artifacts`, `ignored`, `not_checked`, or `unignored` with the exact warning line the human screen prints), and `artifact_tracking` (whether git's index tracks files under `target/ripr`, independent of ignore rules: `untracked`, `not_checked`, or `tracked` with the exact warning line naming `git rm --cached -r -- target/ripr`). `size_bytes` is `0` when the directory does not exist or cannot be read, which is a legitimate state, not a failed measurement. `size_partial: true` appears only when the size walk stopped at its entry budget, so `size_bytes` is a lower bound. A producer that stopped reporting the cache fails the published schema instead of validating. |
 | `test_surfaces[]` | One or more entries per detected language: `language`, `framework` (`null` when no framework marker was confirmed), and `evidence` (the exact `<language>: …` fragment the human screen prints). Perl carries its adapter, runner, and first-command status lines as additional entries. |
-| `perl_preview` | `null` when the marker scan found no Perl project. Otherwise `pm_files`, `pl_files`, `t_files`, `adapter_compiled`, `producer`, `ignored_configured_executable`, `canonical_exporter_on_path`, `exporter` (`state` of `compatible` / `incompatible` / `not_found`, plus `executable` and `version`), `expected_schema`, `test_roots[]`, `frameworks[]`, `runners[]`, and `next_command`. |
+| `perl_preview` | `null` when the marker scan found no Perl project. Otherwise `pm_files`, `pl_files`, `t_files`, `adapter_compiled`, `producer`, `ignored_configured_executable`, `canonical_exporter_on_path`, `exporter` (`state` of `compatible` / `incompatible` / `not_found`, plus `executable` and `version`), `expected_schema`, `test_roots[]`, `frameworks[]`, `runners[]`, and `next_command`. `counts_partial: true` appears only when the file-count walk stopped at its entry budget, so the counts are lower bounds. |
 
 `languages` keeps its own meaning and is **not** the same set as
 `detected_languages`: `languages` is what `ripr.toml` enables, while
@@ -1238,11 +1239,19 @@ text report for coding agents. It is not JSON and carries no `schema_version`;
 its stability contract is the line grammar below. It is a pure projection of
 the same triage selector, candidate-actionable filter and scope-bound drill-in
 commands `--format human` uses, so it adds no verdict, class or ranking. It is
-diff-scoped, refuses `--suppression-policy` like the badge formats,
-and has no legend or repeated disclaimers.
+diff-scoped, and accepts an explicit `--suppression-policy` like the other
+findings-based formats. It has no legend or repeated disclaimers. A no-policy
+run is byte-for-byte unchanged; when a policy is supplied the additive lines
+below follow the header and reconcile original, considered and suppressed
+counts before the body.
 
 ```text
 #ripr agent static-advisory base=BASE findings=N gaps=G [folded_gaps=F] [unconfirmed_gaps=U] [repairable=1] CLASS=COUNT ...
+policy=PATH|original=O|considered=C|suppressed=S [|opt_out=W]
+suppressed=FINDING_ID|selector=SELECTOR
+policy_warning=TEXT
++K more suppressed findings; `--format json` lists all
++K more policy warnings; `--format json` lists all
 CLASS|FILE:LINE|CHANGED EXPRESSION|missing=VALUE|test=tK|id=FINDING_ID
 stages=reach:S,infect:S,propagate:S,observe:S,discriminate:S
 owner=OWNER_NAME
@@ -1254,6 +1263,15 @@ next=COMMAND
 verify=complete|outcome=O|findings=N|exposed=N
 ```
 
+- `policy=` appears only when the caller passed `--suppression-policy`.
+  `original` is the full `findings[]` count; `considered` is how many
+  findings remain visible to triage after policy suppression and owner
+  opt-out withholding; `suppressed` is how many findings the explicit
+  policy matched. `opt_out=W` names owner opt-out withholding that is not
+  also a policy suppression. Up to five `suppressed=` preview lines and
+  three `policy_warning=` lines print; further entries keep exact
+  `+K more …` counts. When every finding is suppressed, the terminal is
+  `stop=all findings are suppressed by policy`, never `done=`.
 - `place=` follows a record's `stages=` row (and its `owner=` line,
   when printed) when the finding has a Python repair route (#17795). A
   card-less routed finding prints a record without `missing=` (#18397), so its
@@ -1949,6 +1967,13 @@ production edit in another (or beside an unanalyzed language) carries none.
 Human output then says `Nothing to check: every changed source file in scope
 is test code (test, bench or example files, inline test modules, or files
 outside a source layout), so ripr examined no production behavior.`
+
+The same kind also carries the detail prefix
+`typescript_conditional_assertion_withheld` (#17987, #18640): a test
+assertion runs only when the process environment allows it (an environment
+`if` or `switch` arm, an assertion after an environment-conditioned `return`
+at any statement depth, or a loop over an empty array literal), so it was
+not credited. The detail names the test file and the condition.
 
 `requested_scope_excluded` (#13894) is the scope note for files the operator
 left out on purpose: `--path`/`--exclude` on `ripr check`, a configured
@@ -3219,6 +3244,9 @@ The evidence-first fields are additive in schema `0.2`:
   `strong_oracle_observes_owner_result_field`. A strong literal comparison
   of a direct read of a plain builtin `@property` owner surfaces `direct`
   with `strong_oracle_observes_property_read` (RIPR-SPEC-0238 Decision 10).
+  A strong literal comparison of an attribute read off a built instance,
+  whose outcome a changed `__init__` store or default flips, surfaces
+  `direct` with `strong_oracle_observes_constructor_store` (RIPR-SPEC-0028).
   A strong exception assertion whose body builds the owner's class surfaces
   `direct` with `strong_oracle_observes_constructor_call` for an `__init__`
   or dataclass `__post_init__` owner that construction runs (#17856).
@@ -3367,6 +3395,15 @@ The evidence-first fields are additive in schema `0.2`:
   The ledger's optional `project_verify` carries
   its cwd, executable and arguments. The legacy `verify_command` retains its original
   directory and confidence. Other runners and opaque commands keep that route.
+  A nested TypeScript or JavaScript package (a `package.json` below the root,
+  the existing `typescript_package_root`, #5439) carries the same shape
+  (#18019): `typescript_preview_card.verify.cwd`,
+  `typescript_repair_packet.verify_cwd` and the gap-ledger `verify_cwd` name
+  that directory while the command stays package-relative, and the human
+  `verify:` lines and Safe next action print `(cd -- <dir> && <command>)`.
+  A root-level package omits the field and its output is unchanged. On
+  Windows the route stays root-relative and no TypeScript `cwd` or
+  `verify_cwd` is emitted, as for Python.
   In raw `ripr check` output, `receipt.command` may still be `null` because the
   renderer does not know where the caller will save before/after check
   snapshots. Raw check cards include `receipt.guidance`, and pilot projections
@@ -3480,6 +3517,9 @@ The evidence-first fields are additive in schema `0.2`:
     strongest related test, expressed relative to `package_root`. Emitted only
     when at least one of `framework_hint` or `runner_hint` is resolved. When
     emitted, `typescript_preview_card.verify.command` reflects the same value.
+    For a package below the root the optional `typescript_preview_card.verify.cwd`
+    and `typescript_repair_packet.verify_cwd` name that package directory
+    (#18019; not emitted on Windows).
     Command forms (RIPR-SPEC-0085 PR 3):
     `<launch> jest --coverage=false <file>`, `<launch> vitest run <file>`, `bun test <file>`,
     `<launch> ava <file>`, `<launch> mocha <file>`, `node --test <file>`, `npm test -- <file>`,
@@ -3771,7 +3811,8 @@ JSON fields:
   `changed_behavior`, optional `related_test`, `oracle_kind`,
   `oracle_strength`, optional `bun_cross_language_grip`, optional
   `missing_discriminator`, `suggested_assertion_shape`, `static_limits`,
-  nullable `verify.command`, `why_not_actionable`, `repair_route`,
+  nullable `verify.command` (with optional `verify.cwd` for a package below
+  the root, #18019), `why_not_actionable`, `repair_route`,
   `repair_packet_ready`, and `limits`. When `repair_packet_ready` is `true`
   the final `limits` entry reads that the card is an advisory summary and the
   complete repair packet is projected separately (#10709); only a card whose
@@ -4060,7 +4101,8 @@ JSON fields:
   `activation_boundary_input_unresolved`, or
   `rust_gated_doctest_unread`, or
   `rust_unowned_literal_reader_unresolved`, or
-  `test_activation_unresolved`.
+  `test_activation_unresolved`, or
+  `rust_computed_arm_input`.
 - `rust_field_match_selector_unresolved`: a plain owner-parameter field selects a changed statement-free tail match. A strong oracle in a directly calling test exists, but the field value at that invocation and whether an assertion observes that invocation's return are unresolved. The match header and unique direct-arm lines may carry this metadata; computed selectors, local bindings, nested matches, guarded arms and ambiguous same-line subjects are excluded. This does not establish an `Option` type, same-invocation proof, coverage, or absence of a test gap. Finding/probe IDs, classes, RIPR stages, missing discriminators and raw class counts are unchanged. The existing typed-limitation contract withholds canonical repair-gap projection and can change repair readiness and derived gate routing; this names uncertainty, not resolved test debt. Inspect the existing call/assertion before adding a test. The optional kind uses the existing wire shape/version; consumers still require their own producer compatibility qualification.
 - `static_limitation` is an additive optional per-finding object emitted only
   when a finding with `static_limit_kind` also carries a complete structured
@@ -4118,6 +4160,12 @@ Enabled example carries `"enabled": true`, `"analyzed": true`, and a
   an enabled adapter, a nonzero count and no non-success `language_runs` entry
 - `category` — always `"preview_language_advisory"` for machine filtering
 - `why` — advisory rationale string (case-specific)
+- `nested_packages` — optional; root-relative Python package directories at a
+  monorepo root when the not-enabled Python advisory names them (#13761)
+- `nested_packages_with_changes` — optional; subset of `nested_packages` that
+  contain a changed sample path
+- `suggested_check_root` — optional; absolute path for `ripr check --root` when
+  exactly one nested package contains the changed files
 
 An empty or absent `preview_languages` array can also mean every enabled
 preview path was withheld. Consult `analysis_scope` for selected partitions and
@@ -4920,6 +4968,7 @@ fixtures/ts_static_limit and fixtures/typescript_mocked_module_limit).
 
 - `python_transitive_reach_unresolved` -- (RIPR-SPEC-0201, additive) A Python test constructs or calls into the owner's class, and a bounded same-class `self.` / `cls.` path may reach the changed method, but the preview adapter does not fully trace that path. Classification stays `no_static_path`; this is a named limitation, not a related-test or coverage claim. The same kind is attached, with classification `static_unknown`, to a changed top-level function whose chain of bare-name callers goes further than the caller walk follows (twelve calls deep, 64 callers) when no test relates to the function or to a followed caller (#18927).
   It is also attached, with `static_unknown`, to a changed method with no related test that another method of its module calls through an attribute of a typed receiver, since ripr does not follow a method's callers; the evidence names that method (#19633).
+  It is also attached, with classification `no_static_path`, to a nested function its enclosing function never calls itself (a closure it returns or passes on as a callback) when a test reaches an enclosing function; the evidence names that function (#17437).
 
 - `rust_assertion_context_unresolved` -- (RIPR-SPEC-0240, additive) Every related `assert_eq!` ripr refused was refused for a limit of its own reading (an unparsed or unplaced file, an unidentified test, a feature `cfg`, a binding that only may rebind the macro). The `reachable_unrevealed` gap is withheld: classification is `static_unknown` with stop reason `gap_evidence_unresolved`; this is a named limitation, not a missing-test, coverage, or repair claim.
 - `rust_log_capture_unresolved` -- (#7133, additive) A changed `log::` record is checked by a related test that installs a capturing logger before calling the owner and asserts exactly on the captured store, against a string literal that carries the record's static template text. `tracing::` events and count or status assertions (`lines.len()`) keep their gap. ripr does not resolve the logger or the format template, so the `weakly_exposed` gap is withheld: classification is `static_unknown` with stop reason `gap_evidence_unresolved`; this is a named limitation, not a missing-test, coverage, or repair claim.
@@ -4977,6 +5026,7 @@ written by earlier versions, retain the summary-based classification.
 - `rust_gated_doctest_unread` -- (RIPR-SPEC-0240, additive, #14935) A Rust `reachable_unrevealed` finding with reach `weak` (no indexed test is seen calling the owner) whose owner's cfg gate requires a custom cfg name on (not a `feature`/target pair or a built-in name such as `unix`), where a runnable fenced doc example in the same doctested library was refused by a gate on that name (a doc-text `cfg_attr` inside the fence that runs the example only with the name on, or an item `cfg` that requires it on) and documents a public production function. The probe may be either side of a one-line replacement. The class becomes `static_unknown` with stop reason `gap_evidence_unresolved`; reach and stages are unchanged, `related_tests` is emptied (the dropped proximity relations are counted in a `proximity_tests_unlinked:` evidence line), and the agent header counts it as a named limit rather than in `gaps=`. Nothing is credited; this is not a coverage claim. The optional kind uses the existing wire shape/version.
 - `rust_unowned_literal_reader_unresolved` -- (RIPR-SPEC-0240, additive, #13843) A Rust `weakly_exposed` or `reachable_unrevealed` finding with reach `weak` whose probe has no owner, whose line no indexed function spans, whose base and head text differ only inside string literals, and whose related tests are all proximity relations (`same_test_file`, a name token). The probe may be either side of a one-line replacement. The class becomes `static_unknown` with stop reason `gap_evidence_unresolved`; reach and stages are unchanged, `related_tests` is emptied (the dropped proximity relations are counted in a `proximity_tests_unlinked:` evidence line), and the agent header counts it as a named limit rather than in `gaps=`. Nothing is credited; this is not a coverage claim. The optional kind uses the existing wire shape/version.
 - `test_activation_unresolved` -- (additive, #19342) Every related Python test that could supply an oracle carries an activation or collection control (a skip or xfail mark, a `conftest.py` `collect_ignore` entry or collection hook, an `addopts` selection), so static evidence does not establish that the test runs. The finding is `static_unknown` with no repair card. These controls were reported as `decorator_indirection` before; owner decorators and route registration edits keep `decorator_indirection`.
+- `rust_computed_arm_input` -- (RIPR-SPEC-0229, additive, #15320) A Rust `weakly_exposed` finding on a changed, unguarded `match` arm whose scrutinee is computed inside the owner from at least one parameter, `self` or local derived from one (a call or method call such as `(a.parse::<u64>(), b.parse::<u64>())` or `(a.next(), b.next())`), whose value reaches the owner's returned result (the owner's tail expression, a `return` operand, a `let` binding later returned, or an arm body that is itself `return ..`), where a contributing related test calls the owner directly with a `strong` oracle whose `assert_eq!`/`assert_ne!` operand is the owner call itself, the arm produces a value (its body holds no `panic!`, `unreachable!`, `todo!`, `unimplemented!`, `exit`/`abort` call, `continue` or `break`), the `match` is not inside a closure, and the diff changes no owner line from the owner's start through the `match` head. Class, stages and missing discriminators are unchanged; the canonical repair gap is withheld and `check` verification keeps refusing. Agent output prints one record and a `stop=` line instead of a gap row. This names the unknown arm selection, not a coverage claim.
 
 Reserved `flow_sink` values:
 
@@ -5595,8 +5645,9 @@ Configured severity maps into SARIF as:
 A finding result uses the same effective severity as human output: a
 configured `warning` on base-side evidence, or on a `weakly_exposed` or
 `reachable_unrevealed` finding whose reach is not established (reach not
-`yes`, or callee-only), emits `level: "note"` and `properties.severity:
-"note"` (#17756). Seam results are unchanged.
+`yes`, or callee-only), or on an `infection_unknown` finding whose reach is not
+`yes` (#18971), emits `level: "note"` and `properties.severity: "note"`
+(#17756). Seam results are unchanged.
 
 SARIF v1 does not emit `level: "error"`. CI blocking is a separate opt-in
 policy decision, not a property of the static SARIF renderer.
@@ -11671,6 +11722,18 @@ the exclusion even when all recommendation lanes are empty. Rust comments in
 the same diff retain their identities. The field is omitted when there are no
 such exclusions and on guidance from older producers.
 
+When the diff includes unsupported source, `analysis_scope.diff_review_file_counts`
+reports the number of changed production
+files admitted to seam extraction and the number of changed files without an
+adapter, grouped by language. Only languages contributing to either measurement
+appear. For example, a diff with one reviewed Rust production file and two
+unsupported Go files reports one reviewed file for Rust and two unsupported files
+for Go. The reviewed count excludes test-only files and immediate callers. The unsupported
+count includes changed test files in those languages. The languages with a positive
+unsupported count must match the exclusion list. RIPR Zero treats a missing or
+inconsistent list with this breakdown as incomplete. Older guidance and ledger-only
+input can omit the breakdown.
+
 The command is a pure renderer. The default path joins existing static seam
 evidence with the changed-line diff, but it reports a scoped review input
 instead of full-repo truth: changed production files plus bounded immediate
@@ -11847,7 +11910,12 @@ Field contract:
   Markdown scope line say so, and the run receipt stays `complete` with a
   `review_guidance_budget_partial` limitation and a non-claim. Baseline diff
   reads a nonzero `budget_stopped_seams` like `unevaluated_seams`. This makes the report useful on large repos without representing the
-  scoped review as full-repo evidence. Gap-ledger rendering emits `scope =
+  scoped review as full-repo evidence. `run_receipt.reusable_cache_identity` is a string only when the
+  tracked files the run read are the `head_sha` commit; otherwise it is `null`
+  and the receipt carries a `worktree_differs_from_head` (uncommitted tracked
+  edit, or a checkout of another commit) or `worktree_head_unverified`
+  limitation and a non-claim, and a `warnings` entry says the guidance is not
+  bound to that commit (#19023). Gap-ledger rendering emits `scope =
   "gap_ledger_artifact"` and `run_status = "artifact_scope"` with `basis =
   "supplied_gap_decision_ledger"`, ledger anchor files, the supplied GapRecord
   count in `classified_seams_considered`, and the
@@ -12064,7 +12132,7 @@ comment metadata, explicit comment mode, and permission context. The producer
 does not post comments, call GitHub, rerun analysis, edit source files,
 generate tests, run mutation testing, or change gate authority. Generated CI
 keeps inline comments disabled by default, writes the plan in opt-in `plan` or
-`inline` mode, and publishes only safe create/update operations in explicit
+`inline` mode, and publishes only safe create/update/resolve operations in explicit
 `inline` mode.
 
 Producer:
@@ -12111,6 +12179,7 @@ JSON shape:
     "planned_update": 1,
     "planned_keep": 0,
     "planned_delete": 0,
+    "planned_resolve": 0,
     "skipped": 2,
     "blocked": 0,
     "safe_to_publish": false
@@ -12171,13 +12240,36 @@ Field contract:
   planned publishing operation satisfies the permission boundary.
 - `operations[]` records publishable operations sourced from `comments[]` and
   stale existing-comment cleanup candidates.
-- `operations[].operation` is `create`, `update`, `keep`, or `delete`.
-- `operations[].source_collection` must be `comments` for publishable
-  operations.
-- `operations[].dedupe_key` is required for `create`, `update`, `keep`, and
-  `delete`.
-- `operations[].placement` is copied from the source `comments[]` item; the
-  plan must not invent placement.
+- `operations[].operation` is `create`, `update`, `keep`, `delete`, or
+  `resolve`. `resolve` (#17596) rewrites an existing RIPR comment that is not
+  outdated and whose gap this run no longer reports: `body` is the one-line
+  note ending `No longer reported.`, `source_collection` is
+  `existing_comments` and `placement.mode` is `resolved_existing`. It is
+  planned only when the guidance `status` is not `incomplete`, no
+  `comments[]`, `summary_only[]` or `suppressed[]` item names the comment's
+  `dedupe_key` or its path, line and side, and the guidance `analysis_scope`
+  lets absence be read as resolved for the comment's file (the baseline
+  delta's rule in its form for a reported gap: `cap_omitted_seams` disclosed
+  as 0, `omitted_by_policy` disclosed, no `static_limited_omitted_seams`,
+  `unevaluated_seams` or `budget_stopped_seams`, the file in
+  `changed_production_files` and neither parser-declined nor absent);
+  otherwise the comment stays a `delete`. A comment already rewritten (`resolved: true` in the
+  existing-comment metadata, set when the comment's last line is the
+  `presentation=resolved-v1` marker) gets a `keep` with the same source
+  collection and placement mode, `body` null and `safe_to_publish` false,
+  unless the guidance lists its key or line again without posting it inline,
+  in which case it is a review-only `delete`.
+- `summary.planned_resolve` counts `resolve` operations. A safe `resolve`
+  makes `summary.safe_to_publish` true in `inline` mode even when
+  `publishable` is 0.
+- `operations[].source_collection` must be `comments` for `create`, `update`
+  and `keep` of a current card, and is `existing_comments` for `delete`,
+  `resolve` and the `keep` of an already rewritten comment.
+- `operations[].dedupe_key` is required for `create`, `update`, `keep`,
+  `delete`, and `resolve`.
+- `operations[].placement` is copied from the source `comments[]` item, or
+  from the existing comment for `delete`, `resolve` and a rewritten `keep`;
+  the plan must not invent placement.
 - `operations[].body` preserves advisory static-evidence language and must not
   claim runtime mutation results.
 - `skipped[]` records capped, summary-only, suppressed, disabled, and
@@ -13052,8 +13144,11 @@ Field contract:
   evaluated, so a nonzero or malformed value adds a gate warning and the status
   is never `pass` when that document is the candidate source. With
   `--gap-ledger` the ledger supplies the candidates and the coverage scope, so
-  the review's budget stop does not apply and is not carried over (only
-  `parser_declined_files` and `absent_changed_files` are). A gate decision without `analysis_scope` (a build before #9301),
+  the review's budget stop applies only to its own candidates. The gate carries
+  `parser_declined_files`, `absent_changed_files`, `excluded_languages` and
+  `diff_review_file_counts` from accompanying diff guidance. These disclosures
+  qualify downstream baseline and Zero reports while the ledger retains its own
+  coverage and candidate counts. A gate decision without `analysis_scope` (a build before #9301),
   or with a malformed one, makes every absent baseline entry `not_evaluated`.
 - `subject` - identity of the evaluation (#5263): `analyzer_version` (the
   writing binary's build identity, the same stamp `check --write-artifact`
@@ -13069,11 +13164,12 @@ Field contract:
   parsed; only the warn-only inputs that no reader parses (`repo_exposure`,
   `sarif_policy`, `agent_verify`, `agent_receipt`) hash a fresh read taken
   at subject-build time. The auto-loaded causal artifacts are outside
-  this block: they are workspace-durable files that self-identify (the
-  canonical-delta artifact carries its own identity fields), not invocation
-  inputs. `labels_sha256` appears when `--labels` strings were supplied on
-  the command line (SHA-256 over the label strings joined with NUL
-  separators); labels supplied through `--labels-json` hash as that file's
+  this block: they are workspace-durable files, not invocation inputs. The
+  canonical delta records the base and head commits it compared, and the
+  gate applies it only when they match this run (#18061); a mismatched file
+  is ignored with a warning. `labels_sha256` appears when `--labels`
+  strings were supplied on the command line (SHA-256 over the label
+  strings joined with NUL separators); labels supplied through `--labels-json` hash as that file's
   entry instead. The `pr_guidance` entry additionally carries
   `producer_subject` only when its document recorded a `run_receipt` with
   resolved, non-empty `base_sha` and `head_sha`; a receipt missing either is
@@ -22094,7 +22190,7 @@ top-level `source_subject`:
 
 - `digest_algorithm`: always `"sha256"`.
 - `corpus` (additive, full Rust inventory only): the analysis-owned
-  `{ "scope": "rust_workspace", "cache_schema_version": "1.253",
+  `{ "scope": "rust_workspace", "cache_schema_version": "1.254",
   "files_content_hash": "<16 lowercase hex digits>" }` from the actual
   classified inventory cache key, including both production and test Rust
   files after the existing generated-file exclusions. Repo-exposure producers
@@ -22641,8 +22737,10 @@ before adopting any proposal.
 
 ## Canonical PR Delta Artifact
 
-`cargo xtask ripr-pr` writes `target/ripr/pr/canonical-delta.json` after it
-materializes one canonical repo-exposure snapshot for each requested revision.
+In the affected workspace, `ripr pr-evidence --canonical-delta` writes
+`target/ripr/pr/canonical-delta.json` from the committed base and head.
+`cargo xtask ripr-pr` writes the same format in the ripr source repository.
+Both compare one canonical repo-exposure snapshot per requested revision.
 The artifact is producer-owned and versioned independently from the check and
 repo-exposure schemas.
 
@@ -22651,8 +22749,8 @@ The top-level contract is:
 ```json
 {
   "schema_version": "0.1",
-  "base": {"revision": "<rev>", "status": "complete", "available": true},
-  "head": {"revision": "<rev>", "status": "complete", "available": true},
+  "base": {"revision": "<rev>", "commit": "<40-hex>", "status": "complete", "available": true},
+  "head": {"revision": "<rev>", "commit": "<40-hex>", "status": "complete", "available": true},
   "coverage": {
     "base_items": 1,
     "head_items": 1,
@@ -22667,6 +22765,28 @@ The top-level contract is:
   "deltas": []
 }
 ```
+
+`base.commit` and `head.commit` are the commits the comparison resolved
+(`<rev>^{commit}`), recorded next to the spelled revisions by both writers,
+`ripr pr-evidence --canonical-delta` and `cargo xtask ripr-pr` (#18061). The file
+outlives the run that wrote it, so every consumer applies it only to the run it
+describes: the gate (`ripr gate check`/`evaluate`) requires both commits to
+match the PR guidance `run_receipt.base_sha` and `head_sha` when that receipt
+is present, `ripr baseline diff` requires them to match the
+`subject.inputs.pr_guidance.producer_subject` its gate decision recorded, and
+`ripr review-comments` requires
+both to match its own resolved `--base` and `--head`. Consumers with no base of
+their own (the gate without a receipt, `baseline diff` without a recorded
+producer subject, the LSP, `ripr agent brief`/`packet`,
+agent seam packets and `ripr pilot`) require `head.commit` to match the
+checkout's `HEAD`. An artifact that records no commit, records other commits,
+or meets a run whose own commit cannot be resolved is ignored with a warning
+naming both identities, and attribution falls back to what it is with no
+artifact; a leftover delta can never relax a gate blocker. The LSP reports an
+ignored artifact as the `causal_projection` component with kind
+`causal_projection_stale`. The head check compares commits only: uncommitted
+edits on top of the recorded head are not detected, and a head-only consumer
+does not detect a delta computed for the same head against another base.
 
 Each `deltas[]` entry is the serialized `CanonicalDelta` from
 `ripr::domain`, with base/head locations, seam ids, and a `match_kind` of
@@ -22903,7 +23023,7 @@ targeted-rerun receipt shape:
     "direct_call_names": ["discounted_total"]
   },
   "cache": {
-    "schema_version": "1.73",
+    "schema_version": "1.74",
     "reuse_state": "reused_file_facts",
     "file_fact_status": "hits_2_misses_0_corrupt_0_store_errors_0",
     "hits": 2,
@@ -22916,7 +23036,7 @@ targeted-rerun receipt shape:
     "recomputation_reasons": ["selected_test_scope_recomputed"],
     "invalidation_status": "not_available",
     "input_fingerprint": {
-      "schema_version": "1.253",
+      "schema_version": "1.254",
       "analyzer_version": "0.11.0+0123456789abcdef0123456789abcdef01234567+languages:rust=1,typescript=1,python=1,perl=0",
       "workspace_root_hash": "…",
       "files_content_hash": "…",

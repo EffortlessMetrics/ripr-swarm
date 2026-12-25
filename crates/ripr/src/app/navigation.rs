@@ -415,9 +415,20 @@ pub(crate) enum RepairRouteRefusal {
     PreviewPacketNotComplete {
         language: String,
         reason: String,
+        /// The observed TypeScript calls skip the changed input.
+        missed_input: bool,
         /// The blocker is a static limit raised from the changed production
         /// code, which no test change clears (#17693).
         production_side_limit: bool,
+        /// The finding reads `static_unknown` with no structured static limit:
+        /// its Next step says whether a test notices the change is not
+        /// established and asks for a hand check, so the line must not ask for
+        /// a new or stronger assertion (#19440).
+        exposure_not_established: bool,
+        /// The finding is `no_static_path` and its own Next step asks for
+        /// inspection of existing test calls first and a new test only when
+        /// none observes the change (#18347).
+        inspect_first: bool,
     },
     /// The finding's file belongs to a language adapter whose findings the
     /// seam inventory behind `ripr repair` cannot bind (#9102). The
@@ -573,24 +584,45 @@ impl RepairRouteRefusal {
                 language,
                 reason,
                 production_side_limit: true,
+                ..
             } => format!(
                 "no repair start offered: ripr has no complete repair packet for this {language} \
                  finding ({reason}); a test change cannot clear that limit, so check the changed \
                  code by hand instead of adding a test (`ripr check --format human-full` prints \
                  the Static limitation guidance)"
             ),
-            Self::PreviewPacketNotComplete { language, reason, .. } if language == "Python" => {
+            Self::PreviewPacketNotComplete {
+                language,
+                reason,
+                inspect_first: true,
+                ..
+            } => format!(
+                "no repair start offered: ripr has no complete repair packet for this \
+                 {language} finding ({reason}); inspect existing test calls as the Next step \
+                 above says; add a test only if none observes this change, then rerun `ripr check`"
+            ),
+            Self::PreviewPacketNotComplete {
+                language,
+                reason,
+                missed_input,
+                exposure_not_established,
+                ..
+            } => {
+                let action = if language == "Python" {
+                    "follow the Safe next action above"
+                } else if *missed_input {
+                    "add the missing input described in the Next step above"
+                } else if *exposure_not_established {
+                    "whether a test notices this change is not established, so check it by hand \
+                     as the Next step above says before adding or strengthening a test"
+                } else {
+                    "add or strengthen the test by hand as the Next step above says"
+                };
                 format!(
                     "no repair start offered: ripr has no complete repair packet for this \
-                     {language} finding ({reason}); follow the Safe next action above, then rerun \
-                     `ripr check`"
+                     {language} finding ({reason}); {action}, then rerun `ripr check`"
                 )
             }
-            Self::PreviewPacketNotComplete { language, reason, .. } => format!(
-                "no repair start offered: ripr has no complete repair packet for this {language} \
-                 finding ({reason}); add or strengthen the test by hand as the Next step above \
-                 says, then rerun `ripr check`"
-            ),
             // #17401: TypeScript, JavaScript and Python can start from a gap
             // (`ripr agent repair --gap-id`), so the Rust-only spot list is
             // not why this finding has no start; say what is missing.

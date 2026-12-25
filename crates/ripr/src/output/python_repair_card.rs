@@ -375,6 +375,16 @@ pub(crate) struct PythonRepairCard {
     pub(crate) limits: Vec<String>,
 }
 
+/// Input the Python analyzer found missing from the related calls. A weak
+/// infection stage alone can also mean that the asserted values are too broad.
+pub(super) fn python_missing_activation_input(finding: &Finding) -> Option<&str> {
+    if finding.language != Some(LanguageId::Python) || finding.class != ExposureClass::WeaklyExposed
+    {
+        return None;
+    }
+    evidence_value(finding, "missing_activation_input: ")
+}
+
 pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> {
     if finding.language != Some(LanguageId::Python) || finding.class != ExposureClass::WeaklyExposed
     {
@@ -426,6 +436,20 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
     let repair_action = evidence_value(finding, "suggested_repair_action: ")
         .unwrap_or("add_or_strengthen_test")
         .to_string();
+    let missing_input = python_missing_activation_input(finding);
+    // For an unentered raise, the first fact names the guard and the second
+    // retains the exception to check after entering it.
+    let assertion_discriminator =
+        if missing_input.is_some() && repair_family == ProbeFamily::ErrorPath {
+            finding
+                .activation
+                .missing_discriminators
+                .get(1)
+                .map(|fact| fact.value.as_str())
+        } else {
+            None
+        }
+        .unwrap_or(&missing_discriminator);
     // Placement already selects the first eligible runnable test. Keep the
     // card's evidence attached to that identity rather than ranking again.
     let related_test = crate::domain::python_suggested_related_test(finding)?;
@@ -433,21 +457,31 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
     // card names that exit beside the test it points at.
     let early_exit = evidence_value(finding, "suggested_test_early_exit: ");
     let mut current_test_evidence = current_test_evidence(related_test);
-    let mut recommended_test_shape = recommended_test_shape(
-        &repair_family,
-        &missing_discriminator,
-        &verify_command,
-        &repair_action,
-    );
+    let mut recommended_test_shape = match missing_input {
+        Some(input) => finding
+            .recommended_next_step
+            .clone()
+            .unwrap_or_else(|| format!("Add a test case with {input}.")),
+        None => recommended_test_shape(
+            &repair_family,
+            &missing_discriminator,
+            &verify_command,
+            &repair_action,
+        ),
+    };
     if let Some(exit) = early_exit {
         current_test_evidence.push_str(&format!(
             "; it always leaves early at {exit}, so its assertions after that line never run"
         ));
         // The test already holds its assertion; what it lacks is a path
-        // that runs it, so the generic strengthening shape is replaced.
-        recommended_test_shape = format!(
-            "Let the existing assertion run: change the condition of the early exit at {exit} or remove that exit, or move the assertion before it, so the test checks `{missing_discriminator}`."
-        );
+        // that runs it, so the generic strengthening shape is replaced. A
+        // missing input keeps its own shape: no observed call enters the
+        // changed branch, so running that assertion would still miss it.
+        if missing_input.is_none() {
+            recommended_test_shape = format!(
+                "Let the existing assertion run: change the condition of the early exit at {exit} or remove that exit, or move the assertion before it, so the test checks `{missing_discriminator}`."
+            );
+        }
     }
 
     Some(PythonRepairCard {
@@ -457,7 +491,7 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
         language: "python".to_string(),
         language_status: "preview".to_string(),
         authority_boundary: "preview_advisory_only".to_string(),
-        repair_action: repair_action.clone(),
+        repair_action,
         changed_owner: gap.owner.clone(),
         changed_behavior: changed_behavior(finding, gap.behavior_kind.as_str()),
         current_test_evidence,
@@ -469,7 +503,7 @@ pub(crate) fn python_repair_card(finding: &Finding) -> Option<PythonRepairCard> 
             &missing_discriminator,
         )
         .unwrap_or_else(|| {
-            suggested_assertion(&repair_family, &missing_discriminator, &verify_command)
+            suggested_assertion(&repair_family, assertion_discriminator, &verify_command)
         }),
         suggested_test_file,
         suggested_test_name,

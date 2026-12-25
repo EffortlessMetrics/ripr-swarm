@@ -236,20 +236,46 @@ may nest eight deep. When the owner-fed side is a count read (`.len()` or
 through a helper inside a block, `if` or `match`
 (`assert_eq!(c.items.len(), { make_bag(20).items.len() })`,
 `assert_eq!(c.items.len(), (if true { make_bag(20).items.len() } else { 0 }))`,
-#19093); the last-assertion boundary is the same as the identically wrapped
-form. A side that is a local the test binds once with a
+#19093). A side that is a local the test binds once with a
 plain `let NAME = ..;` (no `mut`, no pattern, no shadowing) is read as its
 initializer, so `let exp = format!("{:?}", make_bag(20).items);` then
 `assert_eq!(format!("{:?}", c.items), exp)` is judged like the inline form
-(#19658). Only a refusal is added, and only on a
-test's last assertion, because the wrapped operands read as a possible
-rewrite of the binding for any assertion after them, so a later pin earns
-nothing on its own: a wrapper on one side
+(#19658). Only a refusal is added, wherever the assertion sits in the test:
+a later assertion does not lift it, and the wrapped operands do not read as a
+rewrite of the binding for a later pin, because a later argument of a
+formatting or assertion macro (`format!("{:?}", c.items)`), `.as_slice()` and
+a literal index (`c.items[0]`) are reads in rule 3's window (#19658). A
+wrapped comparison a same-file test helper holds (`check(&c)` with
+`fn check(b: &Bag) { assert_eq!(format!("{:?}", b.items), ..) }`) names the
+helper's parameter, which no owner call in the test binds, so it is refused
+unless the other side holds only literals (`vec![21]`, numbers, strings)
+(#19658). An expected side that is another parameter of that helper
+(`fn check(b: &Bag, want: &[u32])`) counts as literals when every free call of
+the helper in the test passes a literal-only argument at that position with
+the same argument count (`check(&c, &[21])`); a non-literal argument, a
+rebinding of the parameter in the helper, or a second body under the helper's
+name keeps the refusal (#20007). A
+wrapper on one side
 only, a different or unreadable format, an operand calling a function through
 a module path (`other::make_bag(20)`, which may not be the helper that runs
 the owner), and every other wrapper (`.first()`, a variable index) keep the plain
 verdict, so a literal such as `format!("{:?}", c.items)` against `"[20]"` is
-still credited. Fail closed (#18003): when one compared
+still credited. The whole-object effect observer credits no comparison whose
+operands the owner cannot have written (#20020): literals, struct literals of
+literals, `vec!`/`format!` around them, an empty std constructor
+(`String::new()`), and field reads of a local the test binds once with a plain
+`let NAME = ..;` to such a value and names nowhere else, so `let other = Bag
+{ items: vec![20] };` then `assert_eq!(format!("{:?}", other.items),
+format!("{:?}", vec![20]))` stays below `exposed`. A call, a method, a path, a
+constant, `self`, a struct-update spread, an inline format capture, an
+annotated or `mut` binding, and a local the test also names elsewhere (a move
+`let d = c;`) keep the plain verdict. The same comparison inside the one
+same-file test helper the test calls is read the same way (#20024): the
+helper's parameters resolve at their call sites, so a parameter every call
+binds to an owner-independent argument (a literal, or a fresh local like
+`other`) reads as that value, and a parameter the helper names outside the
+assertion, a helper with a second body, or a call of a different arity
+keeps the plain verdict. Fail closed (#18003): when one compared
 side is owner-fed and the other side is a binding that is not, the comparison
 refuses and the credit is withheld unless ripr can show that other side
 independent of the owner. The binding is judged by its live `let` and by any
@@ -642,7 +668,7 @@ its deletion. A test whose expected value restates the seeded field
 - Non-public fields (#11870): `classify/field_reach/tests.rs`
   (`a_declared_field_reads_its_own_visibility`,
   `an_undeclared_ambiguous_or_tuple_field_has_no_reach`,
-  `a_test_names_a_field_only_where_its_visibility_reaches`), `seam_inventory.rs`
+  `a_test_names_a_field_only_where_its_visibility_reaches`), `crates/ripr/src/analysis/seam_inventory/tests.rs`
   `a_private_field_write_is_graded_only_when_declared_here_and_read_weakly`
   (declared here and read weakly; struct declared in another file, unread field
   and a same-named second struct are ungraded), and the real-binary
@@ -656,7 +682,7 @@ its deletion. A test whose expected value restates the seeded field
   receiver, a non-direct call through a helper, an alias UFCS path, an
   inferred-type runner, a turbofish call, a method value, a four-hop helper
   chain and a `macro_rules!` body each withhold, for private and plain `pub`
-  fields), and `seam_inventory.rs`
+  fields), and `crates/ripr/src/analysis/seam_inventory/tests.rs`
   `any_other_mention_of_the_owner_name_withholds_a_private_field_seam`, `field_reach/tests.rs`
   `mentions_count_every_use_of_the_name_but_not_its_definition` and
   `a_cancelled_inventory_reports_the_cancellation_from_field_admission`.
@@ -669,7 +695,7 @@ its deletion. A test whose expected value restates the seeded field
   `no_read_beside_an_asserting_neighbour_is_not_a_repair_start`, and the
   verdict corpus `grid-delete-*` cells.
 - Planned: probe extraction unit tests for `=` and `op=` on field paths.
-- Probe boundary (#6676, #6675): `lexical.rs`
+- Probe boundary (#6676, #6675): `crates/ripr/src/analysis/probes/lexical/tests.rs`
   `let_binding_type_annotations_are_not_field_construction` and
   `struct_literal_fields_keep_field_construction_beside_let_bindings` keep a
   `let` binding's `: Type` annotation out of `field_construction` while real
@@ -678,7 +704,7 @@ its deletion. A test whose expected value restates the seeded field
   a colon inside a string or comment (`format!("{:<8}{:>6}\n", ..)`,
   `println!("total: {}", t)`) out of `field_construction`, so a spurious
   field probe cannot turn a credited format-call line into a gap
-  (verdict corpus `lib-pretty-render-shadowed-assert-eq`); `diff.rs`
+  (verdict corpus `lib-pretty-render-shadowed-assert-eq`); `crates/ripr/src/analysis/probes/diff/tests.rs`
   `reordered_replacement_does_not_repeat_the_removed_static_unknown` drops the
   removed side's `static_unknown` for a pure operand reorder only when the
   added side's probe carries the removed text as its `before`.

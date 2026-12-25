@@ -81,35 +81,26 @@ pub(super) fn both_versions_change(
     owner: &FunctionSummary,
     index: &RustIndex,
     owner_file_changed_lines: Option<&[usize]>,
-    owner_old_body: Option<&str>,
+    old_owner: Option<&str>,
 ) -> Option<PointerReturnChange> {
     let integer_names_trusted = super::owner_file_keeps_integer_names(owner, index);
-    let before = probe.before.as_deref();
-    let baseline = before.map(|before| {
-        crate::analysis::test_grip_evidence::both_versions_baseline_owner_body(
-            owner,
-            before,
-            &probe.expression,
-            probe.location.line,
-            owner_old_body,
-            owner_file_changed_lines,
-        )
-    });
-    let baseline_ref = baseline.as_deref();
-    let plain = PointerReturnChange::new_with_baseline(
+    let plain = PointerReturnChange::new(
         owner,
-        before,
+        probe.before.as_deref(),
         &probe.expression,
         integer_names_trusted,
-        baseline_ref,
-    );
+    )
+    .map(|change| change.against_old_owner(old_owner));
     if plain
         .as_ref()
         .is_some_and(PointerReturnChange::folds_both_versions)
     {
         return plain;
     }
+    // #19793: the const reading rewrites the new owner only, so it has no
+    // old version to compare where the diff changes several owner lines.
     owner_file_changed_lines
+        .filter(|_| old_owner.is_none())
         .and_then(|changed_lines| {
             PointerReturnChange::with_module_constants(
                 owner,

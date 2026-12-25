@@ -554,6 +554,31 @@ fn a_tail_if_else_chain_reads_as_guards_and_a_tail() {
     }
 }
 
+#[test]
+fn an_error_payload_must_agree_here_and_differ_in_the_same_reachable_variant() {
+    for (guard, old, input, agrees) in [
+        ("count > 50", "count - 58", 60, true),
+        ("count > 50", "count - 58", 61, false),
+        ("count > 50", "count - 58", 40, false),
+        ("count == 60", "count - 58", 60, false),
+        ("count > 50", "1 + 1", 60, false),
+        ("count > 50", "count.count_ones() - 2", 60, false),
+    ] {
+        let arm = format!("    if {guard} {{ Err(OrderError::TooMany(2)) }} else {{ Ok(count) }}");
+        let owner = format!("fn check(count: u32) -> Result<u32, OrderError> {{\n{arm}\n}}");
+        let before = arm.replace("TooMany(2)", &format!("TooMany({old})"));
+        let change =
+            ClosedChange::selected_err(&owner, "check", 1, &before, "OrderError", "TooMany");
+        assert_eq!(
+            change.is_some_and(
+                |change| change.selected_err_agrees_at("check", &format!("check({input})"))
+            ),
+            agrees,
+            "{guard}, {old}, {input}"
+        );
+    }
+}
+
 /// #19190: the old field line reads through the old `let`, not the new one.
 #[test]
 fn an_old_field_line_reads_through_the_old_let() -> Result<(), String> {
@@ -672,4 +697,79 @@ fn an_overflow_outside_the_parameter_type_is_unread() {
         "    a - b",
     );
     assert!(wide.is_none_or(|change| !change.provably_unpinned("s", "s(1, 2)", "77")));
+}
+
+/// #19572: whole-old-owner proof succeeds for an honest earlier-`let` change.
+#[test]
+fn whole_old_proof_credits_when_prefix_uses_parameters() {
+    let new = "pub fn version(major: u64, minor: u64, patch: u64) -> Version {\n    let j = major + 5;\n    let k = 5;\n    Version {\n        major,\n        minor: k,\n        patch,\n    }\n}\n";
+    let old = "pub fn version(major: u64, minor: u64, patch: u64) -> Version {\n    let j = major + 5;\n    let k = 1;\n    Version {\n        major,\n        minor: k + 1,\n        patch,\n    }\n}\n";
+    let before = "        minor: k + 1";
+    let exact =
+        ClosedChange::read_field_from_old_owner(new, old, "version", 5, before, "minor", "u64");
+    let siblings = [
+        ("major".to_string(), "1".to_string()),
+        ("patch".to_string(), "3".to_string()),
+    ];
+    assert!(
+        exact.is_some(),
+        "expected exact-old field reading for whole-old sibling proof"
+    );
+    if let Some(exact) = exact {
+        assert!(exact.old_siblings_are_call_arguments(
+            new,
+            old,
+            "version",
+            5,
+            "u64",
+            "version(1, 2, 3)",
+            &siblings
+        ));
+    }
+}
+
+/// #19572 / review round 12: a literal-only prefix `let` above `i32::MAX` is
+/// not proof every old `let` provably runs.
+#[test]
+fn whole_old_proof_refuses_a_literal_only_overflow_let() {
+    let new = "pub fn version(major: u64, minor: u64, patch: u64) -> Version {\n    let k = 5;\n    Version {\n        major,\n        minor: k,\n        patch,\n    }\n}\n";
+    let old = "pub fn version(major: u64, minor: u64, patch: u64) -> Version {\n    let k = 3000000000;\n    Version {\n        major,\n        minor: k + 1,\n        patch,\n    }\n}\n";
+    let before = "        minor: k + 1";
+    let mixed = ClosedChange::read_field(new, "version", 4, before, "minor", "u64");
+    let exact =
+        ClosedChange::read_field_from_old_owner(new, old, "version", 4, before, "minor", "u64");
+    let siblings = [
+        ("major".to_string(), "1".to_string()),
+        ("patch".to_string(), "3".to_string()),
+    ];
+    assert!(
+        mixed.is_some() && exact.is_some(),
+        "expected mixed and exact-old field readings"
+    );
+    if let (Some(mixed), Some(exact)) = (mixed, exact) {
+        assert!(mixed.provably_unpinned("version", "version(1, 2, 3)", "2"));
+        assert!(!exact.old_siblings_are_call_arguments(
+            new,
+            old,
+            "version",
+            4,
+            "u64",
+            "version(1, 2, 3)",
+            &siblings
+        ));
+    }
+}
+
+/// #19572 / review round 12: a statement on the function opening-brace line
+/// cannot prove siblings match.
+#[test]
+fn whole_old_proof_refuses_a_statement_on_the_opening_brace_line() {
+    let new = "pub fn version(major: u64, minor: u64, patch: u64) -> Version { let _ = 0;\n    let k = 5;\n    Version {\n        major,\n        minor: k,\n        patch,\n    }\n}\n";
+    let old = "pub fn version(major: u64, minor: u64, patch: u64) -> Version { let _ = 0;\n    let k = 1;\n    Version {\n        major,\n        minor: k + 1,\n        patch,\n    }\n}\n";
+    let before = "        minor: k + 1";
+    assert!(
+        ClosedChange::read_field_from_old_owner(new, old, "version", 4, before, "minor", "u64")
+            .is_none(),
+        "a statement on the opening brace line must not form an exact old-owner reading"
+    );
 }

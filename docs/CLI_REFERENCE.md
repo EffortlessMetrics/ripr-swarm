@@ -97,6 +97,7 @@ reports no runtime outcomes; a real mutation runner confirms later.
 | [`ripr start-here`](#first-pr) | Compatibility alias for first-pr; compose the same start-here bundle. | compatibility |
 | [`ripr completions`](#completions) | Print a tab-completion script for your shell. | public |
 | [`ripr config`](#config) | Show the configuration command surface. | public |
+| [`ripr config show`](#config-show) | Show effective configuration and where language settings come from. | public |
 | [`ripr config validate`](#config) | Validate ripr.toml without running analysis. | public |
 | [`ripr context`](#context) | Print one finding's changed code and related tests for an agent or script. | public |
 | [`ripr continue`](#continue) | After the test edit, check whether it closed the gap. | public |
@@ -132,7 +133,7 @@ reports no runtime outcomes; a real mutation runner confirms later.
 | [`ripr policy waiver-aging`](#policy-waiver-aging) | Project waiver-aging health from the PR evidence ledger. | public |
 | [`ripr pr-comments`](#pr-comments) | Show the PR comments surface. | public |
 | [`ripr pr-comments existing`](#pr-comments-existing) | Turn a pull request's paginated review comments into existing RIPR comment metadata. | public |
-| [`ripr pr-comments plan`](#pr-comments-plan) | Plan create/update/keep/delete operations for PR comments. | public |
+| [`ripr pr-comments plan`](#pr-comments-plan) | Plan create/update/keep/delete/resolve operations for PR comments. | public |
 | [`ripr pr-comments requests`](#pr-comments-requests) | Write the GitHub API requests that publish a safe inline-comment plan. | public |
 | [`ripr pr-comments summary`](#pr-comments-summary) | Write the request that posts or updates the one PR summary comment. | public |
 | [`ripr pr-evidence`](#pr-evidence) | Write the diff-scoped PR evidence packet for one base and head. | public |
@@ -1753,18 +1754,22 @@ Options:
                            Apply a suppressions TOML (same schema as
                            .ripr/suppressions.toml) to the findings-based
                            formats (human, human-full, json, json-compact,
-                           github, missed-txt) and to sarif and
+                           github, missed-txt, agent) and to sarif and
                            sarif-compact. exposure_gap entries select
                            findings by finding_id, by path + function, or by
                            a path glob (with optional static_class
                            narrowing). Suppressed findings stay visible in
                            JSON with suppressed: true and in SARIF with a
                            suppressions entry; per-class summary counts cover
-                           unsuppressed findings only. Relative PATH
-                           resolves against --root; a missing or malformed
-                           policy fails the run. Every other format (agent,
-                           json-terse, badge and repo formats) refuses the
-                           flag as a usage error. Without the flag, sarif,
+                           unsuppressed findings only. `--format agent`
+                           keeps unsuppressed findings in the bounded body
+                           and records the explicit policy on `policy=`,
+                           `suppressed=` and `policy_warning=` lines.
+                           Relative PATH resolves against --root; a missing
+                           or malformed policy fails the run. Every other
+                           format (json-terse, badge and repo formats)
+                           refuses the flag as a usage error. Without the
+                           flag, sarif,
                            sarif-compact, badge-json, badge-shields and the
                            badge-plus formats read [suppressions] path from
                            ripr.toml (default .ripr/suppressions.toml); the
@@ -2017,9 +2022,36 @@ selects: a configured [suppressions] path that does not exist fails, and a
 present manifest (default .ripr/suppressions.toml) must parse.
 Exact-path keys (analysis.production_like_targets, analysis.test_harnesses
 target, languages.*.handwritten_files) must each name a file under the root.
+Use `ripr config show` to inspect the resolved root, active languages, and
+effective settings.
 
 Examples:
   ripr config validate --root PATH
+```
+
+### config-show
+
+`ripr help config show`
+
+```text
+Show effective configuration and where language settings come from.
+
+Usage: ripr config show [--root PATH] [--json]
+
+Options:
+  --root PATH  Workspace root. Defaults to the current directory, then walks up
+               to the enclosing workspace or package, or the git top level;
+               `--root .` pins this directory.
+  --json       Print the effective configuration as JSON.
+
+Read-only inspection of the resolved workspace root, governing ripr.toml (or
+built-in defaults), active languages and whether each is `explicit` or
+`auto-detected`, effective analysis.mode, analysis.include_unchanged_tests, oracles, severity, lsp,
+reports.max_related_tests, and suppressions.path. Exits 0 on valid
+configuration and 2 on invalid configuration or usage errors.
+
+Examples:
+  ripr config show --root PATH
 ```
 
 ### context
@@ -2287,7 +2319,7 @@ Examples:
 ```text
 Diagnose the local ripr setup (workspace, config, toolchains, paths).
 
-Usage: ripr doctor [--root PATH] [--json] [--timings]
+Usage: ripr doctor [--root PATH] [--json] [--timings] [--quiet]
                    [--profile analysis|source-build]
 
 Options:
@@ -2301,6 +2333,8 @@ Options:
                 that changed nothing: timing fields are omitted. The human
                 screen always prints its run-time summary; --timings only
                 affects --json.
+  --quiet       Suppress stderr progress lines (same as RIPR_QUIET=1). Does not
+                change stdout or exit status.
   --profile NAME  Select the doctor profile: analysis (default; checks the
                   installed binary) or source-build (prerequisites for
                   building RIPR from source).
@@ -4040,7 +4074,7 @@ Plan options:
 
 The PR comments plan is a read-only advisory projection over existing
 `ripr review-comments` output and optional existing-comment metadata. It emits
-create/update/keep/delete/skip/blocked operations for a later explicit
+create/update/keep/delete/resolve/skip/blocked operations for a later explicit
 publisher, but it never posts comments, calls GitHub, edits source, generates
 tests, runs mutation testing, changes gate authority, or makes CI blocking by
 default.
@@ -4153,7 +4187,7 @@ Run `ripr help pr-comments` for every pr-comments subcommand.
 `ripr help pr-comments plan`
 
 ```text
-Plan create/update/keep/delete operations for PR comments.
+Plan create/update/keep/delete/resolve operations for PR comments.
 
 Usage:
   ripr pr-comments plan [--root PATH] [--pr-guidance PATH]
@@ -4194,7 +4228,7 @@ Plan options:
 
 The PR comments plan is a read-only advisory projection over existing
 `ripr review-comments` output and optional existing-comment metadata. It emits
-create/update/keep/delete/skip/blocked operations for a later explicit
+create/update/keep/delete/resolve/skip/blocked operations for a later explicit
 publisher, but it never posts comments, calls GitHub, edits source, generates
 tests, runs mutation testing, changes gate authority, or makes CI blocking by
 default.
@@ -4292,7 +4326,8 @@ Run `ripr help pr-comments` for every pr-comments subcommand.
 ```text
 Write the diff-scoped PR evidence packet for one base and head.
 
-Usage: ripr pr-evidence [--base <rev>] [--head <rev>] [--root <path>] [--check]
+Usage: ripr pr-evidence [--base <rev>] [--head <rev>] [--root <path>]
+                        [--check | --canonical-delta]
 
 Options:
   --base <rev>   PR base revision. When omitted, resolved like `ripr check`:
@@ -4302,6 +4337,8 @@ Options:
   --root <path>  Workspace to analyze, inside the repository of the current
                  directory (Git history and outputs stay there). Defaults to
                  the current directory.
+  --canonical-delta  Compare committed base and head snapshots and write only
+                 target/ripr/pr/canonical-delta.json under the selected workspace.
   --check        Verify the existing PR evidence packet is contract-valid.
 
 Outputs:

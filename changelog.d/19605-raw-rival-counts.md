@@ -1,2 +1,2 @@
 <!-- section: Fixed -->
-- A Rust function declared with `r#` and named like a changed function now withholds credit at five more places that count a same-named function, as a plain-spelled one does: a test file's own module, a renaming import, a masked-cast pointer pin, a returned binding, and a tuple-match arm read directly or through a derived value (#19605).
+- The remaining rival-count follow-up treats a raw-declared owner like its plain name for reach and counting: `OwnerCallIdentity` bare scope reads, helper-chain direct callers (by definition id, not name), `macro_rules!` body rivals at returned bindings, test-file rival detection, `LocalModules` scanning, and classifier same-file name counts (#19605).

@@ -39,6 +39,15 @@ def step_block(source: str, name: str) -> str:
     return '\n'.join(lines) + '\n'
 
 
+def bash_file_argv(script: str, directory: str) -> list[str]:
+    """Run a workflow step from a file, as `test_trusted_bundle.script_argv`
+    does. Passing a multi-line step as one `bash -c` argument is re-parsed by
+    the Windows/MSYS command line and loses quoting (#19603)."""
+    path = Path(directory) / 'workflow-step.sh'
+    path.write_bytes(script.encode('utf-8'))  # LF: CRLF breaks bash
+    return ['bash', '--noprofile', '--norc', '-e', path.as_posix()]
+
+
 def execute(script: str, values: dict[str, str]) -> tuple[int, str, str]:
     if shutil.which('bash') is None:
         raise RuntimeError('Bash is required for executed workflow controls')
@@ -50,9 +59,10 @@ def execute(script: str, values: dict[str, str]) -> tuple[int, str, str]:
                'LANG': 'C.UTF-8', 'GITHUB_OUTPUT': str(output),
                'GITHUB_STEP_SUMMARY': str(summary)}
         env.update(values)
-        done = subprocess.run(['bash', '--noprofile', '--norc', '-e', '-c', script],
-                              cwd=root, env=env, text=True, capture_output=True,
-                              timeout=10, check=False)
+        with tempfile.TemporaryDirectory(prefix='ripr-sync-step-') as steps:
+            done = subprocess.run(bash_file_argv(script, steps),
+                                  cwd=root, env=env, text=True, capture_output=True,
+                                  timeout=10, check=False)
         text = summary.read_text() if summary.exists() else ''
         text += output.read_text() if output.exists() else ''
         return done.returncode, text, done.stdout + done.stderr
@@ -724,9 +734,10 @@ class DocsGateBaseTests(unittest.TestCase):
     def execute_gate(self, **overrides):
         self.outputs.unlink(missing_ok=True)
         script = step_block(WORKFLOW.read_text(), 'Freeze docs qualification identities')
-        return subprocess.run(['bash', '--noprofile', '--norc', '-e', '-c', script],
-                              cwd=self.root, env={**self.env, **overrides}, text=True,
-                              capture_output=True, timeout=10)
+        with tempfile.TemporaryDirectory(prefix='ripr-sync-step-') as steps:
+            return subprocess.run(bash_file_argv(script, steps),
+                                  cwd=self.root, env={**self.env, **overrides}, text=True,
+                                  capture_output=True, timeout=10)
 
     def test_stale_main_does_not_select_inherited_rust_changes(self):
         result = self.execute_gate()

@@ -94,21 +94,14 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # The same exact build compiler and components as the shards' pinned setup
-      # action, installed with rustup directly so this manual lane adds no
-      # setup to the repository's owned-build inventory and never edits the same
-      # pin count as an unrelated PR (#17611). It exports the same environment
-      # that action does (the cache action hashes CARGO_* and RUST* variables).
-      - name: Install Rust 1.100.0
+      # The same exact build compiler and components as the shards, installed
+      # through the reviewed pinned setup action so this lane's compiler setup
+      # stays visible to the owned-build inventory (#18716).
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.100.0
+          components: llvm-tools-preview
         id: rust_toolchain
-        run: |
-          echo "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" >> "$GITHUB_ENV"
-          cd -- "$RUNNER_TEMP"
-          rustup toolchain install 1.100.0 --component llvm-tools-preview --profile minimal --no-self-update
-          rustup default 1.100.0
-          [ -n "${CARGO_INCREMENTAL+set}" ] || echo CARGO_INCREMENTAL=0 >> "$GITHUB_ENV"
-          [ -n "${CARGO_TERM_COLOR+set}" ] || echo CARGO_TERM_COLOR=always >> "$GITHUB_ENV"
-          echo name=1.100.0 >> "$GITHUB_OUTPUT"
 
       # Exact-version check, and pins RUSTUP_TOOLCHAIN for every later step.
       - name: Verify hosted Rust toolchain
@@ -137,6 +130,17 @@ jobs:
           cargo fetch --locked --manifest-path fixtures/owner_return_pin_fallible_literal/input/Cargo.toml
           cargo fetch --locked --manifest-path fixtures/owner_return_pin_json_real_literal/input/Cargo.toml
           cargo fetch --locked --manifest-path crates/ripr/tests/fixtures/proptest_singleton/input/Cargo.toml
+
+      # #20129: the `other` leg links one `ripr` copy into each integration test
+      # binary, and on runner image 20261214 that build filled the runner disk
+      # (linker SIGBUS, "No space left on device", the runner agent losing its
+      # log). Remove the same unused preinstalled SDKs as the test shards
+      # (#19809). It only adds disk; a failed removal only warns.
+      - name: Free runner disk for the test build
+        run: |
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL || echo "::warning::could not remove every unused preinstalled SDK (#20129)"
+          df -h /
 
       # The same bounded swap recipe as rust-test-shards.yml (#12719): the `ripr`
       # lib test build peaks near the runner's 16 GB.

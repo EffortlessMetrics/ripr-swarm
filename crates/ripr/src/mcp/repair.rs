@@ -19,21 +19,30 @@ use super::gaps::{GapItem, RepairFixSite};
 use super::workspace::{
     AttemptFailure, RECOVERY_REPAIR_TOO_LARGE, WorkspaceSession, bounded_document,
 };
+use crate::app::diff_source::{DiffSourceRequest, select_live_diff_source};
 use crate::app::repair_attempt::{
     AttemptTerminalReceipt, RepairAttemptInventoryEntry, RepairAttemptState,
     find_manifest_artifact_by_role, find_terminal_artifact_by_role, inventory_repair_attempts_from,
     load_attempt_terminal_receipt, repair_attempt_baseline_reading, repair_attempt_head_reading,
     repair_attempt_state_label,
 };
+use crate::app::{FindingNavigation, GapRepairRoute};
+use crate::domain::ReceiptId;
 use crate::output::agent_receipt::AgentReceiptReading;
 use crate::output::receipt_lifecycle::receipt_lifecycle_state_from_receipt_value;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::Path;
+use std::sync::Arc;
 
 #[cfg(test)]
 #[path = "repair_freshness_tests.rs"]
 mod freshness_tests;
+
+#[cfg(test)]
+pub(super) fn receipt_id_for_test_wire(wire: impl AsRef<str>) -> Result<ReceiptId, String> {
+    ReceiptId::parse(wire.as_ref()).map_err(|error| error.to_string())
+}
 
 pub(crate) const REPAIR_PACKET_SCHEMA_VERSION: &str = "ripr-mcp-repair-packet-v1";
 pub(crate) const REPAIR_ATTEMPT_SCHEMA_VERSION: &str = "ripr-mcp-repair-attempt-v1";
@@ -41,6 +50,42 @@ pub(crate) const RECEIPT_STATUS_SCHEMA_VERSION: &str = "ripr-mcp-receipt-status-
 
 pub(crate) const REPAIR_ATTEMPT_TEMPLATE: &str = "ripr://repair-attempt/{attempt_id}";
 pub(crate) const RECEIPT_TEMPLATE: &str = "ripr://receipt/{receipt_id}";
+
+/// Durable repair read target: attempt document vs receipt status (#4808).
+pub(crate) enum RepairDurableReadId<'a> {
+    Attempt(&'a str),
+    Receipt(&'a ReceiptId),
+}
+
+/// Owned durable read handle for blocking workers (#4808).
+#[derive(Clone)]
+pub(crate) enum OwnedRepairDurableRead {
+    Attempt(String),
+    Receipt(ReceiptId),
+}
+
+impl OwnedRepairDurableRead {
+    pub(crate) fn from_read_id(target: RepairDurableReadId<'_>) -> Self {
+        match target {
+            RepairDurableReadId::Attempt(id) => Self::Attempt(id.to_string()),
+            RepairDurableReadId::Receipt(id) => Self::Receipt(id.clone()),
+        }
+    }
+
+    pub(crate) fn as_read_id(&self) -> RepairDurableReadId<'_> {
+        match self {
+            Self::Attempt(id) => RepairDurableReadId::Attempt(id.as_str()),
+            Self::Receipt(id) => RepairDurableReadId::Receipt(id),
+        }
+    }
+
+    pub(crate) fn storage_key(&self) -> &str {
+        match self {
+            Self::Attempt(id) => id.as_str(),
+            Self::Receipt(id) => id.as_str(),
+        }
+    }
+}
 
 /// Typed failure codes this slice adds to the shared wire vocabulary. The
 /// reserved codes from slice B stay owned by their states; unknown attempt
@@ -93,7 +138,7 @@ pub(crate) fn repair_attempt_resource_id(uri: &str) -> Option<&str> {
 /// Extract the receipt id from a `ripr://receipt/{receipt_id}` URI. Receipt
 /// ids are attempt-bound: one retained receipt per durable attempt identity.
 /// One trailing slash is normalized away (#9895, `trim_one_trailing_slash`).
-pub(crate) fn receipt_resource_id(uri: &str) -> Option<&str> {
+pub(crate) fn receipt_resource_wire(uri: &str) -> Option<&str> {
     uri.strip_prefix("ripr://receipt/")
         .map(super::gaps::trim_one_trailing_slash)
         .filter(|id| !id.is_empty() && !id.contains('/'))
@@ -247,7 +292,7 @@ fn durable_command_routes(
         return (routes, limitations);
     };
     let path = root.join(&artifact.path);
-    let Ok(bytes) = std::fs::read(&path) else {
+    let Ok(bytes) = crate::bounded_input::read_repository_file_bytes(&path) else {
         limitations.push(format!(
             "the retained packet {} could not be read; command routes stay unprojected",
             artifact.path
@@ -458,7 +503,7 @@ fn durable_attempt_document(
     document
 }
 
-fn unknown_attempt(attempt_id: &str, root_present: bool) -> AttemptFailure {
+pub(crate) fn unknown_attempt_identity(attempt_id: &str, root_present: bool) -> AttemptFailure {
     let (detail, recovery) = if root_present {
         (
             format!(
@@ -1161,6 +1206,65 @@ fn refusal_next(
     next
 }
 
+fn cli_gap_repair_next(route: &GapRepairRoute) -> Value {
+    json!({
+        "kind": "run_cli_repair",
+        "reason": super::repair_admission::SEAM_NOT_FOUND,
+        "detail": "no MCP seam transaction was created; run the separate gap-bound CLI before phase from the repository root. The CLI rechecks the live workspace before starting an attempt",
+        "cli_repair_route": {
+            "command": FindingNavigation::legacy().gap_repair_command(route),
+            "run_from": "the repository root",
+            "gap_id": route.gap_id,
+            "base": route.base,
+            "phase": "before",
+        },
+        "mcp": { "tool": "ripr_get_gap", "arguments": { "canonical_id": route.gap_id } },
+        "after_editing_tests": Value::Null,
+    })
+}
+
+fn cli_gap_repair_route(
+    root: &Path,
+    snapshot: &super::workspace::Snapshot,
+    item: &GapItem,
+) -> Option<GapRepairRoute> {
+    if item.repair_readiness.ineligibility != Some(super::repair_admission::SEAM_NOT_FOUND) {
+        return None;
+    }
+    let output = snapshot.gap_repair_output.as_ref()?;
+    let finding = output.findings.iter().find(|finding| {
+        finding.id == item.finding_id && finding.language == Some(crate::domain::LanguageId::Python)
+    })?;
+    let config = &snapshot.card_producers.as_ref()?.config;
+    let revisions = output.analyzed_revisions.as_ref()?;
+    let head_commit = revisions.head_commit.as_ref()?;
+    let base_commit = revisions.base_commit.as_ref()?;
+    if select_live_diff_source(
+        root,
+        DiffSourceRequest::Default,
+        Some(crate::app::default_cli_git_timeout()),
+    )
+    .is_working_tree()
+    {
+        return None;
+    }
+    let route = crate::app::task_first::gap_bound_route(output, config, finding)
+        .ok()
+        .flatten()?;
+    if route.gap_id != item.canonical_id
+        || !route.uncommitted_files.is_empty()
+        || crate::edit_cage::exact_git_top_level_above(root).is_some()
+        || crate::agent::artifact::current_git_head(root).ok().as_ref() != Some(head_commit)
+        || crate::agent::artifact::resolve_commit_rev(root, &route.base)
+            .ok()
+            .as_ref()
+            != Some(base_commit)
+    {
+        return None;
+    }
+    Some(route)
+}
+
 /// The seam a ready item's durable attempt would be filed under. Fail closed
 /// (#15244): an item that cannot be mapped to a seam refuses instead of
 /// creating a session attempt that might be a rival the store would have
@@ -1194,13 +1298,13 @@ fn item_seam_id(
 }
 
 /// What a store-aware prepare must read from the workspace, taken from the
-/// session under its lock: the consumed-source custody check (#15240) and the
-/// durable attempt store. Reading it ([`Self::read`]) hashes source files and
+/// session under its lock: source custody, the durable attempt store, or an
+/// advisory CLI gap route. Reading it ([`Self::read`]) hashes source files and
 /// runs git and the filesystem inventory, so the server runs it on a blocking
 /// worker without holding the session lock (#15244).
 pub(crate) struct DurableLookup {
     /// The admitted snapshot, shared so custody can be read off the lock.
-    snapshot: std::sync::Arc<super::workspace::Snapshot>,
+    snapshot: Arc<super::workspace::Snapshot>,
     canonical_id: String,
     /// `None` when the item is not repair-ready in the admitted snapshot, so
     /// no durable attempt can bear on the outcome.
@@ -1221,6 +1325,8 @@ impl DurableLookup {
             snapshot_id: self.snapshot.snapshot_id.clone(),
             reading,
             custody_notes,
+            cli_gap_route: cli_gap_repair_route(root, &self.snapshot, item)
+                .map(|route| (self.snapshot, route)),
         })
     }
 }
@@ -1234,6 +1340,7 @@ pub(crate) struct DurableCheck {
     /// What [`prepare_custody`] could not establish for this snapshot's item;
     /// produced only by [`DurableLookup::read`] after custody passed.
     custody_notes: Vec<String>,
+    cli_gap_route: Option<(Arc<super::workspace::Snapshot>, GapRepairRoute)>,
 }
 
 enum DurableReading {
@@ -1464,6 +1571,7 @@ impl WorkspaceSession {
                         DurableReading::NotNeeded
                     },
                     custody_notes,
+                    cli_gap_route: None,
                 })
             }
             None => None,
@@ -1511,7 +1619,7 @@ impl WorkspaceSession {
             None
         };
         Ok(DurableLookup {
-            snapshot: std::sync::Arc::clone(snapshot),
+            snapshot: Arc::clone(snapshot),
             canonical_id: canonical_id.to_string(),
             seam_id,
         })
@@ -1563,18 +1671,23 @@ impl WorkspaceSession {
         if !readiness.ready {
             let reason = readiness.ineligibility.unwrap_or("repair_not_established");
             let finding_guidance = super::gaps::finding_guidance(item);
-            let next = refusal_next(
-                reason,
-                item.evidence_core
-                    .get("class")
-                    .and_then(Value::as_str)
-                    .unwrap_or(""),
-                &item.canonical_id,
-                item.stub_route.as_ref(),
-                item.stub_seam_id.as_deref(),
-                item.terminal_static_limit().as_ref(),
-            );
-            let mut next = next;
+            let cli_gap_route = durable
+                .as_ref()
+                .and_then(|check| check.cli_gap_route.as_ref())
+                .filter(|(captured, _)| Arc::ptr_eq(captured, snapshot))
+                .map(|(_, route)| route);
+            let mut next = if let Some(route) = cli_gap_route {
+                cli_gap_repair_next(route)
+            } else {
+                refusal_next(
+                    reason,
+                    item.class(),
+                    &item.canonical_id,
+                    item.stub_route.as_ref(),
+                    item.stub_seam_id.as_deref(),
+                    item.terminal_static_limit().as_ref(),
+                )
+            };
             // A seam held only by an uncommitted inline test target: a refresh
             // of the same tree reproduces the refusal, so the step is the
             // commit the CLI names, not an edit-and-recheck loop.
@@ -1603,7 +1716,9 @@ impl WorkspaceSession {
                 "attempt": Value::Null,
                 "finding_guidance": finding_guidance,
                 "next": next,
-                "recovery": if terminal {
+                "recovery": if cli_gap_route.is_some() {
+                    "use next.cli_repair_route outside MCP; it starts the gap-bound CLI flow, not an MCP transaction"
+                } else if terminal {
                     "the producer named a typed static limit on this finding and ripr_prepare_repair does not override it; calling it again or refreshing on unchanged input changes nothing. Read `next.static_limit` and ripr_get_top_limitation instead of retrying"
                 } else if reason.starts_with("seam_") {
                     "the shared repair gate refused this seam and ripr_prepare_repair does not override it; calling it again or re-running ripr_refresh on an unchanged tree changes nothing. See `next` for the one route to take"
@@ -1927,7 +2042,7 @@ impl WorkspaceSession {
             .with_data(json!({ "current_snapshot_id": current })));
         }
         let Some(root) = root else {
-            return Err(unknown_attempt(attempt_id, false));
+            return Err(unknown_attempt_identity(attempt_id, false));
         };
         let manifest = load_durable_attempt(root, attempt_id)?;
         bounded_document(
@@ -1941,10 +2056,11 @@ impl WorkspaceSession {
     /// latest-file convention and without executing anything.
     pub(crate) fn receipt_status_document(
         &self,
-        receipt_id: &str,
+        receipt_id: &ReceiptId,
         root: Option<&Path>,
         root_identity: Option<&str>,
     ) -> Result<Value, AttemptFailure> {
+        let receipt_id = receipt_id.as_str();
         if self.in_flight {
             return Err(AttemptFailure::new(
                 super::workspace::CODE_ANALYSIS_IN_FLIGHT,
@@ -1988,7 +2104,7 @@ impl WorkspaceSession {
             .with_data(json!({ "current_snapshot_id": current })));
         }
         let Some(root) = root else {
-            return Err(unknown_attempt(receipt_id, false));
+            return Err(unknown_attempt_identity(receipt_id, false));
         };
         let manifest = load_durable_attempt(root, receipt_id)?;
         bounded_document(

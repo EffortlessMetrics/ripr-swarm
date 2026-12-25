@@ -308,6 +308,7 @@ fn empty_environment() -> DoctorEnvironment {
                 cache_dir: "target/ripr/cache".to_string(),
                 relocated_by_env: false,
                 size_bytes: 0,
+                size_partial: false,
                 size_display: "0 B".to_string(),
                 artifact_ignore: output::doctor::DoctorArtifactIgnore::Ignored,
                 artifact_tracking: output::doctor::DoctorArtifactTracking::Untracked,
@@ -317,6 +318,8 @@ fn empty_environment() -> DoctorEnvironment {
             segments: Vec::new(),
         },
         preview_enablement: None,
+        unanalyzed_partial: false,
+        cache_partial: false,
     }
 }
 
@@ -863,6 +866,7 @@ fn cargo_toml_failure_suppresses_check() {
 fn perl_preview_with_exporter_on_path(on_path: bool) -> output::doctor::DoctorPerlPreview {
     output::doctor::DoctorPerlPreview {
         pm_files: 1,
+        counts_partial: false,
         pl_files: 0,
         t_files: 0,
         adapter_compiled: true,
@@ -946,6 +950,7 @@ fn compact_discloses_ignored_perl_executable() {
     let mut environment = empty_environment();
     environment.facts.perl_preview = Some(output::doctor::DoctorPerlPreview {
         pm_files: 1,
+        counts_partial: false,
         pl_files: 0,
         t_files: 0,
         adapter_compiled: false,
@@ -999,6 +1004,7 @@ fn compact_perl_executable_disclosure_cannot_forge_lines() {
     let mut environment = empty_environment();
     environment.facts.perl_preview = Some(output::doctor::DoctorPerlPreview {
         pm_files: 1,
+        counts_partial: false,
         pl_files: 0,
         t_files: 0,
         adapter_compiled: false,
@@ -1300,6 +1306,7 @@ fn compact_ordinary_path_with_enablement_tip_fits_one_screen() {
     environment.facts.unanalyzed_source_languages = vec![unanalyzed_entry("Go", 3)];
     environment.facts.perl_preview = Some(output::doctor::DoctorPerlPreview {
         pm_files: 1,
+        counts_partial: false,
         pl_files: 0,
         t_files: 0,
         adapter_compiled: false,
@@ -2172,6 +2179,151 @@ fn first_check_note_without_tracked_artifacts_has_no_untrack_clause() -> Result<
     Ok(())
 }
 
+fn init_artifact_ignore_repo(root: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
+    let empty_excludes = root.join("empty-excludes");
+    std::fs::write(&empty_excludes, "").map_err(|error| error.to_string())?;
+    for args in [
+        ["init", "-q"].as_slice(),
+        [
+            "config",
+            "core.excludesFile",
+            empty_excludes.to_str().ok_or("non-utf8 excludes path")?,
+        ]
+        .as_slice(),
+        ["config", "user.email", "ripr@example.invalid"].as_slice(),
+        ["config", "user.name", "ripr tests"].as_slice(),
+    ] {
+        crate::git::run_git(root, args).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// #12100: relocated in-repository cache bases join the first-`check` ignore
+/// verdict; Cargo projects stay silent for the default tree before the first
+/// write while still warning on relocated bases; bases outside the repo stay
+/// out of scope.
+#[test]
+fn first_check_ignore_verdict_covers_relocated_cache_and_cargo_silence() -> Result<(), String> {
+    use output::doctor::DoctorArtifactIgnore;
+
+    let root = unique_command_test_dir("first-check-relocated-verdict");
+    init_artifact_ignore_repo(&root)?;
+    let relocated_roots = analysis::ripr_artifact_roots(&root, &root.join(".ripr-cache"), None);
+    let DoctorArtifactIgnore::Unignored { warning } =
+        artifact_ignore_verdict(&root, &relocated_roots)
+    else {
+        return Err("expected a pre-emptive warning for relocated layers".to_string());
+    };
+    assert!(warning.contains("will write artifacts under"), "{warning}");
+    assert!(warning.contains(".ripr-cache"), "{warning}");
+    assert!(
+        !warning.contains("/target/ripr/"),
+        "default root must not be named in the pre-emptive warning: {warning}"
+    );
+    let advice_lines = warning
+        .split_once("Add these lines to .gitignore:\n")
+        .map(|(_, lines)| lines.to_string())
+        .or_else(|| {
+            warning
+                .split_once("Add this line to .gitignore: ")
+                .map(|(_, line)| line.to_string())
+        })
+        .ok_or("missing gitignore advice")?;
+    assert!(
+        !advice_lines.contains(", /"),
+        "comma-joined patterns are not pasteable: {advice_lines}"
+    );
+    assert!(
+        advice_lines.contains(".ripr-cache"),
+        "entries must name only relocated roots: {advice_lines}"
+    );
+    assert!(
+        !advice_lines.contains("/target/ripr/"),
+        "entries must not name the default root: {advice_lines}"
+    );
+
+    std::fs::write(root.join(".gitignore"), "/.ripr-cache/\n")
+        .map_err(|error| error.to_string())?;
+    assert_eq!(
+        artifact_ignore_verdict(&root, &relocated_roots),
+        DoctorArtifactIgnore::Ignored
+    );
+
+    let outside = std::env::temp_dir().join(format!(
+        "ripr-first-check-outside-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0)
+    ));
+    let outside_roots = analysis::ripr_artifact_roots(&root, &outside, None);
+    assert_eq!(outside_roots, vec![PathBuf::from("target").join("ripr")]);
+    assert_eq!(
+        artifact_ignore_verdict(&root, &outside_roots),
+        DoctorArtifactIgnore::NoArtifacts
+    );
+
+    let cargo_root = unique_command_test_dir("first-check-cargo-silent");
+    init_artifact_ignore_repo(&cargo_root)?;
+    std::fs::write(
+        cargo_root.join("Cargo.toml"),
+        "[package]\nname = \"x\"\nversion = \"0.0.0\"\n",
+    )
+    .map_err(|error| error.to_string())?;
+    let cargo_roots =
+        analysis::ripr_artifact_roots(&cargo_root, &cargo_root.join("target/ripr/cache"), None);
+    assert_eq!(
+        artifact_ignore_verdict(&cargo_root, &cargo_roots),
+        DoctorArtifactIgnore::NoArtifacts
+    );
+
+    let cargo_reloc = unique_command_test_dir("first-check-cargo-relocated");
+    init_artifact_ignore_repo(&cargo_reloc)?;
+    std::fs::write(
+        cargo_reloc.join("Cargo.toml"),
+        "[package]\nname = \"y\"\nversion = \"0.0.0\"\n",
+    )
+    .map_err(|error| error.to_string())?;
+    let cargo_reloc_roots =
+        analysis::ripr_artifact_roots(&cargo_reloc, &cargo_reloc.join(".ripr-cache"), None);
+    let DoctorArtifactIgnore::Unignored { warning } =
+        artifact_ignore_verdict(&cargo_reloc, &cargo_reloc_roots)
+    else {
+        return Err("cargo project must still warn on relocated bases".to_string());
+    };
+    assert!(
+        warning.contains(".ripr-cache"),
+        "relocated entries must be named: {warning}"
+    );
+    assert!(
+        !warning.contains("/target/ripr/"),
+        "cargo first-run silence for default root: {warning}"
+    );
+
+    let both = unique_command_test_dir("first-check-covered-default");
+    init_artifact_ignore_repo(&both)?;
+    std::fs::write(both.join(".gitignore"), "/target/ripr/\n")
+        .map_err(|error| error.to_string())?;
+    let both_roots = analysis::ripr_artifact_roots(&both, &both.join(".ripr-cache"), None);
+    let DoctorArtifactIgnore::Unignored { warning } = artifact_ignore_verdict(&both, &both_roots)
+    else {
+        return Err("relocated roots must still warn when default is covered".to_string());
+    };
+    assert!(warning.contains(".ripr-cache"), "{warning}");
+    assert!(
+        !warning.contains("/target/ripr/"),
+        "covered default must not reappear in the note: {warning}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&cargo_root);
+    let _ = std::fs::remove_dir_all(&cargo_reloc);
+    let _ = std::fs::remove_dir_all(&both);
+    Ok(())
+}
+
 /// #12432 control matrix for the clause builder itself: only a positive
 /// `Tracked` probe adds the cure; `Untracked` and `NotChecked` keep the
 /// entry advice without claiming a fact the probe did not establish.
@@ -2185,7 +2337,7 @@ fn note_cure_clause_follows_the_tracking_verdict() -> Result<(), String> {
             Path::new("."),
         ),
         format!(
-            "{warning} These files are already tracked by git, so adding the line alone \
+            "{warning}\n\nThese files are already tracked by git, so adding the line alone \
                  will not remove them; untrack them with: git --literal-pathspecs rm \
                  --cached -r -- target"
         )
@@ -2256,8 +2408,7 @@ fn preemptive_artifact_ignore_needs_no_chore_for_the_self_ignoring_default_root(
         DoctorArtifactIgnore::Ignored
     );
     std::fs::remove_dir_all(root.join("target")).map_err(|error| error.to_string())?;
-    // A Cargo project keeps the historical first-run silence: Rust
-    // behavior is unchanged.
+    // A Cargo project keeps first-run silence for the default tree only.
     std::fs::write(
         root.join("Cargo.toml"),
         "[package]\nname = \"x\"\nversion = \"0.0.0\"\n",
@@ -2267,21 +2418,79 @@ fn preemptive_artifact_ignore_needs_no_chore_for_the_self_ignoring_default_root(
         preemptive_artifact_ignore(&root, &default_artifact_roots(&root)),
         DoctorArtifactIgnore::NoArtifacts
     );
+    // Relocated bases still warn inside a Cargo project (#12100).
+    let cargo_relocated = analysis::ripr_artifact_roots(&root, &root.join(".ripr-cache"), None);
+    match preemptive_artifact_ignore(&root, &cargo_relocated) {
+        DoctorArtifactIgnore::Unignored { warning } => {
+            assert!(warning.contains("will write artifacts under"), "{warning}");
+            assert!(warning.contains(".ripr-cache"), "{warning}");
+            assert!(!warning.contains("/target/ripr/"), "{warning}");
+            assert!(
+                warning.contains("Add these lines to .gitignore:"),
+                "multiple relocated layers need line-per-pattern advice: {warning}"
+            );
+        }
+        other => return Err(format!("expected Unignored, got {other:?}")),
+    }
     // A relocated in-repository base is not self-ignoring, so the
     // pre-emptive arm still warns for it, naming only that root.
     std::fs::remove_file(root.join("Cargo.toml")).map_err(|error| error.to_string())?;
     let relocated = analysis::ripr_artifact_roots(&root, &root.join(".ripr-cache"), None);
-    match preemptive_artifact_ignore(&root, &relocated) {
-        DoctorArtifactIgnore::Unignored { warning } => {
-            assert!(warning.contains("will write artifacts under"), "{warning}");
-            assert!(warning.contains("/.ripr-cache/"), "{warning}");
-            assert!(!warning.contains("/target/ripr/"), "{warning}");
-        }
+    let warned = match preemptive_artifact_ignore(&root, &relocated) {
+        DoctorArtifactIgnore::Unignored { warning } => warning,
         other => return Err(format!("expected Unignored, got {other:?}")),
+    };
+    assert!(warned.contains("will write artifacts under"), "{warned}");
+    assert!(warned.contains("/.ripr-cache/"), "{warned}");
+    assert!(!warned.contains("/target/ripr/"), "{warned}");
+    assert!(
+        warned.contains("Add these lines to .gitignore:"),
+        "{warned}"
+    );
+    let paste = warned
+        .split_once("Add these lines to .gitignore:\n")
+        .ok_or("missing multi-line advice")?
+        .1;
+    assert!(
+        !paste.contains(", /"),
+        "comma-joined patterns are not pasteable: {paste}"
+    );
+    let lines: Vec<String> = paste
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(ToOwned::to_owned)
+        .collect();
+    assert!(
+        lines.len() > 1,
+        "relocated cache layers must each get a line: {paste}"
+    );
+    let mut gitignore = String::new();
+    for line in &lines {
+        gitignore.push_str(line);
+        gitignore.push('\n');
+    }
+    std::fs::write(root.join(".gitignore"), gitignore).map_err(|error| error.to_string())?;
+    for line in &lines {
+        let relative = line.trim_start_matches('/').trim_end_matches('/');
+        let probe_path = root.join(relative).join(".gitkeep");
+        std::fs::create_dir_all(probe_path.parent().ok_or("missing parent")?)
+            .map_err(|error| error.to_string())?;
+        std::fs::write(&probe_path, "").map_err(|error| error.to_string())?;
+        let probe = format!("{relative}/.gitkeep");
+        let check = crate::git::run_git_output_with_deadline(
+            &root,
+            &["check-ignore", "--no-index", "-q", "--", probe.as_str()],
+            Some(std::time::Duration::from_secs(5)),
+        )
+        .map_err(|error| error.to_string())?;
+        assert_eq!(
+            check.status.code(),
+            Some(0),
+            "advised line {line} must ignore {relative}: {check:?}"
+        );
     }
     // A covering entry silences it.
-    std::fs::write(root.join(".gitignore"), "/.ripr-cache/\n")
-        .map_err(|error| error.to_string())?;
+    // (already written from the pasteable advice above)
     assert_eq!(
         preemptive_artifact_ignore(&root, &relocated),
         DoctorArtifactIgnore::Ignored
@@ -3554,6 +3763,74 @@ fn perl_framework_ignores_the_order_test_files_are_listed() -> Result<(), String
     Ok(())
 }
 
+/// Plant a FIFO at `path` and prove it is one, so a test cannot pass on a
+/// fixture that silently fell back to a regular file or nothing.
+#[cfg(unix)]
+fn plant_fifo(path: &std::path::Path) -> Result<(), String> {
+    use std::os::unix::fs::FileTypeExt;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|err| format!("mkdir: {err}"))?;
+    }
+    nix::unistd::mkfifo(path, nix::sys::stat::Mode::S_IRWXU)
+        .map_err(|err| format!("mkfifo {} failed: {err}", path.display()))?;
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_fifo() => Ok(()),
+        other => Err(format!("{} is not a FIFO: {other:?}", path.display())),
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn perl_detect_perl_framework_skips_fifo_at_t_dot_t() -> Result<(), String> {
+    // #18897: a FIFO at `t/*.t` blocked `read_to_string` forever in doctor.
+    let more = "use Test::More;\nok(1);\ndone_testing;\n";
+    let root = unique_command_test_dir("perl-framework-fifo-t");
+    std::fs::create_dir_all(root.join("lib/Acme")).map_err(|err| format!("mkdir: {err}"))?;
+    std::fs::write(root.join("lib/Acme/Calc.pm"), "package Acme::Calc;\n1;\n")
+        .map_err(|err| format!("write Calc.pm: {err}"))?;
+    std::fs::create_dir_all(root.join("t")).map_err(|err| format!("mkdir: {err}"))?;
+    plant_fifo(&root.join("t/x.t"))?;
+    std::fs::write(root.join("t/real.t"), more).map_err(|err| format!("write real.t: {err}"))?;
+    assert_eq!(detect_perl_framework(&root), "Test::More");
+    std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+    Ok(())
+}
+
+#[test]
+#[cfg(unix)]
+fn perl_detect_perl_frameworks_skips_fifo_in_t_and_t2() -> Result<(), String> {
+    // #18897: FIFOs at `t/*.t` and `t2/*.t` must not block framework detection.
+    let root = unique_command_test_dir("perl-frameworks-fifo");
+    std::fs::create_dir_all(root.join("lib/Acme")).map_err(|err| format!("mkdir: {err}"))?;
+    std::fs::write(root.join("lib/Acme/Calc.pm"), "package Acme::Calc;\n1;\n")
+        .map_err(|err| format!("write Calc.pm: {err}"))?;
+    for dir in ["t", "t2"] {
+        std::fs::create_dir_all(root.join(dir)).map_err(|err| format!("mkdir {dir}: {err}"))?;
+        plant_fifo(&root.join(dir).join("x.t"))?;
+    }
+    std::fs::write(
+        root.join("t/real.t"),
+        "use Test::More;\nok(1);\ndone_testing;\n",
+    )
+    .map_err(|err| format!("write t/real.t: {err}"))?;
+    std::fs::write(
+        root.join("t2/other.t"),
+        "use Test2::V0;\nok(1);\ndone_testing;\n",
+    )
+    .map_err(|err| format!("write t2/other.t: {err}"))?;
+    let frameworks = detect_perl_frameworks(&root);
+    assert!(
+        frameworks.contains(&"Test::More"),
+        "expected Test::More in {frameworks:?}"
+    );
+    assert!(
+        frameworks.contains(&"Test2::V0"),
+        "expected Test2::V0 in {frameworks:?}"
+    );
+    std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+    Ok(())
+}
+
 #[test]
 #[cfg(unix)]
 fn perl_walks_do_not_follow_directory_symlink_loops() -> Result<(), String> {
@@ -3586,6 +3863,64 @@ fn perl_walks_do_not_follow_directory_symlink_loops() -> Result<(), String> {
     assert!(perl_project_detected(&root));
     assert_eq!(count_perl_files(&root).pm, 1);
     assert_eq!(dir_size_bytes(&root), size_before + 3);
+    std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+    Ok(())
+}
+
+#[test]
+fn cache_size_stops_at_entry_budget_and_marks_partial() -> Result<(), String> {
+    let root = unique_command_test_dir("cache-size-budget");
+    std::fs::create_dir_all(root.join("sub")).map_err(|err| format!("mkdir: {err}"))?;
+    for index in 0..6 {
+        std::fs::write(root.join(format!("f{index}.bin")), "x")
+            .map_err(|err| format!("write: {err}"))?;
+    }
+    let (complete, complete_partial) = dir_size_bytes_bounded(&root, 100);
+    assert_eq!(complete, 6);
+    assert!(!complete_partial);
+    let (capped, capped_partial) = dir_size_bytes_bounded(&root, 3);
+    assert!(capped_partial);
+    assert!(capped <= 3);
+    std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+    Ok(())
+}
+
+#[test]
+fn unanalyzed_scan_stops_at_entry_budget_and_marks_partial() -> Result<(), String> {
+    let root = unique_command_test_dir("unanalyzed-budget");
+    std::fs::create_dir_all(&root).map_err(|err| format!("mkdir: {err}"))?;
+    for index in 0..6 {
+        std::fs::write(root.join(format!("M{index}.go")), "package main\n")
+            .map_err(|err| format!("write: {err}"))?;
+    }
+    let (complete, complete_partial) =
+        crate::analysis::workspace_unanalyzed_source_languages_bounded(&root, 100);
+    assert!(!complete_partial, "{complete:?}");
+    assert!(
+        complete.iter().map(|(_, n)| n).sum::<usize>() == 6,
+        "{complete:?}"
+    );
+    let (_, capped_partial) =
+        crate::analysis::workspace_unanalyzed_source_languages_bounded(&root, 3);
+    assert!(capped_partial);
+    std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
+    Ok(())
+}
+
+#[test]
+fn perl_file_count_stops_at_entry_budget_and_marks_partial() -> Result<(), String> {
+    let root = unique_command_test_dir("perl-budget");
+    std::fs::create_dir_all(&root).map_err(|err| format!("mkdir: {err}"))?;
+    for index in 0..6 {
+        std::fs::write(root.join(format!("M{index}.pm")), "1;\n")
+            .map_err(|err| format!("write: {err}"))?;
+    }
+    let complete = count_perl_files_with_budget(&root, 100);
+    assert_eq!(complete.pm, 6);
+    assert!(!complete.partial);
+    let capped = count_perl_files_with_budget(&root, 3);
+    assert!(capped.partial);
+    assert!(capped.pm <= 3);
     std::fs::remove_dir_all(&root).map_err(|err| format!("remove root: {err}"))?;
     Ok(())
 }
@@ -3791,6 +4126,7 @@ fn compact_screen_discloses_refused_perl_exporter() {
     let mut environment = empty_environment();
     environment.facts.perl_preview = Some(output::doctor::DoctorPerlPreview {
         pm_files: 1,
+        counts_partial: false,
         pl_files: 0,
         t_files: 0,
         adapter_compiled: false,
@@ -4635,7 +4971,15 @@ fn doctor_rejects_positional_arguments_by_naming_the_condition() {
 /// The report must not run against a path named after a flag.
 #[test]
 fn doctor_reports_a_missing_root_value_when_a_known_flag_follows() {
-    for flag in ["--json", "--timings", "--profile", "--root", "--help", "-h"] {
+    for flag in [
+        "--json",
+        "--timings",
+        "--quiet",
+        "--profile",
+        "--root",
+        "--help",
+        "-h",
+    ] {
         assert_eq!(
             doctor(&args(&["--root", flag])),
             Err(CommandError::Failure(
@@ -4904,14 +5248,16 @@ fn doctor_json_and_tool_failures_return_errors() -> Result<(), String> {
         .map_err(|err| format!("write invalid config: {err}"))?;
     // #5102: the JSON report was rendered, so failed checks are a
     // Decision (3), not could-not-complete (2).
+    let mut progress = ProgressRun::new(None, AnalysisProgressScope::Repo);
     assert_eq!(
         doctor_json(
             &dir,
             output::doctor::DoctorProfile::Analysis,
-            &detect_languages(&dir),
+            &detect_languages_with_outcome(&dir),
             std::time::Instant::now(),
             std::time::Duration::ZERO,
             false,
+            &mut progress,
         ),
         Err(CommandError::Decision("doctor found issues".to_string()))
     );
@@ -5699,6 +6045,139 @@ fn refused_output_location_replaces_the_cache_lines_with_a_failure() {
     assert!(
         text.contains("- Cache check skipped: the default output location is refused"),
         "{text}"
+    );
+}
+
+/// #16387: `--quiet` is accepted alongside `--json` and alone, matching `pilot`.
+/// Acceptance means the flag parses and doctor runs; a findings decision
+/// (exit 3) on the scratch root is a completed run, not a refusal (#17168
+/// review: do not depend on the checkout's own health).
+#[test]
+fn doctor_quiet_flag_is_accepted_with_and_without_json() -> Result<(), String> {
+    let dir = unique_command_test_dir("doctor-quiet-flag");
+    std::fs::create_dir_all(&dir).map_err(|err| format!("create temp dir: {err}"))?;
+    let root_arg = dir.to_string_lossy().into_owned();
+    let accepted = |result: Result<(), CommandError>| match result {
+        Ok(()) => Ok(()),
+        Err(error) if error.message() == "doctor found issues" => Ok(()),
+        Err(error) => Err(error.message().to_string()),
+    };
+    let human = accepted(doctor(&args(&["--quiet", "--root", &root_arg])));
+    let json = accepted(doctor(&args(&["--json", "--quiet", "--root", &root_arg])));
+    let _ = std::fs::remove_dir_all(&dir);
+    human?;
+    json
+}
+
+/// #16387: when language detection hits its entry budget, both the human
+/// screen and the JSON report disclose "language detection partial" as an
+/// advisory without failing the report.
+#[test]
+fn doctor_partial_language_detection_discloses_in_human_and_json() -> Result<(), String> {
+    let complete = LanguageDetectionOutcome {
+        languages: vec![LanguageId::Rust],
+        partial: false,
+        entries_visited: 12,
+        entry_budget: 25_000,
+    };
+    assert!(language_detection_partial_advisory(&complete).is_none());
+
+    let partial = LanguageDetectionOutcome {
+        languages: vec![LanguageId::Rust],
+        partial: true,
+        entries_visited: 25_000,
+        entry_budget: 25_000,
+    };
+    let advisory = language_detection_partial_advisory(&partial)
+        .ok_or("partial outcome must emit an advisory")?;
+    assert!(
+        advisory.contains("language detection partial"),
+        "advisory must name partial disclosure: {advisory}"
+    );
+
+    let mut report = passing_report();
+    report.add_advisory_check(LANGUAGE_DETECTION_PARTIAL_CHECK, advisory);
+    assert_eq!(report.status, output::doctor::DoctorStatus::Pass);
+
+    let human = render_screen(&report, &empty_environment(), false, true).join("\n");
+    assert!(
+        human.contains("~ language detection partial:"),
+        "human screen must render partial disclosure advisory: {human}"
+    );
+
+    let json = report.render_json_stable()?;
+    assert!(
+        json.contains("language detection partial"),
+        "JSON report must carry partial disclosure advisory: {json}"
+    );
+    Ok(())
+}
+
+/// #17168 review: a capped unanalyzed-source walk makes its counts lower
+/// bounds. Both human screens must say so, distinctly from the
+/// language-marker advisory, and a complete walk adds no such line.
+#[test]
+fn human_screens_disclose_a_partial_unanalyzed_source_scan() -> Result<(), String> {
+    let mut environment = empty_environment();
+    environment.unanalyzed_partial = true;
+    let advisories = bounded_scan_advisories(&environment);
+    let (name, advisory) = advisories
+        .iter()
+        .find(|(name, _)| *name == UNANALYZED_SCAN_PARTIAL_CHECK)
+        .ok_or("a partial unanalyzed scan must emit its advisory")?;
+    let mut report = passing_report();
+    report.add_advisory_check(name, advisory.clone());
+    for verbose in [false, true] {
+        let human = render_screen(&report, &environment, verbose, true).join("\n");
+        assert!(
+            human.contains("~ unanalyzed-source scan partial:"),
+            "verbose={verbose}: the counts must be marked as lower bounds: {human}"
+        );
+        assert!(
+            !human.contains("language detection partial"),
+            "verbose={verbose}: the two partial scans stay distinct: {human}"
+        );
+    }
+
+    let complete = empty_environment();
+    assert!(bounded_scan_advisories(&complete).is_empty());
+    let human = render_screen(&passing_report(), &complete, false, true).join("\n");
+    assert!(!human.contains("unanalyzed-source scan partial"), "{human}");
+    Ok(())
+}
+
+/// #16387: a cancelled token interrupts `doctor` promptly with `Interrupted`
+/// (exit code 130) instead of running through the rest of the workspace walk.
+#[test]
+fn doctor_aborts_promptly_when_cancellation_token_is_cancelled() -> Result<(), String> {
+    use crate::analysis::cancellation::{AnalysisAbortKind, AnalysisCancellationToken, with_token};
+
+    let token = AnalysisCancellationToken::new();
+    token.cancel(AnalysisAbortKind::Cancelled);
+    let result = with_token(&token, || doctor(&args(&["--quiet", "--root", "."])));
+    match result {
+        Err(CommandError::Interrupted(message)) => {
+            assert!(
+                message.contains("doctor interrupted"),
+                "unexpected message: {message}"
+            );
+            Ok(())
+        }
+        other => Err(format!("expected CommandError::Interrupted, got {other:?}")),
+    }
+}
+
+/// #16387: `doctor` progress suppression follows the shared `pilot` policy:
+/// `--quiet` silences progress, and non-quiet human runs wire the stderr sink.
+#[test]
+fn doctor_progress_sink_honors_quiet_flag() {
+    assert!(
+        doctor_progress_sink(true, false).is_none(),
+        "--quiet must suppress human progress sink"
+    );
+    assert!(
+        doctor_progress_sink(true, true).is_none(),
+        "--quiet must suppress json progress sink"
     );
 }
 

@@ -868,8 +868,9 @@ fn precommit_policy_remaining(
 /// went red twice on 2026-10-17 because renderer wording changed without
 /// re-blessing the fixtures that print it. Running `goldens check` on every
 /// precommit is too slow (minutes), so it runs only when the diff against
-/// `origin/main` touches output-surface code or a fixture expectation. A
-/// dependency-preparation gap is reported as such, never as a pass.
+/// `origin/main` touches output-surface code, production analysis source
+/// (#19956) or a fixture expectation. A dependency-preparation gap is reported
+/// as such, never as a pass.
 fn precommit_goldens_for_output_changes() -> Result<(), String> {
     let mut changed = changed_files_vs_base(Path::new("."))?;
     changed.extend(git_changed_files(Path::new("."), "HEAD")?);
@@ -15520,10 +15521,15 @@ fn check_rust_source_role_authority() -> Result<(), String> {
     /// authority may be consumed only by this inventoried set; new consumers
     /// extend the inventory here with a reason so role consumers stay
     /// reviewable.
-    const IS_TEST_FILE_CONSUMERS: [&str; 15] = [
+    const IS_TEST_FILE_CONSUMERS: [&str; 16] = [
         "crates/ripr/src/analysis/classify/owner_shape.rs",
         "crates/ripr/src/analysis/test_grip_evidence.rs",
         "crates/ripr/src/analysis/test_grip_evidence/related_tests/context.rs",
+        // #14508: a crate-relative direct-owner alias in an integration-test
+        // file names the test crate's own modules, never the library's; the
+        // layout authority stays `is_test_file` and the module decides no
+        // role of its own.
+        "crates/ripr/src/analysis/test_grip_evidence/related_tests.rs",
         "crates/ripr/src/analysis/source_role_corpus.rs",
         "crates/ripr/src/analysis/mod.rs",
         "crates/ripr/src/analysis/language/rust/mod.rs",
@@ -23452,8 +23458,12 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
     if path.starts_with("fixtures/")
         && (path.ends_with(".ts")
             || path.ends_with(".tsx")
+            || path.ends_with(".mts")
+            || path.ends_with(".cts")
             || path.ends_with(".js")
             || path.ends_with(".jsx")
+            || path.ends_with(".mjs")
+            || path.ends_with(".cjs")
             || path.ends_with(".py"))
     {
         return Some(
@@ -23547,6 +23557,8 @@ fn is_process_policy_candidate(path: &str) -> bool {
 
 fn is_network_policy_candidate(path: &str) -> bool {
     path.ends_with(".rs")
+        // #15786: Node CommonJS surfaces (.cjs) hold real transports too.
+        || path.ends_with(".cjs")
         || path.ends_with(".ts")
         || path.ends_with(".tsx")
         || path.ends_with(".py")
@@ -23621,6 +23633,11 @@ fn network_policy_patterns() -> Vec<String> {
         concat!("url", "open"),
         concat!("import so", "cket"),
         concat!("http.", "client"),
+        // Node core transports (#15786): the http/https module request API
+        // and raw tls/net sockets were invisible to the gate.
+        concat!("http.", "request("),
+        concat!("tls.", "connect("),
+        concat!("net.", "connect("),
     ]
     .iter()
     .map(|value| value.to_string())

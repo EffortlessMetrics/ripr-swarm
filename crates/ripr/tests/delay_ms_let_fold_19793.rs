@@ -190,3 +190,34 @@ fn mutable_reassigned_local_does_not_read_same_value_at_zero() -> Result<(), Str
     assert!(!reads_same_value(finding), "{finding:?}");
     Ok(())
 }
+
+const AFTER_CONST: &str = "const BASE_MS: u64 = 100;
+
+pub fn delay_ms(n: u64) -> u64 {
+    let offset = 6400;
+    (BASE_MS + offset + n).min(5100)
+}
+";
+
+const PATCH_CONST: &str = "diff --git a/src/lib.rs b/src/lib.rs
+index 0000000..1111111 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,6 +1,6 @@
+ const BASE_MS: u64 = 100;
+\x20
+ pub fn delay_ms(n: u64) -> u64 {
+-    let offset = 5000;
+-    BASE_MS + offset + n
++    let offset = 6400;
++    (BASE_MS + offset + n).min(5100)
+ }
+";
+
+#[test]
+fn the_const_spelling_of_the_two_line_change_is_not_exposed_at_zero() -> Result<(), String> {
+    let findings = check_with_patch(AFTER_CONST, PATCH_CONST, TEST_AT_ZERO, 5)?;
+    let finding = return_tail(&findings)?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}

@@ -640,7 +640,7 @@ fn select_output_format(
 /// badge, or repo formats" wording left out.
 fn suppression_policy_format_refusal(format: OutputFormat) -> String {
     format!(
-        "--suppression-policy applies to the findings-based check formats (human, human-full, json, json-compact, github, missed-txt) and to sarif and sarif-compact; \
+        "--suppression-policy applies to the findings-based check formats (human, human-full, json, json-compact, github, missed-txt, agent) and to sarif and sarif-compact; \
          --format {} does not apply it. Drop the flag, or pick one of those formats",
         format.primary_cli_name()
     )
@@ -854,10 +854,7 @@ pub(super) fn machine_refusal_document(
 /// `repo_scope_oversized` document, and every other failure gets the typed
 /// refusal (#14499 review: the guard runs first for every JSON format).
 fn check_json_refusal(envelope_input: &CheckInput, error: &CoreError) -> Result<String, String> {
-    match output::limited_check::render_diff_scope_limited_check_json(
-        envelope_input,
-        &error.to_string(),
-    ) {
+    match output::limited_check::render_diff_scope_limited_check_json(envelope_input, error) {
         Ok(Some(rendered)) => Ok(rendered),
         Ok(None) => output::limited_check::render_check_failure_json(envelope_input, error),
         Err(render) => Err(render),
@@ -1242,6 +1239,7 @@ fn check_inner(
                 | OutputFormat::JsonCompact
                 | OutputFormat::Github
                 | OutputFormat::MissedTxt
+                | OutputFormat::Agent
                 | OutputFormat::Sarif
                 | OutputFormat::SarifCompact
         )
