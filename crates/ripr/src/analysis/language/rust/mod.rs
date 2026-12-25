@@ -2302,11 +2302,6 @@ fn owner_name_from_id(
     }
 }
 
-fn push_retained_finding(findings: &mut Vec<Finding>, finding: Finding) {
-    crate::analysis::witness::retain_finding_projection(&finding);
-    findings.push(finding);
-}
-
 /// Shared post-classify application of the extracted probe and oracle owners.
 /// `apply_rust_no_static_path_limit` stays at each pipeline because it is
 /// mixed reach/index work owned by later RA slices.
@@ -3835,6 +3830,28 @@ impl RustAdapter {
                 &index_files,
             )
         };
+        let scip_bindings = match (&options.scip_index_path, &options.scip_manifest_path) {
+            (Some(index_path), Some(manifest_path)) => Some(std::sync::Arc::new(
+                crate::analysis::scip::ScipReferenceBindings::from_admitted_index(
+                    &options.root,
+                    index_path,
+                    manifest_path,
+                    &rust_consumed_sources,
+                    index
+                        .files()
+                        .iter()
+                        .map(|(path, facts)| (path.as_path(), facts.data().source.as_ref())),
+                )
+                .map_err(|error| format!("scip reference bindings: {}", error.reason()))?,
+            )),
+            (None, None) => None,
+            _ => {
+                return Err(
+                    "scip index and manifest must be supplied together for semantic references; pass both paths or neither"
+                        .into(),
+                );
+            }
+        };
         let dependency_edges =
             dependency_adjacency
                 .as_ref()
@@ -3846,6 +3863,7 @@ impl RustAdapter {
                     index: &index,
                     unindexed_manifests: &unindexed_manifests,
                     root: &options.root,
+                    scip_bindings: scip_bindings.as_deref(),
                 });
 
         // #4722: a changed file the reference parser refused was indexed
@@ -4117,6 +4135,8 @@ impl RustAdapter {
                                             &transitive_reach,
                                             seeded.propagation_origin.as_ref(),
                                             Some(&value_origins),
+                                            scip_bindings.as_deref(),
+                                            &options.root,
                                             seeded.whole_function_arm,
                                             Some(changed),
                                         )
@@ -4268,7 +4288,7 @@ impl RustAdapter {
                             twins,
                         );
                         panicked_files.insert(changed.path.clone());
-                        push_retained_finding(&mut findings, finding);
+                        findings.push(finding);
                         continue;
                     }
                 };
@@ -4555,9 +4575,11 @@ impl RustAdapter {
                     finding.recommended_next_step =
                         Some(crate::domain::NO_INDEXED_RUST_TESTS_NEXT_STEP.to_string());
                 }
-                push_retained_finding(&mut findings, finding);
+                findings.push(finding);
             }
         }
+
+        crate::analysis::witness::retain_finding_projections(&findings);
 
         // #11116: a file whose probe classification panicked is incomplete
         // even though its stand-in finding is retained.

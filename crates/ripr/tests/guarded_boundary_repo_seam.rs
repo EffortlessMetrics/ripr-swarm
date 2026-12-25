@@ -214,16 +214,37 @@ fn an_immutable_local_on_the_boundary_holds_the_boundary() -> Result<(), String>
 
 #[test]
 fn an_immutable_local_off_the_boundary_does_not_hold_it() -> Result<(), String> {
+    // #18044: one guard-holding call away from the equality boundary still
+    // lacks a boundary witness, so grip stays weak with a missing discriminator.
     let seam = TempRepo::create(
         SOURCE,
         "let cents = 7000;\n    assert_eq!(shipping_cost(100, cents, false), 0);",
     )?
     .comparison_seam()?;
+    assert_eq!(field(&seam, "/evidence/activate"), Some("yes"), "{seam}");
+    assert_eq!(
+        field(&seam, "/grip_class"),
+        Some("weakly_gripped"),
+        "{seam}"
+    );
+    Ok(())
+}
+
+/// #18044: two owner calls on one line share the line's text, so which
+/// arguments each passes is not read. Either may sit on the boundary, so a
+/// readable guard-holding call away from it does not settle the seam.
+#[test]
+fn owner_calls_that_share_a_line_keep_the_boundary_unresolved() -> Result<(), String> {
+    let away = "assert_eq!(shipping_cost(100, 4999, false), 100);";
+    let shared = "assert_eq!(shipping_cost(100, 5000, true), 200); assert_eq!(shipping_cost(100, 7000, true), 200);";
+    let seam = TempRepo::create(SOURCE, &format!("{shared}\n    {away}"))?.comparison_seam()?;
     assert_eq!(
         field(&seam, "/evidence/activate"),
         Some("unknown"),
         "{seam}"
     );
+    let seam = TempRepo::create(SOURCE, away)?.comparison_seam()?;
+    assert_eq!(field(&seam, "/evidence/activate"), Some("yes"), "{seam}");
     Ok(())
 }
 
