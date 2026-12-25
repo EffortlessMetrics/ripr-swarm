@@ -102,11 +102,16 @@ related test row pins the exact label per arm.
   keep the row; anything outside the subset in the guard, the exit, a
   statement before it, or code after a branch that falls through does.
   An owner that never names itself reads as before.
-  A condition the build fixes (#21481) is read the same way: `cfg!(..)`,
-  or a `const NAME: bool` the owner's file declares once as `true`,
-  `false` or one `cfg!(..)`, alone or joined with conditions on the
-  inputs by `&&`, `||` and `!`. `debug_assertions` and `overflow_checks`
-  count as on, as in the default `test` profile. `test` is on for a test
+  A condition the build fixes (#21481) is read the same way, in an `if` or a
+  `while`: `cfg!(..)` (also by its `core` or `std` path, and with any
+  delimiter), or a `const NAME: bool` declared once where the owner sees
+  it by that name, as `true`, `false` or one `cfg!(..)`, alone or joined
+  with conditions on the inputs by `&&`, `||` and `!`. A `static`, an
+  import or a const parameter of that name leaves the condition unread.
+  `debug_assertions` and `overflow_checks` count as on, as in the default
+  `test` profile, unless a manifest or `.cargo/config` between the owner
+  and the workspace root may turn them off for the `dev` or `test`
+  profile; the option is open then. `test` is on for a test
   in the owner's own file and off for one under `tests/`. `miri`, `kani`,
   `loom`, `fuzzing`, `doc` and `docsrs` count as off. Any other option (a
   platform, a feature, a custom name) is open: when either value would

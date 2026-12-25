@@ -4,7 +4,7 @@
 //! tell whether it runs, so a test on both sides of the boundary is no
 //! evidence about it (#21481).
 //!
-//! One crate holds one function per row; one diff changes every boundary.
+//! A crate holds one function per row; one diff changes every boundary.
 //! The two versions of a `Hidden` row behave alike under `cargo test`.
 
 use ripr::{CheckInput, Mode, OutputFormat, check_workspace, render_check};
@@ -53,7 +53,9 @@ enum Expect {
 use Expect::{Credited, Hidden};
 
 /// Function name, the lines above the changed comparison, the lines below it.
-const ROWS: &[(&str, &str, &str, Expect)] = &[
+type Row = (&'static str, &'static str, &'static str, Expect);
+
+const ROWS: &[Row] = &[
     ("plain", "", "", Credited),
     (
         "debug",
@@ -144,18 +146,98 @@ const ROWS: &[(&str, &str, &str, Expect)] = &[
         "}",
         Hidden,
     ),
+    (
+        "core_path",
+        "if core::cfg!(debug_assertions) { return n == 3; }",
+        "",
+        Hidden,
+    ),
+    (
+        "std_path",
+        "if ::std::cfg!(debug_assertions) { return n == 3; }",
+        "",
+        Hidden,
+    ),
+    (
+        "in_braces",
+        "if cfg!{debug_assertions} { return n == 3; }",
+        "",
+        Hidden,
+    ),
+    (
+        "in_brackets",
+        "if cfg![debug_assertions] { return n == 3; }",
+        "",
+        Hidden,
+    ),
+    (
+        "core_path_off",
+        "if core::cfg!(not(debug_assertions)) { return n == 3; }",
+        "",
+        Credited,
+    ),
+    (
+        "looped",
+        "while cfg!(debug_assertions) { return n == 3; }",
+        "",
+        Hidden,
+    ),
+    (
+        "looped_off",
+        "while cfg!(miri) { return n == 3; }",
+        "",
+        Credited,
+    ),
+    (
+        "looped_feature",
+        "while cfg!(feature = \"fast\") { return n == 3; }",
+        "",
+        Hidden,
+    ),
+    (
+        "flag_imported",
+        "if IMPORTED { return n == 3; }",
+        "",
+        Credited,
+    ),
+    ("flag_static", "if PLAIN { return n == 3; }", "", Credited),
+    (
+        "flag_static_here",
+        "static ON: bool = false; if ON { return n == 3; }",
+        "",
+        Credited,
+    ),
+    (
+        "flag_const_here",
+        "const HERE: bool = true; if HERE { return n == 3; }",
+        "",
+        Hidden,
+    ),
 ];
 
-const HEAD: &str = "const ON: bool = true;\nconst OFF: bool = false;\nconst BUILT: bool = cfg!(debug_assertions);\n\nfn check(_n: i32) {}\n";
+const HEAD: &str = "\
+const ON: bool = true;
+const OFF: bool = false;
+const BUILT: bool = cfg!(debug_assertions);
+fn check(_n: i32) {}
+
+// Names that belong to more than one item.
+use set_a::IMPORTED;
+mod set_a { pub static IMPORTED: bool = false; }
+mod set_b { pub const IMPORTED: bool = true; pub const ON: bool = false; }
+static PLAIN: bool = false;
+pub struct Plan;
+impl Plan { pub const PLAIN: bool = true; }
+";
 
 /// `src/lib.rs`, the diff that changes every `n < 3` to `n <= 3`, the tests,
 /// and each row's changed line.
-fn crate_files() -> (String, String, String, Vec<usize>) {
+fn crate_files(rows: &[Row]) -> (String, String, String, Vec<usize>) {
     let mut lib = HEAD.to_string();
     let mut tests = String::new();
     let mut lines = Vec::new();
     let mut hunks = String::new();
-    for (name, above, below, _) in ROWS {
+    for (name, above, below, _) in rows {
         lib.push_str(&format!(
             "\npub fn {name}(n: i32) -> bool {{\n    {above}\n"
         ));
@@ -179,14 +261,41 @@ const MANIFEST: &str = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition
 
 /// Each row's `(classification, whole finding)` for its predicate.
 fn classes(unit_tests: bool) -> Result<Vec<(String, String)>, String> {
+    classes_with(unit_tests, "", "")
+}
+
+/// [`classes`] with `profile` added to the manifest and `config` as the
+/// crate's `.cargo/config.toml`.
+fn classes_with(
+    unit_tests: bool,
+    profile: &str,
+    config: &str,
+) -> Result<Vec<(String, String)>, String> {
+    let mut all = Vec::new();
+    // Two crates, because one report leaves out findings past its byte budget.
+    for rows in ROWS.chunks(ROWS.len().div_ceil(2)) {
+        all.extend(crate_classes(rows, unit_tests, profile, config)?);
+    }
+    Ok(all)
+}
+
+fn crate_classes(
+    rows: &[Row],
+    unit_tests: bool,
+    profile: &str,
+    config: &str,
+) -> Result<Vec<(String, String)>, String> {
     let scratch = Scratch::create()?;
-    let (lib, diff, tests, lines) = crate_files();
-    scratch.write("Cargo.toml", MANIFEST)?;
+    let (lib, diff, tests, lines) = crate_files(rows);
+    scratch.write("Cargo.toml", &format!("{MANIFEST}\n{profile}"))?;
+    if !config.is_empty() {
+        scratch.write(".cargo/config.toml", config)?;
+    }
     if unit_tests {
         let tests = tests.replace("demo::", "super::");
         scratch.write(
             "src/lib.rs",
-            &format!("{lib}\n#[cfg(test)]\nmod tests {{\n{tests}}}\n"),
+            &format!("{lib}\n#[cfg(test)]\nmod tests {{\nuse super::ON;\n{tests}}}\n"),
         )?;
     } else {
         scratch.write("src/lib.rs", &lib)?;
@@ -266,9 +375,58 @@ fn an_open_option_is_named_as_the_reason() -> Result<(), String> {
     for ((name, ..), (_, finding)) in ROWS.iter().zip(&findings) {
         assert_eq!(
             finding.contains("depends on how the crate is built"),
-            matches!(*name, "by_feature" | "platform"),
+            matches!(*name, "by_feature" | "platform" | "looped_feature"),
             "{name}: {finding}"
         );
+    }
+    Ok(())
+}
+
+/// A manifest or a Cargo configuration may turn `debug_assertions` off for
+/// the test build. Neither side of such a guard is certain then.
+#[test]
+fn a_changed_test_profile_leaves_the_option_open() -> Result<(), String> {
+    let off = "debug-assertions = false";
+    for (profile, config) in [
+        (format!("[profile.test]\n{off}"), String::new()),
+        (format!("[profile.dev]\n{off}"), String::new()),
+        (format!("[profile.dev.package.demo]\n{off}"), String::new()),
+        (String::new(), format!("[profile.test]\n{off}")),
+        (
+            String::new(),
+            "[build]\nrustflags = [\"-Cdebug-assertions=off\"]".to_string(),
+        ),
+    ] {
+        let findings = classes_with(false, &profile, &config)?;
+        for ((name, ..), (class, finding)) in ROWS.iter().zip(&findings) {
+            if matches!(*name, "debug" | "release" | "negated" | "flag_built") {
+                assert_ne!(class, "exposed", "{name} under {profile}{config}");
+                assert!(
+                    finding.contains("depends on how the crate is built"),
+                    "{name} under {profile}{config}: {finding}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A setting that repeats the default, or one for another profile or
+/// option, changes nothing.
+#[test]
+fn a_test_profile_that_keeps_the_option_reads_as_the_default() -> Result<(), String> {
+    let default = classes(false)?;
+    for profile in [
+        "[profile.test]\ndebug-assertions = true",
+        "[profile.test]\noverflow-checks = false",
+        "[profile.release]\ndebug-assertions = false",
+    ] {
+        for ((name, ..), (now, before)) in ROWS
+            .iter()
+            .zip(classes_with(false, profile, "")?.iter().zip(&default))
+        {
+            assert_eq!(now.0, before.0, "{name} under {profile}");
+        }
     }
     Ok(())
 }

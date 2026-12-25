@@ -56,9 +56,9 @@
 
 mod build_flag;
 
-use self::build_flag::Truth;
+use self::build_flag::{Build, Truth};
 use super::ParameterValue;
-use crate::analysis::facts::FunctionSummary;
+use crate::analysis::facts::{FunctionSummary, member_crates::MemberCrates};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::ast::{self, HasAttrs, HasLoopBody, HasName};
 use ra_ap_syntax::{AstNode, SourceFile, SyntaxKind, SyntaxNode, TextRange, TextSize};
@@ -128,14 +128,15 @@ pub(super) struct EarlierExit<'a> {
     typed: Vec<(String, String)>,
     /// Every comparison that starts on the changed line.
     comparisons: Vec<SyntaxNode>,
+    /// What the manifests say about the owner's package.
+    crates: &'a MemberCrates,
 }
 
 /// One test call, as far as a condition in the owner can read it.
-struct Call {
+struct Call<'a> {
     /// The cells of the readable parameters.
     inputs: Vec<(String, String)>,
-    /// Whether the owner is compiled with `cfg(test)`, when known.
-    test: Option<bool>,
+    build: Build<'a>,
     /// Whether only a condition with a known value counts.
     surely: bool,
 }
@@ -158,6 +159,7 @@ impl<'a> EarlierExit<'a> {
         owner: &FunctionSummary,
         file_source: Option<&'a str>,
         line: usize,
+        crates: &'a MemberCrates,
     ) -> Option<Self> {
         let offset = line.checked_sub(owner.start_line)?;
         let text = owner.body.as_str();
@@ -211,6 +213,7 @@ impl<'a> EarlierExit<'a> {
             reentry: OnceCell::new(),
             typed,
             comparisons,
+            crates,
         })
     }
 
@@ -229,10 +232,14 @@ impl<'a> EarlierExit<'a> {
     fn leaves(&self, row: &[ParameterValue], surely: bool) -> bool {
         let call = Call {
             inputs: self.inputs(row),
-            test: row
-                .iter()
-                .find_map(|cell| cell.file.as_deref())
-                .and_then(|file| owner_built_for_test(&self.owner_file, file)),
+            build: Build {
+                test: row
+                    .iter()
+                    .find_map(|cell| cell.file.as_deref())
+                    .and_then(|file| owner_built_for_test(&self.owner_file, file)),
+                owner_file: &self.owner_file,
+                crates: self.crates,
+            },
             surely,
         };
         self.comparisons
@@ -296,7 +303,7 @@ impl<'a> EarlierExit<'a> {
             .collect()
     }
 
-    fn leaves_before(&self, target: &SyntaxNode, call: &Call) -> bool {
+    fn leaves_before(&self, target: &SyntaxNode, call: &Call<'_>) -> bool {
         let range = target.text_range();
         let mut chain: Vec<SyntaxNode> = Vec::new();
         for ancestor in target.ancestors().skip(1) {
@@ -348,7 +355,7 @@ impl<'a> EarlierExit<'a> {
     /// An earlier statement that returns for these inputs: an `if` chain
     /// whose taken branch always returns, or a `while` entered at once
     /// whose body always returns.
-    fn statement_returns(&self, statement: &ast::Stmt, call: &Call) -> bool {
+    fn statement_returns(&self, statement: &ast::Stmt, call: &Call<'_>) -> bool {
         let ast::Stmt::ExprStmt(statement) = statement else {
             return false;
         };
@@ -357,7 +364,8 @@ impl<'a> EarlierExit<'a> {
             Some(ast::Expr::WhileExpr(looped)) => {
                 looped.attrs().next().is_none()
                     && looped.condition().is_some_and(|condition| {
-                        self.decide(&condition, call) == Some(Truth::Known(true))
+                        self.decide(&condition, call)
+                            .is_some_and(|decided| decided.may_be(true))
                     })
                     && looped.loop_body().is_some_and(|body| always_returns(&body))
             }
@@ -365,7 +373,7 @@ impl<'a> EarlierExit<'a> {
         }
     }
 
-    fn if_returns(&self, branch: &ast::IfExpr, call: &Call) -> bool {
+    fn if_returns(&self, branch: &ast::IfExpr, call: &Call<'_>) -> bool {
         if branch.attrs().next().is_some() {
             return false;
         }
@@ -394,7 +402,7 @@ impl<'a> EarlierExit<'a> {
 
     /// The comparison sits in the branch of `branch` these inputs do not
     /// take.
-    fn branch_untaken(&self, branch: &ast::IfExpr, range: TextRange, call: &Call) -> bool {
+    fn branch_untaken(&self, branch: &ast::IfExpr, range: TextRange, call: &Call<'_>) -> bool {
         if branch.attrs().next().is_some() {
             return false;
         }
@@ -420,7 +428,7 @@ impl<'a> EarlierExit<'a> {
     /// inputs select. Arms are read in order up to the selected one; a
     /// guard, attribute or pattern that is not a literal, `_` or an
     /// alternation of them before that point leaves the match unread.
-    fn arm_untaken(&self, matched: &ast::MatchExpr, range: TextRange, call: &Call) -> bool {
+    fn arm_untaken(&self, matched: &ast::MatchExpr, range: TextRange, call: &Call<'_>) -> bool {
         let Some(scrutinee) = matched
             .expr()
             .and_then(|expr| self.input(&expr, &call.inputs))
@@ -463,12 +471,12 @@ impl<'a> EarlierExit<'a> {
 
     /// The condition's value for this call: from its inputs, from what the
     /// build fixes ([`build_flag`]), or from both joined by `&&`, `||`, `!`.
-    fn decide(&self, condition: &ast::Expr, call: &Call) -> Option<Truth> {
+    fn decide(&self, condition: &ast::Expr, call: &Call<'_>) -> Option<Truth> {
         let decided = self.decide_parts(condition, call)?;
         (!call.surely || decided != Truth::Open).then_some(decided)
     }
 
-    fn decide_parts(&self, condition: &ast::Expr, call: &Call) -> Option<Truth> {
+    fn decide_parts(&self, condition: &ast::Expr, call: &Call<'_>) -> Option<Truth> {
         if let Some(value) = self.decide_inputs(condition, &call.inputs) {
             return Some(Truth::Known(value));
         }
@@ -485,7 +493,7 @@ impl<'a> EarlierExit<'a> {
                 let right = self.decide_parts(&bin.rhs()?, call)?;
                 Some(left.joined(right, matches!(op, ast::LogicOp::Or)))
             }
-            ast::Expr::MacroExpr(expr) => build_flag::cfg_macro(expr, call.test),
+            ast::Expr::MacroExpr(expr) => build_flag::cfg_macro(expr, &call.build),
             ast::Expr::PathExpr(path) => {
                 let path = path.path()?;
                 if path.qualifier().is_some() {
@@ -508,7 +516,7 @@ impl<'a> EarlierExit<'a> {
                 let file = self.whole_file.get_or_init(|| {
                     parse_clean_source_file_memoized(source).map(|parsed| parsed.tree())
                 });
-                build_flag::constant(file.as_ref()?, &name, call.test)
+                build_flag::constant(file.as_ref()?, (&name, &self.name), &call.build)
             }
             _ => None,
         }
@@ -1149,11 +1157,12 @@ pub(super) fn reaching_rows(
     file_source: Option<&str>,
     line: usize,
     rows: Vec<Vec<ParameterValue>>,
+    index: &crate::analysis::rust_index::RustIndex,
 ) -> Vec<Vec<ParameterValue>> {
     if rows.is_empty() {
         return rows;
     }
-    match EarlierExit::read(owner, file_source, line) {
+    match EarlierExit::read(owner, file_source, line, &index.member_crates) {
         Some(exits) => rows.into_iter().filter(|row| !exits.takes(row)).collect(),
         None => rows,
     }
@@ -1172,7 +1181,12 @@ pub(super) fn boundary_rows_leave_first(
     index: &crate::analysis::rust_index::RustIndex,
     workspace_complete: bool,
 ) -> Option<String> {
-    let exits = EarlierExit::read(owner, file_source, probe.location.line)?;
+    let exits = EarlierExit::read(
+        owner,
+        file_source,
+        probe.location.line,
+        &index.member_crates,
+    )?;
     let parameters = super::function_parameters(owner);
     let rows = super::call_values_for_owner(
         owner,

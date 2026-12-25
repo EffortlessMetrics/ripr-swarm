@@ -6,9 +6,12 @@ tests = [
   "crates/ripr/tests/build_fixed_early_return.rs::an_integration_test_is_credited_only_where_the_changed_line_runs",
   "crates/ripr/tests/build_fixed_early_return.rs::a_unit_test_reads_the_test_option_the_other_way",
   "crates/ripr/tests/build_fixed_early_return.rs::an_open_option_is_named_as_the_reason",
+  "crates/ripr/tests/build_fixed_early_return.rs::a_changed_test_profile_leaves_the_option_open",
+  "crates/ripr/tests/build_fixed_early_return.rs::a_test_profile_that_keeps_the_option_reads_as_the_default",
 ]
 code = [
   "crates/ripr/src/analysis/classify/activation/earlier_exit/build_flag.rs",
+  "crates/ripr/src/analysis/facts/member_crates/test_profile.rs",
 ]
 fixtures = [
   "fixtures/rust_build_fixed_early_return",
