@@ -1802,7 +1802,8 @@ fn ts_effect_local_derives_from_owner_result(
 ///
 /// A field or index read off that value (`r.log`, `r[0]`, `owner(..).log`)
 /// keeps the side-channel reading: the owner may return the very object the
-/// changed effect writes (#17882).
+/// changed effect writes (#17882). So does a method call on a local that a
+/// statement of the test already ran (`counter.bump()`).
 ///
 /// A call nested inside an argument or a callback
 /// (`capture(() => c.apply(..))`) is not at the top level and keeps the
@@ -1879,7 +1880,26 @@ fn ts_effect_code_derives_from_owner_result(
         || rest.starts_with('.')
         || rest.starts_with("?.")
         || rest.starts_with("!.");
-    continues && ts_effect_local_derives_from_owner_result(root, owner_names, test, hops + 1)
+    // `counter.bump(); expect(counter.last())`: the statement ran part of the
+    // value, so a later call on it may read what that part changed.
+    continues
+        && (rest.is_empty() || !ts_effect_local_runs_in_a_statement(test, root))
+        && ts_effect_local_derives_from_owner_result(root, owner_names, test, hops + 1)
+}
+
+/// Whether a statement of the test body calls a member of the local `ident`
+/// and drops the result (`counter.bump()`, `await store.save(1)`).
+fn ts_effect_local_runs_in_a_statement(test: &TypeScriptTest, ident: &str) -> bool {
+    ts_mask_literals_and_comments(&test.body_text)
+        .split(['\n', ';', '{', '}'])
+        .any(|statement| {
+            ts_effect_strip_await(statement.trim())
+                .strip_prefix(ident)
+                .is_some_and(|rest| {
+                    (rest.starts_with('.') || rest.starts_with("?.") || rest.starts_with("!."))
+                        && rest.contains('(')
+                })
+        })
 }
 
 /// `true` when the test-body local `ident` is an arrow function whose body is
