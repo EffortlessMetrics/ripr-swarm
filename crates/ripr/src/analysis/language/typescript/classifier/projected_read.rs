@@ -12,9 +12,10 @@
 //! step for those expressions: `literal_eval::projected_read` evaluates the
 //! whole observed expression around the old and the new result.
 //!
-//! Withdraw-on-proof only. Credit is withdrawn when EVERY strong assertion
-//! of every oracle-eligible related test is read, none of them sees the
-//! change, and at least one hides a changed result behind its read. Any
+//! Withdraw-on-proof only. Credit is withdrawn when EVERY assertion of every
+//! oracle-eligible related test is read, a weaker one beside the exact one
+//! included, none of them sees the change, and at least one hides a changed
+//! result behind its read. Any
 //! assertion the evaluator cannot read keeps the finding as it was: a
 //! non-literal argument, a regex, an optional chain, a shadowed owner, or a
 //! test file that may bind or replace the `Math` or `parseInt` it reads.
@@ -25,19 +26,19 @@
 //! rewritten or handed to another call, and bound in the assertion's scope.
 
 use super::{
-    OracleStrength, Path, TsAliasMap, TypeScriptAssertion, TypeScriptOwner,
-    TypeScriptRelatedCandidate, TypeScriptTest, assertion_observed_use_offsets,
-    changed_return_expressions, declaration_scope_binds, innermost_scope_containing, is_ident_byte,
-    literal_eval, local_identifier_declared_in_test_body, observed_without_comments,
-    scan_body_lexical_facts, single_local_initializer, ts_mask_literals_and_comments,
-    ts_test_local_is_mutated, unshadowed_owner_namespace_receivers,
+    Path, TsAliasMap, TypeScriptAssertion, TypeScriptOwner, TypeScriptRelatedCandidate,
+    TypeScriptTest, assertion_observed_use_offsets, changed_return_expressions,
+    declaration_scope_binds, innermost_scope_containing, is_ident_byte, literal_eval,
+    local_identifier_declared_in_test_body, observed_without_comments, scan_body_lexical_facts,
+    single_local_initializer, ts_mask_literals_and_comments, ts_test_local_is_mutated,
+    unshadowed_owner_namespace_receivers,
 };
 
 /// Globals the projection reader folds; a test file that binds, replaces or
 /// hands on one of these may read something else.
 const FOLDED_GLOBALS: [&str; 2] = ["Math", "parseInt"];
 
-/// Whether every strong related assertion reads the changed `return` through
+/// Whether every related assertion reads the changed `return` through
 /// an expression that evaluates to the same value before and after the edit.
 #[allow(
     clippy::too_many_arguments,
@@ -94,16 +95,16 @@ pub(super) fn ts_projected_read_hides_change(
         let receivers =
             unshadowed_owner_namespace_receivers(candidate.test, owner, alias_map, workspace_root);
         for assertion in &candidate.test.assertions {
-            if assertion.oracle_strength.rank() < OracleStrength::Strong.rank() {
-                continue;
-            }
+            // A weaker assertion beside the exact one can fail on one version
+            // alone (`expect(f(10)).toBeLessThan(2.05)`), so it is read too.
             let Some(observed) = assertion.observed_expression.as_deref() else {
                 return false;
             };
             // An expected side that calls the owner moves with the edit.
             let names_owner = |text: &Option<String>| {
                 text.as_deref()
-                    .is_some_and(|text| ts_mask_literals_and_comments(text).contains(&owner.name))
+                    .map(ts_mask_literals_and_comments)
+                    .is_some_and(|text| !identifier_offsets(&text, &owner.name).is_empty())
             };
             if names_owner(&assertion.expected_value_or_variant)
                 || names_owner(&assertion.dynamic_expected_text)

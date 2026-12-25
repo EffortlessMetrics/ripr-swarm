@@ -217,6 +217,9 @@ fn a_read_that_differs_keeps_its_credit() -> Result<(), String> {
             "expect(Math.round(f(10) * 100)).toBe(200);",
             // One assertion hides the change and another sees it.
             "expect(Math.round(f(10))).toBe(2);\n  expect(f(10)).toBe(2);",
+            // So does a weaker assertion that fails after the edit.
+            "expect(Math.round(f(10))).toBe(2);\n  expect(f(10)).toBeLessThan(2.05);",
+            "expect(Math.round(f(10))).toBe(2);\n  expect(2.05).toBeGreaterThan(f(10));",
         ],
         "exposed",
     )?;

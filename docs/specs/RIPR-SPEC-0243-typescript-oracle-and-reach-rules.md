@@ -3999,8 +3999,8 @@ arguments, then the expression around that result. `Math.round(tax(10))` is
 `2` for `amount * 0.2` and for `amount * 0.21`, and
 `greet("a b").split(" ")[0]` is `"a"` for `name + "!"` and for `name + "?"`,
 so those assertions pass on both versions. The finding reads `weakly_exposed`
-when every strong assertion of every oracle-eligible related test is read
-this way, none evaluates to another value after the edit, and at least one
+when every assertion of every oracle-eligible related test is read this way, a
+weaker one beside the exact one included, none evaluates to another value after the edit, and at least one
 hides a changed result. A bare local is read through its single initializer
 (`const cents = Math.round(tax(10))`).
 
