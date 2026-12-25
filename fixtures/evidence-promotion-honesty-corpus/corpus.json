@@ -4431,6 +4431,34 @@
       ]
     },
     {
+      "id": "typescript_factory_passes_instance_through",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_factory_passes_instance_through",
+      "vector": "instanceof_pass_through_factory_relates_without_boundary_credit",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "expected_finding_owner",
+          "owner": "typescript:src/colord.ts::isBig"
+        }
+      ]
+    },
+    {
       "id": "typescript_floating_promise_propagation_static_unknown",
       "language": "typescript",
       "tier": "pure",
