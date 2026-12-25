@@ -2482,6 +2482,24 @@ can show:
   emit `decorator_indirection`, so a memoized owner with a direct exact test is
   credited and a twin whose test misses the change remains a gap, while `@retry`
   stays limited
+- a decorator that hands the function back does not emit
+  `decorator_indirection` (`returned_function.rs`, #21266). A module of the
+  workspace defines it once, `def mark(f)` without a decorator of its own,
+  and its body only sets attributes of `f` that do not start with `__`, puts
+  `f` or its name in a `list`, `dict` or `set` of that module, and returns
+  `f`. A forwarding wrapper is read the same way when it is imported or stands
+  on a method. The owner's file binds the bare name once in any scope, one
+  workspace module has the imported name, no other file writes to the
+  decorator, and nothing else in the owner's file binds the owner's name (a
+  later import, assignment, loop target or `global`). Any other form keeps
+  the limit.
+- a changed line of an `@overload` stub yields no finding
+  (`overload_stub.rs`, #21265), like a line under `if TYPE_CHECKING:`
+  (#14156). `overload` is imported once from `typing` or
+  `typing_extensions`, the stub's body is a docstring, `...` or `pass`, its
+  defaults are constants, and the next definitions of the same name follow
+  directly. A test that reads the stubs through `typing.get_overloads` could
+  see the edit; the reading does not look for one.
 - a corpus row (`py-shapes-decorator-wrapped-return`) and unit tests proving a
   workspace-local forwarding decorator does not emit `decorator_indirection`
   (#9619). Accepted: a bare `@name` over a module-level `def name(fn)` bound
@@ -2491,8 +2509,9 @@ can show:
   plain `functools.wraps(fn)`, and ends with `return fn(*args[, **kwargs])`.
   Rejected, keeping the limit: called or grouped decorator spellings,
   transforming, swallowing or retrying wrappers, `yield`/`await`, a wrapper
-  name or parameter that shadows `fn`, rebound, imported or method-scoped
-  decorators, and repo-mode classification (no owner source)
+  name or parameter that shadows `fn`, rebound decorators, and
+  repo-mode classification (no owner source). An imported or method-scoped
+  one needs the workspace reading above (#21266)
 - fixtures proving the first repair classes carry activation-level missing
   discriminators for predicate boundaries, return values, exception paths,
   field/object values, and output/log/call effects

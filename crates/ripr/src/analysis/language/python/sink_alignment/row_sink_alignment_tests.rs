@@ -53,6 +53,7 @@ fn row_align_owner(name: &str) -> PythonOwner {
         route_app_aliases: Vec::new(),
         pydantic_validator: false,
         generated_machine_reach: Vec::new(),
+        returned_by_decorators: Vec::new(),
     }
 }
 
