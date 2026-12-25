@@ -14,8 +14,8 @@
 //!   `tox.ini` `[pytest]`, `setup.cfg` `[tool:pytest]`, `pyproject.toml`
 //!   `[tool.pytest.ini_options]` / `[tool.pytest]`, `pytest.toml`): the
 //!   options `python_files`, `python_classes`, `python_functions`,
-//!   `testpaths`, `norecursedirs` and `--ignore` / `--ignore-glob` in
-//!   `addopts`.
+//!   `testpaths`, `norecursedirs`, and `--ignore` / `--ignore-glob` and
+//!   the paths in `addopts`.
 //!
 //! The reading is parse-everything-or-refuse. A form this module cannot
 //! evaluate (an unterminated quote, a character class, a computed
@@ -43,6 +43,8 @@
 //! `-m` / `--deselect` selection, `pytest_collection_modifyitems`, positional
 //! arguments given on the command line, and plugins. Those are named limits of
 //! this pass, not claims that the tests run.
+
+mod addopts;
 
 use super::source_facts::parse_module_result;
 use super::test_activation::{DeclarationSite, collection_control};
@@ -698,10 +700,14 @@ fn inifile_matches_by_presence(name: &str) -> bool {
 }
 
 fn read_directory_configs(root: &Path, dir: &Path) -> Vec<IniRules> {
-    match select_directory_inifile(root, dir) {
+    let mut configs = match select_directory_inifile(root, dir) {
         Some(configs) => configs,
         None => union_directory_configs(root, dir),
+    };
+    for config in &mut configs {
+        config.require_positional_paths(&root.join(dir));
     }
+    configs
 }
 
 /// The inifile pytest would pick in `dir`, or `None` when that choice is not
@@ -933,6 +939,8 @@ struct IniRules {
     norecursedirs: Option<Vec<String>>,
     ignore: Vec<String>,
     ignore_glob: Vec<String>,
+    /// The paths `addopts` gives to every run. They replace `testpaths`.
+    positional: Vec<String>,
     unevaluated: bool,
     /// `addopts` contains `-c` / `--rootdir` / `--config-file`, so pytest may
     /// not be using this file as the inifile.
@@ -1019,67 +1027,6 @@ impl IniRules {
         rules
     }
 
-    fn scan_addopts(&mut self, words: &[String]) {
-        let mut index = 0;
-        while index < words.len() {
-            let word = &words[index];
-            index += 1;
-            if let Some(long) = word.strip_prefix("--") {
-                let (name, inline) = match long.split_once('=') {
-                    Some((name, value)) => (format!("--{name}"), Some(value.to_string())),
-                    None => (word.clone(), None),
-                };
-                if name == "--runxfail" {
-                    self.runxfail = true;
-                }
-                if let Some(kind) = ignore_kind(&name) {
-                    let separate = inline.is_none();
-                    let value = inline.or_else(|| {
-                        let value = words.get(index).cloned();
-                        index += usize::from(value.is_some());
-                        value
-                    });
-                    match value {
-                        // pytest rejects `--ignore -q` (an option where the
-                        // value belongs) before collecting anything.
-                        Some(value) if separate && value.starts_with('-') => {
-                            self.unevaluated = true;
-                        }
-                        Some(value) if kind == IgnoreKind::Path => self.ignore.push(value),
-                        Some(value) => self.ignore_glob.push(value),
-                        None => self.unevaluated = true,
-                    }
-                } else if inline.is_none() && VALUE_OPTIONS.contains(&name.as_str()) {
-                    // The next token is this option's value (a report or log
-                    // path), not a positional collection argument.
-                    index += usize::from(index < words.len());
-                } else if ["--ov", "--ro", "--confc", "--config"]
-                    .iter()
-                    .any(|prefix| name.starts_with(prefix))
-                {
-                    // `--override-ini`, `--rootdir`, `--confcutdir`,
-                    // `--config-file` change which rules apply.
-                    self.unevaluated = true;
-                    // `-c` / `--rootdir` / `--config-file` pick a different
-                    // inifile; `--override-ini` and `--confcutdir` do not.
-                    self.config_file_override |= ["--ro", "--config"]
-                        .iter()
-                        .any(|prefix| name.starts_with(prefix));
-                }
-            } else if word.starts_with('-') {
-                // `-o name=value` and `-c file` rewrite configuration.
-                if word.starts_with("-o") || word.starts_with("-c") {
-                    self.unevaluated = true;
-                    self.config_file_override |= word.starts_with("-c");
-                }
-            } else if word.contains('/') || word.ends_with(".py") || word.contains(".py::") {
-                // A positional path restricts collection like a command-line
-                // argument.
-                self.unevaluated = true;
-            }
-        }
-    }
-
     fn file_exclusion(&self, relative: &str) -> Option<&'static str> {
         if self.unevaluated {
             return Some(UNEVALUATED_CONFIG);
@@ -1130,6 +1077,9 @@ impl IniRules {
             {
                 return Some(PYTHON_FILES);
             }
+        }
+        if !self.positional.is_empty() {
+            return self.positional_exclusion(&all);
         }
         if let Some(entries) = &self.testpaths {
             let mut selected = false;
@@ -1198,38 +1148,4 @@ fn name_selected(name: &str, options: &[String]) -> bool {
         name.starts_with(option.as_str())
             || (option.contains(['*', '?']) && segment_glob_matches(option, name))
     })
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum IgnoreKind {
-    Path,
-    Glob,
-}
-
-/// Common options that take a space-separated value which may look like a
-/// path; the value is never a positional collection argument.
-const VALUE_OPTIONS: &[&str] = &[
-    "--junitxml",
-    "--junit-xml",
-    "--html",
-    "--log-file",
-    "--basetemp",
-    "--report-log",
-    "--resultlog",
-    "--cov-report",
-    "--cov-config",
-    "--alluredir",
-    "--cache-dir",
-    "--json-report-file",
-];
-
-/// `--ignore` and `--ignore-glob`, including argparse's unambiguous prefixes.
-fn ignore_kind(name: &str) -> Option<IgnoreKind> {
-    if name == "--ignore" || (name.len() >= 4 && "--ignore".starts_with(name)) {
-        Some(IgnoreKind::Path)
-    } else if name == "--ignore-glob" || (name.len() > 8 && "--ignore-glob".starts_with(name)) {
-        Some(IgnoreKind::Glob)
-    } else {
-        None
-    }
 }

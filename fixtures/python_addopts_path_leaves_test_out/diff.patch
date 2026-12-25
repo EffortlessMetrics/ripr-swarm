@@ -1,0 +1,8 @@
+diff --git a/src/calc.py b/src/calc.py
+index bd1d3d1..4b03257 100644
+--- a/src/calc.py
++++ b/src/calc.py
+@@ -1,2 +1,2 @@
+ def double(n):
+-    return n * 2
++    return n * 3
