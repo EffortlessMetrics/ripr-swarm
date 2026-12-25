@@ -845,9 +845,10 @@ pub(super) fn drop_limited_siblings(
     let substitutes = |test: &PythonTest| {
         // A patch of a name the owner cannot reach substitutes nothing
         // for this owner (#9098), so such a test is not set aside.
-        (test_has_mocked_module(test)
+        ((test_has_mocked_module(test)
             && !super::unrelated_patch::unrelated_literal_patch(test, owner, owner_source))
-            || test.constant_rebinding.fixture_substitution
+            || test.constant_rebinding.fixture_substitution)
+            && !super::input_patch::patches_only_unread_inputs(test, owner, owner_source)
     };
     let independent = candidates.iter().any(|candidate| {
         candidate.relation.uses_oracle()

@@ -504,6 +504,7 @@ mod fixture_substitution;
 mod fixtures;
 mod forwarding_decorator;
 mod helper_assertions;
+mod input_patch;
 mod literal_patch;
 mod module_callees;
 mod receiver_attribute_calls;

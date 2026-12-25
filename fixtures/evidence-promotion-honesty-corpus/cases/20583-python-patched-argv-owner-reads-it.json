@@ -1,0 +1,23 @@
+{
+  "id": "python_patched_argv_owner_reads_it",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_patched_argv_owner_reads_it",
+  "vector": "owner_reads_the_patched_process_input_no_credit",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "static_unknown"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

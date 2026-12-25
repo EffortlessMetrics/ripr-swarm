@@ -1,0 +1,15 @@
+# RIPR-SPEC-0238: a harmless body patch does not clear a substituting fixture (#20841).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/fixture_substitution_tests.rs::a_harmless_body_patch_does_not_clear_a_substituting_fixture",
+]
+fixtures = [
+  "fixtures/python_patched_owner_fixture_beside_body_patch",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_patched_owner_fixture_beside_body_patch",
+]
