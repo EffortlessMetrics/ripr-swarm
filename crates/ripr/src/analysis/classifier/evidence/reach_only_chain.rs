@@ -6,8 +6,8 @@
 //! result it hands back, is often unread. The abstentions for that
 //! (#9889, `helper_result_not_forwarded`) would then turn a gap ripr had
 //! reported into `infection_unknown` or `propagation_unknown`, though nothing
-//! was learned about the changed line except that a test runs it. On axum pull
-//! request 3926 that withdrew both findings that no test catches.
+//! was learned about the changed line except that a test runs it. On one real
+//! pull request that withdrew both findings that no test catches.
 //!
 //! The finding keeps the infection reading it had, and its propagation reads
 //! `weak`. `exposed` needs a propagation of `yes`, so no credit can follow.
