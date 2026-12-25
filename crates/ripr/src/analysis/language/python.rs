@@ -1961,6 +1961,7 @@ impl PythonAdapter {
         > = BTreeMap::new();
         let mut limitations = Vec::new();
         let mut parse_failure_paths = BTreeSet::new();
+        let mut unparsed_tests = Vec::new();
         // The diff-scoped limitation set describes the changed scope (the
         // read-failure disclosure model below); parse-failure promotions
         // bind to the same admitted changed paths.
@@ -2010,9 +2011,10 @@ impl PythonAdapter {
                 // unchanged file's parse failure stays out of the diff-scoped
                 // limitation set (its context loss matches the Rust twin's
                 // unchanged-file behavior).
-                if changed_paths
+                let changed_file = changed_paths
                     .iter()
-                    .any(|changed| changed == &normalized_path(relative))
+                    .any(|changed| changed == &normalized_path(relative));
+                if changed_file
                     && let Some(limitation) = source_fact_parse_error_limitation(
                         relative,
                         workspace_read.sources.get(relative).map(String::as_str),
@@ -2021,6 +2023,22 @@ impl PythonAdapter {
                 {
                     parse_failure_paths.insert(normalized_path(relative));
                     limitations.push(limitation);
+                }
+                // #21360: an unchanged test file that does not parse keeps no
+                // tests; it is disclosed below if it calls a finding's owner.
+                if !changed_file
+                    && source_utils::is_test_file(relative)
+                    && let Some(parse_error) = source_facts::source_facts_syntax_parse_error(&facts)
+                {
+                    unparsed_tests.push(super::unparsed_test_files::UnparsedTestFile {
+                        path: normalized_path(relative),
+                        reason: parse_error
+                            .evidence
+                            .strip_prefix("source_fact_parse_error: ")
+                            .unwrap_or(parse_error.evidence.as_str())
+                            .to_string(),
+                        source_key: relative.clone(),
+                    });
                 }
                 if facts.route_apps != route_apps::RouteAppFacts::default() {
                     route_apps_by_file
@@ -3170,6 +3188,11 @@ impl PythonAdapter {
         drop(related_memo);
         drop(foreign_index);
         drop(import_roots);
+        limitations.extend(super::unparsed_test_files::limitation_for_unparsed_tests(
+            &unparsed_tests,
+            &findings,
+            |path| workspace_read.sources.get(path).map(String::as_str),
+        )?);
         let facts = (
             all_tests,
             all_owners,
