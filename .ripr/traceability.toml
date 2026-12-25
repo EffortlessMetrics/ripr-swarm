@@ -4086,6 +4086,7 @@ tests = [
   "crates/ripr/src/analysis/name_letter/tests.rs::letters_digits_and_accents_of_every_script_continue_a_name",
   "crates/ripr/src/analysis/name_letter/tests.rs::punctuation_and_spaces_end_a_name",
   "crates/ripr/src/analysis/name_letter/tests.rs::a_byte_answers_for_its_whole_character",
+  "crates/ripr/src/analysis/name_letter/tests.rs::a_value_name_starts_with_a_letter_that_is_not_uppercase",
   "crates/ripr/src/analysis/language/typescript/related_tests/spy_binding_unicode_tests.rs::a_non_ascii_qualifier_before_the_spy_call_does_not_split_a_char",
   "crates/ripr/src/analysis/language/typescript/related_tests/same_line_shadow_tests.rs::same_line_declarations_shadow_like_multiline_ones",
   "crates/ripr/src/analysis/language/typescript/related_tests/same_line_shadow_tests.rs::same_line_declaration_in_another_block_or_name_does_not_shadow",
