@@ -258,6 +258,8 @@ fn is_control_flow_change_line(line_text: &str) -> bool {
         || (trimmed.starts_with("with ") && trimmed.contains("raises("))
 }
 
+mod like_words;
+
 /// Names the Python `builtins` module binds that a changed line spells as an
 /// annotation or a call (#19068). They identify no changed sink, so the
 /// changed-sink-token credit never matches on them.
@@ -323,6 +325,9 @@ const PYTHON_BUILTIN_NAMES: &[&str] = &[
 fn is_python_builtin_name(token: &str) -> bool {
     PYTHON_BUILTIN_NAMES.contains(&token)
 }
+
+pub(super) mod field_apart;
+use field_apart::FieldsApart;
 
 /// The plain name a function or method owner's changed line assigns
 /// (`code = ...`, `code: int = ...`), which is a local of that owner. `None`
@@ -1121,6 +1126,8 @@ pub(super) struct AlignmentSite<'a> {
     /// carries them (#19495 item 2); empty otherwise. A bound-receiver
     /// assertion observes the store only when it reads one of them.
     pub(super) self_returned_fields: &'a [String],
+    /// The result fields a changed constructor argument leaves alone (#21283).
+    pub(super) fields_apart: Option<&'a FieldsApart>,
 }
 
 /// Changed-line text and the membership checks that pin its message.
@@ -1568,6 +1575,7 @@ pub(super) fn sink_alignment_and_rows(
         feeds_return,
         unreturned_field_store,
         self_returned_fields,
+        fields_apart,
     } = site;
     let changed_line_is_control_flow = is_control_flow_change_line(line_text);
     // `changed_sink` describes the changed line; deduped, joined for display.
@@ -1869,6 +1877,19 @@ pub(super) fn sink_alignment_and_rows(
             .filter(|spelling| spelling.contains('.'))
             .any(|spelling| observes_body_scoped(unit, std::slice::from_ref(spelling)))
     };
+    // A word the assertion happens to share with a message or a docstring of
+    // the changed line reads nothing the edit changed. An error assertion on a
+    // changed condition reads which branch ran, in the words of the raise.
+    let guards_a_raise =
+        changed_line_is_control_flow && !line_text.trim_start().starts_with("raise");
+    let delta_read_alike = |unit: &AlignmentUnit<'_>| -> bool {
+        observes_body_scoped(unit, &delta_tokens)
+            && (guards_a_raise && unit.kind == OracleKind::ExactErrorVariant
+                || observes_body_scoped(
+                    unit,
+                    &like_words::read_alike(line_text, &delta_tokens, &unit.text),
+                ))
+    };
     let observes_imported_owner_body_scoped =
         |unit: &AlignmentUnit<'_>, group: &[String]| -> bool {
             if exception_body_scoped(unit) {
@@ -2148,6 +2169,10 @@ pub(super) fn sink_alignment_and_rows(
         helper_owner_supported(unit)
             && field_construction_credit_ok(unit)
             && fstring_credit_ok(unit)
+            && !fields_apart.is_some_and(|apart| {
+                unit.test
+                    .is_some_and(|test| apart.is_all_read_by(&unit.text, &test.body_text))
+            })
             && !expected_computed_through_owner(&unit.text, &owner_reference_tokens)
             && !owner_call_only_inside_opaque_wrapper(&unit.text, &owner_reference_tokens)
             && !owner_call_only_in_coarse_projection(
@@ -2386,7 +2411,7 @@ pub(super) fn sink_alignment_and_rows(
             "changed_sink_token",
             "strong_oracle_observes_changed_sink_token",
             &|unit| {
-                (observes_body_scoped(unit, &delta_tokens)
+                (delta_read_alike(unit)
                     || (matches!(unit.kind, OracleKind::ExactErrorVariant)
                         && observes_body_scoped(unit, &fallback_parameter_tokens))
                     || global_target_read(unit))
