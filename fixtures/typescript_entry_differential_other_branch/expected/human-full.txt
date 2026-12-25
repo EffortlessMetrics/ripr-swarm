@@ -1,0 +1,153 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/typescript_entry_differential_other_branch/input
+config: <cwd>/fixtures/typescript_entry_differential_other_branch/input/ripr.toml
+
+Summary: 2 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 2 static_unknown; 2 of 2 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: typescript = 1
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 3 changed line(s), 2 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+
+Shared evidence and guidance
+  E1 [findings 1, 2]: reach yes: 2 related test(s) found for owner `count`
+  E2 [findings 1, 2]: infection unknown: TypeScript preview adapter does not yet model infection
+  E3 [findings 1, 2]: propagation unknown: TypeScript preview adapter does not yet model propagation
+  E4 [findings 1, 2]: observation unknown: Strongest extracted oracle kind: `exact_value` (rank 5)
+  E5 [findings 1, 2]: discriminator unknown: TypeScript preview adapter: the related tests reach the changed owner only through a same-module caller; discriminate unknown (RIPR-SPEC-0027)
+  E6 [findings 1, 2]: related test test/label.test.ts:5 show writes the long form of a large count uses strong exact value oracle: expect(...).toBe(...)
+  E7 [findings 1, 2]: related test test/label.test.ts:9 show writes a small count uses strong exact value oracle: expect(...).toBe(...)
+  N1 [findings 1, 2]: TypeScript preview advisory: the related test reaches the changed owner only through a same-module caller, so that evidence cannot show whether a new assertion is needed; check that path by hand. No repair packet is emitted
+
+Finding 1: NOTE src/label.ts:2
+  id: probe:src_label.ts:typescript_preview:6546b3f6
+Changed
+  after:    if (n >= 100) {
+Change type
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
+  owner:  typescript:src/label.ts::count
+Language
+  language: typescript
+  status: preview
+  owner kind: function
+Preview actionability
+  authority: preview_advisory_only
+  gap state: unknown
+  category: missing_target_shape
+  repair packet ready: false
+  why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
+  repair route: add probe-specific discriminator extraction for this expression before repair packet projection
+  missing fields: repair_kind, target_test_shape, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
+  evidence needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
+  raw evidence: src/label.ts:2 (typescript_preview_probe) source=probe:src_label.ts:typescript_preview:6546b3f6 owner=count
+Static exposure
+  static_unknown (note, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
+Evidence
+  shared evidence: E1, E2, E3, E4, E5, E6, E7
+Weakness
+  - Related tests reach `count` only through same-module callers (`show`); static evidence cannot confirm whether the changed behavior reaches their assertions, so whether a test checks the changed behavior is not established either way
+Stop reasons:
+  - ripr could not tell whether the changed value flows to something a test observes (propagation_evidence_unknown)
+    Next: Assert on the value the change flows into (the return value or an observable field), not only on success.
+TypeScript preview card (advisory)
+  card version: typescript_preview_card.v1
+  authority: preview_advisory_only (typescript/preview)
+  owner: count
+  owner kind: function
+  changed behavior: predicate changed at src/label.ts:2: `if (n >= 100) {`
+  related test: test/label.test.ts:5 show writes the long form of a large count
+  oracle: exact_value (strong)
+  suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
+  verify: npx --no-install vitest run test/label.test.ts
+  repair packet ready: false
+  why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
+  repair route: add probe-specific discriminator extraction for this expression before repair packet projection
+  limits:
+    - Syntax-first TypeScript/JavaScript preview evidence only.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - This card is advisory and is not a repair packet.
+TypeScript repair packet (advisory)
+  status: not actionable
+  limitation: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
+  next capability needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
+Next step
+  shared guidance: N1
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_entry_differential_other_branch/input --diff <cwd>/fixtures/typescript_entry_differential_other_branch/diff.patch --mode fast probe:src_label.ts:typescript_preview:6546b3f6
+  ripr context --root <cwd>/fixtures/typescript_entry_differential_other_branch/input --diff <cwd>/fixtures/typescript_entry_differential_other_branch/diff.patch --mode fast --at probe:src_label.ts:typescript_preview:6546b3f6
+
+Finding 2: NOTE src/label.ts:3
+  id: probe:src_label.ts:typescript_preview:f3146a28
+Changed
+  after:      return `${Math.round(n / 100)}H`;
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  typescript:src/label.ts::count
+Language
+  language: typescript
+  status: preview
+  owner kind: function
+Preview actionability
+  authority: preview_advisory_only
+  gap state: unknown
+  category: missing_target_shape
+  repair packet ready: false
+  why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
+  repair route: add probe-specific discriminator extraction for this expression before repair packet projection
+  missing fields: repair_kind, target_test_shape, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
+  evidence needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
+  raw evidence: src/label.ts:3 (typescript_preview_probe) source=probe:src_label.ts:typescript_preview:f3146a28 owner=count
+Static exposure
+  static_unknown (note, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
+Evidence
+  shared evidence: E1, E2, E3, E4, E5
+  - local flow reaches returned value: return `${Math.round(n / 100)}H`; (line 3)
+  shared evidence: E6, E7
+Weakness
+  - Related tests reach `count` only through same-module callers (`show`); static evidence cannot confirm whether the changed behavior reaches their assertions, so whether a test checks the changed behavior is not established either way
+Stop reasons:
+  - ripr could not tell whether the changed value flows to something a test observes (propagation_evidence_unknown)
+    Next: Assert on the value the change flows into (the return value or an observable field), not only on success.
+TypeScript preview card (advisory)
+  card version: typescript_preview_card.v1
+  authority: preview_advisory_only (typescript/preview)
+  owner: count
+  owner kind: function
+  changed behavior: return_value changed at src/label.ts:3: `return `${Math.round(n / 100)}H`;`
+  related test: test/label.test.ts:5 show writes the long form of a large count
+  oracle: exact_value (strong)
+  suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
+  verify: npx --no-install vitest run test/label.test.ts
+  repair packet ready: false
+  why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
+  repair route: add probe-specific discriminator extraction for this expression before repair packet projection
+  limits:
+    - Syntax-first TypeScript/JavaScript preview evidence only.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - This card is advisory and is not a repair packet.
+TypeScript repair packet (advisory)
+  status: not actionable
+  limitation: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
+  next capability needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
+Next step
+  shared guidance: N1
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_entry_differential_other_branch/input --diff <cwd>/fixtures/typescript_entry_differential_other_branch/diff.patch --mode fast probe:src_label.ts:typescript_preview:f3146a28
+  ripr context --root <cwd>/fixtures/typescript_entry_differential_other_branch/input --diff <cwd>/fixtures/typescript_entry_differential_other_branch/diff.patch --mode fast --at probe:src_label.ts:typescript_preview:f3146a28
+
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
