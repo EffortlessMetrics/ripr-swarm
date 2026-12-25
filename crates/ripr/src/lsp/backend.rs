@@ -18,10 +18,10 @@ use super::config::{
 };
 use super::diagnostics::{
     AnalysisPendingRecovery, DiagnosticBatch, DiagnosticRefreshPlan, DiagnosticResultIdCache,
-    WorkspaceDiagnostics, analysis_pending_diagnostics, analysis_pending_withdrawal_diagnostics,
-    delivered_diagnostics_for_uri, delivery_omission_diagnostic, empty_scope_marker_payload,
-    is_empty_scope_marker, snapshot_serves_empty_scope_marker, take_all_uris,
-    withdrawn_quarantine_diagnostics,
+    WorkspaceAnalysisFailure, WorkspaceDiagnostics, analysis_pending_diagnostics,
+    analysis_pending_withdrawal_diagnostics, delivered_diagnostics_for_uri,
+    delivery_omission_diagnostic, empty_scope_marker_payload, is_empty_scope_marker,
+    snapshot_serves_empty_scope_marker, take_all_uris, withdrawn_quarantine_diagnostics,
 };
 use super::hover::{
     NoEvidenceState, UnanalyzedFileCause, classify_unanalyzed_file, unanalyzed_file_hover_route,
@@ -475,19 +475,18 @@ impl Backend {
     pub(super) async fn report_refresh_failure_after(
         &self,
         request: &RefreshRequest,
-        message: String,
+        failure: WorkspaceAnalysisFailure,
         duration: Duration,
-        kind: AnalysisFailureKind,
     ) {
         // Record the failure (and drop uncovered save digests) before the
         // client can observe the failure log: a client that re-saves
         // identical bytes in response to that log must not race the
         // invalidation and be deduplicated (#10033).
-        self.mark_attempt_failed(request, kind, &message);
+        self.mark_attempt_failed(request, &failure);
         self.client
             .log_message(
                 MessageType::WARNING,
-                refresh_failed_log_message(&message, duration),
+                refresh_failed_log_message(&failure.message, duration),
             )
             .await;
         self.publish_analysis_status().await;
@@ -1492,6 +1491,7 @@ impl Backend {
             let failure = AnalysisFailure {
                 kind,
                 message: bounded_failure_message(message),
+                next_step: None,
             };
             self.latch_base_withdrawal(&failure);
             health.failure = Some(failure);
@@ -1666,12 +1666,7 @@ impl Backend {
         health.pending_scope = Some(request.scope.as_str().to_string());
     }
 
-    fn mark_attempt_failed(
-        &self,
-        request: &RefreshRequest,
-        kind: AnalysisFailureKind,
-        message: &str,
-    ) {
+    fn mark_attempt_failed(&self, request: &RefreshRequest, failure: &WorkspaceAnalysisFailure) {
         self.invalidate_uncovered_save_digests();
         let Ok(mut health) = self.analysis_health.lock() else {
             return;
@@ -1681,8 +1676,9 @@ impl Backend {
         health.reason = Some(request.reason.as_str().to_string());
         health.requested_scope = Some(request.scope.as_str().to_string());
         let failure = AnalysisFailure {
-            kind,
-            message: bounded_failure_message(message),
+            kind: failure.kind,
+            message: bounded_failure_message(&failure.message),
+            next_step: failure.next_step.as_deref().map(bounded_failure_message),
         };
         self.latch_base_withdrawal(&failure);
         health.failure = Some(failure);
@@ -1783,6 +1779,7 @@ impl Backend {
                     message: bounded_failure_message(&deadline_exceeded_log_message(
                         refresh_deadline_ms(request.config.refresh_deadline),
                     )),
+                    next_step: None,
                 });
             }
             RefreshAttemptOutcome::Superseded => health.state = AnalysisAttemptState::Superseded,
@@ -2318,6 +2315,9 @@ impl Backend {
             "failure": health.failure.clone().map(|failure| serde_json::json!({
                 "kind": failure.kind.as_str(),
                 "message": failure.message,
+                // #21109: one step that can work in this repository; null
+                // when its Git facts name none.
+                "next_step": failure.next_step,
             })),
             "pending": health.pending(),
             "pending_attempt_id": health.pending_attempt_id.map(|id| id.to_string()),
@@ -2631,6 +2631,7 @@ impl Backend {
         let failure = AnalysisFailure {
             kind,
             message: bounded_failure_message(&message.into()),
+            next_step: None,
         };
         if let Ok(mut current) = self.configuration_failure.lock() {
             *current = Some(failure.clone());
@@ -2686,6 +2687,7 @@ impl Backend {
             .map(|failure| AnalysisPendingRecovery::AnalysisFailed {
                 kind: failure.kind,
                 detail: failure.message,
+                next_step: failure.next_step,
             })
     }
 
@@ -2708,6 +2710,7 @@ impl Backend {
                 |failure| AnalysisPendingRecovery::AnalysisFailed {
                     kind: failure.kind,
                     detail: failure.message,
+                    next_step: failure.next_step,
                 },
             ),
             recovery => recovery,
@@ -3036,6 +3039,7 @@ impl Backend {
                     message: bounded_failure_message(&format!(
                         "workspace/configuration scope URI for the selected root is invalid: {error}"
                     )),
+                    next_step: None,
                 }));
                 self.publish_analysis_status().await;
                 return;
@@ -3065,6 +3069,7 @@ impl Backend {
                     self.set_config_pull_state(ConfigPullState::Failed(AnalysisFailure {
                         kind: AnalysisFailureKind::ConfigPullInvalid,
                         message: bounded_failure_message(&pulled_rejection_summary(&rejections)),
+                        next_step: None,
                     }));
                     self.publish_analysis_status().await;
                     // #15312: the typed state lives only in
@@ -3093,6 +3098,7 @@ impl Backend {
                     message: bounded_failure_message(&format!(
                         "workspace/configuration request failed: {error}"
                     )),
+                    next_step: None,
                 }));
                 self.publish_analysis_status().await;
             }
