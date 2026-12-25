@@ -207,9 +207,11 @@ Note: `<base>...HEAD` has no analyzable changed files, so there was nothing to a
   counted, so this empty result does NOT mean no behavior changed.` (#9922).
 
   The triage "Safe next action" likewise reads `no changed files were
-  compared against `<base>`; commit a change and re-run, or add `--worktree` to
-  include uncommitted tracked edits` (#5258 qualifies the remedy: the flag
-  diffs tracked edits only) — the honest action
+  compared against `<base>`; edit a tracked source file or commit a change, then
+  re-run`, because a plain rerun reads uncommitted tracked edits (#20297). When
+  this run left such edits out (`--committed`), it reads `...; commit a change
+  and re-run, or add `--worktree` to include uncommitted tracked edits` (#5258
+  qualifies the remedy: the flag diffs tracked edits only) — the honest action
   is to change something, not to provide a scope.
 
 - No established base at all: guidance names a placeholder for an existing
@@ -515,6 +517,7 @@ parse label.
 - `crates/ripr/tests/cli_smoke.rs::check_clean_base_branch_with_parent_analyzes_last_commit_in_human_only` (#13644: human-only last-commit fallback, stderr label, drill-ins on `HEAD~1`, JSON unchanged, explicit `--base` not rescoped, clone with `origin/main`, ignored source keeps the empty result)
 - `crates/ripr/tests/cli_smoke/leftover_check_honesty.rs::discarded_last_commit_retry_prints_no_deletion_note` (#15330: a discarded deletion-only retry prints no "diff deleted" note; explicit `--base HEAD~1` keeps it)
 - `crates/ripr/tests/cli_smoke/leftover_check_honesty.rs::adopted_last_commit_retry_prints_its_buffered_disclosures` (#15330: an adopted retry prints its buffered rename note before the last-commit label)
+- `crates/ripr/tests/cli_smoke/leftover_check_honesty.rs::a_last_commit_without_source_names_an_earlier_one_to_check` (#20297: the pointer skips a tests-only commit and its command shows the change; a last commit with source, JSON and a new branch print none; a new branch without a commit is told to edit and re-run)
 - `crates/ripr/src/output/human/agent_tests/outside_root_tests.rs::a_partly_analyzed_diff_names_the_files_left_out_before_the_terminal` (#19556: `scope=partial` with the count, names and rerun precedes `done=`; `verify=` stays last and unchanged), `::an_unchanged_root_names_the_outside_files_as_the_only_changes` (`scope=outside_root_only`, three names then `+N`), `::separators_in_a_file_name_stay_inside_the_scope_record`, `::a_checkout_path_with_a_newline_or_pipe_keeps_the_rerun_on_the_record` (one record per run; the decoded rerun equals the command), and `::a_run_with_no_outside_changes_has_no_scope_line`; end to end, `crates/ripr/tests/nested_root_outside_changes.rs::agent_stdout_names_the_outside_files_with_a_scope_record` (built binary: `outside_root_only`, then `partial`, and no record from the top level)
 
 ## Implementation Mapping
@@ -577,6 +580,14 @@ parse label.
   replaces the output; a discarded retry prints none of them (#15330). Other
   stderr lines (the committed-history missing-path note and `--verbose`
   diagnostics) still print as the retry runs.
+  When the retry checked no changed behavior (docs, a version bump, tests
+  only), one more stderr line after the report names the newest earlier
+  first-parent commit, among the last 50, that changed a source file of an
+  enabled language outside tests, benches and examples, with the
+  `ripr check --root <root> --base HEAD~N` command that checks from it (#20297).
+  It is a pointer only: the analyzed range, the report and the exit code stay
+  as they are, and nothing is printed when there is no such commit or Git
+  cannot say.
 
 ## Metrics
 

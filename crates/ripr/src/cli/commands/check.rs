@@ -2214,6 +2214,7 @@ fn check_inner(
     // just made. Analyze it instead of costing a caller a dead-end call, and
     // say so. Human format only: gate, JSON, SARIF and GitHub formats keep
     // their empty-range contract.
+    let mut last_commit_held_nothing = false;
     if matches!(format, OutputFormat::Human)
         && !scope_explicitly_provided
         && !base_explicitly_provided
@@ -2278,6 +2279,10 @@ fn check_inner(
             // Drill-in, stub and repair routes rebuild their commands from
             // this input; keep them on the range that was actually shown.
             limited_check_input.base = Some(app::diff_source::LAST_COMMIT_BASE.to_string());
+            last_commit_held_nothing = output
+                .analysis_outcome
+                .as_ref()
+                .is_some_and(|outcome| outcome.counts.probe_count == 0);
         }
     }
     // #17756/#18115: a CI review job whose default base is not the branch it
@@ -2739,6 +2744,13 @@ fn check_inner(
                 err,
             )
         })?;
+    // #20297: after the report, because this is the reader's next step.
+    if last_commit_held_nothing
+        && let Some(note) =
+            earlier_source_commit_note(&output.root, &config, limited_check_input.git_timeout)
+    {
+        eprintln!("{}", terminal_safe(note));
+    }
     // Record only a legend that was actually printed: a root whose name echoes
     // a legend line must not count, so match the renderer's whole block.
     // An explicit `--legend` is a lookup, not a first run: it must not write
@@ -2959,6 +2971,25 @@ pub(super) fn gap_check_findings_snapshot(
 }
 
 // ── tests ─────────────────────────────────────────────────────────────────────
+
+/// The last commit held nothing to check: name the newest earlier commit that
+/// did change source, as the command that checks it.
+fn earlier_source_commit_note(
+    root: &Path,
+    config: &crate::config::RiprConfig,
+    git_timeout: Option<std::time::Duration>,
+) -> Option<String> {
+    let found =
+        app::diff_source::earlier_source_commit(root, config.languages().enabled(), git_timeout)?;
+    Some(format!(
+        "ripr: to check an earlier change, run ripr check --root {} --base {} ({} is the newest earlier commit that changed source)",
+        crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::root_display(
+            &root.display().to_string()
+        )),
+        found.base,
+        found.commit
+    ))
+}
 
 /// #16960: stderr notes for an adopted clean-tree `--base HEAD~1` fallback.
 /// When the last commit contained only non-source or unanalyzed files, its
