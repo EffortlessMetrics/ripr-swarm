@@ -1056,6 +1056,15 @@ class but replaces the generic "ripr found no Python test that references" line 
 naming that test and saying ripr does not follow into command internals, and
 withdraws the add-a-test next step (#11069). No recognised invoke, no change.
 
+A changed module-level statement with no related test reads `static_unknown`
+with `missing_import_graph`, not `no_static_path`, when a test that runs uses
+a name from that module (#20580). The name may come from the module itself or
+from a package whose `__init__.py` imports it, through at most three
+packages, by name, by alias or by `*`. The limit names the test and the name. It adds no related
+test and no oracle, so it never reaches `weakly_exposed` or `exposed`. A test
+that only imports the package, uses a name `__init__.py` defines itself, or
+binds the name again keeps `no_static_path`.
+
 Known limits, all weak-only: a module-level rebinding such as
 `helper = wrap(helper)` is not detected, and a call inside a nested `def` or
 lambda counts as an edge of the enclosing owner.
