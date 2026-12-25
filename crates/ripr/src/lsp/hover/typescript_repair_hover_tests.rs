@@ -86,6 +86,31 @@ fn producer_test_runner_command_stays_as_recorded() -> Result<(), String> {
     Ok(())
 }
 
+/// A test path that needs quotes, such as a Next.js route folder, is quoted
+/// again inside the receipt; the receipt stays shown.
+#[cfg(not(windows))]
+#[test]
+fn a_quoted_test_path_keeps_both_commands() -> Result<(), String> {
+    let workspace = Workspace::new("ts-quoted")?;
+    for path in [
+        "src/[id]/m.test.ts",
+        "src/(app)/page.test.ts",
+        "tests/my mod.test.ts",
+    ] {
+        let runner = format!("npx --no-install jest --coverage=false '{path}'");
+        for package in [".", "packages/pricing"] {
+            let (verify, receipt) = commands(&workspace.0, &finding(&runner, package))?;
+            assert!(verify.contains(&runner), "{package}: {verify}");
+            assert!(
+                receipt.contains("ripr receipt write --gap "),
+                "{package}: {receipt}"
+            );
+            assert!(receipt.contains(path), "{package}: {receipt}");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn unsafe_verify_command_withholds_both_commands() -> Result<(), String> {
     let finding = finding("ripr agent verify --root . --json; echo injected", ".");

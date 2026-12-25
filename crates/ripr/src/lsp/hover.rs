@@ -1203,25 +1203,23 @@ fn ts_repair_packet_commands(
             (command, _) => command,
         }
     });
-    let receipt = record.receipt_command.as_ref().map(|recorded| {
-        if verify == Some(FirstActionCommand::Withheld) {
-            return FirstActionCommand::Withheld;
-        }
-        if nested.is_none() {
-            return FirstActionCommand::bind(root, recorded);
-        }
-        // The receipt quotes the producer's `(cd -- <dir> && ...)` wrapper,
-        // whose `&&` the payload check refuses even as quoted data. The
-        // wrapper is renderer-owned, so check the same receipt without it.
-        let mut unwrapped = record.clone();
-        unwrapped.verify_cwd = None;
-        match FirstActionCommand::bind(root, &preview_receipt_write_command(&unwrapped)) {
-            FirstActionCommand::Bound(_) if *recorded == preview_receipt_write_command(record) => {
+    let receipt = record
+        .receipt_command
+        .as_ref()
+        .map(|recorded| match &verify {
+            Some(FirstActionCommand::Withheld) => FirstActionCommand::Withheld,
+            // The receipt carries the verify command as one quoted argument, so
+            // the payload check would refuse a quote or a wrapper `&&` inside it.
+            // It names no root. ripr's own rendering of a verify command that
+            // just passed the check is shown as recorded; any other receipt is
+            // checked itself.
+            Some(FirstActionCommand::Bound(_))
+                if *recorded == preview_receipt_write_command(record) =>
+            {
                 FirstActionCommand::Bound(recorded.clone())
             }
-            _ => FirstActionCommand::Withheld,
-        }
-    });
+            _ => FirstActionCommand::bind(root, recorded),
+        });
     (verify, receipt)
 }
 
