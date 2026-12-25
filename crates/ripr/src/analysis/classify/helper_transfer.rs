@@ -2145,7 +2145,10 @@ pub(crate) fn test_calls_method_entry(
     use crate::analysis::facts::FunctionContainer;
     chain.hops.iter().enumerate().any(|(at, hop)| {
         let entry = &hop.caller;
-        matches!(entry.item.container, FunctionContainer::Inherent { .. })
+        // Cheapest first: most tests of a workspace never call the name, and
+        // the checks between here and the call itself read signatures.
+        test.calls.iter().any(|call| call.name == entry.name)
+            && matches!(entry.item.container, FunctionContainer::Inherent { .. })
             && !entry.source_role.is_evidence_role()
             && chain.hops[..=at]
                 .iter()
