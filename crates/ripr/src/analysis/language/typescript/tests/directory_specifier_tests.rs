@@ -557,3 +557,97 @@ fn sibling_module_withholds_package_source_and_uncredited_call_names_the_entry()
     }
     crate::testing::fixture_git::remove_fixture_tree(&root)
 }
+
+/// #11034: a literal call cannot witness a changed return in a different
+/// file. The spelling alone cannot distinguish adjacent owner.js and owner.ts.
+#[test]
+fn a_named_import_must_reach_the_edited_sibling() -> Result<(), String> {
+    use crate::analysis::committed_source::{CommittedSourceOverlay, with_overlay};
+    use crate::analysis::diff::ChangedLine;
+    let mut wrong = Vec::new();
+    for (label, specifier, edited, sibling, reaches, committed) in [
+        ("explicit", "../src/owner.js", "ts", Some("js"), false, None),
+        (
+            "extensionless",
+            "../src/owner",
+            "ts",
+            Some("js"),
+            false,
+            None,
+        ),
+        ("escape", "../../src/owner.ts", "ts", None, false, None),
+        ("exact", "../src/owner.ts", "ts", Some("js"), true, None),
+        ("only-ts", "../src/owner", "ts", None, true, None),
+        ("emitted", "../src/owner.js", "ts", None, true, None),
+        ("deleted", "../src/owner.js", "ts", None, false, Some(true)),
+        (
+            "untracked",
+            "../src/owner",
+            "ts",
+            Some("js"),
+            true,
+            Some(false),
+        ),
+        ("tsx", "../src/owner.js", "tsx", Some("ts"), false, None),
+        ("jsx", "../src/owner.jsx", "tsx", Some("ts"), false, None),
+        ("mjs", "../src/owner.mjs", "ts", Some("mts"), false, None),
+        ("cjs", "../src/owner.cjs", "ts", Some("cts"), false, None),
+        ("mts", "../src/owner.mjs", "mts", Some("ts"), true, None),
+        ("cts", "../src/owner.cjs", "cts", Some("ts"), true, None),
+        ("only-tsx", "../src/owner.js", "tsx", None, true, None),
+    ] {
+        let root = ts_unique_tempdir(label)?;
+        let file = format!("src/owner.{edited}");
+        let old = "  return qty >= 10;";
+        let new = "  return qty > 10;";
+        ts_write_file(
+            &root.join(&file),
+            &format!("export function price(qty: number): boolean {{\n{new}\n}}\n"),
+        )?;
+        if let Some(ext) = sibling {
+            ts_write_file(
+                &root.join(format!("src/owner.{ext}")),
+                "export function price() { return true; }\n",
+            )?;
+        }
+        ts_write_file(
+            &root.join("tests/owner.test.ts"),
+            &format!(
+                "import {{ expect, it }} from 'vitest';\nimport {{ price }} from '{specifier}';\nit('checks', () => {{\n  expect(price(10)).toBe(true);\n}});\n"
+            ),
+        )?;
+        let changed = |text: &str| ChangedLine {
+            line: 2,
+            new_side_line: 2,
+            text: text.to_owned(),
+        };
+        let overlay = committed.map(|at_head| {
+            let bytes: &'static [u8] = b"export function price() { return true; }";
+            std::sync::Arc::new(CommittedSourceOverlay::from_entries(
+                &root,
+                [("src/owner.js", at_head.then_some(bytes))],
+            ))
+        });
+        let result = with_overlay(overlay, || {
+            TypeScriptAdapter.analyze_diff(
+                &ts_analysis_options(root.clone()),
+                &OraclePolicy::default(),
+                &[ChangedFile {
+                    path: PathBuf::from(file),
+                    removed_lines: vec![changed(old)],
+                    added_lines: vec![changed(new)],
+                }],
+            )
+        });
+        let _ = std::fs::remove_dir_all(&root);
+        let report = result?;
+        let [finding] = report.findings.as_slice() else {
+            return Err(format!("{label}: expected one finding"));
+        };
+        if (finding.class == ExposureClass::Exposed) != reaches {
+            wrong.push((label, finding.class.clone()));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+    Ok(())
+}

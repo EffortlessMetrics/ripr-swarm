@@ -29,6 +29,8 @@ use ra_ap_syntax::ast::{HasArgList, HasName};
 use ra_ap_syntax::{AstNode, ast};
 
 mod bound_result;
+mod folded_operand;
+mod literal_cast;
 
 /// A whole returned comparison with a sibling gate needs an observed call on
 /// which the old and new Boolean results differ. Read both results from the
@@ -99,6 +101,120 @@ pub(in crate::analysis) fn unpaired_return_gate(
         })
     });
     (!paired).then(|| format!("Propagation unknown: no observed call establishes a changed return through the Boolean gate `{}`", change.gate_name))
+}
+
+/// #16114: a returned integer-threshold move (`x > 100` to `x > 102`) whose
+/// separating input is not the `==` boundary pairs when one test holds an
+/// admitted discriminating oracle on an owner call whose own literal input
+/// separates the old and new comparison (`assert!(!thr(101))`). The input and
+/// the asserted call are one text, so a bare call or a far pin elsewhere
+/// cannot lend either side.
+pub(in crate::analysis) fn threshold_move_oracle_pairs(
+    view: &Probe,
+    owner: &FunctionSummary,
+    tests: &[&TestSummary],
+    index: &RustIndex,
+    admitted: impl Fn(&TestSummary, &OracleFact) -> bool,
+    pinned: impl Fn(&TestSummary, &OracleFact) -> Option<Vec<usize>>,
+) -> bool {
+    tests.iter().any(|test| {
+        let sole = sole_owner_call(test, &owner.name);
+        test.assertions.iter().any(|assertion| {
+            if (test.start_line..=test.end_line).contains(&assertion.line)
+                && admitted(test, assertion)
+                && super::call_identity::boundary_owner_calls_resolve(
+                    index,
+                    owner,
+                    test,
+                    &assertion.text,
+                    assertion.line,
+                )
+                && super::activation::assertion_call_separates_threshold_move(
+                    view,
+                    owner,
+                    &assertion.text,
+                )
+            {
+                return true;
+            }
+            // The test names the owner once, in `let got = owner(2);`, and
+            // every later read of `got` is on the test lines of one admitted
+            // owner pin (`assert_eq!(got, true)`, or a check helper's call
+            // `check(got, true)?`): the pin can only observe that one call,
+            // so the call's own literal input is the paired boundary input.
+            // Any second mention of the owner (a far call, a fn value, a
+            // qualified path) declines.
+            sole.as_ref().is_some_and(|(call, line, reads)| {
+                pinned(test, assertion).is_some_and(|pin_lines| {
+                    !reads.is_empty()
+                        && reads.iter().all(|read| pin_lines.contains(read))
+                        && pin_lines.iter().all(|pin| pin > line)
+                }) && super::call_identity::boundary_owner_calls_resolve(
+                    index, owner, test, call, *line,
+                ) && super::activation::assertion_call_separates_threshold_move(view, owner, call)
+            })
+        })
+    })
+}
+
+/// Byte offsets of `name` as a whole identifier token in `text`.
+fn token_positions<'a>(text: &'a str, name: &'a str) -> impl Iterator<Item = usize> + 'a {
+    let ident = |ch: char| ch == '_' || ch.is_alphanumeric();
+    text.match_indices(name).filter_map(move |(start, _)| {
+        let before = text[..start].chars().next_back();
+        let after = text[start + name.len()..].chars().next();
+        (!before.is_some_and(ident) && !after.is_some_and(ident)).then_some(start)
+    })
+}
+
+/// The test's only mention of `owner`, when it is one line-start
+/// `let binding = owner(..);` whose binding is never reassigned or lent
+/// mutably: the call text, the call's line and the lines that read the
+/// binding.
+fn sole_owner_call(test: &TestSummary, owner: &str) -> Option<(String, usize, Vec<usize>)> {
+    let masked = crate::analysis::extract::mask_comments_and_strings(&test.body);
+    let mut mentions = token_positions(&masked, owner);
+    let (Some(start), None) = (mentions.next(), mentions.next()) else {
+        return None;
+    };
+    let line_start = masked[..start].rfind('\n').map_or(0, |at| at + 1);
+    let line_end = masked[start..]
+        .find('\n')
+        .map_or(masked.len(), |at| start + at);
+    let masked_line = masked.get(line_start..line_end)?;
+    let original_line = test.body.get(line_start..line_end)?;
+    let binding = let_binding_name(masked_line)?;
+    let call = original_line
+        .split_once('=')?
+        .1
+        .trim()
+        .strip_suffix(';')?
+        .trim();
+    if !super::owner_pin::is_bare_owner_call(call, owner) {
+        return None;
+    }
+    // One `let` of the binding and no other write: `got = ..`, `got += ..`
+    // or `&mut got` would replace or change the value the pin reads.
+    let mut lets = 0;
+    let mut reads = Vec::new();
+    for at in token_positions(&masked, &binding) {
+        let before = masked[..at].trim_end();
+        let after = masked[at + binding.len()..].trim_start();
+        if before.ends_with("let") || before.ends_with("let mut") {
+            lets += 1;
+            continue;
+        }
+        let assigns = after.starts_with('=') && !after.starts_with("==")
+            || ["+=", "-=", "*=", "/=", "%=", "^=", "&=", "|=", "<<=", ">>="]
+                .iter()
+                .any(|operator| after.starts_with(operator));
+        if assigns || before.ends_with("&mut") {
+            return None;
+        }
+        reads.push(test.start_line + masked[..at].matches('\n').count());
+    }
+    let line = test.start_line + masked[..line_start].matches('\n').count();
+    (lets == 1).then(|| (call.to_string(), line, reads))
 }
 
 /// Token carried in the discriminate summary when a predicate would otherwise
@@ -311,6 +427,9 @@ fn test_pairs_boundary_input_with_oracle(
     // Computed at most once per test, and only when the entry path is live.
     let own_rows: std::cell::OnceCell<ActivationEvidence> = std::cell::OnceCell::new();
     test.assertions.iter().any(|assertion| {
+        let boundary_call = boundary_owner_call_at_assertion(assertion, test, owner);
+        let site_line = boundary_call.line;
+        let operands = pairing_assertion_subject_text(assertion, &owner.name, test);
         let bound_names = boundary_bound_locals(
             probe,
             owner,
@@ -318,10 +437,14 @@ fn test_pairs_boundary_input_with_oracle(
             activation,
             scope,
             &calls_resolve,
-            (assertion.line, None),
+            (
+                assertion.line,
+                super::owner_value_sink::initial_boolean_read_column(test, assertion, &owner.name),
+            ),
         );
         if !assertion_admitted(test, assertion)
             || !(assertion_is_discriminating(assertion) || owner_pinned(test, assertion))
+            || assert_eq_compares_two_owner_calls(&operands, owner)
         {
             return false;
         }
@@ -347,14 +470,51 @@ fn test_pairs_boundary_input_with_oracle(
                                 own_rows.get_or_init(|| (entry.test_activation)(test)),
                             )
                     })
-                }));
+                }))
+                || same_file_helper_routes_boundary_pairing(
+                    probe, owner, test, assertion, activation, index,
+                );
         }
-        let operands = crate::analysis::extract::assertion_oracle_text(&assertion.text)
-            .unwrap_or_else(|| assertion.text.clone());
-        (calls_resolve(&operands, assertion.line)
-            && assertion_observes_boundary_owner_call(
-                probe, owner, test, assertion, &operands, activation, index,
-            ))
+        // #19523: an asserted operand that folds the call's value to a
+        // constant (`over(q) as u32 * 0`) observes no boundary.
+        // A call spelled through a path (`crate::over(q)`) is the owner when
+        // the shared call identity settles every owner-named call of the
+        // assertion and of the test on it.
+        let qualified = test.body.contains(&format!("::{}", owner.name))
+            && calls_resolve(&operands, assertion.line)
+            && calls_resolve(&test.body, test.start_line);
+        // Every discarding step is spelled with one of these, so a body
+        // without them binds nothing an operand could fold (parse budget).
+        let bound = if test.body.contains(['*', '&', '%', '|']) {
+            folded_operand::result_bindings(&test.body, &owner.name, qualified, scope)
+        } else {
+            folded_operand::Bindings::default()
+        };
+        if compared_assertion_operands(&assertion.text)
+            .iter()
+            .any(|operand| folded_operand::collapses_owner_call(operand, &owner.name, &bound))
+        {
+            return false;
+        }
+        let activation_pairs_boundary = single_owner_call_in_assertion(assertion, owner, test)
+            && !crate::analysis::extract::line_at_call_budget(test.calls.iter(), site_line)
+            && line_owner_call_count(test, site_line, owner) <= 1
+            && assertion_activation_marks_boundary_call(
+                activation,
+                test,
+                assertion,
+                &boundary_call,
+            )
+            && owner_call_sites(&boundary_call.text, owner)
+                .first()
+                .is_some_and(|arguments| {
+                    activation_arguments_admit_line_fallback(probe, owner, arguments)
+                });
+        activation_pairs_boundary
+            || (calls_resolve(&operands, assertion.line)
+                && assertion_observes_boundary_owner_call(
+                    probe, owner, test, assertion, &operands, activation, index,
+                ))
             || assertion_observes_bound_name(&operands, &bound_names)
             // The wrapper entry path keeps the strict discriminating-oracle
             // rule: the owner-return pin judges the owner's own call, never
@@ -619,6 +779,32 @@ fn entry_loan_pairs_boundary_call(
     })
 }
 
+/// #17961: a `return_value` probe whose expression is the whole admitted
+/// adaptor tail is re-read as its closure body's `predicate` probe for
+/// same-test boundary pairing, when that body is one comparison of the
+/// closure binding against a literal boundary. An exact pin on the owner's
+/// return runs the closure, but it cannot tell `>` from `>=` unless a
+/// pinned call feeds an element on the boundary, so the tail probe must
+/// pair exactly as its predicate twin does. Any other tail (an arithmetic
+/// closure body, a non-literal boundary, a tail that is not the probe's
+/// whole expression) keeps the return-value reading and answers `None`.
+pub(in crate::analysis) fn adaptor_tail_return_pairing_probe(
+    probe: &Probe,
+    owner: &FunctionSummary,
+) -> Option<Probe> {
+    if probe.family != ProbeFamily::ReturnValue {
+        return None;
+    }
+    let tail = owner_adaptor_tail(owner)?;
+    if !tail.tail_is(&probe.expression) {
+        return None;
+    }
+    let mut view = probe.clone();
+    view.family = ProbeFamily::Predicate;
+    view.expression = tail.closure_body.clone();
+    adaptor_element_boundary(&view, tail).map(|_| view)
+}
+
 /// RIPR-SPEC-0265 rule 1 pairing: the admitted adaptor tail whose closure
 /// body is the changed comparison, and the literal boundary the closure
 /// binding is compared with.
@@ -659,18 +845,14 @@ fn test_pairs_boundary_element(
                 loan_pairs_boundary_element(owner, test, &loan, &assertion.text, element)
             });
         }
-        let operands = crate::analysis::extract::assertion_oracle_text(&assertion.text)
-            .unwrap_or_else(|| assertion.text.clone());
+        let operands = pairing_assertion_subject_text(assertion, &owner.name, test);
+        let site_line = owner_call_line_in_assertion(assertion, test, &owner.name);
         if !super::call_identity::boundary_owner_calls_resolve(
-            index,
-            owner,
-            test,
-            &operands,
-            assertion.line,
+            index, owner, test, &operands, site_line,
         ) {
             return false;
         }
-        whole_owner_call_operands(test, &assertion.text, owner)
+        whole_owner_call_operands(test, &operands, owner)
             .iter()
             .any(|arguments| {
                 arguments_feed_boundary_element(test, None, arguments, &assertion.text, element)
@@ -750,17 +932,26 @@ fn asserted_result_operands(
     assertion_text: &str,
     owner: &FunctionSummary,
 ) -> Vec<String> {
+    let operands = compared_assertion_operands(assertion_text);
+    // An expected side that reaches the owner again compares the owner
+    // with itself (`assert_eq!(pos(&[0]), pos(&[0]))`): nothing pairs.
+    if assertion_comparison_operands(assertion_text).is_some()
+        && operands.iter().all(|operand| {
+            super::owner_pin::expected_reaches_owner(test, assertion_text, operand, &owner.name)
+        })
+    {
+        return Vec::new();
+    }
+    operands
+}
+
+/// Every operand the assertion compares, or its `assert!` condition, with no
+/// reading of what an operand may hold. A for-bound name may hold the owner's
+/// output (it fails closed in `expected_reaches_owner`), which is no reason
+/// to skip an operand that folds the owner's value away (#19523).
+fn compared_assertion_operands(assertion_text: &str) -> Vec<String> {
     match assertion_comparison_operands(assertion_text) {
-        // An expected side that reaches the owner again compares the owner
-        // with itself (`assert_eq!(pos(&[0]), pos(&[0]))`): nothing pairs.
-        Some(compared) => {
-            if compared.iter().all(|operand| {
-                super::owner_pin::expected_reaches_owner(test, assertion_text, operand, &owner.name)
-            }) {
-                return Vec::new();
-            }
-            compared.iter().map(|operand| operand.to_string()).collect()
-        }
+        Some(compared) => compared.iter().map(|operand| operand.to_string()).collect(),
         None => {
             let Some(index) = find_marker(assertion_text, "assert!(") else {
                 return Vec::new();
@@ -888,6 +1079,273 @@ pub(in crate::analysis) fn assertion_is_discriminating(assertion: &OracleFact) -
         )
 }
 
+/// Whether a strong assertion's oracle covers `line`, including continuation
+/// lines of a rustfmt-wrapped macro invocation (#19887).
+pub(in crate::analysis) fn strong_assertion_covers_line(
+    assertion: &OracleFact,
+    line: usize,
+) -> bool {
+    if !matches!(assertion.strength, OracleStrength::Strong) {
+        return false;
+    }
+    if assertion.line == line {
+        return true;
+    }
+    if assertion.text.contains('\n') {
+        let last = assertion.line + assertion.text.matches('\n').count();
+        return line > assertion.line && line <= last;
+    }
+    false
+}
+
+fn test_body_line_to_file(test: &TestSummary, body_line_index: usize) -> usize {
+    test.start_line
+        .saturating_add(1)
+        .saturating_add(body_line_index)
+}
+
+fn file_line_to_test_body_index(test: &TestSummary, file_line: usize) -> usize {
+    file_line.saturating_sub(test.start_line).saturating_sub(1)
+}
+
+/// Joined test-body lines for one assertion invocation, from its opening line
+/// through the balanced macro closer (#19887 review: trailing `//` after `);`
+/// must not extend the span).
+pub(in crate::analysis) fn physical_assertion_text(
+    test: &TestSummary,
+    assertion: &OracleFact,
+) -> String {
+    let span = assertion_physical_span(test, assertion);
+    let body_start = file_line_to_test_body_index(test, *span.start());
+    let body_end = file_line_to_test_body_index(test, *span.end());
+    test.body
+        .lines()
+        .enumerate()
+        .skip(body_start)
+        .take(body_end.saturating_sub(body_start).saturating_add(1))
+        .map(|(_, line)| line)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub(in crate::analysis) fn assertion_physical_span(
+    test: &TestSummary,
+    assertion: &OracleFact,
+) -> std::ops::RangeInclusive<usize> {
+    let start = assertion.line;
+    let body_start = file_line_to_test_body_index(test, assertion.line);
+    let fragment: String = test
+        .body
+        .lines()
+        .enumerate()
+        .skip(body_start)
+        .take(40)
+        .map(|(_, line)| line)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let Some(end) = macro_invocation_end_file_line(test, body_start, &fragment, assertion) else {
+        return start..=start;
+    };
+    start..=end
+}
+
+/// File line of the balanced `)` that closes the assertion macro starting on
+/// `assertion.line`, read from masked `fragment` lines beginning at
+/// `body_start`.
+fn macro_invocation_end_file_line(
+    test: &TestSummary,
+    body_start: usize,
+    fragment: &str,
+    assertion: &OracleFact,
+) -> Option<usize> {
+    if fragment.is_empty() {
+        return None;
+    }
+    let masked = crate::analysis::extract::mask_comments_and_strings(fragment);
+    let head = assertion
+        .text
+        .lines()
+        .next()
+        .unwrap_or(assertion.text.as_str())
+        .trim();
+    let macro_at = masked.find(head).unwrap_or(0);
+    let open = masked[macro_at..]
+        .find('(')
+        .map(|offset| macro_at + offset)?;
+    let close_byte = closing_paren_byte(&masked, open)?;
+    let line_offset = fragment[..=close_byte.min(fragment.len().saturating_sub(1))]
+        .bytes()
+        .filter(|byte| *byte == b'\n')
+        .count();
+    Some(test_body_line_to_file(
+        test,
+        body_start.saturating_add(line_offset),
+    ))
+}
+
+fn closing_paren_byte(masked: &str, open_paren: usize) -> Option<usize> {
+    if masked.as_bytes().get(open_paren) != Some(&b'(') {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (idx, ch) in masked
+        .char_indices()
+        .skip_while(|(idx, _)| *idx < open_paren)
+    {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(idx);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether `line` sits on a strong assertion, including continuation lines of
+/// a wrapped macro when the stored oracle text is only the opening line
+/// (#19887).
+pub(in crate::analysis) fn assertion_line_is_strongly_asserted(
+    test: &TestSummary,
+    assertion: &OracleFact,
+    line: usize,
+) -> bool {
+    strong_assertion_covers_line(assertion, line)
+        || (matches!(assertion.strength, OracleStrength::Strong)
+            && assertion_physical_span(test, assertion).contains(&line))
+}
+
+/// Physical line of the first call of `owner` inside a (possibly wrapped)
+/// assertion, when the assertion text holds that call.
+fn owner_call_line_in_assertion(assertion: &OracleFact, test: &TestSummary, owner: &str) -> usize {
+    let owner_call = format!("{owner}(");
+    if let Some(index) = assertion.text.find(&owner_call) {
+        return assertion.line + assertion.text[..index].matches('\n').count();
+    }
+    // A rustfmt-wrapped macro can be stored with only its opening line; the
+    // owner call may live on a continuation line of the test body (#19887).
+    // Only consider lines inside this assertion's physical span so an
+    // unrelated later owner call is never attributed to this assertion.
+    let start = file_line_to_test_body_index(test, assertion.line);
+    let span = assertion_physical_span(test, assertion);
+    for (offset, line) in test.body.lines().enumerate().skip(start).take(24) {
+        let file_line = test_body_line_to_file(test, offset);
+        if !span.contains(&file_line) {
+            break;
+        }
+        if line.contains(&owner_call) {
+            return file_line;
+        }
+    }
+    assertion.line
+}
+
+/// The owner call this assertion pairs on: physical line and captured call
+/// text from the test body, not the whole assertion macro (#19887).
+fn boundary_owner_call_at_assertion(
+    assertion: &OracleFact,
+    test: &TestSummary,
+    owner: &FunctionSummary,
+) -> CallFact {
+    let site_line = owner_call_line_in_assertion(assertion, test, &owner.name);
+    let text = test
+        .calls
+        .iter()
+        .find(|call| call.line == site_line && call.name == owner.name)
+        .map(|call| call.text.clone())
+        .unwrap_or_else(|| pairing_assertion_subject_text(assertion, &owner.name, test).into());
+    CallFact {
+        line: site_line,
+        name: owner.name.clone(),
+        text,
+    }
+}
+
+/// Operand text for pairing and call identity on one assertion. When the
+/// oracle holds the owner call, the assertion's own text is the authority so
+/// a rustfmt-wrapped invocation on a continuation line is not lost (#19887).
+fn pairing_assertion_subject_text(
+    assertion: &OracleFact,
+    owner: &str,
+    test: &TestSummary,
+) -> String {
+    let physical = physical_assertion_text(test, assertion);
+    if let Some(oracle) = crate::analysis::extract::assertion_oracle_text(&assertion.text) {
+        // A stored opening line without the balanced macro closer must read
+        // continuation rows from the test body (#19887). A complete same-line
+        // invocation (including spaced `band (9)` spellings) is authoritative
+        // and must not pick a sibling assertion on the shared row.
+        let opening_only = assertion.text.lines().count() == 1
+            && !assertion.text.contains(')')
+            && physical.len() > assertion.text.len();
+        if !opening_only {
+            return oracle;
+        }
+    }
+    let owner_call = format!("{owner}(");
+    if let Some(oracle) = crate::analysis::extract::assertion_oracle_text(&physical)
+        && oracle.contains(&owner_call)
+    {
+        return oracle;
+    }
+    crate::analysis::extract::assertion_oracle_text(&physical)
+        .unwrap_or_else(|| assertion.text.lines().next().unwrap_or("").to_string())
+}
+
+fn single_owner_call_in_assertion(
+    assertion: &OracleFact,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+) -> bool {
+    let pairing_text = pairing_assertion_subject_text(assertion, &owner.name, test);
+    owner_call_sites(&pairing_text, owner).len() == 1
+        && free_owner_calls_in_text(&pairing_text, owner) == 1
+}
+
+/// `assert_eq!(owner(..), owner(..))` without a literal/identifier discriminant
+/// on the owner's result is not an owner-return pin (#19887).
+fn assert_eq_compares_two_owner_calls(operands: &str, owner: &FunctionSummary) -> bool {
+    let Some((left, right)) = super::activation::assert_eq_operands(operands) else {
+        return false;
+    };
+    let owner_call = format!("{}(", owner.name);
+    let operand_is_sole_owner_call = |operand: &str| {
+        let operand = operand.trim();
+        operand.starts_with(&owner_call)
+            && owner_call_sites(operand, owner).len() == 1
+            && free_owner_calls_in_text(operand, owner) == 1
+    };
+    operand_is_sole_owner_call(&left) && operand_is_sole_owner_call(&right)
+}
+
+fn activation_fact_line_pairs_call(fact_line: usize, call: &CallFact) -> bool {
+    if fact_line == call.line {
+        return true;
+    }
+    if call.text.contains('\n') {
+        let last = call.line + call.text.matches('\n').count();
+        return fact_line > call.line && fact_line <= last;
+    }
+    false
+}
+
 fn assertion_observes_boundary_owner_call(
     probe: &Probe,
     owner: &FunctionSummary,
@@ -950,20 +1408,85 @@ fn assertion_observes_boundary_owner_call(
     // calls. For a free owner the counts read only bare or
     // module-qualified spellings; a same-named `Type::name(..)` or
     // `value.name(..)` call is never the owner's (#6713).
-    lists.len() == 1
+    // #17810: a zero-argument method owner (`ByteSize::b(0).is_zero()`) has no
+    // argument to read; its boundary arrives in the receiver. Only a row the
+    // receiver-constructor reader produced for this assertion's own line
+    // pairs, and only for the one owner call the assertion names.
+    let boundary_call = boundary_owner_call_at_assertion(assertion, test, owner);
+    let site_line = boundary_call.line;
+    let line_activation_fallback = single_owner_call_in_assertion(assertion, owner, test)
+        && !crate::analysis::extract::line_at_call_budget(test.calls.iter(), site_line)
+        && line_owner_call_count(test, site_line, owner) <= 1
+        && assertion_activation_marks_boundary_call(activation, test, assertion, &boundary_call);
+    let receiver_boundary = lists.len() == 1
+        && lists[0].is_empty()
         && owner_call_sites(&assertion.text, owner).len() == 1
-        && !crate::analysis::extract::line_at_call_budget(test.calls.iter(), assertion.line)
-        && line_owner_call_count(test, assertion.line, owner) <= 1
+        && !crate::analysis::extract::line_at_call_budget(test.calls.iter(), site_line)
+        && line_owner_call_count(test, site_line, owner) <= 1
+        && activation.observed_values.iter().any(|fact| {
+            activation_fact_line_pairs_call(
+                fact.line,
+                &CallFact {
+                    line: assertion.line,
+                    name: owner.name.clone(),
+                    text: assertion.text.clone().into(),
+                },
+            ) && fact.file.as_deref().is_none_or(|file| file == test.file)
+                && fact.value.contains(" == ")
+                && fact
+                    .text
+                    .rsplit_once(super::activation::RECEIVER_CONSTRUCTOR_MARKER)
+                    .is_some_and(|(_, stored)| {
+                        !stored.is_empty() && stored.chars().all(|ch| ch.is_ascii_digit())
+                    })
+                && activation_fact_text_pairs_call(fact.text.as_str(), assertion.text.as_str())
+        });
+    if receiver_boundary {
+        return true;
+    }
+    if lists.len() == 1
+        && line_activation_fallback
         && owner_call_arguments_admit_activation_fallback(probe, owner, &lists[0])
-        && activation_marks_boundary_call(
-            activation,
-            &CallFact {
-                line: assertion.line,
-                name: owner.name.clone(),
-                text: assertion.text.clone().into(),
-            },
-            &test.file,
-        )
+    {
+        return true;
+    }
+    // #19887: wrapped assertions can fail argument-list extraction on the
+    // compared operands even when activation already keyed the boundary row
+    // to the owner call's physical line.
+    lists.is_empty()
+        && line_activation_fallback
+        && owner_call_sites(&boundary_call.text, owner)
+            .first()
+            .is_some_and(|arguments| {
+                activation_arguments_admit_line_fallback(probe, owner, arguments)
+            })
+}
+
+fn activation_arguments_admit_line_fallback(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    arguments: &[String],
+) -> bool {
+    if arguments.is_empty()
+        || arguments
+            .iter()
+            .any(|argument| argument_is_computed_activation_shape(argument))
+    {
+        return false;
+    }
+    if owner_call_arguments_admit_activation_fallback(probe, owner, arguments) {
+        return true;
+    }
+    // Wrapped calls can carry non-boundary trailing parameters (`&mut out`)
+    // that must not block line-level fallback for the first argument (#19887).
+    arguments.first().is_some_and(|argument| {
+        argument_is_activation_fallback_shape(argument)
+            && owner_call_arguments_admit_activation_fallback(
+                probe,
+                owner,
+                std::slice::from_ref(argument),
+            )
+    })
 }
 
 /// Argument lists of the free-owner calls that an assertion on `line`
@@ -1094,7 +1617,11 @@ fn free_owner_calls_in_text(text: &str, owner: &FunctionSummary) -> usize {
         .count()
 }
 
-fn line_owner_call_count(test: &TestSummary, line: usize, owner: &FunctionSummary) -> usize {
+pub(super) fn line_owner_call_count(
+    test: &TestSummary,
+    line: usize,
+    owner: &FunctionSummary,
+) -> usize {
     let name = owner.name.as_str();
     let mut texts = test
         .calls
@@ -1156,6 +1683,7 @@ fn boundary_bound_locals(
     // (#7042 item 3).
     let masked = crate::analysis::extract::mask_comments_and_strings(&test.body);
     let masked_lines: Vec<&str> = masked.lines().collect();
+    let mutable = mutable_let_names(&masked);
     let mut last: Vec<(String, u32, bool, bool)> = Vec::new();
     let mut depth = 0u32;
     let mut pending = String::new();
@@ -1210,8 +1738,17 @@ fn boundary_bound_locals(
         if masked_line.contains(';') {
             let mut statements: Vec<&str> = pending.split(';').collect();
             let incomplete = statements.pop().unwrap_or("");
+            // #20121: a destructuring assignment or `clone_from` that follows
+            // the assertion on its own line cannot change what it compared.
+            // With several assertions on the line, which one is being read is
+            // unknown, so every write there counts.
+            let ends_at_assertion =
+                line_number == before.0 && assertion_macro_count(masked_line) == 1;
+            let mut past_assertion = false;
             for statement in statements {
-                void_mutated_bound_names(statement, depth, &mut last);
+                let replacing = (!past_assertion).then_some(&mutable);
+                void_mutated_bound_names(statement, depth, &mut last, replacing);
+                past_assertion |= ends_at_assertion && assertion_macro_count(statement) > 0;
             }
             pending = incomplete.to_string();
         }
@@ -1228,7 +1765,7 @@ fn boundary_bound_locals(
         }
     }
     if !pending.trim().is_empty() {
-        void_mutated_bound_names(&pending, depth, &mut last);
+        void_mutated_bound_names(&pending, depth, &mut last, Some(&mutable));
     }
     visible_boundary_bindings(&last, depth)
 }
@@ -1257,10 +1794,17 @@ fn visible_boundary_bindings(last: &[(String, u32, bool, bool)], depth: u32) -> 
 
 /// Void live bindings that this `;` statement reassigns or mutably borrows.
 /// The defining `let name = ...` line is an assignment of the boundary
-/// result, not a later mutation, so it is skipped for that name.
-fn void_mutated_bound_names(statement: &str, depth: u32, last: &mut [(String, u32, bool, bool)]) {
+/// result, not a later mutation, so it is skipped for that name. `mutable`
+/// holds the `let mut` names; `None` leaves the #20121 forms unread, for a
+/// statement that follows the assertion.
+fn void_mutated_bound_names(
+    statement: &str,
+    depth: u32,
+    last: &mut [(String, u32, bool, bool)],
+    mutable: Option<&std::collections::BTreeSet<String>>,
+) {
     let defining = statement.lines().find_map(let_binding_name);
-    let mut mutated = Vec::new();
+    let mut mutated: Vec<(String, bool)> = Vec::new();
     for (tracked, _, _, alive) in last.iter() {
         if !*alive {
             continue;
@@ -1268,13 +1812,21 @@ fn void_mutated_bound_names(statement: &str, depth: u32, last: &mut [(String, u3
         if defining.as_deref() == Some(tracked.as_str()) {
             continue;
         }
-        if segment_mutates_bound_name(statement, tracked)
-            && !mutated.iter().any(|seen| seen == tracked)
-        {
-            mutated.push(tracked.clone());
+        if mutated.iter().any(|(seen, _)| seen == tracked) {
+            continue;
+        }
+        if segment_mutates_bound_name(statement, tracked) {
+            mutated.push((tracked.clone(), false));
+        } else if mutable.is_some_and(|mutable| {
+            place_pattern_assigns_bound_name(statement, tracked)
+                || (mutable.contains(tracked)
+                    && statement_replaces_through_method(statement, tracked))
+        }) {
+            mutated.push((tracked.clone(), true));
         }
     }
-    for name in mutated {
+    for (name, keeps_scope) in mutated {
+        // The binding the write lands on: the deepest live one in scope.
         let Some(target_depth) = last
             .iter()
             .filter(|(tracked, bind_depth, _, alive)| {
@@ -1285,12 +1837,158 @@ fn void_mutated_bound_names(statement: &str, depth: u32, last: &mut [(String, u3
         else {
             continue;
         };
-        for (tracked, bind_depth, _, alive) in last.iter_mut() {
+        for (tracked, bind_depth, is_boundary, alive) in last.iter_mut() {
             if tracked == &name && *bind_depth == target_depth {
-                *alive = false;
+                if keeps_scope {
+                    // #20121: a destructuring assignment or `clone_from`
+                    // only takes the boundary mark away. The binding stays
+                    // live, so it hides what it hid and later writes land
+                    // where they would have: next to the earlier forms
+                    // these two can remove a pairing and never add one.
+                    *is_boundary = false;
+                } else {
+                    *alive = false;
+                }
             }
         }
     }
+}
+
+/// How many `assert..!` macro calls the masked text holds.
+fn assertion_macro_count(masked: &str) -> usize {
+    masked
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '!'))
+        .filter(|word| {
+            word.split_once('!').is_some_and(|(name, _)| {
+                name.starts_with("assert") || name.starts_with("debug_assert")
+            })
+        })
+        .count()
+}
+
+/// The names some `let mut name` of the masked body declares.
+fn mutable_let_names(masked: &str) -> std::collections::BTreeSet<String> {
+    let mut names = std::collections::BTreeSet::new();
+    let mut rest = masked;
+    while let Some(at) = find_ident_at(rest, "let") {
+        rest = &rest[at + 3..];
+        let after = rest.trim_start();
+        let Some(after_mut) = after.strip_prefix("mut") else {
+            continue;
+        };
+        if !after_mut.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let name: String = after_mut
+            .trim_start()
+            .chars()
+            .take_while(|ch| ch.is_alphanumeric() || *ch == '_' || *ch == '#')
+            .collect();
+        if !name.is_empty() {
+            names.insert(name.trim_start_matches("r#").to_string());
+        }
+    }
+    names
+}
+
+/// The part of a masked `;` segment that is the last statement it holds:
+/// what follows the last brace, so a block opener or an earlier block does
+/// not count as part of the statement.
+fn last_statement(segment: &str) -> &str {
+    segment
+        .rfind(['{', '}'])
+        .map_or(segment, |at| &segment[at + 1..])
+        .trim()
+}
+
+/// #20121: whether the masked `;` segment is a statement that starts with
+/// `name.clone_from(..)` whose argument does not mention `name`
+/// (`got.clone_from(&true)`). On a `let mut` local the call leaves a value
+/// that no longer depends on what the owner returned;
+/// `got.clone_from(&got.clone())` keeps it. Every other method call is read
+/// past, whatever it does: most keep the value or derive from it
+/// (`got.sort()`, `got.pop()`, `got.validate()`), and without receiver
+/// resolution a wider reading costs discriminating tests their pairing.
+fn statement_replaces_through_method(segment: &str, name: &str) -> bool {
+    let statement = last_statement(segment);
+    let Some(rest) = statement.strip_prefix(name) else {
+        return false;
+    };
+    let Some(rest) = rest.trim_start().strip_prefix('.') else {
+        return false;
+    };
+    let Some(rest) = rest.trim_start().strip_prefix("clone_from") else {
+        return false;
+    };
+    let argument = rest.trim_start();
+    argument.starts_with('(') && !contains_ident(argument, name)
+}
+
+/// #20121: whether the masked `;` segment is a destructuring assignment that
+/// writes `name`: its left side is a tuple or slice pattern, parenthesised or
+/// bracketed, whose elements are plain names or `_`, possibly nested, and
+/// `name` is one of them (`(got, _) = (true, 0)`, `[got, _] = pair`). A
+/// `let` is a binding, not an assignment. A left side with a call, an index,
+/// a field, a deref or a struct pattern is not read here: `table[got] = 1`
+/// and `(rows[got], n) = ..` only read the name. A right side that mentions
+/// `name` is not read either.
+fn place_pattern_assigns_bound_name(segment: &str, name: &str) -> bool {
+    let statement = last_statement(segment);
+    if find_ident_at(statement, "let") == Some(0) {
+        return false;
+    }
+    let bytes = statement.as_bytes();
+    let Some(equals) = (0..bytes.len()).find(|&at| {
+        bytes.get(at) == Some(&b'=')
+            && bytes
+                .get(at + 1)
+                .is_none_or(|next| !matches!(next, b'=' | b'>'))
+            && at
+                .checked_sub(1)
+                .and_then(|before| bytes.get(before))
+                .is_none_or(|before| {
+                    !matches!(
+                        before,
+                        b'=' | b'!'
+                            | b'<'
+                            | b'>'
+                            | b'+'
+                            | b'-'
+                            | b'*'
+                            | b'/'
+                            | b'%'
+                            | b'&'
+                            | b'|'
+                            | b'^'
+                    )
+                })
+    }) else {
+        return false;
+    };
+    let left = statement.get(..equals).unwrap_or("").trim();
+    if !(left.starts_with('(') || left.starts_with('[')) {
+        return false;
+    }
+    // Names, `_`, commas and the grouping brackets only, and no name sits
+    // directly before an opening bracket (a call or an index).
+    let mut previous_is_name = false;
+    for ch in left.chars() {
+        let is_name = ch.is_alphanumeric() || ch == '_';
+        if !(is_name || ch.is_whitespace() || matches!(ch, ',' | '(' | ')' | '[' | ']')) {
+            return false;
+        }
+        if matches!(ch, '(' | '[') && previous_is_name {
+            return false;
+        }
+        if !ch.is_whitespace() {
+            previous_is_name = is_name;
+        }
+    }
+    // A right side that mentions the name (`(got, n) = (got.clone(), 1)`,
+    // a swap) may keep the owner's value; it is read past, as the
+    // `clone_from` argument is.
+    let right = statement.get(equals + 1..).unwrap_or("");
+    contains_ident(left, name) && !contains_ident(right, name)
 }
 
 fn let_binding_name(line: &str) -> Option<String> {
@@ -1424,6 +2122,139 @@ fn owner_call_activates_boundary(
     !result.block_tail
         && sites.len() == 1
         && activation_marks_boundary_call(activation, call, &test.file)
+}
+
+/// A same-file assertion helper credited onto the test pairs only when its
+/// admitted assertion observes an argument whose call activates the boundary
+/// (`#15777`). The observation mapping matches test-helper credit in
+/// [`compared_helper_arguments`]: a discarded closure result or an oracle on
+/// the helper parameter alone does not count.
+fn same_file_helper_routes_boundary_pairing(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    assertion: &OracleFact,
+    activation: &ActivationEvidence,
+    index: &RustIndex,
+) -> bool {
+    crate::analysis::rust_index::find_owner_function(index, &test.file, assertion.line).is_some_and(
+        |helper| {
+            test_helper_call_arguments(test, &helper.name, index)
+                .into_iter()
+                .any(|(call, arguments)| {
+                    compared_helper_arguments(helper, assertion, &arguments)
+                        .into_iter()
+                        .any(|arg| {
+                            helper_argument_is_boundary_call(
+                                probe, owner, test, arg, &call, activation, index,
+                            )
+                        })
+                })
+        },
+    )
+}
+
+/// Whether `pattern` is one plain literal: a string or char literal with no
+/// escape or inner quote, or a decimal integer. Anything else withholds.
+fn pairing_plain_literal(pattern: &str) -> bool {
+    let pattern = pattern.trim();
+    let is_string = pattern
+        .strip_prefix('"')
+        .and_then(|inner| inner.strip_suffix('"'))
+        .is_some_and(|inner| !inner.contains(['"', '\\']));
+    let is_char = pattern
+        .strip_prefix('\'')
+        .and_then(|inner| inner.strip_suffix('\''))
+        .is_some_and(|inner| !inner.is_empty() && !inner.contains(['\'', '\\']));
+    let is_integer = {
+        let digits = pattern.strip_prefix('-').unwrap_or(pattern);
+        !digits.is_empty() && digits.chars().all(|ch| ch.is_ascii_digit())
+    };
+    is_string || is_char || is_integer
+}
+
+/// Project this exact helper assertion back to the argument it reads. The
+/// helper body is the equality alone, optionally preceded by a single
+/// binding of a callback's result. Neither a discarded argument nor an
+/// oracle comparing two copies of the same value establishes a pairing.
+fn compared_helper_arguments<'arg>(
+    helper: &FunctionSummary,
+    oracle: &OracleFact,
+    arguments: &'arg [String],
+) -> Vec<&'arg str> {
+    let parameters = function_parameters(helper);
+    let Some(operands) = assertion_comparison_operands(&oracle.text)
+        .map(|[left, right]| [left.trim().to_string(), right.trim().to_string()])
+    else {
+        return Vec::new();
+    };
+    if operands[0] == operands[1] {
+        return Vec::new();
+    }
+    let equality = oracle.text.trim().trim_end_matches(';').trim();
+    if !equality.starts_with("assert_eq!") {
+        return Vec::new();
+    }
+    let Some(prefix) = helper
+        .body
+        .split_once('{')
+        .and_then(|(_, body)| body.trim_end().strip_suffix('}'))
+        .and_then(|body| {
+            body.trim()
+                .trim_end_matches(';')
+                .trim_end()
+                .strip_suffix(equality)
+        })
+        .map(str::trim)
+    else {
+        return Vec::new();
+    };
+    let mut routed = Vec::new();
+    for side in [0, 1] {
+        let position = |name: &str| parameters.iter().position(|param| param == name);
+        let expected = position(&operands[1 - side])
+            .and_then(|at| arguments.get(at))
+            .map_or(operands[1 - side].as_str(), String::as_str);
+        if !matches!(expected.trim(), "true" | "false") && !pairing_plain_literal(expected) {
+            continue;
+        }
+        let subject = operands[side].as_str();
+        if prefix.is_empty() {
+            if let Some(at) = position(subject)
+                && let Some(actual) = arguments.get(at)
+            {
+                let actual = actual.trim();
+                if !actual.starts_with("||") {
+                    routed.push(actual);
+                }
+            }
+            continue;
+        }
+        let Some((binding, value)) = prefix
+            .strip_prefix("let ")
+            .and_then(|rest| rest.strip_suffix(';'))
+            .and_then(|rest| rest.split_once('='))
+        else {
+            continue;
+        };
+        if binding.trim() != subject {
+            continue;
+        }
+        let Some(callback) = value.trim().strip_suffix("()").map(str::trim) else {
+            continue;
+        };
+        let Some(at) = position(callback) else {
+            continue;
+        };
+        let Some(actual) = arguments.get(at) else {
+            continue;
+        };
+        let actual = actual.trim();
+        if actual.starts_with("||") {
+            routed.push(actual);
+        }
+    }
+    routed
 }
 
 /// Eager helper call statements in the test itself. Keep the syntax node
@@ -1582,8 +2413,11 @@ fn argument_list_activates_boundary(
         // overlap is reached.
         let table_column = |index: usize| {
             arguments.get(index).is_some_and(|argument| {
-                crate::analysis::syntax::constant_table_column(&test.body, argument.trim())
-                    .is_some()
+                crate::analysis::syntax::constant_table_column(
+                    &test.body,
+                    crate::analysis::syntax::dereferenced_identifier(argument),
+                )
+                .is_some()
             })
         };
         if left_values.len() > 1
@@ -1616,7 +2450,80 @@ fn argument_list_activates_boundary(
             &left_literals,
         );
     }
+    // #16114: `p.age >= 18` called as `adult(&P { age: 18, .. })` reaches
+    // the boundary through the record literal's own `age` initializer, when
+    // the owner reads `p` only through named fields (the activation reading
+    // of #17961). Any other operand shape pairs nothing here.
+    if let Some((parameter, field)) = left.split_once('.')
+        && let Some(index) = parameter_index(&parameters, parameter)
+        && !field.is_empty()
+        && field
+            .chars()
+            .all(|ch| ch == '_' || ch.is_ascii_alphanumeric())
+        && let Some(argument) = arguments.get(index)
+        && let Some(initializer) =
+            super::activation::record_field_argument(owner, parameter, field, argument)
+    {
+        return values_overlap(
+            &pairing_argument_values(test, &initializer, scope),
+            &extract_literals(&right),
+        );
+    }
     false
+}
+
+/// #19523: the first argument of an owner call that passes a cast, when every
+/// related test calls the owner directly and every such call passes a cast
+/// argument (`over(-1i64 as u32)`). ripr does not resolve what the cast
+/// yields, so none of those calls is shown to reach the changed boundary. A
+/// test that reaches the owner some other way (a helper) leaves the reading
+/// alone.
+pub(in crate::analysis) fn every_owner_call_casts_an_argument(
+    owner: &FunctionSummary,
+    tests: &[&TestSummary],
+) -> Option<String> {
+    if owner.impl_context != crate::analysis::facts::FunctionImplContext::Free {
+        return None;
+    }
+    let mut example = None;
+    for test in tests {
+        let sites = owner_call_sites(test.body.as_str(), owner);
+        if sites.is_empty() {
+            return None;
+        }
+        // #19606 review: the call-site and argument splits are string-aware
+        // but not comment-aware, so a quote inside a comment can make a real
+        // cast look like string text. A test body holding any comment keeps
+        // the raw reading. So does one holding a quote character literal
+        // (`'"'`, `b'"'`, `'\"'`): the splits read its quote as opening a
+        // string and can cut an argument mid-string, and the cut fragments'
+        // quotes can pair up around a real cast.
+        let commented = ["//", "/*", "'\"", "'\\\""]
+            .iter()
+            .any(|marker| test.body.contains(marker));
+        for arguments in sites {
+            // A literal the target type keeps (`10u8 as u32`) is as resolved
+            // as the literal itself.
+            let cast = arguments.iter().find(|argument| {
+                argument_has_cast_keyword(argument, commented)
+                    && !literal_cast::is_exact_literal_cast(argument)
+            })?;
+            example.get_or_insert_with(|| format!("{}({cast})", owner.name));
+        }
+    }
+    example
+}
+
+/// Whether `argument` spells `as` in code: a word inside a string, byte
+/// string, raw string or character literal (`over("sold as is")`) is not a
+/// cast (#19606). When the test body holds a comment (`raw_only`), or the
+/// fragment leaves a string open, the raw text is read: a hidden cast would
+/// lift the refusal.
+fn argument_has_cast_keyword(argument: &str, raw_only: bool) -> bool {
+    let code = (!raw_only)
+        .then(|| crate::analysis::extract::mask_closed_fragment(argument))
+        .flatten();
+    super::reveal::contains_as_whole_word(code.as_deref().unwrap_or(argument), "as")
 }
 
 fn assertion_subject(text: &str) -> String {
@@ -1736,7 +2643,7 @@ fn pairing_argument_values(
     argument: &str,
     scope: super::argument_fold::FoldScope<'_>,
 ) -> Vec<String> {
-    let trimmed = argument.trim();
+    let trimmed = crate::analysis::syntax::dereferenced_identifier(argument);
     if argument_is_direct_pairing_shape(trimmed) {
         return owner_argument_values(test, trimmed);
     }
@@ -1768,6 +2675,25 @@ fn argument_is_direct_pairing_shape(argument: &str) -> bool {
 /// are not paths.
 fn argument_is_activation_fallback_shape(argument: &str) -> bool {
     argument_is_direct_pairing_shape(argument) || argument_is_path_identifier(argument)
+}
+
+/// Top-level arithmetic or non-fallback compound shapes that mint false
+/// activation `==` facts from buried scalars (#6668, #19887 review).
+fn argument_is_computed_activation_shape(argument: &str) -> bool {
+    let argument = argument.trim();
+    if argument_is_whole_scalar_literal(argument) || argument_is_activation_fallback_shape(argument)
+    {
+        return false;
+    }
+    let masked = crate::analysis::extract::mask_comments_and_strings(argument);
+    let trimmed = masked.trim();
+    if trimmed.starts_with("if ") || trimmed.contains(" else ") {
+        return true;
+    }
+    masked.contains(['*', '/', '+', '%', '-'])
+        && masked
+            .bytes()
+            .any(|byte| byte.is_ascii_digit() || byte == b'(')
 }
 
 fn argument_is_path_identifier(text: &str) -> bool {
@@ -1862,7 +2788,90 @@ fn argument_is_whole_scalar_literal(argument: &str) -> bool {
     if argument_is_whole_quoted_literal(argument) {
         return true;
     }
+    if argument_is_whole_byte_string_literal(argument) {
+        return true;
+    }
     argument_is_whole_numeric_literal(argument)
+}
+
+/// Whether `text` is exactly one byte-string or byte-char literal (`b".."`,
+/// `br".."`, `br#".."#`, `b'..'`). A `b` inside an identifier or a longer
+/// expression is not read (#19887).
+pub(in crate::analysis) fn argument_is_whole_byte_string_literal(text: &str) -> bool {
+    let text = text.trim();
+    let bytes = text.as_bytes();
+    if bytes.first() != Some(&b'b') {
+        return false;
+    }
+    if bytes.len() > 1 {
+        let next = bytes[1];
+        if (next.is_ascii_alphanumeric() || next == b'_') && next != b'r' {
+            return false;
+        }
+    }
+    let masked = crate::analysis::language::mask_rust_comments_and_strings(text);
+    if masked.len() != text.len() {
+        return false;
+    }
+    byte_literal_token(text).is_some()
+}
+
+fn byte_literal_token(text: &str) -> Option<()> {
+    let bytes = text.as_bytes();
+    let mut idx = 1usize;
+    if bytes.get(idx) == Some(&b'r') {
+        idx += 1;
+    }
+    let hashes = bytes[idx..]
+        .iter()
+        .take_while(|byte| **byte == b'#')
+        .count();
+    idx += hashes;
+    match *bytes.get(idx)? {
+        b'\'' => {
+            let mut escaped = false;
+            for (offset, &byte) in bytes[idx + 1..].iter().enumerate() {
+                if escaped {
+                    escaped = false;
+                    continue;
+                }
+                if byte == b'\\' {
+                    escaped = true;
+                    continue;
+                }
+                if byte == b'\'' {
+                    return (idx + 1 + offset + 1 == bytes.len()).then_some(());
+                }
+            }
+            None
+        }
+        b'"' => {
+            let closer = format!("\"{}", "#".repeat(hashes));
+            if !text.ends_with(&closer) {
+                return None;
+            }
+            if bytes.len() < idx + 1 + closer.len() {
+                return None;
+            }
+            let body = &bytes[idx + 1..bytes.len() - closer.len()];
+            let mut escaped = false;
+            for &byte in body {
+                if escaped {
+                    escaped = false;
+                    continue;
+                }
+                if byte == b'\\' {
+                    escaped = true;
+                    continue;
+                }
+                if byte == b'"' && hashes == 0 {
+                    return None;
+                }
+            }
+            Some(())
+        }
+        _ => None,
+    }
 }
 
 /// True when `argument` is one numeric token (`10`, `-10`, `10u32`, `1.5e-3`),
@@ -1978,13 +2987,29 @@ fn values_overlap(left: &[String], right: &[String]) -> bool {
 /// boundary input another file's test feeds would otherwise pair with an
 /// assertion that never runs it. A row without a recorded file keeps the
 /// line rule, as before.
+fn assertion_activation_marks_boundary_call(
+    activation: &ActivationEvidence,
+    test: &TestSummary,
+    assertion: &OracleFact,
+    call: &CallFact,
+) -> bool {
+    let assertion_span = assertion_physical_span(test, assertion);
+    activation.observed_values.iter().any(|fact| {
+        fact.file.as_deref().is_none_or(|file| file == test.file)
+            && fact.value.contains(" == ")
+            && activation_fact_text_pairs_call(fact.text.as_str(), call.text.as_str())
+            && (activation_fact_line_pairs_call(fact.line, call)
+                || assertion_span.contains(&fact.line))
+    })
+}
+
 fn activation_marks_boundary_call(
     activation: &ActivationEvidence,
     call: &CallFact,
     test_file: &std::path::Path,
 ) -> bool {
     activation.observed_values.iter().any(|fact| {
-        fact.line == call.line
+        activation_fact_line_pairs_call(fact.line, call)
             && fact.file.as_deref().is_none_or(|file| file == test_file)
             && fact.value.contains(" == ")
             && activation_fact_text_pairs_call(fact.text.as_str(), call.text.as_str())

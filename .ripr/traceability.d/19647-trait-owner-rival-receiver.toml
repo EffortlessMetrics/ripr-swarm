@@ -1,0 +1,11 @@
+# A method call on another type supplies no boundary input of a method owner (#19647).
+[[extend]]
+id = "RIPR-SPEC-0186"
+tests = [
+  "crates/ripr/tests/trait_owner_rival_receiver.rs::a_method_call_on_another_type_is_no_boundary_input_of_a_trait_owner",
+  "crates/ripr/tests/trait_owner_rival_receiver.rs::a_method_call_on_the_owner_type_still_supplies_the_boundary_input",
+]
+code = [
+  "crates/ripr/src/analysis/classify/activation.rs",
+  "crates/ripr/src/analysis/classify/related_tests.rs",
+]
