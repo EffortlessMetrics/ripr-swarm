@@ -1727,6 +1727,14 @@ fn classify_change_for_owner_inner<'a>(
         .and_then(|old| {
             super::default_equal_keyword::default_equal_keyword(old, line_text, file, owners)
         });
+    // `x[0]` and `x[-1]` are one element where `x` is a list of length one,
+    // so no assertion can tell the two lines apart.
+    let sole_element = old_line_text
+        .zip(owner_source)
+        .filter(|_| !no_behavior.new_line_in_multiline_string)
+        .and_then(|(old, source)| {
+            super::sole_element::sole_element_index(old, line_text, line, source)
+        });
     // A header edit that only moves the positional-only `/` marker (#16011)
     // changes behavior only for a call that passes a moved parameter by
     // keyword. With no strong related call doing so, the edit is unconfirmed.
@@ -2833,6 +2841,7 @@ fn classify_change_for_owner_inner<'a>(
         && alignment.observes()
         && changed_default_not_overridden
         && default_keyword.is_none()
+        && sole_element.is_none()
         && positional_only_gap.is_none()
         && forwarded_gap.is_none()
         && connective_gap.is_none()
@@ -2908,6 +2917,20 @@ fn classify_change_for_owner_inner<'a>(
             vec![format!(
                 "A strong Python oracle reaches `{}`, but the added argument `{}` equals the declared default of every workspace `{}` the call can reach, so the call binds the same value as before; static evidence does not credit an assertion for an edit with no value change. The calls differ only when unpacked keywords already hold that name.",
                 owner.name, keyword.argument, keyword.callee,
+            )],
+        )
+    } else if strongest_strength >= OracleStrength::Strong.rank()
+        && alignment.observes()
+        && let Some(list) = &sole_element
+    {
+        (
+            ExposureClass::WeaklyExposed,
+            StageState::Yes,
+            StageState::Weak,
+            StageState::Weak,
+            vec![format!(
+                "A strong Python oracle reaches `{}`, but `{list}[0]` and `{list}[-1]` read the same element where `len({list}) == 1`, so the line reads the same value as before; static evidence does not credit an assertion for an edit with no value change.",
+                owner.name,
             )],
         )
     } else if strongest_strength >= OracleStrength::Strong.rank()
@@ -3801,8 +3824,10 @@ fn classify_change_for_owner_inner<'a>(
                 })
                 .into_iter()
                 .collect()
-        } else if default_keyword.is_some() && changed_default_override.is_none() {
-            // A restated default has no value for a test input to discriminate.
+        } else if (default_keyword.is_some() || sole_element.is_some())
+            && changed_default_override.is_none()
+        {
+            // Neither edit has a value for a test input to discriminate.
             Vec::new()
         } else if let Some(params) = forwarded_gap
             .as_ref()
