@@ -330,3 +330,25 @@ fn a_comparison_that_ends_the_line_is_not_read_as_an_operand() -> Result<(), Str
     assert_eq!(class_of(&finding)?, "weakly_exposed");
     Ok(())
 }
+
+/// #21365: a loop that only reads the parameter, in its header or its body,
+/// does not change what the comparison sees.
+#[test]
+fn a_loop_that_reads_the_parameter_does_not_expose_the_operand_edit() -> Result<(), String> {
+    for head in [
+        "  let n = 0;\n  for (let i = 0; i < a; i++) n += i;\n",
+        "  let s = 'x';\n  for (let i = 0; i < a; i++) s = [s, s].join('').slice(0, 9);\n",
+        "  const all = [a];\n  for (const one of all.concat(a)) one.toFixed();\n",
+    ] {
+        let body = format!("{head}  return ok && a >= 1;");
+        let finding = finding_for(&body, "expect(f(4)).toBe(true);")?;
+        assert_eq!(class_of(&finding)?, "weakly_exposed", "{body}");
+        let finding = finding_for(&body, "expect(f(1)).toBe(true);")?;
+        assert_eq!(class_of(&finding)?, "exposed", "{body}");
+    }
+    // This loop writes the parameter: `f(0)` reaches the boundary.
+    let body = "  for (let i = 0; i < 1; i++) a++;\n  return ok && a >= 1;";
+    let finding = finding_for(body, "expect(f(0)).toBe(true);")?;
+    assert_eq!(class_of(&finding)?, "exposed", "{body}");
+    Ok(())
+}

@@ -635,6 +635,13 @@ call back through). `canReach(4)` also runs `canReach(2)` and `canReach(0)`,
 so the tested arguments are not every value the changed comparison sees. A
 cycle through another file is not read.
 
+Amended 2026-12-25 (#21365): the rule 3 stability check reads a `for` header
+by its form. `for (a of xs)` and `for ([a] in o)` assign `a` on each round. A
+counted loop that only compares with `a` (`for (let i = 0; i < a; i++)`), and
+the side after `of` or `in`, only read it, so a call far from the boundary no
+longer keeps `exposed` because such a loop stands above the comparison. An
+assignment inside the header (`i++, a = i`) still counts as one.
+
 **Rule 12. A closure the owner only hands to another call needs a test in
 which that call runs it.** (Added 2026-12-09, #18457.) When the innermost
 function around the changed line's last character is a closure that opens

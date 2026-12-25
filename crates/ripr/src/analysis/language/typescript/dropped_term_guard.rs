@@ -279,12 +279,11 @@ pub(crate) fn ts_parameter_is_stable(owner_source: &str, name: &str) -> bool {
         }
     }
     // `for (name of xs)` / `for (name in o)` assign without `=`.
-    for at in identifier_offsets(&body, "for") {
-        let header = &body[at + "for".len()..];
-        let end = header.find(')').unwrap_or(header.len());
-        if !identifier_offsets(&header[..end], name).is_empty() {
-            return false;
-        }
+    if identifier_offsets(&body, "for")
+        .into_iter()
+        .any(|at| loop_assigns(&body[at + "for".len()..], name))
+    {
+        return false;
     }
     identifier_offsets(&body, name).into_iter().all(|at| {
         let after = body[at + name.len()..].trim_start();
@@ -300,6 +299,37 @@ pub(crate) fn ts_parameter_is_stable(owner_source: &str, name: &str) -> bool {
             .map_or(after, str::trim_start);
         !increments && !assigns_after(target) && !inside_destructuring_target(&body, at)
     })
+}
+
+/// Whether the `for` loop whose header starts `after` the keyword assigns
+/// `name` on each round: `for (name of xs)`, `for ([name] in o)`. A counted
+/// loop (`for (let i = 0; i < name; i++)`) assigns with an operator, which the
+/// caller reads as in any other statement (#21365), and the side after `of`
+/// or `in` is only read. A header that is neither counts as an assignment.
+fn loop_assigns(after: &str, name: &str) -> bool {
+    let mut depth = 0usize;
+    let mut end = after.len();
+    for (at, c) in after.char_indices() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    end = at;
+                    break;
+                }
+            }
+            ';' if depth == 1 => return false,
+            _ => {}
+        }
+    }
+    let header = &after[..end];
+    let target = ["of", "in"]
+        .iter()
+        .filter_map(|word| identifier_offsets(header, word).first().copied())
+        .min()
+        .unwrap_or(header.len());
+    !identifier_offsets(&header[..target], name).is_empty()
 }
 
 /// RIPR-SPEC-0246 rule 3: `true` when the masked text `masked` changes a
