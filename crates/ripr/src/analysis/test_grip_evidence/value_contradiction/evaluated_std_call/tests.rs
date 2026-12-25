@@ -132,6 +132,61 @@ fn a_call_that_may_panic_or_is_not_listed_has_no_value() {
 }
 
 #[test]
+fn a_method_is_read_only_on_a_receiver_std_gives_it_to() {
+    let one = |body: &str| {
+        value(
+            "(v: &[i32], s: &str, n: u32)",
+            body,
+            &["&[1]", "\"a\"", "1"],
+        )
+    };
+    // Std has none of these, so each call reaches some trait.
+    for body in [
+        "v.skip(1)",
+        "v.take(1)",
+        "v.nth(0)",
+        "v.step_by(1)",
+        "v.count()",
+        "v.next()",
+        "v.rev()",
+        "v.max()",
+        "v.sum::<i32>()",
+        "v.copied()",
+        "v.filter(|x| *x > 0)",
+        "v.enumerate()",
+        "v.chain(v)",
+        "v.iter().is_empty()",
+        "v.iter().get(0)",
+        "v.iter().first()",
+        "v.iter().contains(&1)",
+        "v.iter().chunks(1)",
+        "v.iter().repeat(2)",
+        "s.chars().len()",
+        "s.split(',').join(\"-\")",
+        "s.split(',').concat()",
+        "n.abs()",
+        "n.saturating_rem(2)",
+        "n.saturating_div_euclid(2)",
+    ] {
+        assert_eq!(one(body), None, "{body}");
+    }
+    for body in [
+        "v.iter().copied().skip(1).count()",
+        "v.iter().max()",
+        "v.iter().sum::<i32>()",
+        "v.first()",
+        "v.to_vec().len()",
+        "v.chunks(1).count()",
+        "v.iter().zip(v).count()",
+        "s.split(',').next()",
+        "n.saturating_div(2)",
+        "n.wrapping_rem_euclid(2)",
+    ] {
+        assert!(one(body).is_some(), "{body}");
+    }
+}
+
+#[test]
 fn an_owner_this_module_cannot_run_is_not_read() {
     for signature in [
         "(&self)",

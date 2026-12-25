@@ -80,8 +80,8 @@ pub(in crate::analysis) fn std_call_change_is_invisible<'s>(
         && owner_file().is_some_and(|source| !rebinds_a_read_name(source, current))
 }
 
-/// One evaluated value. References are transparent: `&[1]`, `vec![1]` and an
-/// iterator over either are one list.
+/// One evaluated value. References are transparent: `&[1]` and `vec![1]` are
+/// one list.
 #[derive(Clone, Debug, PartialEq)]
 enum StdValue {
     Int(Integer),
@@ -89,6 +89,9 @@ enum StdValue {
     Char(char),
     Text(String),
     List(Vec<StdValue>),
+    /// The items an iterator has left. Std has no `take` or `skip` on a list,
+    /// so one called there is a trait's own.
+    Iter(Vec<StdValue>),
     /// What a `collect` whose target is not spelled gathered. Two of them
     /// compare, but no method reads one: the target decides what it does.
     Collected(Vec<StdValue>),

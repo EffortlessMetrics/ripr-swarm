@@ -5769,7 +5769,9 @@ equal-value summary, when all of the following hold:
    comparisons, `Some`/`Ok`/`Err`, `String::from`, `vec!`, `format!`,
    one-parameter closures and a listed set of integer, `char`, text, slice,
    iterator and `Option` methods
-   (`test_grip_evidence/value_contradiction/evaluated_std_call/methods.rs`).
+   (`test_grip_evidence/value_contradiction/evaluated_std_call/methods.rs`),
+   each only on a receiver std gives it to: `skip` on an iterator is read,
+   `skip` on a slice is some trait's own and is not.
    At least one version calls a method or a macro: a change to a plain
    comparison or constant is left to the readings above.
    `format!` reads literal fill, alignment, sign, zero flag, width and
@@ -5788,9 +5790,9 @@ equal-value summary, when all of the following hold:
 
 A value that may panic or overflow, a float, a pointer-sized integer outside
 the range a 32-bit target holds, and any other method or expression leave the
-finding as it was. An extension trait imported from another file is not looked
-for. Conditions 2 and 5 of the reading above apply unchanged. Like the rest of
-this section, this only downgrades.
+finding as it was. A trait from another file that gives a type a method std
+already gives it is not looked for. Conditions 2 and 5 of the reading above
+apply unchanged. Like the rest of this section, this only downgrades.
 
 Proof: `crates/ripr/tests/std_call_change_20337.rs`, the unit rows in
 `value_contradiction/evaluated_std_call/tests.rs`, and the

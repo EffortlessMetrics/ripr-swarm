@@ -38,9 +38,11 @@ impl Drop for Scratch {
     }
 }
 
-/// The owner `f`, with anything else its file declares.
+/// The owner `f`, with anything else its file declares and the text of the
+/// crate's `ext` module.
 struct Owner<'a> {
     prelude: &'a str,
+    module: &'a str,
     signature: &'a str,
     changed: &'a str,
     baseline: &'a str,
@@ -54,6 +56,7 @@ fn finding(owner: &Owner<'_>, test: &str) -> Result<Value, String> {
     };
     let Owner {
         prelude,
+        module,
         signature,
         changed,
         baseline,
@@ -66,6 +69,7 @@ fn finding(owner: &Owner<'_>, test: &str) -> Result<Value, String> {
         "src/lib.rs",
         &format!("pub fn f{signature} {{\n    {changed}\n}}\n{prelude}"),
     )?;
+    write("src/ext.rs", module)?;
     write(
         "tests/t.rs",
         &format!("use demo::f;\n\n#[test]\nfn t() {{\n    {test}\n}}\n"),
@@ -118,6 +122,7 @@ fn expect_pairs(pairs: &[Pair<'_>]) -> Result<(), String> {
     for (signature, changed, baseline, agreeing, separating) in pairs {
         let owner = Owner {
             prelude: "",
+            module: "",
             signature,
             changed,
             baseline,
@@ -134,6 +139,7 @@ fn expect_pairs(pairs: &[Pair<'_>]) -> Result<(), String> {
 
 const TAKE: Owner<'_> = Owner {
     prelude: "",
+    module: "",
     signature: "(v: &[i32]) -> Vec<i32>",
     changed: "v.iter().copied().take(3).collect()",
     baseline: "v.iter().copied().take(2).collect()",
@@ -324,6 +330,7 @@ fn every_call_of_the_test_is_read_through_its_bindings() -> Result<(), String> {
 fn a_rewrite_or_a_local_meaning_of_the_name_is_left_alone() -> Result<(), String> {
     let equivalent = Owner {
         prelude: "",
+        module: "",
         signature: "(n: u32) -> String",
         // Integers align right by default.
         changed: "format!(\"{:>4}\", n)",
@@ -333,9 +340,56 @@ fn a_rewrite_or_a_local_meaning_of_the_name_is_left_alone() -> Result<(), String
     // `String` by value reaches the file's own `repeat` before `str::repeat`.
     let rival = Owner {
         prelude: "trait Rep {\n    fn repeat(self, n: usize) -> String;\n}\nimpl Rep for String {\n    fn repeat(self, n: usize) -> String {\n        n.to_string()\n    }\n}\n",
+        module: "",
         signature: "(s: &str) -> String",
         changed: "s.to_string().repeat(3)",
         baseline: "s.to_string().repeat(2)",
     };
     check_class(&rival, "assert_eq!(f(\"\"), \"3\");", "exposed")
+}
+
+#[test]
+fn a_method_std_does_not_give_the_receiver_is_a_trait_of_another_file() -> Result<(), String> {
+    // Read as `Iterator::skip`, `take` or `nth`, both versions of each would
+    // return the same value. The trait's own method does not, and the test
+    // fails on the baseline.
+    for (receiver, method, body, signature, tail, test) in [
+        (
+            "[i32]",
+            "skip(&self, n: usize) -> Vec<i32>",
+            "self.iter().map(|x| x * n as i32).collect()",
+            "(v: &[i32]) -> Vec<i32>",
+            "v.skip",
+            "assert_eq!(f(&[7]), vec![21]);",
+        ),
+        (
+            "Vec<i32>",
+            "take(&self, n: usize) -> Vec<i32>",
+            "let mut all = self.clone();\n        all.resize(n, 0);\n        all",
+            "(v: &Vec<i32>) -> Vec<i32>",
+            "v.take",
+            "assert_eq!(f(&vec![7]), vec![7, 0, 0]);",
+        ),
+        (
+            "[i32]",
+            "nth(&self, n: usize) -> Option<i32>",
+            "Some(self.get(n).copied().unwrap_or(n as i32))",
+            "(v: &[i32]) -> Option<i32>",
+            "v.nth",
+            "assert_eq!(f(&[7]), Some(3));",
+        ),
+    ] {
+        let module = format!(
+            "pub trait Tail {{\n    fn {method};\n}}\nimpl Tail for {receiver} {{\n    fn {method} {{\n        {body}\n    }}\n}}\n"
+        );
+        let owner = Owner {
+            prelude: "mod ext;\nuse ext::Tail;\n",
+            module: &module,
+            signature,
+            changed: &format!("{tail}(3)"),
+            baseline: &format!("{tail}(2)"),
+        };
+        check_class(&owner, test, "exposed")?;
+    }
+    Ok(())
 }

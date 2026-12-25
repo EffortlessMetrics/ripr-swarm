@@ -1,5 +1,7 @@
 //! The std methods [`super`] evaluates. A method, receiver or argument not
-//! listed here, and a call that may panic, has no value.
+//! listed here, and a call that may panic, has no value. Each method is listed
+//! only for the receivers std gives it to: anywhere else (`skip` on a slice)
+//! the call reaches a trait of the crate, which may sit in another file.
 
 use super::super::wrap_to_width;
 use super::{Integer, MAX_LENGTH, StdValue, length, maybe};
@@ -60,7 +62,7 @@ pub(super) fn with_type_argument(
     receiver: StdValue,
     generics: &ast::GenericArgList,
 ) -> Option<StdValue> {
-    let StdValue::List(items) = receiver else {
+    let StdValue::Iter(items) = receiver else {
         return None;
     };
     let mut arguments = generics.generic_args();
@@ -74,7 +76,7 @@ pub(super) fn with_type_argument(
         ("collect", Some(shape @ super::Shape::List(_))) => shape.hold(StdValue::List(items)),
         ("collect", _) => Some(StdValue::Collected(items)),
         ("sum" | "product", Some(shape @ super::Shape::Int(_))) => {
-            shape.hold(method_value(name, StdValue::List(items), Vec::new())?)
+            shape.hold(method_value(name, StdValue::Iter(items), Vec::new())?)
         }
         _ => None,
     }
@@ -83,7 +85,7 @@ pub(super) fn with_type_argument(
 /// Whether `name` on `receiver` takes a function this module applies.
 pub(super) fn takes_function(name: &str, receiver: &StdValue) -> bool {
     match receiver {
-        StdValue::List(_) => matches!(
+        StdValue::Iter(_) => matches!(
             name,
             "map"
                 | "filter"
@@ -109,7 +111,7 @@ pub(super) fn with_function(
     function: impl Fn(StdValue) -> Option<StdValue>,
 ) -> Option<StdValue> {
     let items = match receiver {
-        StdValue::List(items) => items,
+        StdValue::Iter(items) => items,
         StdValue::Maybe(None) => return Some(maybe(None)),
         StdValue::Maybe(Some(item)) => {
             let value = function(*item)?;
@@ -126,7 +128,7 @@ pub(super) fn with_function(
         .map(|item| function(item.clone()))
         .collect::<Option<Vec<_>>>()?;
     if name == "map" {
-        return Some(StdValue::List(results));
+        return Some(StdValue::Iter(results));
     }
     if name == "filter_map" {
         return results
@@ -136,7 +138,7 @@ pub(super) fn with_function(
                 _ => Some(None),
             })
             .collect::<Option<Vec<_>>>()
-            .map(StdValue::List);
+            .map(StdValue::Iter);
     }
     let holds = results
         .into_iter()
@@ -148,15 +150,15 @@ pub(super) fn with_function(
     let first = |wanted: bool| holds.iter().position(|holds| *holds == wanted);
     let run = first(false).unwrap_or(items.len());
     match name {
-        "filter" => Some(StdValue::List(
+        "filter" => Some(StdValue::Iter(
             items
                 .into_iter()
                 .zip(&holds)
                 .filter_map(|(item, holds)| holds.then_some(item))
                 .collect(),
         )),
-        "take_while" => Some(StdValue::List(items.into_iter().take(run).collect())),
-        "skip_while" => Some(StdValue::List(items.into_iter().skip(run).collect())),
+        "take_while" => Some(StdValue::Iter(items.into_iter().take(run).collect())),
+        "skip_while" => Some(StdValue::Iter(items.into_iter().skip(run).collect())),
         "any" => Some(StdValue::Bool(first(true).is_some())),
         "all" => Some(StdValue::Bool(first(false).is_none())),
         "find" => Some(maybe(first(true).and_then(|at| items.get(at).cloned()))),
@@ -180,6 +182,7 @@ pub(super) fn method_value(
         StdValue::Int(integer) => integer_method(name, integer, &arguments),
         StdValue::Text(text) => text_method(name, text, &arguments),
         StdValue::List(items) => list_method(name, items, &arguments),
+        StdValue::Iter(items) => iterator_method(name, items, arguments),
         StdValue::Maybe(value) => maybe_method(name, value.map(|value| *value), arguments),
         StdValue::Char(character) => character_method(name, character, &arguments),
         StdValue::Bool(value) if name == "to_string" && arguments.is_empty() => {
@@ -220,7 +223,7 @@ fn integer_method(name: &str, integer: Integer, arguments: &[StdValue]) -> Optio
     match arguments {
         [] => match name {
             "to_string" => Some(StdValue::Text(value.to_string())),
-            "abs" => typed(value.checked_abs()?),
+            "abs" if ty.is_none_or(|ty| ty.starts_with('i')) => typed(value.checked_abs()?),
             _ => None,
         },
         [low, high] if name == "clamp" => {
@@ -251,6 +254,10 @@ fn integer_method(name: &str, integer: Integer, arguments: &[StdValue]) -> Optio
             }
             // `MIN % -1` is 0 by value and still refused by `checked_rem`.
             if divides && other == -1 {
+                return None;
+            }
+            // Std saturates no remainder and no Euclidean division.
+            if mode == "saturating" && divides && operation != "div" {
                 return None;
             }
             let result = exact(operation, value, other)?;
@@ -294,7 +301,7 @@ fn character_method(name: &str, character: char, arguments: &[StdValue]) -> Opti
 }
 
 fn texts<'t>(items: impl Iterator<Item = &'t str>) -> Option<StdValue> {
-    Some(StdValue::List(
+    Some(StdValue::Iter(
         items.map(|item| StdValue::Text(item.to_string())).collect(),
     ))
 }
@@ -322,9 +329,7 @@ fn text_method(name: &str, text: String, arguments: &[StdValue]) -> Option<StdVa
     };
     match arguments {
         [] => match name {
-            "to_string" | "as_str" | "into" | "as_ref" | "into_owned" | "into_string" => {
-                Some(StdValue::Text(text))
-            }
+            "to_string" | "as_str" | "into" | "as_ref" => Some(StdValue::Text(text)),
             "len" => length(text.len()),
             "is_empty" => Some(StdValue::Bool(text.is_empty())),
             "trim" => owned(text.trim()),
@@ -334,7 +339,7 @@ fn text_method(name: &str, text: String, arguments: &[StdValue]) -> Option<StdVa
             "to_lowercase" => Some(StdValue::Text(text.to_lowercase())),
             "to_ascii_uppercase" => Some(StdValue::Text(text.to_ascii_uppercase())),
             "to_ascii_lowercase" => Some(StdValue::Text(text.to_ascii_lowercase())),
-            "chars" => Some(StdValue::List(text.chars().map(StdValue::Char).collect())),
+            "chars" => Some(StdValue::Iter(text.chars().map(StdValue::Char).collect())),
             "lines" => texts(text.lines()),
             "split_whitespace" => texts(text.split_whitespace()),
             _ => None,
@@ -400,30 +405,83 @@ fn concatenated(items: &[StdValue]) -> Option<String> {
         .collect()
 }
 
+/// What std gives a slice, an array or a `Vec`.
 fn list_method(name: &str, items: Vec<StdValue>, arguments: &[StdValue]) -> Option<StdValue> {
-    let list = |items: Vec<StdValue>| Some(StdValue::List(items));
     match arguments {
         [] => match name {
-            "iter" | "into_iter" | "copied" | "cloned" | "to_vec" | "as_slice" | "as_ref" => {
-                list(items)
-            }
-            "collect" => Some(StdValue::Collected(items)),
-            "rev" => list(items.into_iter().rev().collect()),
-            "len" | "count" => length(items.len()),
+            "iter" | "into_iter" => Some(StdValue::Iter(items)),
+            "to_vec" | "as_slice" | "as_ref" => Some(StdValue::List(items)),
+            "len" => length(items.len()),
             "is_empty" => Some(StdValue::Bool(items.is_empty())),
-            "first" | "next" => Some(maybe(items.into_iter().next())),
-            "last" | "next_back" => Some(maybe(items.into_iter().next_back())),
+            "first" => Some(maybe(items.into_iter().next())),
+            "last" => Some(maybe(items.into_iter().next_back())),
             "concat" => items
                 .iter()
                 .all(|item| matches!(item, StdValue::Text(_)))
                 .then(|| concatenated(&items))?
                 .map(StdValue::Text),
+            _ => None,
+        },
+        [item] if name == "contains" => Some(StdValue::Bool(items.contains(item))),
+        [number @ StdValue::Int(_)] => {
+            let number = count(number)?;
+            let parts: Vec<&[StdValue]> = match name {
+                "get" => return Some(maybe(items.into_iter().nth(number))),
+                "repeat" => {
+                    let total = items.len().checked_mul(number)?;
+                    return (total <= MAX_LENGTH).then(|| {
+                        StdValue::List(items.iter().cycle().take(total).cloned().collect())
+                    });
+                }
+                "chunks" if number > 0 => items.chunks(number).collect(),
+                "windows" if number > 0 => items.windows(number).collect(),
+                "chunks_exact" if number > 0 => items.chunks_exact(number).collect(),
+                _ => return None,
+            };
+            Some(StdValue::Iter(
+                parts
+                    .into_iter()
+                    .map(|part| StdValue::List(part.to_vec()))
+                    .collect(),
+            ))
+        }
+        [StdValue::Text(between)] if name == "join" => {
+            let items = items
+                .into_iter()
+                .map(|item| match item {
+                    StdValue::Text(text) => Some(text),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(StdValue::Text(items.join(between)))
+        }
+        [StdValue::List(other)] => match name {
+            "starts_with" => Some(StdValue::Bool(items.starts_with(other))),
+            "ends_with" => Some(StdValue::Bool(items.ends_with(other))),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// What std gives an iterator.
+fn iterator_method(name: &str, items: Vec<StdValue>, arguments: Vec<StdValue>) -> Option<StdValue> {
+    let rest = |items: Vec<StdValue>| Some(StdValue::Iter(items));
+    let mut arguments = arguments.into_iter();
+    match (arguments.next(), arguments.next()) {
+        (None, None) => match name {
+            "into_iter" | "copied" | "cloned" => rest(items),
+            "collect" => Some(StdValue::Collected(items)),
+            "rev" => rest(items.into_iter().rev().collect()),
+            "count" => length(items.len()),
+            "next" => Some(maybe(items.into_iter().next())),
+            "last" | "next_back" => Some(maybe(items.into_iter().next_back())),
             "enumerate" => items
                 .into_iter()
                 .enumerate()
                 .map(|(at, item)| Some(StdValue::Tuple(vec![length(at)?, item])))
                 .collect::<Option<Vec<_>>>()
-                .map(StdValue::List),
+                .map(StdValue::Iter),
             "sum" | "product" => total(name == "sum", &items),
             "min" | "max" => {
                 let mut best: Option<StdValue> = None;
@@ -441,53 +499,22 @@ fn list_method(name: &str, items: Vec<StdValue>, arguments: &[StdValue]) -> Opti
             }
             _ => None,
         },
-        [number @ StdValue::Int(_)] if name != "contains" => {
-            let number = count(number)?;
+        (Some(number @ StdValue::Int(_)), None) => {
+            let number = count(&number)?;
             match name {
-                "take" => list(items.into_iter().take(number).collect()),
-                "skip" => list(items.into_iter().skip(number).collect()),
-                "nth" | "get" => Some(maybe(items.into_iter().nth(number))),
-                "step_by" if number > 0 => list(items.into_iter().step_by(number).collect()),
-                "chunks" | "windows" | "chunks_exact" if number > 0 => {
-                    let parts: Vec<&[StdValue]> = match name {
-                        "chunks" => items.chunks(number).collect(),
-                        "windows" => items.windows(number).collect(),
-                        _ => items.chunks_exact(number).collect(),
-                    };
-                    list(
-                        parts
-                            .into_iter()
-                            .map(|part| StdValue::List(part.to_vec()))
-                            .collect(),
-                    )
-                }
-                "repeat" => {
-                    let total = items.len().checked_mul(number)?;
-                    (total <= MAX_LENGTH)
-                        .then(|| list(items.iter().cycle().take(total).cloned().collect()))?
-                }
+                "take" => rest(items.into_iter().take(number).collect()),
+                "skip" => rest(items.into_iter().skip(number).collect()),
+                "nth" => Some(maybe(items.into_iter().nth(number))),
+                "step_by" if number > 0 => rest(items.into_iter().step_by(number).collect()),
                 _ => None,
             }
         }
-        [item] if name == "contains" => Some(StdValue::Bool(items.contains(item))),
-        [StdValue::Text(between)] if name == "join" => {
-            let items = items
-                .into_iter()
-                .map(|item| match item {
-                    StdValue::Text(text) => Some(text),
-                    _ => None,
-                })
-                .collect::<Option<Vec<_>>>()?;
-            Some(StdValue::Text(items.join(between)))
-        }
-        [StdValue::List(other)] => match name {
-            "starts_with" => Some(StdValue::Bool(items.starts_with(other))),
-            "ends_with" => Some(StdValue::Bool(items.ends_with(other))),
-            "chain" => list(items.into_iter().chain(other.iter().cloned()).collect()),
-            "zip" => list(
+        (Some(StdValue::List(other) | StdValue::Iter(other)), None) => match name {
+            "chain" => rest(items.into_iter().chain(other).collect()),
+            "zip" => rest(
                 items
                     .into_iter()
-                    .zip(other.iter().cloned())
+                    .zip(other)
                     .map(|(left, right)| StdValue::Tuple(vec![left, right]))
                     .collect(),
             ),
