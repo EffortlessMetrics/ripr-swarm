@@ -469,7 +469,9 @@ pub(super) fn compound_loop_owners(
     }
     for added in &changed.added_lines {
         if let Some(owner) = super::owner_for_changed_line(&changed.path, added.line, owners)
-            && (starts_loop_header(&added.text) || owner_header_at_line(owner, source, added.line))
+            && counted_header_edit(&added.text, || {
+                owner_header_at_line(owner, source, added.line)
+            })
         {
             affected.insert(owner.symbol_id());
         }
@@ -481,9 +483,9 @@ pub(super) fn compound_loop_owners(
             else {
                 continue;
             };
-            if !starts_loop_header(&removed.text)
-                && !owner_header_at_line(old_owner, old_source, removed.line)
-            {
+            if !counted_header_edit(&removed.text, || {
+                owner_header_at_line(old_owner, old_source, removed.line)
+            }) {
                 continue;
             }
             // A retained qualified symbol supplies the association; moving or
@@ -501,6 +503,7 @@ pub(super) fn compound_loop_owners(
         // association. Never infer ownership from a deletion insertion point.
         for (line, old) in changed.aligned_counterparts() {
             if starts_loop_header(&old.text)
+                && counted_header_edit(&old.text, || false)
                 && let Some(owner) = super::owner_for_changed_line(&changed.path, line, owners)
             {
                 affected.insert(owner.symbol_id());
@@ -508,6 +511,26 @@ pub(super) fn compound_loop_owners(
         }
     }
     affected
+}
+
+/// A changed line that can move a counted `range` loop's iterations (#21212).
+/// Only those carry the range difference that a sibling accumulator or return
+/// edit may cancel; a loop over a collection keeps its own header limit and
+/// leaves its siblings to their ordinary reading. Any `range` name in the
+/// header counts (`reversed(range(n))`, `zip(xs, range(n))`); a header that
+/// does not parse on one line (`for i in range(`) and an interior line of a
+/// multiline iterator stay counted too.
+fn counted_header_edit(line: &str, interior: impl FnOnce() -> bool) -> bool {
+    use rustpython_parser::{Mode, Tok, lexer::lex};
+    if !starts_loop_header(line) {
+        return interior();
+    }
+    if loop_header(line).is_none() {
+        return true;
+    }
+    lex(line.trim_start(), Mode::Module)
+        .filter_map(Result::ok)
+        .any(|(token, _)| matches!(token, Tok::Name { name } if name.as_str() == "range"))
 }
 
 fn starts_loop_header(line: &str) -> bool {

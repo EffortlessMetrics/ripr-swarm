@@ -1,0 +1,9 @@
+# A changed loop over a collection keeps its own limit only (#21212) under RIPR-SPEC-0028.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/range_activation_tests.rs::changed_collection_loop_header_keeps_its_own_limit_only",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/range_activation.rs",
+]

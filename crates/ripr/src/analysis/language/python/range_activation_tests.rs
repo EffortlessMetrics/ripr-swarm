@@ -120,6 +120,41 @@ fn changed_range_compound_context_preserves_independent_owner_credit() -> Result
     Ok(())
 }
 
+/// #21212 cause 2: attrs `_make.py` changed `for a in attrs:` beside the loop
+/// body, and every changed line of the function read "cannot tell". Only the
+/// header of a loop over a collection keeps the limit; the body edit is read
+/// like any other changed line of a multi-line diff.
+#[test]
+fn changed_collection_loop_header_keeps_its_own_limit_only() -> Result<(), String> {
+    let source = "def names(items):\n    out = []\n    for item in items:\n        out.append(item.upper())\n    return out\n";
+    let patch = "@@ -1,5 +1,5 @@\n def names(items):\n     out = []\n-    for item in items[1:]:\n-        out.append(item)\n+    for item in items:\n+        out.append(item.upper())\n     return out\n";
+    let test = "from src.subject import names\n\ndef test_names():\n    assert names(['a', 'b']) == ['A', 'B']\n";
+    let findings = analyze(source, test, patch)?;
+    let at = |line: usize| {
+        findings
+            .iter()
+            .find(|f| f.probe.location.line == line)
+            .ok_or_else(|| format!("no finding on line {line}: {findings:?}"))
+    };
+    let header = at(3)?;
+    assert_eq!(header.class, ExposureClass::StaticUnknown, "{header:?}");
+    assert!(
+        header.evidence.iter().any(|line| line
+            .contains("changed loop header lacks a supported isolated range replacement")),
+        "{header:?}"
+    );
+    let body = at(4)?;
+    assert_ne!(body.class, ExposureClass::StaticUnknown, "{body:?}");
+    assert!(
+        !body
+            .evidence
+            .iter()
+            .any(|line| line.contains("combined loop-header")),
+        "{body:?}"
+    );
+    Ok(())
+}
+
 #[test]
 fn changed_range_compound_ownership_uses_source_coordinates() -> Result<(), String> {
     use super::owners_tests::extract_owners;
@@ -138,6 +173,27 @@ fn changed_range_compound_ownership_uses_source_coordinates() -> Result<(), Stri
             "def sum_to(n):\n    acc = 0\n    for i in range(n + 1):\n        acc += 0\n    return acc\n",
             "@@ -1,5 +1,7 @@\n+# inserted\n+\n def sum_to(n):\n     acc = 0\n-    for i in range(n + 1):\n-        acc += 0\n+    for i in range(n):\n+        acc += i\n     return acc\n",
             vec!["sum_to"],
+        ),
+        // #21212: a loop over a collection has no range difference to cancel.
+        (
+            "def names(items):\n    out = []\n    for item in items:\n        out.append(item.upper())\n    return out\n",
+            "def names(items):\n    out = []\n    for item in items[1:]:\n        out.append(item)\n    return out\n",
+            "@@ -1,5 +1,5 @@\n def names(items):\n     out = []\n-    for item in items[1:]:\n-        out.append(item)\n+    for item in items:\n+        out.append(item.upper())\n     return out\n",
+            Vec::<&str>::new(),
+        ),
+        // A range anywhere in the header still counts the iterations.
+        (
+            "def total(n):\n    acc = 0\n    for i in reversed(range(n)):\n        acc += i\n    return acc\n",
+            "def total(n):\n    acc = 0\n    for i in reversed(range(n + 1)):\n        acc += 0\n    return acc\n",
+            "@@ -1,5 +1,5 @@\n def total(n):\n     acc = 0\n-    for i in reversed(range(n + 1)):\n-        acc += 0\n+    for i in reversed(range(n)):\n+        acc += i\n     return acc\n",
+            vec!["total"],
+        ),
+        // A header that does not parse on its own line stays counted.
+        (
+            "def total(xs):\n    acc = 0\n    for x in sorted(\n        xs\n    ):\n        acc += x\n    return acc\n",
+            "def total(xs):\n    acc = 0\n    for x in list(\n        xs\n    ):\n        acc += 0\n    return acc\n",
+            "@@ -1,7 +1,7 @@\n def total(xs):\n     acc = 0\n-    for x in list(\n+    for x in sorted(\n         xs\n     ):\n-        acc += 0\n+        acc += x\n     return acc\n",
+            vec!["total"],
         ),
         // A nested helper owns its header; the outer return is independent.
         (

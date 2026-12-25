@@ -3349,6 +3349,14 @@ never a deletion insertion point that may belong to the next function.
 Independent and enclosing owners do not inherit a nested helper's limit;
 ambiguous repeated qualified definitions conservatively share it.
 
+Only a counted header shares its limit this way (#21212): a changed header
+that names `range` anywhere, does not parse on its own line, or is an
+interior line of a multiline iterator. A changed header over a collection
+(`for a in attrs:`) has no range difference to cancel, so it keeps its own
+`unsupported_syntax` limit and its siblings are read like any other changed
+line of a multi-line diff. Cancellation between two edits of one owner is not
+modeled anywhere else either; this rule covered it only for the range model.
+
 Without that witness, the change carries `unsupported_syntax`, unknown
 infection and a non-exposed classification. Missing old text, unreadable
 inputs, zero steps, rebinding, other loop bodies and unavailable owner source
