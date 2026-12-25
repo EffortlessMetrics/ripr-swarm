@@ -332,7 +332,10 @@ A related test can check the changed value with a call the adapter does not
 read: a matcher outside the recognized set (`toHaveTextContent`,
 `toBeInTheDocument`, a custom matcher), or a truthiness or size check on a
 Testing Library query (`expect(getByText("Paid")).toBeTruthy()`), where the
-query itself fails when the page does not show the text (#17571). For a
+query itself fails when the page does not show the text (#17571). Only the
+library's own lookups count (`Role`, `LabelText`, `PlaceholderText`, `Text`,
+`DisplayValue`, `AltText`, `Title`, `TestId`): `getById` and the changed
+function itself are no page query. For a
 component whose related tests read nothing it returns, a call check on a
 callback the test passes in (`expect(onPick).toHaveBeenCalledWith(4)`) counts
 too. When the best
