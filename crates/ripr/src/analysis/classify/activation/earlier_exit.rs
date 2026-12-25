@@ -1223,6 +1223,8 @@ fn named_by_another_function(name: &str, file: &SourceFile) -> bool {
         .descendants()
         .filter_map(ast::Fn::cast)
         .filter(|function| function.name().is_none_or(|own| own.text() != name))
+        // A test function calls the owner; the owner never calls it back.
+        .filter(|function| !is_test_code(function))
         .filter_map(|function| function.body())
         .any(|body| {
             mentions(name, &body)
@@ -1243,6 +1245,32 @@ fn named_by_another_function(name: &str, file: &SourceFile) -> bool {
                     .filter_map(|element| element.into_token())
                     .any(|token| token.kind() == SyntaxKind::IDENT && token.text() == name)
             })
+}
+
+/// A `#[test]`-style function (`#[test]`, `#[tokio::test]`, `#[rstest]`), or
+/// any function inside a `#[cfg(test)]` module: code the owner cannot call.
+fn is_test_code(function: &ast::Fn) -> bool {
+    let test_attribute = |attr: ast::Attr| {
+        attr.path().is_some_and(|path| {
+            let text = path.syntax().text().to_string();
+            let leaf = text.rsplit("::").next().unwrap_or(&text);
+            leaf == "test" || leaf == "rstest"
+        })
+    };
+    let cfg_test = |attr: ast::Attr| {
+        attr.syntax()
+            .text()
+            .to_string()
+            .split_whitespace()
+            .collect::<String>()
+            == "#[cfg(test)]"
+    };
+    function.attrs().any(test_attribute)
+        || function
+            .syntax()
+            .ancestors()
+            .filter_map(ast::Module::cast)
+            .any(|module| module.attrs().any(cfg_test))
 }
 
 /// Every token in `body` that spells the owner's name, as the node holding
