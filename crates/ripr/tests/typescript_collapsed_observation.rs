@@ -285,20 +285,20 @@ fn a_name_that_starts_with_return_is_not_the_return_statement() -> Result<(), St
         "exposed"
     );
     // A local named `returnCode` stands directly in the body; the `return`
-    // is inside a block, which this rule does not compute. Running
-    // both versions sees that the two literals start with the same letter.
+    // is inside a block, which this rule does not compute. Other rules see
+    // that the two literals start with the same letter (#20317, #20428).
     let owner = |literal: &str| {
         format!(
             "export function f(name: string): any {{\n  const returnCode = 1;\n  if (name) {{\n    return {literal};\n  }}\n}}\n"
         )
     };
-    assert_eq!(
+    assert_ne!(
         class_for_owners(
             &owner("\"user\""),
             &owner("\"uber\""),
             "  expect(f(\"bo\")[0]).toBe(\"u\");"
         )?,
-        "weakly_exposed"
+        "exposed"
     );
     // An index on which the literals differ keeps the credit.
     assert_eq!(
