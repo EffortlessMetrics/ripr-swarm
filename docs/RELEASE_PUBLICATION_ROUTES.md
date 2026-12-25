@@ -94,8 +94,9 @@ from the publication credential; the live controller observes its actual user
 or bot account rather than substituting the event actor or an App identifier.
 This source change configures no credential values or account permissions.
 
-Reserved-probe execution, marketplace/Open VSX continuation, actual workflow
-wiring and native reserved-event proof remain with the
+A reserved probe has no publication route and is verified by its
+[own command](#reserved-probe). Marketplace/Open VSX continuation, actual
+workflow wiring and native reserved-event proof remain with the
 [#1646 controller](https://github.com/EffortlessMetrics/ripr/issues/1646).
 The npm continuation is not an implemented v1 transaction. This command does not
 silently promote those routes into the three supported publication cases.
@@ -184,6 +185,44 @@ evidence.
   the owner posts the record by hand.
 - A rerun that wrote nothing still reports `publication_performed`, because an
   earlier attempt of the run may have written.
+
+## Reserved probe
+
+A [`reserved_probe` packet](RELEASE_AUTHORIZATION.md#profiles) lets the owner
+push one disposable tag and see the real tag event reach the controller without
+publishing ([#1501](https://github.com/EffortlessMetrics/ripr/issues/1501)). Two
+read-only commands support it. Both take the arguments of `verify-workflow`.
+
+`release-authority verify-probe` runs in the triggered workflow, after the input
+bootstrap. It admits the live event exactly as a publication does, then requires
+the route and GitHub writer owners to refuse the packet. It also requires that
+no published GitHub Release uses the tag. It writes `probe-receipt.json`, with
+those refusals, and `probe-cleanup-pending-comment.md`.
+
+The closeout order is fixed, because a deleted tag with no record cannot be told
+from one that never ran:
+
+1. The owner copies the first record from the run and posts it on the
+   authorization issue, keeping the receipt with the closeout evidence. The
+   workflow's own token cannot post it: a record counts only from an authorizer
+   or a named executor.
+2. The owner deletes the exact probe tag.
+3. `release-authority render-probe-consumed` reads that the tag is absent and
+   that the first record is visible, then writes `probe-consumed-comment.md`.
+   The owner posts it. Until then the authorization stays `cleanup_pending`.
+
+Finish all three inside the packet's window, which is at most 24 hours. An
+expired packet is no longer a live authorization, so the last command refuses
+it. For a probe that failed, write the first record with
+[`render-consumption`](RELEASE_AUTHORIZATION.md#consumption-records) and the
+aggregate `failed_terminal`; the last record repeats that result.
+
+The input bundle still needs its four files. The probe reads only
+`bindings.json`; the other three may be `{"reserved_probe": true}` and are not
+evaluated. The receipt lists that, and everything else it did not look at. It
+does not show that the server, crate or VSIX builds, their attestations or the
+marketplaces work, and it is never release authority. #1501 also asks for that
+complete no-publish build graph.
 
 ## Publication workflow
 

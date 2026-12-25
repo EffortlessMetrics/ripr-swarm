@@ -38,6 +38,7 @@ use std::path::Path;
 pub(crate) use custody::inspect_retained_github_payload;
 pub(crate) use driver::Outcome;
 pub(crate) use live::publish_admitted;
+pub(crate) use observe::published_release_exists;
 pub(crate) use origin::CapturedRetained;
 pub(crate) use plan::{AuthorizedSubject, ProvenancePolicy, VerifiedAuthorization};
 pub(crate) use workflow_input_bundle::capture_workflow_input_bundle;
