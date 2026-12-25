@@ -5359,7 +5359,7 @@ pub(crate) fn inventory_seams_from_index_bounded(
     Ok(inventory_seams_from_index_bounded_with_context(production_files, index, limit)?.0)
 }
 
-/// [`inventory_seams_from_index_bounded`] plus the field admission's grip
+/// `inventory_seams_from_index_bounded` plus the field admission's grip
 /// context when admission built one (Wave F2a; see
 /// [`inventory_seams_from_index_checked_with_context`]).
 pub(crate) fn inventory_seams_from_index_bounded_with_context<'index>(
@@ -5479,7 +5479,8 @@ struct FieldSeamAdmission<'a> {
     /// test, so a field no such assertion names is never graded and costs no
     /// evidence pass.
     read_names: std::cell::OnceCell<std::collections::BTreeSet<String>>,
-    /// The grip context for the exact start check, built on first need.
+    /// The grip context for the exact start check: the seed an earlier walk
+    /// of this index handed over, else built on first need.
     context: std::cell::OnceCell<test_grip_evidence::CompactGripContext<'a>>,
     /// One parse of each file's struct declarations.
     tables: std::cell::RefCell<BTreeMap<PathBuf, Option<crate::analysis::classify::FieldTable>>>,
@@ -5506,7 +5507,8 @@ impl<'a> FieldSeamAdmission<'a> {
         }
     }
 
-    /// The grip context admission built on first need, if any, for reuse by
+    /// The grip context admission holds (its seed, or the one it built on
+    /// first need), if any, for reuse by
     /// the evidence pass over the admitted seams (Wave F2a).
     fn into_shared_context(self) -> Option<test_grip_evidence::CompactGripContext<'a>> {
         self.context.into_inner()
