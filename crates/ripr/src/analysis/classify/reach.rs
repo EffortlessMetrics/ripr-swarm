@@ -21,13 +21,7 @@ pub(in crate::analysis) fn reach_evidence(
     owner_fn: Option<&FunctionSummary>,
     owner_may_be_reached_unseen: impl FnOnce() -> bool,
 ) -> StageEvidence {
-    reach_evidence_with_diff(
-        related_tests,
-        owner_fn,
-        None,
-        None,
-        owner_may_be_reached_unseen,
-    )
+    reach_evidence_with_diff(related_tests, owner_fn, None, owner_may_be_reached_unseen)
 }
 
 /// [`reach_evidence`] for a diff run: a test the diff adds or changes is
