@@ -26,7 +26,7 @@ use crate::core_error::CoreError;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 /// Upper bound on the bytes kept from one probe or blob invocation. A larger
@@ -65,6 +65,11 @@ pub(crate) struct CommittedSourceOverlay {
     /// A runner config in an ancestor shared by all tests under this root
     /// differs from HEAD. Its name is outside the overlay's source namespace.
     parent_snapshot_config_changed: bool,
+    /// Every regular file at `HEAD` under `root`, listed by one `git` process
+    /// on first use. TypeScript config discovery asks about two names in each
+    /// directory and again for each import it can't resolve. `None` when the
+    /// listing failed, so that each question then asks `git` itself.
+    head_regular_files: OnceLock<Option<HashSet<String>>>,
 }
 
 #[derive(Debug, Default)]
@@ -555,7 +560,13 @@ pub(crate) fn head_regular_file_present(workspace_root: &Path, file: &Path) -> O
         if let Some(content) = overlay.entries.get(&key) {
             return Some(content.is_some());
         }
-        return regular_file_at_head_snapshot(workspace_root, relative);
+        return match overlay
+            .head_regular_files
+            .get_or_init(|| regular_files_at_head(workspace_root))
+        {
+            Some(files) => Some(files.contains(&key)),
+            None => regular_file_at_head_snapshot(workspace_root, &key),
+        };
     }
     match lookup(workspace_root, relative) {
         CommittedSourceRead::Committed(_) => Some(true),
@@ -573,18 +584,23 @@ fn worktree_regular_file_present(workspace_root: &Path, relative: &Path) -> Opti
     }
 }
 
-fn regular_file_at_head_snapshot(workspace_root: &Path, relative: &Path) -> Option<bool> {
-    let key = normalized_key(relative)?;
+/// The regular files at `HEAD` under `workspace_root`, relative to it.
+fn regular_files_at_head(workspace_root: &Path) -> Option<HashSet<String>> {
+    let listing = git_bytes(workspace_root, &["ls-tree", "-r", "-z", "HEAD"], None).ok()?;
+    let files = parse_ls_tree_z(&listing).ok()?;
+    Some(
+        files
+            .into_iter()
+            .filter(|(_, entry)| is_regular_file_mode(&entry.mode))
+            .map(|(path, _)| path)
+            .collect(),
+    )
+}
+
+fn regular_file_at_head_snapshot(workspace_root: &Path, key: &str) -> Option<bool> {
     let listing = git_bytes(
         workspace_root,
-        &[
-            "--literal-pathspecs",
-            "ls-tree",
-            "-z",
-            "HEAD",
-            "--",
-            key.as_str(),
-        ],
+        &["--literal-pathspecs", "ls-tree", "-z", "HEAD", "--", key],
         None,
     )
     .ok()?;
@@ -794,6 +810,7 @@ pub(crate) fn probe(
         snapshot_inputs,
         #[cfg(any(test, feature = "lang-typescript"))]
         parent_snapshot_config_changed,
+        head_regular_files: OnceLock::new(),
     }))
 }
 

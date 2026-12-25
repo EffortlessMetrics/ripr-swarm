@@ -1225,3 +1225,40 @@ fn toolchain_files_are_cargo_authority_inputs() {
         assert!(!cargo_authority_input(path.as_bytes()), "{path}");
     }
 }
+
+/// Config discovery asks about two names in every directory, and again per
+/// import. One overlay stands for one `HEAD`, so git lists it once (#21358).
+#[test]
+fn the_files_at_head_are_listed_once_per_overlay() -> Result<(), String> {
+    let repo = fixture_root("head-file-once")?;
+    write(&repo.0, "app/tsconfig.json", "{}\n")?;
+    write(&repo.0, "src/a.ts", "export const a = 1\n")?;
+    commit_all(&repo.0, "base")?;
+    write(&repo.0, "src/a.ts", "export const a = 2\n")?;
+    let overlay = Arc::new(probe(&repo.0, DEADLINE)?.ok_or("a dirty file needs an overlay")?);
+    let present = |name: &str| {
+        with_overlay(Some(Arc::clone(&overlay)), || {
+            head_regular_file_present(&repo.0, &repo.0.join(name))
+        })
+    };
+    assert_eq!(present("app/tsconfig.json"), Some(true));
+    assert_eq!(present("app/jsconfig.json"), Some(false));
+
+    assert_eq!(present("app"), Some(false), "a directory is no file");
+
+    // Swap the two files in a new commit. Asking git again would now give the
+    // opposite answers.
+    git(&repo.0, &["mv", "app/tsconfig.json", "app/jsconfig.json"])?;
+    git(&repo.0, &["commit", "-q", "-m", "swap"])?;
+    assert_eq!(present("app/tsconfig.json"), Some(true));
+    assert_eq!(present("app/jsconfig.json"), Some(false));
+    assert_eq!(present("src/a.ts"), Some(true));
+    let fresh = probe(&repo.0, DEADLINE)?.ok_or("the file is still dirty")?;
+    with_overlay(Some(Arc::new(fresh)), || {
+        assert_eq!(
+            head_regular_file_present(&repo.0, &repo.0.join("app/tsconfig.json")),
+            Some(false)
+        );
+    });
+    Ok(())
+}
