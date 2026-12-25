@@ -158,6 +158,7 @@ pub(crate) fn assign_instance_factories(
                     closure: false,
                     callback_factory: None,
                     commonjs_whole: false,
+                    object_property: None,
                     exported_class: None,
                 });
             }
@@ -181,6 +182,7 @@ pub(crate) fn assign_instance_factories(
                 closure: false,
                 callback_factory: None,
                 commonjs_whole: false,
+                object_property: None,
                 exported_class: None,
             });
         }

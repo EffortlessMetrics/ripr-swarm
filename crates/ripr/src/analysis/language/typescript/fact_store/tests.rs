@@ -23,6 +23,7 @@ fn schema_version_pins_ast_probe_shape_facts() -> Result<(), String> {
     // `exported_class` field (#17560).
     // "23" adds mock call sites on test-file mock registrations (#17574).
     // "24" adds rebound export slot names on owners (#19408).
+    // "25" adds object property entries (#18333).
     // "27" records whether a callback passes through a factory-built export.
     // "28" adds the callback-product decorator and its symbol key source.
     assert_eq!(TYPESCRIPT_FILE_FACT_SCHEMA_VERSION, "28");

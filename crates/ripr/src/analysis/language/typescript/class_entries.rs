@@ -202,6 +202,7 @@ fn class_entries_for(
                 closure: false,
                 callback_factory: None,
                 commonjs_whole: false,
+                object_property: None,
                 exported_class: None,
             })
             .collect();
