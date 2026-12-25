@@ -1,2 +1,2 @@
 <!-- section: Fixed -->
-- Historical TypeScript checks in a submodule withhold strong snapshot credit if a superproject runner config changed locally or is hidden by skip-worktree or assume-unchanged, or if the committed gitlink points to another revision, as it does while the submodule is ahead of its superproject (#8768).
+- Historical TypeScript checks in a submodule withhold strong snapshot credit if a superproject runner config changed locally or is hidden by skip-worktree or assume-unchanged, or if the committed gitlink points to another revision, as it does while the submodule is ahead of its superproject (#8768). A `git worktree add` checkout of a submodule, or a submodule analysed with `GIT_DIR` or `GIT_INDEX_FILE` set, always stays without that credit.

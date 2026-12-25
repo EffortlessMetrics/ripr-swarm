@@ -705,6 +705,106 @@ fn submodule_snapshot_credit_requires_a_verified_superproject() -> Result<(), St
     check(OracleStrength::Strong, "recorded child")
 }
 
+/// The check climbs every submodule level: a config changed only in the
+/// outermost superproject withholds credit from a child two levels down.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn nested_submodule_snapshot_is_checked_up_to_the_outermost_superproject() -> Result<(), String> {
+    const TEST: &str = "import { price } from \"../src/price\";\n\ntest(\"price\", () => {\n  expect(price(150)).toMatchSnapshot();\n});\n";
+    let child_source = fixture_root("snapshot-nested-child-source")?;
+    write(&child_source.0, "test/price.test.ts", TEST)?;
+    write(
+        &child_source.0,
+        "test/__snapshots__/price.test.ts.snap",
+        "// Jest Snapshot v1, https://jestjs.io/docs/snapshot-testing\n\nexports[`price 1`] = `140`;\n\n",
+    )?;
+    commit_all(&child_source.0, "child")?;
+    let add = |repo: &Path, source: &Path, path: &str| -> Result<(), String> {
+        let source = source.to_str().ok_or("non-UTF-8 fixture path")?;
+        git(
+            repo,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                source,
+                path,
+            ],
+        )?;
+        Ok(())
+    };
+    let mid_source = fixture_root("snapshot-nested-mid-source")?;
+    add(&mid_source.0, &child_source.0, "child")?;
+    commit_all(&mid_source.0, "mid")?;
+    let repo = fixture_root("snapshot-nested-outer")?;
+    add(&repo.0, &mid_source.0, "mid")?;
+    git(
+        &repo.0,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "--init",
+            "--recursive",
+            "-q",
+        ],
+    )?;
+    commit_all(&repo.0, "outer without runner configs")?;
+    let child = repo.0.join("mid/child");
+    assert!(child.join(".git").is_file(), "fixture needs a pointer");
+    assert!(
+        repo.0.join("mid/.git").is_file(),
+        "fixture needs a second pointer"
+    );
+    let check = |unverified: bool, expected: OracleStrength, case: &str| -> Result<(), String> {
+        let overlay = probe(&child, DEADLINE)?.map(Arc::new);
+        assert_eq!(
+            overlay.as_ref().is_some_and(|o| o.superproject_unverified),
+            unverified,
+            "{case}"
+        );
+        with_overlay(overlay, || {
+            assert_eq!(
+                crate::analysis::language::committed_snapshot_strengths(
+                    &child,
+                    Path::new("test/price.test.ts"),
+                    TEST,
+                ),
+                vec![expected],
+                "{case}"
+            );
+        });
+        Ok(())
+    };
+    check(false, OracleStrength::Strong, "verified at both levels")?;
+    write(
+        &repo.0,
+        "jest.config.cjs",
+        "module.exports = {snapshotResolver: './resolver'};",
+    )?;
+    commit_all(&repo.0, "outer resolver")?;
+    std::fs::remove_file(repo.0.join("jest.config.cjs")).map_err(|e| e.to_string())?;
+    check(
+        true,
+        OracleStrength::Medium,
+        "outer resolver removed locally",
+    )?;
+    git(&repo.0, &["restore", "jest.config.cjs"])?;
+    git(
+        &repo.0,
+        &["update-index", "--skip-worktree", "jest.config.cjs"],
+    )?;
+    std::fs::remove_file(repo.0.join("jest.config.cjs")).map_err(|e| e.to_string())?;
+    check(
+        true,
+        OracleStrength::Medium,
+        "outer resolver removal hidden",
+    )
+}
+
 /// A plain linked worktree has a `.git` pointer file but no superproject. A
 /// root spelling without a final name (`.`, `src/..`) must not change that.
 #[cfg(feature = "lang-typescript")]
@@ -724,9 +824,20 @@ fn linked_worktree_snapshot_is_verified_however_the_root_is_spelled() -> Result<
     let linked_path = linked.0.to_str().ok_or("non-UTF-8 fixture path")?;
     git(&repo.0, &["worktree", "add", "-q", "--detach", linked_path])?;
     assert!(linked.0.join(".git").is_file(), "fixture needs a pointer");
+    // Inside the main checkout the enclosing index is consulted, and it holds
+    // no gitlink for the worktree. `repo` removes it on drop.
+    let inner = repo.0.join("inner-linked");
+    let inner_path = inner.to_str().ok_or("non-UTF-8 fixture path")?;
+    git(&repo.0, &["worktree", "add", "-q", "--detach", inner_path])?;
+    assert!(inner.join(".git").is_file(), "fixture needs a pointer");
     // `src/..` stands in for the CLI's "." without changing this process's
     // directory: neither has a file name.
-    for root in [linked.0.clone(), linked.0.join("src/.."), linked.0.join("")] {
+    for root in [
+        linked.0.clone(),
+        linked.0.join("src/.."),
+        linked.0.join(""),
+        inner,
+    ] {
         let overlay = probe(&root, DEADLINE)?;
         assert!(overlay.is_none(), "root {}: {overlay:?}", root.display());
         assert_eq!(

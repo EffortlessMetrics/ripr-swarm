@@ -409,6 +409,12 @@ existing rules and limits.
 - Ordinary submodule development, where the child's `HEAD` is ahead of the
   superproject's gitlink, therefore keeps snapshots medium until the
   superproject commits the new revision.
+- A `git worktree add` checkout of a submodule always stays medium: Git
+  reports no superproject for it. A submodule analysed with `GIT_DIR`,
+  `GIT_WORK_TREE`, `GIT_INDEX_FILE` or `GIT_COMMON_DIR` set (for example from
+  a Git hook) also stays medium.
+- The superproject check goes upward only. A submodule below the analysis
+  root is not checked against its own `HEAD`.
 - An untracked or ignored `.snap` file is refused only in a
   committed-history run; a `--worktree` run still reads the working tree
   (#7708 item 3).
@@ -568,7 +574,9 @@ existing rules and limits.
   pins the same-worktree parent check;
   `submodule_snapshot_requires_clean_ancestor_configs_and_a_matching_gitlink`
   and `submodule_snapshot_credit_requires_a_verified_superproject` pin the
-  superproject check of example 8, and
+  superproject check of example 8,
+  `nested_submodule_snapshot_is_checked_up_to_the_outermost_superproject`
+  pins it across two submodule levels, and
   `linked_worktree_snapshot_is_verified_however_the_root_is_spelled` pins its
   plain linked worktree control.
 - `fixtures/typescript-verdict-corpus` labels each example with runtime
