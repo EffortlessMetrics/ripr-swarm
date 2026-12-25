@@ -1098,6 +1098,8 @@ fn verify_command_normalizes_backslash_separators() {
     );
 }
 
+// The POSIX form; a Windows host is covered by the `_on` tests below.
+#[cfg(not(windows))]
 #[test]
 fn verify_command_hostile_filename_is_shell_quoted() {
     // Security: a file name containing shell metacharacters is legal on
@@ -1113,6 +1115,8 @@ fn verify_command_hostile_filename_is_shell_quoted() {
     );
 }
 
+// The POSIX form; a Windows host is covered by the `_on` tests below.
+#[cfg(not(windows))]
 #[test]
 fn verify_command_filename_with_space_is_shell_quoted() {
     let discovery = make_discovery(Some("."), Some(TsFramework::Jest), None);
@@ -1123,6 +1127,8 @@ fn verify_command_filename_with_space_is_shell_quoted() {
     );
 }
 
+// The POSIX form; a Windows host is covered by the `_on` tests below.
+#[cfg(not(windows))]
 #[test]
 fn verify_command_filename_with_single_quote_is_escaped() {
     let discovery = make_discovery(Some("."), Some(TsFramework::Jest), None);
@@ -1132,6 +1138,75 @@ fn verify_command_filename_with_single_quote_is_escaped() {
         Some("npx --no-install jest --coverage=false 'tests/o'\\''brien.test.ts'".to_string()),
         "embedded single quote must be escaped POSIX-style"
     );
+}
+
+#[test]
+fn verify_command_quotes_the_test_path_for_the_host_shell() {
+    let discovery = make_discovery(Some("."), Some(TsFramework::Vitest), None);
+    for file in [
+        "src/routes/+page.test.ts",
+        "app/(auth)/login.test.ts",
+        "packages/@scope/x.test.ts",
+        "src/my tests/a.test.ts",
+        "tests/a&b.test.ts",
+    ] {
+        assert_eq!(
+            verify_command_for_discovery_on(&discovery, Path::new(file), true),
+            Some(format!("npx --no-install vitest run \"{file}\"")),
+            "cmd.exe passes single quotes through: {file}"
+        );
+        assert_eq!(
+            verify_command_for_discovery_on(&discovery, Path::new(file), false),
+            Some(format!("npx --no-install vitest run '{file}'"))
+        );
+    }
+}
+
+#[test]
+fn verify_command_keeps_an_apostrophe_literal_in_the_windows_form() {
+    let discovery = make_discovery(Some("."), Some(TsFramework::Vitest), None);
+    let file = Path::new("tests/o'brien.test.ts");
+    assert_eq!(
+        verify_command_for_discovery_on(&discovery, file, true),
+        Some("npx --no-install vitest run \"tests/o'brien.test.ts\"".to_string())
+    );
+    assert_eq!(
+        verify_command_for_discovery_on(&discovery, file, false),
+        Some("npx --no-install vitest run 'tests/o'\\''brien.test.ts'".to_string())
+    );
+}
+
+#[test]
+fn verify_command_is_withheld_on_windows_for_a_path_double_quotes_would_expand() {
+    let discovery = make_discovery(Some("."), Some(TsFramework::Vitest), None);
+    for file in [
+        "tests/x$(evil-cmd).test.ts",
+        "tests/a`b.test.ts",
+        "tests/%PATH%.test.ts",
+        "tests/a\u{201d};calc;\u{201c}.test.ts",
+        "tests/a\u{201e}b.test.ts",
+    ] {
+        assert_eq!(
+            verify_command_for_discovery_on(&discovery, Path::new(file), true),
+            None,
+            "{file}"
+        );
+        assert_eq!(
+            verify_command_for_discovery_on(&discovery, Path::new(file), false),
+            Some(format!("npx --no-install vitest run '{file}'"))
+        );
+    }
+}
+
+#[test]
+fn verify_command_plain_filename_stays_unquoted_on_both_hosts() {
+    let discovery = make_discovery(Some("."), Some(TsFramework::Vitest), None);
+    for windows in [false, true] {
+        assert_eq!(
+            verify_command_for_discovery_on(&discovery, Path::new("tests/math.test.ts"), windows),
+            Some("npx --no-install vitest run tests/math.test.ts".to_string())
+        );
+    }
 }
 
 #[test]
