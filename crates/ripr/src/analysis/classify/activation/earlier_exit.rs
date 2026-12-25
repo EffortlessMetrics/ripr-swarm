@@ -699,10 +699,6 @@ impl FileCalls {
                         SyntaxKind::SOURCE_FILE | SyntaxKind::ITEM_LIST | SyntaxKind::MACRO_ITEMS
                     )
                 });
-            // #19630: so may a user macro in statement position (`guard!();`
-            // expanding to `struct G` with a re-entering `Drop`). The
-            // standard expression macros declare nothing.
-            glob |= statement_macro_may_declare(&node);
             // #19630: a generic parameter named like a primitive (`fn
             // fee<bool>`) is a declared type, not the primitive.
             if let Some(param) = ast::TypeParam::cast(node.clone())
@@ -715,13 +711,11 @@ impl FileCalls {
                     functions.push((name.text().to_string(), function, body));
                 }
             } else if let Some(item) = ast::Use::cast(node.clone()) {
-                // At a file's root, `super::*` brings in another file's names,
-                // and so does one inside a function body (#19630), where
-                // `super` is the module above the function's file.
-                let root = item.syntax().parent().is_some_and(|parent| {
-                    parent.kind() == SyntaxKind::SOURCE_FILE
-                        || parent.kind() == SyntaxKind::STMT_LIST
-                });
+                // At a file's root, `super::*` brings in another file's names.
+                let root = item
+                    .syntax()
+                    .parent()
+                    .is_some_and(|parent| parent.kind() == SyntaxKind::SOURCE_FILE);
                 for tree in item.syntax().descendants().filter_map(ast::UseTree::cast) {
                     if tree.star_token().is_some() {
                         let base = tree
@@ -969,58 +963,6 @@ fn primitive(expr: &ast::Expr, primitives: &BTreeSet<String>) -> bool {
         }
         _ => false,
     }
-}
-
-/// Standard macros that expand to an expression and declare no item.
-const EXPRESSION_MACROS: [&str; 22] = [
-    "assert",
-    "assert_eq",
-    "assert_ne",
-    "debug_assert",
-    "debug_assert_eq",
-    "debug_assert_ne",
-    "print",
-    "println",
-    "eprint",
-    "eprintln",
-    "write",
-    "writeln",
-    "format",
-    "panic",
-    "unreachable",
-    "todo",
-    "unimplemented",
-    "dbg",
-    "vec",
-    "matches",
-    "format_args",
-    "concat",
-];
-
-/// Whether `node` is a macro call in statement position whose name is not a
-/// standard expression macro, so it may expand to an item (#19630).
-fn statement_macro_may_declare(node: &SyntaxNode) -> bool {
-    let Some(call) = ast::MacroCall::cast(node.clone()) else {
-        return false;
-    };
-    // `guard!();` is an expression statement holding a macro expression.
-    let statement = |node: &SyntaxNode| {
-        matches!(
-            node.kind(),
-            SyntaxKind::STMT_LIST | SyntaxKind::EXPR_STMT | SyntaxKind::MACRO_STMTS
-        )
-    };
-    let in_statement = node.parent().is_some_and(|parent| {
-        statement(&parent)
-            || (parent.kind() == SyntaxKind::MACRO_EXPR
-                && parent.parent().is_some_and(|outer| statement(&outer)))
-    });
-    in_statement
-        && call
-            .path()
-            .and_then(|path| path.segment())
-            .and_then(|segment| segment.name_ref())
-            .is_none_or(|name| !EXPRESSION_MACROS.contains(&name.text().to_string().as_str()))
 }
 
 /// Every token in `body` that spells the owner's name, as the node holding

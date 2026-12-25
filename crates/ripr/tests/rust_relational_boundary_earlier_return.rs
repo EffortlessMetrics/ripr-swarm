@@ -225,10 +225,8 @@ const STEPS_WITH_DISPLAY: &str = "pub struct Report(pub u32);\nimpl std::fmt::Di
 const FEE_REENTER_UNIT_DROP: &str = "mod other {\n    use std::sync::atomic::{AtomicU32, Ordering};\n    pub static SEEN: AtomicU32 = AtomicU32::new(0);\n    pub struct G;\n    impl Drop for G {\n        fn drop(&mut self) {\n            if SEEN.load(Ordering::SeqCst) == 0 {\n                SEEN.store(100, Ordering::SeqCst);\n                let v = crate::fee(18, 1);\n                SEEN.store(v, Ordering::SeqCst);\n            }\n        }\n    }\n}\nuse other::G;\npub fn fee(a: u32, depth: u32) -> u32 {\n    let G = G;\n    if depth == 0 {\n        return 0;\n    }\n    if a > 18 {\n        2\n    } else if depth > 5 {\n        fee(a, 0)\n    } else {\n        1\n    }\n}\n";
 const FEE_REENTER_DEREF_COERCION: &str = "mod other {\n    use std::sync::atomic::{AtomicU32, Ordering};\n    pub static SEEN: AtomicU32 = AtomicU32::new(0);\n    static Z: u32 = 0;\n    pub struct W;\n    impl std::ops::Deref for W {\n        type Target = u32;\n        fn deref(&self) -> &u32 {\n            if SEEN.load(Ordering::SeqCst) == 0 {\n                SEEN.store(100, Ordering::SeqCst);\n                let v = crate::fee(18, 1, &W);\n                SEEN.store(v, Ordering::SeqCst);\n            }\n            &Z\n        }\n    }\n}\npub fn fee(a: u32, depth: u32, w: &other::W) -> u32 {\n    let _x: &u32 = w;\n    if depth == 0 {\n        return 0;\n    }\n    if a > 18 {\n        2\n    } else if depth > 5 {\n        fee(a, 0, w)\n    } else {\n        1\n    }\n}\n";
 const FEE_REENTER_SAME_FILE_UNIT_DROP: &str = "use std::sync::atomic::{AtomicU32, Ordering};\npub static SEEN: AtomicU32 = AtomicU32::new(0);\npub struct G;\nimpl Drop for G {\n    fn drop(&mut self) {\n        if SEEN.load(Ordering::SeqCst) == 0 {\n            SEEN.store(100, Ordering::SeqCst);\n            let v = crate::fee(18, 1);\n            SEEN.store(v, Ordering::SeqCst);\n        }\n    }\n}\npub fn fee(a: u32, depth: u32) -> u32 {\n    let G = G;\n    if depth == 0 {\n        return 0;\n    }\n    if a > 18 {\n        2\n    } else if depth > 5 {\n        fee(a, 0)\n    } else {\n        1\n    }\n}\n\n";
+const FEE_SELF_CALL: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return 0;\n    }\n    if a > 18 {\n        2\n    } else if depth > 5 {\n        fee(a, 0)\n    } else {\n        1\n    }\n}\n";
 const FEE_GENERIC_NAMED_BOOL: &str = "use std::sync::atomic::{AtomicU32, Ordering};\npub static SEEN: AtomicU32 = AtomicU32::new(0);\npub struct G;\nimpl Drop for G {\n    fn drop(&mut self) {\n        if SEEN.load(Ordering::SeqCst) == 0 {\n            SEEN.store(100, Ordering::SeqCst);\n            let v = crate::fee(18, 1, G);\n            SEEN.store(v, Ordering::SeqCst);\n        }\n    }\n}\npub fn fee<bool>(a: u32, depth: u32, _w: bool) -> u32 {\n    if depth == 0 {\n        return 0;\n    }\n    if a > 18 {\n        2\n    } else if depth > 5 {\n        fee(a, 0, _w)\n    } else {\n        1\n    }\n}\n";
-const FEE_STATEMENT_MACRO_ITEM: &str = "use std::sync::atomic::{AtomicU32, Ordering};\npub static SEEN: AtomicU32 = AtomicU32::new(0);\nmacro_rules! guard {\n    () => {\n        struct G;\n        impl Drop for G {\n            fn drop(&mut self) {\n                if SEEN.load(Ordering::SeqCst) == 0 {\n                    SEEN.store(100, Ordering::SeqCst);\n                    let v = crate::fee(18, 1);\n                    SEEN.store(v, Ordering::SeqCst);\n                }\n            }\n        }\n    };\n}\npub fn fee(a: u32, depth: u32) -> u32 {\n    let G = G;\n    if depth == 0 {\n        return 0;\n    }\n    guard!();\n    if a > 18 {\n        2\n    } else if depth > 5 {\n        fee(a, 0)\n    } else {\n        1\n    }\n}\n";
-const ROOT_WITH_REENTERING_DROP: &str = "use std::sync::atomic::{AtomicU32, Ordering};\npub static SEEN: AtomicU32 = AtomicU32::new(0);\npub mod pricing;\npub use pricing::fee;\npub struct G;\nimpl Drop for G {\n    fn drop(&mut self) {\n        if SEEN.load(Ordering::SeqCst) == 0 {\n            SEEN.store(100, Ordering::SeqCst);\n            let v = crate::fee(18, 1);\n            SEEN.store(v, Ordering::SeqCst);\n        }\n    }\n}\n";
-const PRICING_BODY_GLOB: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    use super::*;\n    let G = G;\n    if depth == 0 {\n        return 0;\n    }\n    if a > 18 {\n        2\n    } else if depth > 5 {\n        fee(a, 0)\n    } else {\n        1\n    }\n}\n";
 const SHOP: &str = "pub struct Shop {\n    pub open: bool,\n}\nimpl Shop {\n    pub fn discount(&self, qty: u32) -> u32 {\n        if !self.open {\n            return 0;\n        }\n        if qty > 10 {\n            5\n        } else {\n            0\n        }\n    }\n}\n";
 
 #[test]
@@ -470,30 +468,40 @@ fn a_generic_parameter_named_like_a_primitive_keeps_the_row() -> Result<(), Stri
     )
 }
 
-/// #19630: a statement macro declares the re-entering `G` after the exit.
+/// #19630 review controls: a statement macro or a body-level `use
+/// super::*` elsewhere in the file, or a body that is `include!(..)`, says
+/// nothing about what the owner's early-leaving call reaches, so the row
+/// stays withdrawn.
 #[test]
-fn an_item_a_statement_macro_declares_keeps_the_row() -> Result<(), String> {
-    assert_exposed(
-        FEE_STATEMENT_MACRO_ITEM,
-        AGE,
-        &["assert_eq!(fee(18, 0), 2);"],
-    )
-}
-
-/// #19630: `use super::*` inside the body of an owner in a non-root file
-/// brings in the root's re-entering `G`.
-#[test]
-fn a_super_glob_inside_the_owners_body_keeps_the_row() -> Result<(), String> {
+fn unrelated_macros_and_globs_elsewhere_keep_the_row_withdrawn() -> Result<(), String> {
+    let note =
+        "macro_rules! note {\n    ($($t:tt)*) => {\n        let _ = format!($($t)*);\n    };\n}\n";
+    for (label, lib) in [
+        (
+            "a statement macro in another function",
+            format!("{note}{FEE_SELF_CALL}pub fn other() {{\n    note!(\"x\");\n}}\n"),
+        ),
+        (
+            "a body-level super glob in another module's function",
+            format!(
+                "{FEE_SELF_CALL}pub mod inner {{\n    pub fn g() -> u32 {{\n        use super::*;\n        fee(1, 1)\n    }}\n}}\n"
+            ),
+        ),
+    ] {
+        assert_withdrawn(&lib, AGE, &["assert_eq!(fee(18, 0), 0);"])
+            .map_err(|error| format!("{label}: {error}"))?;
+    }
+    let lib = format!("{FEE_SELF_CALL}pub fn other() -> u32 {{\n    include!(\"n.in\")\n}}\n");
     let (class, missing) = finding_in(
-        ROOT_WITH_REENTERING_DROP,
-        &[("src/pricing.rs", PRICING_BODY_GLOB)],
-        "src/pricing.rs",
+        &lib,
+        &[("src/n.in", "3\n")],
+        "src/lib.rs",
         AGE,
-        &["assert_eq!(fee(18, 0), 2);"],
+        &["assert_eq!(fee(18, 0), 0);"],
     )?;
-    if class != "exposed" {
+    if class != "infection_unknown" || !missing.iter().any(|line| line.contains(LEAVES_FIRST)) {
         return Err(format!(
-            "a body-level super glob brings in G: {class} {missing:?}"
+            "an include! body elsewhere keeps the row withdrawn: {class} {missing:?}"
         ));
     }
     Ok(())
