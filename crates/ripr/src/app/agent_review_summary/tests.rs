@@ -957,7 +957,13 @@ fn agent_review_summary_fresh_repo_uses_plain_early_state_copy() -> Result<(), S
     );
 
     let markdown = render_agent_review_summary_markdown(&report);
-    assert!(markdown.contains(EXPECTED), "{markdown}");
+    // #20589: the headline says it once; no other line repeats it.
+    assert_eq!(markdown.matches(EXPECTED).count(), 1, "{markdown}");
+    assert!(
+        markdown.contains("Analysis outcome: unavailable (incomplete)"),
+        "{markdown}"
+    );
+    assert!(!markdown.contains("What changed:"), "{markdown}");
     assert!(
         !markdown.contains("producer analysis outcome is unavailable"),
         "{markdown}"

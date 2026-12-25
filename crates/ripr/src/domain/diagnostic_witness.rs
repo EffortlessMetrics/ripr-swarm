@@ -1,5 +1,18 @@
 use super::{ExposureClass, Finding, LanguageId, MissingDiscriminatorFact, RelatedTest};
 
+// The limitation sentences are JSON values; the human repair brief rewords them
+// by matching these constants (#20589).
+pub(crate) const WITNESS_LIMIT_NO_DISCRIMINATOR: &str =
+    "The producer did not resolve an exact missing discriminator.";
+pub(crate) const WITNESS_LIMIT_NO_FIX_SITE: &str =
+    "The producer did not identify a related test target.";
+pub(crate) const WITNESS_LIMIT_NO_ORACLE_TEXT: &str =
+    "The producer identified a test target but did not provide its oracle text.";
+pub(crate) const WITNESS_LIMIT_NO_ORACLE_LINE: &str =
+    "The producer did not provide an exact assertion source location.";
+pub(crate) const WITNESS_LIMIT_NO_ASSERTION: &str =
+    "No producer-owned symbol-resolved assertion template is available.";
+
 /// The bounded, producer-backed witness projected by passive editor diagnostics.
 ///
 /// This type deliberately contains no renderer-derived assertion or target.  A
@@ -127,23 +140,23 @@ impl DiagnosticWitness {
         if finding.activation.missing_discriminators.is_empty() {
             limitations.push(limitation(
                 "missing_discriminator_unavailable",
-                "The producer did not resolve an exact missing discriminator.",
+                WITNESS_LIMIT_NO_DISCRIMINATOR,
             ));
         }
         match best_test {
             None => limitations.push(limitation(
                 "fix_site_unavailable",
-                "The producer did not identify a related test target.",
+                WITNESS_LIMIT_NO_FIX_SITE,
             )),
             Some(test) if test.oracle.as_deref().is_none_or(str::is_empty) => {
                 limitations.push(limitation(
                     "oracle_text_unavailable",
-                    "The producer identified a test target but did not provide its oracle text.",
+                    WITNESS_LIMIT_NO_ORACLE_TEXT,
                 ));
             }
             Some(_) if oracle_location.is_none() => limitations.push(limitation(
                 "oracle_source_location_unavailable",
-                "The producer did not provide an exact assertion source location.",
+                WITNESS_LIMIT_NO_ORACLE_LINE,
             )),
             Some(_) => {}
         }
@@ -152,7 +165,7 @@ impl DiagnosticWitness {
         // supplies one; do not synthesize it from the missing value or prose.
         limitations.push(limitation(
             "suggested_assertion_unavailable",
-            "No producer-owned symbol-resolved assertion template is available.",
+            WITNESS_LIMIT_NO_ASSERTION,
         ));
 
         Some(Self {
