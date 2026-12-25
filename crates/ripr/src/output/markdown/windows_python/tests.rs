@@ -3,7 +3,7 @@ use std::{
     error::Error,
     fs,
     path::Path,
-    process::{Command, Stdio},
+    process::Command,
     time::{Duration, Instant},
 };
 
@@ -57,12 +57,7 @@ fn run_from(root: &Path, mut command: Command) -> Result<i32, Box<dyn Error>> {
     command
         .current_dir(root)
         .env("PYTHONNOUSERSITE", "1")
-        .env_remove("PYTHONPATH")
-        // Only the exit status is read. An inherited stream lets PowerShell
-        // write CLIXML with no trailing newline into the test harness's own
-        // output, which glues it onto the next libtest result row (#20633).
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .env_remove("PYTHONPATH");
     let mut child = crate::process_owner::OwnedProcess::spawn(command)?;
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
