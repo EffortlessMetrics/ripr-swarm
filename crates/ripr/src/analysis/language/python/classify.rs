@@ -3676,6 +3676,28 @@ fn classify_change_for_owner_inner<'a>(
         )
     })
     .flatten();
+    // #17435: an uncredited `assertNotIn(owner(..), cache)` / `assert owner(..)
+    // in seen` compares the owner's whole returned value against a
+    // collection, so it may already catch a return-value edit. Same handling
+    // as the boundary case: the verdict stays, the repair is withheld and the
+    // assertion is disclosed.
+    let uncredited_membership_assertion = (uncredited_boundary_assertion.is_none()
+        && static_limit.is_none()
+        && matches!(class, ExposureClass::WeaklyExposed)
+        && matches!(family, ProbeFamily::ReturnValue))
+    .then(|| {
+        super::uncredited_membership::uncredited_membership_assertion(owner, &related_candidates)
+    })
+    .flatten();
+    let repair_withheld_by_existing_assertion =
+        uncredited_boundary_assertion.is_some() || uncredited_membership_assertion.is_some();
+    if let Some((test_name, assertion)) = &uncredited_membership_assertion {
+        missing.clear();
+        missing.push(format!(
+            "`{test_name}` already checks the result of `{}` against a collection in `{assertion}`, but static evidence does not read that membership check as an exact check. Run that test against the change before adding another one.",
+            owner.name
+        ));
+    }
     if let Some((test_name, assertion)) = &uncredited_boundary_assertion {
         // Replace the generic "add or strengthen an assertion" advice: the
         // suite may already hold that assertion.
@@ -3690,7 +3712,7 @@ fn classify_change_for_owner_inner<'a>(
         && has_oracle_eligible_relation
         && !unproven_list_equality
         && !imported_literal_gap
-        && uncredited_boundary_assertion.is_none()
+        && !repair_withheld_by_existing_assertion
     {
         if let Some(reading) = masked_environment {
             vec![MissingDiscriminatorFact {
@@ -4029,6 +4051,10 @@ fn classify_change_for_owner_inner<'a>(
         format!(
             "`{assertion}` calls the owner on the changed boundary, but static evidence cannot read it as an exact check; no repair is suggested."
         )
+    } else if let Some((_, assertion)) = &uncredited_membership_assertion {
+        format!(
+            "`{assertion}` checks the owner's result against a collection, but static evidence cannot read it as an exact check; no repair is suggested."
+        )
     } else {
         missing_discriminators
             .first()
@@ -4107,21 +4133,22 @@ fn classify_change_for_owner_inner<'a>(
     let presentation_allowed = missing_discriminators.is_empty();
     let mut repair_placement = (!unproven_list_equality
         && !imported_literal_gap
-        && uncredited_boundary_assertion.is_none())
-    .then(|| {
-        // #19813: the changed raise's builtin class, so an error-path card
-        // skips a test whose expected classes cannot catch it.
-        let raised_chain = owner_source
-            .and_then(|source| super::exception_variant::raised_builtin_chain(line_text, source));
-        python_repair_placement_for_owner(
-            &class,
-            Some(owner),
-            &related_candidates,
-            &repair_family,
-            raised_chain.as_deref(),
-        )
-    })
-    .flatten();
+        && !repair_withheld_by_existing_assertion)
+        .then(|| {
+            // #19813: the changed raise's builtin class, so an error-path card
+            // skips a test whose expected classes cannot catch it.
+            let raised_chain = owner_source.and_then(|source| {
+                super::exception_variant::raised_builtin_chain(line_text, source)
+            });
+            python_repair_placement_for_owner(
+                &class,
+                Some(owner),
+                &related_candidates,
+                &repair_family,
+                raised_chain.as_deref(),
+            )
+        })
+        .flatten();
     if missing_branch.is_some()
         && let Some(placement) = &mut repair_placement
     {
@@ -4253,6 +4280,11 @@ fn classify_change_for_owner_inner<'a>(
     if let Some((test_name, assertion)) = &uncredited_boundary_assertion {
         evidence.push(format!(
             "uncredited_boundary_assertion: {assertion} ({test_name})"
+        ));
+    }
+    if let Some((test_name, assertion)) = &uncredited_membership_assertion {
+        evidence.push(format!(
+            "uncredited_membership_assertion: {assertion} ({test_name})"
         ));
     }
     for discriminator in &missing_discriminators {
