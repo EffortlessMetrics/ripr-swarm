@@ -7,7 +7,8 @@
 //! only produces the result.
 //!
 //! The new factor must be a literal other than zero: `self.n * 0` is `0` for
-//! every receiver, and a named factor may be `0` itself.
+//! every receiver, and a named factor may be `0` itself. A function that calls
+//! itself is not read: the change runs at every step, not only for the result.
 
 use super::context::ProbeContext;
 use super::owner_value_sink::{macro_arguments, parse_expression};
@@ -29,7 +30,8 @@ impl ChangedFactor {
         let (old, owner) = context.owner_sole_change.as_deref().zip(context.owner_fn)?;
         let at = context.probe.location.line.checked_sub(owner.start_line)?;
         let name = owner.name.trim_start_matches("r#").to_string();
-        changes_a_returned_factor(&owner.body, at, old).then_some(Self { owner: name })
+        (changes_a_returned_factor(&owner.body, at, old) && !calls_itself(&owner.body))
+            .then_some(Self { owner: name })
     }
 
     /// Whether `assertion` expects zero from one call of the owner.
@@ -55,6 +57,34 @@ fn changes_a_returned_factor(body: &str, at: usize, old: &str) -> bool {
         (number(old).is_some() && new != 0.0 && is_returned(body, at)?).then_some(())
     };
     read().is_some()
+}
+
+/// Whether the function in `body` holds a call of its own name.
+fn calls_itself(body: &str) -> bool {
+    let read = || {
+        let parse = parse_clean_source_file_memoized(body)?;
+        let function = parse
+            .tree()
+            .syntax()
+            .descendants()
+            .find_map(ast::Fn::cast)?;
+        let own = function.name()?;
+        let is_own = |name: ast::NameRef| {
+            name.text().trim_start_matches("r#") == own.text().trim_start_matches("r#")
+        };
+        Some(function.syntax().descendants().any(|node| {
+            if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
+                return call.name_ref().is_some_and(is_own);
+            }
+            ast::CallExpr::cast(node)
+                .and_then(|call| match call.expr()? {
+                    ast::Expr::PathExpr(callee) => callee.path()?.segment()?.name_ref(),
+                    _ => None,
+                })
+                .is_some_and(is_own)
+        }))
+    };
+    read().unwrap_or(true)
 }
 
 /// The factors of a line that is one product: `return a * 2;` is `a`, `2`.

@@ -456,8 +456,8 @@ Given an owner whose one changed line is a product it returns and whose one
 difference is a literal factor other than zero, an assertion that expects `0`
 from one owner call is capped the same way (#21241): `self.n * 3` is `0` only
 when `self.n` is, and then `self.n * 2` was `0` as well. A new factor of `0`, a
-named factor, an added term, a division and any other expected value keep today's
-reading.
+named factor, an added term, a division, an owner that calls itself and any other
+expected value keep today's reading.
 
 An equality that expects the fallback the test itself wrote is capped the same way
 (#21251): `assert_eq!(parse("1").err().unwrap_or(E::Minus), E::Minus)` holds when

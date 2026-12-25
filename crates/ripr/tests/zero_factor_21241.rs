@@ -116,6 +116,31 @@ fn zero_does_not_confirm_a_changed_factor() -> Result<(), String> {
 }
 
 #[test]
+fn a_function_that_calls_itself_keeps_its_reading() -> Result<(), String> {
+    let source = "pub fn cut(n: u32) -> u32 {
+    if n == 0 {
+        return 0;
+    }
+    if n == 1 {
+        return 1;
+    }
+    3 * cut(n - 2)
+}
+";
+    let change = (source, "2 * cut(n - 2)", "3 * cut(n - 2)");
+    assert_eq!(
+        class_of(change, "assert_eq!(cut(26), 0);")?,
+        ExposureClass::Exposed
+    );
+    let plain = "pub fn cut(n: u32) -> u32 {\n    n * 3\n}\n";
+    assert_eq!(
+        class_of((plain, "n * 2", "n * 3"), "assert_eq!(cut(0), 0);")?,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
+
+#[test]
 fn a_value_the_factor_moves_keeps_the_credit() -> Result<(), String> {
     for (old, new, body) in [
         (

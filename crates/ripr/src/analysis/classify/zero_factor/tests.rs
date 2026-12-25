@@ -1,4 +1,4 @@
-use super::{changes_a_returned_factor, zero_is_expected};
+use super::{calls_itself, changes_a_returned_factor, zero_is_expected};
 
 fn change(body: &str, at: usize, old: &str) -> bool {
     changes_a_returned_factor(body, at, old)
@@ -49,6 +49,25 @@ fn any_other_change_is_left_alone() {
             .unwrap_or_default()
             .replace("* 3", "* 2");
         assert!(!change(body, at, &old), "{body}");
+    }
+}
+
+#[test]
+fn a_function_that_calls_itself_is_seen() {
+    for (body, expected) in [
+        ("fn cut(n: u32) -> u32 {\n    3 * cut(n - 2)\n}", true),
+        ("fn cut(&self) -> u32 {\n    3 * self.next.cut()\n}", true),
+        (
+            "fn cut(&self) -> u32 {\n    3 * Self::cut(self.next)\n}",
+            true,
+        ),
+        ("fn cut(n: u32) -> u32 {\n    3 * other(n - 2)\n}", false),
+        (
+            "fn cut(cut: u32) -> u32 {\n    // cut(1)\n    3 * cut\n}",
+            false,
+        ),
+    ] {
+        assert_eq!(calls_itself(body), expected, "{body}");
     }
 }
 
