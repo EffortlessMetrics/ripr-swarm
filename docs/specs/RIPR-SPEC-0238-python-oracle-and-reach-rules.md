@@ -1741,7 +1741,13 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
     letter, `_` or `.`; a string as a complete quoted literal with the
     same content. A changed key is observed by a literal subscript or
     `.get(` of that key, and a changed list index by a literal subscript
-    of that index (unchanged). A changed value literal counts only when
+    of that index (unchanged). A method-result local reads a changed list
+    index the same way only when the method returns the list as the changed
+    line writes it: `return [...]`, or `name = [...]` followed at the same
+    depth by a plain `return name`, with nothing between them that names
+    the list except a store into another literal index (#18735). A call on
+    the list, a slice, a wrapping, a rebinding, a comprehension or a branch
+    keeps the reading of the whole result. A changed value literal counts only when
     the same assertion does not subscript, by literal or `.get(`, a key
     or index of that collection other than a changed one; an equal value
     held by an unchanged sibling is not the changed element. A
@@ -1837,7 +1843,39 @@ the rule; ripr still reports only what the static shape shows.
     or as its `.args` or a literal index of `.args`, and whose other operand
     does not name `N` (`str(N.value) == repr(N.value)` holds for any
     message). A coarser read such
-    as `len(str(N.value))` or `type(N.value)` does not promote. No
+    as `len(str(N.value))` or `type(N.value)` does not promote. The same
+    promotion, under the same no-rebind rules, applies to a membership check
+    whose needle is such a value-preserving read and whose container is a
+    non-empty tuple, list or set of string literals only, when a
+    message-only raise edit is readable and the old message is one member
+    while the new message is not (`assert str(N.value) in ("old", "other")`
+    or `self.assertIn(str(N.exception), ("old", "other"))`, #17436). When
+    both messages appear among those literals, when neither does, when the
+    container has any non-literal element, or when the needle is not the
+    bound exception, membership does not promote. A container with a member
+    besides the old message promotes only when a pass must have seen the
+    changed raise: the `with` body is one direct call of the changed owner
+    whose arguments cannot raise (literals, names, and `io.StringIO` or
+    `io.BytesIO` over a literal), no test-side code may translate the error,
+    and no other `raise` or `assert` in the owner's module can give one of
+    the members. One whose message is not a plain literal, or whose
+    class is not a builtin exception, counts as one that can. For `KeyError`,
+    which shows its argument's `repr`, a message with a quote, a backslash or
+    a non-printable character does not promote. The owner
+    must also run nothing else that can raise. Its body is followed from the
+    first statement, taking one arm of an `if` when the call's literal
+    arguments decide it, and any other call, subscript, attribute read,
+    arithmetic, unpacking, loop, `with` or decorator refuses. The body of the
+    `try` whose handler holds the changed raise is exempt when that handler
+    takes every class the test expects; otherwise, when the test expects no
+    class an `AttributeError` is, it may call a method without arguments on
+    `None`, or a plain read, text or (where a `UnicodeError` would not pass
+    either) codec method on another value built from
+    literals. A name also refuses unless every path so far binds it, one
+    top-level statement of the module binds it, or it is a builtin; so do a
+    call that does not fit the signature, an `isinstance` whose class name
+    the module or the owner binds, and an owner its module binds twice. A
+    single-member container needs none of this and follows `==`. No
     statement in between may assign `N`, or an attribute or subscript
     reached through it (`N.value.args = ('blank',)`), alone or in a tuple,
     list or starred target or by a walrus, or call a method on `N` or on
@@ -3886,7 +3924,7 @@ and the test is `tests/test_subject.py`, which imports each owner from
   `py-shapes-decorator-loop-bound-slack` (`cargo xtask verdict-corpus
   check --language python`): Decision 16's negatives, which must never
   read `exposed`.
-- Existing: `crates/ripr/src/analysis/language/python/doctest_eval.rs`
+- Existing: `crates/ripr/src/analysis/language/python/doctest_eval/tests.rs`
   `floor_division_and_modulo_follow_the_divisor_sign`,
   `slices_normalize_indexes_like_python`,
   `integer_overflow_and_bool_int_confusion_decide_nothing`,
