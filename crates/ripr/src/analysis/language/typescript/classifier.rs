@@ -13670,14 +13670,7 @@ fn classify_resolved_owner_once(
     let discriminate =
         StageEvidence::new(discriminate_state, Confidence::Low, &discriminate_summary);
 
-    let recommended = if let Some(change) = returned_literal_expected
-        .as_ref()
-        .filter(|change| change.clause_edit && matches!(class, ExposureClass::WeaklyExposed))
-    {
-        // The rule read the function the changed line imports, so a test can
-        // settle this one whatever the import limit below says.
-        returned_literal_next_step(change).to_string()
-    } else if let Some(limit) = &static_limit {
+    let recommended = if let Some(limit) = &static_limit {
         // #17401: the limit's `repair_route` names analyzer work ("add
         // import graph support"), which a user cannot do; the next step is
         // the limit's user-facing guidance from its shared owner, which says
@@ -13704,7 +13697,13 @@ fn classify_resolved_owner_once(
     {
         step
     } else if literal_already_expected && matches!(class, ExposureClass::WeaklyExposed) {
-        crate::domain::RETURNED_LITERAL_NEXT_STEP.to_string()
+        returned_literal_expected
+            .as_ref()
+            .map_or(
+                crate::domain::RETURNED_LITERAL_NEXT_STEP,
+                returned_literal_next_step,
+            )
+            .to_string()
     } else {
         match &class {
         ExposureClass::Exposed => {

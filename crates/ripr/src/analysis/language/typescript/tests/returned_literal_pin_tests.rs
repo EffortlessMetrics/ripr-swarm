@@ -1276,6 +1276,24 @@ fn a_relaxed_clause_no_check_can_tell_is_not_exposed() -> Result<(), String> {
         PLAIN_SOURCE,
     )?;
     assert!(names_the_kept_result(&finding), "{:?}", finding.missing);
+    // The changed line calls an import, and that limit owns the next step.
+    assert!(
+        finding
+            .recommended_next_step
+            .as_deref()
+            .is_some_and(|step| step.contains("missing_import_graph")),
+        "{:?}",
+        finding.recommended_next_step
+    );
+    // ufo mutant 589 calls nothing imported.
+    let or = OLD_RETURN.replace("&&", "||");
+    let finding = finding_for(
+        "clause-regex",
+        &SCRIPT.replacen(OLD_RETURN, &or, 1),
+        &rows("    { input: 'blob:', out: true },\n    { input: 'data:', out: true },\n"),
+        vec![one_line(5, OLD_RETURN, &or)],
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     assert_eq!(
         finding.recommended_next_step.as_deref(),
         Some(crate::domain::RETURNED_CLAUSE_NEXT_STEP)
