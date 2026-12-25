@@ -658,6 +658,9 @@ fn classes(
     }
     files.push(("src/lib.rs".to_string(), library));
     files.push(("diff.patch".to_string(), diff));
+    if root.exists() {
+        std::fs::remove_dir_all(&root).map_err(|e| e.to_string())?;
+    }
     for (path, text) in &files {
         let path = root.join(path);
         std::fs::create_dir_all(path.parent().ok_or("no parent")?).map_err(|e| e.to_string())?;
@@ -798,6 +801,9 @@ fn functions_of_one_name_are_told_apart_by_the_import() -> Result<(), String> {
                 .concat(),
         ),
     ];
+    if root.exists() {
+        std::fs::remove_dir_all(&root).map_err(|e| e.to_string())?;
+    }
     for (path, text) in &files {
         let path = root.join(path);
         std::fs::create_dir_all(path.parent().ok_or("no parent")?).map_err(|e| e.to_string())?;
