@@ -146,8 +146,33 @@ its separate module/global scope; class-local imports are not method globals.
 When no independent eligible test supplies a relation, report
 `decorator_indirection` with the test activation reason and emit no repair
 packet. A separate active test can still supply its own evidence. Module-level
-`pytestmark`, dynamic `skipTest`, custom decorator semantics and imported-base
-activation remain outside this rule.
+`pytestmark`, custom decorator semantics and imported-base activation remain
+outside this rule.
+
+A guard in the test body is the body form of a conditional skip (#17881). It
+counts when its condition names at least one thing and nothing the test
+supplies: no parameter of the test (a fixture, a parametrize argument, `self`)
+and no name the body binds. `if not os.environ.get("RUN_SLOW"): return`,
+`if sys.platform == "plan9":` and a module flag are such conditions; they are
+not evaluated. The test carries the control only when every assertion its body
+shows is behind the guard: nested under the guarded `if` (unless the chain ends
+in `else` and every branch asserts), or after a guarded `if` at the top level
+of the body one of whose branches directly returns, calls `pytest.skip`,
+`pytest.xfail` or `self.skipTest`, or raises `SkipTest`. One assertion, one
+`raises`/`warns` block or one call that may assert in a helper (a bare name or
+a `self.` method) outside the guard keeps the test active. So does a branch on
+a test input (`if expected is None:`), on a computed local, and
+`sys.version_info >= (3, N)` for `N` up to 8, a floor every supported
+interpreter is past. A walrus, `global`, `nonlocal` or `match` in the body
+leaves the test unread by this rule. An exit counts only when every condition
+on the way to it reads outside names, so `elif expected is None: return` keeps
+the test active. A name the test sets through a call is the test's own: a
+mutating method on it (`os.environ.update(..)`), a `monkeypatch` method or a
+`mock.patch` family call or decorator that names it (`monkeypatch.setattr(sys,
+..)`, `patch.dict(os.environ, ..)`), and `os` for `setenv`/`delenv`. A
+condition that calls a bare name (`if is_adult(18):`) runs code the test
+imports and is not a guard. The finding reads `test_activation_unresolved`
+with the guard's line and condition.
 
 Oracle admission does not prove the absence of side effects. Expected-failure
 bodies may execute, conditional skips may be inactive, and a pytest-skipped
@@ -1725,6 +1750,18 @@ as an edit inside a real module, class, function, or async-function docstring.
 It must derive this from AST string-expression spans in both source versions,
 not from triple-quote text alone. Assigned strings, f-strings, and a behavioral
 line replaced by a newly introduced docstring remain analyzable.
+
+A line of a module's `__all__` is read the same way when the edit only lists
+more names (#20256). On both sides every `__all__` binding must be a top-level
+literal list or tuple of strings, or a `+=` of one, on lines of its own, and a
+list may not be added to a tuple, which raises. Every old name must still be
+listed after the last of them, and an annotation must stay as it was. The file
+may not name `__all__` anywhere else, comments and strings included, because
+code that reads the list can act on a new entry. A removed or renamed entry, a
+computed list, and the first `__all__` of a file that already had code keep
+their findings, since each can change what `from module import *` binds. Other
+code removed where a quiet line now stands keeps its own finding. The reading
+does not check that a newly listed name exists in the module.
 
 The adapter must not emit a probe for the one-line `def` header of a new
 function (no removed counterpart) whose body holds another added behavior
