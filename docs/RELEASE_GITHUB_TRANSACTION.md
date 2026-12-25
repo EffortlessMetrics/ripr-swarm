@@ -104,7 +104,8 @@ The receipt `<out>/github-publication-receipt.json`
 (`ripr.release.github_publication.receipt.v1`) carries the authorization,
 request, run, execution-start comment, channel, provenance policy and the
 transaction receipt. The command exits zero only when a fresh read shows the
-release complete.
+release complete and that result is recorded on the authorization issue. See the
+[completion record](RELEASE_PUBLICATION_ROUTES.md#completion-record).
 
 Finalization requires a verified provenance attestation on every subject,
 unless the verified ship policy records the explicit
@@ -114,8 +115,7 @@ file or flag can select it.
 
 Not established: a live write against GitHub. The write shapes follow GitHub's
 REST documentation and are checked against a stateful in-process GitHub, not
-the service. The consumption record is not yet updated with channel results;
-a run's outcome is in its receipt and on GitHub itself.
+the service.
 
 ## Observation
 

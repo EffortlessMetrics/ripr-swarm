@@ -296,6 +296,43 @@ fn an_applied_upload_reported_as_failed_resumes_from_the_registry() -> Result<()
     Ok(())
 }
 
+/// GitHub-hosted reruns start on a fresh runner, where the attempt record of
+/// the first attempt is gone.
+#[test]
+fn a_rerun_without_its_record_verifies_a_finished_set_and_never_uploads() -> Result<(), String> {
+    for (fault, published) in [
+        (PutFault::Lost, 0),
+        (PutFault::AppliedThenFailed, 1),
+        (PutFault::None, 2),
+    ] {
+        let scene = Scene::new()?;
+        scene.run(1, fault, 0)?;
+        assert_eq!(scene.registry.borrow().published.len(), published);
+        let sent = scene.puts();
+        let path = journal_path(
+            &scene.dir,
+            &scene.authorization.authorization_id,
+            &scene.authorization.transaction_request_id,
+        );
+        std::fs::remove_file(&path).map_err(|error| error.to_string())?;
+        let rerun = scene.run(2, PutFault::None, 0);
+        if published == 2 {
+            let (outcome, receipt) = rerun?;
+            assert_eq!(outcome, Outcome::Complete, "{receipt}");
+            assert_eq!(receipt["publication_attempted"], false);
+            assert_eq!(receipt["attempt_record"]["path"], serde_json::Value::Null);
+        } else {
+            assert!(
+                rerun.is_err_and(|error| error.contains("does not show the complete exact")),
+                "{published} packages public"
+            );
+        }
+        assert_eq!(scene.puts(), sent, "a rerun without its record uploaded");
+        assert!(!path.exists(), "a rerun invented an attempt record");
+    }
+    Ok(())
+}
+
 #[test]
 fn an_unpropagated_upload_stops_and_is_never_uploaded_again() -> Result<(), String> {
     let scene = Scene::new()?;
@@ -392,6 +429,7 @@ fn a_held_attempt_record_refuses_a_second_writer() -> Result<(), String> {
         &scene.authorization.transaction_request_id,
         true,
     )?;
+    assert!(held.is_some());
     assert!(
         scene
             .run(1, PutFault::None, 0)
