@@ -2,8 +2,9 @@
 //! over literal values.
 //!
 //! The reader has no notion of a failure it can describe: whatever it does
-//! not model (an import, `this`, `new`, `throw`, a write to module state, a
-//! prototype method) is `None`, and the caller keeps its verdict.
+//! not model (an import, `this`, `new`, a write to module state, a prototype
+//! method) is `None`, and the caller keeps its verdict. A `throw` ends the
+//! reading the same way, and leaves what it threw in `thrown`.
 
 use super::budget;
 use super::builtins;
@@ -43,6 +44,27 @@ enum Flow<'a> {
     Continue,
 }
 
+/// What a `throw` statement threw, as far as it could be read.
+pub(super) struct Thrown<'a> {
+    /// `RangeError` in `throw new RangeError("low")`.
+    pub(super) class: Option<&'a str>,
+    /// Whether the class is a built-in one, which the module does not rebind.
+    pub(super) builtin: bool,
+    /// The message of a built-in error.
+    pub(super) message: Option<String>,
+}
+
+/// The built-in classes whose first argument is the message.
+pub(super) const ERRORS: [&str; 7] = [
+    "Error",
+    "EvalError",
+    "RangeError",
+    "ReferenceError",
+    "SyntaxError",
+    "TypeError",
+    "URIError",
+];
+
 pub(super) struct Run<'a> {
     frames: Vec<Frame<'a>>,
     nesting: usize,
@@ -53,6 +75,9 @@ pub(super) struct Run<'a> {
     pub(super) owner_calls: Vec<Vec<Value<'a>>>,
     /// Whether a loop statement ran. The credit reading leaves loops out.
     pub(super) looped: bool,
+    /// Set by a `throw` that nothing between it and the observed expression
+    /// caught or turned into a promise.
+    pub(super) thrown: Option<Thrown<'a>>,
     /// Built-in globals the run read.
     pub(super) globals: BTreeSet<&'static str>,
     /// `const`s of the owner's module that hold an array or an object.
@@ -71,6 +96,7 @@ impl<'a> Run<'a> {
             owner: None,
             in_owner: false,
             looped: false,
+            thrown: None,
             owner_calls: Vec::new(),
             globals: BTreeSet::new(),
             shared: BTreeSet::new(),
@@ -202,6 +228,10 @@ impl<'a> Run<'a> {
             frame.lasting = true;
         }
         self.in_owner = outer;
+        if function.is_async {
+            // It rejects its promise instead.
+            self.thrown = None;
+        }
         let value = result?;
         Some(
             if function.is_async && !matches!(value, Value::Promise(_)) {
@@ -446,6 +476,10 @@ impl<'a> Run<'a> {
                     }
                 }
             }
+            Statement::ThrowStatement(throw) => {
+                self.thrown = Some(self.thrown_by(&throw.argument, frame));
+                return None;
+            }
             Statement::BreakStatement(jump) if jump.label.is_none() => return Some(Flow::Break),
             Statement::ContinueStatement(jump) if jump.label.is_none() => {
                 return Some(Flow::Continue);
@@ -457,6 +491,32 @@ impl<'a> Run<'a> {
             _ => return None,
         }
         Some(Flow::Next)
+    }
+
+    /// The operand itself may fail or not be read; it throws either way.
+    fn thrown_by(&mut self, operand: &'a Expression<'a>, frame: usize) -> Thrown<'a> {
+        let unread = Thrown {
+            class: None,
+            builtin: false,
+            message: None,
+        };
+        let Expression::NewExpression(made) = unwrapped(operand) else {
+            return unread;
+        };
+        let Expression::Identifier(class) = &made.callee else {
+            return unread;
+        };
+        let class = class.name.as_str();
+        let builtin = ERRORS.contains(&class) && self.find(class, frame).is_none();
+        let message = match self.arguments(&made.arguments, frame).as_deref() {
+            Some([Value::Str(message), ..]) if builtin => Some(message.to_string()),
+            _ => None,
+        };
+        Thrown {
+            class: Some(class),
+            builtin,
+            message,
+        }
     }
 
     /// The next round of a `for` has variables of its own, so a function made
@@ -489,6 +549,10 @@ impl<'a> Run<'a> {
     ) -> Option<Value<'a>> {
         budget::spend(1)?;
         if self.nesting >= NESTING {
+            return None;
+        }
+        if self.thrown.take().is_some() {
+            // Something went on after a `throw`: not a reading to rely on.
             return None;
         }
         self.nesting += 1;

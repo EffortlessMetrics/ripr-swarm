@@ -423,7 +423,7 @@ fn witnessed(source: &str, old: &str, new: &str, observed: &str, test: &str) -> 
                     start: Some(u32::try_from(at + "expect(".len()).ok()?),
                     by_content: false,
                 },
-                expected: expected.to_string(),
+                expected: Some(expected.to_string()),
                 line: 3,
             }],
         }],

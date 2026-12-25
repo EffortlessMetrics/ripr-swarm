@@ -12,16 +12,21 @@
 //! agree with an independent statement before it can grant anything. The
 //! assertion also has to run whenever its test runs. An assertion that cannot
 //! be read is passed over; it says nothing about the others.
+//!
+//! `expect(() => f(-1)).toThrow()` states a result too (#21437): a run that
+//! throws meets it and one that returns does not.
 
 use super::*;
 use oxc_ast_visit::{Visit, walk};
 
-/// One exact assertion with a written-down expected value.
+/// One exact assertion with a written-down expected value, or one that a
+/// callback throws.
 #[derive(Clone)]
 pub(in crate::analysis::language::typescript) struct Pin {
     pub(in crate::analysis::language::typescript) observed: Observed,
-    /// The expected side as written.
-    pub(in crate::analysis::language::typescript) expected: String,
+    /// The expected side as written; `None` when the assertion is that the
+    /// observed callback throws.
+    pub(in crate::analysis::language::typescript) expected: Option<String>,
     /// The one-based line of the assertion.
     pub(in crate::analysis::language::typescript) line: usize,
 }
@@ -134,8 +139,9 @@ fn separated<'a>(
     loops: bool,
     allocator: &'a Allocator,
 ) -> Option<Shown> {
-    if !test.runs_with_its_test(pin) {
-        return None;
+    let asserting = test.runs_with_its_test(pin)?;
+    if pin.expected.is_none() {
+        return separated_by_throwing(pin, asserting, test, old, new, loops, allocator);
     }
     let value = |version: &mut Version<'a>| {
         version.run.looped = false;
@@ -148,14 +154,99 @@ fn separated<'a>(
         return None;
     }
     let stated = stated(pin, allocator)?;
-    (stated.same(&before) || stated.same(&after)).then(|| (before.written(), after.written()))
+    let shown = |value: Value<'a>| value.written().map(|value| format!("`{value}`"));
+    (stated.same(&before) || stated.same(&after)).then(|| (shown(before), shown(after)))
+}
+
+/// The same for `expect(() => f(-1)).toThrow()`: one version throws what the
+/// assertion asks for, and the other returns.
+fn separated_by_throwing<'a>(
+    pin: &Pin,
+    asserting: &CallExpression<'a>,
+    test: &test_scope::TestFile<'a>,
+    old: &mut Version<'a>,
+    new: &mut Version<'a>,
+    loops: bool,
+    allocator: &'a Allocator,
+) -> Option<Shown> {
+    let asked = thrown_side(asserting, pin.observed.start?)?;
+    // `Ok` for a result, `Err` for the wanted error.
+    let run = |version: &mut Version<'a>| {
+        version.run.looped = false;
+        version.run.thrown = None;
+        let result = test.callback_result(&pin.observed, version, allocator);
+        if !budget::is_left() || version.run.looped && !loops {
+            return None;
+        }
+        match (result, version.run.thrown.take()) {
+            (Some(Value::Promise(_)), _) => None,
+            (Some(value), None) => Some(Ok(value.written().map(|value| format!("`{value}`")))),
+            (None, Some(thrown)) => asked.is_met_by(&thrown).then_some(Err(())),
+            _ => None,
+        }
+    };
+    let error = || Some("an error".to_string());
+    match (run(old)?, run(new)?) {
+        (Ok(before), Err(())) => Some((before, error())),
+        (Err(()), Ok(after)) => Some((error(), after)),
+        _ => None,
+    }
+}
+
+/// What `toThrow(..)` asks of the error.
+enum Asked<'a> {
+    Any,
+    Class(&'a str),
+    Message(&'a str),
+}
+
+impl Asked<'_> {
+    fn is_met_by(&self, thrown: &interpreter::Thrown<'_>) -> bool {
+        match self {
+            Asked::Any => true,
+            Asked::Class(class) => {
+                thrown.class == Some(*class) || *class == "Error" && thrown.builtin
+            }
+            Asked::Message(part) => thrown
+                .message
+                .as_ref()
+                .is_some_and(|message| message.contains(*part)),
+        }
+    }
+}
+
+/// Reads `expect(callback).toThrow(..)` and `assert.throws(callback)`, with
+/// the callback at `at`. A `.not` or another matcher is `None`.
+fn thrown_side<'a>(call: &CallExpression<'a>, at: u32) -> Option<Asked<'a>> {
+    let Expression::StaticMemberExpression(matcher) = &call.callee else {
+        return None;
+    };
+    let is_name = |of: &Expression<'_>, name: &str| matches!(of, Expression::Identifier(known) if known.name == name);
+    let starts =
+        |arguments: &[Argument<'_>]| matches!(arguments, [only] if only.span().start == at);
+    match (matcher.property.name.as_str(), &matcher.object) {
+        ("throws", object) if is_name(object, "assert") => {
+            starts(&call.arguments).then_some(Asked::Any)
+        }
+        ("toThrow" | "toThrowError", Expression::CallExpression(expect))
+            if is_name(&expect.callee, "expect") && starts(&expect.arguments) =>
+        {
+            match call.arguments.as_slice() {
+                [] => Some(Asked::Any),
+                [Argument::Identifier(class)] => Some(Asked::Class(class.name.as_str())),
+                [Argument::StringLiteral(part)] => Some(Asked::Message(part.value.as_str())),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 /// The expected side, read with no name in scope.
 fn stated<'a>(pin: &Pin, allocator: &'a Allocator) -> Option<Value<'a>> {
     let expected = parsed(
         Path::new("expected.ts"),
-        &format!("({});", pin.expected.trim()),
+        &format!("({});", pin.expected.as_deref()?.trim()),
         allocator,
     )?;
     let [Statement::ExpressionStatement(expected)] = expected.body.as_slice() else {
@@ -206,51 +297,56 @@ fn differs(a: &Value<'_>, b: &Value<'_>) -> bool {
 }
 
 impl<'a> test_scope::TestFile<'a> {
-    /// Whether the assertion is a statement of its test's callback, or of a
-    /// plain block in it, with no way out of the callback before it.
-    fn runs_with_its_test(&self, pin: &Pin) -> bool {
+    /// The assertion's call, when it is a statement of its test's callback, or
+    /// of a plain block in it, with no way out of the callback before it.
+    fn runs_with_its_test(&self, pin: &Pin) -> Option<&'a CallExpression<'a>> {
         // A table row's text stands nowhere in the file, so its assertion is
         // found by its line; the row itself shows that the table is not empty.
         match pin.observed.start {
             Some(start) => runs(self.statements(), start, false),
             None => self
                 .line_start(pin.line)
-                .is_some_and(|start| runs(self.statements(), start, true)),
+                .and_then(|start| runs(self.statements(), start, true)),
         }
     }
 }
 
-fn runs(statements: &[Statement<'_>], at: u32, from_table: bool) -> bool {
-    let Some(position) = statements
+fn runs<'a>(
+    statements: &'a [Statement<'a>],
+    at: u32,
+    from_table: bool,
+) -> Option<&'a CallExpression<'a>> {
+    let position = statements
         .iter()
-        .position(|statement| test_scope::holds(statement.span(), at))
-    else {
-        return false;
-    };
+        .position(|statement| test_scope::holds(statement.span(), at))?;
     let (before, from) = statements.split_at(position);
     if before.iter().any(leaves) {
-        return false;
+        return None;
     }
-    match from.first() {
-        Some(Statement::ExpressionStatement(only)) => runs_in(&only.expression, at, from_table),
-        Some(Statement::BlockStatement(block)) => runs(&block.body, at, from_table),
-        Some(Statement::ForOfStatement(each)) if from_table => match &each.body {
+    match from.first()? {
+        Statement::ExpressionStatement(only) => runs_in(&only.expression, at, from_table),
+        Statement::BlockStatement(block) => runs(&block.body, at, from_table),
+        Statement::ForOfStatement(each) if from_table => match &each.body {
             Statement::BlockStatement(block) => runs(&block.body, at, from_table),
-            _ => false,
+            _ => None,
         },
-        _ => false,
+        _ => None,
     }
 }
 
 /// Follows a registration call into its callback; any other expression that
 /// holds the assertion has to be the assertion's own chain.
-fn runs_in(expression: &Expression<'_>, at: u32, from_table: bool) -> bool {
+fn runs_in<'a>(
+    expression: &'a Expression<'a>,
+    at: u32,
+    from_table: bool,
+) -> Option<&'a CallExpression<'a>> {
     let expression = match expression {
         Expression::AwaitExpression(awaited) => &awaited.argument,
         other => other,
     };
     let Expression::CallExpression(call) = expression else {
-        return false;
+        return None;
     };
     let callback = call.arguments.iter().find_map(|argument| {
         let body = match argument {
@@ -262,13 +358,17 @@ fn runs_in(expression: &Expression<'_>, at: u32, from_table: bool) -> bool {
         };
         test_scope::holds(body.span, at).then_some(body)
     });
-    match callback {
-        Some(body) => {
-            (registers(&call.callee) && call.arguments.iter().skip(1).all(keeps_it_running)
-                || from_table && walks_a_table(&call.callee))
-                && runs(&body.statements, at, from_table)
+    let goes_on = match callback {
+        Some(_) => {
+            registers(&call.callee) && call.arguments.iter().skip(1).all(keeps_it_running)
+                || from_table && walks_a_table(&call.callee)
         }
         None => !registers(&call.callee) && !holds_a_function(call, at),
+    };
+    match callback {
+        _ if !goes_on => None,
+        Some(body) => runs(&body.statements, at, from_table),
+        None => Some(call),
     }
 }
 
@@ -354,7 +454,8 @@ impl<'a> Visit<'a> for Exits {
     fn visit_arrow_function_expression(&mut self, _: &ArrowFunctionExpression<'a>) {}
 }
 
-/// Whether the assertion at `at` sits inside a function in `call`.
+/// Whether the assertion at `at` sits inside a function in `call`. The
+/// observed value may itself be a function that starts there.
 fn holds_a_function(call: &CallExpression<'_>, at: u32) -> bool {
     struct Inside {
         at: u32,
@@ -362,10 +463,10 @@ fn holds_a_function(call: &CallExpression<'_>, at: u32) -> bool {
     }
     impl<'a> Visit<'a> for Inside {
         fn visit_function(&mut self, function: &Function<'a>, _: oxc_syntax::scope::ScopeFlags) {
-            self.found |= test_scope::holds(function.span, self.at);
+            self.found |= function.span.start < self.at && self.at < function.span.end;
         }
         fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
-            self.found |= test_scope::holds(arrow.span, self.at);
+            self.found |= arrow.span.start < self.at && self.at < arrow.span.end;
         }
     }
     let mut inside = Inside { at, found: false };

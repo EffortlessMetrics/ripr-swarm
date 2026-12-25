@@ -13442,7 +13442,14 @@ fn classify_resolved_owner_once(
                 | ExposureClass::StaticUnknown
                 | ExposureClass::InfectionUnknown
         )
-        && strongest_strength >= OracleStrength::Strong.rank()
+        && (strongest_strength >= OracleStrength::Strong.rank()
+            || related_candidates.iter().any(|candidate| {
+                candidate
+                    .test
+                    .assertions
+                    .iter()
+                    .any(computed_value_witness::asserts_a_throw)
+            }))
     {
         computed_value_witness::ts_computed_value_witness(
             &computed_value_witness::Edit {

@@ -122,6 +122,17 @@ impl<'a> TestFile<'a> {
         version.run.value(&expression.expression, frame?)
     }
 
+    /// What the observed callback returns when it is called.
+    pub(super) fn callback_result(
+        &self,
+        observed: &Observed,
+        version: &mut Version<'a>,
+        allocator: &'a Allocator,
+    ) -> Option<Value<'a>> {
+        let callback = self.value(observed, version, allocator)?;
+        version.run.call(&callback, Vec::new())
+    }
+
     pub(super) fn statements(&self) -> &'a [Statement<'a>] {
         &self.program.body
     }

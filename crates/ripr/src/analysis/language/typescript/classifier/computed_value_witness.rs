@@ -150,7 +150,7 @@ fn witness_among<'c, 't: 'c>(
     }
     let results = match results {
         Some((before, after)) => {
-            format!(": `{before}` with the old line and `{after}` with the new one")
+            format!(": {before} with the old line and {after} with the new one")
         }
         None => String::new(),
     };
@@ -313,8 +313,29 @@ fn called_entries<'o>(
     .collect()
 }
 
-/// An exact assertion on a value, with a literal expected side.
+/// Whether the assertion is that a callback throws. The reader looks at the
+/// written call again, so this only picks the candidates.
+pub(super) fn asserts_a_throw(assertion: &TypeScriptAssertion) -> bool {
+    matches!(
+        assertion.matcher.as_str(),
+        "toThrow" | "toThrowError" | "throws"
+    ) && assertion.observed_start.is_some()
+}
+
+/// An exact assertion on a value, with a literal expected side, or one that a
+/// callback throws.
 fn pin(assertion: &TypeScriptAssertion) -> Option<Pin> {
+    if asserts_a_throw(assertion) {
+        return Some(Pin {
+            observed: Observed {
+                text: assertion.observed_expression.clone()?,
+                start: assertion.observed_start,
+                by_content: false,
+            },
+            expected: None,
+            line: assertion.line,
+        });
+    }
     let by_content = CONTENT_MATCHERS.contains(&assertion.matcher.as_str());
     let exact = matches!(
         assertion.matcher.as_str(),
@@ -346,10 +367,12 @@ fn pin(assertion: &TypeScriptAssertion) -> Option<Pin> {
         },
         // `undefined`, a sum or a template is no literal to the extractor. The
         // reader evaluates it with no name in scope, so a name ends there.
-        expected: assertion
-            .expected_value_or_variant
-            .clone()
-            .or_else(|| assertion.dynamic_expected_text.clone())?,
+        expected: Some(
+            assertion
+                .expected_value_or_variant
+                .clone()
+                .or_else(|| assertion.dynamic_expected_text.clone())?,
+        ),
         line: assertion.line,
     })
 }
