@@ -1,6 +1,7 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Edits that no related call notices, and the calls that would.
 
+use crate::analysis::language::python::PythonTest;
 use crate::analysis::language::python::classify::{
     PythonNoBehaviorContext, classify_change_with_context,
 };
@@ -10,8 +11,23 @@ use std::path::Path;
 
 /// The finding for the edit `old` to `new` of the one line of `source` that
 /// holds `EDIT`.
-fn finding(source: &str, old: &str, new: &str, tests: &str) -> Result<Finding, String> {
-    let (file, test_file) = (Path::new("src/m.py"), Path::new("tests/test_m.py"));
+pub(in super::super) fn finding(
+    source: &str,
+    old: &str,
+    new: &str,
+    tests: &str,
+) -> Result<Finding, String> {
+    let tests = extract_tests(Path::new("tests/test_m.py"), tests);
+    finding_with(source, old, new, &tests)
+}
+
+fn finding_with(
+    source: &str,
+    old: &str,
+    new: &str,
+    tests: &[PythonTest],
+) -> Result<Finding, String> {
+    let file = Path::new("src/m.py");
     let at = source
         .lines()
         .position(|line| line.contains("EDIT"))
@@ -25,7 +41,7 @@ fn finding(source: &str, old: &str, new: &str, tests: &str) -> Result<Finding, S
         &new_line,
         Some(&old_line),
         &extract_owners(file, &source),
-        &extract_tests(test_file, tests),
+        tests,
         PythonNoBehaviorContext {
             sole_line_replacement: true,
             ..Default::default()
@@ -418,5 +434,74 @@ fn a_table_the_module_or_a_test_changes_is_not_read() -> Result<(), String> {
         other_than(ExposureClass::Exposed, &rows)?,
         Vec::<String>::new()
     );
+    Ok(())
+}
+
+const COROUTINE: &str = "async def f(n):\n    return min(n, EDIT)\n";
+
+/// A test that runs the coroutine of `f(argument)` and compares its result.
+fn awaited(argument: i32, result: i32) -> [String; 2] {
+    [
+        format!(
+            "import asyncio\nfrom src.m import f\n\n\ndef test_f():\n    assert asyncio.run(f({argument})) == {result}\n"
+        ),
+        format!(
+            "import pytest\nfrom src.m import f\n\n\n@pytest.mark.asyncio\nasync def test_f():\n    assert await f({argument}) == {result}\n"
+        ),
+    ]
+}
+
+#[test]
+fn a_coroutine_every_test_awaits_with_one_result_earns_no_credit() -> Result<(), String> {
+    for (argument, result, class) in [
+        (5, 5, ExposureClass::WeaklyExposed),
+        (15, 10, ExposureClass::Exposed),
+    ] {
+        for tests in awaited(argument, result) {
+            assert_eq!(
+                finding(COROUTINE, "10", "20", &tests)?.class,
+                class,
+                "{tests}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// `check` holds the assert, as most test files with a helper write it.
+const CHECKED: &str = "from src.m import f\n\n\ndef check(value, want):\n    assert f(value) == want\n\n\ndef test_f():\n    check(5, 5)\n";
+
+#[test]
+fn a_call_through_an_assertion_helper_is_read_with_its_values() -> Result<(), String> {
+    for (more, wanted) in [
+        ("", ExposureClass::WeaklyExposed),
+        ("    check(6, 6)\n", ExposureClass::WeaklyExposed),
+        ("    check(0, 0)\n", ExposureClass::Exposed),
+        // A call the rewrite leaves alone may pass any value.
+        (
+            "\n\ndef test_all():\n    for value in (0, 5):\n        check(value, value)\n",
+            ExposureClass::Exposed,
+        ),
+        ("\n\nCHECKS = [check]\n", ExposureClass::Exposed),
+    ] {
+        let class = finding(
+            RETURN,
+            "max(n, 0)",
+            "max(n, 1)",
+            &format!("{CHECKED}{more}"),
+        )?
+        .class;
+        assert_eq!(class, wanted, "{more}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_assertion_helper_another_test_file_imports_keeps_the_credit() -> Result<(), String> {
+    let other = "from tests.test_m import check\n\n\ndef test_zero():\n    check(0, 0)\n";
+    let mut tests = extract_tests(Path::new("tests/test_m.py"), CHECKED);
+    tests.extend(extract_tests(Path::new("tests/test_zero.py"), other));
+    let class = finding_with(RETURN, "max(n, 0)", "max(n, 1)", &tests)?.class;
+    assert_eq!(class, ExposureClass::Exposed);
     Ok(())
 }

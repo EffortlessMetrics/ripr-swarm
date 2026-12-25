@@ -4,9 +4,10 @@
 //! call spells, so no textual rule ties `assert label(" abc ") == "short"` to
 //! it. This module is a small interpreter: it runs the owner's assignments,
 //! `if` statements, loops and expressions over plain values, and [`witness`]
-//! asks which assertion passes on only one of the two versions.
+//! asks which assertion passes on only one of the two versions. [`methods`]
+//! runs a plain method on the object a test builds for it.
 //!
-//! Everything outside the model is `None`: `try`, `with`, `raise`, an
+//! Everything outside the model is `None`: `try`, `with`, `raise`, another
 //! attribute, an import, a write to anything but a local, and any operation
 //! whose result here could differ from Python's. A list or dict changes in
 //! place only under a name that owns it (`growing.rs`), so two names for one
@@ -21,6 +22,7 @@ mod builtins;
 mod equal_answers;
 mod formats;
 mod growing;
+mod methods;
 mod shared;
 mod telling_input;
 mod witness;
@@ -225,9 +227,31 @@ impl Number {
     }
 }
 
+/// The parts of a `def` or `async def` a run needs.
+#[derive(Clone, Copy)]
+struct Function<'a> {
+    args: &'a ast::Arguments,
+    body: &'a [Stmt],
+    range: ast::text_size::TextRange,
+}
+
+impl<'a> Function<'a> {
+    fn of(function: &'a ast::StmtFunctionDef) -> Self {
+        Self {
+            args: &function.args,
+            body: &function.body,
+            range: function.range,
+        }
+    }
+}
+
 /// What a module's top level gives its functions.
 struct Module<'a> {
-    functions: BTreeMap<&'a str, &'a ast::StmtFunctionDef>,
+    functions: BTreeMap<&'a str, Function<'a>>,
+    /// `async def` functions. A call inside the module gives a coroutine,
+    /// which is not read; a test that awaits one gets its result.
+    coroutines: BTreeMap<&'a str, Function<'a>>,
+    classes: BTreeMap<&'a str, methods::Class<'a>>,
     /// Names the module binds once, to an expression.
     constants: BTreeMap<&'a str, &'a Expr>,
     names: ModuleBindingFacts,
@@ -239,6 +263,8 @@ impl<'a> Module<'a> {
     fn read(source: &str, body: &'a [Stmt]) -> Self {
         let names = ModuleBindingFacts::of(source, body);
         let mut functions = BTreeMap::new();
+        let mut coroutines = BTreeMap::new();
+        let mut classes = BTreeMap::new();
         let mut constants = BTreeMap::new();
         for statement in body {
             match statement {
@@ -246,7 +272,23 @@ impl<'a> Module<'a> {
                     if names.bound_once(function.name.as_str())
                         && function.decorator_list.is_empty() =>
                 {
-                    functions.insert(function.name.as_str(), function);
+                    functions.insert(function.name.as_str(), Function::of(function));
+                }
+                Stmt::AsyncFunctionDef(function)
+                    if names.bound_once(function.name.as_str())
+                        && function.decorator_list.is_empty() =>
+                {
+                    let read = Function {
+                        args: &function.args,
+                        body: &function.body,
+                        range: function.range,
+                    };
+                    coroutines.insert(function.name.as_str(), read);
+                }
+                Stmt::ClassDef(class) => {
+                    if let Some(read) = methods::Class::read(class, body, &names) {
+                        classes.insert(class.name.as_str(), read);
+                    }
                 }
                 Stmt::Assign(assign) => {
                     if let [Expr::Name(name)] = assign.targets.as_slice()
@@ -267,6 +309,8 @@ impl<'a> Module<'a> {
         }
         Self {
             functions,
+            coroutines,
+            classes,
             constants,
             changeable: shared::changeable_names(body, &names),
             names,
@@ -330,7 +374,19 @@ impl<'m, 'a> Run<'m, 'a> {
         keywords: Vec<(String, Value)>,
     ) -> Option<Value> {
         let function = *self.module.functions.get(name)?;
-        let arguments = &function.args;
+        self.run_function(&function, None, &mut Names::new(), &(positional, keywords))
+    }
+
+    /// Runs `function` with the names `names` holds beside its parameters. A
+    /// method's `object` is not an argument.
+    fn run_function(
+        &mut self,
+        function: &Function<'_>,
+        object: Option<&str>,
+        names: &mut Names,
+        (positional, keywords): &(Vec<Value>, Vec<(String, Value)>),
+    ) -> Option<Value> {
+        let arguments = function.args;
         if arguments.vararg.is_some() || arguments.kwarg.is_some() || self.calls >= MAX_CALLS {
             return None;
         }
@@ -341,13 +397,19 @@ impl<'m, 'a> Run<'m, 'a> {
             .chain(&arguments.kwonlyargs)
             .map(|parameter| parameter.def.arg.as_str())
             .collect();
-        let mut names = Names::new();
-        let mut positional = positional.into_iter();
-        let mut keywords = keywords;
+        // A module constant of the object's name would stand in for it.
+        if object.is_some_and(|object| !self.module.names.unbound(object)) {
+            return None;
+        }
+        let mut positional = positional.iter().cloned();
+        let mut keywords = keywords.clone();
         let by_position = arguments.posonlyargs.iter().chain(&arguments.args);
         let only_position = arguments.posonlyargs.len();
         for (at, parameter) in by_position.chain(&arguments.kwonlyargs).enumerate() {
             let name = parameter.def.arg.as_str();
+            if at == 0 && object.is_some() {
+                continue;
+            }
             let by_keyword_only = at >= only_position + arguments.args.len();
             let given = if by_keyword_only {
                 None
@@ -372,12 +434,12 @@ impl<'m, 'a> Run<'m, 'a> {
         }
         // Python decides which names are local before it runs the body.
         let locals = Locals {
-            bound: body_bound_names(&function.body)?,
-            grown: growing::grown_names(&function.body, &parameters, &self.module.names),
+            bound: body_bound_names(function.body)?,
+            grown: growing::grown_names(function.body, &parameters, &self.module.names),
         };
         self.calls += 1;
         let walked = std::mem::take(&mut self.walked);
-        let exit = self.block(&function.body, &mut names, &locals);
+        let exit = self.block(function.body, names, &locals);
         self.walked = walked;
         self.calls -= 1;
         match exit? {
@@ -583,6 +645,7 @@ impl<'m, 'a> Run<'m, 'a> {
                 }
                 Some(value)
             }
+            Expr::Attribute(attribute) => self.attribute(attribute, names),
             Expr::List(list) => self.values(&list.elts, names).map(Value::List),
             Expr::Tuple(tuple) => self.values(&tuple.elts, names).map(Value::Tuple),
             Expr::Dict(dict) => {
@@ -887,10 +950,13 @@ impl<'m, 'a> Run<'m, 'a> {
                     self.read.insert(name.to_string());
                     return self.call(name, arguments, keywords);
                 }
-                if !self.module.names.unbound(name) || !call.keywords.is_empty() {
+                if !self.module.names.unbound(name) {
                     return None;
                 }
                 self.read.insert(name.to_string());
+                if !call.keywords.is_empty() {
+                    return self.ordered(name, arguments, &call.keywords, names);
+                }
                 builtins::function(name, &arguments)
             }
             Expr::Attribute(method) if call.keywords.is_empty() => {
@@ -900,6 +966,96 @@ impl<'m, 'a> Run<'m, 'a> {
                     arguments => self.values(arguments, names)?,
                 };
                 builtins::method(&receiver, method.attr.as_str(), &arguments)
+            }
+            _ => None,
+        }
+    }
+
+    /// `min`, `max` and `sorted` with `key=`, `default=` or `reverse=`.
+    fn ordered(
+        &mut self,
+        name: &str,
+        arguments: Vec<Value>,
+        keywords: &[ast::Keyword],
+        names: &Names,
+    ) -> Option<Value> {
+        let picks = matches!(name, "min" | "max");
+        let none = |value: &Expr| matches!(value, Expr::Constant(constant) if matches!(constant.value, Constant::None));
+        let several = arguments.len() > 1;
+        let items = match arguments.as_slice() {
+            [Value::List(items) | Value::Tuple(items)] if picks || name == "sorted" => {
+                items.clone()
+            }
+            [_, _, ..] if picks => arguments,
+            _ => return None,
+        };
+        let mut keys = None;
+        let mut default = None;
+        let mut reversed = false;
+        for keyword in keywords {
+            match keyword.arg.as_ref()?.as_str() {
+                "key" if none(&keyword.value) => {}
+                "key" => {
+                    let each = items.iter().cloned();
+                    keys = Some(
+                        each.map(|item| self.key(&keyword.value, item, names))
+                            .collect::<Option<Vec<_>>>()?,
+                    );
+                }
+                "default" if picks && !several => {
+                    default = Some(self.value(&keyword.value, names)?);
+                }
+                "reverse" if name == "sorted" => {
+                    reversed = self.value(&keyword.value, names)?.truth();
+                }
+                _ => return None,
+            }
+        }
+        let keys = keys.unwrap_or_else(|| items.clone());
+        if !picks {
+            return builtins::sorted(&items, &keys, reversed).map(Value::List);
+        }
+        if items.is_empty() {
+            return default;
+        }
+        builtins::best(name, &items, &keys)
+    }
+
+    /// The value `key=` gives one item: a function's name or a `lambda` with
+    /// one plain parameter.
+    fn key(&mut self, key: &Expr, item: Value, names: &Names) -> Option<Value> {
+        match key {
+            Expr::Name(function) => {
+                let name = function.id.as_str();
+                if names.contains_key(name) {
+                    return None;
+                }
+                if self.module.functions.contains_key(name) {
+                    self.read.insert(name.to_string());
+                    return self.call(name, vec![item], Vec::new());
+                }
+                if !self.module.names.unbound(name) {
+                    return None;
+                }
+                self.read.insert(name.to_string());
+                builtins::function(name, &[item])
+            }
+            Expr::Lambda(lambda) => {
+                let args = lambda.args.as_ref();
+                let [only] = args.args.as_slice() else {
+                    return None;
+                };
+                if only.default.is_some()
+                    || !args.posonlyargs.is_empty()
+                    || !args.kwonlyargs.is_empty()
+                    || args.vararg.is_some()
+                    || args.kwarg.is_some()
+                {
+                    return None;
+                }
+                let mut names = names.clone();
+                names.insert(only.def.arg.to_string(), item);
+                self.value(&lambda.body, &names)
             }
             _ => None,
         }
@@ -986,6 +1142,7 @@ fn bind(target: &Expr, value: Value, names: &mut Names) -> Option<()> {
             names.insert(name.id.to_string(), value);
             Some(())
         }
+        Expr::Attribute(attribute) => methods::bind_attribute(attribute, value, names),
         Expr::Tuple(ast::ExprTuple { elts, .. }) | Expr::List(ast::ExprList { elts, .. }) => {
             let (Value::List(items) | Value::Tuple(items)) = value else {
                 return None;

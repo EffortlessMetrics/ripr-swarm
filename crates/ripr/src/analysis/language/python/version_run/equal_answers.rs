@@ -15,16 +15,17 @@
 //! cannot read, or one call with two answers leaves the credit as it is.
 
 use super::super::boundary::integer_equivalent_rewrite;
-use super::super::constant_arithmetic::{RunOwnersAndTests, owner_paths_enumerated};
+use super::super::constant_arithmetic::{RunOwnersAndTests, paths_enumerated};
 use super::super::module_constants::{body_bound_names, visit_exprs_in_statements};
 use super::super::module_parse::parse_module_shared;
 use super::super::owner_result_field::dedent;
 use super::super::related_tests::PythonRelatedCandidate;
 use super::super::term_activation::PythonTermEvidence;
 use super::super::{PythonOwner, PythonTest};
-use super::telling_input::{Arguments, telling_input};
-use super::witness::{Spellings, Subject, may_replace, rows, spellings, with_versions};
-use super::{BTreeSet, Module, Names, Run, Value, WitnessSite, bind, walk_expr};
+use super::methods::{Arguments, Given};
+use super::telling_input::telling_input;
+use super::witness::{Spellings, may_replace, rows, spellings, with_versions};
+use super::{BTreeMap, BTreeSet, Module, Names, Run, Value, WitnessSite, bind, walk_expr};
 use crate::domain::ValueContext;
 use crate::value_origins::LocatedValueFact as ValueFact;
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
@@ -91,7 +92,8 @@ pub(in super::super) fn equal_answers(
         Some((reader.seen, telling))
     })?;
     // The calls read are all there are.
-    if !owner_paths_enumerated(owner, Some(site.source), candidates, run) {
+    let built = (!owner.class_path.is_empty()).then_some(owner.class_path.as_str());
+    if !paths_enumerated(owner, Some(site.source), candidates, run, built) {
         return None;
     }
     let shown = seen
@@ -126,7 +128,7 @@ struct Reader<'r, 'a> {
     changeable: BTreeSet<String>,
     seen: Vec<ValueFact>,
     /// The arguments of each call.
-    given: Vec<Arguments>,
+    given: Vec<Given>,
 }
 
 /// One test whose body is read statement by statement.
@@ -138,6 +140,8 @@ struct Body<'b> {
     only_compares: bool,
     /// Where the calls start that stand alone on one side of `==`.
     compared: BTreeSet<usize>,
+    /// The constructions behind the locals that hold a method's object.
+    objects: BTreeMap<String, ast::ExprCall>,
     /// The owner calls read so far.
     calls: usize,
 }
@@ -162,23 +166,26 @@ impl Reader<'_, '_> {
         let Mod::Module(module) = parsed.as_ref() else {
             return None;
         };
-        let [Stmt::FunctionDef(function)] = module.body.as_slice() else {
-            return None;
+        let statements = match module.body.as_slice() {
+            [Stmt::FunctionDef(function)] => &function.body,
+            [Stmt::AsyncFunctionDef(function)] => &function.body,
+            _ => return None,
         };
-        let bound = body_bound_names(&function.body)?;
+        let bound = body_bound_names(statements)?;
         if bound
             .iter()
             .any(|name| spelled.names.contains(name) || spelled.modules.contains(name))
         {
             return None;
         }
-        let expected = self.calls_in(&function.body, &spelled)?;
+        let expected = self.calls_in(statements, &spelled)?;
         let mut body = Body {
             test,
             text: &text,
             spelled: &spelled,
-            only_compares: only_compares(&function.body, self.owner, &spelled),
-            compared: compared(&function.body),
+            only_compares: only_compares(statements, self.owner, &spelled),
+            compared: compared(statements),
+            objects: self.objects(statements, &bound, &spelled)?,
             calls: 0,
         };
         let mut rows = rows(test, MAX_CALLS + 1);
@@ -189,7 +196,7 @@ impl Reader<'_, '_> {
             rows.iter_mut()
                 .for_each(|row| row.retain(|_, value| !value.holds_container()));
         }
-        self.block(&function.body, &mut body, &mut rows)?;
+        self.block(statements, &mut body, &mut rows)?;
         (body.calls == expected).then_some(())
     }
 
@@ -239,7 +246,8 @@ impl Reader<'_, '_> {
         match call.func.as_ref() {
             Expr::Name(name) => {
                 name.id.as_str() == self.owner.name
-                    || spelled.names.iter().any(|known| known == name.id.as_str())
+                    || self.owner.class_path.is_empty()
+                        && spelled.names.iter().any(|known| known == name.id.as_str())
             }
             Expr::Attribute(method) => method.attr.as_str() == self.owner.name,
             _ => false,
@@ -364,37 +372,126 @@ impl Reader<'_, '_> {
         Some(())
     }
 
-    /// `None` when the call has two answers or none that is read.
-    fn call(&mut self, call: &ast::ExprCall, within: &Body<'_>, row: &Names) -> Option<()> {
-        let (old, new) = (
-            within.spelled.subject(self.owner, self.old),
-            within.spelled.subject(self.owner, self.new),
-        );
-        if !old.is_called(call, row) {
-            return None;
-        }
+    /// The arguments of one call, in the names of `row`.
+    fn arguments(&mut self, call: &ast::ExprCall, row: &Names) -> Option<Arguments> {
         let positional = call
             .args
             .iter()
             .map(|argument| self.value(argument, row))
-            .collect::<Option<Vec<_>>>()?;
+            .collect::<Option<_>>()?;
         let keywords = call
             .keywords
             .iter()
             .map(|keyword| {
-                Some((
-                    keyword.arg.as_ref()?.to_string(),
-                    self.value(&keyword.value, row)?,
-                ))
+                let value = self.value(&keyword.value, row)?;
+                Some((keyword.arg.as_ref()?.to_string(), value))
             })
-            .collect::<Option<Vec<_>>>()?;
-        let mut answer = |subject: Subject<'_, '_>| {
-            let (value, read, changeable) = subject.answer(positional.clone(), keywords.clone())?;
+            .collect::<Option<_>>()?;
+        Some((positional, keywords))
+    }
+
+    /// The locals `cart = Cart(1000)` that are bound once and used for nothing
+    /// but calls of the changed method, whose arguments no later statement
+    /// changes. `None` when the object may be reached another way.
+    fn objects(
+        &self,
+        body: &[Stmt],
+        bound: &[String],
+        spelled: &Spellings,
+    ) -> Option<BTreeMap<String, ast::ExprCall>> {
+        let mut objects = BTreeMap::new();
+        if self.owner.class_path.is_empty() {
+            return Some(objects);
+        }
+        let times = |name: &str| bound.iter().filter(|known| *known == name).count();
+        let subject = spelled.subject(self.owner, self.old);
+        let mut settled: BTreeSet<&str> = BTreeSet::new();
+        for statement in body {
+            let Stmt::Assign(assign) = statement else {
+                continue;
+            };
+            let [Expr::Name(target)] = assign.targets.as_slice() else {
+                continue;
+            };
+            let target = target.id.as_str();
+            if let Expr::Call(built) = assign.value.as_ref()
+                && subject.is_called(built, &Names::new())
+            {
+                let mut fixed = times(target) == 1;
+                walk_expr(&assign.value, &mut |part| {
+                    if let Expr::Name(name) = part {
+                        let name = name.id.as_str();
+                        fixed &= times(name) == 0 || times(name) == 1 && settled.contains(name);
+                    }
+                });
+                if fixed {
+                    objects.insert(target.to_string(), built.clone());
+                }
+            }
+            settled.insert(target);
+        }
+        let mut mentions: BTreeMap<String, usize> = BTreeMap::new();
+        let mut calls: BTreeMap<String, usize> = BTreeMap::new();
+        visit_exprs_in_statements(body, &mut |part| {
+            let count = |of: &Expr, counts: &mut BTreeMap<String, usize>| {
+                if let Expr::Name(name) = of
+                    && objects.contains_key(name.id.as_str())
+                {
+                    *counts.entry(name.id.to_string()).or_default() += 1;
+                }
+            };
+            count(part, &mut mentions);
+            if let Expr::Call(call) = part
+                && let Expr::Attribute(method) = call.func.as_ref()
+                && method.attr.as_str() == self.owner.name
+            {
+                count(&method.value, &mut calls);
+            }
+        });
+        // One mention is the assignment.
+        let only_calls = mentions
+            .iter()
+            .all(|(name, times)| *times == calls.get(name).copied().unwrap_or(0) + 1);
+        only_calls.then_some(objects)
+    }
+
+    /// `None` when the call has two answers or none that is read.
+    fn call(&mut self, call: &ast::ExprCall, within: &Body<'_>, row: &Names) -> Option<()> {
+        let object = if self.owner.class_path.is_empty() {
+            None
+        } else {
+            let Expr::Attribute(method) = call.func.as_ref() else {
+                return None;
+            };
+            let built = match method.value.as_ref() {
+                Expr::Call(built) => built,
+                Expr::Name(object) if !row.contains_key(object.id.as_str()) => {
+                    within.objects.get(object.id.as_str())?
+                }
+                _ => return None,
+            };
+            Some(built)
+        };
+        // A method's class, or the function.
+        let subject = within.spelled.subject(self.owner, self.old);
+        if !subject.is_called(object.unwrap_or(call), row) {
+            return None;
+        }
+        let object = match object {
+            Some(object) => Some(self.arguments(object, row)?),
+            None => None,
+        };
+        let given = Given {
+            object,
+            call: self.arguments(call, row)?,
+        };
+        let mut answer = |module: &Module<'_>| {
+            let (value, read, changeable) = module.answer(self.owner, &given)?;
             self.read.extend(read);
             self.changeable.extend(changeable);
             Some(value)
         };
-        let (old, new) = (answer(old)?, answer(new)?);
+        let (old, new) = (answer(self.old)?, answer(self.new)?);
         let at = usize::from(call.range().start());
         let alike = if within.compared.contains(&at) {
             // `2` and `2.0` are one value to `==`, and so are two lists.
@@ -409,27 +506,15 @@ impl Reader<'_, '_> {
         let line = within.text.get(..at)?.matches('\n').count() + within.test.line;
         let written = within.text.get(at..usize::from(call.range().end()))?;
         let text = written.split_whitespace().collect::<Vec<_>>().join(" ");
-        let given = positional
-            .iter()
-            .map(Value::repr)
-            .chain(
-                keywords
-                    .iter()
-                    .map(|(name, value)| value.repr().map(|value| format!("{name}={value}"))),
-            )
-            .collect::<Option<Vec<_>>>()
-            .map_or_else(
-                || text.clone(),
-                |given| format!("{}({})", self.owner.name, given.join(", ")),
-            );
-        self.given.push((positional, keywords));
+        let shown = given.text(self.owner).unwrap_or_else(|| text.clone());
+        self.given.push(given);
         self.seen.push(ValueFact {
             file: Some(within.test.file.clone()),
             line,
             text,
             value: match new.repr() {
-                Some(value) => format!("{given} == {value}"),
-                None => given,
+                Some(value) => format!("{shown} == {value}"),
+                None => shown,
             },
             context: ValueContext::FunctionArgument,
         });
@@ -574,4 +659,4 @@ fn forget_target(target: &Expr, rows: &mut [Names]) {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

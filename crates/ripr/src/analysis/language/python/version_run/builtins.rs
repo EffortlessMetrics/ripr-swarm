@@ -317,8 +317,8 @@ pub(super) fn function(name: &str, arguments: &[Value]) -> Option<Value> {
                     .then_some(Value::Int(value.round() as i128))
             }
         },
-        ("min" | "max", [Value::List(items) | Value::Tuple(items)]) => best(name, items),
-        ("min" | "max", [_, _, ..]) => best(name, arguments),
+        ("min" | "max", [Value::List(items) | Value::Tuple(items)]) => best(name, items, items),
+        ("min" | "max", [_, _, ..]) => best(name, arguments, arguments),
         ("round", [Value::Int(value), Value::Int(digits)]) if *digits >= 0 => {
             Some(Value::Int(*value))
         }
@@ -343,17 +343,7 @@ pub(super) fn function(name: &str, arguments: &[Value]) -> Option<Value> {
             Some(total)
         }
         ("sorted", [Value::List(items) | Value::Tuple(items)]) => {
-            let mut sorted: Vec<Value> = Vec::new();
-            for item in items {
-                let mut at = sorted.len();
-                for (position, known) in sorted.iter().enumerate() {
-                    if order(item, known)?.is_lt() {
-                        at = at.min(position);
-                    }
-                }
-                sorted.insert(at, item.clone());
-            }
-            Some(Value::List(sorted))
+            sorted(items, items, false).map(Value::List)
         }
         ("list", [Value::List(items) | Value::Tuple(items)]) => Some(Value::List(items.clone())),
         ("tuple", [Value::List(items) | Value::Tuple(items)]) => Some(Value::Tuple(items.clone())),
@@ -369,18 +359,35 @@ pub(super) fn function(name: &str, arguments: &[Value]) -> Option<Value> {
     }
 }
 
-/// The first of the least or the greatest items, as Python picks it.
-fn best(name: &str, items: &[Value]) -> Option<Value> {
-    let (first, rest) = items.split_first()?;
-    let mut best = first;
+/// The items in the order of their `keys`. Equal ones keep their places, also
+/// where the order is reversed.
+pub(super) fn sorted(items: &[Value], keys: &[Value], reversed: bool) -> Option<Vec<Value>> {
+    let mut sorted: Vec<(&Value, &Value)> = Vec::new();
+    for (item, key) in items.iter().zip(keys) {
+        let mut at = sorted.len();
+        for (position, (_, known)) in sorted.iter().enumerate() {
+            let order = order(key, known)?;
+            if (reversed && order.is_gt()) || (!reversed && order.is_lt()) {
+                at = at.min(position);
+            }
+        }
+        sorted.insert(at, (item, key));
+    }
+    Some(sorted.into_iter().map(|(item, _)| item.clone()).collect())
+}
+
+/// The first item with the least or the greatest key, as Python picks it.
+pub(super) fn best(name: &str, items: &[Value], keys: &[Value]) -> Option<Value> {
+    let mut each = items.iter().zip(keys);
+    let mut best = each.next()?;
     // With one item nothing is compared.
-    for item in rest {
-        let order = order(item, best)?;
+    for (item, key) in each {
+        let order = order(key, best.1)?;
         if (name == "min" && order.is_lt()) || (name == "max" && order.is_gt()) {
-            best = item;
+            best = (item, key);
         }
     }
-    Some(best.clone())
+    Some(best.0.clone())
 }
 
 /// The ASCII characters `str.strip()` removes.

@@ -47,10 +47,18 @@ struct Helper {
     asserts: Vec<String>,
 }
 
+/// A file's source after the rewrite.
+pub(super) struct Inlined {
+    pub(super) source: String,
+    /// The helpers no code of the file calls any more: each call was a
+    /// statement that now spells the helper's asserts.
+    pub(super) uncalled: Vec<String>,
+}
+
 /// The source with each provable helper-call statement of a plain test
 /// replaced by the helper's substituted asserts, or `None` when nothing
 /// qualifies.
-pub(super) fn inline_test_helpers(source: &str, body: &[Stmt]) -> Option<String> {
+pub(super) fn inline_test_helpers(source: &str, body: &[Stmt]) -> Option<Inlined> {
     if file_rebinds_dynamically(source) {
         return None;
     }
@@ -101,7 +109,24 @@ pub(super) fn inline_test_helpers(source: &str, body: &[Stmt]) -> Option<String>
     for (start, end, replacement) in edits {
         rewritten.replace_range(start..end, &replacement);
     }
-    Some(finish(source, rewritten))
+    // The `def` is the one mention left.
+    let uncalled = helpers
+        .into_keys()
+        .filter(|name| {
+            rewritten
+                .match_indices(name.as_str())
+                .filter(|(at, _)| {
+                    !rewritten[..*at].ends_with(word_char)
+                        && !rewritten[at + name.len()..].starts_with(word_char)
+                })
+                .count()
+                == 1
+        })
+        .collect();
+    Some(Inlined {
+        source: finish(source, rewritten),
+        uncalled,
+    })
 }
 
 /// Test-only seam: a source carrying the marker gets a rewrite that cannot

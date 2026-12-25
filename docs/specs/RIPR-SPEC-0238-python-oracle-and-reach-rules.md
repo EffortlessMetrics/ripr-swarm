@@ -3314,7 +3314,7 @@ mutant calibrates the rule; ripr reports only the static shape.
     the test file nor a `conftest.py` on its path names it, as code or as text.
     One inside another list, tuple or dict is not read. The credit stays when any
     call, argument or statement is not read (a second name for a list that
-    changes, a parameter changed in place, a method, an imported call), when the function may be reached another way (a
+    changes, a parameter changed in place, an imported call), when the function may be reached another way (a
     helper, a fixture, a module-level call, another function of its module), when
     a test may replace a name the function reads, and when a test could tell
     equal values apart: `2` and `2.0` are one value only to `==`, and a list and
@@ -3322,6 +3322,27 @@ mutant calibrates the rule; ripr reports only the static shape.
     a comparison on every integer (`x >= 3` made `x > 2`) follows the pinned-bound
     rule of RIPR-SPEC-0028 instead. The tests are
     `crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs`.
+
+    A plain method is run the same way when its test builds the object
+    (`Cart(1000).big(3)`, or `cart = Cart(1000)` and `cart.big(3)`). The class has
+    no base, decorator or attribute hook, `__init__` sets each attribute once from
+    values that cannot change in place, and the method only reads them. The
+    message then spells the object with the call. The class stays as it was for
+    a method that changes `self` or calls another method through it, a property,
+    class or static method, a name that other code of the module spells as an
+    attribute, and an object that a fixture, helper, subclass or second name
+    gives the test, or that the test changes.
+
+    An `async def` function is run the same way when the test gives its call to
+    `asyncio.run(...)`, or awaits it in a test marked `asyncio` or `anyio`
+    (#21438). A function that awaits something itself is not read.
+
+    A call through a same-file assertion helper (`check(5, 5)` over
+    `assert f(value) == want`) is read with the values it passes (#21474), when
+    every use of the helper is such a statement in a plain test and no other
+    test file imports from the file. `min`, `max` and `sorted` are run with a
+    `key` (a function's name or a one-parameter `lambda`), `default` and
+    `reverse` too (#21477).
 
 38. **An assertion that only one version passes is credited** (#21049). The
     evaluation of rule 37 also reads the other way. When a one-line edit of a

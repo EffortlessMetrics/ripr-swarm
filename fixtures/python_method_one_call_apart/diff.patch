@@ -1,0 +1,7 @@
+diff --git a/src/lib.py b/src/lib.py
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -5,2 +5,2 @@ class Cart:
+     def is_large(self, total):
+-        return total + 1 > self.limit
++        return total + 1 >= self.limit

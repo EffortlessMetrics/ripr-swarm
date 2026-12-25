@@ -355,13 +355,31 @@ pub(super) fn owner_paths_enumerated(
     owner: &PythonOwner,
     owner_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
+    run: RunOwnersAndTests<'_>,
+) -> bool {
+    paths_enumerated(owner, owner_source, related_candidates, run, None)
+}
+
+/// [`owner_paths_enumerated`] for a caller that has run `built`, the class a
+/// test builds the owner's object from, and seen that building it calls nothing.
+pub(super) fn paths_enumerated(
+    owner: &PythonOwner,
+    owner_source: Option<&str>,
+    related_candidates: &[PythonRelatedCandidate<'_>],
     (owners, all_tests): RunOwnersAndTests<'_>,
+    built: Option<&str>,
 ) -> bool {
     // The owner's own module runs code at import: `BIG = months(137)` below
     // `months` computes a value a test may import and assert, an input no
     // row reads (#16973 review). A module that names the owner or another
     // function of the run outside its function bodies keeps the verdict.
-    let run_names = |name: &String| name == &owner.name || owners.iter().any(|o| &o.name == name);
+    //
+    // The caller has seen that the module never spells a method of `built`, so
+    // the `class` line is no path and the method calls nothing that calls it.
+    let run_names = |name: &String| {
+        Some(name.as_str()) != built
+            && (name == &owner.name || owners.iter().any(|o| &o.name == name))
+    };
     let Some(module_names) = owner_source.and_then(|source| {
         let Ok(Mod::Module(module)) = parse(source, Mode::Module, "<owner>") else {
             return None;
@@ -379,7 +397,7 @@ pub(super) fn owner_paths_enumerated(
     // `months(137)` (#19538). The test calls only the owner, so the caller
     // scans below see no other path. A caller the owner never reaches is a
     // helper, which those scans already read through its own tests.
-    if owner_source.is_some_and(|source| owner_called_back(source, owner)) {
+    if built.is_none() && owner_source.is_some_and(|source| owner_called_back(source, owner)) {
         return false;
     }
     let method = matches!(
@@ -390,10 +408,13 @@ pub(super) fn owner_paths_enumerated(
     // `EXPECTED = months(137)`, a `setUp` storing `self.big = months(137)`,
     // a class attribute or a helper. A file whose code there names the owner
     // or any of the run's functions keeps the other rules' verdict.
+    //
+    // An assertion helper whose every call reads as its asserts is no other
+    // path, unless another test file may import it (#21474).
     let outside_clear = |test: &PythonTest| {
-        test.constant_rebinding
-            .outside_test_names
-            .as_deref()
+        read_helpers(test, all_tests)
+            .map(|(names, _)| names)
+            .or(test.constant_rebinding.outside_test_names.as_ref())
             .is_some_and(|names| {
                 !names.iter().any(|name| {
                     name == &owner.name || owners.iter().any(|other| &other.name == name)
@@ -414,7 +435,8 @@ pub(super) fn owner_paths_enumerated(
     // and the body scan holds every bare alias to the owner's own rule.
     let imports_closed = |test: &PythonTest, callees: &[String]| {
         test.bare_sibling_modules.is_empty()
-            && !test.constant_rebinding.implicit_reach
+            && !read_helpers(test, all_tests)
+                .map_or(test.constant_rebinding.implicit_reach, |(_, reach)| *reach)
             && test.imports.iter().all(|import| {
                 let from_import = !import.source_module.is_empty();
                 let module = if from_import {
@@ -448,7 +470,7 @@ pub(super) fn owner_paths_enumerated(
             && test.fixture_defs.is_empty()
             && test.value_helpers.is_empty()
             && outside_clear(test)
-            && body_calls_enumerated(&test.body_text, &owner.name, &callees, method)
+            && body_calls_enumerated(&test.body_text, &owner.name, &callees, method, built)
     };
     let related_plain = related_candidates.iter().all(|candidate| {
         matches!(
@@ -479,6 +501,53 @@ pub(super) fn owner_paths_enumerated(
         && !cross_module_callers_exceed_cap(owner, owners)
 }
 
+/// What the file of `test` reaches beside the helpers whose every call reads as
+/// their asserts; `None` where another test file may import one of them.
+fn read_helpers<'t>(
+    test: &'t PythonTest,
+    all_tests: &[PythonTest],
+) -> Option<&'t (std::sync::Arc<Vec<String>>, bool)> {
+    let read = test.constant_rebinding.beside_read_helpers.as_ref()?;
+    (!all_tests
+        .iter()
+        .any(|other| imports_from_file_of(other, test)))
+    .then_some(read)
+}
+
+/// Whether `other` may import a name from the file `test` is in.
+fn imports_from_file_of(other: &PythonTest, test: &PythonTest) -> bool {
+    let Some(stem) = test.file.file_stem().and_then(|stem| stem.to_str()) else {
+        return true;
+    };
+    other.imports.iter().any(|import| {
+        [&import.source_module, &import.imported]
+            .into_iter()
+            .any(|path| path.rsplit('.').next() == Some(stem))
+    })
+}
+
+/// Records on each test the names its file spells outside its tests and
+/// outside the helpers whose every call reads as the helper's asserts.
+pub(super) fn record_names_beside_read_helpers(
+    inlined: &super::helper_inline::Inlined,
+    module: &[Stmt],
+    tests: &mut [PythonTest],
+) {
+    if inlined.uncalled.is_empty() {
+        return;
+    }
+    let Some(names) = names_outside(&inlined.source, module, |name| {
+        name.starts_with("test") || inlined.uncalled.iter().any(|helper| helper == name)
+    })
+    .map(std::sync::Arc::new) else {
+        return;
+    };
+    for test in tests {
+        let rebinding = &mut test.constant_rebinding;
+        rebinding.beside_read_helpers = Some((names.clone(), rebinding.implicit_reach));
+    }
+}
+
 /// Every name a test file spells outside its test functions and import
 /// statements, sorted and unique; None when the file does not lex.
 pub(super) fn names_outside_tests(source: &str, module: &[Stmt]) -> Option<Vec<String>> {
@@ -489,7 +558,8 @@ pub(super) fn names_outside_tests(source: &str, module: &[Stmt]) -> Option<Vec<S
 /// `skipped_def` selects (top level or one class deep) and its import
 /// statements, sorted and unique; an f-string's replacement fields count as
 /// code. A selected function's decorators, defaults and annotations run at
-/// import, so they are read; only its `def` name and body are skipped. None
+/// import, so they are read; only its `def` name, its parameters' names (a
+/// test's stay) and its body are skipped. None
 /// when the file or an f-string does not lex, or an f-string quotes text
 /// around a replacement field the token scan cannot read.
 pub(super) fn names_outside(
@@ -499,16 +569,37 @@ pub(super) fn names_outside(
 ) -> Option<Vec<String>> {
     let mut skipped: Vec<std::ops::Range<usize>> = Vec::new();
     let mut defs: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut parameters = std::collections::BTreeSet::new();
     let span =
         |range: ast::text_size::TextRange| usize::from(range.start())..usize::from(range.end());
     let mut function = |statement: &Stmt| {
-        let (name, range, body) = match statement {
-            Stmt::FunctionDef(function) => (&function.name, function.range, &function.body),
-            Stmt::AsyncFunctionDef(function) => (&function.name, function.range, &function.body),
+        let (name, args, range, body) = match statement {
+            Stmt::FunctionDef(def) => (&def.name, &def.args, def.range, &def.body),
+            Stmt::AsyncFunctionDef(def) => (&def.name, &def.args, def.range, &def.body),
             _ => return,
         };
         if !skipped_def(name.as_str()) {
             return;
+        }
+        // A test's parameter may ask for a fixture of that name. Any other
+        // function's parameter only binds the name.
+        if !name.starts_with("test") {
+            let listed = args
+                .posonlyargs
+                .iter()
+                .chain(&args.args)
+                .chain(&args.kwonlyargs);
+            let named = listed.map(|arg| &arg.def);
+            let starred = args
+                .vararg
+                .as_deref()
+                .into_iter()
+                .chain(args.kwarg.as_deref());
+            parameters.extend(
+                named
+                    .chain(starred)
+                    .map(|arg| usize::from(arg.range.start())),
+            );
         }
         let whole = span(range);
         let body_start = body.first().map_or(whole.end, |first| {
@@ -547,6 +638,7 @@ pub(super) fn names_outside(
         match tok {
             // A selected function's own name binds it; it calls nothing.
             Tok::Name { .. } if follows_def && defs.contains(at) => {}
+            Tok::Name { .. } if parameters.contains(&at) => {}
             Tok::Name { name } => {
                 names.insert(name);
             }
@@ -857,7 +949,15 @@ fn import_bound_names(tokens: &[Tok]) -> Vec<&str> {
 /// replacement field, whose code the token scan cannot read. For a function
 /// owner an attribute call counts only under a spelling the row reader
 /// enumerates (`callees`): `m = src.lib; m.months(137)` is read by no row.
-fn body_calls_enumerated(body: &str, owner: &str, callees: &[String], method: bool) -> bool {
+///
+/// `built` is a class whose construction is known to call nothing.
+fn body_calls_enumerated(
+    body: &str,
+    owner: &str,
+    callees: &[String],
+    method: bool,
+    built: Option<&str>,
+) -> bool {
     let aliases: Vec<&str> = callees
         .iter()
         .map(String::as_str)
@@ -928,16 +1028,20 @@ fn body_calls_enumerated(body: &str, owner: &str, callees: &[String], method: bo
         }
         let allowed = if attribute {
             let receiver = name(i.checked_sub(2));
+            // `asyncio.run(limit(5))` runs the coroutine it is given.
+            let runs_coroutine =
+                receiver == Some("asyncio") && spelled == "run" && !is(i.checked_sub(3), &Tok::Dot);
             let root_is_pytest = receiver == Some("pytest")
                 || (receiver.is_some()
                     && is(i.checked_sub(3), &Tok::Dot)
                     && name(i.checked_sub(4)) == Some("pytest"));
             root_is_pytest
+                || runs_coroutine
                 || (receiver == Some("self")
                     && !is(i.checked_sub(3), &Tok::Dot)
                     && spelled.starts_with("assert"))
         } else {
-            INERT_BUILTINS.contains(&spelled.as_str())
+            INERT_BUILTINS.contains(&spelled.as_str()) || built == Some(spelled.as_str())
         };
         if !allowed {
             return false;

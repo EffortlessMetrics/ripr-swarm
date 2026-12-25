@@ -81,16 +81,29 @@ pub(in super::super) struct WitnessSite<'s> {
     pub(in super::super) old_line_text: &'s str,
 }
 
+/// The name a test imports to reach the owner: a method's class.
+pub(super) fn imported_name(owner: &PythonOwner) -> &str {
+    if owner.class_path.is_empty() {
+        &owner.name
+    } else {
+        &owner.class_path
+    }
+}
+
 /// Both versions of the module that holds `owner`, when the changed line stands
-/// in a plain module-level function.
+/// in a plain module-level function, or in a plain method of a plain class.
 pub(super) fn with_versions<R>(
     owner: &PythonOwner,
     site: WitnessSite<'_>,
     read: impl FnOnce(&Module<'_>, &Module<'_>) -> Option<R>,
 ) -> Option<R> {
-    if !matches!(owner.owner_kind, Some(OwnerKind::Function))
-        || !owner.decorators.is_empty()
-        || !owner.class_path.is_empty()
+    let kind = if owner.class_path.is_empty() {
+        OwnerKind::Function
+    } else {
+        OwnerKind::Method
+    };
+    if owner.owner_kind.as_ref() != Some(&kind)
+        || owner.decorators.iter().any(|name| name != "async_def")
         || site.source.len() > MAX_SOURCE
     {
         return None;
@@ -108,10 +121,10 @@ pub(super) fn with_versions<R>(
     let new = Module::read(site.source, &new_tree.body);
     // The changed line is the owner's own: a module may hold another
     // function of the name inside a class.
-    let function = new.functions.get(owner.name.as_str())?;
-    let first = line_at(site.source, usize::from(function.range().start()))?;
-    let last = line_at(site.source, usize::from(function.range().end()))?;
-    if !(first..=last).contains(&site.line) || !old.functions.contains_key(owner.name.as_str()) {
+    let function = new.changed(owner)?;
+    let first = line_at(site.source, usize::from(function.range.start()))?;
+    let last = line_at(site.source, usize::from(function.range.end()))?;
+    if !(first..=last).contains(&site.line) || old.changed(owner).is_none() {
         return None;
     }
     read(&old, &new)
@@ -123,6 +136,10 @@ pub(in super::super) fn separating_assertion(
     site: WitnessSite<'_>,
     candidates: &[PythonRelatedCandidate<'_>],
 ) -> Option<String> {
+    // A test's object or a coroutine is not a value this reading follows.
+    if !owner.class_path.is_empty() || !owner.decorators.is_empty() {
+        return None;
+    }
     with_versions(owner, site, |old, new| {
         candidates
             .iter()
@@ -154,7 +171,7 @@ impl Spellings {
         Subject {
             names: &self.names,
             modules: &self.modules,
-            owner: &owner.name,
+            owner: imported_name(owner),
             module,
         }
     }
@@ -169,11 +186,13 @@ pub(super) fn spellings(owner: &PythonOwner, test: &PythonTest) -> Option<Spelli
         || rebinding.opaque
         || rebinding.fixture_substitution
         || rebinding.assigns_attribute(&owner.name)
+        || rebinding.assigns_attribute(imported_name(owner))
         || !test.generated_inputs.is_empty()
-        || !test
-            .decorators
-            .iter()
-            .all(|decorator| decorator.contains("mark.parametrize"))
+        || !test.decorators.iter().all(|decorator| {
+            ["mark.parametrize", "mark.asyncio", "mark.anyio"]
+                .iter()
+                .any(|mark| decorator.contains(mark))
+        })
         || !test
             .fixtures
             .iter()
@@ -349,7 +368,9 @@ enum Binds {
 
 /// `None` for an import that is not known to load the owner's file.
 fn binds(import: &PythonImport, owner: &PythonOwner, file: &Path) -> Option<Binds> {
-    if import.imported == owner.name && import_source_module_matches_owner(import, owner, file) {
+    if import.imported == imported_name(owner)
+        && import_source_module_matches_owner(import, owner, file)
+    {
         return Some(Binds::Function);
     }
     let module = if import.source_module.is_empty() {

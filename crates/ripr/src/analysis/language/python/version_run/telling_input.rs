@@ -7,11 +7,9 @@
 //! `sum(n, 0)`) has no such input, and then nothing is suggested.
 
 use super::super::PythonOwner;
-use super::{Module, Run, Value};
+use super::methods::Given;
+use super::{Module, Value};
 use rustpython_parser::{Mode, Tok, lexer::lex};
-
-/// The positional and the keyword arguments of one call.
-pub(super) type Arguments = (Vec<Value>, Vec<(String, Value)>);
 
 /// Tested calls the search starts from, and calls it runs in all.
 const MAX_STARTS: usize = 8;
@@ -34,13 +32,24 @@ pub(super) struct TellingInput {
 pub(super) fn telling_input(
     owner: &PythonOwner,
     (old, new): (&Module<'_>, &Module<'_>),
-    given: &[Arguments],
+    given: &[Given],
     changed_lines: &[&str],
 ) -> Option<TellingInput> {
     let literals = literals(changed_lines);
     let mut runs = 0;
     let mut unread = 0;
-    for (positional, keywords) in given.iter().take(MAX_STARTS) {
+    for start in given.iter().take(MAX_STARTS) {
+        let (positional, keywords) = &start.call;
+        // `Cart(1000).big(3)`: the method may compare with the object's number.
+        let mut literals = literals.clone();
+        if let Some((built, named)) = &start.object {
+            let built = built.iter().chain(named.iter().map(|(_, value)| value));
+            literals.extend(
+                built
+                    .filter(|value| matches!(value, Value::Int(_)))
+                    .cloned(),
+            );
+        }
         for at in 0..positional.len() + keywords.len() {
             let (name, tested) = match at.checked_sub(positional.len()) {
                 None => (owner.parameters.get(at)?.name.as_str(), positional.get(at)?),
@@ -54,14 +63,12 @@ pub(super) fn telling_input(
                 if runs > MAX_RUNS {
                     return None;
                 }
-                let (mut positional, mut keywords) = (positional.clone(), keywords.clone());
+                let mut given = start.clone();
                 match at.checked_sub(positional.len()) {
-                    None => *positional.get_mut(at)? = value.clone(),
-                    Some(at) => keywords.get_mut(at)?.1 = value.clone(),
+                    None => *given.call.0.get_mut(at)? = value.clone(),
+                    Some(at) => given.call.1.get_mut(at)?.1 = value.clone(),
                 }
-                let answer = |module| {
-                    Run::new(module, None).call(&owner.name, positional.clone(), keywords.clone())
-                };
+                let answer = |module: &Module<'_>| Some(module.answer(owner, &given)?.0);
                 let (Some(before), Some(after)) = (answer(old), answer(new)) else {
                     unread += 1;
                     if unread > MAX_UNREAD {
@@ -72,20 +79,10 @@ pub(super) fn telling_input(
                 if before.equals(&after) != Some(false) {
                     continue;
                 }
-                let texts = (value.repr(), before.repr(), after.repr(), {
-                    let mut given = Vec::new();
-                    given.extend(positional.iter().map(Value::repr));
-                    given.extend(
-                        keywords
-                            .iter()
-                            .map(|(name, value)| Some(format!("{name}={}", value.repr()?))),
-                    );
-                    given.into_iter().collect::<Option<Vec<_>>>()
-                });
-                let (Some(value), Some(before), Some(after), Some(given)) = texts else {
+                let texts = (value.repr(), before.repr(), after.repr(), given.text(owner));
+                let (Some(value), Some(before), Some(after), Some(call)) = texts else {
                     continue;
                 };
-                let call = format!("{}({})", owner.name, given.join(", "));
                 if [&value, &before, &after, &call]
                     .iter()
                     .any(|text| text.len() > SHOWN)

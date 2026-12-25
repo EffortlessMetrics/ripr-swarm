@@ -1,0 +1,24 @@
+# RIPR-SPEC-0238 rule 37 for a method whose test builds the object (#21365), for a coroutine (#21438) and for a call through an assertion helper (#21474).
+[[extend]]
+id = "RIPR-SPEC-0238"
+code = ["crates/ripr/src/analysis/language/python/version_run/methods.rs"]
+tests = [
+  "crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs::a_coroutine_every_test_awaits_with_one_result_earns_no_credit",
+  "crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs::a_call_through_an_assertion_helper_is_read_with_its_values",
+  "crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs::an_assertion_helper_another_test_file_imports_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/version_run/methods/tests.rs::a_method_every_call_answers_alike_earns_no_credit",
+  "crates/ripr/src/analysis/language/python/version_run/methods/tests.rs::an_object_that_tells_the_versions_apart_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/version_run/methods/tests.rs::a_class_whose_objects_are_not_what_init_makes_them_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/version_run/methods/tests.rs::the_message_spells_the_object_with_the_call",
+]
+fixtures = [
+  "fixtures/python_method_equal_answers",
+  "fixtures/python_method_one_call_apart",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_method_equal_answers",
+  "fixtures/python_method_one_call_apart",
+]

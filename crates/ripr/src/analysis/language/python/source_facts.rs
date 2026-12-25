@@ -743,9 +743,14 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         && let Some(inlined) = super::helper_inline::inline_test_helpers(source, &module.body)
         // Defence in depth: a rewrite that fails to parse degrades to the
         // original source (unknown), never to a file with no tests.
-        && matches!(parse_module_result(file, &inlined), Ok(Mod::Module(_)))
+        && let Ok(Mod::Module(inlined_module)) = parse_module_result(file, &inlined.source)
     {
-        let mut rewritten = extract_source_facts(file, &inlined);
+        let mut rewritten = extract_source_facts(file, &inlined.source);
+        super::constant_arithmetic::record_names_beside_read_helpers(
+            &inlined,
+            &inlined_module.body,
+            &mut rewritten.tests,
+        );
         // A test whose helper call was inlined no longer spells the helper;
         // read the file as written so it keeps the helper reach (#19567).
         super::admission::mark_helper_reach(source, &module.body, &mut rewritten.tests);
