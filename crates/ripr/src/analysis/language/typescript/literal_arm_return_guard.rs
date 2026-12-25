@@ -121,6 +121,7 @@ fn call_leaves_changed_arm(
     change: &LiteralArmReturn,
     owner: &TypeScriptOwner,
     arguments: &[String],
+    test_file: &Path,
 ) -> bool {
     use super::guard_entry_guard::{
         CallInputs, call_excludes_arm, enclosing_conditions, parameter_defaults, parameter_shapes,
@@ -153,6 +154,7 @@ fn call_leaves_changed_arm(
         defaults: &defaults,
         options: &options,
         arguments,
+        test_file,
     };
     call_excludes_arm(&inputs, &conditions)
 }
@@ -220,9 +222,9 @@ pub(crate) fn ts_literal_arm_witness(
             let new_result_of_another_arm = !owner_reentrant
                 && expected_value.as_ref() == Some(&change.new_value)
                 && change.new_value_shared
-                && observed_arguments
-                    .as_deref()
-                    .is_some_and(|arguments| call_leaves_changed_arm(change, owner, arguments));
+                && observed_arguments.as_deref().is_some_and(|arguments| {
+                    call_leaves_changed_arm(change, owner, arguments, &candidate.test.file)
+                });
             // An assertion anywhere that expects the old or the new result,
             // alone or inside a wrapping object, array or expression, may
             // observe the changed arm directly or through a local or a
