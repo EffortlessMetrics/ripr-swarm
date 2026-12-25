@@ -15,7 +15,7 @@ import {
   validatedAgentLoopCommand
 } from '../../src/client';
 import { explicitSetting, getConfig } from '../../src/config';
-import { configurationChangeRequiresRestart } from '../../src/extension';
+import { configurationChangeRequiresRestart, startServerOnActivationIfAnalyzable } from '../../src/extension';
 import {
   SHOW_WITHHELD_FINDINGS_ACTION_TITLE,
   WITHHELD_FINDINGS_DIAGNOSTIC_CODE,
@@ -2352,6 +2352,48 @@ suite('Extension Smoke', () => {
     }
   });
 
+  test('typed analysis status keeps the enabled languages the refresh log reported', async () => {
+    const context = createControllerTestContext({});
+    try {
+      await context.controller.start();
+      const completedLog = 'ripr analysis refresh completed in 42 ms: generation=1, diagnostics=0, files=0, findings=0, seam_diagnostics=0, enabled_languages=2, enabled_language_names=rust|python, published_files=0, cleared_files=0';
+      const typed = (state: string, runStatus: string) => ({
+        schema_version: '0.1',
+        tool: 'ripr',
+        kind: 'analysis_status',
+        state,
+        attempt_id: '1',
+        snapshot_id: state === 'succeeded' ? 'snapshot:1' : null,
+        run_status: runStatus
+      });
+
+      // The typed status owns the visible status and suppresses the refresh
+      // log while the attempt runs; the log's language list must survive both
+      // orders of arrival.
+      context.client.emitNotification('ripr/analysisStatus', typed('running', 'no_snapshot'));
+      assert.ok(String(context.status.tooltip).includes('Enabled languages: not reported yet'), String(context.status.tooltip));
+      context.client.emitNotification('window/logMessage', { message: completedLog });
+      context.client.emitNotification('ripr/analysisStatus', typed('succeeded', 'full'));
+      let tooltip = String(context.status.tooltip);
+      assert.ok(tooltip.includes('Enabled languages: rust, python'), tooltip);
+      assert.ok(!tooltip.includes('Enabled languages: not reported yet'), tooltip);
+
+      // A later refresh that reports a different list replaces it.
+      context.client.emitNotification('window/logMessage', {
+        message: completedLog.replace('enabled_languages=2, enabled_language_names=rust|python', 'enabled_languages=1, enabled_language_names=rust')
+      });
+      context.client.emitNotification('ripr/analysisStatus', typed('succeeded', 'full'));
+      tooltip = String(context.status.tooltip);
+      assert.ok(tooltip.includes('Enabled languages: rust\n'), tooltip);
+
+      // A stopped session forgets the list: it described the old server.
+      await context.controller.stop();
+      assert.ok(!String(context.status.tooltip).includes('Enabled languages: rust'), String(context.status.tooltip));
+    } finally {
+      await context.dispose();
+    }
+  });
+
   test('profile-filtered status reports a started server and current evidence (#17214 review)', async () => {
     const context = createControllerTestContext({});
     try {
@@ -3026,6 +3068,83 @@ suite('Extension Smoke', () => {
         tooltip
       );
       assert.ok(!tooltip.includes('not trustworthy evidence'), tooltip);
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  test('activation with no project says the folder is open and how to start (#20402)', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'ripr-idle-no-project-'));
+    const folder = { uri: vscode.Uri.file(root), name: 'idle', index: 0 };
+    const context = createControllerTestContext({ workspaceRoot: folder.uri.fsPath });
+    try {
+      await fs.writeFile(path.join(root, 'package.json'), '{}\n');
+      await startServerOnActivationIfAnalyzable(context.controller, fakeOutputChannel(), [folder]);
+
+      assert.strictEqual(context.client.startCalls, 0, 'the idle state must not start a server');
+      assert.strictEqual(context.status.text, '$(debug-start) ripr: no project found');
+      assert.strictEqual(context.status.command, 'ripr.restartServer');
+      assert.strictEqual(context.status.backgroundColor, undefined);
+      const tooltip = String(context.status.tooltip);
+      const reports = [tooltip, await showStatusReport(context), await diagnoseSetupReport(context)];
+      for (const report of reports) {
+        assertReportIncludes(report, [
+          'ripr found no project it recognizes in the open folder, so it has not started analysis.',
+          'Looked for Cargo.toml, ripr.toml, pyproject.toml',
+          'run ripr: Restart Server to start analysis here anyway',
+          `Workspace: ${folder.uri.fsPath}`,
+          'ripr server state: ripr_not_started',
+          'Server started: no; not started because no project was found'
+        ]);
+        for (const untrue of ['not open', 'ripr_missing', 'Open a workspace folder', 'server has not started.']) {
+          assert.ok(!report.includes(untrue), `idle report must not say ${untrue}\n\n${report}`);
+        }
+      }
+      assert.strictEqual(context.client.startCalls, 0);
+
+      // The named recovery starts the session and clears the idle state.
+      await context.controller.restart();
+      assert.strictEqual(context.client.startCalls, 1);
+      assert.strictEqual(context.status.command, 'ripr.showStatus');
+      assert.ok(!context.status.text.includes('no project found'), context.status.text);
+    } finally {
+      await context.dispose();
+      await fs.rm(root, { force: true, recursive: true });
+    }
+  });
+
+  test('incomplete input names the server recovery instead of a refresh retry (#20402)', async () => {
+    const context = createControllerTestContext({});
+    try {
+      await context.controller.start();
+
+      context.client.emitNotification('ripr/analysisStatus', {
+        schema_version: '0.1',
+        tool: 'ripr',
+        kind: 'analysis_status',
+        state: 'succeeded',
+        run_status: 'limited_incomplete_input',
+        attempt_id: 'run-below-cargo-root',
+        snapshot_id: 'snapshot:run-below-cargo-root',
+        analysis_outcome: {
+          kind: 'partial_with_limitations',
+          limitations: [{
+            kind: 'producer_failure',
+            recovery: {
+              kind: 'inspect_failure',
+              detail: 'Run ripr from a Cargo workspace root (or restore the missing Cargo.toml), then re-run the analysis.'
+            }
+          }]
+        }
+      });
+
+      const tooltip = String(context.status.tooltip);
+      assertReportIncludes(tooltip, [
+        'Next safe action: Run ripr from a Cargo workspace root (or restore the missing Cargo.toml), then re-run the analysis.',
+        'Evidence freshness: limited; evidence is incomplete, see the next safe action'
+      ]);
+      assert.ok(!tooltip.includes('retry the analysis'), tooltip);
+      assert.ok(!tooltip.includes('for full evidence'), tooltip);
     } finally {
       await context.dispose();
     }
@@ -5302,6 +5421,7 @@ suite('Extension Smoke', () => {
     const expectedVisible: Record<RiprStatusKind, boolean> = {
       disabled: false,
       noWorkspace: true,
+      noProject: true,
       workspaceUntrusted: true,
       workspaceAmbiguous: true,
       resolvingServer: true,

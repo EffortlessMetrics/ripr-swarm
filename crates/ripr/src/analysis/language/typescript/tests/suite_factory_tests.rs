@@ -789,11 +789,12 @@ fn a_wrapper_that_drops_no_test_is_not_disclosed() -> Result<(), String> {
     )?;
     assert_eq!(got.tests.len(), 1);
     assert_eq!(got.gap.map(|gap| gap.sample_line), Some(3));
-    // `t.test(..)` on a `require`d runner module (fastify) is not indexed.
+    // #20187: `t.test(..)` on a `require`d `node:test` module (fastify) is
+    // indexed as one test, so nothing is left undisclosed.
     let member = "const t = require('node:test');\nconst { sumAll } = require('../src/sum');\nt.test('adds', () => { sumAll([9]); });\n";
     let got = pipeline("module-member-runner", member, &[])?;
-    assert!(got.tests.is_empty());
-    assert_eq!(got.gap.map(|gap| gap.sample_line), Some(3));
+    assert_eq!(got.tests.len(), 1);
+    assert_eq!(got.gap, None);
     let foreign = "import { describe as vDescribe, expect } from 'vitest';\nimport { it as vIt } from './fake';\nconst describe = (name, fn) => vDescribe(name, () => { const register = (label, body) => vIt(label, body); fn(register); });\n";
     let got = pipeline("foreign-runner", foreign, &[])?;
     assert_eq!(got.gap, None);
