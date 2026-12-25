@@ -1,0 +1,1 @@
+editors/vscode/test/hostDiagnostics.ts|child_process|2|lsp/editor-test|#9526: the ChildProcess type and Node spawn tracing channel observe the existing editor launcher's exit and stream close within its launch scope.

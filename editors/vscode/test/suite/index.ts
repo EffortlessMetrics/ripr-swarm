@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import Mocha from 'mocha';
+import { recordEditorSuitePhase } from '../hostDiagnostics';
 import { REQUIRED_TITLE_SEPARATOR } from '../requiredJourneys';
 
 export { REQUIRED_TITLE_SEPARATOR };
@@ -96,6 +97,7 @@ function beforeHookTitle(runnable: { title?: string; type?: string }): string | 
 }
 
 export function run(): Promise<void> {
+  recordEditorSuitePhase('suite-entered');
   const mocha = new Mocha({
     ui: 'tdd',
     color: true,
@@ -120,14 +122,17 @@ export function run(): Promise<void> {
       const missingRequired = missingRequiredTitles(requiredTitles, passedTitles);
       const reason = validateRunOutcome({ executed, failures, failedBeforeHooks, missingRequired });
       if (reason !== undefined) {
+        recordEditorSuitePhase('suite-failed');
         reject(new Error(reason));
         return;
       }
+      recordEditorSuitePhase('suite-passed');
       resolve();
     });
     // mocha starts suites on a later tick (Runner.immediately(prepare)), so a
     // listener attached here observes every failure, including a before-all
     // hook death that precedes the first executed test.
+    runner.once('start', () => recordEditorSuitePhase('mocha-started'));
     runner.on('pass', (test: { fullTitle?: () => string }) => {
       if (typeof test.fullTitle === 'function') {
         passedTitles.push(test.fullTitle());
