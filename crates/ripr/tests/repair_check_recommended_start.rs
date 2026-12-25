@@ -549,9 +549,10 @@ fn an_unreferenced_new_function_starts_on_every_surface() -> Result<(), String> 
 }
 
 /// Unchanged code that calls `checkout`. Without it nothing calls `checkout`,
-/// and its changed return value is a repair start of its own (#20755).
+/// and its changed return value is a repair start of its own (#20755). It
+/// returns nothing, so it is not a start either.
 const CHECKOUT_CALLER: &str =
-    "\npub fn quote(amount: u64) -> u64 {\n    checkout(amount) + 1\n}\n";
+    "\npub fn show(amount: u64) {\n    println!(\"{}\", checkout(amount));\n}\n";
 
 /// A new function that other workspace code calls, but no test reaches, stays
 /// a refusal: only a function nothing in the workspace calls is admitted. Its
