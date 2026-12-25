@@ -136,3 +136,39 @@ fn a_callback_the_tested_input_runs_keeps_exposed() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Review of #20487: a looser assertion can run the callback, so the text must
+/// not say the related tests never run it.
+#[test]
+fn a_looser_assertion_that_may_run_the_callback_is_not_called_unrun() -> Result<(), String> {
+    for (label, assertion) in [
+        (
+            "toContain beside the empty pin",
+            "expect(pick('', '')).toEqual([]);\n  expect(pick('w', 'q')).toContain('w')",
+        ),
+        (
+            "toMatch on a projection beside the empty pin",
+            "expect(pick('', '')).toEqual([]);\n  expect(pick('w', 'q').join()).toMatch(/w/)",
+        ),
+    ] {
+        let finding = finding(label, FILTERED, PLAIN, assertion)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
+        assert!(
+            finding
+                .missing
+                .iter()
+                .all(|missing| !missing.contains("never run")),
+            "{label}: {:?}",
+            finding.missing
+        );
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|missing| missing.contains("looser related assertion may run it")),
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}

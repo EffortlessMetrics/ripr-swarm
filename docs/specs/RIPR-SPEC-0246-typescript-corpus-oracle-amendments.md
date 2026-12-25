@@ -678,7 +678,10 @@ An `exposed` ladder result reads `weakly_exposed`, with a missing line that
 says the related tests never run the callback, when either:
 
 - the callback belongs to the `.map` call the owner returns, and every strong
-  assertion deeply compares one whole owner call with `[]`; or
+  assertion deeply compares one whole owner call with `[]` (when those tests
+  also hold a looser assertion, which may run the callback, the missing line
+  says only that no exact assertion runs the changed line and asks to make
+  the looser check exact); or
 - every related test call leaves the receiver too short: empty, or below two
   elements for `sort`, `toSorted` and `reduce` without an initial value.
 

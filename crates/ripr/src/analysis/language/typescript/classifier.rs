@@ -3125,10 +3125,16 @@ fn ts_changed_line_callback(
 /// #20152: how the related tests are shown to leave the changed callback
 /// unrun: every tested call gives its receiver too few elements, or the owner
 /// returns the `.map` itself and every strong assertion expects `[]`.
-fn ts_callback_unrun(context: &TsPostLadderContext<'_>) -> Option<&'static str> {
+fn ts_callback_unrun(context: &TsPostLadderContext<'_>) -> Option<TsCallbackUnrun> {
     let callback = ts_changed_line_callback(context.line, context.owner, context.workspace_root)?;
-    if callback.empty_result_means_unrun() && ts_every_strong_assertion_expects_empty(context) {
-        return Some("every strong assertion on it expects the empty array `.map` returns");
+    if callback.empty_result_means_unrun()
+        && let Some(only_strong) = ts_every_strong_assertion_expects_empty(context)
+    {
+        return Some(if only_strong {
+            TsCallbackUnrun::EveryAssertionExpectsEmpty
+        } else {
+            TsCallbackUnrun::StrongAssertionsExpectEmpty
+        });
     }
     let calls = super::rounding_mode_guard::enumerated_call_arguments(
         context.owner,
@@ -3141,14 +3147,45 @@ fn ts_callback_unrun(context: &TsPostLadderContext<'_>) -> Option<&'static str> 
         && calls
             .iter()
             .all(|arguments| callback.runs(&context.owner.file, arguments) == Some(false)))
-    .then_some("every related test call leaves the array it iterates too short to call it")
+    .then_some(TsCallbackUnrun::EveryCallTooShort)
 }
 
-/// Every strong assertion of the oracle-eligible related tests deeply compares
-/// one whole owner call with `[]`, and there is at least one.
-fn ts_every_strong_assertion_expects_empty(context: &TsPostLadderContext<'_>) -> bool {
+/// #20152: what the related tests show about the callback holding the
+/// changed line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TsCallbackUnrun {
+    /// Every tested call gives the iterated array too few elements.
+    EveryCallTooShort,
+    /// Every assertion of the related tests is a strong one expecting `[]`.
+    EveryAssertionExpectsEmpty,
+    /// Every strong assertion expects `[]`, and a looser assertion may still
+    /// run the callback, so "never run" is not shown.
+    StrongAssertionsExpectEmpty,
+}
+
+impl TsCallbackUnrun {
+    fn missing(self, owner: &str) -> String {
+        match self {
+            Self::EveryCallTooShort => format!(
+                "The change to `{owner}` sits inside a callback that the related tests never run: every related test call leaves the array it iterates too short to call it. The assertion passes without the changed line running. Add a case whose input leaves an element for the callback, and assert on what it produces."
+            ),
+            Self::EveryAssertionExpectsEmpty => format!(
+                "The change to `{owner}` sits inside a callback that the related tests never run: every strong assertion on it expects the empty array `.map` returns. The assertion passes without the changed line running. Add a case whose input leaves an element for the callback, and assert on what it produces."
+            ),
+            Self::StrongAssertionsExpectEmpty => format!(
+                "The change to `{owner}` sits inside a callback, and every exact assertion on `{owner}` expects the empty array `.map` returns, so none of them runs the changed line. A looser related assertion may run it without pinning what the callback produces. Make that check exact, or add a case whose input leaves an element for the callback and assert on what it produces."
+            ),
+        }
+    }
+}
+
+/// `Some` when every strong assertion of the oracle-eligible related tests
+/// deeply compares one whole owner call with `[]`, and there is at least one.
+/// The value says whether those tests hold no looser assertion besides.
+fn ts_every_strong_assertion_expects_empty(context: &TsPostLadderContext<'_>) -> Option<bool> {
     let owner = context.owner;
     let mut seen = false;
+    let mut only_strong = true;
     for candidate in context
         .candidates
         .iter()
@@ -3162,11 +3199,11 @@ fn ts_every_strong_assertion_expects_empty(context: &TsPostLadderContext<'_>) ->
         );
         let names =
             ts_owner_call_names(candidate, owner, context.alias_map, context.workspace_root);
-        for assertion in
-            candidate.test.assertions.iter().filter(|assertion| {
-                assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
-            })
-        {
+        for assertion in &candidate.test.assertions {
+            if assertion.oracle_strength.rank() < OracleStrength::Strong.rank() {
+                only_strong = false;
+                continue;
+            }
             let empty = matches!(assertion.matcher.as_str(), "toEqual" | "toStrictEqual")
                 && assertion
                     .expected_value_or_variant
@@ -3181,12 +3218,12 @@ fn ts_every_strong_assertion_expects_empty(context: &TsPostLadderContext<'_>) ->
                 )
                 .is_some();
             if !empty {
-                return false;
+                return None;
             }
             seen = true;
         }
     }
-    seen
+    seen.then_some(only_strong)
 }
 
 /// Whether the changed `return` at `line` runs for every call of a plain,
@@ -14240,10 +14277,7 @@ fn ts_apply_post_ladder_rules(
     if let Some(shown) = ts_callback_unrun(context) {
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
-        verdict.missing = vec![format!(
-            "The change to `{}` sits inside a callback that the related tests never run: {shown}. The assertion passes without the changed line running. Add a case whose input leaves an element for the callback, and assert on what it produces.",
-            context.owner.name
-        )];
+        verdict.missing = vec![shown.missing(&context.owner.name)];
         return;
     }
     if let Some(subject) = context
