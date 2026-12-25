@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Editor: after you run the offered `ripr receipt write` command, `ripr.collectReceiptStatus` and the workspace status now report what that receipt recorded (`verify_passed`, `verify_failed`, `verify_not_run`) instead of staying `not_available` until the gap ledger is rebuilt. Repair packets whose receipt command records `not_run` carry a `receipt_status_step` that says how to record the real outcome, and the workspace status names the repair in `repair_kind` instead of the gap state `actionable` (#20523).

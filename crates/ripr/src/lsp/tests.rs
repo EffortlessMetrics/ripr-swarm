@@ -4161,6 +4161,7 @@ fn refresh_completion_log_message_counts_gap_artifact_state() -> Result<(), Stri
         .push(ValidatedGapArtifact::GapDecisionLedger(
             ValidatedGapDecisionLedgerArtifact {
                 common: ValidatedGapArtifactCommon {
+                    repair_kind: None,
                     root: Some(".".to_string()),
                     language: Some(LanguageId::Python),
                     language_status: Some(LanguageStatus::Preview),
@@ -18031,6 +18032,7 @@ fn gap_action_diagnostic() -> tower_lsp_server::ls_types::Diagnostic {
 fn validated_gap_artifact() -> ValidatedGapArtifact {
     ValidatedGapArtifact::GapDecisionLedger(ValidatedGapDecisionLedgerArtifact {
         common: ValidatedGapArtifactCommon {
+            repair_kind: None,
             root: Some(".".to_string()),
             language: Some(LanguageId::Python),
             language_status: Some(LanguageStatus::Preview),
@@ -22420,6 +22422,7 @@ fn execute_command_collect_workspace_status_with_actionable_gap_and_rejection_re
             .push(ValidatedGapArtifact::ActionableGaps(
                 ValidatedActionableGapsArtifact {
                     common: ValidatedGapArtifactCommon {
+                        repair_kind: None,
                         root: Some(".".to_string()),
                         language: Some(LanguageId::Rust),
                         language_status: Some(LanguageStatus::Stable),
@@ -24322,6 +24325,104 @@ fn execute_command_collect_workspace_status_includes_receipt_status_summary_fiel
             );
         }
 
+        std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup temp root failed: {err}"))?;
+        Ok(())
+    })
+}
+
+/// #20523: the offered receipt command writes the canonical receipt, not the
+/// ledger, so both status commands read it and say what it recorded. The
+/// workspace packet names the repair, not the gap state.
+#[test]
+fn receipt_status_reads_the_receipt_the_offered_command_writes() -> Result<(), String> {
+    const GAP: &str = "gap:rust:pricing:threshold-boundary";
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| format!("failed to start test runtime: {err}"))?;
+    runtime.block_on(async {
+        let root = receipt_status_temp_root()?;
+        let (service, _socket) = LspService::new(|client| Backend::new(client, root.clone()));
+        let backend = service.inner();
+        let uri = test_uri("file:///workspace/src/pricing.rs")?;
+        let mut diagnostics =
+            sample_workspace_diagnostics(root.clone(), uri, Vec::new(), Vec::new());
+        diagnostics
+            .snapshot
+            .gap_artifacts
+            .push(ValidatedGapArtifact::ActionableGaps(
+                ValidatedActionableGapsArtifact {
+                    common: ValidatedGapArtifactCommon {
+                        repair_kind: Some("AddBoundaryAssertion".to_string()),
+                        root: Some(".".to_string()),
+                        language: Some(LanguageId::Rust),
+                        language_status: Some(LanguageStatus::Stable),
+                        gap_state: Some("actionable".to_string()),
+                        related_paths: vec!["src/pricing.rs".to_string()],
+                        static_limit_kinds: Vec::new(),
+                        has_text_static_limit: false,
+                        verify_cwd: None,
+                    },
+                    corpus_currentness: GapArtifactCorpusCurrentness::CurrentRustWorkspace,
+                    identities: vec![GapArtifactIdentity {
+                        canonical_gap_id: Some(GAP.to_string()),
+                        seam_id: None,
+                        finding_id: None,
+                    }],
+                    verify_commands: vec!["cargo test".to_string()],
+                    receipt_commands: vec![format!("ripr receipt write --gap {GAP}")],
+                    verify_command_specs: Vec::new(),
+                    receipt_command_specs: Vec::new(),
+                },
+            ));
+        if backend.refresh_plan(diagnostics).is_none() {
+            return Err("expected refresh plan".to_string());
+        }
+        for (written, expected) in [
+            (None, "not_available"),
+            (Some("not_run"), "verify_not_run"),
+            (Some("passed"), "verify_passed"),
+            (Some("failed"), "verify_failed"),
+        ] {
+            if let Some(status) = written {
+                crate::app::receipt::write_receipt(&crate::app::receipt::ReceiptWriteOptions {
+                    canonical_gap_id: GAP.to_string(),
+                    packet_id: None,
+                    verify_command: "cargo test".to_string(),
+                    verify_status: status.to_string(),
+                    current_head: None,
+                    out: Some(root.join(crate::app::receipt::receipt_default_path(GAP))),
+                    json: false,
+                    root: None,
+                })?;
+            }
+            let call = |command: &str| {
+                backend.execute_command(ExecuteCommandParams {
+                    command: command.to_string(),
+                    arguments: vec![],
+                    work_done_progress_params: Default::default(),
+                })
+            };
+            let receipt = call(COLLECT_RECEIPT_STATUS_COMMAND)
+                .await
+                .map_err(|err| format!("collectReceiptStatus failed: {err}"))?
+                .ok_or("expected a receipt status")?;
+            assert_eq!(receipt["receipt_status"], expected, "{receipt:#}");
+            let status = call(COLLECT_WORKSPACE_STATUS_COMMAND)
+                .await
+                .map_err(|err| format!("collectWorkspaceStatus failed: {err}"))?
+                .ok_or("expected a workspace status")?;
+            let summary = &status["receipt_status_summary"];
+            assert_eq!(summary["receipt_status"], expected, "{status:#}");
+            assert_eq!(
+                summary["receipt_movement"], "not_available",
+                "a verify status is not a movement: {status:#}"
+            );
+            assert_eq!(
+                status["top_actionable_packet"]["repair_kind"], "AddBoundaryAssertion",
+                "{status:#}"
+            );
+        }
         std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup temp root failed: {err}"))?;
         Ok(())
     })

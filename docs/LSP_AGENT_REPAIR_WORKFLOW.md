@@ -185,6 +185,10 @@ In the editor, `ripr: Show Result Record Status` projects the top gap's receipt
 movement as `receipt_status`. A receipt movement of `improved` means the static exposure evidence moved in the
 expected direction. It does not mean the behavior is semantically verified or
 runtime-correct.
+Until the gap ledger is rebuilt it holds no movement for a new receipt, and
+`receipt_status` instead repeats the verify status that `ripr receipt write`
+recorded: `verify_passed`, `verify_failed`, `verify_not_run` or
+`verify_unknown`. That is the outcome you gave the receipt, not a movement.
 
 A receipt outcome of `unknown` or `not_available` means the evidence was
 insufficient to determine movement. Do not re-run the receipt to force a

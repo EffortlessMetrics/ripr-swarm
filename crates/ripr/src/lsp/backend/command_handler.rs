@@ -203,7 +203,17 @@ pub(super) fn collect_receipt_status_fields(
     let ledger_path =
         root.join(crate::output::gap_decision_ledger::DEFAULT_GAP_DECISION_LEDGER_OUT);
     let (receipt_status_val, missing_receipt_reason_val) =
-        receipt_status_from_ledger(root, &ledger_path, artifact);
+        match receipt_status_from_ledger(root, &ledger_path, artifact) {
+            // #20523: the ledger records movement only once it is rebuilt.
+            // The offered command writes the canonical receipt, so read that.
+            (movement, reason) if movement == not_available => {
+                match receipt_status_from_canonical_receipt(root, artifact) {
+                    Some(status) => (status, not_available.clone()),
+                    None => (movement, reason),
+                }
+            }
+            from_ledger => from_ledger,
+        };
 
     // copy_receipt_command: only for complete packets (verify + receipt
     // commands both present). Incomplete packets → not_available.
@@ -236,6 +246,17 @@ pub(super) fn collect_receipt_status_fields(
         missing_receipt_reason_val,
         copy_receipt_cmd_val,
     )
+}
+
+/// `verify_<status>` for the canonical receipt of this gap: what the receipt
+/// records about the verify command, never a claim that the gap moved.
+fn receipt_status_from_canonical_receipt(
+    root: &std::path::Path,
+    artifact: &crate::lsp::gap_artifacts::ValidatedGapArtifact,
+) -> Option<serde_json::Value> {
+    let gap_id = artifact.identities().first()?.canonical_gap_id.as_deref()?;
+    crate::app::receipt::recorded_verify_status(root, gap_id)
+        .map(|status| serde_json::Value::String(format!("verify_{status}")))
 }
 
 /// Read the gap-decision-ledger to get the real receipt movement + missing_reason
@@ -643,12 +664,24 @@ pub(super) fn validate_and_render_actionable_gap_packet(
         "confidence": confidence,
         "limits_note": "Static evidence only; advisory, not a gate decision.",
     });
+    insert_receipt_status_step(&mut result);
     if let Some(clipboard) =
         crate::output::markdown::verify_command_clipboard_for_record(root, packet, &verify_command)
     {
         result["verify_command_clipboard"] = serde_json::Value::String(clipboard);
     }
     serde_json::from_value(result).ok()
+}
+
+/// Say how to set `--status` beside a receipt command that records `not_run`,
+/// as the CLI's `Receipt status` line does (#20523).
+pub(super) fn insert_receipt_status_step(packet: &mut serde_json::Value) {
+    if let Some(step) = packet["receipt_command"]
+        .as_str()
+        .and_then(crate::output::first_pr::receipt_status_step)
+    {
+        packet["receipt_status_step"] = serde_json::Value::String(step.to_string());
+    }
 }
 
 pub(super) fn collect_repair_packet_from_ledger(
@@ -744,6 +777,7 @@ pub(super) fn collect_repair_packet_from_ledger(
         "confidence": "static_only",
         "limits_note": "Static evidence only; advisory, not a gate decision.",
     });
+    insert_receipt_status_step(&mut result);
     let ledger_record = serde_json::json!({
         "typescript_package_root": record.typescript_package_root,
         "verify_cwd": record.verify_cwd,

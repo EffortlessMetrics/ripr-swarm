@@ -681,6 +681,7 @@ fn action_artifact() -> ValidatedGapArtifact {
     };
     ValidatedGapArtifact::GapDecisionLedger(ValidatedGapDecisionLedgerArtifact {
         common: ValidatedGapArtifactCommon {
+            repair_kind: None,
             root: Some(".".to_string()),
             language: Some(LanguageId::Python),
             language_status: Some(LanguageStatus::Preview),

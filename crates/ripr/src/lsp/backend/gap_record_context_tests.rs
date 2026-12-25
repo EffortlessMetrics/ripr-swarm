@@ -12,6 +12,7 @@ fn top_gap_named(canonical_gap_id: &str) -> super::super::gap_artifacts::Validat
     };
     ValidatedGapArtifact::ActionableGaps(ValidatedActionableGapsArtifact {
         common: ValidatedGapArtifactCommon {
+            repair_kind: None,
             root: None,
             language: None,
             language_status: None,
@@ -836,4 +837,25 @@ fn refresh_failed_log_message_formats_actionable_duration_and_message() {
         formatted.ends_with(": analysis crashed"),
         "missing message suffix in {formatted}"
     );
+}
+
+/// #20523: a packet whose receipt command records `not_run` says how to record
+/// the real outcome; a command that already carries one needs no such step.
+#[test]
+fn repair_packets_say_how_to_set_the_receipt_status() {
+    for (command, expected) in [
+        ("ripr receipt write --gap g --status not_run", true),
+        ("ripr receipt write --gap g --status passed", false),
+        ("ripr outcome --before a.json --after b.json", false),
+    ] {
+        let mut packet = serde_json::json!({ "receipt_command": command });
+        super::insert_receipt_status_step(&mut packet);
+        assert_eq!(
+            packet["receipt_status_step"]
+                .as_str()
+                .is_some_and(|step| step.contains("--status")),
+            expected,
+            "{command}: {packet}"
+        );
+    }
 }

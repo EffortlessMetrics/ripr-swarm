@@ -8893,6 +8893,9 @@ fn workspace_status_receipt_summary(
     let receipt_movement = top_gap
         .map(|artifact| receipt_status_from_ledger(root, &ledger_path, artifact).0)
         .unwrap_or_else(|| serde_json::Value::String("not_available".to_string()));
+    // The value `ripr.collectReceiptStatus` reports, which also reads the
+    // receipt the offered command writes (#20523).
+    let receipt_status = collect_receipt_status_fields(root, top_gap, snapshot).0;
 
     // latest_attempt_outcome from swarm-attempt-ledger.json.
     let attempt_ledger_path = root.join("target/ripr/reports/swarm-attempt-ledger.json");
@@ -8904,6 +8907,7 @@ fn workspace_status_receipt_summary(
 
     serde_json::json!({
         "receipt_movement": receipt_movement,
+        "receipt_status": receipt_status,
         "latest_attempt_outcome": latest_attempt_outcome,
         "route_quality_summary": route_quality_summary,
     })
@@ -9127,7 +9131,8 @@ fn workspace_status_top_actionable_packet(snapshot: &AnalysisSnapshot) -> serde_
         .map(String::as_str)
         .unwrap_or("");
     let repair_kind = artifact
-        .gap_state()
+        .repair_kind()
+        .or_else(|| artifact.gap_state())
         .unwrap_or(crate::domain::EvidenceState::Actionable.as_str());
     let mut packet = serde_json::json!({
         "canonical_gap_id": canonical_gap_id,
