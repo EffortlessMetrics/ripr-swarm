@@ -1,0 +1,135 @@
+name: Scratch test split 20418
+on:
+  push:
+    branches: [claude/scratch-test-split-20418]
+permissions:
+  contents: read
+concurrency:
+  group: scratch-test-split-20418
+  cancel-in-progress: true
+jobs:
+  part:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: lib
+            select: --workspace --exclude xtask --lib
+          - name: suites-1
+            select: --workspace --exclude xtask --bins --examples --test *
+            partition: --partition hash:1/2
+          - name: suites-2
+            select: --workspace --exclude xtask --bins --examples --test *
+            partition: --partition hash:2/2
+          - name: xtask
+            select: -p xtask
+            first: cargo build --locked -p ripr
+          - name: everything
+            select: --workspace
+            list-only: "yes"
+          - name: perl
+            perl: "yes"
+    steps:
+      - name: Isolate hosted Rust toolchain
+        # The cache action hashes the home path. Keep it stable across images.
+        run: |
+          rustup_home="${RUNNER_TEMP:?}/ripr-rustup"
+          mkdir -- "$rustup_home"
+          printf 'RUSTUP_HOME=%s\n' "$rustup_home" >> "$GITHUB_ENV"
+
+      # Full history, like the unsharded step: base-resolving tests refuse on a
+      # shallow clone (#10344).
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: 1.100.0
+          components: llvm-tools-preview
+        id: rust_toolchain
+
+      - name: Verify hosted Rust toolchain
+        uses: ./.github/actions/verify-hosted-rustup
+        with:
+          toolchain: ${{ steps.rust_toolchain.outputs.name }}
+
+      - name: Install CI tools
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: nextest@0.9.149
+          # The pinned prebuilt archive only; never fall back to cargo-binstall.
+          fallback: none
+
+      # Separate dependency cache from the gates job; the action defaults exclude
+      # workspace test binaries. Existing default-branch entries are best-effort
+      # reads; a miss still builds all tests. Only shard 1 of an already-selected
+      # manual main qualification may save; no ordinary push or extra warmer.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ripr-swarm-rust-shards-${{ runner.os }}
+          save-if: false
+
+      - name: Prepare locked owner-return fixture dependencies
+        run: |
+          cargo fetch --locked --manifest-path fixtures/owner_return_pin_fallible_literal/input/Cargo.toml
+          cargo fetch --locked --manifest-path fixtures/owner_return_pin_json_real_literal/input/Cargo.toml
+          cargo fetch --locked --manifest-path crates/ripr/tests/fixtures/proptest_singleton/input/Cargo.toml
+
+      - name: Add swap headroom for the test build
+        run: |
+          swapfile=/mnt/ci-swapfile-8g
+          if [ ! -d /mnt ]; then swapfile=/ci-swapfile-8g; fi
+          if sudo fallocate -l 8G "$swapfile" && sudo chmod 600 "$swapfile" && sudo mkswap "$swapfile" > /dev/null && sudo swapon "$swapfile"; then
+            echo "swap enabled:"; swapon --show
+          else
+            echo "::warning::could not enable swap; the build runs without extra headroom (#12719)"
+          fi
+          free -m
+
+      - name: Build
+        if: matrix.perl != 'yes'
+        env:
+          CARGO_BUILD_JOBS: "3"
+          SELECT: ${{ matrix.select }}
+          FIRST: ${{ matrix.first }}
+        run: |
+          set -f
+          if [ -n "$FIRST" ]; then $FIRST; fi
+          if [ "$SELECT" = "--workspace" ]; then cargo test --no-run --locked --workspace --exclude xtask --lib; cargo test --no-run --locked --workspace --exclude xtask; fi
+          cargo test --no-run --locked $SELECT
+          free -m; df -h /
+      - name: List
+        if: matrix.perl != 'yes'
+        env:
+          SELECT: ${{ matrix.select }}
+        run: |
+          set -f; mkdir -p "$RUNNER_TEMP/out"
+          cargo nextest list $SELECT --profile ci --color never --message-format oneline | sort > "$RUNNER_TEMP/out/list-${{ matrix.name }}.txt"
+          wc -l "$RUNNER_TEMP"/out/*
+      - name: Test
+        if: matrix.perl != 'yes' && matrix.list-only != 'yes'
+        env:
+          SELECT: ${{ matrix.select }}
+          PARTITION: ${{ matrix.partition }}
+        run: |
+          set -f
+          cargo nextest run $SELECT $PARTITION --profile ci --no-fail-fast
+      - name: Perl
+        if: matrix.perl == 'yes'
+        run: cargo test -p ripr --lib --locked --features lang-perl -- perl
+      - name: Disk
+        if: always()
+        run: df -h /; cp target/nextest/ci/junit.xml "$RUNNER_TEMP/out/" || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: split-${{ matrix.name }}
+          path: ${{ runner.temp }}/out/
+          retention-days: 5
