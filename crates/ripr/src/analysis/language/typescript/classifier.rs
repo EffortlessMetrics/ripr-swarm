@@ -12190,14 +12190,27 @@ fn classify_resolved_owner_once(
         || exact_return_observer.is_some();
     // An off-boundary argument in the test does not establish a miss when
     // the owner may call itself with another input (#18223). Keep positive
-    // witnesses and the row's existing unresolved activation.
+    // witnesses and the row's existing unresolved activation. A function that
+    // only stores itself on the object it returns calls nothing (#20486),
+    // unless a related test reads that property back.
     let recursive_boundary_unresolved = !boundary_witnessed
         && matches!(predicate_boundary, TsPredicateBoundary::Parsed { .. })
         && owner
             .source_text
             .as_deref()
             .and_then(mock_payload_guard::masked_owner_body)
-            .is_some_and(|body| boundary_selection::names_itself(&body, &owner.name));
+            .is_some_and(|body| boundary_selection::names_itself(&body, &owner.name))
+        && !boundary_selection::stored_self_reference_keys(owner, &owner.name).is_some_and(
+            |keys| {
+                related_candidates.iter().all(|candidate| {
+                    !boundary_selection::test_reads_stored_reference(
+                        &candidate.test.body_text,
+                        &keys,
+                        &owner.name,
+                    )
+                })
+            },
+        );
     // RIPR-SPEC-0254 rule 2: some strong assertion calls the owner with a
     // changed key.
     let lookup_witnessed = lookup_change.as_ref().is_none_or(|change| {

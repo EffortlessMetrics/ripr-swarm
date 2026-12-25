@@ -578,6 +578,15 @@ there in the owner's parsed expression. For example, `return base +` followed
 by `a > 60` compares the sum. A test calling a recursive owner can also reach
 the comparison with different inputs inside that call. An off-boundary argument
 written in the test supplies no missing boundary case for such an owner (#18223).
+A function or arrow owner is not such an owner when every value use of its name
+is a `key: name` or shorthand property of an object literal that the owner itself
+returns, and nothing in the owner can read the property back (#20486): `this`
+appears only as the object of a member that is neither a stored key, the owner's
+name nor the callee of a call, and no `eval` or `super` appears. A `then` or
+`__proto__` key, a computed key, an async or generator owner, a method owner, and
+a related test that reads a stored key (a `.key` member, a quoted key, a
+renaming destructure) keep the recursive reading. An owner that hands `this` to
+another function also keeps it, because that function is not followed.
 Returned-ternary arm edits retain their sole condition boundary only when the
 condition tokens are unchanged.
 
