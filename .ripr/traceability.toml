@@ -13987,6 +13987,8 @@ tests = [
   "crates/ripr/src/analysis/classify/helper_transfer/method_hop_tests.rs",
   "crates/ripr/src/analysis/classify/argument_fold/parse_helper.rs::tests",
   "crates/ripr/src/analysis/language/rust/tests.rs::diff_analysis_evaluates_exact_boundary_from_test_inputs",
+  "crates/ripr/tests/guarded_disjunction_boundary.rs::an_input_at_the_boundary_of_an_unchanged_operand_is_not_exposed",
+  "crates/ripr/tests/guarded_disjunction_boundary.rs::an_input_at_the_changed_operand_boundary_stays_exposed",
 ]
 fixtures = [
   "fixtures/rust_multi_site_helper_reach",

@@ -1111,7 +1111,8 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
     }
     match probe.family {
         ProbeFamily::Predicate => {
-            let probe_literals = boundary_literals(&probe.expression);
+            let probe_literals =
+                changed_boundary_literals(&probe.expression, probe.before.as_deref());
             // #11519: a predicate that spells no literal can still compare
             // against a local whose live initializer does
             // (`val >= surrogate_start` after `let surrogate_start =
@@ -2682,6 +2683,47 @@ fn conditional_literal_results(initializer: &str) -> Vec<String> {
     let mut literals = Vec::new();
     add_if(branch, &mut literals, 32);
     literals
+}
+
+/// [`boundary_literals`] of the conditions an edit changed. In `n > 4 && m <=
+/// 10` changed to `n > 4 && m < 10`, an input of `4` sits on the boundary of
+/// the condition both versions share, so it says nothing about the edit
+/// (#21176). Where one equality replaced another (`m == 3` to `m == 2`), an
+/// input at the old value separates the versions as well, so both count.
+///
+/// The conditions are compared by position, so both versions must have the
+/// same number of them. Every literal of the predicate stands when they do
+/// not, when the old text is unknown, and when the changed conditions spell no
+/// literal: in `c == 'a' && flag` changed to `c == 'a' && !flag`, the input
+/// `'a'` is what lets the changed condition decide.
+fn changed_boundary_literals(expression: &str, before: Option<&str>) -> Vec<String> {
+    let new = boolean_conditions(expression);
+    let old = before.map(boolean_conditions).unwrap_or_default();
+    let mut literals = Vec::new();
+    if new.len() > 1 && new.len() == old.len() {
+        let layout_free = super::activation::condition_without_layout;
+        for (new, old) in new.into_iter().zip(old) {
+            if layout_free(new) == layout_free(old) {
+                continue;
+            }
+            literals.extend(boundary_literals(new));
+            if [new, old].into_iter().all(is_equality_condition) {
+                literals.extend(boundary_literals(old));
+            }
+        }
+    }
+    if literals.is_empty() {
+        return boundary_literals(expression);
+    }
+    literals.sort();
+    literals.dedup();
+    literals
+}
+
+/// `a == b` or `a != b`, outside string and char literals.
+fn is_equality_condition(condition: &str) -> bool {
+    let masked = mask_comments_and_strings(condition);
+    masked.contains("==") || masked.contains("!=")
 }
 
 /// The literals that can be the changed predicate's boundary value. A

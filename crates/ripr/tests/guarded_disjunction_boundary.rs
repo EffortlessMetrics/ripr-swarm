@@ -375,3 +375,66 @@ fn a_deciding_call_the_scan_cannot_read_keeps_the_verdict() -> Result<(), String
         Err(wrong.join("; "))
     }
 }
+
+const LETTER_AND_COUNT: &str = "pub fn f(c: char, n: u32) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+const TWO_LETTERS: &str = "pub fn f(c: char, d: char) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+const COUNT: &str =
+    "pub fn f(n: u32) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+
+/// #21176: an input equal to a literal of the condition both versions share
+/// says nothing about the condition that changed.
+#[test]
+fn an_input_at_the_boundary_of_an_unchanged_operand_is_not_exposed() -> Result<(), String> {
+    expect_class(
+        &[
+            (
+                LETTER_AND_COUNT,
+                "c == 'a' && n >= 5",
+                "c == 'a' && n > 5",
+                "assert_eq!(app::f('a', 9), 1);",
+            ),
+            (
+                TWO_LETTERS,
+                "c == 'a' && d == 'c'",
+                "c == 'a' && d == 'b'",
+                "assert_eq!(app::f('a', 'z'), 2);",
+            ),
+            (
+                COUNT,
+                "n > 4 && n <= 10",
+                "n > 4 && n < 10",
+                "for input in [4] {\n        assert_eq!(app::f(input), 2);\n    }",
+            ),
+        ],
+        "weakly_exposed",
+    )
+}
+
+/// The other half of #21176: an input at the changed condition's own boundary
+/// keeps the credit, and so does the value an equality used to name.
+#[test]
+fn an_input_at_the_changed_operand_boundary_stays_exposed() -> Result<(), String> {
+    expect_class(
+        &[
+            (
+                LETTER_AND_COUNT,
+                "c == 'a' && n >= 5",
+                "c == 'a' && n > 5",
+                "assert_eq!(app::f('a', 5), 2);",
+            ),
+            (
+                TWO_LETTERS,
+                "c == 'a' && d == 'c'",
+                "c == 'a' && d == 'b'",
+                "assert_eq!(app::f('a', 'c'), 2);",
+            ),
+            (
+                COUNT,
+                "n > 4 && n <= 10",
+                "n > 4 && n < 10",
+                "for input in [10] {\n        assert_eq!(app::f(input), 2);\n    }",
+            ),
+        ],
+        "exposed",
+    )
+}

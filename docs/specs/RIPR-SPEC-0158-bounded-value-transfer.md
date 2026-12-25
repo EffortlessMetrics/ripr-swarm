@@ -253,6 +253,12 @@ exercised boundary from a missing one.
   literal (`"\x41"`), or a second literal equal in value to the first (`5`
   and `05`) keeps no reading.
   A `//` line comment ends the scanned text.
+  A test input that equals a literal of the predicate counts only for the
+  operands the edit changed (#21176): after `c == 'a' && n >= 5` becomes
+  `c == 'a' && n > 5`, the input `'a'` is no boundary input and `5` is. Where
+  one equality replaced another, the old value counts too. The whole
+  predicate's literals still count when the pre-edit text is unknown, when
+  the number of operands differs, or when no changed operand spells a literal.
   A balanced predicate with no top-level connective and no block comment is
   read whole, as before. A
   single-comparison compound is newly readable, so a test input at that
