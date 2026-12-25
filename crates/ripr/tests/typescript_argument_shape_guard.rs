@@ -577,12 +577,21 @@ fn a_table_some_row_or_call_may_enter_keeps_credit() -> Result<(), String> {
             ),
         ),
         (
-            "a registration with a third argument is not read",
-            each(quiet, ROW_BODY).replace("\n});", "\n}, 500);"),
+            "one row of a registration with a third argument passes vip",
+            each("  [5, false, \"base5\"],\n  [6, true, \"vip\"],", ROW_BODY)
+                .replace("\n});", "\n}, 500);"),
         ),
     ] {
         assert_eq!(tier_class(&test)?, "exposed", "{name}");
     }
+    // #20696: the table reader refuses a third argument, but each exact
+    // assertion still shows a row that leaves the changed arm.
+    let timed = each(quiet, ROW_BODY).replace("\n});", "\n}, 500);");
+    assert_eq!(
+        tier_class(&timed)?,
+        "infection_unknown",
+        "no row passes vip"
+    );
     Ok(())
 }
 

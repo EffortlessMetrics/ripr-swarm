@@ -440,8 +440,5 @@ fn erased_types_and_the_older_cut_methods_evaluate_like_javascript() {
         None
     );
     // A negative count cuts everything, so no input separates the two.
-    assert_eq!(
-        agree("s.substr(1, -1)", "\"\"", &["s"], &["\"foo\""]),
-        None
-    );
+    assert_eq!(agree("s.substr(1, -1)", "\"\"", &["s"], &["\"foo\""]), None);
 }

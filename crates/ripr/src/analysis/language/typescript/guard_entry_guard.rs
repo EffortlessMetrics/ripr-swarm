@@ -44,6 +44,15 @@ impl GuardCondition {
         }
     }
 
+    /// The condition an arm of an expression (`cond ? a : b`) needs.
+    pub(super) fn expression_arm(text: String, want: bool) -> Self {
+        Self {
+            text,
+            want,
+            ..Self::default()
+        }
+    }
+
     /// Replace the text with one that names only parameters and literals.
     /// It no longer reads what the statements before the guard bind.
     pub(crate) fn write_out(&mut self, text: String) {

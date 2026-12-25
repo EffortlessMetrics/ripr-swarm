@@ -104,7 +104,7 @@ fn an_input_that_reaches_the_changed_lower_arm_keeps_exposed() -> Result<(), Str
 fn a_ternary_changed_on_the_arm_no_input_selects_withdraws_exposed() -> Result<(), String> {
     let test = "import { rank } from \"../src/owner\";\ntest(\"rank\", () => {\n  expect(rank(90)).toBe(\"gold\");\n});\n";
     let finding = finding_for("rank-unexercised", RANK, RANK_OLD, test)?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(finding.class, ExposureClass::ReachableUnrevealed);
     let test = "import { rank } from \"../src/owner\";\ntest(\"rank\", () => {\n  expect(rank(90)).toBe(\"gold\");\n  expect(rank(89)).toBe(\"silver\");\n});\n";
     let finding = finding_for("rank-exercised", RANK, RANK_OLD, test)?;
     assert_eq!(finding.class, ExposureClass::Exposed);

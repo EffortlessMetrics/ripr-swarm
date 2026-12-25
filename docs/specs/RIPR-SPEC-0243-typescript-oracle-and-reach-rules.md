@@ -5395,6 +5395,18 @@ keys); do not take the next number.
   and `nested_methods_and_comments_inside_conditions`) pin the reader, and
   `bracket_calls_and_loaders_keep_exposed` is the production-path negative
   for bracket-indexed calls and `jest.requireActual(..)` chains.
+- #20697, #20696, #20695 (exact assertions that never see the edit):
+  `crates/ripr/tests/typescript_untaken_expression_arm.rs`. An edit wholly
+  inside one arm of `cond ? a : b`, `cond && a` or `cond || a`, under the same
+  condition before and after, runs only when that condition holds; the #8569
+  literal reader decides whether every related call leaves it unmet. A
+  rebound or defaulted parameter, an arm in a function nested in the owner, a
+  changed condition and `??` keep the ladder verdict. A changed `return` that
+  some call enters is not `exposed` when every strong assertion observes a
+  whole owner call that provably does not enter it, or only a collapsing
+  projection; one strong assertion that cannot be tied to a literal call keeps
+  the verdict. A literal inline snapshot of a collapsing projection
+  (`f(0).length`) is judged as `toBe` on it is (#18185).
 - #8569: the same rule reads a guard on a property destructured from an
   options-object parameter (`{ preserveOrder = true } = {}`) against the
   object-literal argument of every related test call: an omitted key or an
@@ -5719,7 +5731,7 @@ keys); do not take the next number.
   `a_source_that_starts_after_the_owner_line_or_binds_undefined_is_refused`,
   `a_bigint_return_is_not_a_readable_scalar`,
   `an_unreadable_expected_side_keeps_the_verdict` and
-  `a_lookup_that_is_not_all_distinct_literals_keeps_exposed`.
+  `a_lookup_that_is_not_all_distinct_literals_is_judged_by_its_input`.
 - #15393: an edit that changes only one default parameter value of the owner
   (on a one-line signature or its own parameter line) is not observed when
   every call of every direct, aliased or barrel-followed related test passes

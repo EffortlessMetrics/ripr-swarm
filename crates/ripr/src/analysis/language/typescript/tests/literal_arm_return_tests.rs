@@ -908,9 +908,11 @@ fn an_unreadable_expected_side_keeps_the_verdict() -> Result<(), String> {
 }
 
 /// A duplicated old literal or a computed return elsewhere means another
-/// statement can yield the expected value: the rule does not apply.
+/// statement can yield the expected value: the unpinned-arm rule does not
+/// apply. The input still leaves the changed arm, so `dir(2)` returns `'two'`
+/// on both versions and earns nothing (#20696).
 #[test]
-fn a_lookup_that_is_not_all_distinct_literals_keeps_exposed() -> Result<(), String> {
+fn a_lookup_that_is_not_all_distinct_literals_is_judged_by_its_input() -> Result<(), String> {
     for (label, source) in [
         (
             "arm-duplicate",
@@ -931,9 +933,31 @@ fn a_lookup_that_is_not_all_distinct_literals_keeps_exposed() -> Result<(), Stri
         )?;
         assert_eq!(
             finding.class,
-            ExposureClass::Exposed,
+            ExposureClass::InfectionUnknown,
             "{label}: {:?}",
             finding.missing
+        );
+        assert!(
+            !finding
+                .missing
+                .iter()
+                .any(|line| line.contains("expect other arms' results")),
+            "{label}: {:?}",
+            finding.missing
+        );
+        let entering = finding_at(
+            label,
+            &source,
+            4,
+            "      return 'one';",
+            "      return 'uno';",
+            &vitest("    expect(dir(1)).toBe('one');\n"),
+        )?;
+        assert_eq!(
+            entering.class,
+            ExposureClass::Exposed,
+            "{label} entering: {:?}",
+            entering.missing
         );
     }
     Ok(())
@@ -942,7 +966,8 @@ fn a_lookup_that_is_not_all_distinct_literals_keeps_exposed() -> Result<(), Stri
 /// #15306 residual: a catch binding `undefined` no longer turns the rule off
 /// for the whole owner. With the binding only read inside its catch, the
 /// input-2 assertion earns no credit for the changed `n === 1` arm; a
-/// `return undefined` inside the catch still keeps the existing verdict.
+/// `return undefined` inside the catch still turns it off, and the input is
+/// then judged on its own (#20696).
 #[test]
 fn a_catch_bound_undefined_withholds_only_inside_its_clause() -> Result<(), String> {
     let base = CAUGHT_THEN_ARMS.replace("'uno'", "'one'");
@@ -973,6 +998,14 @@ fn a_catch_bound_undefined_withholds_only_inside_its_clause() -> Result<(), Stri
         "    return 'uno';",
         &test,
     )?;
-    assert_eq!(inside.class, ExposureClass::Exposed);
+    assert_eq!(inside.class, ExposureClass::InfectionUnknown);
+    assert!(
+        inside
+            .missing
+            .iter()
+            .any(|line| line.contains("runs only when")),
+        "{:?}",
+        inside.missing
+    );
     Ok(())
 }
