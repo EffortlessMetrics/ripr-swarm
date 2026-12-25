@@ -24,7 +24,7 @@
 //! directory such as `fixtures`, a symlink) is outside every reading, this
 //! one included. A macro defined in another file that rewrites the arguments
 //! of a call spelled inside its invocation, or that declares an item
-//! shadowing a `let`, is not seen either.
+//! shadowing a `let` or a parameter, is not seen either.
 
 use super::super::rust_index::{FileFactsView, FunctionSummary, RustIndex};
 use crate::domain::{Probe, ProbeFamily};
@@ -330,6 +330,9 @@ fn calls_agree(
     {
         return None;
     }
+    // An owner whose own names may shadow its parameters keeps the reading of
+    // calls that spell their literals in place, and no other.
+    let reads_lets = !holds_other_names(&owner.body);
     let mut definitions = 0usize;
     let mut boundary_calls = 0usize;
     for (path, file) in index.files().iter() {
@@ -383,12 +386,11 @@ fn calls_agree(
             if arguments.len() != parameters.len() {
                 return None;
             }
-            let bound = let_bound_arguments(&file, source, start, arguments);
-            // A value read through a `let` counts only for an owner whose
-            // own names cannot shadow its parameters.
-            if bound != arguments && holds_other_names(&owner.body) {
-                return None;
-            }
+            let bound = if reads_lets {
+                let_bound_arguments(&file, source, start, arguments)
+            } else {
+                arguments.iter().map(|text| (*text).to_string()).collect()
+            };
             let arguments: Vec<&str> = bound.iter().map(|argument| argument.trim()).collect();
             if old.holds(&parameters, &arguments, largest)?
                 != new.holds(&parameters, &arguments, largest)?

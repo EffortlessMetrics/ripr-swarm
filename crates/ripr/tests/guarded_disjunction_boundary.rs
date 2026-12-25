@@ -135,6 +135,8 @@ const IMPORT_BELOW_OWNER: &str = "mod m {\n    pub const flag: bool = true;\n}\n
 
 const FALSE_BELOW_OWNER: &str = "pub fn cut(price: u32, flag: bool) -> u32 {\n    if COND {\n        return 1;\n    } else {\n        return 2;\n    }\n    #[allow(non_upper_case_globals)]\n    const flag: bool = false;\n}\n";
 
+const UNRELATED_PARAMETER_OWNER: &str = "pub fn cut(price: u32, flag: bool, other: u32) -> u32 {\n    if COND {\n        return 1;\n    }\n    const EXTRA: u32 = 2;\n    let _ = other;\n    EXTRA\n}\n";
+
 /// `(owner, old condition, new condition, test body)`.
 type Case = (&'static str, &'static str, &'static str, &'static str);
 
@@ -185,6 +187,13 @@ fn a_boundary_call_another_operand_decides_is_not_exposed() -> Result<(), String
                 "flag || price > 100",
                 "flag || price >= 100",
                 "assert_eq!(app::cut(100, true), 1);\n    assert_eq!(app::cut(99, false), 2);",
+            ),
+            // A name in a position the condition does not use changes nothing.
+            (
+                UNRELATED_PARAMETER_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "let other = 5;\n    assert_eq!(app::cut(100, true, other), 1);",
             ),
         ],
         "infection_unknown",

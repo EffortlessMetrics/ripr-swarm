@@ -1182,8 +1182,8 @@ below. Then:
   exclusion, an ignored directory such as `tests/fixtures/`, a symlink, a
   path outside the packages) is not seen, nor is a macro defined in another
   file that rewrites the arguments of a call spelled inside its invocation
-  or declares an item shadowing a `let`, and a second hunk that changes the
-  same function is judged by its own finding;
+  or declares an item shadowing a `let` or a parameter, and a second hunk that
+  changes the same function is judged by its own finding;
 - an edit that changes a guard beside the comparison (`!flag && price > 100`
   to `flag && price >= 100`, #20206) is read by the same rule for operands
   all joined by `||` or all joined by `&&`. The whole old and the whole new
