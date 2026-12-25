@@ -26,6 +26,8 @@ pub(super) struct FileFacts {
     /// Names assigned, updated, deleted from, or changed through a method;
     /// the root object of a written member counts.
     pub(super) written: BTreeSet<String>,
+    /// The part of `written` that is more than `name = value`.
+    pub(super) mutated: BTreeSet<String>,
     /// `var` names, visible beyond their block.
     pub(super) hoisted: BTreeSet<String>,
     pub(super) exported: BTreeSet<String>,
@@ -60,7 +62,7 @@ impl FileFacts {
 
     fn only_reads_through(&self, name: &str, depth: usize) -> bool {
         depth < 4
-            && !self.written.contains(name)
+            && !self.mutated.contains(name)
             && self.references.get(name).copied().unwrap_or(0)
                 == self.reads.get(name).copied().unwrap_or(0)
             && self
@@ -98,6 +100,7 @@ impl FileFacts {
             match expression {
                 Expression::Identifier(name) => {
                     self.written.insert(name.name.to_string());
+                    self.mutated.insert(name.name.to_string());
                     return;
                 }
                 other => match other.as_member_expression() {
@@ -132,8 +135,41 @@ fn dotted(expression: &Expression<'_>) -> Option<String> {
     }
 }
 
+/// How often `statements` give the variable `name` another value.
+pub(super) fn assignments(statements: &[Statement<'_>], name: &str) -> usize {
+    struct Assignments<'n> {
+        name: &'n str,
+        found: usize,
+        in_target: usize,
+    }
+    impl<'a> Visit<'a> for Assignments<'_> {
+        fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
+            self.found += usize::from(self.in_target > 0 && name.name == self.name);
+        }
+        fn visit_assignment_target(&mut self, target: &AssignmentTarget<'a>) {
+            self.in_target += 1;
+            walk::walk_assignment_target(self, target);
+            self.in_target -= 1;
+        }
+        fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+            self.in_target += 1;
+            walk::walk_simple_assignment_target(self, target);
+            self.in_target -= 1;
+        }
+    }
+    let mut assignments = Assignments {
+        name,
+        found: 0,
+        in_target: 0,
+    };
+    for statement in statements {
+        assignments.visit_statement(statement);
+    }
+    assignments.found
+}
+
 /// Whether `expression` ends a chain that starts with `expect(..)`.
-fn is_matcher(mut expression: &Expression<'_>) -> bool {
+pub(super) fn is_matcher(mut expression: &Expression<'_>) -> bool {
     loop {
         match expression {
             Expression::CallExpression(call) => {
@@ -152,6 +188,7 @@ impl<'a> Visit<'a> for FileFacts {
         *self.references.entry(name.name.to_string()).or_default() += 1;
         if self.in_target > 0 {
             self.written.insert(name.name.to_string());
+            self.mutated.insert(name.name.to_string());
         }
     }
 
@@ -160,6 +197,10 @@ impl<'a> Visit<'a> for FileFacts {
     }
 
     fn visit_assignment_target(&mut self, target: &AssignmentTarget<'a>) {
+        if let AssignmentTarget::AssignmentTargetIdentifier(name) = target {
+            self.written.insert(name.name.to_string());
+            return;
+        }
         self.in_target += 1;
         walk::walk_assignment_target(self, target);
         self.in_target -= 1;
@@ -243,6 +284,7 @@ impl<'a> Visit<'a> for FileFacts {
             && dotted(&call.callee).as_deref() == Some("Object.assign")
         {
             self.written.insert(changed.name.to_string());
+            self.mutated.insert(changed.name.to_string());
         }
         walk::walk_call_expression(self, call);
     }

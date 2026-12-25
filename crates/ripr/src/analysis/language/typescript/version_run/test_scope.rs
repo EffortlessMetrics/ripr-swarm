@@ -202,8 +202,18 @@ impl<'a> TestFile<'a> {
             .then_some(())
     }
 
-    fn names(&self, statements: &'a [Statement<'a>]) -> Vec<(&'a str, Binding<'a>)> {
-        steady_names(statements, &self.facts)
+    /// The names `statements` declare, as the code at `at` finds them.
+    fn names(&self, statements: &'a [Statement<'a>], at: u32) -> Vec<(&'a str, Binding<'a>)> {
+        let mut names = declared_names(statements);
+        for (name, binding) in &mut names {
+            if self.facts.mutated.contains(*name) || self.facts.hoisted.contains(*name) {
+                *binding = Binding::Unread;
+            } else if self.facts.written.contains(*name) && !is_const(statements, name) {
+                *binding =
+                    last_value(statements, name, at).map_or(Binding::Unread, Binding::Pending);
+            }
+        }
+        names
     }
 
     /// Follows the statement that holds `at`, adding each scope it opens.
@@ -214,7 +224,7 @@ impl<'a> TestFile<'a> {
         at: u32,
         scopes: &mut Scopes<'a>,
     ) -> Option<()> {
-        scopes.push(Scope::Names(self.names(statements)));
+        scopes.push(Scope::Names(self.names(statements, at)));
         for statement in statements {
             if holds(statement.span(), at) {
                 return self.enter_statement(statement, at, scopes);
@@ -491,6 +501,72 @@ fn table_of<'a>(callee: &'a Expression<'a>) -> Option<(&'a Expression<'a>, RowKi
         }
         _ => None,
     }
+}
+
+/// Whether `statements` declare `name` with `const`.
+fn is_const(statements: &[Statement<'_>], name: &str) -> bool {
+    statements.iter().any(|statement| {
+        matches!(statement, Statement::VariableDeclaration(declaration)
+        if declaration.kind.is_const()
+            && declaration.declarations.iter().any(|declarator| {
+                let names = declarator.id.get_binding_identifiers();
+                names.iter().any(|known| known.name == name)
+            }))
+    })
+}
+
+/// What the `let` variable `name` holds at the assertion at `at`: its
+/// initializer, or the last `name = value;` before the assertion. `None` when
+/// anything else in `statements` writes to it, or when the code at `at` may
+/// run later than where it stands.
+fn last_value<'a>(
+    statements: &'a [Statement<'a>],
+    name: &str,
+    at: u32,
+) -> Option<&'a Expression<'a>> {
+    let place = statements.iter().position(|one| holds(one.span(), at))?;
+    let Statement::ExpressionStatement(assertion) = statements.get(place)? else {
+        return None;
+    };
+    let assertion = match &assertion.expression {
+        Expression::AwaitExpression(awaited) => &awaited.argument,
+        other => other,
+    };
+    let Expression::CallExpression(matcher) = assertion else {
+        return None;
+    };
+    if !facts::is_matcher(&matcher.callee) {
+        return None;
+    }
+    let mut value = None;
+    let mut read = 0;
+    for (index, statement) in statements.iter().enumerate() {
+        match statement {
+            Statement::VariableDeclaration(declaration) if index < place => {
+                for declarator in &declaration.declarations {
+                    if let BindingPattern::BindingIdentifier(known) = &declarator.id
+                        && known.name == name
+                    {
+                        value = declarator.init.as_ref();
+                    }
+                }
+            }
+            Statement::ExpressionStatement(only) => {
+                if let Expression::AssignmentExpression(assignment) = &only.expression
+                    && assignment.operator == AssignmentOperator::Assign
+                    && let AssignmentTarget::AssignmentTargetIdentifier(known) = &assignment.left
+                    && known.name == name
+                {
+                    read += 1;
+                    if index < place {
+                        value = Some(&assignment.right);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    (read == facts::assignments(statements, name)).then_some(value?)
 }
 
 fn holds(span: oxc_span::Span, at: u32) -> bool {

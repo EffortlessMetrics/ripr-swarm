@@ -85,8 +85,8 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
         let test = candidate.test;
         for assertion in &test.assertions {
             // Any other strong kind (a mock call, a rejection) is not a
-            // returned value or a callback's error. A weaker assertion can still fail on one version alone,
-            // so it is read as well.
+            // returned value or a callback's error. A weaker assertion can
+            // still fail on one version alone, so it is read as well.
             if assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
                 && !matches!(
                     assertion.oracle_kind,
@@ -115,6 +115,12 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
                 text: assertion.observed_expression.clone()?,
                 start: assertion.observed_start,
                 by_content: CONTENT_MATCHERS.contains(&assertion.matcher.as_str()),
+                expected: (assertion.matcher == "toBe")
+                    .then(|| {
+                        let written = assertion.expected_value_or_variant.clone();
+                        written.or_else(|| assertion.dynamic_expected_text.clone())
+                    })
+                    .flatten(),
                 throws,
             };
             match files.iter_mut().find(|file| file.path == test.file) {

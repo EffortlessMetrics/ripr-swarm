@@ -27,6 +27,7 @@ use std::ops::Range;
 use values::{Value, text, whole};
 
 mod builtins;
+mod collections;
 mod facts;
 mod interpreter;
 mod modules;
@@ -59,8 +60,36 @@ pub(super) struct Observed {
     /// stands nowhere in the file.
     pub(super) start: Option<u32>,
     pub(super) by_content: bool,
+    /// What `toBe` compares with. An array or an object is then alike on both
+    /// versions when it is this very one on both, or on neither.
+    pub(super) expected: Option<String>,
     /// The matcher runs the observed callback and looks at what it throws.
     pub(super) throws: bool,
+}
+
+impl Observed {
+    /// Whether the matcher sees the same in what the two versions gave.
+    fn agree<'v>(&self, before: &[Value<'v>], after: &[Value<'v>]) -> bool {
+        before.len() == after.len()
+            && before.iter().zip(after).all(|(before, after)| {
+                if self.by_content {
+                    before.same_content(after)
+                } else {
+                    before.same(after) && !before.has_identity()
+                }
+            })
+    }
+
+    /// The question `toBe` asks, for values that only have an identity.
+    fn very_one<'v>(&self, before: &[Value<'v>], after: &[Value<'v>]) -> Option<Self> {
+        let expected = self.expected.as_ref()?;
+        let known = before.iter().chain(after).all(Value::has_identity);
+        known.then(|| Self {
+            text: format!("Object.is(({}), ({expected}))", self.text),
+            expected: None,
+            ..*self
+        })
+    }
 }
 
 /// The assertions of one test file.
@@ -132,14 +161,12 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
             for observed in &file.observed {
                 let before = test.values(observed, &mut old, allocator)?;
                 let after = test.values(observed, &mut new, allocator)?;
-                let alike = before.len() == after.len()
-                    && before.iter().zip(&after).all(|(before, after)| {
-                        if observed.by_content {
-                            before.same_content(after)
-                        } else {
-                            before.same(after) && !before.has_identity()
-                        }
-                    });
+                let mut alike = observed.agree(&before, &after);
+                if let (false, Some(very)) = (alike, observed.very_one(&before, &after)) {
+                    let before = test.values(&very, &mut old, allocator)?;
+                    let after = test.values(&very, &mut new, allocator)?;
+                    alike = very.agree(&before, &after);
+                }
                 if !alike {
                     return None;
                 }
@@ -269,64 +296,42 @@ fn steady_names<'a>(
 fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<Option<Example>> {
     const TESTED_CALLS: usize = 40;
     const PROBES: usize = 1_500;
-    let mut tested: Vec<Vec<Value<'a>>> = Vec::new();
-    for call in &new.run.owner_calls {
-        let known = tested.iter().any(|known| {
-            known.len() == call.len() && known.iter().zip(call).all(|(a, b)| a.same(b))
+    // Each version gets the arguments its own run made: a callback knows the
+    // names around it by their place in that run.
+    if old.run.owner_calls.len() != new.run.owner_calls.len() {
+        return None;
+    }
+    let mut tested: Vec<(&[Value<'a>], &[Value<'a>])> = Vec::new();
+    for (before, after) in old.run.owner_calls.iter().zip(&new.run.owner_calls) {
+        let known = tested.iter().any(|(_, known)| {
+            known.len() == after.len() && known.iter().zip(after).all(|(a, b)| a.same(b))
         });
-        if !known && tested.len() < TESTED_CALLS {
-            tested.push(call.clone());
+        let alike =
+            before.len() == after.len() && before.iter().zip(after).all(|(a, b)| a.same_input(b));
+        if alike && !known && tested.len() < TESTED_CALLS {
+            tested.push((before, after));
         }
     }
     let hints = old.literals.joined(&new.literals);
-    // One argument of each tested call moved at a time, then two.
-    let mut single: Vec<Vec<Value<'a>>> = Vec::new();
-    let mut double: Vec<Vec<Value<'a>>> = Vec::new();
-    for call in &tested {
-        let axes: Vec<Vec<Value<'a>>> = call
-            .iter()
-            .enumerate()
-            .map(|(at, value)| {
-                let mut axis = near(value, &hints);
-                axis.extend(sharing_a_name(value, call, at));
-                if takes_any_type(&new.owner, at) {
-                    axis.extend(other_types(value));
-                }
-                axis
-            })
-            .collect();
-        if old.literals.fallback || new.literals.fallback {
-            single.extend(without_a_value(&call));
-        }
-        for (at, axis) in axes.iter().enumerate() {
-            for value in axis {
-                let mut input = call.clone();
-                *input.get_mut(at)? = value.clone();
-                single.push(input);
-            }
-        }
-        for (at, axis) in axes.iter().enumerate() {
-            for (other, second) in axes.iter().enumerate().skip(at + 1) {
-                for value in axis {
-                    for with in second {
-                        if double.len() < PROBES {
-                            let mut input = call.clone();
-                            *input.get_mut(at)? = value.clone();
-                            *input.get_mut(other)? = with.clone();
-                            double.push(input);
-                        }
-                    }
-                }
-            }
+    let missing = old.literals.fallback || new.literals.fallback;
+    let mut single = Vec::new();
+    let mut double = Vec::new();
+    for (before, after) in tested {
+        let (one, two) = inputs_near(before, &hints, &new.owner, missing, PROBES)?;
+        let (other_one, other_two) = inputs_near(after, &hints, &new.owner, missing, PROBES)?;
+        single.push(one.into_iter().zip(other_one));
+        if double.len() < PROBES {
+            double.extend(two.into_iter().zip(other_two));
         }
     }
+    let single = in_turns(single);
     old.run.start_probes();
     new.run.start_probes();
     let mut unwritten = false;
-    for input in single.into_iter().chain(double).take(PROBES) {
+    for (old_input, input) in single.into_iter().chain(double).take(PROBES) {
         let (before, after) = (old.owner.clone(), new.owner.clone());
         let (Some(before), Some(after)) = (
-            old.run.outcome(&before, input.clone()),
+            old.run.outcome(&before, old_input),
             new.run.outcome(&after, input.clone()),
         ) else {
             continue;
@@ -351,6 +356,73 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
         unwritten = true;
     }
     unwritten.then_some(None)
+}
+
+/// The first of each list, then the second of each, and so on: one tested
+/// call with many inputs near it does not use up the budget of the rest.
+fn in_turns<T>(mut lists: Vec<impl Iterator<Item = T>>) -> Vec<T> {
+    let mut all = Vec::new();
+    loop {
+        let before = all.len();
+        all.extend(lists.iter_mut().filter_map(Iterator::next));
+        if all.len() == before {
+            return all;
+        }
+    }
+}
+
+/// The arguments of one call.
+type Input<'a> = Vec<Value<'a>>;
+
+/// Inputs near `call`: one argument moved at a time, then two, at most
+/// `limit` of these.
+fn inputs_near<'a>(
+    call: &[Value<'a>],
+    hints: &facts::LineLiterals,
+    owner: &Value<'a>,
+    missing: bool,
+    limit: usize,
+) -> Option<(Vec<Input<'a>>, Vec<Input<'a>>)> {
+    let axes: Vec<Vec<Value<'a>>> = call
+        .iter()
+        .enumerate()
+        .map(|(at, value)| {
+            let mut axis = near(value, hints);
+            axis.extend(sharing_a_name(value, call, at));
+            if takes_any_type(owner, at) {
+                axis.extend(other_types(value));
+                axis.extend(hints.words.iter().filter_map(|word| builtins::tagged(word)));
+            }
+            axis
+        })
+        .collect();
+    let mut single: Vec<Input<'a>> = Vec::new();
+    let mut double: Vec<Input<'a>> = Vec::new();
+    if missing {
+        single.extend(without_a_value(call));
+    }
+    for (at, axis) in axes.iter().enumerate() {
+        for value in axis {
+            let mut input = call.to_vec();
+            *input.get_mut(at)? = value.clone();
+            single.push(input);
+        }
+    }
+    for (at, axis) in axes.iter().enumerate() {
+        for (other, second) in axes.iter().enumerate().skip(at + 1) {
+            for value in axis {
+                for with in second {
+                    if double.len() < limit {
+                        let mut input = call.to_vec();
+                        *input.get_mut(at)? = value.clone();
+                        *input.get_mut(other)? = with.clone();
+                        double.push(input);
+                    }
+                }
+            }
+        }
+    }
+    Some((single, double))
 }
 
 /// Whether the owner declares its parameter `at` as `unknown` or `any`.
@@ -558,9 +630,10 @@ fn near<'a>(value: &Value<'a>, hints: &facts::LineLiterals) -> Vec<Value<'a>> {
             axis
         }
         Value::Obj(members) => {
-            let mut axis = vec![Value::Obj(std::rc::Rc::new(
-                members.iter().rev().cloned().collect(),
-            ))];
+            let mut axis = vec![
+                Value::Obj(std::rc::Rc::new(members.iter().rev().cloned().collect())),
+                Value::Obj(std::rc::Rc::new(Vec::new())),
+            ];
             // A member the code names and the tested object lacks.
             for name in &hints.names {
                 if !members.iter().any(|(known, _)| known == name) {

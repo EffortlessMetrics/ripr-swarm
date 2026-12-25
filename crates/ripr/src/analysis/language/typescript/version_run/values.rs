@@ -2,6 +2,7 @@
 //! JavaScript applies to them. A conversion that would need more than a
 //! primitive gives `None`, and the reader stops there.
 
+use super::collections::Collection;
 use super::pattern::Pattern;
 use std::cmp::Ordering;
 use std::rc::Rc;
@@ -14,6 +15,9 @@ pub(super) struct Func<'a> {
     /// `(x) => x + 1`: the body is the returned expression.
     pub(super) expression: bool,
     pub(super) is_async: bool,
+    pub(super) generator: bool,
+    /// An arrow function sees the `arguments` of the function around it.
+    pub(super) arrow: bool,
     /// The frame the function was written in.
     pub(super) frame: usize,
 }
@@ -28,12 +32,22 @@ pub(super) enum Value<'a> {
     Str(Rc<str>),
     Arr(Rc<Vec<Value<'a>>>),
     Obj(Rc<Vec<(String, Value<'a>)>>),
+    /// A `Map` or a `Set`.
+    Keyed(Rc<Collection<'a>>),
+    /// What `keys()`, `values()` or `entries()` gives, to be run through once.
+    Iterated(Rc<Vec<Value<'a>>>),
+    /// The `arguments` of a call.
+    Args(Rc<Vec<Value<'a>>>),
     Regex(Rc<Pattern>),
     Func(Rc<Func<'a>>),
     /// `Symbol.for("name")`; every call with one name gives the same symbol.
     Symbol(Rc<str>),
     /// A built-in named by its global path: `Math`, `Math.max`, `String`.
     Builtin(&'static str),
+    /// A `bigint`.
+    Big(i128),
+    /// A `Date` with a known time, NaN for an invalid one.
+    Date(f64),
     /// An object of a built-in class, known by its class alone.
     Host(&'static str),
     /// What a call threw: the class and what its constructor was given. It
@@ -47,7 +61,7 @@ pub(super) enum Value<'a> {
 }
 
 /// The built-ins read by name; anything else unbound is not read.
-const BUILTINS: [&str; 61] = [
+const BUILTINS: [&str; 81] = [
     "Math",
     "Math.min",
     "Math.max",
@@ -84,11 +98,31 @@ const BUILTINS: [&str; 61] = [
     "Object.entries",
     "Object.freeze",
     "Object.is",
-    "Object.create",
     "Object.assign",
-    "Object.prototype",
     "Object.prototype.toString",
     "Object.prototype.toString.call",
+    "Object.prototype.hasOwnProperty",
+    "Object.prototype.hasOwnProperty.call",
+    "Object.getPrototypeOf",
+    "Symbol.iterator",
+    "globalThis",
+    "globalThis.Buffer",
+    "globalThis.Buffer.isBuffer",
+    "Buffer",
+    "Buffer.isBuffer",
+    "Array.prototype.slice",
+    "Array.prototype.slice.call",
+    "Object.create",
+    "Symbol.asyncIterator",
+    "Symbol.toStringTag",
+    "Promise.resolve",
+    "BigInt",
+    "Blob",
+    "File",
+    "RangeError",
+    "SyntaxError",
+    "Object.getOwnPropertySymbols",
+    "Object.hasOwn",
     "Date",
     "Error",
     "Function",
@@ -111,20 +145,82 @@ const BUILTINS: [&str; 61] = [
     "decodeURIComponent",
 ];
 
+/// The built-in classes, each with its prototype.
+const CLASSES: [(&str, &str); 19] = [
+    ("Object", "Object.prototype"),
+    ("Array", "Array.prototype"),
+    ("String", "String.prototype"),
+    ("Number", "Number.prototype"),
+    ("Boolean", "Boolean.prototype"),
+    ("Function", "Function.prototype"),
+    ("Date", "Date.prototype"),
+    ("RegExp", "RegExp.prototype"),
+    ("Promise", "Promise.prototype"),
+    ("Map", "Map.prototype"),
+    ("Set", "Set.prototype"),
+    ("WeakMap", "WeakMap.prototype"),
+    ("WeakSet", "WeakSet.prototype"),
+    ("Blob", "Blob.prototype"),
+    ("File", "File.prototype"),
+    ("Error", "Error.prototype"),
+    ("TypeError", "TypeError.prototype"),
+    ("RangeError", "RangeError.prototype"),
+    ("SyntaxError", "SyntaxError.prototype"),
+];
+
 pub(super) fn builtin(path: &str) -> Option<&'static str> {
-    BUILTINS.into_iter().find(|name| *name == path)
+    BUILTINS
+        .into_iter()
+        .chain(CLASSES.into_iter().map(|(_, prototype)| prototype))
+        .find(|name| *name == path)
 }
+
+/// The prototype of a built-in class.
+pub(super) fn prototype_of(class: &str) -> Option<&'static str> {
+    CLASSES
+        .into_iter()
+        .find_map(|(known, prototype)| (known == class).then_some(prototype))
+}
+
+/// The class a prototype belongs to.
+pub(super) fn class_of(prototype: &str) -> Option<&'static str> {
+    CLASSES
+        .into_iter()
+        .find_map(|(class, known)| (known == prototype).then_some(class))
+}
+
+/// The class a class extends; `None` for `Object`.
+pub(super) fn parent_class(class: &str) -> Option<&'static str> {
+    match class {
+        "Object" => None,
+        "TypeError" | "RangeError" | "SyntaxError" => Some("Error"),
+        "File" => Some("Blob"),
+        _ => Some("Object"),
+    }
+}
+
+/// The time a `Date` made without arguments holds: a number, but not which.
+pub(super) const SOME_TIME: &str = "some time";
 
 /// What the name of a member under a symbol starts with.
 pub(super) const SYMBOL_KEY: &str = "@@";
 
-/// Whether JavaScript lists the members in the order they are held in: a
-/// whole-number name would come first, and a symbol is left out.
-pub(super) fn listed_in_order(members: &[(String, Value<'_>)]) -> bool {
-    members.iter().all(|(name, _)| {
-        let whole_number = !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_digit());
-        !whole_number && !name.starts_with(SYMBOL_KEY)
-    })
+/// The member that marks an object made without a prototype.
+pub(super) const BARE: &str = "@@\u{0}bare";
+
+/// The members in the order JavaScript lists them: whole-number names first,
+/// each lower one before the next, and no symbols.
+pub(super) fn listed<'m, 'a>(members: &'m [(String, Value<'a>)]) -> Vec<&'m (String, Value<'a>)> {
+    let place = |name: &str| {
+        let number = name.parse::<u32>().ok()?;
+        (number.to_string() == name && number != u32::MAX).then_some(number)
+    };
+    let mut listed: Vec<_> = members
+        .iter()
+        .filter(|(name, _)| !name.starts_with(SYMBOL_KEY))
+        .collect();
+    listed.sort_by_key(|(name, _)| place(name).map_or((1, 0), |place| (0, place)));
+    listed
 }
 
 /// The longest string the reader builds.
@@ -148,12 +244,45 @@ impl<'a> Value<'a> {
         }
     }
 
+    /// What a `for (.. of ..)` or a `...` of the value runs through.
+    pub(super) fn iterated(&self) -> Option<Vec<Value<'a>>> {
+        match self {
+            Value::Arr(items) | Value::Args(items) => {
+                Some(items.iter().cloned().map(Value::filled).collect())
+            }
+            // One that a name still holds could be run through again, and
+            // would then be empty.
+            Value::Iterated(items) if Rc::strong_count(items) == 1 => Some(items.to_vec()),
+            Value::Keyed(collection) => Some(collection.items()),
+            Value::Str(letters) => letters
+                .chars()
+                .map(|letter| text(letter.to_string()))
+                .collect(),
+            _ => None,
+        }
+    }
+
+    /// Which kind of container the value is; two kinds are never the same
+    /// object.
+    fn container(&self) -> Option<u8> {
+        match self {
+            Value::Arr(_) => Some(0),
+            Value::Obj(_) => Some(1),
+            Value::Keyed(_) => Some(2),
+            Value::Args(_) => Some(3),
+            Value::Func(_) => Some(4),
+            Value::Regex(_) => Some(5),
+            _ => None,
+        }
+    }
+
     pub(super) fn truthy(&self) -> bool {
         match self {
             Value::Undefined | Value::Null => false,
             Value::Bool(flag) => *flag,
             Value::Num(number) => *number != 0.0 && !number.is_nan(),
             Value::Str(text) => !text.is_empty(),
+            Value::Big(number) => *number != 0,
             _ => true,
         }
     }
@@ -172,6 +301,7 @@ impl<'a> Value<'a> {
                 | Value::Num(_)
                 | Value::Str(_)
                 | Value::Symbol(_)
+                | Value::Big(_)
                 | Value::Thrown(_)
         )
     }
@@ -183,8 +313,12 @@ impl<'a> Value<'a> {
             Value::Num(_) => "number",
             Value::Str(_) => "string",
             Value::Symbol(_) => "symbol",
+            Value::Big(_) => "bigint",
+            Value::Host(SOME_TIME) => "number",
             Value::Func(_) => "function",
-            Value::Builtin(name) if !matches!(*name, "Math" | "JSON" | "Object.prototype") => {
+            Value::Builtin(name)
+                if !matches!(*name, "Math" | "JSON" | "globalThis") && class_of(name).is_none() =>
+            {
                 "function"
             }
             _ => "object",
@@ -211,6 +345,7 @@ impl<'a> Value<'a> {
             Value::Bool(flag) => flag.to_string(),
             Value::Num(number) => number_text(*number)?,
             Value::Str(text) => text.to_string(),
+            Value::Big(number) => number.to_string(),
             Value::Arr(items) => {
                 let parts: Option<Vec<String>> = items
                     .iter()
@@ -237,6 +372,7 @@ impl<'a> Value<'a> {
         Some(match self {
             Value::Undefined => f64::NAN,
             Value::Null => 0.0,
+            Value::Big(number) if number.unsigned_abs() < 1 << 53 => *number as f64,
             Value::Bool(flag) => f64::from(u8::from(*flag)),
             Value::Num(number) => *number,
             Value::Str(text) => {
@@ -277,7 +413,7 @@ impl<'a> Value<'a> {
                 (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits()
             }
             (Value::Str(a), Value::Str(b)) | (Value::Symbol(a), Value::Symbol(b)) => a == b,
-            (Value::Arr(a), Value::Arr(b)) => {
+            (Value::Arr(a), Value::Arr(b)) | (Value::Args(a), Value::Args(b)) => {
                 a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| a.same(b))
             }
             (Value::Obj(a), Value::Obj(b)) => {
@@ -291,8 +427,21 @@ impl<'a> Value<'a> {
                     && a.1.len() == b.1.len()
                     && a.1.iter().zip(&b.1).all(|(a, b)| a.same_content(b))
             }
+            (Value::Keyed(a), Value::Keyed(b)) => {
+                let (left, right) = (a.entries(), b.entries());
+                let alike = |((key, value), (other, held)): (&(Self, Self), &(Self, Self))| {
+                    key.same(other) && value.same(held)
+                };
+                a.is_map == b.is_map
+                    && left.len() == right.len()
+                    && left.iter().zip(&right).all(alike)
+            }
             (Value::Promise(a), Value::Promise(b)) => a.same(b),
             (Value::Builtin(a), Value::Builtin(b)) => a == b,
+            (Value::Big(a), Value::Big(b)) => a == b,
+            (Value::Date(a), Value::Date(b)) => {
+                (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits()
+            }
             _ => false,
         }
     }
@@ -301,7 +450,7 @@ impl<'a> Value<'a> {
     /// which an object got its members does not count.
     pub(super) fn same_content(&self, other: &Self) -> bool {
         match (self, other) {
-            (Value::Arr(a), Value::Arr(b)) => {
+            (Value::Arr(a), Value::Arr(b)) | (Value::Args(a), Value::Args(b)) => {
                 a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| a.same_content(b))
             }
             (Value::Obj(a), Value::Obj(b)) => {
@@ -311,7 +460,38 @@ impl<'a> Value<'a> {
                             .any(|(other, b)| name == other && a.same_content(b))
                     })
             }
+            (Value::Keyed(a), Value::Keyed(b)) => {
+                let mut left = b.entries();
+                a.is_map == b.is_map
+                    && a.len() == left.len()
+                    && a.entries().iter().all(|(key, value)| {
+                        let place = left.iter().position(|(other, held)| {
+                            key.same_content(other) && value.same_content(held)
+                        });
+                        place.map(|at| left.remove(at)).is_some()
+                    })
+            }
             (Value::Promise(a), Value::Promise(b)) => a.same_content(b),
+            _ => self.same(other),
+        }
+    }
+
+    /// The same input for each version: a function counts as the same when it
+    /// is written in the same place.
+    pub(super) fn same_input(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Value::Func(a), Value::Func(b)) => a.body.span == b.body.span,
+            (Value::Arr(a), Value::Arr(b)) => {
+                a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| a.same_input(b))
+            }
+            (Value::Obj(a), Value::Obj(b)) => {
+                let alike = |((name, a), (other, b)): (&(String, Self), &(String, Self))| {
+                    name == other && a.same_input(b)
+                };
+                a.len() == b.len() && a.iter().zip(b.iter()).all(alike)
+            }
+            (Value::Regex(a), Value::Regex(b)) => a == b,
+            (Value::Host(a), Value::Host(b)) => a == b,
             _ => self.same(other),
         }
     }
@@ -319,13 +499,33 @@ impl<'a> Value<'a> {
     /// `a === b`; `None` when the identities of the two are not known.
     pub(super) fn strictly_equals(&self, other: &Self) -> Option<bool> {
         Some(match (self, other) {
+            // No array or object is a built-in function or prototype.
+            (a, Value::Builtin(_)) | (Value::Builtin(_), a) if a.container().is_some() => false,
+            (Value::Host(SOME_TIME), _) | (_, Value::Host(SOME_TIME)) => return None,
             (Value::Num(a), Value::Num(b)) => a.partial_cmp(b).is_some_and(Ordering::is_eq),
             // An array or an object is copied only where JavaScript makes
             // a new one.
             (Value::Arr(a), Value::Arr(b)) => Rc::ptr_eq(a, b),
             (Value::Obj(a), Value::Obj(b)) => Rc::ptr_eq(a, b),
-            (Value::Arr(_), Value::Obj(_)) | (Value::Obj(_), Value::Arr(_)) => false,
-            (Value::Builtin(a), Value::Builtin(b)) if a == b => true,
+            (Value::Args(a), Value::Args(b)) => Rc::ptr_eq(a, b),
+            (Value::Keyed(a), Value::Keyed(b)) => Rc::ptr_eq(a, b),
+            (Value::Func(a), Value::Func(b)) if Rc::ptr_eq(a, b) => true,
+            (Value::Regex(a), Value::Regex(b)) if Rc::ptr_eq(a, b) => true,
+            (a, b)
+                if a.container()
+                    .zip(b.container())
+                    .is_some_and(|(a, b)| a != b) =>
+            {
+                false
+            }
+            (Value::Builtin(a), Value::Builtin(b)) => {
+                // `Number.parseInt` is `parseInt`.
+                let last = |path: &'static str| path.rsplit('.').next();
+                if a != b && class_of(a).is_none() && last(a) == last(b) {
+                    return None;
+                }
+                a == b
+            }
             (a, b) if a.has_identity() && b.has_identity() => return None,
             (a, b) => a.same(b),
         })
@@ -355,6 +555,7 @@ impl<'a> Value<'a> {
                 format!("{{ {} }}", members?.join(", "))
             }
             Value::Undefined | Value::Null | Value::Bool(_) | Value::Num(_) => self.to_text()?,
+            Value::Big(number) => format!("{number}n"),
             Value::Thrown(thrown) if !thrown.0.is_empty() => format!("a thrown {}", thrown.0),
             _ => return None,
         })

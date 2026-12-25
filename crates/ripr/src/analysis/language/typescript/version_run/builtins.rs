@@ -2,8 +2,12 @@
 //! reader knows. Each follows JavaScript on the inputs it accepts and gives
 //! `None` for the rest.
 
+use super::collections::Collection;
 use super::interpreter::Run;
-use super::values::{Value, listed_in_order, text, whole};
+use super::values::{
+    BARE, SOME_TIME, SYMBOL_KEY, Value, builtin, class_of, listed, parent_class, prototype_of,
+    text, whole,
+};
 use std::rc::Rc;
 
 /// `Number.MAX_SAFE_INTEGER`.
@@ -542,7 +546,13 @@ pub(super) fn number_method<'a>(number: f64, name: &str, args: &[Value<'a>]) -> 
 }
 
 pub(super) fn builtin_member<'a>(object: &str, name: &str) -> Option<Value<'a>> {
-    let path = super::values::builtin(&format!("{object}.{name}"))?;
+    if let (Some(class), "constructor") = (class_of(object), name) {
+        return Some(Value::Builtin(class));
+    }
+    if name == "name" && prototype_of(object).is_some() {
+        return text(object);
+    }
+    let path = builtin(&format!("{object}.{name}"))?;
     Some(match path {
         "Number.MAX_SAFE_INTEGER" => Value::Num(SAFE_INTEGER),
         "Number.MIN_SAFE_INTEGER" => Value::Num(-SAFE_INTEGER),
@@ -551,20 +561,159 @@ pub(super) fn builtin_member<'a>(object: &str, name: &str) -> Option<Value<'a>> 
         "Number.POSITIVE_INFINITY" => Value::Num(f64::INFINITY),
         "Number.NEGATIVE_INFINITY" => Value::Num(f64::NEG_INFINITY),
         "Number.NaN" => Value::Num(f64::NAN),
+        "Symbol.iterator" | "Symbol.asyncIterator" | "Symbol.toStringTag" => {
+            Value::Symbol(Rc::from(well_known(path)))
+        }
         _ => Value::Builtin(path),
     })
 }
 
+/// The name a symbol every program shares is held under, which no
+/// `Symbol.for` gives.
+fn well_known(path: &str) -> String {
+    format!("\u{0}{path}")
+}
+
+/// An object that says it is of the class `tag`.
+pub(super) fn tagged<'a>(tag: &str) -> Option<Value<'a>> {
+    let key = format!("{SYMBOL_KEY}{}", well_known("Symbol.toStringTag"));
+    Some(Value::Obj(Rc::new(vec![(key, text(tag)?)])))
+}
+
+/// Whether `name` asks for the iterator every array or text brings along.
+pub(super) fn is_iterator_key(name: &str) -> bool {
+    name.strip_prefix(SYMBOL_KEY) == Some(well_known("Symbol.iterator").as_str())
+}
+
+/// Whether the object was made without a prototype.
+pub(super) fn is_bare(members: &[(String, Value<'_>)]) -> bool {
+    members.iter().any(|(name, _)| name == BARE)
+}
+
+/// The built-in class whose prototype `value` has.
+pub(super) fn own_class(value: &Value<'_>) -> Option<&'static str> {
+    Some(match value {
+        Value::Arr(_) => "Array",
+        Value::Obj(_) | Value::Args(_) => "Object",
+        Value::Regex(_) => "RegExp",
+        Value::Func(function) if !function.is_async => "Function",
+        Value::Promise(_) => "Promise",
+        Value::Keyed(collection) => collection.class(),
+        Value::Date(_) => "Date",
+        Value::Num(_) => "Number",
+        Value::Str(_) => "String",
+        Value::Bool(_) => "Boolean",
+        Value::Host(own) if prototype_of(own).is_some() => own,
+        _ => return None,
+    })
+}
+
+/// `new Date(..)`: a known time, or one the clock gave.
+fn date<'a>(args: &[Value<'a>]) -> Option<Value<'a>> {
+    Some(match args {
+        [] => Value::Host("Date"),
+        [Value::Undefined] => Value::Date(f64::NAN),
+        [Value::Num(time)] if time.abs() <= 8.64e15 => Value::Date(time.trunc()),
+        [Value::Num(_)] => Value::Date(f64::NAN),
+        // Most texts follow the rules of the engine.
+        [Value::Str(shown)] => Value::Date(written_time(shown)?),
+        _ => return None,
+    })
+}
+
+/// The time `new Date(text)` reads: `2020-01-02`, the same with a `Z` time,
+/// and NaN for a text without a digit or the name of a month.
+fn written_time(shown: &str) -> Option<f64> {
+    const MONTHS: [&str; 12] = [
+        "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+    ];
+    if !shown.bytes().any(|byte| byte.is_ascii_digit()) {
+        let lower = shown.to_ascii_lowercase();
+        return (!MONTHS.iter().any(|month| lower.contains(month))).then_some(f64::NAN);
+    }
+    let number = |range: std::ops::Range<usize>| {
+        let digits = shown.get(range)?;
+        let plain = digits.bytes().all(|byte| byte.is_ascii_digit());
+        plain.then(|| digits.parse::<i64>().ok()).flatten()
+    };
+    let separated = |at: usize, by: &str| shown.get(at..at + 1) == Some(by);
+    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
+    // Every month has 28 days; the rest is left to the engine.
+    if !separated(4, "-") || !separated(7, "-") || year < 1970 {
+        return None;
+    }
+    if !(1..=12).contains(&month) || !(1..=28).contains(&day) {
+        return None;
+    }
+    let time = match shown.len() {
+        10 => 0,
+        20 | 24 if separated(10, "T") && shown.ends_with('Z') => {
+            let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
+            let milli = match shown.len() {
+                24 if separated(19, ".") => number(20..23)?,
+                20 => 0,
+                _ => return None,
+            };
+            let valid = hour < 24 && minute < 60 && second < 60;
+            if !valid || !separated(13, ":") || !separated(16, ":") {
+                return None;
+            }
+            ((hour * 60 + minute) * 60 + second) * 1_000 + milli
+        }
+        _ => return None,
+    };
+    // Days since 1970, counted in years that start in March.
+    let (year, month) = if month > 2 {
+        (year, month - 3)
+    } else {
+        (year - 1, month + 9)
+    };
+    let days = 365 * year + year / 4 - year / 100 + year / 400 + (153 * month + 2) / 5 + day;
+    Some(((days - 719_469) * 86_400_000 + time) as f64)
+}
+
+/// A method of a `Date` whose time is `time`, `None` when the clock gave it.
+pub(super) fn date_method<'a>(
+    time: Option<f64>,
+    name: &str,
+    args: &[Value<'a>],
+) -> Option<Value<'a>> {
+    if !matches!(name, "valueOf" | "getTime") || !args.is_empty() {
+        return None;
+    }
+    Some(time.map_or(Value::Host(SOME_TIME), Value::Num))
+}
+
 /// `new Name(..)` of a built-in class that runs no code of the project.
-pub(super) fn constructed<'a>(name: &str, args: &[Value<'a>]) -> Option<(&'static str, Value<'a>)> {
+pub(super) fn constructed<'a>(
+    run: &mut Run<'a>,
+    name: &str,
+    args: &[Value<'a>],
+) -> Option<(&'static str, Value<'a>)> {
     let literal = |value: &Value<'a>| !value.has_identity();
     Some(match name {
         "Object" if args.is_empty() => ("Object", Value::Obj(Rc::new(Vec::new()))),
         "Array" => ("Array", array_of_length(args)?),
-        "Date" if args.iter().all(literal) => ("Date", Value::Host("Date")),
-        "Error" if args.iter().all(literal) => ("Error", Value::Host("Error")),
-        "Map" if args.is_empty() => ("Map", Value::Host("Map")),
-        "Set" if args.is_empty() => ("Set", Value::Host("Set")),
+        "Date" => ("Date", date(args)?),
+        "Error" | "TypeError" | "RangeError" | "SyntaxError" if args.iter().all(literal) => {
+            let class = builtin(name)?;
+            (class, Value::Host(class))
+        }
+        "Blob" | "File" => {
+            let class = builtin(name)?;
+            (class, Value::Host(class))
+        }
+        "Map" | "Set" => {
+            let made = Collection::made(name == "Map", args.first(), run)?;
+            (made.class(), Value::Keyed(Rc::new(made)))
+        }
+        // Runs its function at once. One that settles the promise is not
+        // followed, so what stands here never settles.
+        "Promise" => {
+            let settle = || Value::Builtin("a promise settles");
+            run.call(args.first()?, vec![settle(), settle()])?;
+            ("Promise", Value::Host("Promise"))
+        }
         "WeakMap" if args.is_empty() => ("WeakMap", Value::Host("WeakMap")),
         "WeakSet" if args.is_empty() => ("WeakSet", Value::Host("WeakSet")),
         _ => return None,
@@ -582,23 +731,25 @@ fn array_of_length<'a>(args: &[Value<'a>]) -> Option<Value<'a>> {
 
 /// `Array.from(from, by)` for an array, a text, or `{ length: 3 }`.
 fn array_from<'a>(run: &mut Run<'a>, args: &[Value<'a>]) -> Option<Value<'a>> {
-    let items: Vec<Value<'a>> = match args.first()? {
-        Value::Arr(items) => items.iter().cloned().map(Value::filled).collect(),
-        Value::Str(letters) => letters
-            .chars()
-            .map(|letter| text(letter.to_string()))
-            .collect::<Option<_>>()?,
+    // By reference: a clone would look like a second name for an iterator.
+    let items = match args.first()? {
         Value::Obj(members) => {
-            let [(name, Value::Num(length))] = members.as_slice() else {
+            let held = |name: &str| members.iter().find(|(known, _)| known == name);
+            let Some((_, Value::Num(length))) = held("length") else {
                 return None;
             };
             let valid = length.fract() == 0.0 && (0.0..=ITEM_LIMIT as f64).contains(length);
-            if name != "length" || !valid {
+            // One with an iterator of its own is not read by its length.
+            if !valid || members.iter().any(|(name, _)| name.starts_with(SYMBOL_KEY)) {
                 return None;
             }
-            vec![Value::Undefined; whole(*length)]
+            (0..whole(*length))
+                .map(|at| held(&at.to_string()).map_or(Value::Undefined, |held| held.1.clone()))
+                .collect()
         }
-        _ => return None,
+        // `args` and the caller's copy of its first value hold it, no name.
+        Value::Iterated(items) if Rc::strong_count(items) <= 2 => items.to_vec(),
+        from => from.iterated()?,
     };
     let by = match args.get(1) {
         None | Some(Value::Undefined) => return Some(Value::array(items)),
@@ -646,10 +797,10 @@ fn json(value: &Value<'_>, out: &mut String) -> Option<()> {
             }
             out.push(']');
         }
-        Value::Obj(members) if listed_in_order(members) => {
+        Value::Obj(members) => {
             out.push('{');
             let mut first = true;
-            for (name, value) in members.iter() {
+            for (name, value) in listed(members) {
                 if name == "toJSON" {
                     return None;
                 }
@@ -682,16 +833,14 @@ pub(super) fn instance_of(value: &Value<'_>, class: &Value<'_>) -> Option<bool> 
     if !value.has_identity() {
         return Some(false);
     }
-    let own = match value {
-        Value::Arr(_) => "Array",
-        Value::Obj(_) => "Object",
-        Value::Regex(_) => "RegExp",
-        Value::Func(_) => "Function",
-        Value::Promise(_) => "Promise",
-        Value::Host(own) => own,
-        _ => return None,
-    };
-    Some(*class == own || *class == "Object")
+    let mut own = Some(own_class(value)?);
+    while let Some(known) = own {
+        if known == *class {
+            return Some(true);
+        }
+        own = parent_class(known);
+    }
+    Some(false)
 }
 
 /// A whole number to a whole power, which both languages compute exactly.
@@ -707,20 +856,38 @@ pub(super) fn power(base: f64, exponent: f64) -> Option<f64> {
 }
 
 /// The class `Object.prototype.toString` names.
-fn class_name(value: &Value<'_>) -> Option<&'static str> {
-    Some(match value {
+fn class_name(value: &Value<'_>) -> Option<String> {
+    let class = match value {
         Value::Undefined => "Undefined",
         Value::Null => "Null",
         Value::Bool(_) => "Boolean",
         Value::Num(_) => "Number",
         Value::Str(_) => "String",
         Value::Arr(_) => "Array",
-        Value::Obj(_) => "Object",
+        Value::Obj(members) => {
+            let key = format!("{SYMBOL_KEY}{}", well_known("Symbol.toStringTag"));
+            match members.iter().find(|(name, _)| *name == key) {
+                Some((_, Value::Str(tag))) => return Some(tag.to_string()),
+                Some(_) => return None,
+                None => "Object",
+            }
+        }
         Value::Regex(_) => "RegExp",
         Value::Func(function) if !function.is_async => "Function",
+        Value::Keyed(collection) => collection.class(),
+        Value::Args(_) => "Arguments",
+        Value::Date(_) => "Date",
+        Value::Big(_) => "BigInt",
+        Value::Symbol(_) => "Symbol",
+        Value::Promise(_) => "Promise",
+        Value::Host(SOME_TIME) => "Number",
+        Value::Host(class) if parent_class(class) == Some("Error") => "Error",
         Value::Host(class) => class,
+        Value::Builtin("Object.prototype") => "Object",
+        Value::Builtin(_) if value.kind() == "function" => "Function",
         _ => return None,
-    })
+    };
+    Some(class.to_string())
 }
 
 pub(super) fn call_builtin<'a>(
@@ -737,7 +904,15 @@ pub(super) fn call_builtin<'a>(
                 let Value::Num(next) = argument else {
                     return None;
                 };
-                if next.is_nan() || *next == 0.0 && best == Some(0.0) {
+                if next.is_nan() {
+                    return Some(Value::Num(f64::NAN));
+                }
+                // `-0` is below `0`, which no comparison shows.
+                if *next == 0.0
+                    && best.is_some_and(|best| {
+                        best == 0.0 && best.is_sign_negative() != next.is_sign_negative()
+                    })
+                {
                     return None;
                 }
                 best = Some(match best {
@@ -793,6 +968,7 @@ pub(super) fn call_builtin<'a>(
         "Number.isNaN" => Some(Value::Bool(
             matches!(first, Value::Num(value) if value.is_nan()),
         )),
+        "isNaN" if matches!(first, Value::Host(SOME_TIME)) => Some(Value::Bool(false)),
         "isNaN" => Some(Value::Bool(first.to_number()?.is_nan())),
         "isFinite" => Some(Value::Bool(first.to_number()?.is_finite())),
         "parseInt" | "Number.parseInt" => {
@@ -874,22 +1050,31 @@ pub(super) fn call_builtin<'a>(
         "Boolean" => Some(Value::Bool(first.truthy())),
         "Array.isArray" => Some(Value::Bool(matches!(first, Value::Arr(_)))),
         "Object.keys" | "Object.values" | "Object.entries" => {
-            let Value::Obj(members) = &first else {
-                return None;
+            let places: Vec<(String, Value<'a>)>;
+            let members = match &first {
+                Value::Obj(members) => listed(members),
+                Value::Arr(items) | Value::Args(items) => {
+                    if items.iter().any(|item| matches!(item, Value::Hole)) {
+                        return None;
+                    }
+                    let named = |(at, item): (usize, &Value<'a>)| (at.to_string(), item.clone());
+                    places = items.iter().enumerate().map(named).collect();
+                    places.iter().collect()
+                }
+                Value::Bool(_) | Value::Num(_) => Vec::new(),
+                _ => return None,
             };
-            if !listed_in_order(members) {
-                return None;
-            }
-            let mut listed = Vec::new();
-            for (name, value) in members.iter() {
-                listed.push(match path {
+            let mut parts = Vec::new();
+            for (name, value) in members {
+                parts.push(match path {
                     "Object.keys" => text(name)?,
                     "Object.values" => value.clone(),
                     _ => Value::array(vec![text(name)?, value.clone()]),
                 });
             }
-            Some(Value::array(listed))
+            Some(Value::array(parts))
         }
+        "Symbol" => run.new_symbol(&first),
         "Symbol.for" => match &first {
             Value::Str(name) => Some(Value::Symbol(name.clone())),
             _ => None,
@@ -901,7 +1086,50 @@ pub(super) fn call_builtin<'a>(
         }
         "Object.freeze" => Some(first),
         "Object.create" if args.len() == 1 && matches!(first, Value::Null) => {
-            Some(Value::Obj(Rc::new(Vec::new())))
+            let bare = (BARE.to_string(), Value::Null);
+            Some(Value::Obj(Rc::new(vec![bare])))
+        }
+        "Buffer.isBuffer" | "globalThis.Buffer.isBuffer" if !matches!(first, Value::Host(_)) => {
+            Some(Value::Bool(false))
+        }
+        "Array.prototype.slice.call" => match &first {
+            Value::Arr(items) | Value::Args(items) => {
+                let from = relative(args, 1, items.len(), 0)?;
+                let to = relative(args, 2, items.len(), items.len())?;
+                Some(Value::array(items.get(from..to.max(from))?.to_vec()))
+            }
+            _ => None,
+        },
+        // Every other object the reader holds is a plain one.
+        "Object.getPrototypeOf" => Some(match &first {
+            Value::Obj(members) if is_bare(members) => Value::Null,
+            Value::Builtin("Object.prototype") => Value::Null,
+            Value::Builtin(path) => Value::Builtin(prototype_of(parent_class(class_of(path)?)?)?),
+            value => Value::Builtin(prototype_of(own_class(value)?)?),
+        }),
+        "Object.hasOwn" | "Object.prototype.hasOwnProperty.call" => {
+            let name = argument(args, 1).to_key()?;
+            let members = match &first {
+                Value::Obj(members) => members,
+                Value::Builtin(class) if name == "prototype" && prototype_of(class).is_some() => {
+                    return Some(Value::Bool(true));
+                }
+                Value::Func(function) if name == "prototype" => {
+                    return Some(Value::Bool(!function.arrow && !function.is_async));
+                }
+                _ => return None,
+            };
+            Some(Value::Bool(members.iter().any(|(known, _)| *known == name)))
+        }
+        "Object.getOwnPropertySymbols" => {
+            let Value::Obj(members) = &first else {
+                return None;
+            };
+            let symbols = members.iter().filter_map(|(name, _)| {
+                let name = name.strip_prefix(SYMBOL_KEY).filter(|_| name != BARE)?;
+                Some(Value::Symbol(Rc::from(name)))
+            });
+            Some(Value::array(symbols.collect()))
         }
         // An object stays itself; a primitive would get a wrapper.
         "Object" if first.has_identity() => Some(first),
@@ -921,7 +1149,7 @@ pub(super) fn call_builtin<'a>(
             for source in args.get(1..)? {
                 match source {
                     Value::Obj(more) => {
-                        for (name, value) in more.iter() {
+                        for (name, value) in more.iter().filter(|(name, _)| name != BARE) {
                             match members.iter_mut().find(|(known, _)| known == name) {
                                 Some(slot) => slot.1 = value.clone(),
                                 None => members.push((name.clone(), value.clone())),
@@ -936,6 +1164,10 @@ pub(super) fn call_builtin<'a>(
             }
             Some(Value::Obj(Rc::new(members)))
         }
+        "Promise.resolve" => Some(match first {
+            Value::Promise(_) => first,
+            value => Value::Promise(Rc::new(value)),
+        }),
         "Array" => array_of_length(args),
         "Array.of" => Some(Value::array(args.to_vec())),
         "Array.from" => array_from(run, args),

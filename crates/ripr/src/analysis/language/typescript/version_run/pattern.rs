@@ -71,7 +71,7 @@ pub(super) struct Pattern {
 
 impl Pattern {
     pub(super) fn parse(source: &str, flags: &str) -> Option<Self> {
-        if !source.is_ascii() || !flags.chars().all(|flag| matches!(flag, 'g' | 'i')) {
+        if !source.is_ascii() || !flags.chars().all(|flag| matches!(flag, 'g' | 'i' | 'u')) {
             return None;
         }
         let mut reader = Reader {
