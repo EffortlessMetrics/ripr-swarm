@@ -9,7 +9,7 @@
 //! `Some(false)`; anything else is `None` and keeps today's reading.
 
 use super::{branch_index, declared_integer_range, integer_literal_in_type, whole_integer_literal};
-use crate::analysis::classify::{callee_is_unique, macro_names_rebound};
+use crate::analysis::classify::{UnreadItems, callee_is_unique, macro_names_rebound_for};
 use crate::analysis::facts::{FunctionContainer, FunctionSummary, RustIndex, TestSummary};
 use crate::analysis::syntax::{NameScopes, parse_clean_source_file_memoized};
 use crate::domain::{Probe, ProbeFamily, RelationReason};
@@ -43,6 +43,7 @@ pub(in crate::analysis) fn skipped_branch_change(
     before: &str,
     related: &[(&TestSummary, RelationReason)],
     index: &RustIndex,
+    unread: UnreadItems,
 ) -> Option<&'static str> {
     if related.is_empty() {
         return None;
@@ -54,7 +55,8 @@ pub(in crate::analysis) fn skipped_branch_change(
     .flatten();
     let skipped = related.iter().all(|(test, reason)| {
         *reason == RelationReason::DirectOwnerCall
-            && changed_line_reached(owner, line + 1, record.as_deref(), test, index) == Some(false)
+            && changed_line_reached(owner, line + 1, record.as_deref(), test, index, unread)
+                == Some(false)
     });
     skipped.then_some(if record.is_some() {
         "Every related test that can run the owner calls it with arguments that skip the changed field initializer"
@@ -85,16 +87,17 @@ fn changed_line_reached(
     record: Option<&str>,
     test: &TestSummary,
     index: &RustIndex,
+    unread: UnreadItems,
 ) -> Option<bool> {
     if owner.file != test.file
         || !matches!(owner.item.container, FunctionContainer::Free)
         || !callee_is_unique(&owner.name, index)
-        || macro_names_rebound(index, &ASSERTIONS)
+        || macro_names_rebound_for(index, &ASSERTIONS, [test])
     {
         return None;
     }
     let parameter_types = owner_parameter_types(owner)?;
-    if !file_runs_only_derived_code(owner, index) {
+    if !file_runs_only_derived_code(owner, index, unread) {
         return None;
     }
     let scopes = index
@@ -278,7 +281,11 @@ fn primitive_operand(expression: &ast::Expr, parameters: &[String]) -> bool {
 /// owner builds to derives over primitive fields: no hand-written trait
 /// impl, no macro definition or item macro, and every struct the owner names
 /// declared there with primitive fields.
-fn file_runs_only_derived_code(owner: &FunctionSummary, index: &RustIndex) -> bool {
+fn file_runs_only_derived_code(
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    unread: UnreadItems,
+) -> bool {
     let Some(source) = index.files().get(&owner.file) else {
         return false;
     };
@@ -291,10 +298,11 @@ fn file_runs_only_derived_code(owner: &FunctionSummary, index: &RustIndex) -> bo
             || ast::MacroRules::can_cast(node.kind())
             || ast::MacroDef::can_cast(node.kind())
             || ast::MacroCall::cast(node).is_some_and(|call| {
-                call.syntax().parent().is_some_and(|parent| {
-                    ast::SourceFile::can_cast(parent.kind())
-                        || ast::ItemList::can_cast(parent.kind())
-                })
+                unread == UnreadItems::Refuse
+                    && call.syntax().parent().is_some_and(|parent| {
+                        ast::SourceFile::can_cast(parent.kind())
+                            || ast::ItemList::can_cast(parent.kind())
+                    })
             })
     });
     if hand_written {
