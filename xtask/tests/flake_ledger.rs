@@ -32,27 +32,34 @@ fn rust_sources(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn workspace_source_text() -> String {
+/// Every name declared as `fn <name>(` at the start of a line (after
+/// indentation) in the workspace's Rust sources.
+fn workspace_test_fn_names() -> BTreeSet<String> {
     let root = repo_root();
     let mut files = Vec::new();
     for dir in ["crates", "xtask", "tools"] {
         rust_sources(&root.join(dir), &mut files);
     }
-    files.sort();
-    files
-        .iter()
-        .filter_map(|path| fs::read_to_string(path).ok())
-        .collect::<Vec<_>>()
-        .join("\n")
+    let mut names = BTreeSet::new();
+    for path in &files {
+        if let Ok(text) = fs::read_to_string(path) {
+            names.extend(test_fn_names(&text));
+        }
+    }
+    names
 }
 
-fn has_test_fn(sources: &str, name: &str) -> bool {
-    sources.lines().any(|line| {
-        line.trim_start().strip_prefix("fn ").is_some_and(|rest| {
-            rest.strip_prefix(name)
-                .is_some_and(|after| after.starts_with('('))
-        })
-    })
+/// The `fn <name>(` declarations of `sources`, one per line that starts with
+/// `fn ` after indentation. The name is everything up to the first `(`, so a
+/// longer name never stands in for its prefix, and a line with no `(` (or
+/// with generics before it) declares no guard.
+fn test_fn_names(sources: &str) -> BTreeSet<String> {
+    sources
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("fn "))
+        .filter_map(|rest| rest.split_once('('))
+        .map(|(name, _)| name.to_string())
+        .collect()
 }
 
 const REQUIRED: &[&str] = &[
@@ -68,6 +75,11 @@ const REQUIRED: &[&str] = &[
 
 /// Violations in `ledger`; `sources` is the text searched for guard tests.
 fn ledger_violations(ledger: &str, sources: &str) -> Vec<String> {
+    ledger_violations_among(ledger, &test_fn_names(sources))
+}
+
+/// Violations in `ledger`; `declared` holds the declared function names.
+fn ledger_violations_among(ledger: &str, declared: &BTreeSet<String>) -> Vec<String> {
     let value: toml::Table = match toml::from_str(ledger) {
         Ok(value) => value,
         Err(error) => return vec![format!("ledger is not valid TOML: {error}")],
@@ -122,7 +134,7 @@ fn ledger_violations(ledger: &str, sources: &str) -> Vec<String> {
                     None => violations.push(format!(
                         "{at}: a fixed flake names the guard test that pins its cause"
                     )),
-                    Some(guard) if !has_test_fn(sources, guard) => violations.push(format!(
+                    Some(guard) if !declared.contains(guard) => violations.push(format!(
                         "{at}: guard test `{guard}` no longer exists; restore it or amend the entry"
                     )),
                     Some(_) => {}
@@ -262,7 +274,7 @@ fn retry_violations(config: &str) -> Vec<String> {
 fn committed_flake_ledger_is_complete_and_its_guards_exist() -> Result<(), String> {
     let ledger = fs::read_to_string(repo_root().join("policy/flaky-tests.toml"))
         .map_err(|error| format!("read policy/flaky-tests.toml: {error}"))?;
-    let violations = ledger_violations(&ledger, &workspace_source_text());
+    let violations = ledger_violations_among(&ledger, &workspace_test_fn_names());
     if violations.is_empty() {
         Ok(())
     } else {
