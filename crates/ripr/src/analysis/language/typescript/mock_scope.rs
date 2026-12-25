@@ -103,6 +103,7 @@ fn with_candidates<'a>(
         single_owner_replacement: context.single_owner_replacement,
         removed_throw_candidates: context.removed_throw_candidates.clone(),
         cross_module_fan_in_limited: context.cross_module_fan_in_limited,
+        tested_callers: context.tested_callers.clone(),
         collection_member_scan: context.collection_member_scan.for_same_run(),
         computed_module_load: context.computed_module_load.clone(),
         changed_paths: context.changed_paths.clone(),
