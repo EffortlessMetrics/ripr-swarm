@@ -1,7 +1,7 @@
 <!-- section: Changed -->
 - Editor notices name the VS Code command `ripr: Refresh Full Analysis` beside
-  the `ripr.refresh` id, no longer ask for a server restart after a language is
-  enabled in `ripr.toml`, and drop the empty `Root: <path>` ending (#21100).
+  the `ripr.refresh` id, ask for a server restart after a language is enabled in
+  `ripr.toml` only if the notice stays, and drop the empty `Root: <path>` ending (#21100).
 - A TypeScript, JavaScript or Python row in the Problems list starts with the
   missing check, so it is visible before the row is cut off. The test to fix is
   listed once under it, with the reason it does not notice the change (#21100).
