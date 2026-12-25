@@ -12867,6 +12867,31 @@ fn classify_resolved_owner_once(
     let literal_already_expected = returned_literal_expected.is_some();
     let returned_literal_expected = returned_literal_expected
         .filter(|_| !ladder_exposed || matches!(verdict.class, ExposureClass::Exposed));
+    // #21282: after every rule that names a shape of its own.
+    let never_reached = (returned_literal_expected.is_none()
+        && matches!(verdict.class, ExposureClass::Exposed))
+    .then(|| {
+        never_reached::ts_line_never_reached(
+            &never_reached::ChangedAt {
+                line,
+                text: line_text,
+                changed: &context.changed_lines,
+            },
+            owner,
+            related_candidates,
+            sources?,
+            alias_map,
+            workspace_root?,
+        )
+    })
+    .flatten();
+    let line_unreached = never_reached.is_some();
+    if let Some(missing) = never_reached {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.observe_state = StageState::Weak;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![missing];
+    }
     if ladder_exposed && let Some(change) = &returned_literal_expected {
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.observe_state = StageState::Weak;
@@ -12875,30 +12900,6 @@ fn classify_resolved_owner_once(
             &owner.name,
             change,
         )];
-    }
-    // #21282: after every rule that names a shape of its own.
-    let never_reached = matches!(verdict.class, ExposureClass::Exposed)
-        .then(|| {
-            never_reached::ts_line_never_reached(
-                &never_reached::ChangedAt {
-                    line,
-                    text: line_text,
-                    changed: &context.changed_lines,
-                },
-                owner,
-                related_candidates,
-                sources?,
-                alias_map,
-                workspace_root?,
-            )
-        })
-        .flatten();
-    let line_unreached = never_reached.is_some();
-    if let Some(missing) = never_reached {
-        verdict.class = ExposureClass::WeaklyExposed;
-        verdict.observe_state = StageState::Weak;
-        verdict.discriminate_state = StageState::Weak;
-        verdict.missing = vec![missing];
     }
     // RIPR-SPEC-0246 rule 7: a setup hook that calls the owner outside every
     // test body. It reads an actionable gap, never a credit.
@@ -13159,6 +13160,7 @@ fn classify_resolved_owner_once(
             });
         } else if let Some(shape) = unmodeled_shape
             && (weak || (exposed && shape.behavior_neutral))
+            && !line_unreached
             // The join rule already checked whether these same test inputs take
             // the fallback and distinguish its separator in the resulting string.
             && !(shape.shape == "fallback_literal" && unwitnessed_input_class.as_ref()
@@ -13167,7 +13169,6 @@ fn classify_resolved_owner_once(
                 && weak
                 && context.single_line_replacement
                 && ts_selected_switch_return(&post_ladder_context))
-            && !line_unreached
         {
             verdict.class = ExposureClass::InfectionUnknown;
             verdict.observe_state = StageState::Unknown;

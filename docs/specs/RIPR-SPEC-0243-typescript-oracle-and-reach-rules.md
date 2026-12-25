@@ -4069,9 +4069,31 @@ nested function or class, a method, `async` or generator owner, a `finally`,
 any other projection (`.toUpperCase()`, `String(...)`, `.slice`), a local
 bound to the owner call, and a subject that is not exactly one owner call.
 
-**A line no exact test reaches earns no exact credit (#21282).** This is the last
-question before `exposed`, asked after every rule that reads a shape of its
-own. `menu.add(false)` returns at
+**Rule 25. A read of an unchanged child of a changed field is not witnessed
+(#14858).** When a changed field's new value is an object literal of simple
+`key: value` members whose values are plain literals (a number, a string,
+`true`, `false`, `null`, `undefined`) and none of which is `__proto__`, the
+children the change moves are those whose value differs from the old literal's
+same key, plus any key the change drops. A member with an effect
+(`n: (counter = 5)`) or a prototype entry keeps the existing credit, since it can
+move a child whose text is unchanged. When
+the old value is a number or boolean literal, every new child is moved, and so
+is every member the old primitive answered through its prototype (`toFixed`,
+`valueOf`); any other old value (a string, an array, `null`, an expression)
+keeps the existing credit, since its members (`.length`) or behavior (a throw)
+are not modeled. A strong assertion whose path is
+`<owner call>.<changed field>.<child>`, with the changed field read directly off
+the owner's result, and names a child the
+change does not move (`f().retries.other` while `retries: 3` becomes
+`retries: { n: 5 }`) observes a value the change never alters: the finding
+drops to `weakly_exposed`, not `exposed`. A read of a moved child
+(`f().retries.n`), the whole field and a changed value
+that is not an object literal keep the existing credit. The alias
+form of the sibling rule (`const cfg = f(); expect(cfg.verbose)`, #14856) reads
+`weakly_exposed` and its changed-field control (`cfg.retries`) stays `exposed`.
+
+**A line no exact test reaches earns no exact credit (#21282).** It is asked
+after every rule that reads a shape of its own. `menu.add(false)` returns at
 `if (typeof item !== "object")`, before the added `this.label(item);`, so an
 exact assertion in that test, on whatever value, passes with and without the
 line. The finding reads `weakly_exposed` when all of these hold:
@@ -4097,29 +4119,6 @@ positive and controls are
 `crates/ripr/tests/typescript_line_never_reached.rs`, with the fixtures
 `typescript_exact_test_never_reaches_line` and
 `typescript_exact_test_reaches_line_control`.
-
-**Rule 25. A read of an unchanged child of a changed field is not witnessed
-(#14858).** When a changed field's new value is an object literal of simple
-`key: value` members whose values are plain literals (a number, a string,
-`true`, `false`, `null`, `undefined`) and none of which is `__proto__`, the
-children the change moves are those whose value differs from the old literal's
-same key, plus any key the change drops. A member with an effect
-(`n: (counter = 5)`) or a prototype entry keeps the existing credit, since it can
-move a child whose text is unchanged. When
-the old value is a number or boolean literal, every new child is moved, and so
-is every member the old primitive answered through its prototype (`toFixed`,
-`valueOf`); any other old value (a string, an array, `null`, an expression)
-keeps the existing credit, since its members (`.length`) or behavior (a throw)
-are not modeled. A strong assertion whose path is
-`<owner call>.<changed field>.<child>`, with the changed field read directly off
-the owner's result, and names a child the
-change does not move (`f().retries.other` while `retries: 3` becomes
-`retries: { n: 5 }`) observes a value the change never alters: the finding
-drops to `weakly_exposed`, not `exposed`. A read of a moved child
-(`f().retries.n`), the whole field and a changed value
-that is not an object literal keep the existing credit. The alias
-form of the sibling rule (`const cfg = f(); expect(cfg.verbose)`, #14856) reads
-`weakly_exposed` and its changed-field control (`cfg.retries`) stays `exposed`.
 
 **Rule 8. A mocked dependency on the changed line is `static_unknown`.**
 When the changed line calls a symbol imported (`imported_symbol_call`)
