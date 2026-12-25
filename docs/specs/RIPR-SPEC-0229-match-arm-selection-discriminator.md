@@ -1126,8 +1126,8 @@ diff keeps, and the return type must be the same. Otherwise the removed lines
 may be another function's. A function the diff adds or moves gives no answer.
 Nor does a diff that removes from the function's file a line that holds a `cfg`
 test (`cfg(..)`, `cfg_attr(..)`, `cfg!`, `cfg_if!`, `cfg_select!`), `mod`, a
-glob import, or the function's name anywhere but in a call: the test may have
-called another function before.
+glob import, the function's name anywhere but in a call, or `assert_eq` without
+its `!`: the test may have called another function or macro before.
 
 Closed form. Outside it the value keeps its ordinary reading:
 
@@ -1148,6 +1148,7 @@ Closed form. Outside it the value keeps its ordinary reading:
 - No indexed file spells a function, constant or `use .. as` with the name
   `Some`, `None`, `Ok` or `Err`, imports one of them with any other name than those
   on std's path to it, or spells a `macro_rules!` or `use .. as` with the name `format`.
+  The same holds for the function's file as it was before the diff.
 - The call names the function directly and reaches it under the RIPR-SPEC-0197
   free-call rule, and the assertion surely runs.
 - No readable assertion of the function in the same test fails with the new

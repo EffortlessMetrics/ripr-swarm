@@ -19,10 +19,10 @@ use super::owner_pin::{
     OwnerPinSyntax, builtin_type_unshadowed, declared_return_type, targeted_free_call_reaches_owner,
 };
 use super::reveal::{assertion_comparison_operands, split_top_level_arguments};
-use crate::analysis::diff::ChangedFile;
+use crate::analysis::diff::{ChangedFile, reconstruct_old_source};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionImplContext, FunctionSummary, OracleFact, TestSummary};
-use crate::analysis::rust_index::RustIndex;
+use crate::analysis::rust_index::{RustIndex, find_file_facts};
 use crate::analysis::syntax::parse_clean_source_file;
 use crate::domain::{Probe, ProbeFamily};
 use ra_ap_syntax::{
@@ -179,6 +179,7 @@ pub(in crate::analysis) fn evaluate_arm_value_flow(
         })
         // Last: it reads every file of the workspace.
         .filter(|_| !syntax.std_names_rebound(|| std_names_are_rebound(index)))
+        .filter(|_| !old_file_rebinds_std_names(changed, index))
 }
 
 /// Whether the workspace gives a std variant's name, or `format!`, another
@@ -186,26 +187,41 @@ pub(in crate::analysis) fn evaluate_arm_value_flow(
 /// `macro_rules! format`, or a `use` of a variant's name from anywhere but
 /// std's `Option` and `Result`.
 fn std_names_are_rebound(index: &RustIndex) -> bool {
-    index.files().values().any(|facts| {
-        let masked = mask_comments_and_strings(&facts.source);
-        let mut before = "";
-        masked.split(';').any(imports_another_variant)
-            || masked
-                .split(is_boundary)
-                // `r#Some` splits into `r` and `Some`.
-                .filter(|word| !word.is_empty() && *word != "r")
-                .any(|word| {
-                    let rebinds = match word {
-                        "Some" | "None" | "Ok" | "Err" => {
-                            matches!(before, "fn" | "const" | "static" | "as")
-                        }
-                        "format" => matches!(before, "macro_rules" | "as"),
-                        _ => false,
-                    };
-                    before = word;
-                    rebinds
-                })
-    })
+    index
+        .files()
+        .values()
+        .any(|facts| rebinds_std_names(&facts.source))
+}
+
+/// The same question for the owner's file before the diff: a removed
+/// `use .. as None` gave the old arms another value than they spell. Only a
+/// removed line can hold a name the current file does not.
+fn old_file_rebinds_std_names(changed: &ChangedFile, index: &RustIndex) -> bool {
+    !changed.removed_lines.is_empty()
+        && find_file_facts(index, &changed.path)
+            .and_then(|facts| reconstruct_old_source(&facts.source, changed))
+            .is_none_or(|old| rebinds_std_names(&old))
+}
+
+fn rebinds_std_names(source: &str) -> bool {
+    let masked = mask_comments_and_strings(source);
+    let mut before = "";
+    masked.split(';').any(imports_another_variant)
+        || masked
+            .split(is_boundary)
+            // `r#Some` splits into `r` and `Some`.
+            .filter(|word| !word.is_empty() && *word != "r")
+            .any(|word| {
+                let rebinds = match word {
+                    "Some" | "None" | "Ok" | "Err" => {
+                        matches!(before, "fn" | "const" | "static" | "as")
+                    }
+                    "format" => matches!(before, "macro_rules" | "as"),
+                    _ => false,
+                };
+                before = word;
+                rebinds
+            })
 }
 
 /// Whether the text before a `;` ends in a `use` that names a variant beside
@@ -250,7 +266,8 @@ fn is_boundary(character: char) -> bool {
 
 /// Whether a removed line may have made the test's call of `owner` reach
 /// another function: it holds a `cfg`, a `mod`, a glob, another `fn <owner>`,
-/// or the name anywhere but in a call.
+/// or the name anywhere but in a call. A removed `assert_eq` that is no call
+/// may have made the assertion another one.
 fn may_have_bound_the_call(removed: &str, owner: &str) -> bool {
     let text = mask_comments_and_strings(removed);
     if ["cfg(", "cfg_attr(", "cfg!", "cfg_if!", "cfg_select!", "::*"]
@@ -267,7 +284,9 @@ fn may_have_bound_the_call(removed: &str, owner: &str) -> bool {
         }
         let is_call = piece.ends_with('(') && before != "fn";
         before = word;
-        word == "mod" || (word == owner && !is_call)
+        word == "mod"
+            || (word == owner && !is_call)
+            || (word == "assert_eq" && !piece.ends_with('!'))
     })
 }
 

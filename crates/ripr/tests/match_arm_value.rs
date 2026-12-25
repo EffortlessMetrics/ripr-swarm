@@ -408,6 +408,9 @@ fn a_removed_line_that_may_bind_the_call_leaves_the_value_weak() -> Result<(), S
     for removed in [
         "use legacy::other as factor;",
         "use legacy::factor;",
+        "use legacy::OTHER as None;",
+        "use legacy::None;",
+        "use legacy::assert_eq;",
         "    factor,",
         "use legacy::*;",
         "define!(factor);",
