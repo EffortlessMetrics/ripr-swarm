@@ -1,6 +1,7 @@
 # Named limits, their next steps, and the checks that decide which run a report
 # may stand for (#21051). Also what an error-side assertion may prove, and how
-# "no test reaches this" is withdrawn.
+# "no test reaches this" is withdrawn, which
+# stored results may serve a run, and which documents are agent receipts.
 [[extend]]
 id = "RIPR-SPEC-0021"
 tests = [
@@ -54,4 +55,19 @@ tests = [
   "crates/ripr/src/analysis/classifier/tests/withheld_claims.rs::a_listed_test_loses_only_the_missing_call_note",
   "crates/ripr/src/analysis/classifier/tests/withheld_claims.rs::a_proc_macro_limit_is_described_once",
   "crates/ripr/src/analysis/classifier/tests/withheld_claims.rs::a_name_clash_lists_each_definition_once_up_to_a_limit",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0010"
+tests = [
+  "crates/ripr/src/analysis/seam_cache/key_match_tests.rs::a_stored_result_needs_every_part_of_the_key",
+  "crates/ripr/src/analysis/seam_cache/key_match_tests.rs::stored_file_facts_need_the_same_file_and_content",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0011"
+tests = [
+  "crates/ripr/src/output/agent_receipt/identity_tests.rs::a_receipt_needs_each_of_its_parts",
+  "crates/ripr/src/output/agent_receipt/identity_tests.rs::a_receipt_needs_each_input_with_its_digest",
+  "crates/ripr/src/output/agent_receipt/identity_tests.rs::a_receipt_of_another_writer_is_not_read_as_this_one",
 ]
