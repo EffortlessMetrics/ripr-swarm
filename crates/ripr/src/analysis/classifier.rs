@@ -806,14 +806,27 @@ fn classify_with_owner(
                 )
             })
             .filter(|flow| {
-                let matching = |row: &RelatedTest| {
-                    row.name == flow.test && row.file == flow.file && row.line == flow.line
-                };
-                evidence.related_tests.iter().any(|row| {
-                    matching(row) && row.oracle.as_deref() == Some(flow.assertion.as_str())
-                }) || (evidence.related_tests_matched_total == evidence.related_tests.len()
-                    && evidence.related_tests.len() < super::classify::RELATED_TESTS_RENDER_CAP
-                    && evidence.related_tests.iter().any(matching))
+                evidence.can_cite_row(&flow.test, &flow.file, flow.line, &flow.assertion)
+            });
+        context.arm_value_flow = changed_file
+            .and_then(|changed| {
+                let tests: Vec<&TestSummary> = context
+                    .related_tests
+                    .iter()
+                    .map(|(test, _)| *test)
+                    .collect();
+                super::classify::evaluate_arm_value_flow(
+                    probe,
+                    owner_fn?,
+                    changed,
+                    &tests,
+                    index,
+                    candidate_index.owner_pin_syntax(),
+                    workspace_complete,
+                )
+            })
+            .filter(|flow| {
+                evidence.can_cite_row(&flow.test, &flow.file, flow.line, &flow.assertion)
             });
     }
     #[cfg(not(feature = "lang-rust"))]
@@ -833,6 +846,11 @@ fn classify_with_owner(
         .tier_flow
         .as_ref()
         .map_or(class, |flow| evidence.apply_tier_flow(flow));
+    #[cfg(feature = "lang-rust")]
+    let class = context
+        .arm_value_flow
+        .as_ref()
+        .map_or(class, |flow| evidence.apply_arm_value_flow(flow));
     // #7532: `build_finding` rewrites a `no_static_path` finding's misses;
     // keep reveal's so a withheld finding can report them again.
     let reveal_misses: Vec<Option<RelatedTestMiss>> = evidence

@@ -1,0 +1,511 @@
+//! #21357: the value of a changed `match` arm, decided by evaluation.
+//!
+//! `"m" => Some(1000000),` produces a finding for the arm and one for the
+//! value it returns. The arm's own reading does not ask what the function
+//! returned before, so the value cannot borrow it. This module reads the
+//! function twice, as it is and with the finding's line put back, and asks
+//! which value each version returns for a test's literal input. A test
+//! notices the line when its exact expected value is the new result and not
+//! the old one.
+//!
+//! Closed form: a free function whose whole body is one `match` on a
+//! parameter, literal patterns, and an arm written on one line. Anything else
+//! produces no answer, and the finding keeps its ordinary reading.
+
+use super::operand_pin::signature_leaves_primitive_name;
+use super::owner_pin::{
+    OwnerPinSyntax, builtin_type_unshadowed, declared_return_type, targeted_free_call_reaches_owner,
+};
+use super::reveal::assertion_comparison_operands;
+use crate::analysis::diff::ChangedFile;
+use crate::analysis::extract::mask_comments_and_strings;
+use crate::analysis::facts::{FunctionImplContext, FunctionSummary, OracleFact, TestSummary};
+use crate::analysis::rust_index::RustIndex;
+use crate::analysis::syntax::parse_clean_source_file;
+use crate::domain::{Probe, ProbeFamily};
+use ra_ap_syntax::{
+    AstNode, ast,
+    ast::{
+        ArithOp, BinaryOp, HasArgList, HasAttrs, HasGenericParams, HasName, LiteralKind, UnaryOp,
+    },
+};
+
+const MAX_OWNER_BYTES: usize = 16384;
+const MAX_TESTS: usize = 32;
+
+/// The test that notices the changed arm's value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::analysis) struct ArmValueFlow {
+    pub owner: String,
+    /// The arm's value, as written.
+    pub value: String,
+    pub value_line: usize,
+    pub test: String,
+    pub file: std::path::PathBuf,
+    pub line: usize,
+    pub assertion: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Value {
+    Int(i128),
+    Bool(bool),
+    Char(char),
+    Str(String),
+    /// `Some(..)`, `None`, `Ok(..)` or `Err(..)`.
+    Variant(&'static str, Option<Box<Value>>),
+    /// A value this module does not read. It equals and differs from nothing.
+    Unread,
+}
+
+impl Value {
+    fn is_read(&self) -> bool {
+        match self {
+            Self::Unread => false,
+            Self::Variant(_, Some(payload)) => payload.is_read(),
+            _ => true,
+        }
+    }
+
+    fn differs(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Variant(left, _), Self::Variant(right, _)) if left != right => true,
+            (Self::Variant(_, Some(left)), Self::Variant(_, Some(right))) => left.differs(right),
+            _ => self.is_read() && other.is_read() && self != other,
+        }
+    }
+}
+
+/// `match <parameter> { .. }`, the whole body of the function.
+struct MatchBody {
+    /// The scrutinee's position among the parameters.
+    position: usize,
+    parameters: usize,
+    arms: Vec<ast::MatchArm>,
+}
+
+pub(in crate::analysis) fn evaluate_arm_value_flow(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    changed: &ChangedFile,
+    tests: &[&TestSummary],
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+    workspace_complete: bool,
+) -> Option<ArmValueFlow> {
+    if !workspace_complete
+        || !matches!(
+            probe.family,
+            ProbeFamily::ReturnValue | ProbeFamily::ErrorPath
+        )
+        || !matches!(owner.impl_context, FunctionImplContext::Free)
+        || tests.is_empty()
+        || tests.len() > MAX_TESTS
+        || owner.body.len() > MAX_OWNER_BYTES
+    {
+        return None;
+    }
+    let line = probe.location.line;
+    let at = line.checked_sub(owner.start_line)?;
+    let base = with_line_put_back(probe, owner, changed, at)?;
+    let new = match_body(&owner.body)?;
+    let old = match_body(&base)?;
+    if (new.position, new.parameters) != (old.position, old.parameters) {
+        return None;
+    }
+    let value = arm_value_on_line(&new, &owner.body, at)?;
+    // `Some`, `Ok` and their siblings are std's when the declared type is.
+    let declared = declared_return_type(&owner.body)?;
+    let (head, _) = declared.split_once('<')?;
+    if !matches!(head, "Option" | "Result")
+        || !builtin_type_unshadowed(head, index, syntax)
+        || !scrutinee_type(owner, new.position)
+            .is_some_and(|name| signature_leaves_primitive_name(&name, owner, index))
+    {
+        return None;
+    }
+    tests
+        .iter()
+        .filter(|test| targeted_free_call_reaches_owner(test, owner, None, index, syntax))
+        .find_map(|test| {
+            let oracle = noticing_assertion(test, owner, (&new, &old), index, syntax)?;
+            Some(ArmValueFlow {
+                owner: owner.name.clone(),
+                value: value.clone(),
+                value_line: line,
+                test: test.name.clone(),
+                file: test.file.clone(),
+                line: test.start_line,
+                assertion: oracle.text.clone(),
+            })
+        })
+}
+
+/// The owner's text with only the finding's line as it was: the line it
+/// replaced, or no line. No answer when the diff removes lines here that it
+/// does not pair with this one.
+fn with_line_put_back(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    changed: &ChangedFile,
+    at: usize,
+) -> Option<String> {
+    let line = probe.location.line;
+    changed
+        .added_lines
+        .iter()
+        .find(|added| added.new_side_line == line)?;
+    let counterpart = changed.replaced_line_counterpart(line);
+    if counterpart.is_none()
+        && (probe.after.is_none()
+            || changed.removed_lines.iter().any(|removed| {
+                (owner.start_line..=owner.end_line + 1).contains(&removed.new_side_line)
+            }))
+    {
+        return None;
+    }
+    // A finding for the removed text belongs to this line only when the pair does.
+    if probe.after.is_none()
+        && !counterpart.is_some_and(|removed| removed.text.contains(probe.expression.trim()))
+    {
+        return None;
+    }
+    let mut lines: Vec<&str> = owner.body.lines().collect();
+    match counterpart {
+        Some(removed) => *lines.get_mut(at)? = removed.text.as_str(),
+        None if at < lines.len() => {
+            lines.remove(at);
+        }
+        None => return None,
+    }
+    Some(lines.join("\n"))
+}
+
+fn match_body(text: &str) -> Option<MatchBody> {
+    let parse = parse_clean_source_file(text)?;
+    let mut items = parse.tree().syntax().children().filter_map(ast::Item::cast);
+    let (Some(ast::Item::Fn(function)), None) = (items.next(), items.next()) else {
+        return None;
+    };
+    // An attribute macro may rewrite the body, and a type parameter may take
+    // the name of a primitive.
+    if function.async_token().is_some()
+        || function.attrs().any(|attribute| {
+            !attribute.simple_name().is_some_and(|name| {
+                matches!(
+                    name.as_str(),
+                    "allow" | "doc" | "expect" | "inline" | "must_use"
+                )
+            })
+        })
+        || function.generic_param_list().is_some()
+    {
+        return None;
+    }
+    let list = function.body()?.stmt_list()?;
+    if list.statements().next().is_some() {
+        return None;
+    }
+    let ast::Expr::MatchExpr(matched) = list.tail_expr()? else {
+        return None;
+    };
+    let ast::Expr::PathExpr(scrutinee) = matched.expr()? else {
+        return None;
+    };
+    let scrutinee = scrutinee.syntax().text().to_string();
+    let mut names = Vec::new();
+    for parameter in function.param_list()?.params() {
+        let ast::Pat::IdentPat(name) = parameter.pat()? else {
+            return None;
+        };
+        if name.pat().is_some() || name.ref_token().is_some() {
+            return None;
+        }
+        names.push(name.name()?.text().to_string());
+    }
+    Some(MatchBody {
+        position: names.iter().position(|name| *name == scrutinee)?,
+        parameters: names.len(),
+        arms: matched.match_arm_list()?.arms().collect(),
+    })
+}
+
+/// The primitive an input literal has at the scrutinee's position.
+fn scrutinee_type(owner: &FunctionSummary, position: usize) -> Option<String> {
+    let parse = parse_clean_source_file(&owner.body)?;
+    let function = parse.tree().syntax().children().find_map(ast::Fn::cast)?;
+    let text = function
+        .param_list()?
+        .params()
+        .nth(position)?
+        .ty()?
+        .syntax()
+        .text()
+        .to_string();
+    let name = text
+        .trim_start_matches('&')
+        .trim_start_matches("'static")
+        .trim();
+    let referenced = text.starts_with('&');
+    let known = if referenced {
+        name == "str"
+    } else {
+        matches!(
+            name,
+            "u8" | "u16"
+                | "u32"
+                | "u64"
+                | "u128"
+                | "usize"
+                | "i8"
+                | "i16"
+                | "i32"
+                | "i64"
+                | "i128"
+                | "isize"
+                | "char"
+                | "bool"
+        )
+    };
+    known.then(|| name.to_string())
+}
+
+/// The value of the arm that is the whole of the owner's line `at`.
+fn arm_value_on_line(body: &MatchBody, text: &str, at: usize) -> Option<String> {
+    let line_of = |offset: usize| {
+        text.get(..offset)
+            .map(|before| before.bytes().filter(|byte| *byte == b'\n').count())
+    };
+    let mut on_line = body.arms.iter().filter(|arm| {
+        let range = arm.syntax().text_range();
+        line_of(range.start().into()) <= Some(at) && Some(at) <= line_of(range.end().into())
+    });
+    let (Some(arm), None) = (on_line.next(), on_line.next()) else {
+        return None;
+    };
+    let written = text.lines().nth(at)?.trim().trim_end_matches(',').trim();
+    let arm_text = arm.syntax().text().to_string();
+    (arm_text.trim().trim_end_matches(',').trim() == written)
+        .then(|| arm.expr().map(|value| value.syntax().text().to_string()))?
+}
+
+/// The assertion of `test` that holds with the new body and not with the old.
+/// Every readable assertion of the owner in the test must hold with the new
+/// one: a test that fails either way notices nothing.
+fn noticing_assertion<'a>(
+    test: &'a TestSummary,
+    owner: &FunctionSummary,
+    (new, old): (&MatchBody, &MatchBody),
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+) -> Option<&'a OracleFact> {
+    let mut noticing = None;
+    for oracle in &test.assertions {
+        let Some((input, expected)) = pinned_call(&oracle.text, owner, new) else {
+            continue;
+        };
+        let now = returned(new, &input)?;
+        if now.differs(&expected) {
+            return None;
+        }
+        if noticing.is_none()
+            && now.is_read()
+            && now == expected
+            && returned(old, &input).is_some_and(|before| before.differs(&expected))
+            && syntax.admits_tier_return_assertion(test, oracle, index)
+        {
+            noticing = Some(oracle);
+        }
+    }
+    noticing
+}
+
+/// `assert_eq!(owner(<literals>), <value>)` in either order, as the
+/// scrutinee's input and the expected value.
+fn pinned_call(text: &str, owner: &FunctionSummary, body: &MatchBody) -> Option<(Value, Value)> {
+    if !text.trim_start().starts_with("assert_eq!") {
+        return None;
+    }
+    let [left, right] = assertion_comparison_operands(text)?;
+    let input = |operand: &str| {
+        let ast::Expr::CallExpr(call) = expression(operand)? else {
+            return None;
+        };
+        if call.expr()?.syntax().text() != owner.name.as_str() {
+            return None;
+        }
+        let arguments: Vec<Value> = call
+            .arg_list()?
+            .args()
+            .map(|argument| read(&argument).filter(Value::is_read))
+            .collect::<Option<_>>()?;
+        (arguments.len() == body.parameters)
+            .then(|| arguments.into_iter().nth(body.position))
+            .flatten()
+    };
+    let (input, expected) = match (input(left), input(right)) {
+        (Some(input), None) => (input, right),
+        (None, Some(input)) => (input, left),
+        _ => return None,
+    };
+    let expected = read(&expression(expected)?)?;
+    expected.is_read().then_some((input, expected))
+}
+
+fn expression(text: &str) -> Option<ast::Expr> {
+    let parse = parse_clean_source_file(&format!("const X: () = {{ {} }};", text.trim()))?;
+    let item = parse
+        .tree()
+        .syntax()
+        .children()
+        .find_map(ast::Const::cast)?;
+    let ast::Expr::BlockExpr(block) = item.body()? else {
+        return None;
+    };
+    let list = block.stmt_list()?;
+    if list.statements().next().is_some() {
+        return None;
+    }
+    list.tail_expr()
+}
+
+/// What the function returns for `input`: the value of the first arm that
+/// takes it. No answer when a guard or a pattern before it is not read.
+fn returned(body: &MatchBody, input: &Value) -> Option<Value> {
+    for arm in &body.arms {
+        if arm.guard().is_some() || arm.attrs().next().is_some() {
+            return None;
+        }
+        if takes(&arm.pat()?, input)? {
+            return read(&arm.expr()?);
+        }
+    }
+    None
+}
+
+fn takes(pattern: &ast::Pat, input: &Value) -> Option<bool> {
+    match pattern {
+        ast::Pat::WildcardPat(_) => Some(true),
+        ast::Pat::ParenPat(inner) => takes(&inner.pat()?, input),
+        ast::Pat::OrPat(alternatives) => {
+            for alternative in alternatives.pats() {
+                if takes(&alternative, input)? {
+                    return Some(true);
+                }
+            }
+            Some(false)
+        }
+        ast::Pat::LiteralPat(_) => {
+            let value = read(&expression(&pattern.syntax().text().to_string())?)?;
+            match (&value, input) {
+                (Value::Int(_), Value::Int(_))
+                | (Value::Str(_), Value::Str(_))
+                | (Value::Char(_), Value::Char(_))
+                | (Value::Bool(_), Value::Bool(_)) => Some(value == *input),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The value of an expression, `Unread` for one that surely yields some
+/// value of its place, and no answer for one that may leave the function.
+fn read(expr: &ast::Expr) -> Option<Value> {
+    let known = match expr {
+        ast::Expr::Literal(literal) => read_literal(literal),
+        ast::Expr::ParenExpr(inner) => return read(&inner.expr()?),
+        ast::Expr::PrefixExpr(prefix) if prefix.op_kind() == Some(UnaryOp::Neg) => {
+            match read(&prefix.expr()?)? {
+                Value::Int(value) => value.checked_neg().map(Value::Int),
+                _ => None,
+            }
+        }
+        ast::Expr::BinExpr(binary) => {
+            let operands = (read(&binary.lhs()?)?, read(&binary.rhs()?)?);
+            match (operands, binary.op_kind()?) {
+                ((Value::Int(left), Value::Int(right)), BinaryOp::ArithOp(op)) => match op {
+                    ArithOp::Add => left.checked_add(right),
+                    ArithOp::Sub => left.checked_sub(right),
+                    ArithOp::Mul => left.checked_mul(right),
+                    ArithOp::Shl if left >= 0 => u32::try_from(right)
+                        .ok()
+                        .and_then(|bits| 1i128.checked_shl(bits))
+                        .and_then(|factor| left.checked_mul(factor)),
+                    _ => None,
+                }
+                .map(Value::Int),
+                _ => None,
+            }
+        }
+        ast::Expr::PathExpr(path) if path.syntax().text() == "None" => {
+            Some(Value::Variant("None", None))
+        }
+        ast::Expr::CallExpr(call) => {
+            let name = call.expr()?.syntax().text().to_string();
+            let variant = ["Some", "Ok", "Err"]
+                .into_iter()
+                .find(|known| *known == name);
+            match (
+                variant,
+                call.arg_list()?.args().collect::<Vec<_>>().as_slice(),
+            ) {
+                (Some(variant), [payload]) => {
+                    Some(Value::Variant(variant, Some(Box::new(read(payload)?))))
+                }
+                _ => None,
+            }
+        }
+        ast::Expr::MethodCallExpr(call)
+            if matches!(
+                call.name_ref()?.text().to_string().as_str(),
+                "to_string" | "to_owned" | "into"
+            ) && call.arg_list()?.args().next().is_none() =>
+        {
+            match read(&call.receiver()?)? {
+                Value::Str(text) => Some(Value::Str(text)),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    match known {
+        Some(value) => Some(value),
+        None => (!may_leave(expr)).then_some(Value::Unread),
+    }
+}
+
+fn read_literal(literal: &ast::Literal) -> Option<Value> {
+    match literal.kind() {
+        LiteralKind::IntNumber(number) => i128::try_from(number.value().ok()?)
+            .ok()
+            .filter(|_| {
+                number
+                    .suffix()
+                    .is_none_or(|suffix| !suffix.starts_with('f'))
+            })
+            .map(Value::Int),
+        LiteralKind::Bool(value) => Some(Value::Bool(value)),
+        LiteralKind::Char(value) => value.value().ok().map(Value::Char),
+        LiteralKind::String(value) => value.value().ok().map(|text| Value::Str(text.into_owned())),
+        _ => None,
+    }
+}
+
+/// Whether evaluating `expr` may end the function some other way, so that an
+/// `Ok(..)` around it is not what the function returns.
+fn may_leave(expr: &ast::Expr) -> bool {
+    expr.syntax().descendants().any(|node| {
+        if let Some(call) = ast::MacroCall::cast(node.clone()) {
+            let name = call.path().map(|path| path.syntax().text().to_string());
+            let tokens = mask_comments_and_strings(&call.syntax().text().to_string());
+            return name.as_deref() != Some("format")
+                || tokens.contains('?')
+                || tokens.contains("return");
+        }
+        ast::TryExpr::can_cast(node.kind())
+            || ast::ReturnExpr::can_cast(node.kind())
+            || ast::BreakExpr::can_cast(node.kind())
+            || ast::ContinueExpr::can_cast(node.kind())
+    })
+}

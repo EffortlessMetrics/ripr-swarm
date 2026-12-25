@@ -17,6 +17,10 @@ pub(in crate::analysis) use constant_tail_change::{
     is_equal_constant_respelling, whole_body_unit_variant_tail,
 };
 #[cfg(feature = "lang-rust")]
+mod arm_value_flow;
+#[cfg(feature = "lang-rust")]
+pub(in crate::analysis) use arm_value_flow::{ArmValueFlow, evaluate_arm_value_flow};
+#[cfg(feature = "lang-rust")]
 mod tier_flow;
 #[cfg(feature = "lang-rust")]
 pub(in crate::analysis) use tier_flow::{TierFlow, evaluate_tier_flow};

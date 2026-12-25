@@ -1106,3 +1106,35 @@ assertion execution admission. A parsed equality under `if false`, or another
 unestablished execution path, is not an admitted oracle. This bounded producer
 consumes the shared authority rather than adding a second path evaluator.
 `fixtures/field_match_unexecuted_assertion` and the native API regression pin it.
+
+## The value of a changed arm (#21357)
+
+A one-line arm such as `"m" => Some(1000000),` gives two findings: the arm
+(`match_arm`) and the value it returns (`return_value`, or `error_path` for an
+`Err(..)`). The value is decided by evaluation, not by the arm's reading.
+
+ripr evaluates the function for a test's literal input twice: as it is, and
+with only the finding's line put back (the line it replaced, or no line). The
+value reads `exposed` when an exact `assert_eq!` on that call expects the new
+result and the old result is known to differ.
+
+Closed form. Outside it the value keeps its ordinary reading:
+
+- A free function without type parameters or attribute macros, whose whole body
+  is one `match` on a `&str`, integer, `char` or `bool` parameter, and which
+  returns std's `Option` or `Result`. The arm is the whole of its line.
+- Up to the arm that takes the input, every pattern is a literal, `|` of
+  literals or `_`, with no guard and no attribute.
+- The new value is built from literals (integer `+`, `-`, `*`, `<<` included),
+  `Some`, `None`, `Ok`, `Err` and the owned forms of a string literal. The old
+  value may be unread inside a different variant (`Err(format!(..))` against
+  `Ok(2)`), unless evaluating it may leave the function.
+- The call names the function directly and reaches it under the RIPR-SPEC-0197
+  free-call rule, and the assertion surely runs.
+- No readable assertion of the function in the same test fails with the new
+  code.
+- A diff that removes lines in the function without pairing one with this arm
+  gives no answer.
+
+ripr assumes that the rest of the test passes: a test that fails with both
+versions for a reason not evaluated here can still be credited.

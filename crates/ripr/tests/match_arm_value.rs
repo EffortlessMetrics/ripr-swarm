@@ -1,0 +1,244 @@
+//! #21357: the value of a changed one-line `match` arm reads `exposed` when an
+//! exact assertion on an input of that arm holds now and fails with the line
+//! put back. A test that passes with both versions keeps the value weak.
+
+use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, ProbeFamily, check_workspace};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct TempRepo(PathBuf);
+
+impl Drop for TempRepo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// `pub fn factor(unit: <ty>) -> <ret>` over `arms`.
+struct Factor {
+    ty: &'static str,
+    ret: &'static str,
+    /// The arms, one a line. `-` marks a removed line and `+` an added one.
+    arms: &'static [&'static str],
+}
+
+const ADDED: Factor = Factor {
+    ty: "&str",
+    ret: "Option<u64>",
+    arms: &[
+        " \"k\" => Some(1000),",
+        "+\"m\" => Some(1000000),",
+        " _ => None,",
+    ],
+};
+
+const CHANGED: Factor = Factor {
+    ty: "&str",
+    ret: "Option<u64>",
+    arms: &["-\"k\" => Some(1),", "+\"k\" => Some(2),", " _ => None,"],
+};
+
+/// The classes of the value findings (`return_value` and `error_path`).
+fn value_classes(factor: &Factor, body: &str) -> Result<Vec<ExposureClass>, String> {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let repo = TempRepo(std::env::temp_dir().join(format!(
+        "ripr-match-arm-value-{}-{}",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    )));
+    let head = format!(
+        "/// A unit's factor.\npub fn factor(unit: {}) -> {} {{\n    match unit {{\n",
+        factor.ty, factor.ret
+    );
+    let mut lib = head.clone();
+    let mut hunk: String = head.lines().map(|line| format!(" {line}\n")).collect();
+    for arm in factor.arms {
+        let (sign, text) = arm.split_at(1);
+        hunk.push_str(&format!("{sign}        {text}\n"));
+        if sign != "-" {
+            lib.push_str(&format!("        {text}\n"));
+        }
+    }
+    lib.push_str("    }\n}\n");
+    hunk.push_str("     }\n }\n");
+    let side = |other: char| hunk.lines().filter(|line| !line.starts_with(other)).count();
+    let patch = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{} +1,{} @@\n{hunk}",
+        side('+'),
+        side('-')
+    );
+    lib.push_str(&format!(
+        "\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn factors() {{\n        {body}\n    }}\n}}\n"
+    ));
+    let write = |path: &str, text: &str| {
+        let path = repo.0.join(path);
+        std::fs::create_dir_all(path.parent().unwrap_or(&repo.0))
+            .and_then(|()| std::fs::write(&path, text))
+            .map_err(|error| error.to_string())
+    };
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"arm-value\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    )?;
+    write("src/lib.rs", &lib)?;
+    write("diff.patch", &patch)?;
+    let output = check_workspace(CheckInput {
+        root: repo.0.clone(),
+        base: None,
+        diff_file: Some(repo.0.join("diff.patch")),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    Ok(output
+        .findings
+        .iter()
+        .filter(|finding| {
+            matches!(
+                finding.probe.family,
+                ProbeFamily::ReturnValue | ProbeFamily::ErrorPath
+            )
+        })
+        .map(|finding| finding.class.clone())
+        .collect())
+}
+
+fn assert_noticed(name: &str, factor: &Factor, body: &str) -> Result<(), String> {
+    let classes = value_classes(factor, body)?;
+    assert!(
+        !classes.is_empty() && classes.iter().all(|class| *class == ExposureClass::Exposed),
+        "{name}: {classes:?}"
+    );
+    Ok(())
+}
+
+fn assert_not_noticed(name: &str, factor: &Factor, body: &str) -> Result<(), String> {
+    let classes = value_classes(factor, body)?;
+    assert!(
+        !classes.is_empty() && classes.iter().all(|class| *class != ExposureClass::Exposed),
+        "{name}: {classes:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_exact_test_of_the_arms_input_notices_its_value() -> Result<(), String> {
+    assert_noticed(
+        "added arm",
+        &ADDED,
+        "assert_eq!(factor(\"m\"), Some(1_000_000));",
+    )?;
+    assert_noticed(
+        "expected value first, beside a test of another arm",
+        &ADDED,
+        "assert_eq!(Some(1000), factor(\"k\"));\n        assert_eq!(Some(1000000), factor(\"m\"));",
+    )?;
+    assert_noticed(
+        "changed arm",
+        &CHANGED,
+        "assert_eq!(factor(\"k\"), Some(2));",
+    )?;
+    assert_noticed(
+        "computed value under alternatives",
+        &Factor {
+            ty: "&str",
+            ret: "Option<u64>",
+            arms: &["+\"m\" | \"mb\" => Some(1024 * 1024),", " _ => None,"],
+        },
+        "assert_eq!(factor(\"mb\"), Some(1048576));",
+    )?;
+    assert_noticed(
+        "error above a computed value",
+        &Factor {
+            ty: "u32",
+            ret: "Result<u32, u8>",
+            arms: &[" 1 => Ok(7),", "+0 => Err(3),", " _ => Ok(unit * 2),"],
+        },
+        "assert_eq!(factor(0), Err(3));",
+    )?;
+    assert_noticed(
+        "owned text",
+        &Factor {
+            ty: "char",
+            ret: "Option<String>",
+            arms: &["+'m' => Some(\"mega\".to_string()),", " _ => None,"],
+        },
+        "assert_eq!(factor('m'), Some(\"mega\".to_string()));",
+    )
+}
+
+/// Each of these tests passes, or fails, with both versions of the line.
+#[test]
+fn a_test_with_one_result_for_both_versions_does_not_notice_the_value() -> Result<(), String> {
+    for (name, body) in [
+        ("another arm", "assert_eq!(factor(\"k\"), Some(1000));"),
+        ("no arm", "assert_eq!(factor(\"z\"), None);"),
+        (
+            "never runs",
+            "if false { assert_eq!(factor(\"m\"), Some(1000000)); }",
+        ),
+        (
+            "another function of the name",
+            "let factor = |_: &str| Some(1000000u64);\n        assert_eq!(factor(\"m\"), Some(1000000));",
+        ),
+        (
+            "fails either way",
+            "assert_eq!(factor(\"k\"), Some(5));\n        assert_eq!(factor(\"m\"), Some(1000000));",
+        ),
+    ] {
+        assert_not_noticed(name, &ADDED, body)?;
+    }
+    Ok(())
+}
+
+/// The old function returned the pinned value, or one ripr cannot read.
+#[test]
+fn a_value_the_old_code_may_have_returned_is_not_noticed() -> Result<(), String> {
+    let body = "assert_eq!(factor(\"mm\"), Some(2));";
+    for (name, arms) in [
+        (
+            "the wildcard's value",
+            &["+\"mm\" => Some(2),", " _ => Some(2),"][..],
+        ),
+        (
+            "a computed fallback",
+            &["+\"mm\" => Some(2),", " _ => Some(unit.len() as u64),"],
+        ),
+        (
+            "an earlier arm takes the input",
+            &[" \"mm\" => Some(2),", "+\"mm\" => Some(2),", " _ => None,"],
+        ),
+        (
+            "an earlier guard may take the input",
+            &[
+                " _ if unit.len() == 2 => Some(2),",
+                "+\"mm\" => Some(2),",
+                " _ => None,",
+            ],
+        ),
+        (
+            "the same value respelled",
+            &[
+                "-\"mm\" => Some(1 + 1),",
+                "+\"mm\" => Some(2),",
+                " _ => None,",
+            ],
+        ),
+        (
+            "a fallback that may leave early",
+            &[
+                "+\"mm\" => Some(2),",
+                " _ => Some(return Some(unit.len() as u64)),",
+            ],
+        ),
+    ] {
+        let factor = Factor {
+            ty: "&str",
+            ret: "Option<u64>",
+            arms,
+        };
+        assert_not_noticed(name, &factor, body)?;
+    }
+    Ok(())
+}
