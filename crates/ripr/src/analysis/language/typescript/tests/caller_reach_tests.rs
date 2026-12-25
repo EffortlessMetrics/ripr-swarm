@@ -214,6 +214,14 @@ fn the_test_named_after_the_module_is_preferred() -> Result<(), String> {
     )
 }
 
+fn sized<'a>(size: &'a str, caller: &'a str, test: &'a str) -> [(&'a str, &'a str); 3] {
+    [
+        ("src/size.ts", size),
+        ("src/persist.ts", caller),
+        ("test/persist.test.ts", test),
+    ]
+}
+
 /// Cut down from ky, whose exported function calls `Ky.create(..)`, which
 /// runs `new Ky(..)` (#21371).
 #[test]
@@ -222,7 +230,7 @@ fn a_method_or_constructor_is_followed_where_its_class_is_named() -> Result<(), 
     let in_create = created.replace("return new Size(n).n;", "return n + 1;");
     let in_constructor = created.replace(
         "this.n = n;",
-        "this.n = width();\n    function width() {\n  return n + 1;\n    }",
+        "if (n < 0) {\n  return n + 1;\n    }\n    this.n = n;",
     );
     let caller = "import { Size } from \"./size\";\nconst sized = (n: number) => Size.create(n);\nexport const persist = [sized][0];\nexport const isSize = (value: unknown) => value instanceof Size;\nexport const zero = () => Size.other();\n";
     let persist = "`test/persist.test.ts` uses `persist`, whose code leads to it";
@@ -230,15 +238,18 @@ fn a_method_or_constructor_is_followed_where_its_class_is_named() -> Result<(), 
         ("reach-static", &in_create, "`Size.create`"),
         ("reach-constructor", &in_constructor, "`new Size`"),
     ] {
-        let files = |test| {
-            [
-                ("src/size.ts", size.as_str()),
-                ("src/persist.ts", caller),
-                ("test/persist.test.ts", test),
-            ]
-        };
-        reached(label, "src/size.ts", &files(TEST_PERSIST), persist)?;
-        reached(label, "src/size.ts", &files(TEST_PERSIST), owner)?;
+        reached(
+            label,
+            "src/size.ts",
+            &sized(size, caller, TEST_PERSIST),
+            persist,
+        )?;
+        reached(
+            label,
+            "src/size.ts",
+            &sized(size, caller, TEST_PERSIST),
+            owner,
+        )?;
         // Naming the class, or another member of it, leads to neither.
         for (tested, call, expected) in [("isSize", "isSize(1)", "false"), ("zero", "zero()", "0")]
         {
@@ -246,7 +257,7 @@ fn a_method_or_constructor_is_followed_where_its_class_is_named() -> Result<(), 
                 .replace("persist(1)", call)
                 .replace("{ persist }", &format!("{{ {tested} }}"))
                 .replace("toBe(2)", &format!("toBe({expected})"));
-            let other = finding(label, "src/size.ts", &files(test.as_str()))?;
+            let other = finding(label, "src/size.ts", &sized(size, caller, &test))?;
             assert_eq!(other.class, ExposureClass::NoStaticPath, "{label} {tested}");
         }
     }
