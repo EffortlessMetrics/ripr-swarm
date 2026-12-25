@@ -189,3 +189,28 @@ fn a_test_file_may_run_the_owner_under_the_name_its_module_gives_it() {
         ["h"]
     );
 }
+
+#[test]
+fn a_module_of_the_same_name_elsewhere_is_not_the_owners() {
+    let handed = HandedOn {
+        stems: vec!["x".to_string()],
+        modules: vec![vec![
+            "src".to_string(),
+            "a".to_string(),
+            "index".to_string(),
+        ]],
+        names: vec!["f".to_string()],
+        under_any_name: false,
+    };
+    let leads = |importer: &str, specifier: &str| {
+        let text = format!("import {{ f }} from '{specifier}';");
+        handed.may_lead_here(Path::new(importer), &text, 19)
+    };
+    assert!(leads("src/a/m.test.ts", "./index"));
+    assert!(leads("src/a/m.test.ts", "./index.js"));
+    assert!(leads("src/a/m.test.ts", "."));
+    assert!(leads("test/m.test.ts", "../src/a"));
+    assert!(leads("test/m.test.ts", "@lib/a"));
+    assert!(!leads("src/b/m.test.ts", "./index"));
+    assert!(!leads("test/m.test.ts", "../src/b"));
+}

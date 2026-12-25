@@ -1,6 +1,6 @@
 //! An exact assertion on an input for which the old and the changed function
-//! return the same value (#18936, #20427, #20428, #20429,
-//! #21000).
+//! return the same value (#18936, #20427, #20428, #20429, #21000, #21212), or
+//! in a test that returns before the changed line (#21282).
 //!
 //! `expect(f("abc")).toBe(false)` runs the changed `["a", "b", "c"].includes(s)`
 //! and still gets the value the old code gave. Such an assertion passes on both
@@ -513,6 +513,125 @@ const CAPTURED: Edit = Edit {
 };
 
 /// A Vitest file with `rest` below its imports.
+const DEDUPED: Edit = Edit {
+    source: r#"export function f(list: number[]): number[] {
+  return @@;
+}
+"#,
+    old: "[...new Set(list)]",
+    new: "list.slice()",
+};
+
+const CLASS_NAME: Edit = Edit {
+    source: r#"export function f(value: unknown): boolean {
+  return @@;
+}
+"#,
+    old: "Object.prototype.toString.call(value) === \"[object Date]\" && value instanceof Date",
+    new: "value instanceof Date",
+};
+
+/// `label` gives the item what the added call writes.
+const LABELLED: Edit = Edit {
+    source: r#"export class Menu {
+  group = "main";
+  items: { group?: string }[] = [];
+  open = true;
+  label(item: { group?: string }) {
+    item.group = this.group;
+  }
+  add(item: { group?: string } | boolean) {
+    if (typeof item !== "object") {
+      this.open = item;
+      return this;
+    }
+    this.items.push(item);
+@@
+    return this;
+  }
+}
+export function find(menu: Menu, name: string) {
+  return menu.open ? name : null;
+}
+"#,
+    old: "",
+    new: "    this.label(item);",
+};
+
+/// The same class, with a function of the module that adds an item itself.
+const LABELLED_FOR_ANOTHER: Edit = Edit {
+    source: r#"export class Menu {
+  group = "main";
+  open = true;
+  label(item: { group?: string }) {
+    item.group = this.group;
+  }
+  add(item: { group?: string } | boolean) {
+    if (typeof item !== "object") {
+      this.open = item;
+      return this;
+    }
+@@
+    return this;
+  }
+}
+export function find(menu: Menu, item: { group?: string }) {
+  menu.add(item);
+  return item.group;
+}
+"#,
+    old: "",
+    new: "    this.label(item);",
+};
+
+fn menu(rest: &str) -> String {
+    format!(
+        "import {{ expect, it }} from \"vitest\";\nimport {{ Menu, find }} from \"./m\";\nit(\"t\", () => {{\n  const menu = new Menu();\n  const item: {{ group?: string }} = {{}};\n{rest}}});\n"
+    )
+}
+
+#[test]
+fn a_line_no_exact_test_reaches_earns_no_exact_credit() -> Result<(), String> {
+    assert_class(
+        &[(
+            "the only call returns first",
+            &LABELLED,
+            menu(
+                "  menu.add(false);\n  const found = find(menu, \"help\");\n  expect(found).toBe(null);\n",
+            ),
+        )],
+        "weakly_exposed",
+    )
+}
+
+#[test]
+fn a_line_an_exact_test_may_reach_keeps_its_credit() -> Result<(), String> {
+    assert_class(
+        &[
+            (
+                "the test reads what the line wrote",
+                &LABELLED,
+                menu("  menu.add(item);\n  expect(item.group).toBe(\"main\");\n"),
+            ),
+            (
+                "one of two calls gets past the exit",
+                &LABELLED,
+                menu(
+                    "  menu.add(false);\n  menu.add(item);\n  expect(item.group).toBe(\"main\");\n",
+                ),
+            ),
+            (
+                "another function runs the line",
+                &LABELLED_FOR_ANOTHER,
+                menu(
+                    "  menu.add(false);\n  const found = find(menu, item);\n  expect(found).toBe(\"main\");\n",
+                ),
+            ),
+        ],
+        "exposed",
+    )
+}
+
 fn file(rest: &str) -> String {
     format!("import {{ expect, it }} from \"vitest\";\n{rest}")
 }
@@ -1269,6 +1388,20 @@ fn inputs_that_hide_an_edit_in_modules_and_tables_earn_no_exact_credit() -> Resu
             ("no row ends in two dashes", &DASHES, file(&rows("b-"))),
             ("no `it.each` row does", &DASHES, file(&each("b-"))),
             (
+                "a list without a repeated value",
+                &DEDUPED,
+                file(
+                    "import { f } from \"./m\";\nit(\"t\", () => {\n  const list = [2, 1];\n  expect(f(list)).toEqual(list);\n});\n",
+                ),
+            ),
+            (
+                "a class the test also names",
+                &CLASS_NAME,
+                file(
+                    "import { f } from \"./m\";\nit(\"t\", () => { expect(f(new Date())).toBe(true); });\nit(\"Date\", () => { expect(typeof Date).toBe(\"function\"); expect(f(\"Date\")).toBe(false); });\n",
+                ),
+            ),
+            (
                 "a text with the sign",
                 &CAPTURED,
                 file(&captured("a=1", "a:1")),
@@ -1303,6 +1436,20 @@ fn inputs_that_show_an_edit_in_modules_and_tables_keep_their_credit() -> Result<
         );
     assert_class(
         &[
+            (
+                "a list with a repeated value",
+                &DEDUPED,
+                file(
+                    "import { f } from \"./m\";\nit(\"t\", () => {\n  const list = [2, 1];\n  expect(f([2, 1, 2])).toEqual(list);\n});\n",
+                ),
+            ),
+            (
+                "an expected list the owner may write to",
+                &DEDUPED,
+                file(
+                    "import { f } from \"./m\";\nit(\"t\", () => {\n  const list = [2, 1, 2];\n  expect(f(list)).toEqual([...new Set(list)]);\n});\n",
+                ),
+            ),
             (
                 "a prefix in the middle",
                 &IMPORTED_CONSTANT,

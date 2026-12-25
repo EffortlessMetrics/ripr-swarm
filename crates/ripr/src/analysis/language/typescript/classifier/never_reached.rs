@@ -19,7 +19,9 @@ use super::{
     OracleStrength, Path, PathBuf, TsAliasMap, TypeScriptOwner, TypeScriptRelatedCandidate,
     projected_read::identifier_offsets, ts_mask_literals_and_comments, ts_owner_call_names,
 };
-use crate::analysis::language::typescript::{discovery::is_test_file, parse::parse_on_worker};
+use crate::analysis::language::typescript::{
+    discovery::is_test_file, parse::parse_on_worker, source_type_for,
+};
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
@@ -149,7 +151,7 @@ fn calls_of_test(
     names: Vec<String>,
 ) -> Option<Vec<Vec<String>>> {
     let read = parse_on_worker(file, source, move |file, source, allocator| {
-        let kind = super::super::parse::source_type_for(file);
+        let kind = source_type_for(file);
         let parsed = Parser::new(allocator, source, kind).parse();
         if parsed.panicked || !parsed.errors.is_empty() {
             return None;

@@ -63,6 +63,9 @@ pub(super) struct Observed {
     /// What `toBe` compares with. An array or an object is then alike on both
     /// versions when it is this very one on both, or on neither.
     pub(super) expected: Option<String>,
+    /// An expected side that is code (`toEqual(array)`), so it can move with
+    /// the edit, or be what the owner wrote to.
+    pub(super) computed: Option<String>,
     /// The matcher runs the observed callback and looks at what it throws.
     pub(super) throws: bool,
 }
@@ -87,6 +90,19 @@ impl Observed {
         known.then(|| Self {
             text: format!("Object.is(({}), ({expected}))", self.text),
             expected: None,
+            computed: None,
+            ..*self
+        })
+    }
+
+    /// The observed and the expected value together.
+    fn with_expected(&self) -> Option<Self> {
+        let expected = self.computed.as_ref()?;
+        Some(Self {
+            text: format!("[({}), ({expected})]", self.text),
+            by_content: true,
+            expected: None,
+            computed: None,
             ..*self
         })
     }
@@ -166,6 +182,11 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
                     let before = test.values(&very, &mut old, allocator)?;
                     let after = test.values(&very, &mut new, allocator)?;
                     alike = very.agree(&before, &after);
+                }
+                if let (true, Some(both)) = (alike, observed.with_expected()) {
+                    let before = test.values(&both, &mut old, allocator)?;
+                    let after = test.values(&both, &mut new, allocator)?;
+                    alike = both.agree(&before, &after);
                 }
                 if !alike {
                     return None;

@@ -171,14 +171,36 @@ fn test_file_only_reads_global(
     source_only_reads_global(&text, name)
 }
 
+/// Ways to replace a global without writing `name = ..`.
+const GLOBAL_WRITERS: [&str; 13] = [
+    "assign",
+    "defineProperties",
+    "defineProperty",
+    "global",
+    "globalThis",
+    "replaceProperty",
+    "self",
+    "setSystemTime",
+    "spyOn",
+    "stub",
+    "stubGlobal",
+    "useFakeTimers",
+    "window",
+];
+
 pub(super) fn source_only_reads_global(text: &str, name: &str) -> bool {
-    if ['"', '\'', '`']
+    let masked = ts_mask_literals_and_comments(text);
+    let writes = GLOBAL_WRITERS
         .iter()
-        .any(|quote| text.contains(&format!("{quote}{name}{quote}")))
+        .any(|writer| !identifier_offsets(&masked, writer).is_empty());
+    // `vi.stubGlobal("Date", ..)`; `getType(x) === "Date"` only spells it.
+    if writes
+        && ['"', '\'', '`']
+            .iter()
+            .any(|quote| text.contains(&format!("{quote}{name}{quote}")))
     {
         return false;
     }
-    let masked = ts_mask_literals_and_comments(text);
     identifier_offsets(&masked, name).into_iter().all(|start| {
         let before = masked[..start].trim_end();
         let rest = masked[start + name.len()..].trim_start();
@@ -189,13 +211,24 @@ pub(super) fn source_only_reads_global(text: &str, name: &str) -> bool {
             // A method head (`parseInt(s) { .. }`) binds no variable.
             return true;
         }
-        let Some(member) = rest.strip_prefix('.') else {
+        // `new Date`, `x instanceof Date`, `expect(isType(x, Date))`.
+        if rest.starts_with([',', ')', ';']) && !writes && in_an_expect(before) {
+            return true;
+        }
+        let Some(mut member) = rest.strip_prefix('.') else {
             return false;
         };
-        let after = member
-            .trim_start()
-            .trim_start_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$'))
-            .trim_start();
+        // `Array.prototype.at = ..` writes as `Math.round = ..` does.
+        let after = loop {
+            let after = member
+                .trim_start()
+                .trim_start_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$'))
+                .trim_start();
+            match after.strip_prefix('.') {
+                Some(next) => member = next,
+                None => break after,
+            }
+        };
         // `Math.round(..)`, or `Math.PI` in an expression; never a write.
         after.starts_with('(')
             || after.starts_with("==")
@@ -208,6 +241,14 @@ pub(super) fn source_only_reads_global(text: &str, name: &str) -> bool {
                     .trim_start_matches(['+', '-', '*', '/', '%', '&', '|', '^', '<', '>', '?'])
                     .starts_with('='))
     })
+}
+
+/// Whether the statement that `before` ends in asserts: `expect(isType(x,`.
+fn in_an_expect(before: &str) -> bool {
+    let statement = before
+        .rfind([';', '{', '}', '\n'])
+        .map_or(before, |end| before.get(end + 1..).unwrap_or_default());
+    statement.trim_start().starts_with("expect(")
 }
 
 /// The byte offsets of `name` in `code` as a whole identifier.

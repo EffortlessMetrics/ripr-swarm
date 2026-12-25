@@ -11,6 +11,7 @@ use super::{
     Path, PathBuf, TypeScriptOwner, normalized_path, projected_read::identifier_offsets,
     ts_mask_literals_and_comments,
 };
+use crate::analysis::language::typescript::discovery::resolve_relative_specifier;
 
 /// Calls that take the owner as a title and run nothing with it.
 const TITLE_CALLS: [&str; 3] = ["describe", "suite", "context"];
@@ -81,7 +82,7 @@ pub(super) fn another_test_may_run_owner(
             && *path != owner.file
             && (super::super::returned_literal_pin_guard::loads_an_undiscovered_path(text)
                 || !judged.contains(&normalized_path(path))
-                    && handed.is_loaded_by(text)
+                    && handed.is_loaded_by(path, text)
                     && handed.is_named_in(text))
     })
 }
@@ -197,6 +198,8 @@ fn in_declared_pattern(before: &str) -> bool {
 struct HandedOn {
     /// How a test names a file that hands the owner on, without its ending.
     stems: Vec<String>,
+    /// Those files, without their endings.
+    modules: Vec<Vec<String>>,
     names: Vec<String>,
     /// `export default f`: a test may import it under any name.
     under_any_name: bool,
@@ -206,6 +209,7 @@ impl HandedOn {
     fn read(owner: &TypeScriptOwner, sources: &HashMap<PathBuf, String>) -> Self {
         let mut handed = Self {
             stems: module_stems(&owner.file),
+            modules: vec![path_without_ending(&owner.file)],
             names: vec![owner.name.clone()],
             under_any_name: false,
         };
@@ -220,13 +224,14 @@ impl HandedOn {
                 if read.contains(&path)
                     || super::super::discovery::is_test_file(path)
                     || !text.contains("export")
-                    || !handed.is_loaded_by(text)
+                    || !handed.is_loaded_by(path, text)
                     || !(text.contains("export *") || handed.is_named_in(text))
                 {
                     continue;
                 }
                 handed.take_names(text);
                 handed.stems.extend(module_stems(path));
+                handed.modules.push(path_without_ending(path));
                 read.push(path);
             }
             if read.len() == before {
@@ -274,7 +279,9 @@ impl HandedOn {
         }
     }
 
-    fn is_loaded_by(&self, text: &str) -> bool {
+    /// Whether the file `path` with `text` imports one of the files. A path
+    /// that is not relative may lead to any file with the same ending.
+    fn is_loaded_by(&self, path: &Path, text: &str) -> bool {
         self.stems.iter().any(|stem| {
             text.match_indices(stem.as_str()).any(|(at, _)| {
                 let ends = text
@@ -283,8 +290,32 @@ impl HandedOn {
                 let starts = text
                     .get(..at)
                     .is_some_and(|before| before.ends_with(['/', '\'', '"', '`']));
-                starts && ends
+                starts && ends && self.may_lead_here(path, text, at)
             })
+        })
+    }
+
+    /// Whether the import path around `at` can be one of the files.
+    fn may_lead_here(&self, importer: &Path, text: &str, at: usize) -> bool {
+        const QUOTES: [char; 3] = ['\'', '"', '`'];
+        let (Some(before), Some(after)) = (text.get(..at), text.get(at..)) else {
+            return true;
+        };
+        let start = before.rfind(QUOTES).map_or(0, |quote| quote + 1);
+        let end = after.find(QUOTES).map_or(text.len(), |quote| at + quote);
+        let Some(parts) = text
+            .get(start..end)
+            .and_then(|specifier| resolve_relative_specifier(importer, specifier))
+        else {
+            return true;
+        };
+        let named = path_without_ending(&parts.iter().collect::<PathBuf>());
+        self.modules.iter().any(|module| {
+            *module == named
+                || *module == parts
+                || module.split_last().is_some_and(|(file, directory)| {
+                    file == "index" && (directory == named || directory == parts)
+                })
         })
     }
 
@@ -312,6 +343,14 @@ fn module_stems(file: &Path) -> Vec<String> {
     stems
 }
 
+/// The parts of `file`, its last one without the ending.
+fn path_without_ending(file: &Path) -> Vec<String> {
+    normalized_path(&file.with_extension(""))
+        .split('/')
+        .map(str::to_string)
+        .collect()
+}
+
 fn first_word(text: &str) -> Option<String> {
     let word: String = text
         .trim_start()
@@ -325,6 +364,7 @@ fn first_word(text: &str) -> Option<String> {
 pub(super) fn other_names_of_owner(owner: &TypeScriptOwner, source: &str) -> Vec<String> {
     let mut handed = HandedOn {
         stems: Vec::new(),
+        modules: Vec::new(),
         names: vec![owner.name.clone()],
         under_any_name: false,
     };

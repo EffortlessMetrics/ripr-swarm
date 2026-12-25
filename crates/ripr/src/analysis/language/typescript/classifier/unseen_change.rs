@@ -98,14 +98,13 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             {
                 return None;
             }
-            // An expected side that is not written down can move with the
-            // edit.
+            // An expected side that names the owner can move with the edit.
             let moves = |text: &Option<String>| {
                 text.as_deref()
                     .map(ts_mask_literals_and_comments)
                     .is_some_and(|text| !identifier_offsets(&text, &owner.name).is_empty())
             };
-            if assertion.has_dynamic_matcher_arg
+            if assertion.has_dynamic_matcher_arg && assertion.dynamic_expected_text.is_none()
                 || moves(&assertion.expected_value_or_variant)
                 || moves(&assertion.dynamic_expected_text)
             {
@@ -122,6 +121,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
                         written.or_else(|| assertion.dynamic_expected_text.clone())
                     })
                     .flatten(),
+                computed: assertion.dynamic_expected_text.clone(),
                 throws,
             };
             match files.iter_mut().find(|file| file.path == test.file) {

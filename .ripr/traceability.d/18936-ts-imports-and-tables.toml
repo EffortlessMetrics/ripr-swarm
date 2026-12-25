@@ -2,6 +2,8 @@
 [[extend]]
 id = "RIPR-SPEC-0243"
 tests = [
+  "crates/ripr/tests/typescript_unseen_change.rs::a_line_no_exact_test_reaches_earns_no_exact_credit",
+  "crates/ripr/tests/typescript_unseen_change.rs::a_line_an_exact_test_may_reach_keeps_its_credit",
   "crates/ripr/tests/typescript_unseen_change.rs::inputs_that_hide_an_edit_in_modules_and_tables_earn_no_exact_credit",
   "crates/ripr/tests/typescript_unseen_change.rs::inputs_that_show_an_edit_in_modules_and_tables_keep_their_credit",
 ]
@@ -10,6 +12,10 @@ fixtures = [
   "fixtures/typescript_imported_constant_seen_control",
   "fixtures/typescript_table_rows_unseen",
   "fixtures/typescript_table_rows_seen_control",
+  "fixtures/typescript_set_dedupe_unseen",
+  "fixtures/typescript_set_dedupe_seen_control",
+  "fixtures/typescript_exact_test_never_reaches_line",
+  "fixtures/typescript_exact_test_reaches_line_control",
 ]
 
 [[extend]]
@@ -19,4 +25,8 @@ fixtures = [
   "fixtures/typescript_imported_constant_seen_control",
   "fixtures/typescript_table_rows_unseen",
   "fixtures/typescript_table_rows_seen_control",
+  "fixtures/typescript_set_dedupe_unseen",
+  "fixtures/typescript_set_dedupe_seen_control",
+  "fixtures/typescript_exact_test_never_reaches_line",
+  "fixtures/typescript_exact_test_reaches_line_control",
 ]

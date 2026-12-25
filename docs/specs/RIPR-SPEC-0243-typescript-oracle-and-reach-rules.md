@@ -4240,11 +4240,43 @@ module writes to, a row that the test
 writes to, `this`, `new` of a class of the project, a clock or random number, module state that is
 written or exported, state that a returned function keeps between calls, a
 test file that mocks the module, rebinds the function
-or replaces a built-in the reading used, an expected side that is not
-written down, and more work than
-the step limit allows. The rule only withdraws credit. Owners:
+or replaces a built-in the reading used, an expected side that ripr
+holds no text for, and more work than
+the step limit allows. An expected side that is code (`toEqual(array)`) is run on
+both versions together with the observed value, and the pair must be the same.
+A built-in class that a test names in text (`"Date"`) or hands to the code it
+asserts on (`expect(isType(x, Date))`) is not replaced by that, unless the file
+also uses a way to replace globals, such as `globalThis`, `stubGlobal`,
+`spyOn` or `Object.defineProperty`. The rule only withdraws credit. Owners:
 `typescript/version_run.rs`, `typescript/classifier/unseen_change.rs` and
 `typescript/classifier/owner_mentions.rs`.
+
+**A line no exact test reaches earns no exact credit (#21282).** Asked at the
+same place, when the question above has no answer. `menu.add(false)` returns at
+`if (typeof item !== "object")`, before the added `this.label(item);`, so an
+exact assertion in that test, on whatever value, passes with and without the
+line. The finding reads `weakly_exposed` when all of these hold:
+
+- the changed line lies in an arm, or below an early exit, that the reader of
+  #17978 and #8569 above can state as a condition. When another changed line
+  stands above it, only the exits above that one count;
+- every oracle-eligible related test that carries an exact assertion shows each
+  of its owner calls, on any receiver, with literal arguments that keep the
+  line from running. A test without an exact assertion earns no such credit and
+  is not asked;
+- its file names the owner only in calls inside tests, and no string of the file
+  spells the owner's name (`vi.spyOn(menu, "add")`);
+- no other code outside the test files names the owner, since that code may
+  call it with other arguments.
+
+The rule only withdraws credit. A test that makes one call past the exit keeps
+it. Owner: `typescript/classifier/never_reached.rs`. The production-path
+positive and controls are
+`a_line_no_exact_test_reaches_earns_no_exact_credit` and
+`a_line_an_exact_test_may_reach_keeps_its_credit` in
+`crates/ripr/tests/typescript_unseen_change.rs`, with the fixtures
+`typescript_exact_test_never_reaches_line` and
+`typescript_exact_test_reaches_line_control`.
 
 **Rule 25. A read of an unchanged child of a changed field is not witnessed
 (#14858).** When a changed field's new value is an object literal of simple

@@ -611,6 +611,7 @@ fn versions(
             by_content: true,
             throws: text.starts_with("() =>"),
             expected: None,
+            computed: None,
         });
     }
     change_is_unseen(
