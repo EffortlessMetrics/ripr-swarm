@@ -3492,6 +3492,11 @@ test-runner alias such as `@app/store` that tsconfig does not carry), a
 computed, glob (`import.meta.glob`) or `require.context` load, and a walk
 past 512 modules all keep the mock.
 
+A mock of the package `server-only` or `client-only` is dropped as well, also
+when runner setup declares it (#21410). Both packages export nothing, so the
+mock replaces no value; tests declare it only to be able to import the owner.
+A project that maps the name to a workspace file keeps the rules above.
+
 **Rule 19. A `require()` of a CommonJS function export is that function
 (#9181).** `module.exports = function (...) {}`, `module.exports = function
 name(...) {}`, `module.exports = (...) => ...` and `module.exports = name;`
