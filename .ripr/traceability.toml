@@ -11453,6 +11453,11 @@ tests = [
   "crates/ripr/src/analysis/facts/member_crates/tests.rs::a_package_root_lib_path_still_excludes_target_directories",
   "crates/ripr/src/analysis/facts/member_crates/tests.rs::underscore_spelling_and_explicit_targets_are_read",
   "crates/ripr/src/analysis/facts/member_crates/tests.rs::a_virtual_workspace_manifest_alone_is_not_a_proc_macro_package",
+  "crates/ripr/tests/trait_value_held_by_tests.rs::a_test_that_holds_the_value_is_named_and_nothing_is_credited",
+  "crates/ripr/tests/trait_value_held_by_tests.rs::a_test_that_cannot_run_the_method_names_no_limit",
+  "crates/ripr/tests/trait_value_held_by_tests.rs::a_maker_with_two_return_types_names_no_limit",
+  "crates/ripr/tests/trait_value_held_by_tests.rs::a_test_that_calls_the_name_is_the_one_to_check",
+  "crates/ripr/tests/trait_value_held_by_tests.rs::a_test_named_like_the_method_counts_only_for_its_own_type",
 ]
 fixtures = [
   "fixtures/benches_harness_evidence",
@@ -11461,6 +11466,7 @@ fixtures = [
   "fixtures/rust_transitive_reach_negative",
 ]
 code = [
+  "crates/ripr/src/analysis/language/rust/trait_value_tests.rs",
   "crates/ripr-contract/src/domain/language.rs",
   "crates/ripr-contract/src/domain/probe.rs",
   "crates/ripr/src/analysis/classify/transitive_reach.rs",
@@ -11902,6 +11908,7 @@ tests = [
   "crates/ripr-contract/src/domain/language/tests.rs::static_limit_kind_describe_is_present_and_distinct",
   "crates/ripr/src/lsp/gap_artifacts/tests.rs::validation_accepts_rust_subprocess_binary_static_limit_kind",
   "crates/ripr/tests/program_run_by_tests.rs::code_behind_the_program_names_the_limit_and_keeps_its_class",
+  "crates/ripr/tests/program_run_by_tests.rs::an_unclassified_line_behind_the_program_names_the_limit_too",
   "crates/ripr/tests/program_run_by_tests.rs::a_mention_of_the_program_that_is_not_code_names_no_limit",
   "crates/ripr/tests/program_run_by_tests.rs::another_packages_program_test_names_no_limit",
   "crates/ripr/tests/program_run_by_tests.rs::a_unit_test_that_calls_the_code_keeps_its_own_reading",

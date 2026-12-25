@@ -238,6 +238,43 @@ non-claim: the limitation does not establish a missing test. Class,
 in another file, and the integration public-API limit, keep the earlier
 wording.
 
+### A test holds the value whose trait method changed (#21363)
+
+A loop, an adapter such as `rev()` or a helper that takes any iterator runs
+`next`, `size_hint` or `fold` without naming them, and `to_string()` runs
+`Display::fmt`. When no test is seen calling such a method and no traced
+witness exists, ripr names `rust_trait_dispatch_unresolved` if a test holds a
+value of the type:
+
+- the owner takes `self` and is in a production `impl Trait for Type`, where
+  `Trait` is `Iterator`, `DoubleEndedIterator`, `ExactSizeIterator` or
+  `Display`;
+- the test is not ignored and belongs to the owner's own known package;
+- the test names `Type` in code, or calls a function whose every production
+  definition in the index declares `Type` as its return type. A call bound
+  with `let _ =` drops the value at once and does not count;
+- for `Display`, the test also formats something: `to_string` or a formatting
+  macro.
+
+A test that is only named like the method, such as `mul_size_hints` for a
+`size_hint`, does not prevent this, unless that test itself holds a value of
+the type: then its own assertion is read and the gap stays.
+
+The finding keeps its class, no test is credited or related, and the next step
+names the test to check before writing a new one, first one that calls a method
+of the same name. A `static_unknown` finding
+whose related tests are linked by a shared file, module or name only takes the
+same limits as the other classes.
+
+### Advice for a line behind a caller (#21363)
+
+When a traced witness names the limit on a finding whose related tests are
+linked by proximity only, the next step reads the same as for TypeScript and
+Python (#21293): "No test calls `width` directly, but `tests/persist.rs` uses
+`persist`, whose code leads to it. ripr cannot tell whether that test would
+notice this change." The words claim no execution: ripr read the call path and
+did not check that the test's input takes it.
+
 ## Non-Goals
 
 - Promoting `no_static_path` to `weakly_exposed` or higher — that is the next P3 slice.
@@ -372,6 +409,15 @@ transitive helper witnesses keep `rust_transitive_reach_unresolved`.
   — an unmodelled-syntax `static_unknown` whose owner may be reached unseen reads `reach unknown`, not `reach no` (#10088)
 - `crates/ripr/tests/proc_macro_no_static_path.rs::ordinary_static_unknown_with_a_production_caller_keeps_reach_no`
   — discriminating negative: an ordinary crate keeps `reach no`
+- A test that holds the value names the limit and is not credited:
+- `crates/ripr/tests/trait_value_held_by_tests.rs::a_test_that_holds_the_value_is_named_and_nothing_is_credited`
+- A dropped, unformatted, ignored or unrelated value names no limit:
+- `crates/ripr/tests/trait_value_held_by_tests.rs::a_test_that_cannot_run_the_method_names_no_limit`
+- `crates/ripr/tests/trait_value_held_by_tests.rs::a_maker_with_two_return_types_names_no_limit`
+- The advice names a test that calls the method's name first, and a test named
+  like the method is judged by the type it holds:
+- `crates/ripr/tests/trait_value_held_by_tests.rs::a_test_that_calls_the_name_is_the_one_to_check`
+- `crates/ripr/tests/trait_value_held_by_tests.rs::a_test_named_like_the_method_counts_only_for_its_own_type`
 
 ## Implementation Mapping
 

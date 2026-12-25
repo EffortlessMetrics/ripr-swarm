@@ -35,8 +35,9 @@ these hold:
 
 - the owner is in a package's `src/`;
 - no test is seen calling it: the finding is `no_static_path`, or it is
-  `weakly_exposed`, `reachable_unrevealed` or `infection_unknown` and every
-  related test is linked by a shared file, module or name only;
+  `weakly_exposed`, `reachable_unrevealed`, `infection_unknown` or
+  `static_unknown` (#21363) and every related test is linked by a shared file,
+  module or name only;
 - no traced, macro, facade or dispatch witness names a more specific limit;
 - an integration test file of the same package names a program Cargo built for
   it in code: `env!("CARGO_BIN_EXE_name")`, `cargo_bin("name")`, `cargo_bin!`

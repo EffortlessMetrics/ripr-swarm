@@ -38,9 +38,17 @@ fn check(name: &str, files: &[(&str, String)]) -> Result<Vec<Finding>, String> {
     for (path, text) in files {
         write(path, text)?;
     }
+    let changed = files
+        .iter()
+        .find(|(path, _)| *path == "src/lib.rs")
+        .and_then(|(_, text)| text.lines().nth(5))
+        .ok_or("no changed line")?;
     write(
         "diff.patch",
-        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -6,1 +6,1 @@\n-    x * 2\n+    x * 3\n",
+        &format!(
+            "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -6,1 +6,1 @@\n-{}\n+{changed}\n",
+            changed.replace("* 3", "* 2")
+        ),
     )?;
     let report = check_workspace(CheckInput {
         root: root.clone(),
@@ -93,6 +101,28 @@ fn code_behind_the_program_names_the_limit_and_keeps_its_class() -> Result<(), S
         .ok_or("no next step")?;
     assert!(step.contains("tests/lib.rs:2"), "{step}");
     assert!(step.contains("does not establish a missing test"), "{step}");
+    Ok(())
+}
+
+/// #21363: a line whose syntax ripr does not classify has the same limit.
+#[test]
+fn an_unclassified_line_behind_the_program_names_the_limit_too() -> Result<(), String> {
+    let library = LIB.replace("    x * 3\n", "    let y = x * 3;\n    y\n");
+    let unit = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn unrelated() {\n        assert_eq!(1 + 1, 2);\n    }\n}\n";
+    let found = check(
+        "unclassified",
+        &[
+            ("src/lib.rs", format!("{library}{unit}")),
+            ("tests/lib.rs", format!("{HARNESS}{NAMED}")),
+        ],
+    )?;
+    assert!(
+        found
+            .iter()
+            .any(|finding| finding.class.as_str() == "static_unknown"),
+        "{found:?}"
+    );
+    assert!(limited(&found), "{found:?}");
     Ok(())
 }
 
