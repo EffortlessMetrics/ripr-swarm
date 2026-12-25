@@ -2918,7 +2918,11 @@ pub(super) fn helper_forwards_its_argument(source: &str, name: &str, test: &str)
         .ancestors()
         .filter_map(ast::AnyHasAttrs::cast)
         .flat_map(|item| item.attrs().collect::<Vec<_>>())
-        .all(|attr| attr.syntax().text().to_string().replace(' ', "") == "#[cfg(test)]");
+        .all(|attr| {
+            crate::analysis::facts::cfg_predicates::attribute_is_plain_test_gate(
+                &attr.syntax().text().to_string(),
+            )
+        });
     if !beside_the_test
         || !compiled
         || crate::analysis::syntax::use_rebinds_crate_name(tree.syntax(), name)
