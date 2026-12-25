@@ -12,8 +12,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {leg: whole-a, areas: ""}
-          - {leg: whole-b, areas: ""}
           - {leg: needed-a, areas: "analysis::language::perl,analysis::language::router,analysis::language_outcome,analysis::pipeline,analysis::workspace,app,cli,config,domain,lsp,mcp,output"}
           - {leg: needed-b, areas: "analysis::language::perl,analysis::language::router,analysis::language_outcome,analysis::pipeline,analysis::workspace,app,cli,config,domain,lsp,mcp,output"}
           - {leg: perl-only, areas: "analysis::language::perl"}
