@@ -262,10 +262,12 @@ fn a_passed_instance_that_can_override_the_method_gets_no_factory_credit() -> Re
     );
     assert_ne!(subclass_inline, subclass_bound, "inline row");
     let object_create = "import { colord, Colord } from '../src/colord';\n\ntest('reads big', () => {\n  const c = colord(Object.create(Colord.prototype, {\n    isBig: { value: () => true },\n  }));\n  expect(c.isBig()).toBe(true);\n});\n";
+    let shadowed_subclass = "import { colord, Colord } from '../src/colord';\n\nclass Quiet extends Colord {}\n\ntest('reads big', () => {\n  class Quiet extends Colord {\n    isBig(): boolean {\n      return true;\n    }\n  }\n  expect(colord(new Quiet(10)).isBig()).toBe(true);\n});\n";
     for (label, test) in [
         ("subclass-bound", subclass_bound),
         ("subclass-inline", subclass_inline.as_str()),
         ("object-create", object_create),
+        ("shadowed-subclass", shadowed_subclass),
     ] {
         let finding = finding(&format!("factory-pass-through-{label}"), COLORD, test)?;
         assert_eq!(

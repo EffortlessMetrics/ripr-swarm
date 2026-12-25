@@ -1,0 +1,7 @@
+# Registers the pass-through subclass input tests (#21066) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/factory_pass_through_tests.rs::a_passed_instance_that_can_override_the_method_gets_no_factory_credit",
+  "crates/ripr/src/analysis/language/typescript/tests/factory_pass_through_tests.rs::direct_and_non_overriding_factory_inputs_keep_their_reading",
+]

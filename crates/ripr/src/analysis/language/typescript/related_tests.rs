@@ -5614,7 +5614,11 @@ fn pass_through_safe_constructor_names(
         if binding.class_heritage.as_ref().is_some_and(|fact| {
             fact.name == binding.name
                 && test_local_class_inherits_member(test, owner, constructor_names, &fact.name, 4)
-        }) {
+        }) && !enclosing_scope_shadows(test, &binding.name)
+            && !local_identifier_declared_in_test_body(&test.body_text, &binding.name)
+            && !body_declares_class_named(&test.body_text, &binding.name)
+            && !local_destructured_in_test_body(&test.body_text, &binding.name)
+        {
             push_unique_string(&mut names, binding.name.clone());
         }
     }
