@@ -13,6 +13,7 @@ one says nothing about workloads it does not measure (#12906).
 | Run time, parse work | `cli_smoke::parse_work_budget` | one five-gap diff each in Rust, TypeScript and Python, one worker | real (memo-missing) parses per language and TypeScript parse workers started, from the `ripr_work_counts` trace line (#17484) | with the `ripr` test suite |
 | Run time, agent loop | `cli_smoke::agent_loop_work_budget` | the five-gap Rust diff through check, warm check, `explain` and `context`; the repair-route fixture through `agent card`, `agent repair --phase before` and `ripr continue`; one worker | real Rust parses per step; classifier calls and indexed reads of each single-gap step against the whole check (#17612) | with the `ripr` test suite |
 | Run time, MCP refresh work | `mcp_refresh_work_budget` | one `ripr_refresh` after one edit, in a repository of 10,406 seams (inside the default-cut widen band), one worker | seams handed to evidence passes and to the compact path (`evidence_seams_evaluated`, `compact_evidence_seams_evaluated`) from the `ripr_work_counts` trace line (#18584) | with the `ripr` test suite |
+| Run time, Git processes and file reads | `cli_smoke::repo_growth_work` | one project per language (Rust, TypeScript, Python) at 4 and 24 source files, with 1 and 8 of them changed | Git processes started (`GIT_TRACE`), and on Linux the most times one source or test file is opened (inotify) (#21212) | with the `ripr` test suite |
 | Run time, growth | [Size scaling gate](SIZE_SCALING.md) | generated Rust, Python and TypeScript files at 1x, 2x, 4x | cost ratio per doubling | nightly `size-scaling.yml` |
 | Run time, this repository | [warm-ab](SIZE_SCALING.md#warm-check-ab-on-riprs-own-diffs-10639) | pinned diffs, baseline build against candidate build on one runner | candidate over baseline ratio | nightly `size-scaling.yml` |
 | Run time, consumers | [dx-scoreboard](METRICS.md) | pinned external repositories | warm-check ceilings | nightly `dx-scoreboard.yml` |
@@ -164,6 +165,32 @@ Limits:
 
 `cargo test -p ripr --test cli_smoke -- parse_work_budget --nocapture` prints
 one `parse-work-budget` line per language.
+
+## Repository growth
+
+One changed line should start as many Git processes in a large repository as in
+a small one, and open each file as often. This guard compares cold
+`check --base HEAD~1` runs of the same generated project at two sizes instead
+of pinning a count, so an added fixed cost passes and a cost per file fails:
+
+- 24 source files against 4, one changed: the number of Git processes must be
+  equal, and the most opened file may be opened at most four times more often
+  (worker threads race to fill shared memos, which moves the count by one or
+  two);
+- 8 changed files against 1, in 24: the number of Git processes must be equal.
+
+Every run must report one finding per changed file. Negative experiment, red:
+with Git asked about the cache folder once per changed Rust file, as before
+#21212, the Rust subject started more Git processes for 8 changed files than
+for 1.
+
+Limits:
+
+- It does not judge how many Git processes a check starts, only that the number
+  does not grow. Rust routes look at no more than 21 findings, so growth past
+  that window is not seen.
+- File opens are judged on Linux only, and count Git's own opens. How often a
+  file is opened as more files *change* is not judged.
 
 ## MCP refresh work budget
 
