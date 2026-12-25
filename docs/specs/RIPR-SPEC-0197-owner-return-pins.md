@@ -5088,9 +5088,6 @@ assertions. This repair shares the existing callback without that larger migrati
 
 ## Test Mapping
 
-- Owners that call themselves (#20229):
-  `crates/ripr/tests/recursive_owner_same_value.rs` (inputs that agree,
-  inputs that separate the versions, and owners the fold does not run).
 - Row arguments one step from the column (#20229):
   `crates/ripr/tests/array_row_argument_step.rs` (the rows that agree, the
   rows that separate the versions, and the steps the reading does not
@@ -5471,6 +5468,9 @@ assertions. This repair shares the existing callback without that larger migrati
   `fixtures/tail_comparison_boundary`, whose tests pin a free owner's
   unconditional tail.
 
+- Owners that call themselves (#20229):
+  `crates/ripr/tests/recursive_owner_same_value.rs` (inputs that agree,
+  inputs that separate the versions, and owners the fold does not run).
 - Let-bound lone-equality pins (#14085):
   `crates/ripr/tests/let_bound_lone_equality_pin.rs`
   (`a_let_bound_result_compared_by_a_lone_equality_pins_the_owner`,

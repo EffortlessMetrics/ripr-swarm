@@ -891,6 +891,21 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
         return None;
     }
     let baseline = current.replacen(after, before, 1);
+    // #20229: an owner that calls itself is run again at each such call.
+    // Both versions must read that way, or neither does. Assertions that are
+    // not equalities keep the owner as it is written.
+    let (written_current, written_baseline) = (current, baseline.clone());
+    let recursive = (discriminants.is_none() && helpers.is_some_and(FoldHelpers::reads_self_calls))
+        .then(|| {
+            recursive_owner::fold_form(owner, current)
+                .zip(recursive_owner::fold_form(owner, &baseline))
+        })
+        .flatten()
+        .map(|forms| (forms, FoldHelpers::for_self_calls(&owner.name)));
+    let (current, baseline, helpers) = match &recursive {
+        Some(((current, baseline), own)) => (current.as_str(), baseline.clone(), Some(own)),
+        None => (current, baseline, helpers),
+    };
     // #17347: a receiver used only as its discriminant is one integer
     // parameter; both versions must read that way or neither does.
     let discriminant_forms = discriminants.and_then(|discriminants| {
@@ -925,19 +940,6 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
     let peeled_payload = peeled.is_some();
     let (current_value, baseline_value) =
         peeled.unwrap_or_else(|| (current.to_string(), baseline.clone()));
-    // #20229: an owner that calls itself is run again at each such call.
-    // Both versions must read that way, or neither does.
-    let recursive_forms = (!peeled_payload
-        && discriminants.is_none()
-        && helpers.is_some_and(FoldHelpers::reads_self_calls))
-    .then(|| {
-        recursive_owner::fold_form(owner, &current_value)
-            .zip(recursive_owner::fold_form(owner, &baseline_value))
-    })
-    .flatten();
-    let recursive = recursive_forms.is_some();
-    let (current_value, baseline_value) =
-        recursive_forms.unwrap_or((current_value, baseline_value));
     // An equivalent rewrite (`x * 3` to `3 * x`) is invisible to every test
     // too, but "no input reaches a difference" would send the reader after a
     // test that cannot exist. The change must differ somewhere: a small input
@@ -966,14 +968,6 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
             .with_operand_range(bool_operand_range)
             .with_helpers(helpers),
     );
-    let (current_fold, baseline_fold) = if recursive {
-        (
-            current_fold.with_self_calls(&owner.name),
-            baseline_fold.with_self_calls(&owner.name),
-        )
-    } else {
-        (current_fold, baseline_fold)
-    };
     let versions_differ = match discriminants {
         // #17347: a receiver's inputs are its variants, so the change must
         // differ at a declared discriminant, not merely at some integer.
@@ -1038,7 +1032,7 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
                 // #17347: a relational assertion is not read at a variant.
                 Some(_) if discriminants.is_some() => return None,
                 Some(relational) => {
-                    if !relational.truth_unchanged(current, &baseline) {
+                    if !relational.truth_unchanged(written_current, &written_baseline) {
                         return None;
                     }
                     relational_seen = true;
@@ -1129,7 +1123,7 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
                     && transformed_operand_folds_equal(
                         actual,
                         &owner.name,
-                        current,
+                        written_current,
                         &current_fold,
                         &baseline_fold,
                     );

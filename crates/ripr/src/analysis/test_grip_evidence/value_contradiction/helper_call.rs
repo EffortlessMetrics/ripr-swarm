@@ -62,6 +62,9 @@ pub(in crate::analysis) struct FoldHelpers {
     bodies: BTreeMap<String, String>,
     /// #20229: the owner itself, when its body calls it.
     owner: Option<SelfCalls>,
+    /// #20229: the owner's name, when each version that takes these helpers
+    /// is to read its own calls of itself.
+    self_name: Option<String>,
     /// #20229: whether the changed line is the only line of the owner the
     /// diff changes.
     sole_change: bool,
@@ -154,6 +157,7 @@ impl FoldHelpers {
             .collect();
         Self {
             bodies,
+            self_name: self.self_name.clone(),
             ..Self::default()
         }
     }
@@ -174,10 +178,23 @@ impl FoldHelpers {
         self.sole_change && self.bodies.is_empty()
     }
 
-    /// These helpers, also reading a call of the owner by itself (#20229).
-    pub(super) fn with_self_calls(self, owner: SelfCalls) -> Self {
+    /// No helper, and each version of the owner `name` reads its own calls
+    /// of itself (#20229).
+    pub(super) fn for_self_calls(name: &str) -> Self {
         Self {
-            owner: Some(owner),
+            self_name: Some(name.to_string()),
+            ..Self::default()
+        }
+    }
+
+    /// These helpers for the owner version `text`, whose calls of itself run
+    /// that text again when [`Self::for_self_calls`] asked for it.
+    pub(super) fn for_version(self, text: &str) -> Self {
+        Self {
+            owner: self
+                .self_name
+                .as_deref()
+                .map(|name| SelfCalls::new(name, text)),
             ..self
         }
     }
