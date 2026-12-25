@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: an edit under `if name is not None and name.strip():` no longer reads `exposed` when the operand ahead of the call is false for every observed test input (`display_name(None, "guest") == "guest"`). The finding reads `weakly_exposed` and names the guard as the missing input. Only an operand ahead of the first call or walrus is read this way; an operand at or after the call, and a condition with `or` beside the call, keep the previous reading (#17965).
