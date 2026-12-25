@@ -407,9 +407,38 @@ struct Parser<'a> {
     trait_body: bool,
     /// The extended grammar (module doc). Off for every other expression.
     extended: bool,
+    /// An upper bound on the nesting depth of the tree read so far: every
+    /// operand and every postfix wrap adds one, and the elements of one
+    /// comma-separated list count as siblings (the deepest one counts).
+    depth: usize,
 }
 
+/// Deepest expression tree this reader builds. The parser, the evaluator,
+/// substitution and the tree's own drop all recurse once per level, so a
+/// constant initialized with a few thousand prefix operators, parentheses or
+/// chained operators overflowed the analysis stack and aborted the run
+/// (#20360). Past this depth the text is unreadable, like any other text
+/// outside the grammar. Real initializers nest a few levels.
+const MAX_EXPR_DEPTH: usize = 256;
+
 impl Parser<'_> {
+    /// Count one more nesting level; `None` past [`MAX_EXPR_DEPTH`].
+    fn deepen(&mut self) -> Option<()> {
+        self.depth += 1;
+        (self.depth <= MAX_EXPR_DEPTH).then_some(())
+    }
+
+    /// One element of a comma-separated list that began at depth `start`.
+    /// Siblings do not nest in each other, so each starts over at `start`
+    /// and `deepest` keeps the largest depth any of them reached.
+    fn element(&mut self, start: usize, deepest: &mut usize) -> Option<Expr> {
+        self.depth = start;
+        let element = self.expression(1)?;
+        *deepest = (*deepest).max(self.depth);
+        self.depth = *deepest;
+        Some(element)
+    }
+
     fn peek(&self) -> Option<&Token> {
         self.tokens.get(self.at)
     }
@@ -457,12 +486,14 @@ impl Parser<'_> {
                 return None;
             };
             self.at += 1;
+            self.deepen()?;
             expr = Expr::Cast(Box::new(expr), int_type(&ty)?);
         }
         Some(expr)
     }
 
     fn unary(&mut self) -> Option<Expr> {
+        self.deepen()?;
         if self.eat("!") {
             return Some(Expr::Not(Box::new(self.unary()?)));
         }
@@ -490,6 +521,7 @@ impl Parser<'_> {
                 return None;
             }
             let args = self.arguments()?;
+            self.deepen()?;
             expr = Expr::Method(Box::new(expr), method, args);
         }
         Some(expr)
@@ -498,8 +530,9 @@ impl Parser<'_> {
     /// Comma-separated expressions up to the `)` that closes the group.
     fn arguments(&mut self) -> Option<Vec<Expr>> {
         let mut args = Vec::new();
+        let (start, mut deepest) = (self.depth, self.depth);
         while !self.eat(")") {
-            args.push(self.expression(1)?);
+            args.push(self.element(start, &mut deepest)?);
             if !self.eat(",") && self.peek() != Some(&Token::Punct(")")) {
                 return None;
             }
@@ -515,11 +548,12 @@ impl Parser<'_> {
             Token::Str(value) => Some(Expr::Literal(Value::Str(value))),
             Token::Bytes(bytes) => Some(Expr::Literal(Value::Bytes(bytes))),
             Token::Punct("(") => {
-                let inner = self.expression(1)?;
+                let (start, mut deepest) = (self.depth, self.depth);
+                let inner = self.element(start, &mut deepest)?;
                 if self.extended && self.eat(",") {
                     let mut elements = vec![inner];
                     while !self.eat(")") {
-                        elements.push(self.expression(1)?);
+                        elements.push(self.element(start, &mut deepest)?);
                         if !self.eat(",") && self.peek() != Some(&Token::Punct(")")) {
                             return None;
                         }
@@ -586,13 +620,14 @@ impl Parser<'_> {
     /// (`..base`), a repeated field and an empty literal are unreadable.
     fn struct_literal(&mut self, name: String) -> Option<Expr> {
         let mut fields = Vec::new();
+        let (start, mut deepest) = (self.depth, self.depth);
         while !self.eat("}") {
             let Some(Token::Ident(field)) = self.peek().cloned() else {
                 return None;
             };
             self.at += 1;
             let value = if self.eat(":") {
-                self.expression(1)?
+                self.element(start, &mut deepest)?
             } else {
                 Expr::Var(field.clone())
             };
@@ -645,6 +680,7 @@ impl Parser<'_> {
         };
         self.at += 1;
         let mut args = Vec::new();
+        let (start, mut deepest) = (self.depth, self.depth);
         while !self.eat(")") {
             if !self.eat(",") {
                 return None;
@@ -652,7 +688,7 @@ impl Parser<'_> {
             if self.eat(")") {
                 break;
             }
-            args.push(self.expression(1)?);
+            args.push(self.element(start, &mut deepest)?);
         }
         Some(Expr::Format(template, args))
     }
@@ -672,6 +708,7 @@ fn parse_tokens_with(tokens: &[Token], trait_body: bool, extended: bool) -> Opti
         at: 0,
         trait_body,
         extended,
+        depth: 0,
     };
     let expr = parser.expression(1)?;
     (parser.at == tokens.len()).then_some(expr)
