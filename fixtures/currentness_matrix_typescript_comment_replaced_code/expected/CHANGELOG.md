@@ -77,3 +77,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — currentness_matrix_typescript_comment_replaced_code (8)
+
+Reason:
+RIPR-SPEC-0156: #20891 a statement deleted with its branch is not credited while the branch row is weak
+
+Command:
+`cargo xtask goldens bless currentness_matrix_typescript_comment_replaced_code --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

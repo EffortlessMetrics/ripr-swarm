@@ -1,0 +1,19 @@
+{
+  "id": "typescript_statement_deleted_with_branch",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_statement_deleted_with_branch",
+  "vector": "a_statement_deleted_with_its_undecided_branch_is_not_observed_by_the_result",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "maximum_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}
