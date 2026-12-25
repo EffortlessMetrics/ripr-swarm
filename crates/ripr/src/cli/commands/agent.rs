@@ -1,5 +1,4 @@
-//! Dispatch for `ripr agent` (including the legacy `ripr agent receipt`
-//! alias).
+//! Dispatch for `ripr agent`.
 //!
 //! This is the CLI adapter layer only. Analysis, evaluation, and rendering
 //! semantics live in `crate::app`, `crate::analysis`, and `crate::output`.
@@ -676,7 +675,7 @@ fn note_unevaluated_agent_brief_seams(selection: &mut AgentBriefSelection<'_>, u
 /// empty-scope warning is replaced; a brief that shows seams, or a scope
 /// with Rust or other changed code, keeps its wording. The #13571 sibling
 /// branch below covers the opposite case — Python code whose adapter is
-/// not enabled at all — where a config change is exactly the fix.
+/// disabled in config — where enabling it requires a Python-capable build.
 ///
 /// The route's `check` replays the brief's own input: a saved patch through
 /// `--diff` (resolved by the brief's diff path owner), a base through
@@ -710,7 +709,7 @@ fn route_preview_only_empty_brief(
     // #13571: when the preview predicate stays empty because Python is not
     // enabled at all (a flat-layout repo with no marker and no `ripr.toml`),
     // the generic "under the current config" line is misleading in the
-    // other direction: a config change is exactly what would help, and
+    // other direction: Python needs to be enabled in a capable binary, and
     // `ripr check` analyzed none of the change. Name that enable step
     // before the `check` route, mirroring `agent_status`'s
     // disabled-language wording; never claim no config change adds a seam.
@@ -759,8 +758,12 @@ fn route_preview_only_empty_brief(
             app::task_first::preview_seam_route(root, input, &languages)
         );
     } else {
+        let build_step = crate::domain::LanguageId::Python
+            .unavailable_adapter_notice()
+            .map(|notice| format!("{notice} Then "))
+            .unwrap_or_default();
         *warning = format!(
-            "No seams matched the requested scope (source: {}): the changed code is Python, but Python is not enabled in ripr.toml [languages], so ripr did not analyze it; add \"python\" to `[languages] enabled` in ripr.toml, then run `{}` {}.",
+            "No seams matched the requested scope (source: {}): the changed code is Python, but Python is not enabled in ripr.toml [languages], so ripr did not analyze it; {build_step}add \"python\" to `[languages] enabled` in ripr.toml, then run `{}` {}.",
             working_set.source.as_str(),
             app::task_first::preview_check_command(root, input),
             app::task_first::preview_check_findings(input)
@@ -1490,13 +1493,15 @@ fn run_agent_receipt_for_attempt(
     // and the focused-finish custody check compares against those bytes.
     // Only the parse reads them decoded, so a PowerShell 5.1 redirect
     // (UTF-16 or a UTF-8 mark) parses as the UTF-8 file (#15936).
-    let (verify_bytes, verify_json) =
-        crate::bounded_input::read_artifact_bytes_and_text(&verify_path).map_err(|err| {
-            format!(
-                "read agent receipt verify JSON {} failed: {err}",
-                output::outcome::display_path(&verify_path)
-            )
-        })?;
+    let (verify_bytes, verify_json) = crate::bounded_input::read_regular_artifact_bytes_and_text(
+        &verify_path,
+    )
+    .map_err(|err| {
+        format!(
+            "read agent receipt verify JSON {} failed: {err}",
+            output::outcome::display_path(&verify_path)
+        )
+    })?;
     let validated =
         app::agent_receipt::validate_agent_receipt_verify_json(&options.root, &verify_json)?;
     // #9103 (RIPR-SPEC-0311): a receipt for a gap is issued only over a verify
@@ -3313,13 +3318,15 @@ fn run_agent_repair_phase(
                             }
                             let packet = crate::app::repair_attempt::find_manifest_artifact_by_role(&manifest, "agent_packet").ok_or("repair attempt is missing its retained agent packet; run `ripr agent status` and start a new attempt")?;
                             let packet_path = root.join(&packet.path);
-                            let packet_bytes =
-                                crate::bounded_input::read(&packet_path).map_err(|error| {
-                                    format!(
-                                        "read retained repair packet {} failed: {error}",
-                                        packet.path
-                                    )
-                                })?;
+                            let packet_bytes = crate::bounded_input::read_regular_bytes(
+                                &packet_path,
+                            )
+                            .map_err(|error| {
+                                format!(
+                                    "read retained repair packet {} failed: {error}",
+                                    packet.path
+                                )
+                            })?;
                             crate::app::repair_attempt::receipt_binding_from(
                                 &root,
                                 store_ref,
@@ -4635,8 +4642,7 @@ fn run_agent_repair_phase(
                     );
                 }
 
-                let restart = open_attempt_restart(&status_report, attempt.attempt_id.as_str())
-                    .map(str::to_owned);
+                let restart = open_attempt_end(&status_report, attempt.attempt_id.as_str(), &root);
                 Ok((status_rendered, restart))
             };
             let (status_rendered, restart) = match after_tail(&mut *refusal) {
@@ -4702,7 +4708,7 @@ fn run_agent_repair_phase(
             summary_lines.extend(repair_after_summary_lines(
                 &receipt_path,
                 reported_run.as_ref(),
-                restart.as_deref(),
+                restart.as_ref(),
             ));
             // #17731: repeat the packet's test command under the next step.
             summary_lines.extend(super::agent_finish_verify_command::finish_line(
@@ -4833,6 +4839,7 @@ fn write_agent_repo_exposure_snapshot_with_report(
     )?
     .with_rust_inventory(
         report.corpus_key.as_ref(),
+        report.portable_workspace_identity.as_deref(),
         &report.analyzed_production_files,
     );
     if let Some(parent) = path
@@ -4890,17 +4897,48 @@ fn publish_agent_snapshot(
     })
 }
 
-/// Use the same admitted restart as status, scoped to the attempt that just finished.
-fn open_attempt_restart<'a>(
-    report: &'a app::agent_status::AgentStatusReport,
+/// An attempt that just finished with its gap still open (#17339): the
+/// attempt is terminal, so the next step is either the restart status admits
+/// or, when the shared repair gate withholds it, the by-hand route.
+#[derive(Debug)]
+pub(super) struct OpenAttemptEnd {
+    /// The admitted restart; `None` when the repair gate withholds a start.
+    restart: Option<String>,
+    /// The shell-quoted root the by-hand recheck names.
+    root_arg: String,
+    /// The shell-quoted recorded diff base of a gap-bound attempt, which the
+    /// by-hand recheck names when known instead of a placeholder.
+    base_arg: Option<String>,
+}
+
+/// Read status's disposition for the attempt that just finished: `Some` only
+/// when status reads its gap as open, with the same admitted restart status
+/// prints (or none when the gate withholds it). An open attempt with neither
+/// a restart nor a gate-withheld start is not read as withheld.
+fn open_attempt_end(
+    report: &app::agent_status::AgentStatusReport,
     attempt_id: &str,
-) -> Option<&'a str> {
-    report
+    root: &Path,
+) -> Option<OpenAttemptEnd> {
+    let attempt = report
         .repair_attempts
         .iter()
-        .find(|attempt| attempt.attempt_id == attempt_id && attempt.disposition == "gap_open")?
-        .command
-        .as_deref()
+        .find(|attempt| attempt.attempt_id == attempt_id && attempt.disposition == "gap_open")?;
+    let restart = if attempt.start_withheld {
+        None
+    } else {
+        Some(attempt.command.clone()?)
+    };
+    Some(OpenAttemptEnd {
+        restart,
+        root_arg: crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::bound_root(
+            &root.to_string_lossy(),
+        )),
+        base_arg: attempt
+            .gap_base
+            .as_deref()
+            .map(crate::agent::loop_commands::shell_arg),
+    })
 }
 
 /// Narration for the repair after phase: the receipt's summary, or a line
@@ -4909,10 +4947,10 @@ fn open_attempt_restart<'a>(
 fn repair_after_summary_lines(
     receipt_path: &Path,
     reported_run: Option<&crate::output::agent_receipt::ReportedTestRun>,
-    restart: Option<&str>,
+    ended: Option<&OpenAttemptEnd>,
 ) -> Vec<String> {
     match std::fs::read_to_string(receipt_path) {
-        Ok(receipt) => repair_receipt_summary_lines(&receipt, reported_run, restart),
+        Ok(receipt) => repair_receipt_summary_lines(&receipt, reported_run, ended),
         Err(error) => vec![format!(
             "could not read {} to summarize the result: {error}",
             crate::output::path::human_path(receipt_path)
@@ -5603,12 +5641,19 @@ fn run_gap_bound_before_phase(
             ));
         }
         GapStartLookup::NotReady { reason } => {
-            refusal.start_refused = true;
+            // #19533: a gap the shared validator declines is a typed
+            // not-started refusal (exit 3, `cli_refusal` under `--json`), the
+            // same answer `ripr repair` gives for a seam that is not
+            // repair-eligible. It is typed rather than `start_refused`, which
+            // would map back to the operational exit 2 on this spelling.
+            let reason = crate::app::gap_bound_repair::plain_not_ready_reason(&reason);
+            refusal.typed = true;
+            refusal.code = Some(crate::app::task_first::RepairRefusalCode::SeamNotRepairEligible);
             // Python check output prints the gap and test node as its
             // manual route, and a verify command only when it has one;
             // TypeScript prints a Next step. Each message is one literal so
             // the refusal floor test reads its next step.
-            return Err(if python {
+            let message = if python {
                 format!(
                     "agent repair --gap-id `{gap_id}`: the repair packet is not ready: {reason}. The gap and test node `ripr check` prints remain the manual route; use the verify command it printed, and if it printed none (`no verified command`), select and run a project test yourself; no repair attempt was started."
                 )
@@ -5616,7 +5661,12 @@ fn run_gap_bound_before_phase(
                 format!(
                     "agent repair --gap-id `{gap_id}`: the repair packet is not ready: {reason}. `ripr check` offers no repair start for this finding: add or strengthen the test by hand from the finding's Next step, then rerun `ripr check`; no repair attempt was started."
                 )
-            });
+            };
+            crate::cli::usage_refusal::note_typed_refusal(
+                crate::app::task_first::RepairRefusalCode::SeamNotRepairEligible,
+                &message,
+            );
+            return Err(message);
         }
     };
     // An unknown or not-ready gap keeps its own, more specific refusal; a
@@ -5639,7 +5689,7 @@ fn run_gap_bound_before_phase(
     // refuse an obviously production dirty file before the packet; any doubt
     // falls through to the exact policy check below. #16958: this runs only
     // after the gap lookup and analysis-completeness refusals, so a gap that
-    // can never start reports its own `not_repairable` text instead of a
+    // can never start reports its own not-ready reason instead of a
     // "commit your source changes first" hold that a commit cannot satisfy.
     if let Ok(preflight_head) = crate::agent::artifact::current_git_head(root)
         && let Ok(preflight_attempt) =
@@ -5917,7 +5967,7 @@ fn recovered_focused_after_output(
     summary.extend(repair_after_summary_lines(
         &receipt_path,
         reported_run.as_ref(),
-        open_attempt_restart(&status, manifest.repair_attempt_id.as_str()),
+        open_attempt_end(&status, manifest.repair_attempt_id.as_str(), root).as_ref(),
     ));
     summary.extend(super::agent_finish_verify_command::finish_line(
         root,
@@ -5999,7 +6049,14 @@ fn before_phase_summary(
     if let Some(expression) = text("/changed_expression") {
         lines.push(format!("  changed behavior: {expression}"));
     }
-    if let Some(missing) = text("/missing_discriminators/0/value") {
+    // A Python or TypeScript gap packet carries one `missing_discriminator`
+    // string instead of the Rust seam packet's list, so the start names the
+    // missing check on either route instead of only in `ripr check`.
+    if let Some(missing) =
+        text("/missing_discriminators/0/value").or_else(|| text("/missing_discriminator"))
+    {
+        // Repository text: one packet value prints as one screen line.
+        let missing = crate::terminal_text::single_line(missing);
         lines.push(format!("  missing discriminator: {missing}"));
     }
     let inline_module_target =
@@ -6047,8 +6104,23 @@ fn before_phase_summary(
         "  {}",
         crate::output::agent_seam_packets::EDIT_CAGE_TERMINALITY_WARNING
     ));
-    if let Some(assertion) = text("/suggested_assertions/0") {
-        lines.push(format!("  assertion shape: {assertion}"));
+    // A TypeScript gap packet's `assertion_shape` is its suggested assertion
+    // as text. The Rust seam packet's is an object, which `text` skips. The
+    // Python existing-test route's is prose that offers a parametrize
+    // decorator, which contradicts "inside its body", so it stays with the
+    // missing discriminator above, as `ripr check` words it.
+    let gap_assertion = || {
+        if crate::cli::existing_python_repair_test(item).is_some() {
+            None
+        } else {
+            text("/assertion_shape")
+        }
+    };
+    if let Some(assertion) = text("/suggested_assertions/0").or_else(gap_assertion) {
+        lines.push(format!(
+            "  assertion shape: {}",
+            crate::terminal_text::single_line(assertion)
+        ));
         if let Some(note) =
             crate::output::placeholder_assertion::fill_in_note_line("    ", assertion)
         {
@@ -6083,7 +6155,7 @@ fn short_head(head: &str) -> &str {
 fn repair_receipt_summary_lines(
     receipt: &str,
     reported_run: Option<&crate::output::agent_receipt::ReportedTestRun>,
-    restart: Option<&str>,
+    ended: Option<&OpenAttemptEnd>,
 ) -> Vec<String> {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(receipt) else {
         return Vec::new();
@@ -6136,7 +6208,9 @@ fn repair_receipt_summary_lines(
     // `advisory` receipt recommends including it in review, and any other
     // status states that it is not review evidence and how to recover. A
     // receipt without a status is not vouched for, so nothing is forwarded.
-    if let Some(restart) = restart
+    // The attempt is terminal, so the receipt's own `rerun agent verify`
+    // (the advanced verify flow's step) cannot run from here (#17339).
+    if let Some(ended) = ended
         && text("/status") == Some(crate::output::agent_receipt::AGENT_RECEIPT_STATUS_ADVISORY)
         && text("/provenance/movement") == Some("unchanged")
         && let Some(target) = text("/test_changed")
@@ -6145,12 +6219,28 @@ fn repair_receipt_summary_lines(
             lines.push(crate::terminal_text::single_line(note));
         }
         let target = crate::terminal_text::single_line(target);
-        lines.push(format!(
-            "next: this attempt has ended. If `{target}` has uncommitted changes, stash only that file so it matches HEAD (use --include-untracked for a new file). Start a new attempt for the same gap with the command below. Restore any stashed edit, add a focused test that asserts the changed behavior, then run the new attempt's printed command."
-        ));
-        lines.push(format!("restart: {restart}"));
-        if let Some(variant) = crate::output::markdown::powershell_text_variant(restart) {
-            lines.push(format!("restart (PowerShell): {variant}"));
+        match ended.restart.as_deref() {
+            Some(restart) => {
+                lines.push(format!(
+                    "next: this attempt has ended. If `{target}` has uncommitted changes, stash only that file so it matches HEAD (use --include-untracked for a new file). Start a new attempt for the same gap with the command below. Restore any stashed edit, add a focused test that asserts the changed behavior, then run the new attempt's printed command."
+                ));
+                lines.push(format!("restart: {restart}"));
+                if let Some(variant) = crate::output::markdown::powershell_text_variant(restart) {
+                    lines.push(format!("restart (PowerShell): {variant}"));
+                }
+            }
+            // The shared repair gate withholds a new attempt, so neither a
+            // restart nor another `ripr continue` is offered; the gap stays
+            // open and the remaining work is by hand.
+            None => lines.push(format!(
+                "next: this attempt has ended with the gap still open, and ripr offers no new repair attempt for it, so `ripr continue` has nothing left to run. By hand, make the test you added in `{target}` assert the exact value the changed code produces now at the changed input, then rerun `ripr check --root {} --base {}` to re-read the gap; `ripr status --root {}` says why no new attempt is offered.",
+                ended.root_arg,
+                ended
+                    .base_arg
+                    .as_deref()
+                    .unwrap_or("<commit before your source change>"),
+                ended.root_arg
+            )),
         }
     } else if text("/status").is_some()
         && let Some(action) = text("/summary/next_action/recommended_action")
@@ -6308,7 +6398,7 @@ fn validate_focused_run_input(
             crate::output::path::human_path(result_path)
         ));
     }
-    let raw = crate::bounded_input::read(result_path).map_err(|error| {
+    let raw = crate::bounded_input::read_regular_bytes(result_path).map_err(|error| {
         format!(
             "read the focused test result {} failed: {error}",
             crate::output::path::human_path(result_path)
@@ -6316,6 +6406,9 @@ fn validate_focused_run_input(
     })?;
     let head = crate::agent::artifact::current_git_head(root)?;
     let file = policy.selected_target.path();
+    // The selected test file is a checkout path the attempt chose, not a
+    // user-named input, and the edit cage reads it with `open`; keep that
+    // reader so the gate and the cage judge the same file (#19542).
     let source = crate::bounded_input::read_to_string(root.join(file))
         .map_err(|error| format!("read the selected test file `{file}` failed: {error}"))?;
     let baseline =

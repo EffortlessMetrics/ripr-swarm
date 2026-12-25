@@ -202,11 +202,11 @@ and analysis state is unchanged.
 
 ## Test Mapping
 
-- `crates/ripr/src/lsp/capabilities.rs::tests::code_lens_refresh_follows_workspace_capability`
+- `crates/ripr/src/lsp/capabilities/tests.rs::code_lens_refresh_follows_workspace_capability`
   — refreshSupport true / false / absent negotiation.
-- `crates/ripr/src/lsp/lens.rs::tests::lens_view_identity_ignores_wall_clock_age`
+- `crates/ripr/src/lsp/lens/tests.rs::lens_view_identity_ignores_wall_clock_age`
   — a wall-clock-only snapshot difference does not change the identity.
-- `crates/ripr/src/lsp/lens.rs::tests::lens_view_identity_tracks_semantic_lens_fields`
+- `crates/ripr/src/lsp/lens/tests.rs::lens_view_identity_tracks_semantic_lens_fields`
   — count, class, line, preview marker, and input identity are semantic;
   findings order is not.
 - `crates/ripr/src/lsp/tests.rs::code_lens_refresh_is_not_attempted_for_unsupported_clients`
