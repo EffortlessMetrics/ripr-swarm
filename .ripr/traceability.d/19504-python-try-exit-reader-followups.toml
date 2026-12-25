@@ -1,0 +1,10 @@
+# RIPR-SPEC-0260: follow-up rows for the try-clause and early-exit readers (#19504, #19502).
+[[extend]]
+id = "RIPR-SPEC-0260"
+tests = [
+  "crates/ripr/src/analysis/language/python/handler_entry_tests.rs::a_hash_inside_a_quoted_value_does_not_hide_later_keys",
+  "crates/ripr/src/analysis/language/python/handler_entry_tests.rs::a_match_capture_of_the_parameter_keeps_credit",
+  "crates/ripr/src/analysis/language/python/handler_entry_tests.rs::an_else_clause_behind_a_returning_body_names_no_missing_input",
+  "crates/ripr/src/analysis/language/python/enclosing_exit_tests.rs::a_trailing_comment_on_the_exit_header_is_not_part_of_the_condition",
+  "crates/ripr/src/analysis/language/python/enclosing_exit_tests.rs::a_match_capture_of_the_compared_parameter_keeps_credit",
+]

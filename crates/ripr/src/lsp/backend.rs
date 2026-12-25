@@ -327,6 +327,8 @@ struct DiagnosticsInputWatch {
     armed: bool,
     /// The effective root the registration was last synchronized with.
     synced_root: Option<PathBuf>,
+    /// Root-anchored pytest glob registrations depend on saved project configuration.
+    python_doctest_patterns: Vec<String>,
     /// Only acknowledged registrations have an ID to release on a root change.
     ordinary_registered: bool,
     /// The ordinary registration is attempted once per root, as before the
@@ -851,6 +853,11 @@ impl Backend {
     }
 
     #[cfg(test)]
+    pub(super) fn set_analysis_config_for_test(&self, config: LspAnalysisConfig) {
+        self.set_analysis_config(config);
+    }
+
+    #[cfg(test)]
     pub(super) fn workspace_root_epoch_for_test(&self) -> u64 {
         self.workspace_root_epoch.load(Ordering::SeqCst)
     }
@@ -890,10 +897,14 @@ impl Backend {
         if !watch.armed {
             return;
         }
-        if watch.synced_root != root {
+        let root_changed = watch.synced_root != root;
+        let doctest_patterns = self.python_doctest_patterns(root.as_deref());
+        if root_changed || watch.python_doctest_patterns != doctest_patterns {
             let removals = [
                 (watch.ordinary_registered, DIAGNOSTICS_INPUT_WATCH_ID),
-                (watch.ref_registered, GIT_REF_WATCH_ID),
+                // A doctest-pattern change re-registers only the ordinary
+                // watchers; the git ref watch depends on the root alone.
+                (root_changed && watch.ref_registered, GIT_REF_WATCH_ID),
             ]
             .into_iter()
             .filter(|(registered, _)| *registered)
@@ -917,11 +928,14 @@ impl Backend {
             }
             watch.ordinary_registered = false;
             watch.ordinary_attempted = false;
-            watch.ref_registered = false;
-            watch.ref_paths = None;
-            self.set_registered_git_ref_paths(Vec::new());
-            watch.checkout = None;
-            watch.synced_root = root.clone();
+            watch.python_doctest_patterns = doctest_patterns;
+            if root_changed {
+                watch.ref_registered = false;
+                watch.ref_paths = None;
+                self.set_registered_git_ref_paths(Vec::new());
+                watch.checkout = None;
+                watch.synced_root = root.clone();
+            }
         }
         let Some(root) = root else { return };
         let relative = self
@@ -929,7 +943,11 @@ impl Backend {
             .load(Ordering::SeqCst);
         if !watch.ordinary_attempted {
             watch.ordinary_attempted = true;
-            let watchers = match Self::root_input_watchers(&root, relative) {
+            let watchers = match Self::root_input_watchers(
+                &root,
+                relative,
+                &watch.python_doctest_patterns,
+            ) {
                 Ok(watchers) => watchers,
                 Err(reason) => {
                     self.client
@@ -981,8 +999,14 @@ impl Backend {
     fn root_input_watchers(
         root: &Path,
         relative_pattern_support: bool,
+        python_doctest_patterns: &[String],
     ) -> Result<Vec<LSPAny>, String> {
         let mut watchers = diagnostics_input_watchers(root, relative_pattern_support)?;
+        watchers.extend(anchored_input_watchers(
+            root,
+            relative_pattern_support,
+            python_doctest_patterns.iter().map(String::as_str),
+        )?);
         // #14099: sources the committed snapshot analyzed change outside the
         // editor too. `diagnostics_input_watchers` succeeding means the root
         // is anchorable (a URI, or a glob-safe absolute path).
@@ -1921,15 +1945,26 @@ impl Backend {
             *shown = current;
             fresh
         };
+        let nested_suffix = self.latest_analysis.lock().ok().and_then(|snapshot| {
+            snapshot.as_ref().and_then(|value| {
+                value
+                    .unavailable_adapter
+                    .nested_python_disclosure(&value.root)
+                    .map(|disclosure| disclosure.lsp_notice_suffix())
+            })
+        });
         for (language, file_count) in fresh {
+            let mut notice =
+                unavailable_language_notice(self.analysis_config().as_ref(), &language, file_count);
+            if language == "python"
+                && let Some(suffix) = nested_suffix.as_deref()
+            {
+                notice.push_str(suffix);
+            }
             self.client
                 .send_notification::<ShowMessage>(ShowMessageParams {
                     typ: MessageType::WARNING,
-                    message: bounded_failure_message(&unavailable_language_notice(
-                        self.analysis_config().as_ref(),
-                        &language,
-                        file_count,
-                    )),
+                    message: bounded_failure_message(&notice),
                 })
                 .await;
         }
@@ -3168,6 +3203,7 @@ impl Backend {
             };
             kinds.diagnostics_input_changed |= kind == WorkspaceInputKind::DiagnosticsInput;
         }
+        kinds.python_doctest_input_changed = self.python_doctest_event(changes);
         kinds.diagnostics_input_changed |= self.watched_events_drift_committed_sources(changes);
         if !kinds.config_changed
             && let Some(root) = self.effective_root()
@@ -3258,26 +3294,78 @@ impl Backend {
     }
 
     /// Adopt the committed snapshot's analyzed identity for a clean open of a
-    /// Rust file the snapshot already analyzed byte-for-byte, so reopening an
-    /// unchanged file does not quarantine it as never analyzed. Returns
-    /// whether the document is now clean.
-    fn adopt_committed_snapshot_for_clean_open(&self, uri: &Uri) -> bool {
+    /// file the snapshot already analyzed (byte-for-byte for Rust; see below
+    /// for other languages), so opening an unchanged file does not quarantine
+    /// it as never analyzed. Returns whether the document is now clean, and
+    /// whether a running or queued refresh refused an analyzed non-Rust source.
+    ///
+    /// A non-Rust file has no producer-captured byte commitment: the Python
+    /// and TypeScript adapters read persisted bytes, and a refresh records an
+    /// open non-Rust document's persisted saved digest as its analyzed basis
+    /// (`pending_analyzed_digests`). A clean open after that refresh committed
+    /// gets the same basis, so an unchanged Python or TypeScript file the
+    /// user opens is not paused as never analyzed (#18070). Watched-file
+    /// events do not refresh on a non-Rust content edit, so the file's
+    /// timestamps must predate the committed analysis's start: a file created
+    /// or rewritten on disk after that keeps the quarantine. While a
+    /// refresh is running or queued the open keeps the quarantine, because
+    /// that refresh may read bytes the committed snapshot did not, and the
+    /// result says so, so the open keeps its own refresh even when that
+    /// refresh commits before the open decides.
+    fn adopt_committed_snapshot_for_clean_open(&self, uri: &Uri) -> CleanOpenAdoption {
         let committed = self.latest_analysis.lock().ok().and_then(|latest| {
             let snapshot = latest.as_ref()?;
             let relative = super::uri::file_uri_relative_to_root(&snapshot.root, uri)?;
-            let digest = snapshot.rust_consumed_sources.digest(&relative)?;
-            Some((digest, snapshot.input_identity_id()))
+            let basis = if relative
+                .extension()
+                .is_some_and(|extension| extension == "rs")
+            {
+                CommittedOpenBasis::RustConsumed(snapshot.rust_consumed_sources.digest(&relative)?)
+            } else {
+                // The refresh duration bounds when the analysis began; a
+                // snapshot without one cannot vouch for any persisted bytes.
+                let duration = snapshot.refresh.duration?;
+                CommittedOpenBasis::PersistedNonRust {
+                    analysis_started: snapshot.refresh.generated_at.checked_sub(duration)?,
+                }
+            };
+            Some((
+                basis,
+                snapshot.input_identity_id(),
+                path_is_analyzed_non_rust_source(&relative),
+            ))
         });
-        let Some((digest, input_identity)) = committed else {
-            return false;
+        let Some((basis, input_identity, analyzed_non_rust)) = committed else {
+            return CleanOpenAdoption::Refused;
         };
-        self.quarantine
-            .documents
-            .lock()
-            .ok()
-            .is_some_and(|mut documents| {
-                documents.adopt_committed_identity(uri, &digest, input_identity)
-            })
+        if matches!(basis, CommittedOpenBasis::PersistedNonRust { .. })
+            && self.refresh.scheduler.has_active_or_pending()
+        {
+            // Only an analyzed source needs the open's own refresh; other
+            // files (Markdown, TOML) open without one, as before #18070.
+            return if analyzed_non_rust {
+                CleanOpenAdoption::RefusedDuringRefresh
+            } else {
+                CleanOpenAdoption::Refused
+            };
+        }
+        let adopted =
+            self.quarantine
+                .documents
+                .lock()
+                .ok()
+                .is_some_and(|mut documents| match basis {
+                    CommittedOpenBasis::RustConsumed(digest) => {
+                        documents.adopt_committed_identity(uri, &digest, input_identity)
+                    }
+                    CommittedOpenBasis::PersistedNonRust { analysis_started } => documents
+                        .adopt_persisted_non_rust_identity(uri, input_identity, analysis_started),
+                });
+        if adopted {
+            CleanOpenAdoption::Adopted
+        } else {
+            CleanOpenAdoption::Refused
+        }
     }
 
     /// Whether a clean open still carries an input the committed snapshot
@@ -3289,15 +3377,52 @@ impl Backend {
     /// keeps the interactive refresh. An absent commitment (the file is
     /// outside the committed snapshot, or the snapshot holds no captured
     /// bytes for it) preserves the clean-open skip.
+    ///
+    /// A non-Rust file has no captured digest; its persisted bytes count as
+    /// changed when their timestamps do not clearly predate the committed
+    /// analysis's start (#18070), the same bound non-Rust adoption uses, so
+    /// a file created or rewritten on disk since then gets a refresh instead
+    /// of a lasting "paused" marker. A non-Rust source opened while a refresh
+    /// is running or queued also keeps its refresh, which coalesces with the
+    /// queued one. Only Python and TypeScript/JavaScript sources, the files
+    /// the non-Rust adapters read, take this route.
     fn opened_file_differs_from_committed_snapshot(&self, uri: &Uri) -> bool {
         let committed = self.latest_analysis.lock().ok().and_then(|latest| {
             let snapshot = latest.as_ref()?;
             let relative = super::uri::file_uri_relative_to_root(&snapshot.root, uri)?;
-            let analyzed_digest = snapshot.rust_consumed_sources.digest(&relative);
-            Some((relative, analyzed_digest))
+            if !relative
+                .extension()
+                .is_some_and(|extension| extension == "rs")
+            {
+                if !path_is_analyzed_non_rust_source(&relative) {
+                    return None;
+                }
+                let analysis_started = snapshot
+                    .refresh
+                    .duration
+                    .and_then(|duration| snapshot.refresh.generated_at.checked_sub(duration))?;
+                return Some(CommittedOpenCheck::PersistedNonRust {
+                    path: snapshot.root.join(&relative),
+                    analysis_started,
+                });
+            }
+            Some(CommittedOpenCheck::RustConsumed(
+                snapshot.rust_consumed_sources.digest(&relative)?,
+            ))
         });
-        let Some((_relative, Some(analyzed_digest))) = committed else {
-            return false;
+        let analyzed_digest = match committed {
+            Some(CommittedOpenCheck::RustConsumed(digest)) => digest,
+            // A refresh in flight may already have prepared its analyzed
+            // digests without this document, so it cannot be relied on to
+            // cover the open; queue one that will.
+            Some(CommittedOpenCheck::PersistedNonRust {
+                path,
+                analysis_started,
+            }) => {
+                return self.refresh.scheduler.has_active_or_pending()
+                    || !super::state::persisted_file_predates(&path, analysis_started);
+            }
+            None => return false,
         };
         let saved_digest_matches = self
             .quarantine
@@ -4035,7 +4160,7 @@ impl Backend {
                 .collect();
             // A line-level diagnostic covers its whole line, so it must not
             // shadow a column-precise one the cursor is on.
-            overlapping.sort_by_key(|d| super::hover::is_line_level_range(&d.range));
+            overlapping.sort_by_key(|d| super::hover::is_line_level_diagnostic(d));
             for diagnostic in &overlapping {
                 if let Some(seam) = snapshot.classified_seam_for_diagnostic(diagnostic) {
                     return Some(with_status(
@@ -4131,6 +4256,8 @@ pub(super) struct WatchedFileChanges {
     /// the analysis input is invalidated and refreshed even if the reloaded
     /// configuration is unchanged.
     pub(super) typescript_input_changed: bool,
+    /// A saved pytest collection input can change evidence on another Python file.
+    pub(super) python_doctest_input_changed: bool,
     /// A non-buffer diagnostics input changed without changing configuration
     /// or the Cargo graph: only a diagnostics refresh is needed (#4896).
     pub(super) diagnostics_input_changed: bool,
@@ -4274,7 +4401,7 @@ fn nested_package_input_kind(_root: &Path, _path: &Path) -> Option<WorkspaceInpu
 
 /// Package-led JavaScript form of [`path_is_detectable_source_dir_typescript`]:
 /// a detectable JS/TS source file directly at the root or below a root
-/// `src`/`test`/`tests` directory, outside dot-directories and the excluded
+/// `src`/`lib`/`test`/`tests`/`__tests__` directory, outside dot-directories and the excluded
 /// directories, exactly as `detect_javascript_led_root` walks. Presence-only.
 fn path_is_detectable_package_source(root: &Path, path: &Path) -> bool {
     let Some(relative) = root_relative_components(root, path) else {
@@ -4404,7 +4531,9 @@ fn root_relative_components_on(
             continue;
         }
         if name == ".." {
-            relative.pop();
+            // A `..` with nothing left to pop climbs above the root (for a
+            // relative root such as `..` or ``): not under it (#19173).
+            relative.pop()?;
             continue;
         }
         relative.push(name.clone());
@@ -4655,6 +4784,7 @@ fn git_ref_path_matches(watched: &super::git_ref_watch::RefWatchPath, path: &Pat
 mod flat_python_watch_tests;
 #[cfg(test)]
 mod git_ref_watch_tests;
+mod python_doctest_watch;
 
 #[cfg(test)]
 mod workspace_input_tests;
@@ -5076,6 +5206,9 @@ pub(super) fn empty_scope_disclosure(
     if let Some(deletion) = deletion_only_scope_disclosure(outcome, requested_base) {
         return Some(deletion);
     }
+    if let Some(empty_diff) = default_base_empty_diff_disclosure(outcome, requested_base) {
+        return Some(empty_diff);
+    }
     let mut sentence = kind.empty_scope_cause_sentence(
         requested_base,
         crate::analysis_outcome::EmptyScopeDiffAuthority::SavedWorktree,
@@ -5083,6 +5216,33 @@ pub(super) fn empty_scope_disclosure(
     sentence.push_str(". ");
     sentence.push_str(EMPTY_SCOPE_LSP_RETRY_ROUTE);
     Some(sentence)
+}
+
+/// #17338: no base was requested and the saved diff against the default base
+/// changed no file ripr reads (`no_scope`, zero changed files). The run
+/// recorded which base it diffed against, so the sentence names it and says
+/// what happened, instead of the conditional cause that only guesses why the
+/// diff might be empty (a clean checkout of the default branch is the common
+/// case). Falls back to the shared cause sentence when the base is unknown.
+fn default_base_empty_diff_disclosure(
+    outcome: &crate::analysis_outcome::AnalysisOutcome,
+    requested_base: Option<&str>,
+) -> Option<String> {
+    if requested_base.is_some()
+        || outcome.kind != crate::analysis_outcome::AnalysisOutcomeKind::NoScope
+        || outcome.counts.changed_file_count != 0
+    {
+        return None;
+    }
+    let base = outcome
+        .identity
+        .base_revision
+        .as_deref()
+        .map(str::trim)
+        .filter(|base| !base.is_empty())?;
+    Some(format!(
+        "no base was passed, so the default base was used (`{base}`); the saved diff against it changes no file ripr reads, so nothing was analyzed. This is not an all-clear. {EMPTY_SCOPE_LSP_RETRY_ROUTE}"
+    ))
 }
 
 /// #16992: the saved diff only deleted files, so a base retry cannot help:
@@ -5112,6 +5272,9 @@ pub(super) fn deletion_only_scope_disclosure(
         requested_base,
         &deleted,
     )?;
+    if let Some(initial) = sentence.get_mut(..1) {
+        initial.make_ascii_uppercase();
+    }
     sentence.push_str(". ");
     sentence.push_str(EMPTY_SCOPE_LSP_DELETION_ROUTE);
     Some(sentence)
@@ -5976,16 +6139,27 @@ impl LanguageServer for Backend {
         if changes.config_changed {
             self.reload_repository_config().await;
         }
-        if changes.workspace_graph_changed || changes.typescript_input_changed {
+        if changes.workspace_graph_changed
+            || changes.typescript_input_changed
+            || changes.python_doctest_input_changed
+        {
             let reason = if changes.workspace_graph_changed {
                 "workspace_manifest_or_lockfile_changed"
-            } else {
+            } else if changes.typescript_input_changed {
                 "typescript_project_input_changed"
+            } else {
+                "python_doctest_input_changed"
             };
             self.invalidate_analysis_input_and_end_queued_progress(reason)
                 .await;
             self.publish_analysis_status().await;
-            self.refresh_diagnostics(RefreshScope::Interactive, RefreshReason::ConfigReload)
+            let refresh_reason =
+                if changes.workspace_graph_changed || changes.typescript_input_changed {
+                    RefreshReason::ConfigReload
+                } else {
+                    RefreshReason::WatchedInput
+                };
+            self.refresh_diagnostics(RefreshScope::Interactive, refresh_reason)
                 .await;
         } else if changes.diagnostics_input_changed {
             // A rewritten gap ledger or a branch checkout changes published
@@ -6243,10 +6417,14 @@ impl LanguageServer for Backend {
         // captured for the same Rust path keeps the refresh too: the file
         // changed on disk while closed, so the session's committed evidence
         // predates the input it would otherwise keep serving.
-        if transition == QuarantineTransition::Entered
+        let adoption = if transition == QuarantineTransition::Entered
             && self.refresh_scheduler_has_analysis_state()
-            && self.adopt_committed_snapshot_for_clean_open(&uri)
         {
+            self.adopt_committed_snapshot_for_clean_open(&uri)
+        } else {
+            CleanOpenAdoption::Refused
+        };
+        if adoption == CleanOpenAdoption::Adopted {
             // The open created the document already quarantined as never
             // analyzed and the adoption lifted that. Report the lift so the
             // committed diagnostics are re-served: a stale withdrawal marker
@@ -6257,6 +6435,16 @@ impl LanguageServer for Backend {
         }
         let open_matches_saved = self.open_document_matches_saved_content(&uri);
         let session_has_analysis = self.refresh_scheduler_has_analysis_state();
+        // Decide before the awaits below whether the open still needs a
+        // refresh (#18070): a refresh in flight refused the non-Rust
+        // adoption above, and if it commits before this point or during the
+        // awaits below without this document, a later check would see an
+        // idle scheduler and skip the refresh, leaving the document paused.
+        // The adoption's own refusal reason covers the first window and this
+        // check the second. The later check still runs, so this only adds
+        // refreshes.
+        let differed_at_open = adoption == CleanOpenAdoption::RefusedDuringRefresh
+            || self.opened_file_differs_from_committed_snapshot(&uri);
         self.handle_document_quarantine_transition(&uri, transition, decision_version)
             .await;
         if !matches!(transition, QuarantineTransition::Exited { .. }) {
@@ -6269,7 +6457,11 @@ impl LanguageServer for Backend {
         // failure does not see silence or a stale restore.
         if open_matches_saved
             && session_has_analysis
+            && !differed_at_open
             && !self.opened_file_differs_from_committed_snapshot(&uri)
+            // Doctest text has no committed source digest. A clean open may
+            // be the first event advertising a newly persisted example.
+            && !self.opened_python_doctest(&uri)
             && self.configuration_failure().is_none()
         {
             return;
@@ -7151,14 +7343,23 @@ impl Backend {
             }
             let seam = snapshot.classified_seam_by_id(seam_id)?;
             let (causal_projection, causal_projection_warning) =
-                crate::app::causal_projection::CausalDeltaArtifact::load_optional(&snapshot.root);
+                crate::app::causal_projection::CausalDeltaArtifact::load_optional(
+                    &snapshot.root,
+                    crate::app::causal_projection::CausalDeltaSubject::checkout_head(
+                        &snapshot.root,
+                    )
+                    .as_ref(),
+                );
             if let Some(warning) = causal_projection_warning {
                 // Client-visible warning, not hidden stderr (#1997): the
                 // bounded/redacted message goes to the standard log channel.
                 self.client
                     .log_message(
                         MessageType::WARNING,
-                        super::component_outcome::bounded_message(&warning),
+                        super::component_outcome::bounded_message_with_recovery(
+                            crate::app::causal_projection::CANONICAL_DELTA_RECOVERY,
+                            &warning,
+                        ),
                     )
                     .await;
             }
@@ -7167,6 +7368,9 @@ impl Backend {
                     std::slice::from_ref(seam),
                     None,
                     causal_projection.as_ref(),
+                    self.analysis_config()
+                        .as_ref()
+                        .map(|config| config.repo_config()),
                 );
             return serde_json::from_str(&packet).ok();
         }
@@ -7234,7 +7438,12 @@ impl Backend {
             return Some(self.stale_seam_evidence_response(args, reason));
         }
         let seam = snapshot.classified_seam_by_id(seam_id)?;
-        Some(evidence_context_packet(snapshot, seam))
+        let config = self.analysis_config();
+        Some(evidence_context_packet(
+            snapshot,
+            seam,
+            config.as_ref().map(|config| config.repo_config()),
+        ))
     }
 
     fn seam_command_stale_reason(
@@ -8669,14 +8878,27 @@ fn workspace_status_top_actionable_packet(snapshot: &AnalysisSnapshot) -> serde_
     let repair_kind = artifact
         .gap_state()
         .unwrap_or(crate::domain::EvidenceState::Actionable.as_str());
-    serde_json::json!({
+    let mut packet = serde_json::json!({
         "canonical_gap_id": canonical_gap_id,
         "file": file,
         "line": serde_json::Value::Null,
         "repair_kind": repair_kind,
         "verify_command": verify_command,
         "receipt_command": receipt_command,
-    })
+    });
+    // #18020: a nested project's verify command is relative to its
+    // `verify_cwd`; the top packet names it, like the gap diagnostic and
+    // copy action already do. Root-level artifacts omit the field and keep
+    // their previous packet byte-identically.
+    if let Some(cwd) = artifact.verify_cwd()
+        && let Some(object) = packet.as_object_mut()
+    {
+        object.insert(
+            "verify_cwd".to_string(),
+            serde_json::Value::String(cwd.to_string()),
+        );
+    }
+    packet
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -9260,7 +9482,11 @@ impl Backend {
         collect_repair_packet_from_ledger(&root, config.repo_config(), &ledger_path, gap_id)
             // Neither source holds a packet: say so and name the route,
             // instead of a null the client can only render as "no response".
-            .or_else(|| Some(repair_packet_sentinel(&no_repair_packet_reason(gap_id))))
+            .or_else(|| {
+                Some(repair_packet_sentinel(&no_repair_packet_reason(
+                    &root, gap_id,
+                )))
+            })
     }
 
     fn collect_top_limitation(&self) -> Option<LSPAny> {
@@ -9372,6 +9598,9 @@ mod empty_scope_retry_route_tests;
 
 #[cfg(test)]
 mod quarantine_message_tests;
+
+#[cfg(test)]
+mod non_rust_clean_open_tests;
 
 #[cfg(test)]
 mod list_actionable_items_tests;
@@ -9602,6 +9831,48 @@ fn disk_path_may_be_remote(path: &Path) -> bool {
         let _ = path;
         false
     }
+}
+
+/// Whether `path` has an extension the Python or TypeScript/JavaScript
+/// adapters analyze. Other non-Rust files (Markdown, TOML, JSON) open
+/// without a refresh, as before #18070.
+fn path_is_analyzed_non_rust_source(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|extension| extension.to_str()),
+        Some("py" | "pyi" | "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs")
+    )
+}
+
+/// What a clean `didOpen` compares against the committed snapshot to decide
+/// whether it still needs a refresh (#18070).
+enum CommittedOpenCheck {
+    RustConsumed(String),
+    PersistedNonRust {
+        path: PathBuf,
+        analysis_started: std::time::SystemTime,
+    },
+}
+
+/// Outcome of a clean open's adoption of the committed snapshot (#18070).
+/// `RefusedDuringRefresh` records that a running or queued refresh refused
+/// the adoption, so the open must keep its own refresh even if that refresh
+/// commits before the open decides whether to refresh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CleanOpenAdoption {
+    Adopted,
+    Refused,
+    RefusedDuringRefresh,
+}
+
+/// The analyzed basis a clean `didOpen` may adopt from the committed snapshot
+/// (#18070): a Rust path's producer-captured digest, or, for a non-Rust path,
+/// its persisted saved bytes, the basis a refresh records for an open
+/// non-Rust document, when those bytes predate the analysis start.
+enum CommittedOpenBasis {
+    RustConsumed(String),
+    PersistedNonRust {
+        analysis_started: std::time::SystemTime,
+    },
 }
 
 type DiskEqualityDigestCache = Mutex<BTreeMap<PathBuf, (DiskContentStatKey, Option<String>)>>;
