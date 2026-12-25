@@ -112,6 +112,7 @@ fn with_candidates<'a>(
         changed_lines: context.changed_lines.clone(),
         named_object_sites: context.named_object_sites.clone(),
         unrecognized_runner: context.unrecognized_runner.clone(),
+        skipped_call: context.skipped_call.clone(),
     }
 }
 
