@@ -224,12 +224,21 @@ fn an_owner_body_the_reading_cannot_follow_keeps_its_verdict() -> Result<(), Str
 #[test]
 fn a_condition_that_may_start_to_raise_keeps_its_verdict() -> Result<(), String> {
     let shared = "assert tier([3])[1] == [3]";
-    // `[3][1]` raises, so the test fails after the edit.
-    let edit = ("n[0] > 5", "n[1] > 5");
-    assert_eq!(edit_verdict(edit, TWO_LISTS, shared)?, "exposed");
-    // `n[1]` is read only after the edit.
-    let edit = ("n[0] > 5 and n[1] > 5", "n[0] > 5 or n[1] > 5");
-    assert_eq!(edit_verdict(edit, TWO_LISTS, shared)?, "exposed");
+    let whole = "assert tier([3]) == [\"base\", [3]]";
+    // The verdict kept is the one a check of the whole list gets. Which one
+    // that is belongs to the rules for the condition itself.
+    for edit in [
+        // `[3][1]` raises, so the test fails after the edit.
+        ("n[0] > 5", "n[1] > 5"),
+        // `n[1]` is read only after the edit.
+        ("n[0] > 5 and n[1] > 5", "n[0] > 5 or n[1] > 5"),
+    ] {
+        assert_eq!(
+            edit_verdict(edit, TWO_LISTS, shared)?,
+            edit_verdict(edit, TWO_LISTS, whole)?,
+            "{edit:?}"
+        );
+    }
     // Both versions read the same operands.
     let edit = ("n[0] > 3", "n[0] >= 3");
     assert_eq!(edit_verdict(edit, TWO_LISTS, shared)?, "weakly_exposed");
