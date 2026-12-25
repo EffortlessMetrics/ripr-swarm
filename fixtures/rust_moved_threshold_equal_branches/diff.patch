@@ -1,0 +1,10 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,5 +1,5 @@
+ pub fn cap(n: u32) -> u32 {
+-    if n >= 10 {
++    if n >= 12 {
+         return 10;
+     }
+     n

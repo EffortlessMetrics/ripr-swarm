@@ -1,0 +1,16 @@
+# Registers the equal-branch refusal of the moved-threshold reading (#20308)
+# under RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/rust_moved_threshold_equal_branches.rs::an_input_where_both_branches_return_the_same_value_is_not_a_boundary_test",
+  "crates/ripr/tests/rust_moved_threshold_equal_branches.rs::an_input_where_the_branches_differ_keeps_its_credit",
+  "crates/ripr/src/analysis/classify/activation/branch_agreement.rs::a_guard_whose_return_equals_the_tail_agrees_at_that_input_only",
+  "crates/ripr/src/analysis/classify/activation/branch_agreement.rs::other_shapes_are_not_read",
+]
+code = [
+  "crates/ripr/src/analysis/classify/activation/branch_agreement.rs",
+]
+fixtures = [
+  "fixtures/rust_moved_threshold_equal_branches",
+]

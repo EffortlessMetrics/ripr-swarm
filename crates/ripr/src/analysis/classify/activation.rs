@@ -4497,14 +4497,20 @@ pub(in crate::analysis) fn moved_threshold_boundary_probe(
         return None;
     }
     let moved = moved_threshold::ThresholdMove::read(before, &probe.expression)?;
-    let named = moved.separating_input()?;
     if !function_parameters(owner).contains(&moved.left)
         || parameter_may_be_rebound(owner, &moved.left, probe.location.line)
     {
         return None;
     }
+    // #20308: an input where the two branches the comparison picks between
+    // return the same value does not tell the versions apart.
+    let agreement =
+        branch_agreement::BranchAgreement::read(owner, probe.location.line, &moved.left);
+    let differs = |value: i128| !agreement.as_ref().is_some_and(|read| read.agrees_at(value));
+    let named = moved.separating_input_where(differs)?;
     let value = observed_separating_inputs(&moved, probe, owner, related_tests)
         .into_iter()
+        .filter(|value| differs(*value))
         .min()
         .unwrap_or(named);
     let mut stand_in = probe.clone();
@@ -14589,6 +14595,8 @@ mod method_hop_rows;
 mod receiver_boundary;
 
 mod moved_threshold;
+
+mod branch_agreement;
 
 #[cfg(test)]
 mod moved_threshold_tests;
