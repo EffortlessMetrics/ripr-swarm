@@ -33,7 +33,11 @@ pub(in crate::cli) fn config(args: &[String]) -> Result<(), String> {
                 help::print_config_help();
                 return Ok(());
             }
-            println!("{}", validate_config(&parse_validate_root(rest)?)?);
+            let (mut root, root_explicit) = parse_validate_root(rest)?;
+            // #20508: without a typed `--root`, validate the file `ripr
+            // check` and `config show` load, not a closer one they skip.
+            let _ = super::check::resolve_implicit_command_root(&mut root, root_explicit)?;
+            println!("{}", validate_config(&root)?);
             Ok(())
         }
         "show" => {
@@ -358,7 +362,7 @@ fn render_config_show_json(
         })
 }
 
-fn parse_validate_root(args: &[String]) -> Result<PathBuf, String> {
+fn parse_validate_root(args: &[String]) -> Result<(PathBuf, bool), String> {
     let mut root: Option<PathBuf> = None;
     let mut rest = args;
     while let Some((flag, tail)) = rest.split_first() {
@@ -384,7 +388,8 @@ fn parse_validate_root(args: &[String]) -> Result<PathBuf, String> {
         root = Some(reconciled);
         rest = after_value;
     }
-    Ok(root.unwrap_or_else(|| PathBuf::from(".")))
+    let root_explicit = root.is_some();
+    Ok((root.unwrap_or_else(|| PathBuf::from(".")), root_explicit))
 }
 
 fn validate_config(root: &Path) -> Result<String, String> {

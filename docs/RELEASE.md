@@ -338,7 +338,30 @@ Rust parser before and after the edit and stops the rehearsal on any parse
 error or when nothing was stripped, and the rehearsal then compiles the
 packaged crate. Out-of-line `#[cfg(test)] mod name;` declarations stay; their
 files are left out by the `include` list above. The rehearsal fails when a
-packaged crate is over the limit. A passing rehearsal leaves the stage at
+packaged crate is over the limit.
+
+Since #20334 the stage also blanks comments in `crates/ripr/src`
+(`xtask/src/publish_stage/comments.rs`). By 2026-12-24 every inline test
+module had moved out of line, so the strip removed nothing, and the crate
+packaged from main `8d8c9cb1` was 10,336,417 bytes: 149,343 bytes under the
+limit and growing about 130 KB a day. Comment-only lines were 26.8% of the
+packaged source. The stage blanks every ordinary comment, and each doc comment
+on an item or field that is not plainly `pub`. It keeps module documentation
+(`//!`), the documentation of `pub` items, enum variants and their fields,
+trait items and trait implementations, anything inside a macro invocation, and
+the documentation of any item carrying a derive or attribute outside a short
+list known not to read documentation. docs.rs therefore renders the same
+public API pages. Every line break is kept, so a line number in the published
+source is the same line in the repository at the recorded commit. The crate
+packaged from the stage measured 6,793,444 bytes on 2026-12-24 (64.8% of the
+limit).
+
+`cargo xtask check-package-content`, which `cargo xtask precommit` runs on
+every merge, builds the same archive in memory and fails when its size is
+above 9,437,184 bytes, the point 10% below the limit
+(`xtask/src/policy/package_content/upload_size.rs`). That figure is an
+estimate that omits the small files Cargo generates; the rehearsal remains
+the exact measurement. A passing rehearsal leaves the stage at
 `target/publish-stage`, and the real publish runs from there (see
 [Publish](#publish)).
 
@@ -356,8 +379,8 @@ The #1609-qualified producer (`release-negative-corpus` with the
 stage of the admitted commit too (#15204), with `ripr` and its exact-version
 path dependencies (`ripr-contract`) in one multi-package `cargo package`. The
 product archive inventory accepts an ordinary entry only when it is the
-committed blob or, under `crates/ripr/src`, exactly the inline-test strip of
-that blob; it accepts a dirty Cargo VCS record only together with the marker
+committed blob or, under `crates/ripr/src`, exactly the publish-stage
+transform of that blob; it accepts a dirty Cargo VCS record only together with the marker
 naming the admitted commit and at least one stripped entry. A companion package
 outside that strip root carries no marker or strip evidence, but its ordinary
 entries must still be the committed blobs and its Cargo VCS record must name the
@@ -558,7 +581,8 @@ required because the strip modifies the checked-out `ripr` sources. The
 rehearsal verifies, after staging, after packaging, and again after retaining
 the stage, that the stage differs from `HEAD` only by the marker and by `.rs`
 files under `crates/ripr/src` that are exactly their `HEAD` content with
-inline test modules stripped, and fails otherwise. The receipt records a
+inline test modules stripped and unpublished comments blanked, and fails
+otherwise. The receipt records a
 digest of that exact stripped path/content set, so a stripped file restored
 byte-for-byte to `HEAD` — which Git stops reporting as modified — is refused
 rather than accepted with its inline tests back.

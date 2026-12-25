@@ -12508,6 +12508,7 @@ tests = [
   "crates/ripr/src/cli/rerun/tests.rs::rerun_gap_requires_explicit_ledger",
   "crates/ripr/tests/cli_smoke/rerun_ledger_recovery.rs::rerun_missing_gap_ledger_recovery_executes_the_rust_producer",
   "crates/ripr/tests/cli_smoke/rerun_ledger_recovery.rs::rerun_missing_gap_ledger_help_names_source_specific_capture_steps",
+  "crates/ripr/tests/cli_smoke/rerun_ledger_recovery.rs::rust_gap_receipt_requires_the_anchored_owner_or_a_direct_caller",
   "crates/ripr/tests/cli_smoke/rerun_ledger_recovery.rs::rerun_default_gap_ledger_binds_producer_root_before_scope_recomputation",
   "crates/ripr/tests/cli_smoke/rerun_ledger_recovery.rs::rerun_gap_ledger_preserves_literal_percent_root_and_refuses_encoded_sibling",
   "crates/ripr/tests/cli_smoke/rerun_ledger_recovery.rs::lsp_real_gap_ledger_admits_symlink_selected_root_and_refuses_foreign_checkout",

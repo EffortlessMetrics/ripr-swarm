@@ -382,7 +382,7 @@ fn check_with_progress_and_origins_run(
     // unless explicitly configured.
     let perl_config = config.perl();
     let mut perl_producer_failure: Option<String> = None;
-    if let Some(producer) = perl_config.producer()
+    if let Some(producer) = config.active_perl_producer()
         && is_managed_perl_producer(producer)
         && input.perl_facts_path.is_none()
     {
