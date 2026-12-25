@@ -864,9 +864,9 @@ fn brief_warns_when_it_cannot_create_the_workflow_directory() -> Result<(), Stri
     result
 }
 
-/// A `target` that links outside the analyzed root: the brief creates
-/// nothing through the link and says so, and stays quiet once the directory
-/// exists there.
+/// A `target` that links outside the analyzed root, with the cache placed
+/// elsewhere by `RIPR_CACHE_DIR`: the brief creates nothing through the link
+/// and says so, and stays quiet once the directory exists there.
 #[cfg(unix)]
 #[test]
 fn brief_creates_no_workflow_directory_through_a_link_out_of_the_root() -> Result<(), String> {
@@ -893,6 +893,10 @@ fn brief_creates_no_workflow_directory_through_a_link_out_of_the_root() -> Resul
             "diff.patch",
             "--json",
         ];
+        // Without a chosen cache location the brief refuses a linked
+        // `target` outright; with one it runs, and the workflow directory is
+        // the only thing left that would go through the link.
+        let cache = base.join("cache").display().to_string();
         let warned = |brief: &Value| {
             brief["warnings"].as_array().is_some_and(|warnings| {
                 warnings
@@ -902,7 +906,7 @@ fn brief_creates_no_workflow_directory_through_a_link_out_of_the_root() -> Resul
             })
         };
 
-        let output = run_ripr(&base, &args)?;
+        let output = run_ripr_with_env(&base, &args, "RIPR_CACHE_DIR", &cache)?;
         assert_success(&output, "ripr agent brief with a linked target")?;
         let brief: Value = serde_json::from_slice(&output.stdout)
             .map_err(|error| format!("parse brief JSON: {error}"))?;
@@ -923,7 +927,7 @@ fn brief_creates_no_workflow_directory_through_a_link_out_of_the_root() -> Resul
 
         std::fs::create_dir_all(outside.join("ripr/workflow"))
             .map_err(|error| format!("create linked workflow dir: {error}"))?;
-        let output = run_ripr(&base, &args)?;
+        let output = run_ripr_with_env(&base, &args, "RIPR_CACHE_DIR", &cache)?;
         assert_success(
             &output,
             "ripr agent brief with an existing linked directory",
