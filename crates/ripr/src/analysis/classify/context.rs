@@ -136,6 +136,13 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// have returned the pinned value too; no direct return completes. A new
     /// owner (nothing removed inside it) has no old return to agree with.
     pub bare_name_tail_unpaired: bool,
+    /// #20644: the probe changes the owner's whole body, a tail alone
+    /// ([`super::changes_whole_body_tail`]), it is not a bare-name tail, and
+    /// the diff removes lines inside the owner without the tail line being
+    /// its only change. The tail's value is read from the new owner alone,
+    /// so a deleted early return or `let` may have made the old owner return
+    /// the same value; no direct return completes.
+    pub whole_body_tail_unpaired: bool,
     /// #15274 (#17301 review 7491260436): the diff removes lines inside the
     /// owner and the probe's line is not the owner's only change
     /// ([`Self::owner_sole_change`]). An error-variant pin reads only the
@@ -198,6 +205,7 @@ impl<'a> ProbeContext<'a> {
             owner_suffix_unchanged: false,
             byte_peek_change: None,
             bare_name_tail_unpaired: false,
+            whole_body_tail_unpaired: false,
             owner_removes_unpaired: false,
             owner_file_attributes_inert: false,
         }

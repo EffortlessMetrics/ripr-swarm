@@ -1162,8 +1162,11 @@ impl ClassifiedProbeEvidence {
         // of the owner than the tail line; an old owner that held more (a
         // deleted early return) may have returned the same value.
         let bare_tail_unpaired = context.bare_name_tail_unpaired;
-        let propagation_witness =
-            propagation_witness.filter(|_| !context.owner_may_be_swapped && !bare_tail_unpaired);
+        // #20644: the same holds for a whole-body tail of any shape.
+        let whole_tail_unpaired = context.whole_body_tail_unpaired;
+        let propagation_witness = propagation_witness.filter(|_| {
+            !context.owner_may_be_swapped && !bare_tail_unpaired && !whole_tail_unpaired
+        });
         let valid_witness = propagation_witness
             .as_ref()
             .and_then(|diagnostic| match diagnostic {
@@ -1306,6 +1309,19 @@ impl ClassifiedProbeEvidence {
                     Confidence::Low,
                     format!(
                         "Propagation unknown: the diff changes more of `{}` than the returned name's line, so the old owner's return is not established (bare_name_tail_unpaired)",
+                        owner.name
+                    ),
+                )
+            }
+            Some(owner)
+                if whole_tail_unpaired
+                    && matches!(propagate.state, StageState::Yes | StageState::Weak) =>
+            {
+                StageEvidence::new(
+                    StageState::Unknown,
+                    Confidence::Low,
+                    format!(
+                        "Propagation unknown: the diff removes more of `{}` than its returned tail, so the old owner's return is not established (whole_body_tail_unpaired)",
                         owner.name
                     ),
                 )

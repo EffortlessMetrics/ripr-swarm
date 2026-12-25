@@ -651,6 +651,20 @@ fn spawn_join_owner_tail_line(
     whole_body_tail_line(owner, identity)
 }
 
+/// #20644: whether `probe` changes its owner's whole body, a tail with no
+/// statement before it (`self.0 >= 10`). Its returned value is read from the
+/// new owner alone, so when the diff also removes lines inside the owner (a
+/// deleted early return, a removed `let`), the old owner may have returned
+/// the same value at every tested input.
+pub(in crate::analysis) fn changes_whole_body_tail(
+    probe: &Probe,
+    owner: &crate::analysis::facts::FunctionSummary,
+) -> bool {
+    probe.family == ProbeFamily::ReturnValue
+        && probe.owner.as_ref() == Some(&owner.id)
+        && whole_body_tail_line(owner, &normalize_semantic_text(&probe.expression)).is_some()
+}
+
 /// The line of the owner's tail when the body is that tail alone and its
 /// normalized text is `identity`.
 fn whole_body_tail_line(

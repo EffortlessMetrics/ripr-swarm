@@ -720,6 +720,9 @@ fn classify_with_owner(
                 .any(|removed| (owner.start_line..=owner.end_line).contains(&removed.new_side_line))
         });
     context.bare_name_tail_unpaired = bare_name_tail && context.owner_removes_unpaired;
+    context.whole_body_tail_unpaired = !bare_name_tail
+        && context.owner_removes_unpaired
+        && owner_fn.is_some_and(|owner| super::classify::changes_whole_body_tail(probe, owner));
     let reveal_expression = parser_expression_for_probe(
         index,
         &probe.location.file,

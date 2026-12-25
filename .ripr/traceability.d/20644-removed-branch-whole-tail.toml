@@ -1,0 +1,7 @@
+# A whole-body returned tail does not complete its direct return when the diff also removes lines inside the owner (#20644).
+[[extend]]
+id = "RIPR-SPEC-0443"
+tests = [
+  "crates/ripr/tests/removed_branch_whole_tail.rs::a_tail_change_beside_a_removed_early_return_or_let_is_not_exposed",
+  "crates/ripr/tests/removed_branch_whole_tail.rs::a_tail_only_change_keeps_its_exposed_reading",
+]
