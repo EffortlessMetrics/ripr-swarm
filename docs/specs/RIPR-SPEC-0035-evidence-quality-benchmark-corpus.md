@@ -463,7 +463,12 @@ An equality that expects the fallback the test itself wrote is capped the same w
 (#21251): `assert_eq!(parse("1").err().unwrap_or(E::Minus), E::Minus)` holds when
 the call returns no error at all. `unwrap_or_else(|| D)` and a plain local bound to
 such a value are read alike. A fallback that differs from the expected value keeps
-today's reading.
+today's reading. So does an equality on a changed condition whose two sides never
+compare the same value: with `if n > 10 { return Some(5); } None`,
+`assert_eq!(find(10).unwrap_or(0), 0)` fails on the version that returns `Some(5)`.
+Both sides must be read in full for that: literals, unit variants, or a plain
+parameter the test fills with a literal, and no `?`, loop, closure or statement
+macro in the function.
 
 The scalar self-computed cap maps Strong and Medium to Weak and preserves
 Weak, Smoke, None and Unknown exactly. An independent assertion keeps its

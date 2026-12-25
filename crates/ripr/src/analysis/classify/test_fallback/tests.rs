@@ -4,6 +4,7 @@ fn reads(lets: &str, assertion: &str) -> bool {
     expects_fallback(
         &format!("fn t() {{\n    {lets}\n    {assertion}\n}}"),
         assertion,
+        None,
     )
     .unwrap_or(false)
 }

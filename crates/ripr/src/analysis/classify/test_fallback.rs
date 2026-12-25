@@ -8,6 +8,11 @@
 //!
 //! The reading is conservative: a call that really returns the expected value
 //! loses its credit too, since the assertion alone cannot tell the two apart.
+//! A changed condition is the exception. [`ChoiceOutcomes`] reads what each of
+//! its sides returns, and a test keeps its credit when the compared value is
+//! never the same on both.
+
+mod choice;
 
 use super::owner_value_sink::{macro_arguments, parse_expression};
 use super::sealed_assertion::{initializer, plain_name};
@@ -17,16 +22,24 @@ use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::ast::{self, HasArgList};
 use ra_ap_syntax::{AstNode, SyntaxNode};
 
+pub(in crate::analysis) use choice::ChoiceOutcomes;
+
 /// Whether `assertion` compares a value read with a fallback to that same
-/// fallback.
+/// fallback, and the changed condition behind `outcomes` could leave that
+/// value alone.
 pub(in crate::analysis) fn expects_the_tests_own_fallback(
     test: &TestSummary,
     assertion: &str,
+    outcomes: Option<&ChoiceOutcomes>,
 ) -> bool {
-    expects_fallback(&test.body, assertion).unwrap_or(false)
+    expects_fallback(&test.body, assertion, outcomes).unwrap_or(false)
 }
 
-fn expects_fallback(body: &str, assertion: &str) -> Option<bool> {
+fn expects_fallback(
+    body: &str,
+    assertion: &str,
+    outcomes: Option<&ChoiceOutcomes>,
+) -> Option<bool> {
     let ast::Expr::MacroExpr(call) = parse_expression(assertion_oracle_text(assertion)?.trim())?
     else {
         return None;
@@ -44,7 +57,10 @@ fn expects_fallback(body: &str, assertion: &str) -> Option<bool> {
     let left = settle(&body, parse_expression(left)?);
     let right = settle(&body, parse_expression(right)?);
     let falls_back = |value: &ast::Expr, expected: &ast::Expr| {
-        fallback(value).is_some_and(|own| code(&own) == code(expected))
+        fallback(value).is_some_and(|own| {
+            code(&own) == code(expected)
+                && !outcomes.is_some_and(|outcomes| outcomes.separates(value, &own))
+        })
     };
     Some(falls_back(&left, &right) || falls_back(&right, &left))
 }

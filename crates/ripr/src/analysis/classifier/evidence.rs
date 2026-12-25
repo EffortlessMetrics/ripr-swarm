@@ -1611,6 +1611,7 @@ impl ClassifiedProbeEvidence {
         let reads_a_condition = context.probe.family == ProbeFamily::Predicate;
         let cleaned_argument = crate::analysis::classify::CleanedArgument::of(context);
         let changed_factor = crate::analysis::classify::ChangedFactor::of(context);
+        let choice_outcomes = crate::analysis::classify::ChoiceOutcomes::of(context);
         let expected_reaches_owner = |ty: Option<&str>, name: &str| {
             context.owner_fn.is_some_and(|owner| {
                 if let Some(memo) = context.owner_caller_names {
@@ -2430,6 +2431,7 @@ impl ClassifiedProbeEvidence {
                         || crate::analysis::classify::expects_the_tests_own_fallback(
                             test,
                             &assertion.text,
+                            choice_outcomes.as_ref(),
                         )
                         || context
                             .moved_expectations

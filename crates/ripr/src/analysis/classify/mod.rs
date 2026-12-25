@@ -316,7 +316,7 @@ pub(in crate::analysis) use related_tests::{
 pub(in crate::analysis) use reveal::RELATED_TESTS_RENDER_CAP;
 pub(in crate::analysis) use reveal::assertion_comparison_operands;
 pub(in crate::analysis) use sealed_assertion::compares_only_the_tests_own_values;
-pub(in crate::analysis) use test_fallback::expects_the_tests_own_fallback;
+pub(in crate::analysis) use test_fallback::{ChoiceOutcomes, expects_the_tests_own_fallback};
 pub(in crate::analysis) use unmoved_argument::CleanedArgument;
 pub(in crate::analysis) use zero_factor::ChangedFactor;
 // #13037: the row-miss wording reads the same self-comparison rule that caps
