@@ -759,11 +759,12 @@ pub(crate) fn generated_init_config() -> &'static str {
 /// ones marker-based no-config detection would have enabled, so writing the
 /// file does not switch off analysis the user already had, plus TypeScript
 /// source directly in a child directory that `ripr doctor` detects (see
-/// [`init_child_dir_holds_typescript_source`]). Python is listed only in
+/// [`init_child_dir_holds_typescript_source`]) and the nested Python packages
+/// it detects (see [`init_detects_python`]). Python is listed only in
 /// builds that can run it.
 pub(crate) fn init_detected_preview_languages(root: &Path) -> Vec<LanguageId> {
     let mut detected = Vec::new();
-    if detect_python_project(root) && LanguageId::Python.is_available() {
+    if init_detects_python(root) && LanguageId::Python.is_available() {
         detected.push(LanguageId::Python);
     }
     if detect_typescript_project(root)
@@ -773,6 +774,16 @@ pub(crate) fn init_detected_preview_languages(root: &Path) -> Vec<LanguageId> {
         detected.push(LanguageId::TypeScript);
     }
     detected
+}
+
+/// Python project markers at `root`, or Python packages below a root that no
+/// other language claims, such as `packages/billing/pyproject.toml`. `ripr
+/// doctor` detects that layout (#13618), so an `init` that wrote `["rust"]`
+/// there made the two disagree and pinned Python off (#21031). The nested form
+/// applies only to the file `init` writes, never to no-config detection.
+pub(crate) fn init_detects_python(root: &Path) -> bool {
+    detect_python_project(root)
+        || !language_detection::nested_python_packages_unclaimed(root).is_empty()
 }
 
 /// JavaScript source at the root or directly in an immediate child directory

@@ -1,0 +1,6 @@
+# `ripr init` enables Python for nested packages of an unclaimed root (#21031).
+[[extend]]
+id = "RIPR-SPEC-0009"
+tests = [
+  "crates/ripr/src/cli/commands/init_tests.rs::generated_config_enables_python_for_nested_packages_of_an_unclaimed_root",
+]

@@ -100,7 +100,10 @@ The default contract is:
   generated names, deeper nesting, and `test`/`tests` beside a `Cargo.toml`
   (compared with the host path case rule). It lives only in the reviewable file
   `init` writes, so `doctor` does not ask the user to enable a language that
-  `init` could have enabled. No-config detection is unchanged.
+  `init` could have enabled. For the same reason `init` enables Python for
+  packages below a root that has no Rust, TypeScript or JavaScript project of
+  its own, such as `packages/billing/pyproject.toml` (#21031). No-config
+  detection is unchanged.
 - `ripr init --agents` writes language-appropriate agent instructions. The
   Rust block stays byte-identical to `docs/AGENT_QUICKSTART.md`; a preview
   language (Python, TypeScript/JavaScript) gets its own test runner and

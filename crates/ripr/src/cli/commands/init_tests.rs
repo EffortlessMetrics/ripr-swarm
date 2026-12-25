@@ -628,6 +628,40 @@ fn generated_config_enables_both_detected_languages() -> Result<(), String> {
     Ok(())
 }
 
+/// #21031: `ripr doctor` detects Python packages below a root no other
+/// language claims, so `init` enables Python there. A Cargo or TypeScript root
+/// keeps its own list.
+#[cfg(all(feature = "lang-python", feature = "lang-typescript"))]
+#[test]
+fn generated_config_enables_python_for_nested_packages_of_an_unclaimed_root() -> Result<(), String>
+{
+    for (root_manifest, expected) in [
+        (None, "[\"python\"]"),
+        (Some("Cargo.toml"), "[\"rust\"]"),
+        (Some("tsconfig.json"), "[\"typescript\"]"),
+    ] {
+        let root = temp_root("nested-python-packages")?;
+        for package in ["packages/billing", "packages/shipping"] {
+            write_nested(
+                &root.join(package).join("pyproject.toml"),
+                "[project]\nname = \"d\"\n",
+            )?;
+        }
+        if let Some(manifest) = root_manifest {
+            write_nested(&root.join(manifest), "{}\n")?;
+        }
+        // Premise: no-config detection does not read this layout.
+        assert!(!crate::config::detect_python_project(&root));
+        let body = generated_init_config_for_root(&root);
+        assert!(
+            body.contains(&format!("\nenabled = {expected}\n")),
+            "{root_manifest:?}: {body}"
+        );
+        std::fs::remove_dir_all(&root).map_err(|err| format!("cleanup: {err}"))?;
+    }
+    Ok(())
+}
+
 /// #17751: `rust` stays first only when Rust is detected; a Rust-free
 /// repository lists just what was detected, and an empty one keeps `["rust"]`.
 #[cfg(all(feature = "lang-python", feature = "lang-typescript"))]
