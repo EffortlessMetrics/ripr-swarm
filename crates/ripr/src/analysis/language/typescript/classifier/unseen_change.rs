@@ -2,11 +2,14 @@
 //! another result on the old owner than on the new one?
 //!
 //! The reading only withdraws credit. It needs one replaced line inside a
-//! plain function, every assertion of every oracle-eligible related test, no
+//! plain function or a member of a class, every assertion of every oracle-eligible related test, no
 //! owner call in test code that ripr did not extract, and test files that
 //! leave the built-ins the reading used alone.
 
-use super::super::{discovery::resolve_relative_specifier, paths::normalized_path};
+use super::super::{
+    discovery::{is_test_file, resolve_relative_specifier},
+    paths::normalized_path,
+};
 use super::{
     OracleKind, OracleStrength, OwnerKind, Path, PathBuf, TsAliasMap, TypeScriptAssertion,
     TypeScriptOwner, TypeScriptRelatedCandidate,
@@ -129,6 +132,15 @@ pub(super) fn without_returned_call(line: &str) -> Option<(String, &str, &str)> 
     ))
 }
 
+/// The name of the code that runs the owner: a constructor runs wherever the
+/// class is named.
+fn run_name(owner: &TypeScriptOwner) -> &str {
+    match owner.class_name.as_deref() {
+        Some(class) if owner.name == "constructor" => class,
+        _ => &owner.name,
+    }
+}
+
 /// The sentence for a change that no related assertion can see.
 pub(super) fn ts_change_unseen_by_tested_inputs(
     line: &ReplacedLine<'_>,
@@ -140,12 +152,14 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     changed_paths: &[PathBuf],
 ) -> Option<String> {
     let root = workspace_root?;
-    if !matches!(
-        owner.owner_kind,
-        OwnerKind::Function | OwnerKind::ArrowFunction
-    ) {
-        return None;
+    match owner.owner_kind {
+        OwnerKind::Function | OwnerKind::ArrowFunction => {}
+        // Any code that names the member may run it on an object of its own.
+        OwnerKind::Method | OwnerKind::ClassMethod
+            if owner.class_name.is_some() && !member_named_elsewhere(owner, sources?) => {}
+        _ => return None,
     }
+    let run_name = run_name(owner);
     let versions = owner_versions(
         line.number,
         line.text,
@@ -179,7 +193,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             let moves = |text: &Option<String>| {
                 text.as_deref()
                     .map(ts_mask_literals_and_comments)
-                    .is_some_and(|text| !identifier_offsets(&text, &owner.name).is_empty())
+                    .is_some_and(|text| !identifier_offsets(&text, run_name).is_empty())
             };
             // ripr records no expected side for a negated matcher.
             let negated = negated_expected(&analyzed_source(root, &test.file)?, assertion);
@@ -228,6 +242,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             }
             let at = files.iter().position(|file| file.path == test.file)?;
             let named = mentions.get_mut(at)?;
+            named.names.push(run_name);
             named.names.extend(ts_owner_call_names(
                 candidate,
                 owner,
@@ -303,9 +318,19 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
         None => String::new(),
     };
     Some(format!(
-        "Every related assertion calls `{}` with inputs on which {same}{example}",
-        owner.name
+        "Every related assertion calls `{run_name}` with inputs on which {same}{example}",
     ))
+}
+
+/// Whether code outside the test files names the member a second time.
+fn member_named_elsewhere(owner: &TypeScriptOwner, sources: &HashMap<PathBuf, String>) -> bool {
+    let name = run_name(owner);
+    let named: usize = sources
+        .iter()
+        .filter(|(path, text)| !is_test_file(path) && text.contains(name))
+        .map(|(_, text)| identifier_offsets(&ts_mask_literals_and_comments(text), name).len())
+        .sum();
+    named != 1
 }
 
 /// The argument of `expect(..).not.toBe(..)` as the test writes it.
@@ -384,6 +409,7 @@ fn owner_versions(
     Some(OwnerVersions {
         file: owner.file.clone(),
         name: owner.name.clone(),
+        class: owner.class_name.clone(),
         old_line: span(old.len())?,
         new_line: span(current.len())?,
         old_source,
@@ -447,34 +473,4 @@ fn imported_file(root: PathBuf, owner: &Path, changed_paths: &[PathBuf]) -> Load
 }
 
 #[cfg(test)]
-mod tests {
-    use super::without_returned_call;
-
-    #[test]
-    fn a_returned_call_is_left_out_only_when_it_is_the_whole_value() {
-        let read = |line: &str| {
-            without_returned_call(line)
-                .map(|(text, call, argument)| format!("{text}|{call}|{argument}"))
-        };
-        assert_eq!(
-            read("  return uniqWith(result, comparator);").as_deref(),
-            Some("  return result;|uniqWith(result, comparator)|result")
-        );
-        assert_eq!(
-            read("  return tidy(join(a, \"),\"), 2);").as_deref(),
-            Some("  return join(a, \"),\");|tidy(join(a, \"),\"), 2)|join(a, \"),\")")
-        );
-        for line in [
-            "  return uniq(result).length;",
-            "  return uniq();",
-            "  return uniq(...results);",
-            "  return api.uniq(result);",
-            "  return uniq(a) + uniq(b);",
-            "  return result;",
-            "  uniq(result);",
-            "  return uniq(result, {",
-        ] {
-            assert_eq!(read(line), None, "{line}");
-        }
-    }
-}
+mod tests;

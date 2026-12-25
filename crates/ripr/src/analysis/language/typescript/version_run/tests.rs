@@ -3,6 +3,7 @@
 
 use super::pattern::Pattern;
 use super::*;
+use std::rc::Rc;
 
 /// The value of `expression` as text, `None` when it is not read.
 fn read(expression: &str) -> Option<String> {
@@ -593,13 +594,13 @@ fn a_pattern_finds_what_javascript_finds() {
 
 /// The reading of one edit: `@@` in `source` stands for `old`, then `new`.
 fn unseen(source: &str, old: &str, new: &str, test: &str, observed: &[&str]) -> Option<Unseen> {
-    versions(source, old, new, test, observed, |_, _| None)
+    versions(None, (source, old, new), test, observed, |_, _| None)
 }
 
-fn versions(
-    source: &str,
-    old: &str,
-    new: &str,
+/// `class` names the class and the member that is the owner, instead of `f`.
+pub(super) fn versions(
+    class: Option<(&str, &str)>,
+    (source, old, new): (&str, &str, &str),
     test: &str,
     observed: &[&str],
     load: impl Fn(&Path, &str) -> Option<(PathBuf, String)> + Send + 'static,
@@ -627,7 +628,8 @@ fn versions(
     change_is_unseen(
         OwnerVersions {
             file: PathBuf::from("m.ts"),
-            name: "f".to_string(),
+            name: class.map_or("f", |(_, member)| member).to_string(),
+            class: class.map(|(class, _)| class.to_string()),
             old_source: source.replace("@@", old),
             new_source: source.replace("@@", new),
             old_line: span(old)?,
@@ -863,9 +865,13 @@ fn unseen_beside(helper: &str, test: &str, observed: &str) -> bool {
     let helper = helper.to_string();
     let source = "export function f(a: number, b: number) {\n  return a @@ b;\n}\n";
     let test = format!("import {{ f }} from \"./m\";\n{test}");
-    versions(source, "+", "-", &test, &[observed], move |_, name| {
-        (name == "./h").then(|| (PathBuf::from("h.ts"), helper.clone()))
-    })
+    versions(
+        None,
+        (source, "+", "-"),
+        &test,
+        &[observed],
+        move |_, name| (name == "./h").then(|| (PathBuf::from("h.ts"), helper.clone())),
+    )
     .is_some()
 }
 
@@ -1227,4 +1233,23 @@ fn a_default_no_test_replaces_can_hide_an_edit() {
     assert!(!reads("f(1, 3)", "a / b"));
     // No default value tells `a * b` from `b * a`.
     assert!(!reads("f(3)", "b * a"));
+}
+
+/// `await expect(Promise.resolve(f(5))).resolves.toBe(true)` compares what the
+/// promise holds, not which promise it is.
+#[test]
+fn a_promise_is_compared_by_what_it_holds() {
+    let observed = Observed {
+        text: "Promise.resolve(f(5))".to_string(),
+        start: None,
+        by_content: false,
+        expected: Some("true".to_string()),
+        computed: None,
+        throws: false,
+    };
+    budget::start();
+    let promise = |flag| [Value::Promise(Rc::new(Value::Bool(flag)))];
+    assert!(observed.agree(&promise(true), &promise(true)));
+    assert!(!observed.agree(&promise(false), &promise(true)));
+    assert!(observed.very_one(&promise(false), &promise(true)).is_none());
 }

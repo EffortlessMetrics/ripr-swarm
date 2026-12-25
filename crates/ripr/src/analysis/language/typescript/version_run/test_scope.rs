@@ -89,6 +89,7 @@ impl<'a> TestFile<'a> {
             .collect();
         let facts = facts::FileFacts::read(program, &readers);
         let replaced = sources.iter().any(|module| facts.mocked.contains(*module))
+            || owners.iter().any(|name| facts.mutated.contains(*name))
             || modules.iter().any(|module| !facts.only_reads(module))
             || !file.source.match_indices(".prototype").all(|(at, _)| {
                 // The prototype of the file's own class is its own matter.
@@ -97,7 +98,7 @@ impl<'a> TestFile<'a> {
                     .rsplit(|letter: char| !(letter.is_alphanumeric() || letter == '_'))
                     .next()
                     .unwrap_or_default();
-                facts.declares(name)
+                facts.declares(name) && !owners.contains(&name)
             });
         (!replaced).then(|| Self {
             program,
@@ -190,16 +191,13 @@ impl<'a> TestFile<'a> {
 
     /// Whether the file only reads the arrays and objects a run took from it,
     /// in the frames that start at `from`.
-    pub(super) fn leaves_alone(
-        &self,
-        shared: &BTreeSet<(usize, &'a str)>,
-        from: usize,
-    ) -> Option<()> {
-        shared
-            .iter()
-            .filter(|(file, _)| *file >= from)
-            .all(|(_, name)| self.facts.only_reads(name))
-            .then_some(())
+    pub(super) fn leaves_alone(&self, run: &Run<'a>, from: usize) -> Option<()> {
+        let here = |(file, _): &&(usize, &str)| *file >= from;
+        let mut shared = run.shared.iter().filter(here);
+        let mut instances = run.instances.iter().filter(here);
+        (shared.all(|(_, name)| self.facts.only_reads(name))
+            && instances.all(|(_, name)| self.facts.only_asks(name)))
+        .then_some(())
     }
 
     /// The names `statements` declare, as the code at `at` finds them.

@@ -6,7 +6,7 @@ use super::budget;
 use super::collections::Collection;
 use super::interpreter::Run;
 use super::values::{
-    BARE, SOME_TIME, SYMBOL_KEY, TEXT_LIMIT, Value, builtin, class_of, listed, parent_class,
+    BARE, Role, SOME_TIME, SYMBOL_KEY, TEXT_LIMIT, Value, builtin, class_of, listed, parent_class,
     prototype_of, text, whole,
 };
 use std::rc::Rc;
@@ -845,6 +845,16 @@ fn json(value: &Value<'_>, out: &mut String) -> Option<()> {
 
 /// `value instanceof Class` for a built-in class.
 pub(super) fn instance_of(value: &Value<'_>, class: &Value<'_>) -> Option<bool> {
+    if let (Value::Class(class, _), true) = (class, value.has_identity()) {
+        return match value {
+            Value::Instance(instance) => Some(std::ptr::eq(instance.class, *class)),
+            Value::Arr(_) | Value::Obj(_) | Value::Keyed(_) => Some(false),
+            _ => None,
+        };
+    }
+    if let Value::Class(..) = class {
+        return Some(false);
+    }
     let Value::Builtin(class) = class else {
         return None;
     };
@@ -1142,7 +1152,9 @@ pub(super) fn call_builtin<'a>(
                     return Some(Value::Bool(true));
                 }
                 Value::Func(function) if name == "prototype" => {
-                    return Some(Value::Bool(!function.arrow && !function.is_async));
+                    return Some(Value::Bool(
+                        function.role != Role::Arrow && !function.is_async,
+                    ));
                 }
                 _ => return None,
             };

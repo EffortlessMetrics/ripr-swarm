@@ -129,6 +129,11 @@ fn link_from<'a>(
                             exports.push(Export::Own("default", name.name.as_str()));
                         }
                     }
+                    ExportDefaultDeclarationKind::ClassDeclaration(class) => {
+                        if let Some(name) = &class.id {
+                            exports.push(Export::Own("default", name.name.as_str()));
+                        }
+                    }
                     _ => {}
                 },
                 Statement::ExportAllDeclaration(all) if all.exported.is_none() => {

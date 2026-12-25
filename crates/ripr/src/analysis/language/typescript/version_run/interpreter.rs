@@ -2,17 +2,19 @@
 //! over literal values.
 //!
 //! The reader has no notion of a failure it can describe: whatever it does
-//! not model (a package, `this`, a class of the project, a write to module
+//! not model (a package, a class that changes its objects, a write to module
 //! state) is `None`, and the caller keeps its verdict.
 
 use super::budget;
 use super::builtins;
 use super::collections;
 use super::pattern::Pattern;
-use super::values::{BARE, Func, TEXT_LIMIT, Value, builtin, prototype_of, text};
+use super::values::{BARE, Func, Role, TEXT_LIMIT, Value, builtin, prototype_of, text};
 use oxc_ast::ast::*;
 use std::collections::BTreeSet;
 use std::rc::Rc;
+
+pub(super) mod classes;
 
 /// Expressions inside one another, a recursive call included.
 const NESTING: usize = 200;
@@ -24,6 +26,8 @@ pub(super) enum Binding<'a> {
     Pending(&'a Expression<'a>),
     /// A function declaration.
     Function(&'a Function<'a>),
+    /// A class whose objects do not change once made.
+    Class(&'a Class<'a>),
     /// A named import: the frame of the module and the name it exports.
     Import(usize, &'a str),
     /// A name the reader does not follow: a package, a parameter of the test
@@ -70,6 +74,9 @@ pub(super) struct Run<'a> {
     /// How many symbols `Symbol()` made.
     symbols: usize,
     pub(super) owner_calls: Vec<Vec<Value<'a>>>,
+    /// How many of a call's arguments went to the constructor of the object
+    /// the owner is a method of.
+    pub(super) owner_receivers: Vec<usize>,
     /// What a `throw` on the way out carries, from the statement to the
     /// handler or to the end of the call.
     thrown: Option<Value<'a>>,
@@ -77,6 +84,9 @@ pub(super) struct Run<'a> {
     pub(super) globals: BTreeSet<&'static str>,
     /// Module or test `const`s that hold an array or an object.
     pub(super) shared: BTreeSet<(usize, &'a str)>,
+    /// The part of `shared` that holds an object of a class: a call on it
+    /// that stands alone (`order.close();`) may change what it holds.
+    pub(super) instances: BTreeSet<(usize, &'a str)>,
 }
 
 impl<'a> Run<'a> {
@@ -90,9 +100,11 @@ impl<'a> Run<'a> {
             outer_calls: 0,
             symbols: 0,
             owner_calls: Vec::new(),
+            owner_receivers: Vec::new(),
             thrown: None,
             globals: BTreeSet::new(),
             shared: BTreeSet::new(),
+            instances: BTreeSet::new(),
         }
     }
 
@@ -159,14 +171,24 @@ impl<'a> Run<'a> {
             .find_map(|from| self.exported(from, name, depth + 1))
     }
 
-    /// Reads the owner `name` of the module in `frame` and starts recording
-    /// its calls.
-    pub(super) fn follow_owner(&mut self, name: &'a str, frame: usize) -> Option<Value<'a>> {
+    /// Reads the owner `name` of the module in `frame`, or the class with the
+    /// owner `member`, and starts recording the owner's calls.
+    pub(super) fn follow_owner(
+        &mut self,
+        name: &'a str,
+        member: Option<&str>,
+        frame: usize,
+    ) -> Option<Value<'a>> {
         let owner = self.read(name, frame)?;
-        let Value::Func(function) = &owner else {
-            return None;
-        };
-        self.owner = Some(function.body);
+        self.owner = Some(match (&owner, member) {
+            (Value::Func(function), None) => function.body,
+            (Value::Class(class, _), Some(member)) => {
+                let own = classes::member_of(class, member, false)
+                    .or_else(|| classes::member_of(class, member, true))?;
+                own.value.body.as_ref()?
+            }
+            _ => return None,
+        });
         Some(owner)
     }
 
@@ -252,6 +274,7 @@ impl<'a> Run<'a> {
             Binding::Unread => return None,
             Binding::Import(module, exported) => return self.exported(module, exported, 0),
             Binding::Function(function) => self.function(function, at)?,
+            Binding::Class(class) => Value::Class(class, at),
             Binding::Pending(initializer) => {
                 // An initializer that reads itself finds no value.
                 self.frames.get_mut(at)?.names.get_mut(slot)?.1 = Binding::Unread;
@@ -264,8 +287,17 @@ impl<'a> Run<'a> {
                 value
             }
         };
-        if lasting && matches!(value, Value::Arr(_) | Value::Obj(_) | Value::Keyed(_)) {
-            self.shared.insert((self.file_frame(at), name));
+        if lasting
+            && matches!(
+                value,
+                Value::Arr(_) | Value::Obj(_) | Value::Keyed(_) | Value::Instance(_)
+            )
+        {
+            let place = (self.file_frame(at), name);
+            self.shared.insert(place);
+            if matches!(value, Value::Instance(_)) {
+                self.instances.insert(place);
+            }
         }
         Some(value)
     }
@@ -277,7 +309,7 @@ impl<'a> Run<'a> {
             expression: false,
             is_async: function.r#async,
             generator: function.generator,
-            arrow: false,
+            role: Role::Plain,
             frame,
         })))
     }
@@ -302,7 +334,10 @@ impl<'a> Run<'a> {
             .owner
             .is_some_and(|owner| std::ptr::eq(owner, function.body));
         if is_owner && !self.in_owner {
-            self.owner_calls.push(args.clone());
+            let mut given = self.receiver_input(&function);
+            self.owner_receivers.push(given.len());
+            given.extend(args.iter().cloned());
+            self.owner_calls.push(given);
         }
         let outer = self.in_owner;
         self.in_owner |= is_owner;
@@ -332,12 +367,15 @@ impl<'a> Run<'a> {
     }
 
     fn body(&mut self, function: &Func<'a>, args: Vec<Value<'a>>) -> Option<Value<'a>> {
-        let given = if function.arrow {
-            Vec::new()
-        } else {
-            let given = Value::Args(Rc::new(args.clone()));
-            vec![("arguments", Binding::Value(given))]
-        };
+        // An arrow function sees the `arguments` and the `this` around it.
+        let mut given = Vec::new();
+        if function.role != Role::Arrow {
+            let all = Value::Args(Rc::new(args.clone()));
+            given.push(("arguments", Binding::Value(all)));
+        }
+        if function.role == Role::Plain {
+            given.push(("this", Binding::Unread));
+        }
         let frame = self.frame(Some(function.frame), false, given);
         let mut args = args.into_iter();
         for parameter in &function.params.items {
@@ -346,6 +384,11 @@ impl<'a> Run<'a> {
                 (Value::Undefined, Some(initializer)) => self.value(initializer, frame)?,
                 _ => given,
             };
+            if function.role == Role::Constructor && classes::is_member(parameter) {
+                let name = parameter.pattern.get_identifier_name()?.to_string();
+                given.fits(1)?;
+                self.write_member("this", name, given.clone(), frame)?;
+            }
             self.bind(&parameter.pattern, given, frame)?;
         }
         if let Some(rest) = &function.params.rest {
@@ -691,6 +734,7 @@ impl<'a> Run<'a> {
                 Some(Value::Regex(Rc::new(pattern)))
             }
             Expression::Identifier(name) => self.read(name.name.as_str(), frame),
+            Expression::ThisExpression(_) => self.read("this", frame),
             Expression::TemplateLiteral(template) => {
                 let mut whole = String::new();
                 for (at, quasi) in template.quasis.iter().enumerate() {
@@ -737,7 +781,7 @@ impl<'a> Run<'a> {
                 expression: arrow.expression,
                 is_async: arrow.r#async,
                 generator: false,
-                arrow: true,
+                role: Role::Arrow,
                 frame,
             }))),
             // A named function expression can also call itself by that name.
@@ -750,7 +794,11 @@ impl<'a> Run<'a> {
                 };
                 // A class of the file hides the built-in of the same name.
                 if self.find(class.name.as_str(), frame).is_some() {
-                    return None;
+                    let Value::Class(class, around) = self.read(class.name.as_str(), frame)? else {
+                        return None;
+                    };
+                    let args = self.arguments(&new.arguments, frame)?;
+                    return self.construct(class, around, args);
                 }
                 let args = self.arguments(&new.arguments, frame)?;
                 let (name, value) = builtins::constructed(self, class.name.as_str(), &args)?;
@@ -804,10 +852,7 @@ impl<'a> Run<'a> {
                         (before, before + step)
                     } else {
                         let member = update.argument.as_member_expression()?;
-                        let Expression::Identifier(object) = member.object() else {
-                            return None;
-                        };
-                        let object = object.name.as_str();
+                        let object = written_object(member)?;
                         let name = self.member_name(member, frame)?;
                         let held = self.read(object, frame)?;
                         let Value::Num(before) = self.member(&held, &name)? else {
@@ -832,7 +877,9 @@ impl<'a> Run<'a> {
                 .unwrap_or(Value::Undefined),
             ),
             Expression::CallExpression(call) => self.call_expression(call, frame)?,
-            Expression::StaticMemberExpression(_) | Expression::ComputedMemberExpression(_) => {
+            Expression::StaticMemberExpression(_)
+            | Expression::ComputedMemberExpression(_)
+            | Expression::PrivateFieldExpression(_) => {
                 self.member_expression(expression.as_member_expression()?, frame)?
             }
             _ => None,
@@ -863,6 +910,9 @@ impl<'a> Run<'a> {
             return Some(None);
         }
         let name = self.member_name(member, frame)?;
+        if let Some(read) = self.read_getter(&object, &name)? {
+            return Some(Some(read));
+        }
         self.member(&object, &name).map(Some)
     }
 
@@ -875,7 +925,9 @@ impl<'a> Run<'a> {
                 let name = self.value(&member.expression, frame)?;
                 name.to_key()
             }
-            MemberExpression::PrivateFieldExpression(_) => None,
+            MemberExpression::PrivateFieldExpression(member) => {
+                Some(format!("#{}", member.field.name))
+            }
         }
     }
 
@@ -929,6 +981,14 @@ impl<'a> Run<'a> {
                 None => (name == "length").then_some(Value::Num(items.len() as f64)),
             },
             Value::Keyed(collection) => collection.member(name),
+            Value::Instance(instance) => {
+                budget::spend_names(instance.members.len())?;
+                if let Some((_, value)) = instance.members.iter().find(|(known, _)| known == name) {
+                    return Some(value.clone());
+                }
+                (!is_inherited(name) && !classes::declares(instance.class, name))
+                    .then_some(Value::Undefined)
+            }
             Value::Str(letters) => match position() {
                 Some(at) => letters.get(at..at + 1).map_or(Some(Value::Undefined), text),
                 None => builtins::string_member(letters, name),
@@ -957,9 +1017,14 @@ impl<'a> Run<'a> {
             let args = self.arguments(&call.arguments, frame)?;
             return self.call(&callee, args).map(Some);
         };
+        let private;
         let name = match member {
             MemberExpression::StaticMemberExpression(member) => member.property.name.as_str(),
-            _ => return None,
+            MemberExpression::PrivateFieldExpression(member) => {
+                private = format!("#{}", member.field.name);
+                private.as_str()
+            }
+            MemberExpression::ComputedMemberExpression(_) => return None,
         };
         if matches!(name, "push" | "unshift")
             && !call.optional
@@ -1022,6 +1087,7 @@ impl<'a> Run<'a> {
                 }
                 self.call(&method, args)
             }
+            Value::Instance(_) | Value::Class(..) => self.call_method(&object, name, args),
             Value::Date(time) => builtins::date_method(Some(*time), name, &args),
             Value::Host("Date") => builtins::date_method(None, name, &args),
             Value::Keyed(collection) => collections::method(self, collection, name, &args),
@@ -1104,7 +1170,7 @@ impl<'a> Run<'a> {
     fn key(&mut self, key: &'a PropertyKey<'a>, computed: bool, frame: usize) -> Option<String> {
         match key {
             PropertyKey::StaticIdentifier(name) => Some(name.name.to_string()),
-            PropertyKey::PrivateIdentifier(_) => None,
+            PropertyKey::PrivateIdentifier(name) => Some(format!("#{}", name.name)),
             key => {
                 let expression = key.as_expression()?;
                 if !computed
@@ -1164,22 +1230,20 @@ impl<'a> Run<'a> {
             target => {
                 // `out[key] = value` on an object only this call holds.
                 let member = target.as_member_expression()?;
-                let Expression::Identifier(object) = member.object() else {
-                    return None;
-                };
+                let object = written_object(member)?;
                 let name = self.member_name(member, frame)?;
                 let value = if assignment.operator == AssignmentOperator::Assign {
                     self.value(&assignment.right, frame)?
                 } else {
                     let operator = assignment.operator.to_binary_operator()?;
-                    let object = self.read(object.name.as_str(), frame)?;
+                    let object = self.read(object, frame)?;
                     let before = self.member(&object, &name)?;
                     drop(object);
                     let right = self.value(&assignment.right, frame)?;
                     binary_value(operator, &before, &right)?
                 };
                 value.fits(1)?;
-                self.write_member(object.name.as_str(), name, value.clone(), frame)?;
+                self.write_member(object, name, value.clone(), frame)?;
                 Some(value)
             }
         }
@@ -1214,6 +1278,14 @@ impl<'a> Run<'a> {
         match self.held(object, frame)? {
             Value::Obj(members) if !name.starts_with("__") => {
                 let members = Rc::get_mut(members)?;
+                budget::spend_names(members.len())?;
+                match members.iter_mut().find(|(known, _)| *known == name) {
+                    Some(slot) => slot.1 = value,
+                    None => members.push((name, value)),
+                }
+            }
+            Value::Instance(instance) if !name.starts_with("__") => {
+                let members = &mut Rc::get_mut(instance)?.members;
                 budget::spend_names(members.len())?;
                 match members.iter_mut().find(|(known, _)| *known == name) {
                     Some(slot) => slot.1 = value,
@@ -1256,6 +1328,15 @@ impl<'a> Run<'a> {
             items.splice(0..0, args);
         }
         Some(Value::Num(items.len() as f64))
+    }
+}
+
+/// The name whose object an assignment to `member` changes.
+fn written_object<'a>(member: &'a MemberExpression<'a>) -> Option<&'a str> {
+    match member.object() {
+        Expression::Identifier(name) => Some(name.name.as_str()),
+        Expression::ThisExpression(_) => Some("this"),
+        _ => None,
     }
 }
 
@@ -1440,6 +1521,11 @@ pub(super) fn declared_names<'a>(statements: &'a [Statement<'a>]) -> Vec<(&'a st
                 {
                     function_name(function, &mut names);
                 }
+                if let ExportDefaultDeclarationKind::ClassDeclaration(class) = &export.declaration
+                    && let Some(name) = &class.id
+                {
+                    names.push((name.name.as_str(), class_binding(class)));
+                }
             }
             Statement::ImportDeclaration(import) => {
                 for specifier in import.specifiers.iter().flatten() {
@@ -1463,6 +1549,14 @@ fn function_name<'a>(function: &'a Function<'a>, names: &mut Vec<(&'a str, Bindi
     }
 }
 
+fn class_binding<'a>(class: &'a Class<'a>) -> Binding<'a> {
+    if classes::is_steady(class) {
+        Binding::Class(class)
+    } else {
+        Binding::Unread
+    }
+}
+
 pub(super) fn declaration_names<'a>(
     declaration: &'a Declaration<'a>,
     names: &mut Vec<(&'a str, Binding<'a>)>,
@@ -1483,7 +1577,7 @@ pub(super) fn declaration_names<'a>(
         }
         Declaration::ClassDeclaration(class) => {
             if let Some(name) = &class.id {
-                names.push((name.name.as_str(), Binding::Unread));
+                names.push((name.name.as_str(), class_binding(class)));
             }
         }
         Declaration::TSEnumDeclaration(declared) => {

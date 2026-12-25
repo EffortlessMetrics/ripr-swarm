@@ -77,16 +77,22 @@ pub(super) fn another_test_may_run_owner(
     sources: &HashMap<PathBuf, String>,
 ) -> bool {
     let handed = HandedOn::read(owner, sources);
+    // A test runs a method only where it names the method.
+    let method = (owner.class_name.is_some() && owner.name != "constructor").then_some(&owner.name);
+    let is_named_in = |text: &str| match method {
+        Some(name) => !identifier_offsets(text, name).is_empty(),
+        None => handed.is_named_in(text),
+    };
     let judged: Vec<String> = judged.iter().map(|path| normalized_path(path)).collect();
     sources.iter().any(|(path, text)| {
         super::super::discovery::is_test_file(path)
             && *path != owner.file
             && !is_type_test(path)
             && (super::super::returned_literal_pin_guard::loads_an_undiscovered_path(text)
-                && (handed.is_named_in(text) || checks_something(text))
+                && (is_named_in(text) || checks_something(text))
                 || !judged.contains(&normalized_path(path))
                     && handed.is_loaded_by(path, text)
-                    && handed.is_named_in(text))
+                    && is_named_in(text))
     })
 }
 
@@ -186,7 +192,9 @@ fn only_holds_the_value(code: &str, start: usize, end: usize) -> bool {
         // `const g = f`: a later `g(5)` runs the owner under another name.
         return false;
     }
-    before = before.strip_suffix("await").unwrap_or(before).trim_end();
+    for word in ["new", "await"] {
+        before = before.strip_suffix(word).unwrap_or(before).trim_end();
+    }
     before.ends_with(['=', '?', ':']) || before.ends_with("=>") || before.ends_with("return")
 }
 
@@ -235,7 +243,8 @@ impl HandedOn {
         let mut handed = Self {
             stems: module_stems(&owner.file),
             modules: vec![path_without_ending(&owner.file)],
-            names: vec![owner.name.clone()],
+            // A class carries its members along.
+            names: vec![owner.class_name.as_ref().unwrap_or(&owner.name).clone()],
             under_any_name: false,
         };
         if let Some(text) = sources.get(&owner.file) {

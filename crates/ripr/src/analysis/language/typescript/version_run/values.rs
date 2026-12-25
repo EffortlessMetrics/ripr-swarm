@@ -17,10 +17,41 @@ pub(super) struct Func<'a> {
     pub(super) expression: bool,
     pub(super) is_async: bool,
     pub(super) generator: bool,
-    /// An arrow function sees the `arguments` of the function around it.
-    pub(super) arrow: bool,
+    pub(super) role: Role,
     /// The frame the function was written in.
     pub(super) frame: usize,
+}
+
+/// What `this` is in a function.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Role {
+    /// Not known.
+    Plain,
+    /// What it is around the function; `arguments` too.
+    Arrow,
+    /// The object the frame around the function holds.
+    Method,
+    /// The object that is being made.
+    Constructor,
+}
+
+/// An object of a class of the project.
+pub(super) struct Instance<'a> {
+    pub(super) class: &'a oxc_ast::ast::Class<'a>,
+    /// The frame the class was written in.
+    pub(super) frame: usize,
+    pub(super) members: Vec<(String, Value<'a>)>,
+    /// The arguments of the constructor.
+    pub(super) given: Vec<Value<'a>>,
+}
+
+impl Instance<'_> {
+    /// Two versions of a file hold one class twice.
+    fn same_class(&self, other: &Self) -> bool {
+        let name =
+            |class: &oxc_ast::ast::Class<'_>| class.id.as_ref().map(|id| id.name.to_string());
+        name(self.class) == name(other.class)
+    }
 }
 
 #[derive(Clone)]
@@ -41,6 +72,9 @@ pub(super) enum Value<'a> {
     Args(Rc<Vec<Value<'a>>>),
     Regex(Rc<Pattern>),
     Func(Rc<Func<'a>>),
+    /// A class of the project, and the frame it was written in.
+    Class(&'a oxc_ast::ast::Class<'a>, usize),
+    Instance(Rc<Instance<'a>>),
     /// `Symbol.for("name")`; every call with one name gives the same symbol.
     Symbol(Rc<str>),
     /// A built-in named by its global path: `Math`, `Math.max`, `String`.
@@ -264,6 +298,10 @@ impl<'a> Value<'a> {
             Value::Obj(members) => members
                 .iter()
                 .try_for_each(|(_, member)| member.fits(depth + 1)),
+            Value::Instance(instance) => instance
+                .members
+                .iter()
+                .try_for_each(|(_, member)| member.fits(depth + 1)),
             Value::Promise(value) => value.fits(depth + 1),
             _ => Some(()),
         }
@@ -273,6 +311,14 @@ impl<'a> Value<'a> {
     pub(super) fn filled(self) -> Self {
         match self {
             Value::Hole => Value::Undefined,
+            value => value,
+        }
+    }
+
+    /// What `await` gives.
+    pub(super) fn settled(&self) -> &Self {
+        match self {
+            Value::Promise(value) => value.settled(),
             value => value,
         }
     }
@@ -306,6 +352,8 @@ impl<'a> Value<'a> {
             Value::Args(_) => Some(3),
             Value::Func(_) => Some(4),
             Value::Regex(_) => Some(5),
+            Value::Instance(_) => Some(6),
+            Value::Class(..) => Some(7),
             _ => None,
         }
     }
@@ -349,7 +397,7 @@ impl<'a> Value<'a> {
             Value::Symbol(_) => "symbol",
             Value::Big(_) => "bigint",
             Value::Host(SOME_TIME) => "number",
-            Value::Func(_) => "function",
+            Value::Func(_) | Value::Class(..) => "function",
             Value::Builtin(name)
                 if !matches!(*name, "Math" | "JSON" | "globalThis") && class_of(name).is_none() =>
             {
@@ -466,6 +514,14 @@ impl<'a> Value<'a> {
                         .zip(b.iter())
                         .all(|((name, a), (other, b))| name == other && a.same(b))
             }
+            (Value::Instance(a), Value::Instance(b)) => {
+                a.same_class(b)
+                    && a.members.len() == b.members.len()
+                    && a.members
+                        .iter()
+                        .zip(&b.members)
+                        .all(|((name, a), (other, b))| name == other && a.same(b))
+            }
             (Value::Thrown(a), Value::Thrown(b)) => {
                 a.0 == b.0
                     && a.1.len() == b.1.len()
@@ -522,6 +578,15 @@ impl<'a> Value<'a> {
                         place.map(|at| left.remove(at)).is_some()
                     })
             }
+            (Value::Instance(a), Value::Instance(b)) => {
+                a.same_class(b)
+                    && a.members.len() == b.members.len()
+                    && a.members.iter().all(|(name, a)| {
+                        b.members
+                            .iter()
+                            .any(|(other, b)| name == other && a.same_content(b))
+                    })
+            }
             (Value::Promise(a), Value::Promise(b)) => a.same_content(b),
             _ => self.same(other),
         }
@@ -560,6 +625,8 @@ impl<'a> Value<'a> {
             (Value::Obj(a), Value::Obj(b)) => Rc::ptr_eq(a, b),
             (Value::Args(a), Value::Args(b)) => Rc::ptr_eq(a, b),
             (Value::Keyed(a), Value::Keyed(b)) => Rc::ptr_eq(a, b),
+            (Value::Instance(a), Value::Instance(b)) => Rc::ptr_eq(a, b),
+            (Value::Class(a, _), Value::Class(b, _)) => std::ptr::eq(*a, *b),
             (Value::Func(a), Value::Func(b)) if Rc::ptr_eq(a, b) => true,
             (Value::Regex(a), Value::Regex(b)) if Rc::ptr_eq(a, b) => true,
             (a, b)
