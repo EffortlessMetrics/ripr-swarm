@@ -2007,5 +2007,34 @@ fn a_tested_input_that_takes_the_deleted_branch_keeps_the_credit() -> Result<(),
         let findings = analyze_with_test(label, &lines, &test)?;
         assert_eq!(deleted_classes(&findings), vec![read], "{findings:?}");
     }
+    // The statement goes on over three rows.
+    let wrapped = [
+        " export function scan(size: number): number {",
+        "   let wide = 0;",
+        "-  if (size > 50) {",
+        "-    wide = (",
+        "-      size + 1",
+        "-    );",
+        "-  }",
+        "+  if (size > 50) {}",
+        "   return wide;",
+        " }",
+    ];
+    for (label, call, read) in [
+        (
+            "deleted-wrapped-taken",
+            "scan(80)).to.equal(81)",
+            credited("wide = ("),
+        ),
+        (
+            "deleted-wrapped-skipped",
+            "scan(10)).to.equal(0)",
+            weak("wide = ("),
+        ),
+    ] {
+        let test = SCAN_TEST.replace("scan(10, [])).to.equal(11)", call);
+        let findings = analyze_with_test(label, &wrapped, &test)?;
+        assert!(deleted_classes(&findings).contains(&read), "{findings:?}");
+    }
     Ok(())
 }

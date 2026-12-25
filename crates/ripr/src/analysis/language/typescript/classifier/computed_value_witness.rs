@@ -129,6 +129,7 @@ fn versions_around_deletion(
     let start = row.as_ptr() as usize - old_source.as_ptr() as usize;
     let end = start + row.trim_end_matches(['\r', '\n']).len();
     let new_source = if alone {
+        let end = statement_end(&owner.file, old_source, start..end)?;
         format!("{}{}", &old_source[..start], &old_source[end..])
     } else {
         analyzed_source(root, &owner.file)?
@@ -142,6 +143,38 @@ fn versions_around_deletion(
         old_source: old_source.to_string(),
         new_source,
     })
+}
+
+/// The end of the statement that starts on `row` and may go on below it, or
+/// the end of the row.
+fn statement_end(file: &Path, source: &str, row: std::ops::Range<usize>) -> Option<usize> {
+    struct Ends {
+        row: std::ops::Range<usize>,
+        end: usize,
+    }
+    impl<'a> oxc_ast_visit::Visit<'a> for Ends {
+        fn visit_expression_statement(
+            &mut self,
+            statement: &oxc_ast::ast::ExpressionStatement<'a>,
+        ) {
+            let span = statement.span;
+            if self.row.contains(&(span.start as usize)) {
+                self.end = self.end.max(span.end as usize);
+            }
+            oxc_ast_visit::walk::walk_expression_statement(self, statement);
+        }
+    }
+    parse_on_worker(file, source, move |path, text, allocator| {
+        let parsed = Parser::new(allocator, text, source_type_for(path)).parse();
+        if parsed.panicked || !parsed.errors.is_empty() {
+            return None;
+        }
+        let mut ends = Ends { end: row.end, row };
+        oxc_ast_visit::Visit::visit_program(&mut ends, &parsed.program);
+        Some(ends.end)
+    })
+    .ok()
+    .flatten()
 }
 
 /// Whether the names the evaluator binds to the owner are the owner's own:

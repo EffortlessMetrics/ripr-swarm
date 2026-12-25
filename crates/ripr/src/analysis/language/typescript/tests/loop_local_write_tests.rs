@@ -271,22 +271,19 @@ fn class_of_edit(
 ) -> Result<ExposureClass, String> {
     let root = ts_unique_tempdir(label)?;
     let changed_source = source.replace(old, new);
-    let row = |text: &str, part: &str| -> Result<crate::analysis::diff::ChangedLine, String> {
-        let (at, text) = text
-            .lines()
-            .enumerate()
-            .find(|(_, line)| line.contains(part))
-            .ok_or_else(|| format!("{label}: no line with {part}"))?;
-        Ok(crate::analysis::diff::ChangedLine {
-            line: at + 1,
-            text: text.to_string(),
-            new_side_line: at + 1,
-        })
+    let at = source
+        .lines()
+        .position(|line| line.contains(old))
+        .ok_or_else(|| format!("{label}: no line with {old}"))?;
+    let row = |text: &str| crate::analysis::diff::ChangedLine {
+        line: at + 1,
+        text: text.lines().nth(at).unwrap_or_default().to_string(),
+        new_side_line: at + 1,
     };
     let changed = ChangedFile {
         path: PathBuf::from("src/scan.ts"),
-        added_lines: vec![row(&changed_source, new)?],
-        removed_lines: vec![row(source, old)?],
+        added_lines: vec![row(&changed_source)],
+        removed_lines: vec![row(source)],
     };
     ts_write_file(&root.join("src/scan.ts"), &changed_source)?;
     let test = format!(
