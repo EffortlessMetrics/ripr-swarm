@@ -1057,7 +1057,7 @@ mod tests {
         assert!(lines.contains(&"retention-days: 5"));
         assert!(
             WORKFLOW_TEXT
-                .contains("actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a")
+                .contains("actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9")
         );
         assert!(
             WORKFLOW_TEXT.contains("actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803")
