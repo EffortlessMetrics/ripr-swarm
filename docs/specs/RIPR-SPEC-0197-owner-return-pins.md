@@ -6396,11 +6396,21 @@ keeps its reading, and a guarded sibling test does not lower it.
 An `assert!` inside an `if` branch or a `match` arm keeps the reading it had
 before this gate, because the result that chose the branch is the test's own
 check (`if let Ok(_) = g(2) { assert!(false, "..") }` fails when `g(2)`
-starts to succeed). That holds only when the test body has no `return`, `?`,
-`break` or `continue` anywhere, even after the branch or inside a closure:
-the rule does not work out whether an exit can skip the branch, so any exit
-keeps the refusal. After `if over(5) { return; }` a branch-held `assert!` is
-still refused. A bare `assert!` whose macro name another file may rebind
+starts to succeed). That holds when the test body has no `return`, `?`,
+`break` or `continue` anywhere. It also holds (#20164) when every such exit
+is one that cannot skip the branch: it is written after the assertion, or it
+sits in a closure, `async` block or nested `fn` that does not hold the
+assertion. A closure's own `return` or `?` then no longer refuses the test
+for this assertion; every other test-wide refusal still applies.
+
+That second reading is narrow. Only `if` branches, `match` arms and plain
+blocks may hold the assertion, so a loop, closure or `async` block around it
+keeps the refusal (a later `break` in a loop can skip the next iteration).
+An exit written before the assertion keeps it too, including one in the
+condition, the scrutinee, a match guard, a `let ... else`, a sibling arm or
+an earlier loop, and so does a process exit or a root statement that never
+returns. After `if over(5) { return; }` a branch-held `assert!` is still
+refused. A bare `assert!` whose macro name another file may rebind
 (`#[macro_use] extern crate`) also keeps its earlier reading, because this
 gate is about whether the assertion runs. A test
 that also holds an unconditional `assert!(false);` fails on both versions,
