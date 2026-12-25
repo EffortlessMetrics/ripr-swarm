@@ -140,6 +140,26 @@ pub(super) fn changed_line_feeds_return(source: &str, owner: &PythonOwner, line:
     }
 }
 
+/// The body of `owner` as `read` sees it, when `source` parses and holds the
+/// function.
+pub(super) fn with_owner_body<T>(
+    source: &str,
+    owner: &PythonOwner,
+    read: impl FnOnce(&[Stmt]) -> T,
+) -> Option<T> {
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<owner-return-flow>"), source)
+    else {
+        return None;
+    };
+    let line_starts: Vec<usize> = std::iter::once(0)
+        .chain(source.match_indices('\n').map(|(index, _)| index + 1))
+        .collect();
+    let line_of = |offset: rustpython_parser::text_size::TextSize| {
+        line_starts.partition_point(|start| *start <= usize::from(offset))
+    };
+    owner_function_body(&module.body, owner, owner.start_line, &line_of).map(read)
+}
+
 /// The body of the innermost function named like `owner` whose span holds
 /// `line`, searching classes and nested functions.
 fn owner_function_body<'a>(
@@ -255,7 +275,7 @@ fn visit_own_scope(stmts: &[Stmt], visit: &mut impl FnMut(&Stmt)) {
 }
 
 /// Every `return` of a function body, not entering nested definitions.
-fn own_scope_returns(body: &[Stmt], out: &mut impl FnMut(Option<&Expr>)) {
+pub(super) fn own_scope_returns(body: &[Stmt], out: &mut impl FnMut(Option<&Expr>)) {
     for stmt in body {
         match stmt {
             Stmt::Return(ret) => out(ret.value.as_deref()),

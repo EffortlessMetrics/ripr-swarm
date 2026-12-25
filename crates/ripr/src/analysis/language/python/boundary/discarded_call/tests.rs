@@ -90,3 +90,100 @@ fn a_boundary_call_a_strong_assertion_reads_keeps_the_credit() -> Result<(), Str
     }
     Ok(())
 }
+
+/// Classify `if n > 5:` to `if n >= 5:` in `owner` against `body`, with an
+/// exact assertion on another input beside it (#20311).
+fn classify_f(owner: &str, body: &str) -> Result<ExposureClass, String> {
+    let file = Path::new("m.py");
+    let owners = extract_owners(file, owner);
+    let tests = extract_tests(
+        Path::new("tests/test_m.py"),
+        &format!(
+            "import unittest\nfrom m import f\n\n\ndef note(value):\n    return value\n\n\nclass FTest(unittest.TestCase):\n    def test_f(self):\n{body}        assert f(9) == \"big\"\n"
+        ),
+    );
+    classify_change_with_source(
+        file,
+        2,
+        "    if n >= 5:",
+        Some("    if n > 5:"),
+        &owners,
+        &tests,
+        Some(owner),
+    )
+    .map(|finding| finding.class)
+    .ok_or_else(|| "the boundary change must produce a finding".to_string())
+}
+
+const LABEL: &str = "def f(n):\n    if n >= 5:\n        return \"big\"\n    return \"small\"\n";
+
+#[test]
+fn a_read_every_result_passes_does_not_activate_the_boundary() -> Result<(), String> {
+    for body in [
+        "        r = f(5)\n        assert r is not None\n",
+        "        r = f(5)\n        assert r != None\n",
+        "        r = f(5)\n        assert r\n",
+        "        r = f(5)\n        assert isinstance(r, str)\n",
+        "        r = f(5)\n        assert r\n        assert isinstance(r, str)\n",
+        "        r = f(5)\n        self.assertTrue(r)\n",
+        "        r = f(5)\n        self.assertIsNotNone(r)\n",
+        "        r = f(5)\n        self.assertIsInstance(r, str)\n",
+        "        print(f(5))\n",
+        "        r = f(5)\n        print(r)\n",
+    ] {
+        assert_eq!(
+            classify_f(LABEL, body)?,
+            ExposureClass::WeaklyExposed,
+            "{body}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_read_that_may_tell_two_results_apart_keeps_the_credit() -> Result<(), String> {
+    for body in [
+        "        r = f(5)\n        assert r == \"small\"\n",
+        "        r = f(5)\n        assert r != \"huge\"\n",
+        "        r = f(5)\n        assert len(r) > 3\n",
+        "        r = f(5)\n        assert r is None\n",
+        "        r = f(5)\n        assert not r\n",
+        "        r = f(5)\n        assert r, note(r)\n",
+        "        r = f(5)\n        assert r is not None\n        note(r)\n",
+        "        note(f(5))\n",
+        // The printed text can be read back.
+        "        import io, contextlib\n        out = io.StringIO()\n        with contextlib.redirect_stdout(out):\n            pass\n        print(f(5))\n",
+    ] {
+        assert_eq!(classify_f(LABEL, body)?, ExposureClass::Exposed, "{body}");
+    }
+    // The same reads tell these owners' two branches apart, or may.
+    for (owner, body) in [
+        (
+            "def f(n):\n    if n >= 5:\n        return \"big\"\n    return None\n",
+            "        r = f(5)\n        assert r is not None\n",
+        ),
+        (
+            "def f(n):\n    if n >= 5:\n        return \"big\"\n",
+            "        r = f(5)\n        assert r is not None\n",
+        ),
+        (
+            "def f(n):\n    if n >= 5:\n        return \"big\"\n    return \"\"\n",
+            "        r = f(5)\n        assert r\n",
+        ),
+        (
+            "def f(n):\n    if n >= 5:\n        return \"big\"\n    return 0\n",
+            "        r = f(5)\n        assert isinstance(r, str)\n",
+        ),
+        (
+            "def f(n):\n    if n >= 5:\n        return \"big\"\n    return look(n)\n",
+            "        r = f(5)\n        assert r is not None\n",
+        ),
+    ] {
+        assert_eq!(
+            classify_f(owner, body)?,
+            ExposureClass::Exposed,
+            "{owner}{body}"
+        );
+    }
+    Ok(())
+}
