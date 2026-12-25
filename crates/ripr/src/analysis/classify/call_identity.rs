@@ -54,6 +54,7 @@ use crate::analysis::facts::{FunctionContainer, FunctionImplContext};
 use crate::analysis::syntax::{
     NameScope, NameScopes, RustModuleTreeEdge, UseBinding, rust_module_tree_scan, unraw_identifier,
 };
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -84,6 +85,11 @@ pub(in crate::analysis) enum CallTarget {
 
 // A line can contain several differently named caller functions.
 type TestKey = (PathBuf, usize, String);
+
+/// Macro-rebound answers by module-edge reading and requested name set.
+type MacroReboundMemo = crate::analysis::sync_memo::SyncMemo<
+    BTreeMap<(bool, Vec<String>), Arc<super::activation::ReboundSites>>,
+>;
 
 /// One identity per owner and purpose per run, built on first ask. Keyed by
 /// the identity purpose and owner's parser symbol id, which is unique per definition even when
@@ -137,6 +143,12 @@ pub(super) type ReboundIntegerUseByOwner =
 /// the work is identical across probes.
 #[derive(Default)]
 pub(crate) struct CallIdentityMemos {
+    /// #19968: per owner name, the positions in `index.tests()` of the
+    /// asserting, not ignored tests whose raw body spells that name. The
+    /// answer reads the index alone, so every finding on one owner shares one
+    /// pass over the workspace's tests.
+    pub(super) asserting_tests_spelling:
+        crate::analysis::sync_memo::SyncMemo<BTreeMap<String, Arc<Vec<usize>>>>,
     /// One workspace shape pass per index, shared by every
     /// [`OwnerCallIdentity`] construction and the `#[path]` remap check.
     shapes: std::sync::OnceLock<BTreeMap<Option<String>, std::sync::Arc<PackageCallIdentityShape>>>,
@@ -156,6 +168,9 @@ pub(crate) struct CallIdentityMemos {
     /// assertion), and each ask read and walked the whole test file.
     pub(in crate::analysis) test_file_root_bindings:
         crate::analysis::sync_memo::SyncMemo<BTreeMap<(PathBuf, String), TestFileRootBinding>>,
+    /// #21429: what [`test_file_answer`] read from a test file, per (file,
+    /// question).
+    test_file_answers: crate::analysis::sync_memo::SyncMemo<BTreeMap<(PathBuf, String), bool>>,
     pub(super) bound_integer_names_by_file:
         crate::analysis::sync_memo::SyncMemo<BTreeMap<PathBuf, Vec<&'static str>>>,
     /// #13577: [`super::owner_uses_rebound_integer_name`] per owner, keyed by
@@ -264,14 +279,17 @@ pub(crate) struct CallIdentityMemos {
     /// #10625: derive, blanket-impl and macro sources the index cannot list,
     /// read once per index for the sole-method credit.
     hidden_impls: std::sync::OnceLock<super::implicit_call::HiddenImpls>,
-    /// Whole-index assertion binding decisions. The invisible-change reading
-    /// can follow a macro-use module into its indexed file (#17911).
-    pub(super) input_assertion_rebinding:
-        std::sync::OnceLock<super::infection::InputAssertionRebinding>,
-    /// #10977: whole-index macro-rebound answers keyed by requested name
-    /// set, so the fixed-set production callers share one parser-backed
+    /// #10977: whole-index macro-rebound answers keyed by whether `#[macro_use]`
+    /// modules resolve to their indexed files (#17911) and the requested name set, so the fixed-set production callers share one parser-backed
     /// scan per set instead of rescanning the corpus per probe.
-    macro_rebound: crate::analysis::sync_memo::SyncMemo<BTreeMap<Vec<String>, bool>>,
+    macro_rebound: MacroReboundMemo,
+    /// #16197: every indexed `<package>/src` directory, for the reach of a
+    /// macro-expanded binding site.
+    pub(super) src_dirs: std::sync::OnceLock<BTreeSet<std::path::PathBuf>>,
+    /// #16197: per file, whether an ordinary module path from a library root
+    /// `cargo test` runs compiles it.
+    pub(super) ordinarily_tested:
+        crate::analysis::sync_memo::SyncMemo<BTreeMap<std::path::PathBuf, bool>>,
     /// #10977: how many unmemoized rebound scans ran on this index.
     /// Test-only scaling probe: repeated probes must not rescan.
     #[cfg(test)]
@@ -669,21 +687,21 @@ impl CallIdentityMemos {
     /// may each scan; the first insert wins and both get the same answer.
     pub(in crate::analysis) fn macro_rebound(
         &self,
-        key: Vec<String>,
-        compute: impl FnOnce() -> bool,
-    ) -> bool {
+        key: (bool, Vec<String>),
+        compute: impl FnOnce() -> super::activation::ReboundSites,
+    ) -> Arc<super::activation::ReboundSites> {
         if let Some(found) = self.macro_rebound.borrow().get(&key) {
-            return *found;
+            return found.clone();
         }
-        let computed = compute();
+        let computed = Arc::new(compute());
         #[cfg(test)]
         self.rebound_scans
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        *self
-            .macro_rebound
+        self.macro_rebound
             .borrow_mut()
             .entry(key)
             .or_insert(computed)
+            .clone()
     }
 
     /// How many unmemoized rebound scans ran on this index (#10977
@@ -1695,10 +1713,20 @@ impl OwnerCallIdentity {
                             Some((_, module)) if !module.is_empty() => {
                                 // An import does not rebind its own path prefix:
                                 // `use thr::thr` imports a value from crate `thr`.
-                                let mut import_scope = NameScope::clone(scope);
-                                import_scope.imports.retain(|import| {
-                                    !matches!(&import.binding, UseBinding::Path(bound) if bound == path)
-                                });
+                                // Only the first segment is looked up in the
+                                // scope, which holds every item of the file, so
+                                // it is copied only when that import binds it.
+                                let is_this = |binding: &UseBinding| matches!(binding, UseBinding::Path(bound) if *bound == *path);
+                                let mut import_scope = Cow::Borrowed(&**scope);
+                                if scope.imports.iter().any(|import| {
+                                    is_this(&import.binding)
+                                        && module.first() == Some(&import.bound)
+                                }) {
+                                    import_scope
+                                        .to_mut()
+                                        .imports
+                                        .retain(|import| !is_this(&import.binding));
+                                }
                                 // `use member::owner;` through the member's own
                                 // re-export of the owner (#15911).
                                 self.matches_module(
@@ -1952,6 +1980,29 @@ fn use_target(
         }
         _ => crate_names.reexports.crate_module(path, scope),
     }
+}
+
+/// The answer `read` gives for the text of the indexed file `file`, read once
+/// for the run. Each assertion of each related test asks the same `question` of
+/// one file, and an answer walks the whole file. A file the index does not hold
+/// answers `true`: every question here is whether the file may get in the way.
+pub(super) fn test_file_answer(
+    index: &RustIndex,
+    file: &Path,
+    question: &str,
+    read: impl FnOnce(&str) -> bool,
+) -> bool {
+    let key = (file.to_path_buf(), question.to_string());
+    let memo = &index.call_identity_memos.test_file_answers;
+    if let Some(known) = memo.borrow().get(&key).copied() {
+        return known;
+    }
+    let answer = index
+        .files()
+        .get(file)
+        .is_none_or(|facts| read(&facts.source));
+    memo.borrow().insert(key, answer);
+    answer
 }
 
 /// Whether `scope` binds the crate-name identifier `name` to something other

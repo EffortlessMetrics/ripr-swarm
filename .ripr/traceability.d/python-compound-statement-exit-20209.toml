@@ -1,0 +1,17 @@
+# Registers the Python compound-statement exit tests (#20209) under the
+# Python oracle and reach rules spec (rule 23).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/oracles/compound_exit/tests.rs::a_with_returns_through_any_manager_and_raises_through_open_only",
+  "crates/ripr/src/analysis/language/python/oracles/compound_exit/tests.rs::a_try_leaves_only_when_no_handler_can_resume",
+  "crates/ripr/src/analysis/language/python/oracles/compound_exit/tests.rs::a_loop_leaves_when_it_cannot_fall_through",
+  "crates/ripr/src/analysis/language/python/oracles/compound_exit/tests.rs::an_if_leaves_when_its_taken_arm_or_every_arm_leaves_but_not_at_the_top",
+  "crates/ripr/src/analysis/language/python/oracles/compound_exit/tests.rs::a_process_exit_does_not_leave",
+  "crates/ripr/src/analysis/language/python/oracles/compound_exit/tests.rs::literal_comparisons_evaluate",
+  "crates/ripr/tests/python_compound_statement_exit.rs::a_compound_statement_that_always_leaves_reads_like_a_direct_exit",
+  "crates/ripr/tests/python_compound_statement_exit.rs::a_branch_that_may_run_or_a_swallowed_skip_keeps_its_reading",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/oracles/compound_exit.rs",
+]

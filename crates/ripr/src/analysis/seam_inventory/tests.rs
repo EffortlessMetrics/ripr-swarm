@@ -2659,6 +2659,9 @@ fn streaming_collect_matches_legacy_hash_key_and_order() -> Result<(), String> {
 /// reads of its own.
 #[test]
 fn single_pass_build_matches_legacy_hash_key_and_order() -> Result<(), String> {
+    // The key embeds the process-wide seam limit; hold its mutators so a
+    // concurrent pilot test cannot move it between the reads (#12421).
+    let _seam_limit_mutators = hold_seam_limit_mutators();
     let root = make_tempdir("single-pass-oracle")?;
     let loaded = streaming_probe_fixture(&root)?;
     let config = RiprConfig::default();
@@ -4891,6 +4894,9 @@ fn integrity_invalid_classified_payload_recomputes_full_consumers() -> Result<()
 /// replay; a valid entry for the same key still hits.
 #[test]
 fn given_prefix_stand_in_entry_when_inventory_loads_then_it_is_a_miss() -> Result<(), String> {
+    // The key embeds the process-wide seam limit; hold its mutators so a
+    // concurrent pilot test cannot move it between the reads (#12421).
+    let _seam_limit_mutators = hold_seam_limit_mutators();
     let root = make_tempdir("prefix-stand-in-entry")?;
     write_file(
         &root.join("src/foo.rs"),
@@ -7207,6 +7213,9 @@ fn assert_pass_wide_limitation(
 /// walk is a miss on load; a valid entry still replays.
 #[test]
 fn bound_seams_prefix_stand_in_persisted_entry_is_a_miss() -> Result<(), String> {
+    // The key embeds the process-wide seam limit; hold its mutators so a
+    // concurrent pilot test cannot move it between the reads (#12421).
+    let _seam_limit_mutators = hold_seam_limit_mutators();
     let root = make_tempdir("bound-seams-prefix-stand-in")?;
     bound_seams_layout(&root)?;
     let config = RiprConfig::default();

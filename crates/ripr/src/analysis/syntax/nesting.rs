@@ -17,7 +17,7 @@
 //! caller already fails closed on that path (lexical fallback for file
 //! facts, typed limitations or no evidence elsewhere).
 
-use ra_ap_syntax::{Edition, Parse, SourceFile};
+use ra_ap_syntax::{AstNode, Edition, Parse, SourceFile, ast};
 
 #[cfg(all(test, feature = "lang-python"))]
 mod preview_diff_tests;
@@ -55,6 +55,26 @@ pub(crate) fn parse_clean_source_file(text: &str) -> Option<Parse<SourceFile>> {
     let (parse, error_count) = parse_source_file_checked(text);
     mark_within_nesting_budget(text);
     (error_count == 0).then_some(parse)
+}
+
+/// Parse `text` as one whole Rust expression when it is within the nesting
+/// budget and parses without errors; `None` otherwise.
+///
+/// `ast::Expr::parse(..).ok()` is not that check. The expression entry point
+/// wraps anything left after the first expression in an `ERROR` root and
+/// reports no syntax error for it, and `Parse::ok` then unwraps a failed
+/// cast: `out.push(4); out.len()` (two statements on one line) panicked, and
+/// a line nested past the budget overflowed the worker stack and aborted
+/// the process (#20299). Both read as "not one expression" here.
+pub(crate) fn parse_clean_expression(text: &str) -> Option<ast::Expr> {
+    if rust_nesting_refusal(text).is_some() {
+        return None;
+    }
+    let parse = ast::Expr::parse(text, Edition::CURRENT);
+    if !parse.errors().is_empty() {
+        return None;
+    }
+    ast::Expr::cast(parse.syntax_node())
 }
 
 /// Whether the per-thread parse memo holds `text` and an earlier
@@ -110,8 +130,7 @@ thread_local! {
 /// trees that are a small multiple of that, per worker thread, cleared when full.
 pub(crate) fn parse_clean_source_file_memoized(text: &str) -> Option<Parse<SourceFile>> {
     const MAX_ENTRIES: usize = 512;
-    const MAX_TEXT_BYTES: usize = 16 * 1024;
-    if text.len() > MAX_TEXT_BYTES {
+    if is_file_sized(text) {
         return parse_clean_source_file(text);
     }
     CLEAN_PARSE_MEMO.with(|memo| {
@@ -215,7 +234,15 @@ pub(crate) fn parse_source_file_checked(text: &str) -> (Parse<SourceFile>, usize
                 within_nesting_budget: false,
             },
         );
-        cache.truncate(PARSE_CACHE_ENTRIES);
+        let is_file = is_file_sized(text);
+        if let Some((oldest, _)) = cache
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| is_file_sized(&entry.source) == is_file)
+            .nth(PARSE_CACHE_ENTRIES)
+        {
+            cache.remove(oldest);
+        }
         (parse, error_count)
     })
 }
@@ -226,12 +253,26 @@ pub(crate) fn parse_source_file_checked(text: &str) -> (Parse<SourceFile>, usize
 /// (probe, related test) pair; without the memo each ask re-parsed the whole
 /// file (regex `64ad0b6`: 148 s, nearly all in this reparse). Parses are
 /// immutable green trees, so sharing a clone is observationally identical.
+///
+/// Whole files and shorter texts each have this many entries. A pin check
+/// reads the test's file beside more than four short texts of its own (the
+/// test's body, the assertion, an operand), and in one shared memo those
+/// pushed the file out, so every assertion parsed it again (#21429).
 const PARSE_CACHE_ENTRIES: usize = 4;
 
+/// The longest text that counts as short: a parse of one costs little, and
+/// [`parse_clean_source_file_memoized`] keeps many of them.
+const SHORT_TEXT_MAX_BYTES: usize = 16 * 1024;
+
+fn is_file_sized(text: &str) -> bool {
+    text.len() > SHORT_TEXT_MAX_BYTES
+}
+
 /// Larger inputs skip the memo, so a long-lived thread (the LSP analysis
-/// thread) holds at most [`PARSE_CACHE_ENTRIES`] trees plus this many source
-/// bytes each. 512 KiB was too small for this repository's analyzer files
-/// (`owner_pin.rs` is about 684 KiB, `related_tests.rs` about 653 KiB): every
+/// thread) holds at most [`PARSE_CACHE_ENTRIES`] such trees plus this many
+/// source bytes each, beside as many of short texts. 512 KiB was too small for
+/// this repository's analyzer files (`owner_pin.rs` is about 684 KiB,
+/// `related_tests.rs` about 653 KiB): every
 /// `parse_clean_source_file` call on those files skipped the memo and
 /// dominated self-check (#8629). 2 MiB matches the comment/string mask memo
 /// bound.

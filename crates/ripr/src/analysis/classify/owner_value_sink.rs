@@ -31,7 +31,8 @@
 //! `Reaches` reading says the syntax carries the value, not that the test
 //! would fail.
 
-use super::super::rust_index::{OracleFact, RustIndex, TestSummary};
+use super::super::rust_index::{FunctionSummary, OracleFact, RustIndex, TestSummary};
+use super::call_identity::test_file_answer;
 use super::reveal::contains_as_whole_word;
 use crate::analysis::extract::{assertion_oracle_text, mask_comments_and_strings};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
@@ -152,66 +153,6 @@ enum Sink {
     /// (tuple, array, variant payload). A shape-only read of it (`.len()`,
     /// `.is_some()`) says nothing about the payload.
     Payload,
-}
-
-/// The column just past a confirmed read when more text follows the
-/// assertion on its line (a later write, usually). The diff reading pairs
-/// boundaries with it too, so a same-line write no longer hides the read there.
-/// Boundary pairing already accepts a byte-column cutoff for helper calls.
-/// Reuse the owner-value proof before narrowing its ordinary assertion scan.
-pub(super) fn initial_boolean_read_column(
-    test: &TestSummary,
-    assertion: &OracleFact,
-    owner: &str,
-) -> Option<usize> {
-    let line = test
-        .body
-        .lines()
-        .nth(assertion.line.checked_sub(test.start_line)?)?;
-    let (_, tail) = line.split_once(';')?;
-    if tail.trim().is_empty() || !line.contains("assert_eq") {
-        return None;
-    }
-    // Byte columns are meaningful only in the original, unwrapped source.
-    let tree = parse_clean_source_file_memoized(&test.body)?.tree();
-    let call = super::builder_override::assertion_macro_at_line(
-        &tree,
-        &crate::analysis::syntax::ra::LineIndex::new(&test.body),
-        test,
-        assertion,
-    )?;
-    let end = usize::from(call.syntax().text_range().end());
-    let start = usize::from(call.path()?.syntax().text_range().start());
-    if test.body.get(start..end)?.contains('\n') {
-        return None;
-    }
-    let column = test.body.get(..end)?.rsplit('\n').next()?.len();
-    // A later statement is separated from this macro by its semicolon.
-    if line
-        .get(column..)?
-        .trim_start()
-        .strip_prefix(';')?
-        .trim()
-        .is_empty()
-    {
-        return None;
-    }
-    let args = macro_arguments(&call)?;
-    let [left, right] = args.as_slice() else {
-        return None;
-    };
-    let name = if matches!(right.as_str(), "true" | "false") {
-        left
-    } else {
-        right
-    };
-    let mut bindings = tree.syntax().descendants().filter_map(ast::LetStmt::cast).filter(|binding| {
-        matches!(binding.pat(), Some(ast::Pat::IdentPat(p)) if p.mut_token().is_some() && p.ref_token().is_none() && p.pat().is_none() && p.name().is_some_and(|n| n.text() == name.as_str()))
-    });
-    let (Some(binding), None) = (bindings.next(), bindings.next()) else {
-        return None;
-    };
-    initial_boolean_at_call(test, owner, &call, &binding, name)?.then_some(column)
 }
 
 /// Decide whether the compared mutable local still holds this owner's direct result.
@@ -641,6 +582,24 @@ pub(in crate::analysis) fn bool_field_assertion(
     reader.inner(read.expr(), 0) == Sink::Record
 }
 
+/// [`use_may_rebind_owner`] for the indexed file `test_file`.
+pub(in crate::analysis) fn test_file_may_rebind_owner(
+    test_file: &std::path::Path,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> bool {
+    let question = format!("use may rebind {}", owner.id.0);
+    test_file_answer(index, test_file, &question, |source| {
+        use_may_rebind_owner(
+            source,
+            &owner.name,
+            &owner.file,
+            owner.start_line,
+            test_file,
+        )
+    })
+}
+
 /// #14701: whether a `use` in `source` (the file `test_file`) may bind the
 /// bare name `owner` to a function other than the owner in `owner_file`.
 ///
@@ -655,7 +614,7 @@ pub(in crate::analysis) fn bool_field_assertion(
 /// `src/main.rs`); a rename to the name, an import from a deeper module, and
 /// a glob below the crate root (`use crate::rival::*`) may bind another
 /// function. Source that does not parse refuses.
-pub(in crate::analysis) fn use_may_rebind_owner(
+fn use_may_rebind_owner(
     source: &str,
     owner: &str,
     owner_file: &std::path::Path,
