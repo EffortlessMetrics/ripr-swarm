@@ -2509,6 +2509,11 @@ inside a closure, nested `fn` or async block, whose `return` leaves only
 that body; a second guard or assertion after a guard's `return`; and a
 guard in a file that binds the value name `Err`.
 
+For a changed condition no return pin is needed (#21408): there a plain
+`assert!(owner(..) == v)`, or one over a `let` bound from that call, is
+graded as its `assert_eq!` twin, under the same macro admission. It then has
+to pair with a boundary input as the twin does. A guard keeps its grade.
+
 ### Literal `matches!` pins
 
 `assert!(matches!(owner(..), Ok(5)))` fails exactly when

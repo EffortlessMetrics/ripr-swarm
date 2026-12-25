@@ -2990,6 +2990,11 @@ impl ClassifiedProbeEvidence {
                                 && !cross_package_defeats(test, &owner.name)
                         })
                         && (owner_pin_admits(test, assertion)
+                            // #21408: a lone equality is its `assert_eq!`
+                            // twin, as reveal grades it.
+                            || (context.probe.family == ProbeFamily::Predicate
+                                && sibling_exclusion_admitted(test, assertion)
+                                && crate::analysis::classify::equality_twin::graded_as_assert_eq(assertion).is_some())
                             // #18183: a boolean sign test whose both-versions
                             // fold differs pins the boundary call as reveal
                             // reads it.

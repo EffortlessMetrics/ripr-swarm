@@ -30,6 +30,7 @@ mod discarded_owner_value;
 pub(in crate::analysis) mod disjunction_boundary;
 pub(in crate::analysis) mod drafted_boundary;
 mod effect_carrier;
+pub(in crate::analysis) mod equality_twin;
 mod element_field_pin;
 mod field_reach;
 mod flow;

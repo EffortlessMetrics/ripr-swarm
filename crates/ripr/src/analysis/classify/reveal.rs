@@ -5426,6 +5426,14 @@ fn analyze_related_assertions(
             } else {
                 assertion
             };
+            // RIPR-SPEC-0197, lone-equality pins (#21408): for a changed
+            // condition `assert!(owner(..) == v)` is graded as the
+            // `assert_eq!(owner(..), v)` that it equals.
+            let twin_graded = (matches!(probe.family, ProbeFamily::Predicate)
+                && (return_admission.sibling_exclusion_admitted)(test, assertion))
+            .then(|| super::equality_twin::graded_as_assert_eq(assertion))
+            .flatten();
+            let assertion = twin_graded.as_ref().unwrap_or(assertion);
             let implicit_observer =
                 (return_admission.assertion_has_known_implicit_observer)(test, assertion);
             let effect_kind_confirms = !(is_effect_family(&probe.family)
