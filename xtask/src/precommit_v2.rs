@@ -175,18 +175,29 @@ pub(crate) struct PackageRoot {
 }
 
 pub(super) fn run() -> Result<(), String> {
-    run_composition(false)
+    run_composition(false, None)
 }
 
 pub(super) fn run_policy() -> Result<(), String> {
-    run_composition(true)
+    run_composition(true, None)
 }
 
-fn run_composition(ci_policy: bool) -> Result<(), String> {
+pub(super) fn run_native_gate(coverage: CoverageEnumeration) -> Result<(), String> {
+    if !matches!(coverage, CoverageEnumeration::HostedGate(_)) {
+        return Err("packed policy requires a pending native inventory".to_string());
+    }
+    run_composition(true, Some(coverage))
+}
+
+fn run_composition(
+    ci_policy: bool,
+    native_gate: Option<CoverageEnumeration>,
+) -> Result<(), String> {
     let root = repository_root().map_err(|error| error.message)?;
     run_composition_in(
         root,
         ci_policy,
+        native_gate,
         &mut |ci_policy, coverage| {
             if ci_policy {
                 crate::precommit_policy(true, coverage)
@@ -214,12 +225,15 @@ type StatusRunner<'a> =
 fn run_composition_in(
     root: PathBuf,
     ci_policy: bool,
+    native_gate: Option<CoverageEnumeration>,
     policy: &mut dyn FnMut(bool, CoverageEnumeration) -> Result<(), String>,
     status: &mut StatusRunner<'_>,
 ) -> Result<(), String> {
     let mut report = PrecommitReport {
         schema_version: "0.2",
-        composition: if ci_policy {
+        composition: if native_gate.is_some() {
+            "ci_policy_native_gate"
+        } else if ci_policy {
             "ci_policy"
         } else {
             "local_precommit"
@@ -389,6 +403,19 @@ fn run_composition_in(
             coverage = CoverageEnumeration::EnumerateReachedPackages { unreached };
         }
     }
+    if let Some(gate) = native_gate {
+        if !ci_policy
+            || coverage != CoverageEnumeration::Enumerate
+            || !matches!(gate, CoverageEnumeration::HostedGate(_))
+        {
+            return Err("packed policy requires full hosted qualification".to_string());
+        }
+        report.skipped.push(
+            "full_proof_pending; the packed producer must provide the remaining RIPR declarations."
+                .to_string(),
+        );
+        coverage = gate;
+    }
     let policy_result = policy(ci_policy, coverage);
     // #8793: a file-policy instrument failure (cargo lock wait or timeout)
     // alone is infrastructure state, not a source failure. The outer checks
@@ -490,7 +517,11 @@ fn run_composition_in(
             )),
         };
     }
-    report.status = "pass".to_string();
+    report.status = if report.composition == "ci_policy_native_gate" {
+        "full_proof_pending".to_string()
+    } else {
+        "pass".to_string()
+    };
     write_report(&root, &report)
 }
 
@@ -1530,7 +1561,12 @@ fn write_report(root: &Path, report: &PrecommitReport) -> Result<(), String> {
         .map_err(|error| format!("serialize precommit JSON: {error}"))?
         + "\n";
     let markdown = report_markdown(&canonical);
-    let (json_path, markdown_path) = if report.composition == "ci_policy" {
+    let (json_path, markdown_path) = if report.composition == "ci_policy_native_gate" {
+        (
+            "target/ripr/reports/ci-policy-native-gate.json",
+            "target/ripr/reports/ci-policy-native-gate.md",
+        )
+    } else if report.composition == "ci_policy" {
         (
             "target/ripr/reports/ci-policy.json",
             "target/ripr/reports/ci-policy.md",
@@ -2520,6 +2556,7 @@ mod tests {
             run_composition_in(
                 root,
                 true,
+                None,
                 &mut |_, coverage| {
                     observed.push(coverage);
                     Ok(())
@@ -2594,6 +2631,7 @@ mod tests {
             run_composition_in(
                 root,
                 false,
+                None,
                 &mut |_, coverage| {
                     observed.push(coverage);
                     Ok(())
@@ -2659,14 +2697,20 @@ mod tests {
             let root = fs::canonicalize(&fixture.path).map_err(|error| error.to_string())?;
             let rust_only = rust_only_ripr_lib_clippy_args(&root);
             let mut clippy_calls = Vec::new();
-            run_composition_in(root, false, &mut |_, _| Ok(()), &mut |program, args| {
-                if program == "cargo" && args.first().map(String::as_str) == Some("clippy") {
-                    clippy_calls.push(args.to_vec());
-                    // Stand in for Clippy without compiling the fixture.
-                    return run_status("git", &["--version".to_string()]);
-                }
-                run_status(program, args)
-            })?;
+            run_composition_in(
+                root,
+                false,
+                None,
+                &mut |_, _| Ok(()),
+                &mut |program, args| {
+                    if program == "cargo" && args.first().map(String::as_str) == Some("clippy") {
+                        clippy_calls.push(args.to_vec());
+                        // Stand in for Clippy without compiling the fixture.
+                        return run_status("git", &["--version".to_string()]);
+                    }
+                    run_status(program, args)
+                },
+            )?;
             require(
                 clippy_calls.contains(&rust_only) == expect_rust_only,
                 format!("{changed}: Clippy calls {clippy_calls:?}"),
@@ -2711,6 +2755,7 @@ mod tests {
             let result = run_composition_in(
                 root.clone(),
                 ci_policy,
+                None,
                 &mut |_, _| Ok(()),
                 &mut |program, args| {
                     if program == "cargo" && args.first().map(String::as_str) == Some("clippy") {
@@ -2938,6 +2983,7 @@ mod tests {
             run_composition_in(
                 root,
                 false,
+                None,
                 &mut |_, coverage| {
                     observed.push(coverage);
                     Ok(())
@@ -3380,6 +3426,7 @@ mod tests {
         let result = run_composition_in(
             root,
             ci_policy,
+            None,
             &mut |observed_mode, _coverage| {
                 require(observed_mode == ci_policy, "policy received the wrong mode")?;
                 policy_result.clone()
