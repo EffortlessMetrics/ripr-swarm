@@ -1,0 +1,24 @@
+# #20704: integration test runs the worktree-built ripr binary against isolated temporary TypeScript fixtures whose tests read values bound outside the test.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_suite_value.rs::a_call_bound_in_a_describe_body_reaches_the_test_that_reads_it",
+  "crates/ripr/tests/typescript_suite_value.rs::a_call_bound_at_file_level_reaches_the_test_that_reads_it",
+  "crates/ripr/tests/typescript_suite_value.rs::a_component_rendered_in_a_describe_body_reaches_its_snapshot",
+  "crates/ripr/tests/typescript_suite_value.rs::a_default_import_rendered_under_another_name_is_the_component",
+  "crates/ripr/tests/typescript_suite_value.rs::a_copied_value_is_judged_like_one_the_test_computes",
+  "crates/ripr/tests/typescript_suite_value.rs::a_value_something_else_can_change_stays_unlinked",
+  "crates/ripr/tests/typescript_suite_value.rs::a_test_that_reads_what_another_test_wrote_stays_unlinked",
+  "crates/ripr/src/analysis/language/typescript/suite_value_tests.rs::a_describe_value_is_copied_into_the_test_that_reads_it",
+  "crates/ripr/src/analysis/language/typescript/suite_value_tests.rs::a_first_declaration_with_the_only_read_takes_the_call_itself",
+  "crates/ripr/src/analysis/language/typescript/suite_value_tests.rs::only_tests_that_read_the_value_change",
+  "crates/ripr/src/analysis/language/typescript/suite_value_tests.rs::a_value_something_else_can_change_is_left_alone",
+  "crates/ripr/src/analysis/language/typescript/suite_value_tests.rs::a_test_after_one_that_may_change_the_value_is_left_alone",
+  "crates/ripr/src/analysis/language/typescript/suite_value_tests.rs::a_call_whose_input_the_test_binds_is_left_alone",
+  "crates/ripr/src/analysis/language/typescript/suite_value_tests.rs::a_value_of_another_describe_is_not_copied",
+  "crates/ripr/src/analysis/language/typescript/suite_value_tests.rs::the_gate_skips_files_whose_calls_are_all_inside_tests",
+]
+fixtures = [
+  "fixtures/typescript_suite_value_exact",
+  "fixtures/typescript_suite_value_hook_write",
+]
