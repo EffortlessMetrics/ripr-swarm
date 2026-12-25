@@ -4852,6 +4852,48 @@ fn ts_unwitnessed_input_class_change(
         .then_some(change)
 }
 
+/// The limitation of a changed destructuring default that a related test does
+/// let apply, through a call no strong assertion was matched to
+/// (`renderHook(() => useLabel("a"))`, #20706). Saying that no test omits the
+/// field would be false there.
+fn ts_unasserted_field_omission(
+    change: &TsInputClassChange,
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Option<String> {
+    let TsInputClassKind::OmittedDestructuredField { field } = &change.kind else {
+        return None;
+    };
+    let index = change.target.index?;
+    let omits = |arguments: &Vec<String>| match arguments.get(index).map(|text| text.trim()) {
+        None => !arguments.iter().any(|text| text.trim().starts_with("...")),
+        Some("undefined" | "{}") => true,
+        Some(_) => false,
+    };
+    candidates
+        .iter()
+        .any(|candidate| {
+            let test = candidate.test;
+            candidate.relation.uses_oracle()
+                && !local_identifier_declared_in_test_body(&test.body_text, &owner.name)
+                && ts_owner_call_names(candidate, owner, alias_map, workspace_root)
+                    .iter()
+                    .any(|name| {
+                        owner_call_arguments(test.execution_body(), name, &[])
+                            .iter()
+                            .any(omits)
+                    })
+        })
+        .then(|| {
+            format!(
+                "The change to `{name}` only differs when the destructured field `{field}` is omitted. A related test calls `{name}` without `{field}`, but ripr did not match an exact assertion to that call. Check by hand that the test asserts what the default changes.",
+                name = owner.name
+            )
+        })
+}
+
 /// Whether the line opens a method-shaped block (`name(args) {`) that is not
 /// a control-flow head.
 fn nested_method_head(line: &str) -> bool {
@@ -12587,7 +12629,14 @@ fn classify_resolved_owner_once(
         // WeaklyExposed with a named limitation (RIPR-SPEC-0098), or the
         // predicate boundary is not witnessed (RIPR-SPEC-0027).
         let named_limitation = if let Some(change) = &unwitnessed_input_class {
-            change.limitation(&owner.name)
+            let omitted = ts_unasserted_field_omission(
+                change,
+                owner,
+                related_candidates,
+                alias_map,
+                workspace_root,
+            );
+            omitted.unwrap_or_else(|| change.limitation(&owner.name))
         } else if let Some(change) = lookup_change.as_ref().filter(|_| !lookup_witnessed) {
             format!(
                 "The change to `{}` only moves the lookup-table value for {}, and no strong assertion calls `{}` with a changed key; an exact assertion on another key passes on both versions. Add a case that looks up a changed key.",
@@ -14306,13 +14355,8 @@ fn ts_apply_post_ladder_rules(
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![format!(
-            "The change to `{}` sits inside {} that `{}` hands to `{}`, and ripr did not establish that `{}` calls it under the related tests. The assertion can pass without the changed line running. Add a test in which `{}` runs it, and assert on what it produces.",
-            context.owner.name,
-            passed.closure,
-            context.owner.name,
-            passed.callee,
-            passed.callee,
-            passed.callee
+            "The change to `{}` sits inside {} that `{}` hands to `{}`, and ripr did not establish that `{}` calls it under the related tests. The assertion can pass without the changed line running. Check that a test makes the function run (when a hook returns it, by calling the returned function) and asserts on what it does.",
+            context.owner.name, passed.closure, context.owner.name, passed.callee, passed.callee
         )];
         return;
     }
