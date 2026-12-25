@@ -270,6 +270,9 @@ cutover:
   `push` trigger for the annotated release tags, so the GitHub routes become
   reachable, then switch the steps on in a separate reviewed change once the
   environments and secrets exist;
+- carry `publish-extension.yml` and `release-vsix.yml` together, so the public
+  extension workflow stops attaching its own VSIX and the release transaction
+  uploads the one that `release-vsix.yml` retained;
 - check that no public workflow names `release-upload-assets`,
   `gh release upload` or `--clobber` before the first real publication.
 
