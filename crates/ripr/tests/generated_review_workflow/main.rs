@@ -893,11 +893,12 @@ fn doctor_packet_refresh_and_first_check_preserve_physical_root_identity()
                 .lines()
                 .find_map(|line| line.strip_prefix("- Recommended first command: "))
                 .ok_or("doctor emitted no recommended check")?;
-            // The fixture's only remote branch is `origin/trunk`, so no
-            // default base resolves and the check names an explicit one.
+            // The fixture's branches are `trunk` and `origin/trunk`, so no
+            // default base resolves and the check names `trunk`, the branch
+            // `ripr check`'s own refusal offers.
             assert_eq!(
                 recommended,
-                format!("ripr check --root '{}' --base REF", selected.display())
+                format!("ripr check --root '{}' --base trunk", selected.display())
             );
             let after = paths.iter().map(fs::read).collect::<Result<Vec<_>, _>>()?;
             assert_eq!(
@@ -1054,7 +1055,7 @@ fn doctor_packet_refresh_uses_lossless_alias_for_non_utf8_physical_root()
         );
         assert_eq!(
             check,
-            format!("ripr check --root '{}' --base REF", absolute.display())
+            format!("ripr check --root '{}' --base trunk", absolute.display())
         );
         assert!(!refresh.contains('\u{fffd}') && !check.contains('\u{fffd}'));
     }
