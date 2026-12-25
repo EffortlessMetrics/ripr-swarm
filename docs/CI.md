@@ -2505,7 +2505,8 @@ published) or a commit SHA of `EffortlessMetrics/ripr`, not a branch. The defaul
 `pull_request` event the Action fetches the base branch and deepens a shallow
 checkout in doubling steps (50, 100, ... 1,600 commits, then the rest) until
 HEAD meets the base, so the diff has a merge base (#14800). A full checkout is
-not touched. An explicit branch `base` (`origin/main` or `main`) or full
+not touched. An explicit branch `base` (`origin/main`, `main` or
+`refs/heads/main`) or full
 commit SHA is fetched and deepened the same way; a `base` starting with `-` is
 refused with exit 2 (#15399). On a `push` event to the default branch the base
 is the commit before the push, so the pushed commits are what ripr checks. A
@@ -2515,8 +2516,11 @@ report commits that branch already had. A
 run on any other ref with no pull request base (a push to another branch, a
 manual `workflow_dispatch` or scheduled run there)
 compares with the default branch, which the Action fetches and deepens the
-same way (#17884). A manual or scheduled run on the default branch itself has
-nothing to compare and reports an empty diff. With a base such as a tag or
+same way (#17884). A manual, scheduled or first-push run on the default branch
+itself compares with `origin/<default branch>`, whatever that branch is called,
+so it has nothing to compare and reports an empty diff (#20395). If `ripr.toml`
+sets `analysis.base_ref`, those runs use it instead (with `fetch-base`, the
+default branch is still the one fetched and named). With a base such as a tag or
 `origin/main~1`, use `fetch-depth: 0`. If history is still missing,
 `ripr check` names the repair.
 
