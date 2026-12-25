@@ -51,7 +51,13 @@ impl CommandHandler<'_> {
             }
             let seam = snapshot.classified_seam_by_id(seam_id)?;
             let (causal_projection, causal_projection_warning) =
-                crate::app::causal_projection::CausalDeltaArtifact::load_optional(&snapshot.root);
+                crate::app::causal_projection::CausalDeltaArtifact::load_optional(
+                    &snapshot.root,
+                    crate::app::causal_projection::CausalDeltaSubject::checkout_head(
+                        &snapshot.root,
+                    )
+                    .as_ref(),
+                );
             if let Some(warning) = causal_projection_warning {
                 // Client-visible warning, not hidden stderr (#1997): the
                 // bounded/redacted message goes to the standard log channel.
@@ -59,7 +65,10 @@ impl CommandHandler<'_> {
                     .client
                     .log_message(
                         MessageType::WARNING,
-                        crate::lsp::component_outcome::bounded_message(&warning),
+                        crate::lsp::component_outcome::bounded_message_with_recovery(
+                            crate::app::causal_projection::CANONICAL_DELTA_RECOVERY,
+                            &warning,
+                        ),
                     )
                     .await;
             }
@@ -68,6 +77,10 @@ impl CommandHandler<'_> {
                     std::slice::from_ref(seam),
                     None,
                     causal_projection.as_ref(),
+                    self.backend
+                        .analysis_config()
+                        .as_ref()
+                        .map(|config| config.repo_config()),
                 );
             return serde_json::from_str(&packet).ok();
         }
@@ -136,7 +149,12 @@ impl CommandHandler<'_> {
             return Some(self.stale_seam_evidence_response(args, reason));
         }
         let seam = snapshot.classified_seam_by_id(seam_id)?;
-        Some(evidence_context_packet(snapshot, seam))
+        let config = self.backend.analysis_config();
+        Some(evidence_context_packet(
+            snapshot,
+            seam,
+            config.as_ref().map(|config| config.repo_config()),
+        ))
     }
 
     fn seam_command_stale_reason(

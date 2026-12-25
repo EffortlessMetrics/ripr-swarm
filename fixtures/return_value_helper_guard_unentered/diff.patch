@@ -1,0 +1,13 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 0000000..1111111 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -4,7 +4,7 @@ fn inv(x: u32) -> u32 {
+ 
+ fn owner(x: u32) -> u32 {
+     if inv(x) > 50 {
+-        x * 10
++        x * 11
+     } else {
+         0
+     }
