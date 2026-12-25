@@ -137,6 +137,32 @@ pub(super) fn trusted_macro_binding_site_sets_reused(
     (union, singletons)
 }
 
+/// [`trusted_macro_binding_sites`](crate::analysis::syntax::trusted_macro_binding_sites),
+/// served from `cache` when a stored scan replays exactly. A file that cannot
+/// bind any of `names` is answered without a cache read.
+pub(in crate::analysis::classify) fn stored_macro_binding_sites(
+    cache: Option<&RepoMacroSiteScanCache>,
+    source: &str,
+    packages: &BTreeSet<String>,
+    names: &[&str],
+    module_resolved: &dyn Fn(usize, &str) -> bool,
+    drop_in_verified: &dyn Fn(&str) -> bool,
+) -> Sites {
+    if !crate::analysis::syntax::macro_binding_scan_needed(source, names) {
+        return Sites::new();
+    }
+    trusted_macro_binding_site_sets_reused(
+        cache,
+        source,
+        packages,
+        names,
+        &[],
+        module_resolved,
+        drop_in_verified,
+    )
+    .0
+}
+
 /// Whether every recorded question gets its recorded answer now.
 fn replays(
     stored: &PersistedMacroSiteScan,

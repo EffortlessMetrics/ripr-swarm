@@ -64,7 +64,9 @@ use super::source_role::SourceRoleContext;
 use crate::analysis::seam_cache::{
     MODULE_TREE_SCAN_CACHE_MAX_ENTRIES, RepoModuleTreeScanCache, module_tree_scan_key,
 };
-use crate::analysis::syntax::{RustModuleTreeEdge, RustModuleTreeScan, rust_module_tree_scan};
+use crate::analysis::syntax::{
+    RustModuleTreeEdge, RustModuleTreeScan, rust_module_tree_edges, rust_module_tree_scan,
+};
 
 /// Files one package walk may visit before it stops and reports itself
 /// incomplete.
@@ -2908,6 +2910,20 @@ struct ScanStoreState {
     loaded: BTreeMap<String, RustModuleTreeScan>,
     used: BTreeMap<String, RustModuleTreeScan>,
     dirty: bool,
+}
+
+/// `text`'s module-tree edges, from the stored scans of `workspace_root` when
+/// they hold it (#11613). [`keep_module_tree_scans`] writes the new ones.
+pub(crate) fn stored_module_tree_edges(
+    workspace_root: &Path,
+    text: &str,
+) -> Vec<RustModuleTreeEdge> {
+    rust_module_tree_edges(text, |text| scan_store(workspace_root).scan(text))
+}
+
+/// Writes the scans made since the last write, for the next run.
+pub(crate) fn keep_module_tree_scans(workspace_root: &Path) {
+    scan_store(workspace_root).flush();
 }
 
 fn scan_store(workspace_root: &Path) -> Arc<ScanStore> {
