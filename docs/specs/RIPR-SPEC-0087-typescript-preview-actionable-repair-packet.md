@@ -269,6 +269,10 @@ that ineligibility and remains the sole packet-readiness authority.
   projection never resolves, so it fails closed with the same placeholder. A
   member path opposite a literal or constant is the receiver, not the
   boundary, and keeps its previous verdict.
+  A compared local the owner computes itself (`typescript_boundary_local`
+  evidence, #20482) also fails closed with the placeholder: an argument equal
+  to the boundary literal is not shown to reach the comparison
+  (`const half = ms / 2; if (half >= 3600000)` under `f(3_600_000)`).
 
 - **G-H. Refused strong effect observer (#7514).** For `SideEffect` and
   `CallDeletion`, a selected strong oracle whose typed observation state is

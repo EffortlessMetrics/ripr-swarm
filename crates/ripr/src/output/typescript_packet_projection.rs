@@ -234,6 +234,36 @@ fn typescript_boundary_parameters_fact(
         .and_then(TypeScriptBoundaryParametersFact::parse)
 }
 
+/// #20482: the owner computes the compared value itself, so a call argument
+/// that equals the boundary literal is not shown to hit it. A shape that would
+/// be ready becomes an unbound operand; a shape already refused keeps its own
+/// reason.
+fn refuse_boundary_on_local(
+    finding: &Finding,
+    shape: TargetAssertionShape,
+    observed: &str,
+    missing_discriminator: Option<&str>,
+    callable: Option<&str>,
+) -> TargetAssertionShape {
+    let Some(local) = evidence_value(finding, "typescript_boundary_local: ") else {
+        return shape;
+    };
+    let (Some(discriminator), Some(callable)) = (missing_discriminator, callable) else {
+        return shape;
+    };
+    if shape.packet_ineligibility_reason().is_some() {
+        return shape;
+    }
+    TargetAssertionShape::UnboundOperand {
+        shape: format!(
+            "expect({callable}(/* boundary input for {discriminator} */)).toBe(expected)"
+        ),
+        observed_call: observed.to_string(),
+        discriminator: discriminator.to_string(),
+        operand: local.to_string(),
+    }
+}
+
 /// The only evidence line with `prefix`; none or several is `None`.
 fn single_evidence_line<'f>(finding: &'f Finding, prefix: &str) -> Option<&'f str> {
     let mut lines = finding
@@ -1779,6 +1809,13 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         boundary_input.as_ref(),
         boundary_parameters.as_ref(),
         evidence_value(finding, "typescript_oracle_nested_owner_call: "),
+    );
+    let target_shape = refuse_boundary_on_local(
+        finding,
+        target_shape,
+        observed,
+        missing_discriminator.as_deref(),
+        callable,
     );
     if unresolved_owner
         && !matches!(
