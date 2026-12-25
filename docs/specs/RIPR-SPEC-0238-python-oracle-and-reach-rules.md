@@ -1783,6 +1783,14 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
     or generated element, an index out of range, a zero step, a computed
     bound, a subscript below a single element and any other assertion shape
     keep the reading above.
+    A returned tuple is read the same way (#20312): when a one-line
+    `return a, b` or `return (a, b)` changes some elements and keeps their
+    number, an equality of the owner's result with a literal does not
+    observe the change when its subscripts read only unchanged elements
+    (`span(3, 7)[0] == 3`, also with a plain positive index), and neither
+    does `len(span(3, 7)) == 2`. The rule only withholds credit. A starred
+    element, a generator, a decorated owner other than a static or class
+    method, a shadowed `len` and any other assertion keep their reading.
 11. **The f-string length gate reads the crediting assertion.** For a
     changed f-string whose literal text changed and whose interpolations
     did not, an assertion that is a pure `len(...)` aggregate cannot

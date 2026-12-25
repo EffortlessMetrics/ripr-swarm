@@ -18,6 +18,23 @@ use super::*;
 /// `None` for any other assertion, which keeps the reading the caller already
 /// has.
 pub(super) fn selected_list_elements(oracle: &str, len: usize) -> Option<(String, Vec<usize>)> {
+    selected_elements(oracle, len).and_then(|selection| {
+        (!selection.plain_index).then_some((selection.base, selection.positions))
+    })
+}
+
+/// What a chain of literal subscripts selects from a sequence.
+pub(super) struct Selection {
+    /// The subscripted value, as spelled.
+    pub(super) base: String,
+    pub(super) positions: Vec<usize>,
+    /// The chain is one non-negative index and nothing else.
+    pub(super) plain_index: bool,
+}
+
+/// As [`selected_list_elements`], with a chain of one plain index marked
+/// instead of left out.
+pub(super) fn selected_elements(oracle: &str, len: usize) -> Option<Selection> {
     let blank = blank_quoted_strings(oracle);
     let blank = blank.split('#').next()?.trim();
     let (left, right) = compared_operands(blank)?;
@@ -53,7 +70,11 @@ pub(super) fn selected_list_elements(oracle: &str, len: usize) -> Option<(String
             }
         }
     }
-    beyond_plain_index.then(|| (base.to_string(), selected))
+    Some(Selection {
+        base: base.to_string(),
+        positions: selected,
+        plain_index: !beyond_plain_index,
+    })
 }
 
 /// Whether `base` is the owner's result as the owner handed it back: the owner
@@ -122,7 +143,7 @@ fn bound_value<'a>(body: &'a str, local: &str) -> Option<&'a str> {
 
 /// The two operands of `assert L == R` (a message after a depth-0 comma is
 /// dropped) or of a two-argument `assertEqual` family call.
-fn compared_operands(blank: &str) -> Option<(&str, &str)> {
+pub(super) fn compared_operands(blank: &str) -> Option<(&str, &str)> {
     if let Some(body) = blank.strip_prefix("assert ") {
         let body = split_depth_zero(body, ",").first().copied()?;
         if [" and ", " or ", " if ", " not ", " in ", " is "]
@@ -143,7 +164,14 @@ fn compared_operands(blank: &str) -> Option<(&str, &str)> {
     }
     let open = blank.find('(')?;
     let callee = blank[..open].rsplit('.').next()?;
-    if !["assertEqual", "assertListEqual", "assertSequenceEqual"].contains(&callee) {
+    if ![
+        "assertEqual",
+        "assertListEqual",
+        "assertSequenceEqual",
+        "assertTupleEqual",
+    ]
+    .contains(&callee)
+    {
         return None;
     }
     let arguments = blank[open + 1..].trim_end().strip_suffix(')')?;
@@ -246,7 +274,7 @@ fn subscript_chain(operand: &str) -> Option<(&str, Vec<&str>)> {
 
 /// Whether quote-blanked `text` is a literal: no name other than `True`,
 /// `False` and `None`, and no subscript or call.
-fn is_literal_text(text: &str) -> bool {
+pub(super) fn is_literal_text(text: &str) -> bool {
     if text.is_empty() {
         return false;
     }

@@ -35,6 +35,7 @@ use std::rc::Rc;
 mod list_subscript;
 mod owner_name_reference;
 mod route_json;
+mod tuple_return;
 use route_json::{json_equivalent_keys, reads_response_json};
 /// The visible read-out of the sink-alignment decision. `ripr`'s value over
 /// coverage is that a strong oracle credits `exposed` only when it *observes the
@@ -2106,6 +2107,7 @@ pub(super) fn sink_alignment_and_rows(
     } else {
         None
     };
+    let tuple_change = tuple_return::TupleChange::of(gate_old, gate_new, owner);
     let list_equality_discriminates = units
         .iter()
         .any(|unit| super::oracles::unittest_list::literal_text(&unit.text))
@@ -2133,6 +2135,12 @@ pub(super) fn sink_alignment_and_rows(
                     changed_values,
                 ),
             }
+        } else if let Some(change) = &tuple_change {
+            // A returned tuple is read by position or by length too, and only
+            // an assertion the reader places loses credit (#20312).
+            !unit
+                .test
+                .is_some_and(|test| change.unseen_by(&unit.text, test, owner))
         } else {
             true
         }
@@ -2948,3 +2956,6 @@ mod list_subscript_tests;
 
 #[cfg(test)]
 mod row_sink_alignment_tests;
+
+#[cfg(test)]
+mod tuple_return_tests;
