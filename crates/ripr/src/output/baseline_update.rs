@@ -415,8 +415,15 @@ pub(crate) fn baseline_update_migrated_count(report: &BaselineUpdateReport) -> u
     report.migrated_legacy_identities
 }
 
-pub(crate) fn baseline_update_warnings(report: &BaselineUpdateReport) -> &[String] {
-    &report.warnings
+/// The warnings as single terminal lines. They repeat paths and identities from
+/// the baseline file, so a control character there must not start a new line or
+/// a terminal sequence.
+pub(crate) fn baseline_update_warnings(report: &BaselineUpdateReport) -> Vec<String> {
+    report
+        .warnings
+        .iter()
+        .map(|warning| crate::terminal_text::single_line(warning))
+        .collect()
 }
 
 #[cfg(test)]
