@@ -3748,6 +3748,10 @@ pub(crate) mod diff_scoped_preparation_probe;
 #[path = "seam_inventory/evaluation_probe_tests.rs"]
 pub(crate) mod evaluation_probe;
 
+/// The seam-limit fact of one index: the cut, if any, or the invalid
+/// override's message.
+type SeamLimitFact = Result<Option<SeamLimitInfo>, String>;
+
 /// The repo-wide seam-limit fact without evidence or classification: the
 /// same bounded seam walk and `limit_info` rule the full classified inventory
 /// applies (`inventory_classified_seams_from_state_with_config`), over the
@@ -3761,7 +3765,7 @@ fn repo_seam_limit_from_index<'index>(
     index: &'index RustIndex,
 ) -> Result<
     (
-        Result<Option<SeamLimitInfo>, String>,
+        SeamLimitFact,
         Option<test_grip_evidence::CompactGripContext<'index>>,
     ),
     String,
