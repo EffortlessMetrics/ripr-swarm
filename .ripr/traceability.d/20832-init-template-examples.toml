@@ -1,0 +1,6 @@
+[[extend]]
+id = "RIPR-SPEC-0009"
+tests = [
+  "crates/ripr/tests/init_template_examples_parse.rs::every_commented_example_in_the_init_config_validates_when_uncommented",
+]
+outputs = ["ripr.toml.example"]
