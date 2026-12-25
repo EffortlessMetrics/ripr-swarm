@@ -142,6 +142,11 @@ A file name that holds a line break, carriage return or tab is spelled with
 `\n`, `\r` or `\t` wherever a limitation line, its recovery text or a path
 listing names it, so the name stays on that one line and its tail can never
 print as a line of its own (#16455). Structured path fields keep the raw name.
+The same holds wherever a finding, repair or pilot report quotes a path or a
+test title (#17514): the printed line stays one row. A control character or line
+separator from a path is percent-encoded inside finding and gap ids (`%0A`), in
+every format, and a printed shell argument spells a line break or tab as an
+escape, so each command is one line.
 Limitation lines on this
 surface likewise drop their parenthesized kind/stage and recovery tokens; a
 `language_adapter_unavailable` limitation renders as one `Not analyzed:` pointer

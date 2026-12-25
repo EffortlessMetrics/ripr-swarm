@@ -291,7 +291,11 @@ pub(crate) fn agent_card_plain_lines(
         }
     }
     lines.push("  More fields: add --verbose.".to_string());
+    // One entry is one screen line: a repository path cannot start another.
     lines
+        .iter()
+        .map(|line| crate::output::path::prose_path_text(line))
+        .collect()
 }
 
 /// The `(PowerShell)` pair line for a printed bash command, from the shared

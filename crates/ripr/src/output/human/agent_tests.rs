@@ -3560,3 +3560,36 @@ mod agent_suppression_policy_tests;
 
 /// #19556: changed files outside a nested `--root` on agent stdout.
 mod outside_root_tests;
+
+#[test]
+fn line_breaks_in_a_path_and_id_stay_inside_one_gap_row() {
+    let mut gap = weak_gap("probe:src_a\nZZMARK.rs:predicate:1", 3);
+    gap.probe.location = SourceLocation::new("src/a\nZZMARK.rs", 3, 1);
+    gap.related_tests = vec![RelatedTest {
+        name: "checks\nZZMARK".to_string(),
+        file: PathBuf::from("tests/a\nZZMARK.rs"),
+        line: 7,
+        oracle: Some("assert!(x)".to_string()),
+        oracle_kind: OracleKind::RelationalCheck,
+        oracle_strength: OracleStrength::Weak,
+        relation_reason: None,
+        relation_confidence: None,
+        miss: None,
+        role: Default::default(),
+        miss_support: None,
+    }];
+    let report = render(
+        &output(vec![gap]),
+        &RiprConfig::default(),
+        None,
+        CheckDiffProvenance::CommittedHistory,
+    );
+    assert!(
+        report.contains("t1=tests/a ZZMARK.rs:7 checks ZZMARK"),
+        "{report}"
+    );
+    assert!(
+        !report.lines().any(|line| line.starts_with("ZZMARK")),
+        "{report}"
+    );
+}

@@ -181,7 +181,8 @@ pub(crate) use language::{
 pub(crate) use probes::normalize_expression;
 pub(crate) use probes::{before_is_whole_line_over_condition, old_condition_of_whole_line};
 pub(crate) use probes::{
-    fingerprint_probe_id, legacy_whole_line_diff_probe_id, normalize_rust_expression, sanitize_path,
+    escape_id_controls, fingerprint_probe_id, legacy_whole_line_diff_probe_id,
+    normalize_rust_expression, sanitize_path,
 };
 pub(crate) use rust_index::{DeclinedRustFile, IndexDisclosureRun, RustIndex};
 #[cfg(test)]

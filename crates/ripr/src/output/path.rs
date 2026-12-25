@@ -489,6 +489,62 @@ pub(crate) fn display_path_text(path: &str) -> String {
 /// it without importing the output layer.
 pub(crate) use crate::terminal_text::prose_path_text;
 
+/// File paths and test names that hold a line break, for a report built from
+/// many fragments: [`Self::keep_on_one_line`] respells each of them, wherever
+/// the finished text quotes it, the way [`prose_path_text`] does. Only those
+/// names are touched, so a report about ordinary names is unchanged.
+#[derive(Default)]
+pub(crate) struct LineBreakNames(std::collections::BTreeSet<String>);
+
+impl LineBreakNames {
+    /// The names a set of findings can print.
+    pub(crate) fn of_findings<'a>(
+        root: &Path,
+        findings: impl IntoIterator<Item = &'a crate::domain::Finding>,
+    ) -> Self {
+        let mut names = Self::default();
+        for finding in findings {
+            names.add_path(root, &finding.probe.location.file);
+            for test in &finding.related_tests {
+                names.add_path(root, &test.file);
+                names.add(&test.name);
+            }
+        }
+        names
+    }
+
+    /// The root-relative spelling is a substring of every other spelling of
+    /// the path; the file name covers text that prints it alone.
+    pub(crate) fn add_path(&mut self, root: &Path, file: &Path) {
+        let relative = repository_relative_path(root, file);
+        let relative = relative.strip_prefix(".").unwrap_or(relative);
+        for part in [Some(relative), relative.file_name().map(Path::new)]
+            .into_iter()
+            .flatten()
+        {
+            self.add(&part.to_string_lossy());
+            self.add(&display_path(part));
+        }
+    }
+
+    /// Text whose only line breaks trail it cannot start a line of its own.
+    pub(crate) fn add(&mut self, name: &str) {
+        if name.trim_end().contains(['\r', '\n']) {
+            self.0.insert(name.to_string());
+        }
+    }
+
+    pub(crate) fn keep_on_one_line(&self, mut report: String) -> String {
+        // Longest first, so a whole path is respelled before its file name.
+        let mut names: Vec<&String> = self.0.iter().collect();
+        names.sort_by_key(|name| std::cmp::Reverse(name.len()));
+        for name in names {
+            report = report.replace(name.as_str(), &prose_path_text(name));
+        }
+        report
+    }
+}
+
 /// Compare output destinations after collapsing `.` / `..` so `--out ./a.json`
 /// and `--out-jsonl a.json` are treated as the same file.
 pub(crate) fn same_output_leaf(left: &Path, right: &Path) -> bool {

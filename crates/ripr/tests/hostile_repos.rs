@@ -4245,3 +4245,134 @@ fn symlinked_member_manifest_outside_the_root_is_not_read() -> Result<(), String
     assert!(!rerun.stdout.contains("IN_REPO_LINE"), "{}", rerun.stdout);
     Ok(())
 }
+
+#[cfg(unix)]
+mod line_break_names {
+    use super::*;
+
+    /// Planted right after each line break, so a split row would start with it.
+    const MARKER: &str = "ZZMARK";
+
+    /// A repository whose changed module is named `src` and whose integration
+    /// test is named `test`. The module's change has no test, so `repair`
+    /// starts on it; the change in `lib.rs` relates to the integration test.
+    fn named_repo(root: &Path, src: &str, test: &str) -> Result<(), String> {
+        let write = |rel: &str, body: String| {
+            fs::write(root.join(rel), body).map_err(|e| format!("write {rel:?} failed: {e}"))
+        };
+        let module = |bound: &str| {
+            format!(
+                "pub fn cap(a: u32) -> u32 {{\n    if a {bound} 3 {{ 3 }} else {{ a }}\n}}\n\
+                 #[cfg(test)]\nmod tests {{\n    #[test]\n    fn t_other() {{ assert!(true); }}\n}}\n"
+            )
+        };
+        fs::create_dir_all(root.join("src")).map_err(|e| format!("mkdir failed: {e}"))?;
+        fs::create_dir_all(root.join("tests")).map_err(|e| format!("mkdir failed: {e}"))?;
+        write("Cargo.toml", MANIFEST.to_string())?;
+        write(".gitignore", "/target/\nCargo.lock\n".to_string())?;
+        let lib = |bound: &str| {
+            format!(
+                "#[path = {src:?}]\npub mod extra;\n\n\
+                 pub fn limit(a: u32) -> bool {{\n    a {bound} 10\n}}\n"
+            )
+        };
+        write("src/lib.rs", lib(">"))?;
+        write(&format!("src/{src}"), module(">"))?;
+        write(
+            &format!("tests/{test}"),
+            "use hx::limit;\n#[test]\nfn t_limit() { assert!(limit(20)); }\n".to_string(),
+        )?;
+        git(root, &["init", "-q", "-b", "main"])?;
+        git(root, &["add", "-A"])?;
+        git(root, &["commit", "-q", "-m", "base"])?;
+        git(root, &["checkout", "-q", "-b", "feat"])?;
+        write("src/lib.rs", lib(">="))?;
+        write(&format!("src/{src}"), module(">="))?;
+        git(root, &["add", "-A"])?;
+        git(root, &["commit", "-q", "-m", "change"])
+    }
+
+    fn run(root: &Path, args: &[&str]) -> Result<Ran, String> {
+        let ran = ripr(root, args, &[])?;
+        assert_sane(&ran, &args.join(" "))?;
+        for line in ran.stdout.lines().chain(ran.stderr.lines()) {
+            if line.trim_start().starts_with(MARKER) {
+                return Err(format!(
+                    "{args:?}: a file name started the line {line:?}\n{}\n{}",
+                    ran.stdout, ran.stderr
+                ));
+            }
+        }
+        Ok(ran)
+    }
+
+    fn rows(ran: &Ran, key: &str) -> usize {
+        ran.stdout
+            .lines()
+            .filter(|line| line.starts_with(key))
+            .count()
+    }
+
+    #[test]
+    fn path_line_breaks_stay_inside_one_row() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak")?;
+        let control = scratch.path.join("control");
+        let hostile = scratch.path.join("hostile");
+        fs::create_dir(&control).map_err(|e| format!("mkdir failed: {e}"))?;
+        fs::create_dir(&hostile).map_err(|e| format!("mkdir failed: {e}"))?;
+        named_repo(&control, "b_z.rs", "a_y.rs")?;
+        let src = "b\nZZMARK=1\nz.rs";
+        named_repo(&hostile, src, "a\nZZMARK=2\ny.rs")?;
+
+        let agent = ["check", "--format", "agent"];
+        let expected = run(&control, &agent)?;
+        let report = run(&hostile, &agent)?;
+        assert_eq!(rows(&report, "next="), 1, "{}", report.stdout);
+        assert_eq!(
+            report.stdout.lines().count(),
+            expected.stdout.lines().count(),
+            "{}\n{}",
+            expected.stdout,
+            report.stdout
+        );
+        run(&hostile, &["check", "--format", "human-full"])?;
+        let human = run(&hostile, &["check"])?;
+
+        // The printed drill-in still resolves the id it names.
+        let command = human
+            .stdout
+            .lines()
+            .map(str::trim)
+            .find(|line| line.starts_with("ripr explain "))
+            .ok_or_else(|| format!("no drill-in command in\n{}", human.stdout))?;
+        let words = printed_words::printed_words(command)?;
+        let args: Vec<&str> = words.iter().skip(1).map(String::as_str).collect();
+        let explained = run(&hostile, &args)?;
+        if explained.code != Some(0) || !explained.stdout.contains("probe:") {
+            return Err(format!("{command} did not resolve\n{}", explained.stderr));
+        }
+
+        let started = run(&hostile, &["repair"])?;
+        let attempt = started
+            .stdout
+            .split_whitespace()
+            .chain(started.stderr.split_whitespace())
+            .find(|word| word.starts_with("repair-attempt-"))
+            .map(|word| word.trim_end_matches(['`', '.', ':']).to_string())
+            .ok_or_else(|| format!("repair did not start\n{}", started.stderr))?;
+        // An edit outside the test files: the refusal lists the changed paths.
+        fs::write(
+            hostile.join("src").join(src),
+            "pub fn cap(a: u32) -> u32 { a }\n",
+        )
+        .map_err(|e| format!("write failed: {e}"))?;
+        fs::write(hostile.join("new\nZZMARK=3.rs"), "x\n")
+            .map_err(|e| format!("write failed: {e}"))?;
+        let refused = run(&hostile, &["continue", "--attempt", &attempt])?;
+        if refused.code == Some(0) {
+            return Err(format!("expected a refusal\n{}", refused.stderr));
+        }
+        run(&hostile, &["status"])?;
+        Ok(())
+    }
+}

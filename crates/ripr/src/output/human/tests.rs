@@ -11109,3 +11109,33 @@ fn reach_limitation_replaces_the_generic_reach_next_step() {
     let plain = render_finding(&finding);
     assert!(plain.contains(&generic), "{plain}");
 }
+
+#[test]
+fn line_break_in_a_test_title_stays_inside_its_human_row() {
+    let mut finding = typescript_preview_finding(false);
+    let test = crate::domain::RelatedTest {
+        name: "t\nZZMARK=1".to_string(),
+        file: PathBuf::from("tests/a\nZZMARK=2.test.ts"),
+        line: 3,
+        oracle: Some("expect(limit(20)).toBeGreaterThan(0)".to_string()),
+        oracle_kind: crate::domain::OracleKind::RelationalCheck,
+        oracle_strength: crate::domain::OracleStrength::Weak,
+        relation_reason: None,
+        relation_confidence: None,
+        miss: None,
+        role: Default::default(),
+        miss_support: None,
+    };
+    finding.related_tests = vec![test];
+    let digest = render(&single_finding_output(finding.clone()));
+    let full = render_finding(&finding);
+    for report in [digest, full] {
+        assert!(report.contains("t\\nZZMARK=1"), "{report}");
+        assert!(
+            !report
+                .lines()
+                .any(|line| line.trim_start().starts_with("ZZMARK")),
+            "{report}"
+        );
+    }
+}

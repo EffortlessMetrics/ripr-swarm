@@ -599,6 +599,8 @@ fn hostile_values() -> Vec<(&'static str, &'static str)> {
         ("backtick", "`whoami`"),
         ("bang", "with!bang"),
         ("newline", "line one\nline two"),
+        ("line feeds before a quote", "a\n\n'b"),
+        ("line feed then tab", "a\n\tb"),
         ("redirect gap id", "gap:pr:amount>=threshold"),
         ("redirect and space", "gap > /tmp/ripr-clobbered"),
         ("semicolon", "a; rm -rf /"),
@@ -625,6 +627,20 @@ fn shell_arg_spells_control_and_bidi_characters_as_escapes() {
     // quotes on it (#7729).
     assert_eq!(shell_arg_for("it's", false), r"'it'\''s'");
     assert_eq!(shell_arg_for("it's", true), "\"it's\"");
+}
+
+#[test]
+fn shell_arg_keeps_line_breaks_and_tabs_inside_one_command_line() {
+    for windows in [false, true] {
+        assert_eq!(
+            shell_arg_for("a\nb\rc\td", windows),
+            r#"'a'"$(printf '\012\142')""$(printf '\015')"'c'"$(printf '\011')"'d'"#
+        );
+        // `$(...)` would drop a final line feed.
+        assert_eq!(shell_arg_for("a\n\n", windows), r"'a'$'\n\n'");
+        // A value the host form would otherwise quote verbatim.
+        assert!(!shell_arg_for("a b\n$c", windows).contains('\n'));
+    }
 }
 
 /// The control-character form must be POSIX, not bash-only: a pasted line

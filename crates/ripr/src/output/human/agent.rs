@@ -1483,8 +1483,14 @@ pub(super) fn explain_next_line(
         (Some(FindingDrillIn::Commands(navigation)), true) => {
             navigation.explain_command(finding_id)
         }
-        (None, false) => format!("ripr explain --format agent {finding_id}"),
-        (None, true) => format!("ripr explain {finding_id}"),
+        (None, false) => format!(
+            "ripr explain --format agent {}",
+            crate::output::path::prose_path_text(finding_id)
+        ),
+        (None, true) => format!(
+            "ripr explain {}",
+            crate::output::path::prose_path_text(finding_id)
+        ),
     };
     Some(format!("next={command}"))
 }
@@ -1507,7 +1513,7 @@ fn intern_test(tests: &mut Vec<TestRef>, root: &Path, test: &RelatedTest) -> usi
     }
     let mut line = format!(
         "{}:{} {} {}",
-        key.0,
+        field(&key.0),
         key.1,
         field(&test.name),
         test.oracle_kind.as_str()
@@ -1786,7 +1792,7 @@ fn gap_row(
         ))),
         gap,
         test,
-        finding.id
+        crate::output::path::prose_path_text(&finding.id)
     )
 }
 

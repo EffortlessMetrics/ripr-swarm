@@ -603,3 +603,16 @@ fn normalize_output_leaf_keeps_a_leading_parent_chain() {
         PathBuf::from("../..")
     );
 }
+
+#[test]
+fn line_break_names_respell_only_names_that_could_start_a_line() {
+    let root = Path::new("/repo");
+    let mut names = super::LineBreakNames::default();
+    names.add_path(root, Path::new("/repo/src/a\nb.rs"));
+    names.add("title\n");
+    names.add("plain");
+    assert_eq!(
+        names.keep_on_one_line("File: ./src/a\nb.rs\nonly a\nb.rs\ntitle\nplain\n".to_string()),
+        "File: ./src/a\\nb.rs\nonly a\\nb.rs\ntitle\nplain\n"
+    );
+}

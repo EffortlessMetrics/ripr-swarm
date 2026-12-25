@@ -1984,7 +1984,7 @@ fn run_agent_repair_with_identity_ctx(
     }
     if result.is_ok() {
         for line in &refusal.pending_success_lines {
-            eprintln!("ripr: {line}");
+            eprintln!("ripr: {}", crate::output::path::prose_path_text(line));
         }
         if let Some(path) = &refusal.success_receipt_path {
             eprintln!(
@@ -2686,7 +2686,10 @@ fn render_repair_after_failure_json(
 impl AfterPhaseRefusalContext {
     /// Prints one narration line and keeps it for the refusal record.
     fn narrate(&mut self, line: String) {
-        let line = self.without_refused_start(line);
+        // One narrated line is one row, on the terminal and in the recorded
+        // narration that `ripr agent status` reprints: a changed path in it
+        // cannot start another.
+        let line = crate::output::path::prose_path_text(&self.without_refused_start(line));
         eprintln!("ripr: {line}");
         self.narration.push(line);
     }
@@ -6141,6 +6144,12 @@ fn before_phase_summary(
     lines.push(format!(
         "  full repair packet (JSON): {packet_path}; add --json to print it here"
     ));
+    // One entry is one screen line: a path or expression from the packet
+    // cannot start another.
+    let lines: Vec<String> = lines
+        .iter()
+        .map(|line| crate::output::path::prose_path_text(line))
+        .collect();
     Some(lines.join("\n") + "\n")
 }
 

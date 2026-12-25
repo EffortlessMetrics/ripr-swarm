@@ -4344,6 +4344,7 @@ fn seam_start_uncommitted_files(
 }
 
 fn ineligible_repair_item(root: &Path, item: &str, seam_id: &str, reason: &str) -> String {
+    let item = crate::output::path::prose_path_text(item);
     let list = format!(
         "`ripr pilot --root {}`",
         shell_arg(&bound_root(&root.to_string_lossy()))
@@ -4907,6 +4908,8 @@ pub(crate) fn unknown_repair_item_is_terminal(item: &str) -> bool {
 /// already relative to its workspace root, passes `None` and so shares the
 /// cause text without an emitted root (#10718).
 pub(crate) fn unknown_repair_item_reason(root: Option<&Path>, item: &str) -> String {
+    // Often a path pasted from another report: echo it on one line.
+    let item = &crate::output::path::prose_path_text(item);
     if let Some(language) = non_rust_item_language(item) {
         return format!(
             "repair item `{item}` names no gap in the selected root: {}{}",
@@ -4953,13 +4956,14 @@ fn describe_ambiguous_seam(entry: &crate::analysis::ClassifiedSeam) -> String {
         "{} ({} `{expression}` in {}, line {})",
         entry.seam.id().as_str(),
         entry.seam.kind().as_str(),
-        entry.seam.owner(),
+        crate::output::path::prose_path_text(entry.seam.owner()),
         entry.seam.display_line()
     )
 }
 
 fn ambiguous_gap_item(root: &Path, item: &str, matches: &[&str]) -> String {
     const MAX_LISTED: usize = 8;
+    let item = crate::output::path::prose_path_text(item);
     let mut listed: Vec<&str> = matches.iter().take(MAX_LISTED).copied().collect();
     listed.sort_unstable();
     let mut message = format!(

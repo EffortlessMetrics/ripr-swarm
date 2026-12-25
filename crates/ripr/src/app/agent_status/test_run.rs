@@ -113,7 +113,8 @@ pub(crate) fn next_step_after_reported_run(
 /// reported run when the attempt retained one, otherwise that none is
 /// recorded. Both say ripr ran nothing.
 pub(super) fn test_run_line(reading: &AgentReceiptReading) -> String {
-    match &reading.reported_test_run {
+    // The next step can name the test file: keep the status line one line.
+    let line = match &reading.reported_test_run {
         Some(run) => format!(
             "Test run: reported by the caller, not run by ripr: {}. {}",
             reported_test_run_counts(run),
@@ -123,7 +124,8 @@ pub(super) fn test_run_line(reading: &AgentReceiptReading) -> String {
             "Test run: none recorded. {}",
             test_not_run_next_step(reading)
         ),
-    }
+    };
+    crate::output::path::prose_path_text(&line)
 }
 
 /// The same line for one of several finished attempts in the aggregate

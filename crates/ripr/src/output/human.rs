@@ -518,7 +518,8 @@ pub(crate) fn render_bounded_with_config_and_navigation(
     render_preview_language_advisories(&mut tail, output, config);
     render_language_runs(&mut tail, output);
     push_after_paragraph(&mut out, &tail);
-    out
+    crate::output::path::LineBreakNames::of_findings(&output.root, &output.findings)
+        .keep_on_one_line(out)
 }
 
 /// #14318: the `More:` block (and the `Hidden:` list above it) ends with a
@@ -659,7 +660,8 @@ pub(crate) fn render_full_with_config_and_navigation(
     render_preview_language_advisories(&mut tail, output, config);
     render_language_runs(&mut tail, output);
     push_after_paragraph(&mut out, &tail);
-    out
+    crate::output::path::LineBreakNames::of_findings(&output.root, &output.findings)
+        .keep_on_one_line(out)
 }
 
 /// Put an excluded untracked path and count beside the Git revisions. The
@@ -2021,12 +2023,14 @@ fn capitalize_first(s: &str) -> String {
 
 /// Render one finding section for the human-readable CLI output.
 pub fn render_finding(finding: &Finding) -> String {
-    terminal_safe(render_finding_with_config(
+    let out = render_finding_with_config(
         finding,
         &RiprConfig::default(),
         Path::new("."),
         JsonPointerWording::CheckFlag,
-    ))
+    );
+    let names = crate::output::path::LineBreakNames::of_findings(Path::new("."), [finding]);
+    terminal_safe(names.keep_on_one_line(out))
 }
 
 /// Render one finding with the bounded context follow-up for the selected
@@ -2108,7 +2112,9 @@ pub(crate) fn render_finding_with_context_command_and_files(
     ));
     out.push_str(&format!("\nNext: {context_command}\n"));
     push_powershell_variant(&mut out, "", context_command);
-    terminal_safe(out)
+    terminal_safe(
+        crate::output::path::LineBreakNames::of_findings(root, [finding]).keep_on_one_line(out),
+    )
 }
 
 /// Follow a bash command line with its PowerShell form when PowerShell needs a
