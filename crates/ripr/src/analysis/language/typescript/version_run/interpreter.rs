@@ -7,7 +7,7 @@
 
 use super::builtins;
 use super::pattern::Pattern;
-use super::values::{Func, Value, builtin, text};
+use super::values::{Func, Value, builtin, text, whole};
 use oxc_ast::ast::*;
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -1076,7 +1076,7 @@ fn binary_value<'a>(
                 return None;
             }
             let mut power = 1.0;
-            for _ in 0..b as usize {
+            for _ in 0..whole(b) {
                 power *= a;
             }
             if power.abs() > 9_007_199_254_740_991.0 {

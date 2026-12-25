@@ -24,7 +24,7 @@ use oxc_ast::ast::*;
 use oxc_span::GetSpan;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use values::{Value, text};
+use values::{Value, text, whole};
 
 mod builtins;
 mod facts;
@@ -441,7 +441,7 @@ fn near<'a>(value: &Value<'a>, hints: &facts::LineLiterals) -> Vec<Value<'a>> {
                     filler
                         .chars()
                         .cycle()
-                        .take(*length as usize + 1)
+                        .take(whole(*length) + 1)
                         .collect::<String>(),
                 ));
             }
@@ -503,7 +503,7 @@ fn near<'a>(value: &Value<'a>, hints: &facts::LineLiterals) -> Vec<Value<'a>> {
                     items
                         .iter()
                         .cycle()
-                        .take(*length as usize + 1)
+                        .take(whole(*length) + 1)
                         .cloned()
                         .collect(),
                 ));

@@ -3,6 +3,7 @@
 //! primitive gives `None`, and the reader stops there.
 
 use super::pattern::Pattern;
+use std::cmp::Ordering;
 use std::rc::Rc;
 
 /// A function of the owner's file or of the test file.
@@ -216,7 +217,7 @@ impl<'a> Value<'a> {
     /// `a === b`; `None` when it would compare two identities.
     pub(super) fn strictly_equals(&self, other: &Self) -> Option<bool> {
         Some(match (self, other) {
-            (Value::Num(a), Value::Num(b)) => a == b,
+            (Value::Num(a), Value::Num(b)) => a.partial_cmp(b).is_some_and(Ordering::is_eq),
             (a, b) if a.has_identity() && b.has_identity() => return None,
             (a, b) => a.same(b),
         })
@@ -260,4 +261,9 @@ fn number_text(number: f64) -> Option<String> {
     } else {
         None
     }
+}
+
+/// A place or a length: the whole number, 0 for a negative one.
+pub(super) fn whole(number: f64) -> usize {
+    usize::try_from(number as i64).unwrap_or(0)
 }
