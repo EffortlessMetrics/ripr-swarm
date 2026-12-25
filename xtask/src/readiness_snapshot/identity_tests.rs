@@ -450,6 +450,8 @@ fn rehearsal_identity_hashes_every_batch() -> Result<(), String> {
         "user.name=Rehearsal Test",
         "-c",
         "user.email=rehearsal@example.invalid",
+        "-c",
+        "commit.gpgsign=false",
         "commit",
         "-qm",
         "batch fixture",
