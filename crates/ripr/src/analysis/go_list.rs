@@ -2,19 +2,16 @@
 //! A record can name files in the toolchain or cache. Paths and errors here
 //! are concrete process output and have no repository or semantic authority.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        unused_imports,
-        reason = "staged internal contract; #6540 connects the owned go list process producer"
-    )
+// Unconditional: the unit tests do not read every transport field either.
+#![expect(
+    dead_code,
+    reason = "staged internal contract; #6540 connects the owned go list process producer"
 )]
 
 use std::io::{self, Read};
 
 mod records;
-pub use records::{GoListError, GoListModule, GoListPackage};
+pub use records::GoListPackage;
 
 /// Caller-selected limits. String bytes count the JSON spelling between
 /// quotes (including escapes). Depth counts the outer object as one.
@@ -100,10 +97,10 @@ pub fn parse(mut reader: impl Read, limits: Limits) -> Result<Vec<GoListPackage>
             }
             if frame.push(byte, limits)? {
                 // from_slice can skip invalid UTF-8 in an unknown string field.
-                let json =
-                    std::str::from_utf8(&frame.bytes).map_err(|_| ParseError::MalformedOutput)?;
+                let json = std::str::from_utf8(&frame.bytes)
+                    .map_err(|_utf8| ParseError::MalformedOutput)?;
                 let row: GoListPackage =
-                    serde_json::from_str(json).map_err(|_| ParseError::MalformedOutput)?;
+                    serde_json::from_str(json).map_err(|_json| ParseError::MalformedOutput)?;
                 if row.import_path.is_empty() {
                     return Err(ParseError::MalformedOutput);
                 }

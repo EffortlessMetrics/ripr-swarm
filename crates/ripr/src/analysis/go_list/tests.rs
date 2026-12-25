@@ -61,7 +61,10 @@ fn applies_exact_limits_to_total_wire_bytes_packages_and_skipped_fields() {
         depth: 3,
         string_bytes: 11,
     };
-    assert!(parse(&input[..], exact).is_ok());
+    assert_eq!(
+        parse(&input[..], exact).map(|rows| rows.len()).ok(),
+        Some(1)
+    );
     for limits in [
         Limits {
             bytes: exact.bytes - 1,
