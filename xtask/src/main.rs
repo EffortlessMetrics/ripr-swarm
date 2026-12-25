@@ -23481,6 +23481,16 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
 
     if matches!(
         path,
+        "benchmarks/mutation_spot_check/replay_stryker.py"
+            | "benchmarks/mutation_spot_check/test_replay_stryker.py"
+    ) {
+        return Some(
+            "The Stryker survivor replay edits a throwaway copy of a pinned package and runs that package's own Vitest; it is stdlib-only and runs only in the dispatch-only TypeScript mutation workflow, and the Rust-owned mutation_spot_check tests own the limitation reasons it reports (#17470).",
+        );
+    }
+
+    if matches!(
+        path,
         "tools/python/installed-wheel-identity/verify_installed_wheel.py"
             | "tools/python/installed-wheel-identity/test_verify.py"
     ) {

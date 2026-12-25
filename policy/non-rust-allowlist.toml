@@ -1556,6 +1556,24 @@ reason = "Stdlib unittest controls for the Python calibration harness helpers (#
 covered_by = ["cargo xtask check-file-policy"]
 
 [[allow]]
+glob = "benchmarks/mutation_spot_check/replay_stryker.py"
+kind = "benchmark_harness"
+owner = "mutation-spot-check"
+surface = "repo"
+classification = "tooling"
+reason = "Stdlib-only bounded replay (#17470): applies up to three reported survivor edits to a copy of a pinned package and runs that package's own Vitest, inside the dispatch-only mutation-spot-check-typescript workflow."
+covered_by = ["cargo test -p xtask --bin xtask mutation_spot_check", "cargo xtask check-file-policy"]
+
+[[allow]]
+glob = "benchmarks/mutation_spot_check/test_replay_stryker.py"
+kind = "benchmark_harness_test"
+owner = "mutation-spot-check"
+surface = "repo"
+classification = "test"
+reason = "Stdlib unittest controls for the Stryker survivor replay (#17470): edit offsets, sample order, baseline and inventory checks, and exit codes."
+covered_by = ["cargo xtask check-file-policy"]
+
+[[allow]]
 glob = "benchmarks/mutation_spot_check/typescript-calibration.json"
 kind = "benchmark_metadata"
 owner = "mutation-spot-check"
