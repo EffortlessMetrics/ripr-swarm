@@ -51,8 +51,9 @@ pub(crate) use crate::analysis::language::adapter::render_fact_cache_line;
 /// they call (#17560). `23`: test-file mocks carry declaring call sites
 /// (`file`, line) for `mocked_module` limitation samples (#17574). `24`:
 /// owners carry rebound export slot names separately from
-/// `commonjs_whole_function` (#19408). `25` and `26` are reserved by #18370
-/// and #18729. `27`: closure entries identify a factory that receives the
+/// `commonjs_whole_function` (#19408). `25`: module entries carry
+/// `object_property` (#18333). `26` is reserved by #18729.
+/// `27`: closure entries identify a factory that receives the
 /// changed owner as a bare argument (#18334).
 pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "27";
 

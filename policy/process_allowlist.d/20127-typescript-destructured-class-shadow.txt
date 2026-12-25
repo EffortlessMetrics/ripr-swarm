@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_destructured_class_shadow.rs|Command::new|1|typescript-preview|#20127: the integration test runs the worktree-built ripr binary on isolated temporary TypeScript files whose test bodies destructure a class or factory over its import. It uses no shell, network or user repository.
