@@ -1511,7 +1511,17 @@ fn predicate_comparison_matches_probe(
     let op = binary.op_kind();
     let appended_arm = matches!(op, Some(BinaryOp::LogicOp(LogicOp::Or)))
         && super::infection::appended_equality_arm(probe, owner).is_some();
-    if !matches!(op, Some(BinaryOp::CmpOp(_))) && !appended_arm {
+    // #21440: the parts of `a > 0 && n > 5` are judged at the call.
+    let read_whole = || {
+        matches!(op, Some(BinaryOp::LogicOp(_)))
+            && probe.before.as_deref().is_some_and(|before| {
+                crate::analysis::test_grip_evidence::condition_edit_is_read(
+                    owner,
+                    (before.trim(), probe.expression.trim()),
+                )
+            })
+    };
+    if !matches!(op, Some(BinaryOp::CmpOp(_))) && !appended_arm && !read_whole() {
         return false;
     }
     let actual = binary.syntax().text().to_string();

@@ -3643,8 +3643,8 @@ mod call_wrapper_peel;
 mod changed_condition;
 mod char_literal;
 pub(in crate::analysis) use changed_condition::{
-    call_that_separates_the_edit, condition_agrees_at_every_call, condition_edit_separates_at,
-    list_result_of_condition,
+    call_that_separates_the_edit, condition_agrees_at_every_call, condition_edit_is_read,
+    condition_edit_separates_at, list_result_of_condition,
 };
 mod const_argument;
 mod constructor_receiver;

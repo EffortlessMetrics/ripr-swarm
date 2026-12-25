@@ -140,6 +140,18 @@ pub(in crate::analysis) fn condition_edit_separates_at(
         .unwrap_or(false)
 }
 
+/// Whether [`condition_edit_separates_at`] can judge the edit at a call that
+/// spells its arguments.
+pub(in crate::analysis) fn condition_edit_is_read(
+    owner: &FunctionSummary,
+    (before, after): (&str, &str),
+) -> bool {
+    let current = owner.body.as_str();
+    old_condition(current, before, after)
+        .and_then(|before| ChangedCondition::over(current, (after, before), None, &|_: &str| None))
+        .is_some_and(|change| change.differs_somewhere())
+}
+
 /// The old condition that `before` holds. When an edit adds or drops an operand
 /// (`if a > 0 {` to `if a > 0 && n > 5 {`), `before` is the whole old line. It
 /// is read when nothing else on that line changed.

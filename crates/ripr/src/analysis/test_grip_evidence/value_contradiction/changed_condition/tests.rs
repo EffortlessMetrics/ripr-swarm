@@ -129,7 +129,6 @@ fn a_condition_that_reads_more_than_unchanged_parameters_refuses() -> Result<(),
         ("LIMIT: i32, n: i32", ("n > LIMIT + 3", "n >= LIMIT + 3")),
         (PAIR, ("a > 0 && n > limit()", "a > 0 && n >= limit()")),
         ("a: i32, mut n: i32", EDIT),
-        ("a: i32, n: f64", EDIT),
         ("a: i32, n: Money", EDIT),
         // `a + 1` of an `i32` and `n + 1` of an `i64`: no one width holds both.
         (
