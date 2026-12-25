@@ -9,6 +9,7 @@
 mod dom;
 mod eval;
 mod library;
+mod names;
 mod react;
 mod value;
 

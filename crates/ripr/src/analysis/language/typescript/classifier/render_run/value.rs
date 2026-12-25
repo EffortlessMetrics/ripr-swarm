@@ -1,5 +1,6 @@
 //! Values, scopes and stops of the bounded render run.
 
+use super::names::TextPattern;
 use super::react::Element;
 use oxc_ast::ast::{Expression, FormalParameters, FunctionBody};
 use std::cell::RefCell;
@@ -47,6 +48,8 @@ pub(super) enum Val<'a> {
     Element(Rc<Element<'a>>),
     /// A page element, named by its position in the rendered tree.
     Node(Rc<str>),
+    /// A pattern to match page text with.
+    Regex(Rc<TextPattern>),
     /// A built-in or library object read by name (`Math`, `screen`, `vi`).
     Host(&'static str),
 }
@@ -258,8 +261,8 @@ impl<'a> Val<'a> {
                 };
                 Ok(one_side(&left, b)? && one_side(&right, a)?)
             }
-            (Self::Element(_) | Self::Node(_) | Self::Host(_), _)
-            | (_, Self::Element(_) | Self::Node(_) | Self::Host(_)) => {
+            (Self::Element(_) | Self::Node(_) | Self::Regex(_) | Self::Host(_), _)
+            | (_, Self::Element(_) | Self::Node(_) | Self::Regex(_) | Self::Host(_)) => {
                 unknown("equality of page elements")
             }
             _ => Ok(self.same(other)),

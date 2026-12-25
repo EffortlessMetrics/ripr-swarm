@@ -1,6 +1,7 @@
 //! Expressions and statements of the bounded render run.
 
 use super::Machine;
+use super::names::TextPattern;
 use super::react::{Element, ElementKind};
 use super::value::*;
 use oxc_ast::ast::*;
@@ -32,6 +33,10 @@ impl<'a> Machine<'a> {
             Expression::NullLiteral(_) => Val::Null,
             Expression::NumericLiteral(literal) => Val::Num(literal.value),
             Expression::StringLiteral(literal) => text(literal.value.as_str()),
+            Expression::RegExpLiteral(literal) => Val::Regex(TextPattern::read(
+                literal.regex.pattern.text.as_str(),
+                &literal.regex.flags.to_string(),
+            )?),
             Expression::TemplateLiteral(template) => {
                 let mut out = String::new();
                 for (index, quasi) in template.quasis.iter().enumerate() {

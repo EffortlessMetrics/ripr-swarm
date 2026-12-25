@@ -37,7 +37,7 @@ impl<'a> PageElement<'a> {
         }
     }
 
-    fn own_text(&self) -> String {
+    pub(super) fn own_text(&self) -> String {
         self.children
             .iter()
             .filter_map(|child| match child {
@@ -125,22 +125,32 @@ impl<'a> PageElement<'a> {
     }
 }
 
-/// Whether `text` answers a query for `wanted`, a string or a number.
-fn answers(wanted: &Val<'_>, text: &str) -> Run<bool> {
+/// Whether `text` answers a query for `wanted`: a string, number or pattern.
+pub(super) fn answers(wanted: &Val<'_>, text: &str) -> Run<bool> {
     match wanted {
         Val::Str(wanted) => Ok(wanted.as_ref() == text),
         Val::Num(_) => Ok(wanted.to_text()?.as_ref() == text),
+        Val::Regex(pattern) => Ok(pattern.matches(text)),
         _ => unknown("text matcher"),
     }
 }
 
 impl<'a> Machine<'a> {
     pub(super) fn page_element(&self, path: &str) -> Run<&PageElement<'a>> {
+        self.page_elements()
+            .find(|element| element.path.as_ref() == path)
+            .map_or(unknown("element not on the page"), Ok)
+    }
+
+    fn page_elements(&self) -> impl Iterator<Item = &PageElement<'a>> {
         self.page
             .iter()
             .flat_map(|root| std::iter::once(root).chain(root.descendants()))
-            .find(|element| element.path.as_ref() == path)
-            .map_or(unknown("element not on the page"), Ok)
+    }
+
+    /// Whether anything on the page may hide an element.
+    fn hides_elements(&self) -> bool {
+        self.page_elements().any(PageElement::may_be_hidden)
     }
 
     /// The elements a Testing Library query finds under `within`, or on the
@@ -153,13 +163,21 @@ impl<'a> Machine<'a> {
             Some(path) => vec![self.page_element(path)?],
             None => self.page.iter().collect(),
         };
-        if arguments.len() > 1 {
-            return unknown("query options");
-        }
+        let name = match arguments.get(1) {
+            None => None,
+            Some(Val::Obj(options)) if by == "Role" => match options.fields.borrow().as_slice() {
+                [(field, value)] if field.as_ref() == "name" => Some(value.clone()),
+                _ => return unknown("query options"),
+            },
+            Some(_) => return unknown("query options"),
+        };
         let mut found = Vec::new();
         for root in roots {
             // Only a text query can find the element it starts from.
             let itself = (by == "Text").then_some(root);
+            if matches!(by, "Role" | "LabelText") && self.hides_elements() {
+                return unknown("elements that may be hidden");
+            }
             for element in itself.into_iter().chain(root.descendants()) {
                 let answered = match by {
                     "Text" => {
@@ -181,6 +199,17 @@ impl<'a> Machine<'a> {
                             None => false,
                         }
                     }
+                    "Role" => {
+                        let Val::Str(role) = wanted else {
+                            return unknown("role matcher");
+                        };
+                        element.has_role(role)?
+                            && match &name {
+                                Some(name) => answers(name, &element.accessible_name(root)?)?,
+                                None => true,
+                            }
+                    }
+                    "LabelText" => element.is_labelled(root, wanted)?,
                     _ => return unknown("query"),
                 };
                 if answered {
@@ -313,6 +342,7 @@ impl<'a> Machine<'a> {
                 match expected {
                     Val::Str(part) if !part.is_empty() => held.contains(part.as_ref()),
                     Val::Num(_) => held.contains(expected.to_text()?.as_ref()),
+                    Val::Regex(pattern) => pattern.matches(&held),
                     _ => return unknown("text matcher"),
                 }
             }
@@ -328,6 +358,27 @@ impl<'a> Machine<'a> {
                 let held = node()?.attribute("class")?.unwrap_or_else(|| Rc::from(""));
                 let has = |name: &str| held.split_whitespace().any(|held| held == name);
                 !classes.trim().is_empty() && classes.split_whitespace().all(has)
+            }
+            ("toBeVisible", None) => {
+                node()?;
+                if self.hides_elements() {
+                    return unknown("elements that may be hidden");
+                }
+                true
+            }
+            ("toBeDisabled" | "toBeEnabled", None) => {
+                let node = node()?;
+                let off = |element: &PageElement<'a>| {
+                    prop(&element.props, "disabled").is_some_and(|value| value.truthy())
+                };
+                if !matches!(node.tag, "button" | "input" | "select" | "textarea")
+                    || self.page_elements().any(|outer| {
+                        off(outer) && outer.descendants().iter().any(|own| own.path == node.path)
+                    })
+                {
+                    return unknown("disabled state");
+                }
+                off(node) == (name == "toBeDisabled")
             }
             _ => return unknown("matcher"),
         })

@@ -246,8 +246,8 @@ fn anything_outside_the_subset_stops_the_run() {
             "query not awaited",
         ),
         (
-            "render(<C n={1} />);\nexpect(screen.getByRole('button')).toBeNull();",
-            "query",
+            "render(<C n={1} />);\nexpect(screen.queryByRole('banner')).toBeNull();",
+            "role",
         ),
         (
             "render(<C n={1} />);\nexpect(1.005.toFixed(2)).toBe('1.00');\nexpect((2.5).toFixed(0)).toBe('3');",
@@ -364,5 +364,88 @@ fn a_text_query_reads_the_value_of_an_input_button() {
             "render(<C n={{1}} />);\nexpect(screen.queryByText('{text}')).toBeInTheDocument();"
         );
         assert_eq!(run(component, &body), Ok(passes), "{text}");
+    }
+}
+
+/// A form whose parts are read by role, label, name and pattern.
+const FORM: &str = r#"export function C({ n }: { n: number }) {
+  return (
+    <main>
+      <h2>Order <em>two</em></h2>
+      <p role="status">{n} items</p>
+      <a href="/cart">Cart</a>
+      <a>Not a link</a>
+      <img src="a.png" alt="Logo" />
+      <img src="b.png" alt="" />
+      <label htmlFor="mail">E-mail</label>
+      <input id="mail" type="email" />
+      <label>Paid <input type="checkbox" disabled={n > 1} /></label>
+      <button aria-label="Close dialog">x</button>
+      <button disabled={n > 1}><span>Pay now</span></button>
+    </main>
+  );
+}"#;
+
+#[test]
+fn roles_labels_names_and_patterns_answer_like_testing_library() {
+    for (check, passes) in [
+        (
+            "expect(screen.getByRole('status')).toHaveTextContent('2 items');",
+            true,
+        ),
+        (
+            "expect(screen.getByRole('status')).toHaveTextContent(/^2 ITEMS$/i);",
+            true,
+        ),
+        ("expect(screen.getByText(/items/)).toBeVisible();", true),
+        ("expect(screen.getByText(/item$/)).toBeVisible();", false),
+        (
+            "expect(screen.getByRole('link', { name: 'Cart' })).toBeInTheDocument();",
+            true,
+        ),
+        ("expect(screen.getAllByRole('link')).toHaveLength(1);", true),
+        (
+            "expect(screen.getByRole('img', { name: /logo/i })).toBeInTheDocument();",
+            true,
+        ),
+        ("expect(screen.getAllByRole('img')).toHaveLength(2);", false),
+        (
+            "expect(screen.getByRole('textbox', { name: 'E-mail' })).toBeEnabled();",
+            true,
+        ),
+        (
+            "expect(screen.getByLabelText('Paid')).toBeDisabled();",
+            true,
+        ),
+        (
+            "expect(screen.getByRole('checkbox', { name: 'Paid' })).toBeEnabled();",
+            false,
+        ),
+        (
+            "expect(screen.getByRole('button', { name: 'x' })).toBeInTheDocument();",
+            false,
+        ),
+        (
+            "expect(screen.getByRole('button', { name: 'Close dialog' })).toBeEnabled();",
+            true,
+        ),
+        (
+            "expect(screen.getByRole('button', { name: 'Pay now' })).toBeDisabled();",
+            true,
+        ),
+        (
+            "expect(screen.queryByRole('heading', { name: 'Nope' })).toBeNull();",
+            false,
+        ),
+    ] {
+        let expected = match check.contains("'heading'") {
+            true => Err("name from nested elements"),
+            false => Ok(passes),
+        };
+        assert_eq!(
+            run(FORM, &format!("render(<C n={{2}} />);\n{check}")),
+            expected,
+            "{check}"
+        );
     }
 }

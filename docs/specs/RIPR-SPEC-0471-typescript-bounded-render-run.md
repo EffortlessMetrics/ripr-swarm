@@ -67,13 +67,21 @@ The run knows a small subset of the language and of React:
 - a listed set of string, number, array and `Math` functions;
 - JSX elements, fragments and function components of the same file;
 - `render(element)`, the `ByText`, `ByTestId`, `ByPlaceholderText`,
-  `ByAltText` and `ByTitle` queries without options, `querySelector` with one
+  `ByAltText` and `ByTitle` queries without options, `ByLabelText`, `ByRole`
+  with or without a `name`, `querySelector` with one
   tag, class or id, and `textContent`, `className`, `id` and `getAttribute`;
 - the matchers `toBe`, `toEqual`, `toStrictEqual`, `toBeNull`,
   `toBeUndefined`, `toBeDefined`, `toBeTruthy`, `toBeFalsy`, `toHaveLength`,
   `toContain`, `toBeInTheDocument`, `toHaveTextContent`, `toHaveAttribute` and
-  `toHaveClass`, each with or without `.not`;
+  `toHaveClass`, `toBeVisible`, `toBeEnabled` and `toBeDisabled`, each with or without `.not`;
+- text patterns that are plain text with optional `^`, `$` and the `i` flag;
 - `beforeEach`, `beforeAll` and constants around the test.
+
+A role query is answered for the common roles, and only when nothing on the page
+may hide an element: no `hidden`, `aria-hidden`, `style`, `inert`,
+`aria-labelledby`, `details` or `dialog`. An accessible name is read from
+`aria-label`, one label, `alt`, or plain text; a name put together in another way
+stops the run.
 
 Anything else stops the run without an answer: a hook, a rest pattern, an import
 of another file or package, a module with top-level effects, an
@@ -114,7 +122,7 @@ already.
 
 - No verdict changes for a component the run cannot answer.
 - This is not a runtime result. A finding never says that a test was run.
-- Hooks, effects, events, roles and labels are not read yet.
+- Hooks, effects and events are not read yet.
 
 ## Acceptance Examples
 
