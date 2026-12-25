@@ -213,6 +213,12 @@ fn predicate_finding_with(
 
 /// The predicate finding of a crate that holds `files`.
 fn predicate_finding_in(files: &[(&str, &str)], diff: &str) -> Result<Value, String> {
+    let findings = predicate_findings_in(files, diff)?;
+    let first = findings.into_iter().next();
+    first.ok_or_else(|| "no predicate finding".to_string())
+}
+
+fn predicate_findings_in(files: &[(&str, &str)], diff: &str) -> Result<Vec<Value>, String> {
     let scratch = Scratch::create()?;
     std::fs::create_dir(scratch.0.join("tests")).map_err(|error| error.to_string())?;
     std::fs::write(scratch.0.join("Cargo.toml"), MANIFEST).map_err(|error| error.to_string())?;
@@ -231,13 +237,12 @@ fn predicate_finding_in(files: &[(&str, &str)], diff: &str) -> Result<Value, Str
     })?;
     let json: Value = serde_json::from_str(&render_check(&report, &OutputFormat::Json)?)
         .map_err(|error| error.to_string())?;
-    json["findings"]
-        .as_array()
-        .ok_or("missing findings")?
+    let findings = json["findings"].as_array().ok_or("missing findings")?;
+    Ok(findings
         .iter()
-        .find(|finding| finding["probe"]["family"] == "predicate")
+        .filter(|finding| finding["probe"]["family"] == "predicate")
         .cloned()
-        .ok_or_else(|| format!("no predicate finding: {json}"))
+        .collect())
 }
 
 fn assert_exposed(source: &str, diff: &str) -> Result<(), String> {
@@ -1253,7 +1258,25 @@ fn two_methods_changed_in_one_diff_keep_their_receivers() -> Result<(), String> 
     let big = "@@ -4 +4 @@\n-        self.0 > 10\n+        self.0 >= 10\n";
     let low = "@@ -7 +7 @@\n-        self.0 < 5\n+        self.0 <= 5\n";
     let test = "assert_eq!(Size(10).big(), true);\n    assert_eq!(Size(5).low(), true);";
-    assert_eq!(rewritten_class(source, &[big, low], test)?, "exposed");
+    let test = format!("use receiver_boundary::*;\n\n#[test]\nfn t() {{\n    {test}\n}}\n");
+    let header = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n";
+    let findings = predicate_findings_in(
+        &[("src/lib.rs", source), ("tests/t.rs", &test)],
+        &format!("{header}{big}{low}"),
+    )?;
+    let read: Vec<_> = findings
+        .iter()
+        .map(|finding| {
+            (
+                &finding["canonical_gap"]["owner"],
+                &finding["classification"],
+            )
+        })
+        .collect();
+    let exposed = Value::from("exposed");
+    let owners = ["impl Size::big", "impl Size::low"].map(Value::from);
+    let expected: Vec<_> = owners.iter().map(|owner| (owner, &exposed)).collect();
+    assert_eq!(read, expected);
     Ok(())
 }
 
@@ -1393,6 +1416,92 @@ fn a_constructor_in_another_file_the_diff_changes_is_not_read() -> Result<(), St
     for (hunk, exposed) in [("", true), (spare, true), (build, false)] {
         let finding = predicate_finding_in(&files, &format!("{hunk}{operator}"))?;
         assert_eq!(finding["classification"] == "exposed", exposed, "{finding}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_trait_the_old_code_gave_the_type_elsewhere_is_not_overlooked() -> Result<(), String> {
+    // In the old code `Cmp::over(self)` answered the test.
+    let quota = "pub struct Quota {\n    pub limit: u64,\n}\nimpl Quota {\n    pub fn over(&self) -> bool {\n        self.limit >= 10\n    }\n}\npub mod ext;\npub mod names;\n";
+    let test = "use external::Cmp;\nuse receiver_boundary::*;\n\n#[test]\nfn t() {\n    assert!(Quota { limit: 10 }.over());\n}\n";
+    let header = |file: &str| format!("diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n");
+    let alias = "pub type Held = crate::Quota;\n";
+    for (in_lib, ext, removed, exposed) in [
+        (false, "\n", "impl external::Cmp for crate::Quota {}", false),
+        (false, "\n", "impl external::Cmp for crate::Rate {}", true),
+        (
+            false,
+            "\n",
+            "impl std::fmt::Write for crate::Quota {}",
+            true,
+        ),
+        (
+            false,
+            "use crate::Quota as Q;\n\n",
+            "impl external::Cmp for Q {}",
+            false,
+        ),
+        (
+            false,
+            "use crate::names::Held;\n\n",
+            "impl external::Cmp for Held {}",
+            false,
+        ),
+        (
+            false,
+            "\n",
+            "pub trait Cmp: Sized { fn over(self) -> bool { true } }",
+            false,
+        ),
+        (
+            true,
+            "",
+            "fn hidden() { impl external::Cmp for Quota {} }",
+            false,
+        ),
+        (true, "", "fn hidden() { let _ = 1; }", true),
+        (true, "", "#[derive(external::Cmp)]", false),
+        (true, "", "#[derive(Clone, Debug)]", true),
+    ] {
+        let at = ext.lines().count();
+        let (source, diff) = if in_lib {
+            let removed = format!("@@ -1 +1 @@\n-{removed}\n+\n");
+            (
+                format!("\n{quota}"),
+                format!("{}{removed}", header("src/lib.rs")),
+            )
+        } else {
+            let removed = format!("@@ -{at} +{at} @@\n-{removed}\n+\n");
+            let diff = format!("{}{removed}{}", header("src/ext.rs"), header("src/lib.rs"));
+            (format!("\n{quota}"), diff)
+        };
+        let diff =
+            format!("{diff}@@ -7 +7 @@\n-        self.limit > 10\n+        self.limit >= 10\n");
+        let files = [
+            ("src/lib.rs", source.as_str()),
+            ("src/ext.rs", ext),
+            ("src/names.rs", alias),
+            ("tests/t.rs", test),
+        ];
+        let finding = predicate_finding_in(&files, &diff)?;
+        assert_eq!(
+            finding["classification"] == "exposed",
+            exposed,
+            "{removed}: {finding}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_argument_that_leaves_the_test_never_reaches_the_call() -> Result<(), String> {
+    let source = "pub struct Quota {\n    pub limit: u64,\n}\nimpl Quota {\n    pub fn over(&self, _strict: bool) -> bool {\n        self.limit >= 10\n    }\n}\n";
+    let hunk = "@@ -6 +6 @@\n-        self.limit > 10\n+        self.limit >= 10\n";
+    for (argument, exposed) in [("true", true), ("return", false)] {
+        let test = format!("assert!(Quota {{ limit: 10 }}.over({argument}));");
+        let class = rewritten_class(source, &[hunk], &test)?;
+        assert_eq!(class == "exposed", exposed, "{argument}: {class}");
     }
     Ok(())
 }

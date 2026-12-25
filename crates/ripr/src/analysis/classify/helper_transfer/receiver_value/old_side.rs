@@ -40,6 +40,10 @@ pub(in crate::analysis) struct ChangedRustFiles {
     /// changed, or a new gate, path or comment may sit on one. The text of a
     /// deleted file is not part of the diff read here.
     module_unmounted: bool,
+    /// The files that lose a line with an `impl` or a `derive`.
+    losing_traits: Vec<ChangedFile>,
+    /// The methods taking `self` by value that a removed line declares.
+    removed_by_value: BTreeSet<(PathBuf, String)>,
 }
 
 impl ChangedRustFiles {
@@ -73,12 +77,45 @@ impl ChangedRustFiles {
                     || file.added_lines.iter().any(|line| gates(&line.text))
             }),
             paths: files.iter().map(|file| file.path.clone()).collect(),
+            losing_traits: files
+                .iter()
+                .filter(|file| {
+                    let gives = |text: &str| text.contains("impl") || text.contains("derive");
+                    file.removed_lines.iter().any(|line| gives(&line.text))
+                })
+                .cloned()
+                .collect(),
+            removed_by_value: files
+                .iter()
+                .flat_map(|file| file.removed_lines.iter().map(move |line| (file, line)))
+                .filter(|(_, line)| line.text.contains("(self") || line.text.contains("(mut self"))
+                .filter_map(|(file, line)| Some((file.path.clone(), declared(&line.text)?)))
+                .collect(),
             removed_functions: files
                 .iter()
                 .flat_map(|file| &file.removed_lines)
                 .filter_map(|line| declared(&line.text))
                 .collect(),
         }
+    }
+
+    /// The old text of the files, other than the owner's, that may have given a
+    /// type another trait.
+    fn old_sources(&self, index: &RustIndex, owner: &FunctionSummary) -> Vec<String> {
+        self.losing_traits
+            .iter()
+            .filter(|changed| changed.path != owner.file)
+            .filter_map(|changed| {
+                reconstruct_old_source(&index.files().get(&changed.path)?.source, changed)
+            })
+            .collect()
+    }
+
+    /// Whether another file loses a method that went before the owner.
+    fn removes_a_rival_of(&self, owner: &FunctionSummary) -> bool {
+        self.removed_by_value
+            .iter()
+            .any(|(path, name)| *path != owner.file && *name == owner.name)
     }
 
     fn may_change(&self, function: &FunctionSummary) -> bool {
@@ -105,7 +142,7 @@ pub(in crate::analysis::classify) struct ReceiverSides {
     changed_constants: Names,
     /// The answer for each set of constructors a test names.
     answers: BTreeMap<Names, bool>,
-    /// See [`outside_traits`].
+    /// The names of the [`OutsideTraits`] in either version.
     outside_traits: Names,
     /// The answer of [`Self::owner_is_called_from`] for each test file.
     callers: BTreeMap<PathBuf, bool>,
@@ -161,6 +198,22 @@ impl ReceiverSides {
             return None;
         }
 
+        if changed_files.removes_a_rival_of(owner) {
+            return None;
+        }
+        let mut old_sources = changed_files.old_sources(index, owner);
+        old_sources.push(old_source);
+        let files: Vec<_> = index.files().values().collect();
+        let sources: Vec<&str> = files.iter().map(|facts| &*facts.source).collect();
+        let old_sources: Vec<&str> = old_sources.iter().map(String::as_str).collect();
+        let now = OutsideTraits::read(&sources, Names::new(), index, self_ty, &owner.name);
+        let before = OutsideTraits::read(&old_sources, now.aliases, index, self_ty, &owner.name);
+        // A derive that stays is a known limit: reading it as a rival would lose
+        // the credit of every type with one.
+        let mut outside_traits = now.implemented;
+        outside_traits.extend(before.implemented);
+        outside_traits.extend(before.derived.difference(&now.derived).cloned());
+
         let mut names = Names::from([self_ty.clone()]);
         names.extend(identifiers(new_owner.syntax()));
         names.extend(identifiers(old_owner.syntax()));
@@ -185,7 +238,7 @@ impl ReceiverSides {
         Some(Self {
             new: Side::read(&new, &new_owner, self_ty, index),
             old: Side::read(&old, &old_owner, self_ty, index),
-            outside_traits: outside_traits(index, self_ty, &owner.name),
+            outside_traits,
             names,
             owner: owner.name.clone(),
             constructors,
@@ -396,8 +449,11 @@ struct SideReader<'a> {
     owner: &'a str,
     index: &'a RustIndex,
     local_traits: Names,
-    /// The type's name and its aliases in the file.
+    /// The type's name, its aliases in the file and the names it is imported
+    /// under.
     spellings: Names,
+    /// The aliases the file declares.
+    aliases: Names,
     /// The modules the file declares.
     modules: Names,
     /// The names the file imports, by where each `use` starts.
@@ -416,6 +472,7 @@ impl<'a> SideReader<'a> {
         let mut anchors = Vec::new();
         let mut local_traits = Names::new();
         let mut spellings = Names::from([self_ty.to_string()]);
+        let mut aliases = Names::new();
         for item in file.syntax().descendants().filter_map(ast::Item::cast) {
             match &item {
                 ast::Item::Struct(declared)
@@ -430,7 +487,7 @@ impl<'a> SideReader<'a> {
                 ast::Item::TypeAlias(alias)
                     if identifiers(alias.syntax()).any(|name| name == self_ty) =>
                 {
-                    spellings.extend(name_of(alias));
+                    aliases.extend(name_of(alias));
                 }
                 _ => {}
             }
@@ -445,6 +502,8 @@ impl<'a> SideReader<'a> {
                 imports.entry(origin).or_default().insert(name);
             }
         }
+        spellings.extend(aliases.iter().cloned());
+        spellings.extend(names_for(&original_names, self_ty));
         Self {
             anchors,
             modules,
@@ -455,9 +514,35 @@ impl<'a> SideReader<'a> {
             index,
             local_traits,
             spellings,
+            aliases,
             apart: false,
             declarations: Vec::new(),
         }
+    }
+
+    /// Takes in the names other files have for the type.
+    fn learn(&mut self, file: &ast::SourceFile, names: &Names) {
+        for name in names {
+            self.spellings.insert(name.clone());
+            self.spellings.extend(names_for(&self.original_names, name));
+        }
+        for alias in file.syntax().descendants().filter_map(ast::TypeAlias::cast) {
+            if identifiers(alias.syntax()).any(|name| self.spellings.contains(&name)) {
+                self.aliases.extend(name_of(&alias));
+            }
+        }
+        self.spellings.extend(self.aliases.iter().cloned());
+    }
+
+    /// The trait's name in the file and where the file imports it from.
+    fn every_name_of(&self, name: String) -> Names {
+        let originals = self.original_names.iter();
+        let mut names: Names = originals
+            .filter(|(bound, _)| *bound == name)
+            .map(|(_, original)| original.clone())
+            .collect();
+        names.insert(name);
+        names
     }
 
     fn visit(&mut self, scope: &SyntaxNode) {
@@ -787,34 +872,104 @@ impl<'a> SideReader<'a> {
     }
 }
 
-/// The traits the type implements, in any file, that may have a method called
-/// like the owner and are not that file's own, by each name the file has for
-/// them.
-fn outside_traits(index: &RustIndex, self_ty: &str, owner: &str) -> Names {
-    let mut found = Names::new();
-    for facts in index.files().values() {
-        if !facts.source.contains(self_ty) || !facts.source.contains("impl") {
-            continue;
-        }
-        let Some(parse) = parse_clean_source_file(&facts.source) else {
-            continue;
+/// The traits the type has, in any file, that may have a method called like the
+/// owner and are not that file's own, by each name the file has for them.
+#[derive(Default)]
+struct OutsideTraits {
+    /// The type's name and its aliases in any file.
+    aliases: Names,
+    implemented: Names,
+    derived: Names,
+}
+
+impl OutsideTraits {
+    /// `aliases` are the ones known from other files.
+    fn read(
+        sources: &[&str],
+        aliases: Names,
+        index: &RustIndex,
+        self_ty: &str,
+        owner: &str,
+    ) -> Self {
+        let mut found = Self {
+            aliases,
+            ..Self::default()
         };
-        let file = parse.tree();
-        let reader = SideReader::new(&file, owner, self_ty, index);
+        found.aliases.insert(self_ty.to_string());
+        // An alias may be declared in a file read after one that uses it.
+        loop {
+            let known = found.aliases.len();
+            for source in sources {
+                let gives = ["impl", "derive", "type "];
+                if !gives.iter().any(|word| source.contains(word))
+                    || !found.aliases.iter().any(|name| source.contains(name))
+                {
+                    continue;
+                }
+                let Some(parse) = parse_clean_source_file(source) else {
+                    continue;
+                };
+                let file = parse.tree();
+                let mut reader = SideReader::new(&file, owner, self_ty, index);
+                reader.learn(&file, &found.aliases);
+                found.add(&file, &reader);
+                found.aliases.extend(reader.aliases);
+            }
+            if found.aliases.len() == known {
+                return found;
+            }
+        }
+    }
+
+    fn add(&mut self, file: &ast::SourceFile, reader: &SideReader) {
         for block in file.syntax().descendants().filter_map(ast::Impl::cast) {
             let Some(implemented) = block.trait_() else {
                 continue;
             };
             let name = trait_name(&implemented).unwrap_or_default();
             if reader.may_answer_for_the_owner(&block, &implemented, &name) {
-                let originals = reader.original_names.iter();
-                found.extend(
-                    originals
-                        .filter(|(bound, _)| *bound == name)
-                        .map(|(_, original)| original.clone()),
-                );
-                found.insert(name);
+                self.implemented.extend(reader.every_name_of(name));
             }
+        }
+        let own = file
+            .syntax()
+            .descendants()
+            .filter_map(ast::Struct::cast)
+            .filter(|item| name_of(item).is_some_and(|name| name == reader.self_ty));
+        for name in own.flat_map(|item| derives(&item)) {
+            if !STANDARD_DERIVES.contains(&name.as_str()) {
+                self.derived.extend(reader.every_name_of(name));
+            }
+        }
+    }
+}
+
+const STANDARD_DERIVES: [&str; 11] = [
+    "Clone",
+    "Copy",
+    "Debug",
+    "Default",
+    "Deserialize",
+    "Eq",
+    "Hash",
+    "Ord",
+    "PartialEq",
+    "PartialOrd",
+    "Serialize",
+];
+
+/// The name of each macro in the item's `derive` attributes, without its path.
+fn derives(item: &ast::Struct) -> Names {
+    let mut found = Names::new();
+    for attribute in item.syntax().children().filter_map(ast::Attr::cast) {
+        let text = tokens(attribute.syntax());
+        let list = text.split_once("derive (").map_or("", |(_, list)| list);
+        for path in list.split(')').next().unwrap_or_default().split(',') {
+            found.extend(
+                path.split([' ', ':'])
+                    .rfind(|name| !name.is_empty())
+                    .map(plain),
+            );
         }
     }
     found
@@ -931,6 +1086,15 @@ impl Origin {
             _ => Self::Unknown,
         }
     }
+}
+
+/// The names imports bind to `original`.
+fn names_for(original_names: &[(String, String)], original: &str) -> Names {
+    original_names
+        .iter()
+        .filter(|(_, from)| from == original)
+        .map(|(bound, _)| bound.clone())
+        .collect()
 }
 
 fn has_glob(import: &ast::Use) -> bool {

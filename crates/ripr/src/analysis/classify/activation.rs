@@ -1045,13 +1045,22 @@ impl ReceiverBoundary {
         matches!(self, Self::Parameter(_))
     }
 
-    /// The boundary at a call with these arguments. A parameter needs every
+    /// The boundary at a call with these arguments, unless one of them may leave
+    /// the test before the call (`full(return)`). A parameter needs every
     /// argument to be an integer literal, or a name `binding` reads as one.
     fn value_at(
         &self,
         arguments: &[String],
         binding: &dyn Fn(&str) -> Option<String>,
     ) -> Option<String> {
+        let leaves = |argument: &String| {
+            argument
+                .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+                .any(|word| matches!(word, "return" | "break" | "continue" | "yield"))
+        };
+        if arguments.iter().any(leaves) {
+            return None;
+        }
         let position = match self {
             Self::Value(value) => return Some(value.clone()),
             Self::Parameter(position) => *position,
