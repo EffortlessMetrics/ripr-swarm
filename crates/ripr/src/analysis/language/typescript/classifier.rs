@@ -12052,16 +12052,18 @@ fn classify_resolved_owner_once(
     } else {
         ""
     };
-    // #20482: a boundary on a local no call argument can equal.
+    // #20482: a comparison of a local no call argument can equal.
     let boundary_on_local = probe_shape
         .specific
-        .then(|| typescript_boundary_discriminator(boundary_text))
-        .flatten()
-        .and_then(|boundary| {
-            let local =
-                super::local_boundary_operand::boundary_local(&boundary, owner)?.to_string();
-            Some((boundary, local))
-        });
+        .then(|| {
+            super::local_boundary_operand::LocalComparison::read(
+                boundary_text,
+                old_line_text,
+                line_text,
+                owner,
+            )
+        })
+        .flatten();
     // #18978: when the edit changes only a comparison's constant, the old
     // and new code agree at the new constant; the discriminating input
     // comes from both constants, or the boundary is withheld.
@@ -12673,9 +12675,7 @@ fn classify_resolved_owner_once(
             limitation.clone()
         } else {
             let limitation = match &boundary_on_local {
-                Some((boundary, local)) => {
-                    super::local_boundary_operand::limitation(&owner.name, boundary, local)
-                }
+                Some(comparison) => comparison.limitation(&owner.name),
                 None => ts_predicate_boundary_limitation(&probe_shape, boundary_text, &owner.name),
             };
             // Only the two readings that name no comparable boundary; one
@@ -13741,9 +13741,9 @@ fn classify_resolved_owner_once(
         ExposureClass::WeaklyExposed
             if strongest_strength >= OracleStrength::Strong.rank()
                 && !boundary_witnessed
-                && let Some((boundary, local)) = &boundary_on_local =>
+                && let Some(comparison) = &boundary_on_local =>
         {
-            super::local_boundary_operand::next_step(&owner.name, boundary, local)
+            comparison.next_step(&owner.name)
         }
         _ if let Some(discriminator) = missing_discriminators.first() => {
             weak_oracle_recommendation(

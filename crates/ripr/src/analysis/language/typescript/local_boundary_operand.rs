@@ -5,15 +5,98 @@
 //! after a test ripr can never read. The advice then names the local and says
 //! what ripr does not follow. Wording only: no class or stage changes.
 
+use super::probe_shape::{
+    TsBoundaryComparison, typescript_boundary_comparison_parts, typescript_boundary_discriminator,
+};
 use super::related_tests::is_javascript_identifier_char;
 use super::{TypeScriptOwner, ts_mask_literals_and_comments};
+
+/// A changed comparison that reads `local`, with the boundary value when the
+/// edit has one (`word.length == 1`).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct LocalComparison {
+    local: String,
+    boundary: Option<String>,
+}
+
+impl LocalComparison {
+    /// The comparison the selected `boundary_text` names, or, when the edit
+    /// changes both the operator and the constant (`at !== -1` to `at > 0`)
+    /// and so names no boundary, the one comparison of the changed line.
+    pub(crate) fn read(
+        boundary_text: &str,
+        old_line: Option<&str>,
+        line: &str,
+        owner: &TypeScriptOwner,
+    ) -> Option<Self> {
+        if let Some(boundary) = typescript_boundary_discriminator(boundary_text) {
+            let local = boundary_local(&boundary, owner)?.to_string();
+            return Some(Self {
+                local,
+                boundary: Some(boundary),
+            });
+        }
+        let compared = sole_compared_operand(old_line?, line)?;
+        let local = boundary_local(&format!("{compared} == 0"), owner)?.to_string();
+        Some(Self {
+            local,
+            boundary: None,
+        })
+    }
+
+    /// The missing line.
+    pub(crate) fn limitation(&self, owner_name: &str) -> String {
+        let local = &self.local;
+        match &self.boundary {
+            Some(boundary) => format!(
+                "Related tests reach `{owner_name}` with a strong oracle, but the changed predicate boundary `{boundary}` reads `{local}`, which `{owner_name}` sets itself; ripr does not follow it back to a call argument, so it cannot say whether a test reaches that boundary."
+            ),
+            None => format!(
+                "Related tests reach `{owner_name}` with a strong oracle, but the changed comparison reads `{local}`, which `{owner_name}` sets itself; ripr does not follow it back to a call argument, so it cannot say whether a test takes a different branch."
+            ),
+        }
+    }
+
+    /// The next step.
+    pub(crate) fn next_step(&self, owner_name: &str) -> String {
+        let local = &self.local;
+        let input = match &self.boundary {
+            Some(boundary) => format!("makes `{boundary}` true at the changed line"),
+            None => {
+                format!("gives `{local}` a value the old and the new comparison treat differently")
+            }
+        };
+        format!(
+            "TypeScript preview advisory: `{owner_name}` sets `{local}` itself, so ripr cannot tell which input {input}. Check whether an existing test already uses such an input; if none does, add one with an exact assertion on the result. Confirm it by running the test against the old and the new code: ripr may keep reporting this change after that test is added. No repair packet is emitted."
+        )
+    }
+}
+
+/// The left operand both lines compare, when each holds one comparison and no
+/// other condition, and nothing before that operand changed.
+fn sole_compared_operand(old: &str, new: &str) -> Option<String> {
+    let left = |line: &str| {
+        if ["&&", "||", "?"].iter().any(|joiner| line.contains(joiner)) {
+            return None;
+        }
+        match typescript_boundary_comparison_parts(line)? {
+            TsBoundaryComparison::Operands { left, .. } => {
+                let before = line.split_once(left.as_str())?.0.trim().to_string();
+                Some((before, left))
+            }
+            TsBoundaryComparison::Kind(_) => None,
+        }
+    };
+    let (old, new) = (left(old)?, left(new)?);
+    (old == new).then_some(new.1)
+}
 
 /// The local of `owner` that an operand of `boundary` (`word.length == 1`)
 /// reads. `None` for a `typeof` test, a parameter, an owner whose parameters
 /// were not recorded, a name the owner does not declare with `const`, `let`
 /// or `var`, and a `const` that only renames a parameter or holds a
 /// number, which the boundary witness may follow.
-pub(crate) fn boundary_local<'a>(boundary: &'a str, owner: &TypeScriptOwner) -> Option<&'a str> {
+fn boundary_local<'a>(boundary: &'a str, owner: &TypeScriptOwner) -> Option<&'a str> {
     if boundary.starts_with("typeof ") || owner.arity.is_none() {
         return None;
     }
@@ -75,20 +158,6 @@ fn followed_initializer(rest: &str, params: &[String]) -> bool {
         return true;
     }
     params.iter().any(|param| param == value)
-}
-
-/// The missing line for a boundary on `local`.
-pub(crate) fn limitation(owner_name: &str, boundary: &str, local: &str) -> String {
-    format!(
-        "Related tests reach `{owner_name}` with a strong oracle, but the changed predicate boundary `{boundary}` reads `{local}`, which `{owner_name}` sets itself; ripr does not follow it back to a call argument, so it cannot say whether a test reaches that boundary."
-    )
-}
-
-/// The next step for a boundary on `local`.
-pub(crate) fn next_step(owner_name: &str, boundary: &str, local: &str) -> String {
-    format!(
-        "TypeScript preview advisory: `{owner_name}` sets `{local}` itself, so ripr cannot tell which input makes `{boundary}` true at the changed line. Check whether an existing test already uses such an input; if none does, add one with an exact assertion on the result. Confirm it by running the test against the old and the new code: ripr may keep reporting this change after that test is added. No repair packet is emitted."
-    )
 }
 
 #[cfg(test)]

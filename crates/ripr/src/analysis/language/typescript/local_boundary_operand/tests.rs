@@ -1,6 +1,6 @@
 //! Which boundaries read a local the owner computes (#20482).
 
-use super::boundary_local;
+use super::{LocalComparison, boundary_local};
 use crate::analysis::language::typescript::tests::test_owner;
 
 fn local(params: &[&str], body: &str, boundary: &str) -> Option<String> {
@@ -50,4 +50,32 @@ fn a_parameter_a_rename_a_number_and_an_unknown_name_are_not() {
     unread.arity = None;
     unread.source_text = Some("function f({ s }) { let k = s + 1; }".to_string());
     assert_eq!(boundary_local("k == 5", &unread), None);
+}
+
+#[test]
+fn an_edit_with_no_shared_boundary_still_names_the_local() {
+    let mut owner = test_owner("f", "src/m.ts");
+    owner.params = vec!["s".to_string()];
+    owner.arity = Some(1);
+    owner.source_text = Some("function f(s) {\n  const at = s.indexOf(\"#\");\n}".to_string());
+    let read = |old: &str, new: &str| {
+        LocalComparison::read("", Some(old), new, &owner).map(|comparison| {
+            let (missing, step) = (comparison.limitation("f"), comparison.next_step("f"));
+            assert!(
+                missing.contains("the changed comparison reads `at`"),
+                "{missing}"
+            );
+            assert!(step.contains("may keep reporting"), "{step}");
+        })
+    };
+    // ufo `withoutTrailingSlash`.
+    assert!(read("  if (at !== -1) {", "  if (at > 0) {").is_some());
+    for (old, new) in [
+        ("  if (s !== -1) {", "  if (s > 0) {"),
+        ("  if (at !== -1 && s) {", "  if (at > 0 && s) {"),
+        ("  if (s.start !== -1) {", "  if (at > 0) {"),
+        ("  return at !== -1;", "  if (at > 0) {"),
+    ] {
+        assert!(read(old, new).is_none(), "{old} -> {new}");
+    }
 }
