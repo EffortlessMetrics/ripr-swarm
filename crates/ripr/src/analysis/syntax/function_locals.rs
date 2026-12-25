@@ -174,7 +174,7 @@ fn edits_for_local(
             .syntax()
             .descendants()
             .filter_map(ast::Name::cast)
-            .filter(|declared| unraw(&declared.text()) == unraw(wanted))
+            .filter(|declared| unraw(declared.text()) == unraw(wanted))
             .count()
     };
     let imported = function
@@ -238,7 +238,7 @@ fn is_visible_call(token: &SyntaxToken) -> bool {
             .all(|call| {
                 call.path()
                     .and_then(|path| path.as_single_name_ref())
-                    .is_some_and(|name| EXPRESSION_MACROS.contains(&&*name.text()))
+                    .is_some_and(|name| EXPRESSION_MACROS.contains(&name.text()))
             })
         && !in_nested_macro(token)
 }
