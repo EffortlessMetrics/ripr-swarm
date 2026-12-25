@@ -674,8 +674,20 @@ fn read_metadata_probe_output(path: &Path) -> Result<Vec<u8>, MetadataProbeFailu
 }
 
 fn metadata_probe_result(root: &Path) -> Result<Vec<u8>, MetadataProbeFailure> {
+    metadata_probe_answer(root).map(|answer| answer.bytes)
+}
+
+/// A resolved graph and the platform it was narrowed to, if any. A confirming
+/// probe repeats exactly this question, so equal bytes confirm the answer.
+#[derive(Debug, PartialEq, Eq)]
+struct MetadataAnswer {
+    bytes: Vec<u8>,
+    platform: Option<String>,
+}
+
+fn metadata_probe_answer(root: &Path) -> Result<MetadataAnswer, MetadataProbeFailure> {
     metadata_with_host_fallback(
-        |platform| cargo_probe(root, |output| metadata_command(root, platform, output)),
+        |platform| platform_metadata_probe(root, platform),
         || {
             let version = cargo_probe(root, |output| {
                 let mut command = cargo_command(root, output);
@@ -688,9 +700,13 @@ fn metadata_probe_result(root: &Path) -> Result<Vec<u8>, MetadataProbeFailure> {
     )
 }
 
-/// The resolved graph for every platform, with no fallback.
-fn full_metadata_probe(root: &Path) -> Result<Vec<u8>, MetadataProbeFailure> {
-    cargo_probe(root, |output| metadata_command(root, None, output))
+/// The resolved graph for one platform, or for every platform, with no
+/// fallback.
+fn platform_metadata_probe(
+    root: &Path,
+    platform: Option<&str>,
+) -> Result<Vec<u8>, MetadataProbeFailure> {
+    cargo_probe(root, |output| metadata_command(root, platform, output))
 }
 
 /// The workspace members alone: their manifests, read by Cargo, with no
@@ -716,13 +732,23 @@ fn workspace_metadata_probe(root: &Path) -> Result<Vec<u8>, MetadataProbeFailure
 fn metadata_with_host_fallback(
     mut probe: impl FnMut(Option<&str>) -> Result<Vec<u8>, MetadataProbeFailure>,
     host: impl FnOnce() -> Option<String>,
-) -> Result<Vec<u8>, MetadataProbeFailure> {
+) -> Result<MetadataAnswer, MetadataProbeFailure> {
     let refused = match probe(None) {
         Err(failure @ MetadataProbeFailure::UnsuccessfulExit(Some(_))) => failure,
-        settled => return settled,
+        settled => {
+            return settled.map(|bytes| MetadataAnswer {
+                bytes,
+                platform: None,
+            });
+        }
     };
     host()
-        .and_then(|host| probe(Some(&host)).ok())
+        .and_then(|host| {
+            Some(MetadataAnswer {
+                bytes: probe(Some(&host)).ok()?,
+                platform: Some(host),
+            })
+        })
         .ok_or(refused)
 }
 

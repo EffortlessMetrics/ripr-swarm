@@ -76,7 +76,7 @@ fn scripted_fallback(
     every_platform: Result<Vec<u8>, MetadataProbeFailure>,
     host: Option<&str>,
     host_only: Result<Vec<u8>, MetadataProbeFailure>,
-) -> (Result<Vec<u8>, MetadataProbeFailure>, Vec<String>) {
+) -> (Result<MetadataAnswer, MetadataProbeFailure>, Vec<String>) {
     let asked = std::cell::RefCell::new(Vec::new());
     let answer = metadata_with_host_fallback(
         |platform| {
@@ -102,12 +102,20 @@ fn metadata_falls_back_to_the_host_only_after_cargo_refuses() {
     let refused = MetadataProbeFailure::UnsuccessfulExit(Some(101));
     let full = || Ok(b"full".to_vec());
     let narrow = || Ok(b"narrow".to_vec());
+    // The answer names the platform it was narrowed to, which is what the
+    // confirming probe asks for again.
+    let answer = |bytes: &[u8], platform: Option<&str>| {
+        Ok(MetadataAnswer {
+            bytes: bytes.to_vec(),
+            platform: platform.map(str::to_string),
+        })
+    };
 
     // A package only another platform uses was never downloaded.
     assert_eq!(
         scripted_fallback(Err(refused), Some("host-triple"), narrow()),
         (
-            narrow(),
+            answer(b"narrow", Some("host-triple")),
             ["every platform", "host", "host-triple"]
                 .map(str::to_string)
                 .to_vec()
@@ -116,7 +124,7 @@ fn metadata_falls_back_to_the_host_only_after_cargo_refuses() {
     // A complete answer is never narrowed.
     assert_eq!(
         scripted_fallback(full(), Some("host-triple"), narrow()),
-        (full(), vec!["every platform".to_string()])
+        (answer(b"full", None), vec!["every platform".to_string()])
     );
     // No host, or a host query that fails too, keeps the first refusal.
     assert_eq!(

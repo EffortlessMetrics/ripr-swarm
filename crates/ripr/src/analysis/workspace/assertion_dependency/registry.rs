@@ -1,7 +1,7 @@
 //! Resolved registry-edge receipts for audited external semantics.
 
 use super::{
-    MetadataProbeFailure, SOURCE, digest, full_metadata_probe, metadata_probe_result, parse,
+    MetadataProbeFailure, SOURCE, digest, metadata_probe_answer, parse, platform_metadata_probe,
     read_optional, snapshot, workspace_metadata_probe,
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -991,8 +991,9 @@ fn verified_registry_identity_result(
     // `json!` needs the edge alone, which the lockfile can prove when Cargo
     // has no graph. The other providers read resolved features and targets.
     let mut from_lock = false;
+    let mut platform = None;
     let bytes = if crate_name == "serde_json" {
-        match full_metadata_probe(&root) {
+        match platform_metadata_probe(&root, None) {
             Err(MetadataProbeFailure::UnsuccessfulExit(Some(_))) => {
                 from_lock = true;
                 workspace_metadata_probe(&root)?
@@ -1000,7 +1001,9 @@ fn verified_registry_identity_result(
             settled => settled?,
         }
     } else {
-        metadata_probe_result(&root)?
+        let answer = metadata_probe_answer(&root)?;
+        platform = answer.platform;
+        answer.bytes
     };
     let metadata = decode_registry_metadata(&bytes)?;
     // All existing identity checks still refuse admission. A refused provider
@@ -1057,12 +1060,12 @@ fn verified_registry_identity_result(
     };
     // Preserve the existing confirming probe. This is not an added diagnostic
     // retry: either original probe may supply the observed operational failure.
+    // It repeats the question that was answered, so one passing refusal cannot
+    // make a full graph and a host-only graph disagree.
     let confirmed_bytes = if from_lock {
         workspace_metadata_probe(&root)?
-    } else if crate_name == "serde_json" {
-        full_metadata_probe(&root)?
     } else {
-        metadata_probe_result(&root)?
+        platform_metadata_probe(&root, platform.as_deref())?
     };
     Ok((|| {
         if bytes != confirmed_bytes || manifest_digests != json_manifest_digests(&metadata, &root)?
