@@ -11841,17 +11841,23 @@ fn classify_resolved_owner_once(
             alias_map,
             workspace_root,
         ));
-    // #21317: the tests reach the owner only through a component of their file.
-    let reach_only_by_test_component = reach_only_through_module_entry
-        && called_module_entries(
+    // #21317: the tests reach the owner only through a component of their own
+    // file, or by rendering a component that uses it.
+    let fallback_reach = reach_only_through_module_entry.then(|| {
+        let called = called_module_entries(
             owner,
             related_candidates,
             reexport_index,
             alias_map,
             workspace_root,
+        );
+        (
+            !called.is_empty() && called.iter().all(|entry| entry.in_test_file()),
+            !called.is_empty() && called.iter().all(|entry| entry.uses_component()),
         )
-        .iter()
-        .all(|entry| entry.in_test_file());
+    });
+    let reach_only_by_test_component = matches!(fallback_reach, Some((true, _)));
+    let reach_only_by_component_use = matches!(fallback_reach, Some((false, true)));
     // Mixed entry reach: some related test reaches the owner through another
     // module's export, but not every one does, so neither "same-module" nor
     // "cross-module" alone describes it.
@@ -13702,6 +13708,8 @@ fn classify_resolved_owner_once(
         "TypeScript preview adapter: the related tests reach the changed method only by rendering its component; when React calls it is not modeled, so discriminate unknown (RIPR-SPEC-0243).".to_string()
     } else if ladder_entry_unknown && reach_only_by_test_component {
         "TypeScript preview adapter: the related tests reach the changed owner only through a component their own file declares; when that component runs is not modeled, so discriminate unknown (RIPR-SPEC-0243).".to_string()
+    } else if ladder_entry_unknown && reach_only_by_component_use {
+        "TypeScript preview adapter: the related tests reach the changed owner only by rendering a component that uses it; when its code runs is not modeled, so discriminate unknown (RIPR-SPEC-0243).".to_string()
     } else if ladder_entry_unknown && reach_through_closure_entry {
         // #13592: the path to the owner passes a function or constant used
         // as a value (a callback, a reviver, a combinator-built rule).
@@ -13872,6 +13880,9 @@ fn classify_resolved_owner_once(
         }
         ExposureClass::StaticUnknown if ladder_entry_unknown && reach_only_by_test_component => {
             "TypeScript preview advisory: the related test uses a component of its own file that runs the changed owner, so that evidence cannot show whether a new assertion is needed; check by hand that an assertion reads what the changed line produces. No repair packet is emitted.".to_string()
+        }
+        ExposureClass::StaticUnknown if ladder_entry_unknown && reach_only_by_component_use => {
+            "TypeScript preview advisory: the related test renders a component that uses the changed owner, so that evidence cannot show whether a new assertion is needed; check by hand that the render reaches the changed line and an assertion reads what it changes. No repair packet is emitted.".to_string()
         }
         ExposureClass::StaticUnknown if ladder_entry_unknown && reach_through_closure_entry => {
             "TypeScript preview advisory: the related test reaches the changed owner only through a callback or a value passed between functions, so that evidence cannot show whether a new assertion is needed; check that path by hand. No repair packet is emitted.".to_string()
@@ -18916,7 +18927,7 @@ fn exported_entry_names(owner: &TypeScriptOwner) -> String {
             entry.class_member.is_none()
                 && entry.decorated.is_none()
                 && !entry.instance_factory
-                && !entry.in_test_file()
+                && !entry.is_fallback()
         })
         .map(|entry| entry.name.as_str())
         .collect();
@@ -19111,7 +19122,10 @@ fn module_entry_reach_summary(
         .iter()
         .all(|entry| entry.closure || entry.cross_module.is_some());
     // #20703: every entry is the class component or is built from it.
-    let rendered = entries_are_all_components(&called_entries);
+    // #21317: or an export that uses a component by name.
+    let rendered = entries_are_all_components(&called_entries)
+        || (!called_entries.is_empty()
+            && called_entries.iter().all(|entry| entry.uses_component()));
     // #21317: every entry is a component of the tests' own file.
     let in_test_file =
         !called_entries.is_empty() && called_entries.iter().all(|entry| entry.in_test_file());

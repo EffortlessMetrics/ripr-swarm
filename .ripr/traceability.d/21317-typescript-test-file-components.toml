@@ -5,6 +5,8 @@ tests = [
   "crates/ripr/tests/typescript_test_file_components.rs::a_component_of_the_test_file_relates_its_tests_to_the_hook",
   "crates/ripr/tests/typescript_test_file_components.rs::a_test_that_does_not_run_the_hook_stays_unlinked",
   "crates/ripr/tests/typescript_test_file_components.rs::a_direct_call_decides_alone",
+  "crates/ripr/tests/typescript_test_file_components.rs::a_component_built_from_the_parent_relates",
+  "crates/ripr/tests/typescript_test_file_components.rs::a_component_that_does_not_use_the_parent_stays_unlinked",
 ]
 fixtures = [
   "fixtures/typescript_test_file_component",

@@ -124,6 +124,20 @@ pub(crate) struct TypeScriptModuleEntry {
 }
 
 impl TypeScriptModuleEntry {
+    /// `true` for an export that uses a component on the way to the owner by
+    /// name: `memo(Panel)`, or a class component that renders it (#21317).
+    pub(crate) fn uses_component(&self) -> bool {
+        self.cross_module
+            .as_ref()
+            .is_some_and(|link| link.receiver == Some(TypeScriptImportReceiver::Component))
+    }
+
+    /// `true` when the entry is read only if no test reaches the owner
+    /// through another kind of entry.
+    pub(crate) fn is_fallback(&self) -> bool {
+        self.in_test_file() || self.uses_component()
+    }
+
     /// `true` for a component a test file declares (#21317).
     pub(crate) fn in_test_file(&self) -> bool {
         self.cross_module
@@ -202,8 +216,9 @@ pub(crate) enum TypeScriptImportReceiver {
     StaticClass(String),
     /// The entry already holds the full `Namespace.member` name.
     Namespace,
-    /// Not a receiver: the export is built from an imported component. Read
-    /// only for a class component the import binds (#20703).
+    /// Not a receiver: the export's code uses an imported component by name.
+    /// Read for a class component the import binds (#20703), and as a last
+    /// resort for a function component (#21317).
     Component,
     /// Not a receiver: the entry is a component a test file declares, which
     /// only the tests of that file can reach (#21317).

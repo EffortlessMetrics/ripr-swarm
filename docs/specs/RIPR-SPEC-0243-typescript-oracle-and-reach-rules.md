@@ -1961,9 +1961,16 @@ Candidates come from the first non-empty tier:
    binds, across product modules within the closure bound. Only a test of the
    same file that names the component, without rebinding it, relates through
    it (`mount(Control)`, `render(<Probe />)`), and a test that mocks a module
-   on the way does not. Such reach is unknown and never `exposed`. These
-   entries do not count toward the fan-in limit and are not offered as calls
-   to add. At most 32 are kept per owner.
+   on the way does not.
+   **Components that use a component (2026-12-25, #21359).** In a file that
+   can hold JSX or imports React, an export whose code uses a capitalized
+   import by name (`memo(Base)`, a class component that renders `<Leaf />`)
+   is a closure entry of a function owner the import leads to, and the chain
+   continues through the modules that import that export.
+   Entries of these two kinds are read only when no test reaches the owner by
+   a call or through another entry. Their reach is unknown and never
+   `exposed`. They do not count toward the fan-in limit, at most 32 of them
+   are kept per owner, and the advice does not offer them as calls to add.
    **Closure continuation (#13592).** The same-module graph also records
    closure edges: a reference to another top-level declaration that is not a
    recorded bare call, read from the AST of the declaration's code (a

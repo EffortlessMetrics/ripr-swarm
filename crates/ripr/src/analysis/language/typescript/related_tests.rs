@@ -570,6 +570,9 @@ impl ReExportIndex {
             /// The chain passed a same-module closure edge (#13592), so it
             /// takes the closure bound and its entries read unknown.
             closure: bool,
+            /// The chain passed an export that only uses a component by name
+            /// (#21317): `memo(Panel)`, or a class component that renders it.
+            component_use: bool,
         }
         let owner_module = normalized_module_path(&owner.file);
         let skeleton = owner_skeleton(owner);
@@ -584,6 +587,7 @@ impl ReExportIndex {
                 via: BTreeSet::new(),
                 names: BTreeSet::from([owner.name.clone()]),
                 closure: false,
+                component_use: false,
             });
         }
         // The owner's own exported wrappers are importable too: a caller of
@@ -606,10 +610,11 @@ impl ReExportIndex {
                 via: BTreeSet::new(),
                 names: BTreeSet::from([owner.name.clone(), entry.name.clone()]),
                 closure: entry.closure || component,
+                component_use: false,
             });
         }
         let mut best = std::collections::BTreeMap::<_, TypeScriptModuleEntry>::new();
-        let mut test_file_entries = 0usize;
+        let mut fallback_entries = 0usize;
         while let Some(frame) = frontier.pop_front() {
             let target_module = normalized_module_path(&frame.stand_in.file);
             let mut imported_names: BTreeSet<&str> = BTreeSet::from([frame.stand_in.name.as_str()]);
@@ -630,12 +635,21 @@ impl ReExportIndex {
                 // A component a test file declares may use the owner's class
                 // component or call the owner (#21317).
                 let in_test_file = call.receiver == Some(TypeScriptImportReceiver::TestFile);
-                if !in_test_file
-                    && component != (call.receiver == Some(TypeScriptImportReceiver::Component))
-                {
+                let uses_component = call.receiver == Some(TypeScriptImportReceiver::Component);
+                if component && !in_test_file && !uses_component {
                     continue;
                 }
-                let receiver = call.receiver.clone().filter(|_| !component || in_test_file);
+                // Both kinds are read only when no test reaches the owner by
+                // a call (`TypeScriptModuleEntry::is_fallback`).
+                let component_use = !component && (uses_component || frame.component_use);
+                let receiver = if in_test_file {
+                    Some(TypeScriptImportReceiver::TestFile)
+                } else if component || (component_use && call.receiver.is_none()) {
+                    component_use.then_some(TypeScriptImportReceiver::Component)
+                } else {
+                    call.receiver.clone()
+                };
+                let fallback = in_test_file || component_use;
                 // Same-module reach is the owner module's own entry graph.
                 if normalized_module_path(file) == target_module {
                     continue;
@@ -655,7 +669,7 @@ impl ReExportIndex {
                     // it never collides with another class's member or a
                     // function export of the same name (#17560).
                     let key = (normalized_module_path(file), exported.display_name());
-                    let bound = if frame.closure || in_test_file {
+                    let bound = if frame.closure || fallback {
                         MODULE_CLOSURE_MAX_HOPS
                     } else {
                         MODULE_ENTRY_MAX_HOPS
@@ -672,11 +686,11 @@ impl ReExportIndex {
                     }) {
                         continue;
                     }
-                    // Test files never count toward the fan-in limit: past it
+                    // A fallback never counts toward the fan-in limit: past it
                     // the callers in product code would be dropped.
-                    if in_test_file
+                    if fallback
                         && !best.contains_key(&key)
-                        && test_file_entries == MAX_CROSS_MODULE_ENTRIES
+                        && fallback_entries == MAX_CROSS_MODULE_ENTRIES
                     {
                         continue;
                     }
@@ -709,14 +723,14 @@ impl ReExportIndex {
                             via_modules: via.iter().cloned().collect(),
                             chain_names: names.iter().cloned().collect(),
                         }),
-                        closure: frame.closure || in_test_file,
+                        closure: frame.closure || fallback,
                         commonjs_whole: false,
                         exported_class: exported.exported_class.clone(),
                     };
-                    if best.insert(key, entry.clone()).is_none() && in_test_file {
-                        test_file_entries += 1;
+                    if best.insert(key, entry.clone()).is_none() && fallback {
+                        fallback_entries += 1;
                     }
-                    if best.len() - test_file_entries > MAX_CROSS_MODULE_ENTRIES {
+                    if best.len() - fallback_entries > MAX_CROSS_MODULE_ENTRIES {
                         return CrossModuleEntries {
                             entries: Vec::new(),
                             over_fan_in_limit: true,
@@ -730,13 +744,16 @@ impl ReExportIndex {
                     frontier.push_back(Frame {
                         // Only a plain export can be imported by the next module.
                         stand_in: match &receiver {
-                            None => module_entry_owner(&skeleton, &entry),
+                            None | Some(TypeScriptImportReceiver::Component) => {
+                                module_entry_owner(&skeleton, &entry)
+                            }
                             Some(_) => continue,
                         },
                         hops: total,
                         via,
                         names,
-                        closure: frame.closure,
+                        closure: frame.closure || fallback,
+                        component_use,
                     });
                 }
             }
@@ -3478,14 +3495,15 @@ pub(crate) fn related_test_candidates<'a>(
     }
     // Same-module entry reach is admitted only when no test calls the owner
     // itself, so a direct relation's oracle alone decides exposure. A component
-    // of the test file (#21317) is read only when no test calls product code
-    // that leads to the owner, which is nearer evidence.
-    for in_test_file in [false, true] {
+    // of the test file, or an export that uses the owner's component by name
+    // (#21317), is read only when no test calls product code that leads to the
+    // owner, which is nearer evidence.
+    for fallback in [false, true] {
         if !candidates.is_empty()
             || !owner
                 .module_entries
                 .iter()
-                .any(|entry| entry.in_test_file() == in_test_file)
+                .any(|entry| entry.is_fallback() == fallback)
         {
             continue;
         }
@@ -3497,7 +3515,7 @@ pub(crate) fn related_test_candidates<'a>(
         let mut entries_by_test: std::collections::BTreeMap<u32, Vec<usize>> =
             std::collections::BTreeMap::new();
         for (position, stand_in) in stand_ins.iter().enumerate() {
-            if owner.module_entries[position].in_test_file() != in_test_file {
+            if owner.module_entries[position].is_fallback() != fallback {
                 continue;
             }
             for index in relation_index.candidate_indices(stand_in, all_tests.len()) {

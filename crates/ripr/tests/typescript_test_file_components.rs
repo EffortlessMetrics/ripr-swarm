@@ -1,6 +1,7 @@
 //! RIPR-SPEC-0243 / #21317: a hook or composable that only a component of the
 //! test file runs relates to the tests that name the component. Every row is
-//! driven through the built binary.
+//! driven through the built binary. #21359: the same holds for a component that
+//! uses the changed code's component by name in another file.
 
 #![cfg(feature = "lang-typescript")]
 
@@ -243,5 +244,104 @@ it('returns the label', () => {
         "{alone}"
     );
     assert_eq!(summary(&alone), summary(&both));
+    Ok(())
+}
+
+const LEAF: &str = "import { useLabel } from './use'
+const Leaf = () => <p>{useLabel('a').text}</p>
+export default Leaf
+";
+
+const WHOLE: &str = "import React from 'react'
+import Parent from './Parent'
+const Base = () => <main><Parent /></main>
+export const Whole = React.memo(Base)
+";
+
+const CLASS_PARENT: &str = "import React from 'react'
+import Leaf from './Leaf'
+class Parent extends React.Component { render() { return <Leaf /> } }
+export default Parent
+";
+
+/// The finding when a test renders `rendered` from `module`, with `parent` as
+/// the component between `Leaf` and `Whole`.
+fn rendered(parent: &str, module: &str, import: &str, rendered: &str) -> Result<Value, String> {
+    let test = format!(
+        "import {{ render }} from '@testing-library/react'\nimport {{ expect, it }} from 'vitest'\nimport {import} from '../src/{module}'\n\nit('shows the label', () => {{\n  const {{ container }} = render(<{rendered} />)\n  expect(container.textContent).toBe('a!')\n}})\n"
+    );
+    let report = edited(&[
+        ("src/Leaf.tsx", LEAF),
+        ("src/Parent.tsx", parent),
+        ("src/Whole.tsx", WHOLE),
+        ("test/a.test.tsx", &test),
+    ])?;
+    Ok(report["findings"][0].clone())
+}
+
+#[test]
+fn a_component_built_from_the_parent_relates() -> Result<(), String> {
+    let function_parent =
+        "import Leaf from './Leaf'\nconst Parent = () => <Leaf />\nexport default Parent\n";
+    for (case, parent, module, import, name) in [
+        (
+            "a class component",
+            CLASS_PARENT,
+            "Parent",
+            "Parent",
+            "Parent",
+        ),
+        (
+            "memo above a class",
+            CLASS_PARENT,
+            "Whole",
+            "{ Whole }",
+            "Whole",
+        ),
+        (
+            "memo above a function",
+            function_parent,
+            "Whole",
+            "{ Whole }",
+            "Whole",
+        ),
+    ] {
+        let finding = rendered(parent, module, import, name)?;
+        assert_eq!(
+            finding["classification"], "static_unknown",
+            "{case}: {finding}"
+        );
+        let missing = finding["missing"].to_string();
+        assert!(
+            missing.contains(&format!("a rendered component (`{name}`)")),
+            "{case}: {missing}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_component_that_does_not_use_the_parent_stays_unlinked() -> Result<(), String> {
+    let unrelated = "import React from 'react'
+import Leaf from './Leaf'
+export const Other = () => <Leaf />
+class Parent extends React.Component { render() { return <p>a!</p> } }
+export default Parent
+";
+    let shadowed = "import React from 'react'
+import Leaf from './Leaf'
+class Parent extends React.Component { render() { const Leaf = () => <p>a!</p>; return <Leaf /> } }
+export default Parent
+";
+    for (case, parent) in [
+        ("another export uses it", unrelated),
+        ("a local of the name", shadowed),
+    ] {
+        let finding = rendered(parent, "Whole", "{ Whole }", "Whole")?;
+        assert_eq!(
+            finding["classification"], "no_static_path",
+            "{case}: {finding}"
+        );
+    }
     Ok(())
 }
