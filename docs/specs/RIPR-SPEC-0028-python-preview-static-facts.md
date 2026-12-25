@@ -1786,7 +1786,22 @@ default sources and the `/` and `*` markers must be equal. A decorator other
 than `abstractmethod`, `classmethod`, `final`, `override`, `property` or
 `staticmethod` keeps the probe, because it may read the annotations at run time
 (`@app.get`, `@validate_call`). A body statement on the header's last line
-keeps that line analyzable.
+keeps that line analyzable. An `@overload` stub of the same name does not
+count as a second definition.
+
+An `@overload` stub gets no probe on either side, on any of its lines (#21212):
+the implementation rebinds the name, so the stub never runs. `overload` must be
+imported from `typing` or `typing_extensions`, any other decorator must be
+`abstractmethod`, `classmethod` or `staticmethod`, the body must hold only
+constants (`...`, a docstring) or `pass`, every default must be a constant or a
+name, and an implementation of the same name must follow in the same block.
+
+A changed file under the `benchmark_dir` of an `asv.conf.json` (or `.jsonc`) in
+one of its parent directories is benchmark code (#21212): it gets no probe and
+is counted and named with changed test files. `benchmark_dir` defaults to
+`benchmarks`. A `benchmarks` directory with no such configuration, a
+configuration that does not parse, and a directory that is the configuration's
+own or leaves it stay production code.
 
 When the adapter cannot classify, it emits one of the `static_limit_kind`
 values defined in RIPR-SPEC-0026:

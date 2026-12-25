@@ -29,6 +29,7 @@ mod admission;
 #[cfg(test)]
 mod assertion_helper_tests;
 mod assertion_selection;
+mod asv_benchmarks;
 mod blueprint_prefix;
 mod bounded_read;
 mod dead_code;
@@ -401,6 +402,7 @@ mod module_parse;
 mod nested_result;
 mod no_behavior;
 mod oracles;
+mod overload_stubs;
 mod owner_exact;
 mod owner_method_result;
 mod owner_reentry;
@@ -2622,6 +2624,7 @@ impl PythonAdapter {
         // file changed (production, absent, or excluded/generated before this
         // loop). Only an all-test change is named as evidence only.
         let mut evidence_only_files: Vec<String> = Vec::new();
+        let mut benchmark_files: usize = 0;
         let mut any_non_evidence_file = python_changed_files.len()
             < changed_files
                 .iter()
@@ -2638,7 +2641,10 @@ impl PythonAdapter {
                 .sources
                 .get(&changed.path)
                 .and_then(|source| PythonIdentityContext::new(source));
-            if is_test_file(&changed.path) {
+            let benchmark = !is_test_file(&changed.path)
+                && asv_benchmarks::is_declared_benchmark(&options.root, &changed.path);
+            if benchmark || is_test_file(&changed.path) {
+                benchmark_files += usize::from(benchmark);
                 evidence_only_files.push(changed.path.to_string_lossy().replace('\\', "/"));
                 continue;
             }
@@ -2708,6 +2714,18 @@ impl PythonAdapter {
                 );
             new_export_ranges.extend(new_header_ranges);
             old_export_ranges.extend(old_header_ranges);
+            // And so is an `@overload` stub, which never runs (#21212).
+            new_export_ranges.extend(overload_stubs::overload_stub_lines(
+                &changed.path,
+                workspace_read
+                    .sources
+                    .get(&changed.path)
+                    .map(String::as_str),
+            ));
+            old_export_ranges.extend(overload_stubs::overload_stub_lines(
+                &changed.path,
+                old_source.as_deref(),
+            ));
             let (new_export_ranges, old_export_ranges) = (new_export_ranges, old_export_ranges);
             let new_docstring_ranges = [new_docstring_ranges, &new_export_ranges].concat();
             let new_docstring_ranges = new_docstring_ranges.as_slice();
@@ -3108,12 +3126,22 @@ impl PythonAdapter {
         );
         teardown::free_in_background(facts);
         if !any_non_evidence_file {
-            let kinds = [format!("test: {}", evidence_only_files.len())];
+            let tests = evidence_only_files.len() - benchmark_files;
+            let kinds: Vec<String> = [("test", tests), ("benchmark", benchmark_files)]
+                .iter()
+                .filter(|(_, count)| *count > 0)
+                .map(|(kind, count)| format!("{kind}: {count}"))
+                .collect();
+            let (every_file_is, files_are) = if benchmark_files == 0 {
+                ("is a test file", "are test files")
+            } else {
+                ("is a test or benchmark file", "are test or benchmark files")
+            };
             limitations.extend(crate::analysis::evidence_only::evidence_only_limitation(
                 &crate::analysis::evidence_only::EvidenceOnlyWording {
                     language: "Python",
-                    every_file_is: "is a test file",
-                    files_are: "are test files",
+                    every_file_is,
+                    files_are,
                 },
                 &evidence_only_files,
                 &kinds,

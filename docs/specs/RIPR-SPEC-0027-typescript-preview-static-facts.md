@@ -495,7 +495,14 @@ declaration found in the parsed syntax tree (`declare function`,
 any line of a `.d.ts`/`.d.mts`/`.d.cts` declaration file: these are type-only
 and erased at compile time. Declaration files still count as changed files.
 `declare` used as a runtime identifier, or at the start of a template-literal
-line, is still probed. An unrecognised line keeps the non-specific predicate
+line, is still probed. The added lines of a signature without a body in a
+TypeScript file produce no probe either (#21212): an overload, an abstract
+method or property, or a `declare` field. They are found in the syntax tree of
+the whole file. A member with a decorator or a computed key, a line that also
+holds other code, and a line whose removed counterpart is neither such a
+signature nor a function header keep their probe. A plain field without an
+initializer stays probed, since it is defined on the instance.
+An unrecognised line keeps the non-specific predicate
 fallback and is never classified `exposed`. The fallback is an analysis
 choice, not a claim that a condition changed: when the unrecognised line is a
 plain single-name `const`/`let`/`var` declaration (with at most a simple type

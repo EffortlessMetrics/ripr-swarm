@@ -22,6 +22,7 @@
 //! acts on an annotation at run time.
 
 use super::no_behavior::{DefSignatureSkeleton, signature_skeleton};
+use super::overload_stubs::overload_stub_lines;
 use super::source_facts::parse_module_result;
 use super::source_utils::SourceText;
 use rustpython_parser::ast::{ExceptHandler, Expr, Mod, Ranged, Stmt};
@@ -74,6 +75,7 @@ fn headers(file: &Path, source: &str) -> Option<BTreeMap<String, Option<Header>>
     };
     let mut found = Headers {
         source,
+        stubs: overload_stub_lines(file, Some(source)),
         text: SourceText::new(source),
         by_name: BTreeMap::new(),
     };
@@ -83,6 +85,8 @@ fn headers(file: &Path, source: &str) -> Option<BTreeMap<String, Option<Header>>
 
 struct Headers<'a> {
     source: &'a str,
+    /// `@overload` stubs, which share the name of their implementation.
+    stubs: Vec<RangeInclusive<usize>>,
     text: SourceText<'a>,
     by_name: BTreeMap<String, Option<Header>>,
 }
@@ -134,6 +138,10 @@ impl Headers<'_> {
         decorators: &[Expr],
         body: &[Stmt],
     ) {
+        let line = self.text.line_for_offset(start);
+        if self.stubs.iter().any(|stub| stub.contains(&line)) {
+            return;
+        }
         let header = self
             .header_lines(start, decorators, body)
             .map(|(lines, text)| Header {
