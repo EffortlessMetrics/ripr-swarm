@@ -1617,7 +1617,7 @@ pub(crate) fn node_test_extension_blocks_verify(
 /// must not become a copy-paste code-execution vector. A non-Windows host
 /// single-quotes it. A Windows host double-quotes it, because cmd.exe passes
 /// `'` through to the runner (#20657), and names no command for a path
-/// holding `$`, a backtick or `%`.
+/// holding `$`, a backtick, `%` or a typographic double quote.
 fn package_relative_file_arg(
     discovery: &PackageDiscovery,
     test_file: &Path,
