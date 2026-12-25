@@ -1774,3 +1774,113 @@ fn suppression_health_reads_a_function_selector_and_reports_a_malformed_one() ->
     }
     Ok(())
 }
+
+/// #21182: a root inside the Cargo package (`src`, by `--root` or by running
+/// there) used to read the changed `src/lib.rs` as a loose `lib.rs`, consider
+/// no production file and let `gate check` report `pass` (exit 0) for the
+/// change the package root blocks. The control proves the fixture blocks.
+#[test]
+fn gate_check_from_inside_the_package_fails_closed_instead_of_passing() -> Result<(), String> {
+    let fixture = build_changed_repo("subdir-root")?;
+    let root = &fixture.0;
+
+    let control = run_ripr(root, &["gate", "check", "--base", "HEAD~1"])?;
+    if control.status.code() != Some(3) {
+        return Err(diagnose("control gate check at the package root", &control));
+    }
+
+    let src = root.join("src");
+    for (label, cwd, args) in [
+        (
+            "run from src",
+            src.as_path(),
+            vec!["gate", "check", "--base", "HEAD~1"],
+        ),
+        (
+            "--root src",
+            root.as_path(),
+            vec!["gate", "check", "--root", "src", "--base", "HEAD~1"],
+        ),
+    ] {
+        let output = run_ripr(cwd, &args)?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if output.status.code() != Some(2) {
+            return Err(diagnose(label, &output));
+        }
+        if !stderr.contains("has no Cargo.toml") || !stderr.contains("re-run with `--root ") {
+            return Err(format!(
+                "{label}: the refusal must name the cause and the root to use: {stderr}"
+            ));
+        }
+        let decision = read_json(&src.join(GATE_JSON))?;
+        if decision["status"] != "config_error" {
+            return Err(format!("{label}: decision is not config_error: {decision}"));
+        }
+        if src.join(COMMENTS_JSON).exists() {
+            return Err(format!("{label}: a refused run left a guidance document"));
+        }
+        std::fs::remove_dir_all(src.join("target"))
+            .map_err(|error| format!("{label}: clear src/target: {error}"))?;
+    }
+    Ok(())
+}
+
+/// #21182: `review-comments` is the producer the gate reads, so the two-step
+/// route (`review-comments`, then `gate evaluate`) is refused at the same
+/// place and writes no guidance a later `gate evaluate` could pass on.
+#[test]
+fn review_comments_from_inside_the_package_writes_no_guidance() -> Result<(), String> {
+    let fixture = build_changed_repo("subdir-review")?;
+    let src = fixture.0.join("src");
+    let output = run_ripr(
+        &src,
+        &["review-comments", "--base", "HEAD~1", "--head", "HEAD"],
+    )?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if output.status.success() || !stderr.contains("sits inside the Cargo package") {
+        return Err(diagnose("review-comments from src", &output));
+    }
+    if src.join(COMMENTS_JSON).exists() {
+        return Err("a refused review-comments run wrote guidance".to_string());
+    }
+    Ok(())
+}
+
+/// #21182 control: a directory with no Cargo.toml above it inside the
+/// repository (a repository of loose or non-Rust files) is not refused; the
+/// refusal is only for a root that hides the changed files' own package.
+#[test]
+fn review_comments_root_without_an_enclosing_package_is_not_refused() -> Result<(), String> {
+    let root = unique_root("no-package")?;
+    std::fs::create_dir_all(root.join("src"))
+        .map_err(|error| format!("create {}: {error}", root.display()))?;
+    let fixture = Fixture(root);
+    let root = &fixture.0;
+    std::fs::write(
+        root.join("src/loose.rs"),
+        "pub fn one() -> u8 {\n    1\n}\n",
+    )
+    .map_err(|error| format!("write loose.rs: {error}"))?;
+    fixture_git_ok(root, &["init"]).map_err(|error| format!("fixture git init: {error}"))?;
+    fixture_git_ok(root, &["add", "-A"]).map_err(|error| format!("fixture git add: {error}"))?;
+    commit_fixture(root, "base")?;
+    std::fs::write(
+        root.join("src/loose.rs"),
+        "pub fn one() -> u8 {\n    2\n}\n",
+    )
+    .map_err(|error| format!("write loose.rs: {error}"))?;
+    fixture_git_ok(root, &["add", "-A"]).map_err(|error| format!("fixture git add: {error}"))?;
+    commit_fixture(root, "edit")?;
+    let output = run_ripr(
+        &root.join("src"),
+        &["review-comments", "--base", "HEAD~1", "--head", "HEAD"],
+    )?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stderr.contains("sits inside the Cargo package") {
+        return Err(diagnose(
+            "review-comments in a repository with no package",
+            &output,
+        ));
+    }
+    Ok(())
+}

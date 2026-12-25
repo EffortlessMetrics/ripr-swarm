@@ -882,6 +882,31 @@ fn review_comments_with_admission(
     // The annotation working set contains added lines only. A removal or a
     // pure rename still needs a language disclosure in the human report.
     let parsed = analysis::parse_unified_diff_with_metadata(&diff_text);
+    // #21182: a root inside a Cargo package (`repo/src`, or a run from there)
+    // sees the changed Rust files as loose files no package owns. No
+    // production file is considered, so the guidance would be empty and a
+    // gate over it would read `pass` for a change that blocks from the
+    // package root. Refuse instead of writing that guidance.
+    let rust_changed = parsed
+        .changed_files
+        .iter()
+        .map(|file| &file.path)
+        .chain(&parsed.deleted_paths)
+        .any(|path| path.extension().is_some_and(|extension| extension == "rs"));
+    if rust_changed && let Some(package) = super::check::enclosing_cargo_package_above(&input.root)
+    {
+        let package = crate::output::path::human_path(&package);
+        return Err(record_review_comments_error(
+            &mut receipt,
+            &receipt_path,
+            "diff_discovery",
+            format!(
+                "review-comments root {} has no Cargo.toml, but it sits inside the Cargo package at {package}, so the changed Rust files would not be read as that package's code and the guidance would be empty: re-run with `--root {package}`, or from that directory",
+                crate::output::path::human_path(&input.root)
+            ),
+        )
+        .into());
+    }
     let python_changed = parsed
         .changed_files
         .iter()

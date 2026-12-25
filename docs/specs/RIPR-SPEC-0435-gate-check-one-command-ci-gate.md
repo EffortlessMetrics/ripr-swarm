@@ -52,6 +52,17 @@ before evaluating, because an errored run never feeds the gate. A guidance docum
 incomplete, partial, bounded or refused producer run is a config_error through
 the gate's existing checks.
 
+A root inside the changed files' own Cargo package is refused (#21182). When
+the diff changes a Rust file, the root (`--root <dir>`, or the invoking
+directory) holds no `Cargo.toml`, and a directory above it, up to the Git top
+level, does, review-comments stops before analysis and names that directory as
+the `--root` to use. Such a root reads `src/price.rs` as a loose `price.rs`
+that no package owns, so the guidance would be empty and the gate would read
+`pass` for a change the package root blocks. Gate check then exits `2` with a
+config_error report, like any other producer failure. A root that holds its
+own `Cargo.toml`, a root that is its own Git top level, and a root with no
+package above it are not refused.
+
 All arguments are validated before analysis starts, including that the
 guidance JSON, its `.md` companion and the two gate reports are four distinct
 files (a guidance path ending in `.md` is refused). `--pr-guidance`,
@@ -81,6 +92,11 @@ same as for `gate evaluate`. `--timeout-ms` and `--suppression-policy` (#13895) 
   boundary-discriminating test passes.
 - A plan test pins that `--suppression-policy` goes only to the
   review-comments argv and that a bare flag is a usage error (#13895).
+- An end-to-end test runs gate check from `src` and with `--root src` on a
+  fixture that blocks at the package root, and asserts exit `2`, a
+  config_error report naming the root to use, and no guidance document; a
+  second test asserts the same refusal for `review-comments`, and a control
+  asserts a repository with no package is not refused (#21182).
 - Command metadata binds `cmd:gate.check` to the gate exit contract.
 
 ## Known Limits

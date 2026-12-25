@@ -102,6 +102,32 @@ pub(super) fn resolve_workspace_root(start: &Path) -> Result<Option<PathBuf>, St
     Ok(None)
 }
 
+/// The Cargo package directory that encloses `root` when `root` itself holds
+/// no `Cargo.toml` (#21182). A root such as `repo/src` reads a changed
+/// `src/price.rs` as the loose file `price.rs`: no package owns it, no
+/// production file is considered, and a diff-scoped report over it is empty.
+/// The walk stops at the Git top level, like implicit root resolution, so a
+/// manifest outside the repository is never named. `None` when the root is
+/// its own package or repository, or when nothing above it is a package.
+pub(super) fn enclosing_cargo_package_above(root: &Path) -> Option<PathBuf> {
+    let start = std::fs::canonicalize(root).ok()?;
+    if start.join("Cargo.toml").is_file() {
+        return None;
+    }
+    for dir in start.ancestors() {
+        if dir != start && dir.join("Cargo.toml").is_file() {
+            return Some(dir.to_path_buf());
+        }
+        match implicit_git_boundary(dir) {
+            Ok(Some(WorkTreeRootProbe::InsideWorkTree) | None) => {}
+            Ok(Some(WorkTreeRootProbe::Root | WorkTreeRootProbe::Unverified)) | Err(_) => {
+                return None;
+            }
+        }
+    }
+    None
+}
+
 fn implicit_git_boundary(dir: &Path) -> Result<Option<WorkTreeRootProbe>, String> {
     let marker = dir.join(".git");
     if std::fs::symlink_metadata(&marker).is_err() {

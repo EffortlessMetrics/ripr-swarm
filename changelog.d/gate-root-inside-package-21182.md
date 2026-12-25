@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Gate: `ripr gate check` and `ripr review-comments` run from a directory inside the package (`cd src`), or with `--root` pointing at one, no longer read a changed Rust file as code no package owns and report `pass` (exit 0) for a change that blocks from the package root. The run now stops with the directory to pass as `--root`, and `gate check` exits 2 with a `config_error` decision (#21182).
