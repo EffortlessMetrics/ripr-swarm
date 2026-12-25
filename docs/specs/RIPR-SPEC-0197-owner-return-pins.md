@@ -533,11 +533,42 @@ wrong credits.
    loop as a call in a statement before the assertion does, and a panic
    there fails the test. An alias of a process exit in a row is not
    recognised, as in a `let` initializer. Repeat arrays (`[r; n]`, whose
-   count may be zero), `vec![..]`, ranges, method chains and any other
+   count may be zero), `vec![..]`, method chains and any other
    iterable may be empty or hide their length and stay
    refused. A `break` or `continue` anywhere in the loop before the
-   assertion refuses it, as for `loop`. This admits the assertion's
+   assertion refuses it, as for `loop`.
+   Non-empty literal ranges (#17829): the loop's iterable may also be a
+   range written as two integer literals that holds at least one value,
+   `a..b` with `a < b` or `a..=b` with `a <= b` (`for base in 1..36`).
+   A bound may carry one leading `-` and a type suffix, and the whole range
+   one pair of parentheses. The range operators on integer literals always
+   build the core range types, so no item in scope changes the iteration.
+   An empty or reversed range (`0..0`, `5..3`), a missing bound, a bound
+   that is a name, a constant, a call or any other expression, a `char` or
+   float bound, an attribute on the loop or the range, and a range adapter
+   (`(0..n).rev()`, `.step_by(..)`) stay refused. The loop's names are
+   never constant rows: ripr does not enumerate the range, so an expected
+   operand naming the loop variable or a `let` in the body is refused as
+   for rows that are not constant. For the same reason such a name confirms
+   nothing by its spelling: with `let ages = vec![40; n];` inside
+   `for n in 1..10`, the test's `ages` is not the `ages` of a changed
+   `ages.iter()..` in the owner, so a changed-expression word equal to a name
+   bound by the loop or inside its body is left out of the token match for
+   that test. This admits the assertion's
    execution only; every other rule still applies to it.
+   An operand varies when it reads the loop variable, a name the body binds
+   from it, a `mut` local that outlives an iteration, or one written beside
+   such a name. The owner pin admits a varying operand only for an
+   `assert_eq!` on one direct owner call whose arguments fold from the loop
+   variables, and only when at some value of the ranges the owner folds to
+   different results before and after its one changed line. So
+   `for x in 0..2 { assert_eq!(half(x), 0) }` pins nothing for `x / 2` to
+   `x / 3`, and `for x in 4..5 { assert_eq!(half(x), 1) }` does. An unread
+   argument, a rebound loop variable, or a `break`, `continue`, `return` or
+   `?` in the body gives no value. No shared name confirms a varying operand,
+   and no other route confirms it except for a deleted call, which is noticed
+   whatever value it would have written. A helper called with a varying
+   argument lends no input.
    Literal-row honesty (#19523): a nested block (a `for` row body, an `if` arm,
    an inner block) refuses every invocation it encloses when it declares an
    item able to rebind the invoked callee: a glob `use`, or a `use`, `fn`,
@@ -5901,6 +5932,13 @@ Two readings close them. Both only downgrade.
   not depend on what the changed text is, so it also covers a `return_value`
   change whose `before` text condition 1 cannot place.
 
+The second reading also takes a path-qualified call (`app::cut(100)`, plain
+identifier segments only), which read `exposed` where the imported `cut(100)`
+read `weakly_exposed` (#20204): `if true` changed to `if price >= 100` under
+`assert_eq!(app::cut(100), 1)` passes on both versions. The path itself is not
+resolved, so such a call is only read as agreeing. One at which the versions
+differ is left unread and grants nothing.
+
 A one-line owner (`fn double(&self) -> u64 { self.base * 3 }`) changes its
 own first line, so the second reading has no established base side for it;
 the first still reads a `return_value` probe there. An equivalent rewrite
@@ -6151,6 +6189,47 @@ constant tail, which the same diff may also have changed; that change has
 its own probe. A deleted guard whose remaining tail returns a different constant
 (`vec![9]`) keeps its credit. The fixture is
 `fixtures/rust_deleted_guard_same_value`.
+
+### An undeclared `src/` file is no possible owner (#18314)
+
+A `.rs` file under a crate's `src/` that no `mod` declaration or `#[path]`
+attribute mounts, and that is not a Cargo target root (a recognized or
+manifest-declared root, `src/bin/*`, `build.rs`, an example, bench or test),
+is compiled into no crate. Its execution context is just itself, so
+`TargetRoots::roots` answers no placement. The two scans that read "no
+placement" as "may be compiled into any crate" (`may_belong`, which feeds the
+macro-hiding and root-rebinding scans, and the library export summary of
+`library_may_export_other`) now skip such a file, so a stray or empty file
+no longer withholds a cross-crate type-path pin's credit.
+
+The skip fails closed. Every case below keeps the file a possible owner:
+placement disabled for the workspace (an unresolved or dynamic `include!`,
+a `#[path]` the index cannot resolve, a lexical-fallback file, an unindexed
+member that may mount it), a file an unindexed member mounts, an `include!`
+fragment or parent, any `include!` the include pass could not place (one
+nested in an inline module or fn body), any parsed `mod name;` or literal
+`#[path]` whose child file the index does not hold (a module under a directory
+discovery skips, such as `node_modules`, or a symlink, that may mount
+further files), and any file in the
+workspace holding an inner
+`#![path]`, a `cfg_attr(.., path = ..)`, or a `mod name;` the module index
+did not parse (the file holds more lexical `mod name;` than parsed module
+declarations, as inside a `cfg_if!`, an external `items!` or a `macro_rules!`
+body; a workspace-wide fallback, not per file). A file a `mod`, a `#[path]` or a nested
+`mod a { mod b; }` mounts has a module edge and keeps its root, so a mounted
+file that declares the owner's name still withholds credit. Tests:
+`crates/ripr/tests/orphan_src_file_owner_pin.rs`.
+
+Known limit: a macro that mounts files without spelling `mod name;` in the
+source ripr reads (an external `x::mods!(zz)`, or a directory-mounting proc
+macro such as `automod::dir!`) is not detected, so a file it mounts reads as
+an orphan. A nested inline `mod a { mod b; }` anywhere in the workspace
+counts as an unparsed lexical `mod name;` and turns the skip off for the
+whole workspace, as does any `mod name;` whose file does not exist (a
+platform-gated module missing from this checkout): a recall loss, never a
+false credit. A file whose nearest package manifest does not read or parse
+also stays a possible owner, since its `[lib] path` and target entries are
+unknown.
 
 ## Through a same-file integer helper (#19142)
 
