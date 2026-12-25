@@ -590,10 +590,17 @@ fn run_blocks(source: &str) -> Vec<String> {
 /// Steps added by a PR that are absent from the retained predecessor, allowed
 /// only as an exact (job, whole run block) match so any other added or altered
 /// step still fails the per-job equality below.
-const PR_OWNED_STEPS: &[(&str, &str)] = &[(
-    "release-proof",
-    "cargo test -p xtask --features perl-identity reports::sarif::identity_tests",
-)];
+const PR_OWNED_STEPS: &[(&str, &str)] = &[
+    (
+        "release-proof",
+        "cargo test -p xtask --features perl-identity reports::sarif::identity_tests",
+    ),
+    // #20634: nextest runs no doctests, so the lane runs them in its own step.
+    (
+        "rust-only-features",
+        "cargo test -p ripr --locked --no-default-features --features lang-rust --no-fail-fast --doc",
+    ),
+];
 fn without_pr_owned_steps(job_name: &str, scripts: Vec<String>) -> Vec<String> {
     scripts
         .into_iter()
@@ -666,7 +673,7 @@ fn feature_command_action_and_manual_denominators_are_unchanged() -> TestResult 
             );
         } else {
             assert_eq!(
-                without_pr_owned_steps(name, run_blocks(payload_job(name))).iter().filter(|script| !script.contains("proptest_singleton/input/Cargo.toml") && !script.contains("owner_return_pin_json_real_literal/input/Cargo.toml")).map(|script| script.replace("  [ \"${CALLED:-false}\" != true ] || return 0\n", "").replace("cargo package -p ripr --no-verify\npackage_id=\"$(cargo pkgid -p ripr)\"\npackage_version=\"${package_id##*#}\"\ntest -n \"$package_version\"\n", "cargo package -p ripr --no-verify\npackage_version=\"$(cargo pkgid -p ripr | sed 's/.*#//')\"\n").replace("cargo +1.95.0 check --locked --workspace --all-targets", "cargo check --workspace --all-targets")).map(|script| if script.contains("unlocked-target") { "cargo publish -p ripr --dry-run".to_owned() } else { script }).collect::<Vec<_>>(),
+                without_pr_owned_steps(name, run_blocks(payload_job(name))).iter().filter(|script| !script.contains("proptest_singleton/input/Cargo.toml") && !script.contains("owner_return_pin_json_real_literal/input/Cargo.toml")).map(|script| script.replace("  [ \"${CALLED:-false}\" != true ] || return 0\n", "").replace("cargo package -p ripr --no-verify\npackage_id=\"$(cargo pkgid -p ripr)\"\npackage_version=\"${package_id##*#}\"\ntest -n \"$package_version\"\n", "cargo package -p ripr --no-verify\npackage_version=\"$(cargo pkgid -p ripr | sed 's/.*#//')\"\n").replace("cargo +1.95.0 check --locked --workspace --all-targets", "cargo check --workspace --all-targets").replace("cargo nextest run -p ripr --locked --no-default-features --features lang-rust --no-fail-fast --profile ci", "cargo test -p ripr --locked --no-default-features --features lang-rust --no-fail-fast")).map(|script| if script.contains("unlocked-target") { "cargo publish -p ripr --dry-run".to_owned() } else { script }).collect::<Vec<_>>(),
                 run_blocks(job(ORIGINAL, name)).iter().filter(|script| !script.contains("unlocked-target")).map(|script| script.replace(
                     "cargo package -p ripr --no-verify && tar xzf \"target/package/ripr-$(cargo pkgid -p ripr | sed 's/.*#//').crate\" -C \"$RUNNER_TEMP\"\ncd \"$RUNNER_TEMP/ripr-$(cargo pkgid -p ripr | sed 's/.*#//')\" && rm Cargo.lock && cargo generate-lockfile",
                     "cargo package -p ripr --no-verify\npackage_version=\"$(cargo pkgid -p ripr | sed 's/.*#//')\"\ntar xzf \"target/package/ripr-$package_version.crate\" -C \"$RUNNER_TEMP\"\ncd \"$RUNNER_TEMP/ripr-$package_version\"\nrm Cargo.lock\ncargo generate-lockfile"
@@ -733,9 +740,16 @@ fn feature_command_action_and_manual_denominators_are_unchanged() -> TestResult 
                 .ok_or("timeout missing")
                 .map(str::to_owned)
         };
+        // #20634: the Rust-only lane could not finish within the predecessor's
+        // 45 minutes (run 51703902944), so its one reviewed value is looser.
+        let expected = if *name == "rust-only-features" {
+            "60".to_owned()
+        } else {
+            timeout(job(ORIGINAL, name)).map_err(|e| e.to_string())?
+        };
         assert_eq!(
             timeout(child).map_err(|e| e.to_string())?,
-            timeout(job(ORIGINAL, name)).map_err(|e| e.to_string())?,
+            expected,
             "budget {name}"
         );
     }
@@ -833,7 +847,7 @@ fn literal_runtime_commands_propagate_native_failure() -> TestResult {
         early_host_checked,
         "early editor host was not failure-injected"
     );
-    assert_eq!(count, 14, "nonempty payload denominator");
+    assert_eq!(count, 15, "nonempty payload denominator");
     Ok(())
 }
 
