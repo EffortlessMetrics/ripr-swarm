@@ -64,6 +64,9 @@ mod check_work_budget;
 mod cli_value_contracts;
 #[path = "cli_smoke/closed_stderr.rs"]
 mod closed_stderr;
+#[cfg(feature = "lang-typescript")]
+#[path = "cli_smoke/committed_head_listing_budget.rs"]
+mod committed_head_listing_budget;
 #[path = "common/mod.rs"]
 mod common;
 #[cfg(all(target_os = "linux", feature = "lang-python", feature = "lang-rust"))]
