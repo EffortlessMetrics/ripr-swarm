@@ -38,7 +38,7 @@ Evidence
         Failure::Missing
     )?
   - observation yes: A related test observes a value or effect near the changed behavior
-  - discriminator weak: Complete propagation subject located; activation of the changed `?` exit is unestablished (propagation_boundary_activation_unestablished)
+  - discriminator weak: Discriminator unconfirmed: the related assertion's call leaves the changed function through an earlier return or another branch before this line runs, so the value it pins does not come from the changed line
   - local flow reaches error variant: value.ok_or(
         Failure::Missing
     )? (line 6)
@@ -50,7 +50,7 @@ Weakness
   - No exact error variant discriminator was detected
 
 Next step
-  Inspect existing tests for activation of the changed `?` exit and whether their oracle constrains that path; static activation is unestablished
+  The related test `observes_only_the_early_error` already asserts an exact value; the gap is not the assertion shape. Add a test input that executes the changed error arm and assert the exact variant or payload it produces
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/propagated_error_closing_early_path/input --diff <cwd>/fixtures/propagated_error_closing_early_path/diff.patch --mode fast probe:src_lib.rs:error_path:107ffe09

@@ -1107,6 +1107,13 @@ pub(in crate::analysis) struct ArmSelector {
     /// its own item of that name or glob-imports a module, since that
     /// `Kind::A` may be a test-side constant (#7620 review).
     uncased_inputs_trusted: bool,
+    /// Whether a test's input qualified by the scrutinee's bare type name
+    /// (`Kind::Beta`) names the owner's `Kind`. `in_workspace` clears it when
+    /// a related test file declares its own item of that name or renames an
+    /// import to it (`type Kind = Other;`, `struct Kind;`): an associated
+    /// `const Beta` there makes `Kind::Beta` a constant, whatever its case
+    /// (#20056).
+    qualified_inputs_trusted: bool,
     /// RIPR-SPEC-0229 (#6616): the value operand of each related test's admitted
     /// exact pattern pin, keyed by test file, test start line, test name,
     /// assertion line and assertion text.
@@ -1584,6 +1591,7 @@ impl ArmSelector {
             self_is_scrutinee_type,
             declared_variants: None,
             uncased_inputs_trusted: true,
+            qualified_inputs_trusted: true,
             binding,
             field_selector,
             arithmetic,
@@ -1693,6 +1701,9 @@ impl ArmSelector {
                     && test_file_may_rebind(&facts.source, type_name, &self.local_roots)
                 {
                     self.uncased_inputs_trusted = false;
+                    if test_file_names_type(&facts.source, type_name) {
+                        self.qualified_inputs_trusted = false;
+                    }
                 }
                 // #19663: the same rebinding distrust per tuple component
                 // type: a test file that may bind `Kind` itself (a struct
@@ -2664,6 +2675,15 @@ impl ArmSelector {
         if let Some(qualifier) = input_qualifier(input)
             && qualifier != "Self"
             && self.scrutinee_type.as_deref() != Some(qualifier)
+        {
+            return ArmSelection::Unknown;
+        }
+        // #20056: a test file that declares its own `Kind` (or renames an
+        // import to it) may give it a `const Beta`, so `Kind::Beta` there is
+        // a constant compared by value, not the owner's variant.
+        if !self.qualified_inputs_trusted
+            && input_qualifier(input)
+                .is_some_and(|qualifier| self.bare_scrutinee_type.as_deref() == Some(qualifier))
         {
             return ArmSelection::Unknown;
         }
@@ -3853,6 +3873,23 @@ fn declares_named_module(rest: &str) -> bool {
 /// variants. A test-side `struct Kind` with `const A` makes `Kind::A` a
 /// constant, which a pattern compares by value.
 fn test_file_may_rebind(source: &str, type_name: &str, local_roots: &[String]) -> bool {
+    test_file_names_type(source, type_name)
+        || flattened_use_paths(source).iter().any(|import| {
+            let segments = import.path.split("::").collect::<Vec<_>>();
+            match (&import.alias, segments.as_slice()) {
+                (None, [.., parent, "*"]) => {
+                    *parent != type_name
+                        && !(segments.len() == 2 && local_roots.iter().any(|root| root == parent))
+                }
+                _ => false,
+            }
+        })
+}
+
+/// Whether a test file declares an item named `type_name` or renames an
+/// import to it: the two ways it certainly has its own `Kind`, unlike a glob
+/// that only may bring one in.
+fn test_file_names_type(source: &str, type_name: &str) -> bool {
     let masked = mask_comments_and_strings(source);
     let declares = whole_word_offsets(&masked, type_name)
         .into_iter()
@@ -3869,17 +3906,9 @@ fn test_file_may_rebind(source: &str, type_name: &str, local_roots: &[String]) -
             })
         });
     declares
-        || flattened_use_paths(source).iter().any(|import| {
-            let segments = import.path.split("::").collect::<Vec<_>>();
-            match (&import.alias, segments.as_slice()) {
-                (Some(alias), _) => alias == type_name,
-                (None, [.., parent, "*"]) => {
-                    *parent != type_name
-                        && !(segments.len() == 2 && local_roots.iter().any(|root| root == parent))
-                }
-                _ => false,
-            }
-        })
+        || flattened_use_paths(source)
+            .iter()
+            .any(|import| import.alias.as_deref() == Some(type_name))
 }
 
 /// Whether `node` is a file-root `use super::*`, which brings in another
