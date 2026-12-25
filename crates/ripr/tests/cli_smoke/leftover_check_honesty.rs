@@ -348,7 +348,8 @@ fn a_last_commit_without_source_names_an_earlier_one_to_check()
     let root = unique_temp_workspace("check-earlier-source-commit");
     std::fs::create_dir_all(root.join("src"))?;
     init_git_fixture_repo(&root)?;
-    super::run_git(&root, &["checkout", "-B", "main"])?;
+    // Renamed, not added: a leftover `master` would be offered as the base.
+    super::run_git(&root, &["branch", "-M", "main"])?;
     std::fs::write(
         root.join("Cargo.toml"),
         "[package]\nname = \"sm\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
