@@ -118,7 +118,7 @@ const BODIES: &[&str] = &[
     "fn narrow_compare(a: u8) -> i32 { if a + 250 > 5 { 1 } else { 0 } }",
     "fn mixed_compare(a: u8, b: u32) -> u32 { if a + 1 > 5 { b } else { 0 } }",
     "fn commented(x: u32) -> u32 { /* } */ x + 1 // { \n }",
-    "fn text(x: u32) -> u32 { let _s = \"}{\"; x + 2 }",
+    "fn text(x: u32) -> u32 { let _s = ['}', '{']; x + 2 }",
     "fn none() -> u32 { 41 + 1 }",
     "fn pattern((a, b): (u32, u32)) -> u32 { a + b }",
     "fn bound(x @ 1..=9: u32) -> u32 { x }",

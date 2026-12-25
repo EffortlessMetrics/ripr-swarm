@@ -60,7 +60,7 @@ pub(in crate::analysis) use value_contradiction::{
     every_owner_call_separates, fold_owner_body_at, owner_change_visibility,
     owner_change_visibility_at_receiver, range_change_visibility, reached_tail_pin_operands,
     return_seam_tail_reached_by_call, returned_tuple_tail_reached_by_call, skipped_branch_change,
-    tuple_branch_reached,
+    tests_pass_on_both_versions, tuple_branch_reached,
 };
 
 pub(in crate::analysis) use value_contradiction::FoldHelpers;

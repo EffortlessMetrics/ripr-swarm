@@ -1455,6 +1455,18 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                             Some(index),
                         )
                     })
+                    .or_else(|| {
+                        // #21085: the whole test, run on both versions.
+                        let file = owner_file_source?;
+                        crate::analysis::test_grip_evidence::tests_pass_on_both_versions(
+                            owner,
+                            (before, &probe.expression),
+                            related_tests,
+                            file.source()?,
+                            file.changed_lines,
+                            index,
+                        )
+                    })
                 })
             {
                 // #8659: every related test fails to tell the changed

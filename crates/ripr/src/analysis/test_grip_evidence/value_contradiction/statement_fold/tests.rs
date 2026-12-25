@@ -86,6 +86,14 @@ fn a_run_returns_what_the_compiled_function_returns() {
         fn negative(a: i32, n: i32) -> i32 { let d = a - n; if d < 0 { return -d; } d }
         fn bits(a: i32, n: i32) -> i32 { let x = a << 2; (x | n) >> 1 & 13 }
         fn returned_early_in_an_operand(a: i32, n: i32) -> i32 { a + if n > 3 { return 1 } else { n } }
+        fn powered(n: i32) -> i32 { let m = n.pow(2); m }
+        fn narrowed(a: i32, n: i32) -> i32 { let m = (a * 30 - n * 40) as u8; m as i32 }
+        fn from_the_limit(n: i32) -> i32 { let m = i32::MAX; m - n }
+        fn taken_apart(a: i32, n: i32) -> i32 { let (x, y) = (n, a); x * 2 + y }
+        fn borrowed(n: i32) -> i32 { let m = &n; *m + 1 }
+        fn flipped(n: i32) -> i32 { let m = !n; m }
+        fn another_type(n: i32) -> i32 { let m: i64 = 3; if m > 2 { n } else { 0 } }
+        fn suffixed(n: i32) -> i32 { let m = 3u8; if m > 2 { n } else { 0 } }
         fn ends_in_a_return(a: i32) -> i32 { let b = a * 2; return b; }
     }
 }
@@ -96,22 +104,14 @@ fn a_shape_the_text_does_not_decide_gives_no_answer() {
         // The token fold reads this one.
         "fn f(n: i32) -> i32 { n + 1 }",
         "fn f(n: i32) -> i32 { let m = other(n); m }",
-        "fn f(n: i32) -> i32 { let m = n.pow(2); m }",
-        "fn f(n: i32) -> i32 { let m = n as i32; m }",
         "fn f(n: i32) -> i32 { if n > 90 { panic!() } let m = n; m }",
         "fn f(n: i32) -> i32 { let m = LIMIT; m + n }",
-        "fn f(n: i32) -> i32 { let m = i32::MAX; m - n }",
         "fn f(n: i32) -> i32 { #[cfg(unix)] return 1; n }",
         "fn f(n: i32) -> i32 { let mut m = n; { #[cfg(unix)] { m += 1; } } m }",
         "fn f(n: i32) -> i32 { const M: i32 = 1; let m = M; m + n }",
-        "fn f(n: i32) -> i32 { let (a, b) = (n, 1); a + b }",
         "fn f(n: i32) -> i32 { let Some(m) = n else { return 0 }; m }",
-        "fn f(n: i32) -> i32 { let m = &n; *m }",
         "fn f(n: i32) -> i32 { let m = loop { break 4; }; m + n }",
         "fn f(n: i32) -> i32 { 'a: loop { loop { break 'a; } } n }",
-        "fn f(n: i32) -> i32 { let m = !n; m }",
-        "fn f(n: i32) -> i32 { let m: i64 = 3; if m > 2 { n } else { 0 } }",
-        "fn f(n: i32) -> i32 { let m = 3u8; if m > 2 { n } else { 0 } }",
         "fn f(n: i32) -> i32 { match n { LIMIT => return 1, _ => 2 } }",
         "fn f(n: i32) -> i64 { let m = n; m }",
         "fn f(n: i32, k: u8) -> i32 { let m = n; m }",
