@@ -375,7 +375,9 @@ exercised boundary from a missing one.
   out of the index may declare it. An import from another crate, a renamed
   import, a type parameter or a local item of the name, a type hidden by a
   test module, and a glob from another crate with no other source for the
-  name all refuse.
+  name all refuse. So does a prelude name (`String`, `Vec`, `Option`, `Result`,
+  `Box`) with no import: outside the inline module that declares such a type, it
+  is the standard one.
 - What does not cut a chain: an import `use crate::m::other;` in the test's
   library file that does not bind the entry's name (#21285); an entry call
   written in the body of a macro-generated test, when that body declares no

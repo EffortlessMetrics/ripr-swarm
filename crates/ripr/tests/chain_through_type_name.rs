@@ -200,3 +200,16 @@ fn a_method_on_a_value_of_unread_type_is_not_reached() -> Result<(), String> {
     );
     Ok(())
 }
+
+/// A workspace type in an inline module may have the name of a prelude type.
+/// Outside that module the bare name is the standard type; only an import
+/// makes it the workspace's.
+#[test]
+fn a_prelude_name_outside_the_types_module_is_the_standard_type() -> Result<(), String> {
+    let own = "pub mod own {\n    pub struct String(pub u32);\n    impl String {\n        pub fn with_capacity(x: u32) -> u32 {\n            crate::inner(x)\n        }\n    }\n}\n";
+    let standard = "pub fn entry(x: usize) -> usize {\n    String::with_capacity(x).len()\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn empty() {\n        assert_eq!(entry(2), 0);\n    }\n}\n";
+    assert!(!one_file("prelude", format!("{INNER}{own}{standard}"))?);
+    let imported = "#[cfg(test)]\nmod tests {\n    use crate::own::String;\n    #[test]\n    fn four() {\n        assert_eq!(String::with_capacity(3), 4);\n    }\n}\n";
+    assert!(one_file("imported", format!("{INNER}{own}{imported}"))?);
+    Ok(())
+}
