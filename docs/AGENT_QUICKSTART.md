@@ -50,7 +50,7 @@ variant requires a full JSON report for ordinary completion.
 
 ## What `--agents` does to your files
 
-- It writes a short block (about 4.3 KB, roughly 1,100 tokens) between `<!-- ripr:agents:begin ... -->`
+- It writes a short block (about 4.6 KB, roughly 1,150 tokens) between `<!-- ripr:agents:begin ... -->`
   and `<!-- ripr:agents:end -->` markers.
 - A missing file is created. An existing file keeps all of your content; the
   section is appended after it.
