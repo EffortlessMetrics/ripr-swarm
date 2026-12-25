@@ -704,7 +704,7 @@ fn classify_change_for_owner_inner<'a>(
     // error-path / boundary / changed-default gates and the `test_oracle`
     // evidence — reads that one selection.
     let focus = PythonAssertionFocus::for_change(family.clone(), line_text, old_line_text)
-        .with_owner_source(owner_source, line);
+        .with_owner_source(owner_source, line, old_line_text);
     let mut related_candidates = match related.as_deref_mut() {
         Some(memo) => memo.candidates(owner, all_tests),
         None => related_test_candidates(owner, all_tests),
@@ -1852,8 +1852,9 @@ fn classify_change_for_owner_inner<'a>(
                 return Some(read);
             }
             if let (Some(old), Some(source)) = (old_line_text, owner_source)
-                && let Some(gap) = super::boundary::predicate_edit::same_result_gap(
+                && let Some(gap) = super::boundary::predicate_edit::comparison_evidence(
                     (line, line_text, old),
+                    no_behavior.sole_line_replacement,
                     owner,
                     source,
                     &related_candidates,
@@ -2512,7 +2513,36 @@ fn classify_change_for_owner_inner<'a>(
         && strongest_strength >= OracleStrength::Strong.rank()
         && alignment.observes()
         && fallback_limits().is_none();
-    let static_limit = if imported_literal_gap {
+    // Resolve only the imported-name limit answered by this concrete
+    // environment default, preserving every other static limitation.
+    let environment = if no_behavior.sole_line_replacement
+        && line_text.contains("environ")
+        && static_limit
+            .as_ref()
+            .is_some_and(|limit| limit.evidence == IMPORTED_NAME_LIMIT_EVIDENCE)
+        && fallback_limits().is_none()
+    {
+        owner_source.zip(old_line_text).and_then(|(source, old)| {
+            let module = owners
+                .iter()
+                .find(|module| module.is_module_owner() && module.file == owner.file)?;
+            super::environment_default::environment_default_reading(
+                owner,
+                &module.foreign_writes,
+                source,
+                line,
+                old,
+                line_text,
+                &related_candidates,
+            )
+        })
+    } else {
+        None
+    };
+    let masked_environment = environment
+        .as_ref()
+        .filter(|reading| !reading.distinguishes);
+    let static_limit = if imported_literal_gap || environment.is_some() {
         None
     } else {
         static_limit.or_else(|| {
@@ -2669,6 +2699,27 @@ fn classify_change_for_owner_inner<'a>(
             StageState::Weak,
             vec![missing],
         )
+    } else if let Some(reading) = &environment {
+        if reading.distinguishes {
+            (
+                ExposureClass::Exposed,
+                StageState::Yes,
+                StageState::Yes,
+                StageState::Yes,
+                Vec::new(),
+            )
+        } else {
+            (
+                ExposureClass::WeaklyExposed,
+                StageState::Yes,
+                StageState::Yes,
+                StageState::Weak,
+                vec![format!(
+                    "The related test sets environment key `{}` before checking the return. The supplied value hides the changed fallback. Check the return with the key absent.",
+                    reading.key
+                )],
+            )
+        }
     } else if let Some(credit) = log_evidence
         .as_ref()
         .filter(|evidence| evidence.verdict == PythonLogVerdict::Rejects)
@@ -3115,14 +3166,31 @@ fn classify_change_for_owner_inner<'a>(
             StageState::Weak,
             StageState::Weak,
             vec![match &other_family_kind {
-                Some(other_kind) if strongest_strength <= OracleStrength::Unknown.rank() => {
-                    python_no_family_relevant_missing_summary(owner, &family, other_kind)
+                // The line is an assignment, so say why its value assertions
+                // do not count (#20284).
+                Some(other_kind)
+                    if focus.feeds_only_a_raise()
+                        && strongest_strength <= OracleStrength::Unknown.rank() =>
+                {
+                    format!(
+                        "Related Python test reaches `{}`, but the changed value leaves it only in a raised exception, and no related assertion is confirmed to pin it there (strongest: `{}`); add an assertion on the caught exception that fails with the old value, such as its exact message.",
+                        owner.name,
+                        other_kind.as_str()
+                    )
                 }
-                _ => python_weak_missing_summary(owner, &family, &strongest_kind),
+                Some(other_kind) if strongest_strength <= OracleStrength::Unknown.rank() => {
+                    python_no_family_relevant_missing_summary(
+                        owner,
+                        focus.observed_family(),
+                        other_kind,
+                    )
+                }
+                _ => python_weak_missing_summary(owner, focus.observed_family(), &strongest_kind),
             }],
         )
     };
     let missing_branch = if class == ExposureClass::WeaklyExposed
+        && !focus.feeds_only_a_raise()
         && static_limit.is_none()
         && let Some(old) = old_line_text
         && (family == ProbeFamily::ErrorPath
@@ -3342,6 +3410,7 @@ fn classify_change_for_owner_inner<'a>(
             || table_downgraded
             || band_downgraded
             || imported_literal_gap
+            || masked_environment.is_some()
         {
             StageState::Weak
         } else {
@@ -3395,6 +3464,11 @@ fn classify_change_for_owner_inner<'a>(
                 .as_ref()
                 .map(|term| term.infection.clone())
                 .unwrap_or_default()
+        } else if let Some(reading) = masked_environment {
+            format!(
+                "The related test sets environment key `{}` before the call, so the edited fallback is not used.",
+                reading.key
+            )
         } else if imported_literal_gap {
             "Related tests reach the changed line, but its integer literal feeds an imported call the adapter does not evaluate.".to_string()
         } else if band_downgraded {
@@ -3463,7 +3537,15 @@ fn classify_change_for_owner_inner<'a>(
         && !imported_literal_gap
         && uncredited_boundary_assertion.is_none()
     {
-        if let Some(branch) = &missing_branch {
+        if let Some(reading) = masked_environment {
+            vec![MissingDiscriminatorFact {
+                value: format!("environment key `{}` absent", reading.key),
+                reason: "Setting the key supplies the same value on both versions. Removing it exercises the changed fallback.".to_string(),
+                flow_sink: flow_sink.clone(),
+                shape: DiscriminatorShape::Other,
+                drafted_boundary: None,
+            }]
+        } else if let Some(branch) = &missing_branch {
             let mut facts = vec![MissingDiscriminatorFact {
                 value: branch.input.clone(),
                 reason: branch.reason.clone(),
@@ -3717,6 +3799,10 @@ fn classify_change_for_owner_inner<'a>(
             flow_sink.as_ref(),
         ) {
             vec![fact]
+        } else if focus.feeds_only_a_raise() {
+            // The line's own shape would name a returned value, a call effect
+            // or a boundary; `missing` already asks for the exception (#20284).
+            Vec::new()
         } else {
             python_missing_discriminators(
                 &family,
@@ -3736,7 +3822,7 @@ fn classify_change_for_owner_inner<'a>(
         match &other_family_kind {
             Some(other_kind) if strongest_strength <= OracleStrength::Unknown.rank() => format!(
                 "No related Python assertion observes the changed {}; the strongest related assertion observes another behavior (`{}`).",
-                family.as_str().replace('_', " "),
+                focus.observed_family().as_str().replace('_', " "),
                 other_kind.as_str()
             ),
             _ => format!(
@@ -3951,6 +4037,14 @@ fn classify_change_for_owner_inner<'a>(
         format!("owner: {}", owner.qualified_name),
         format!("owner_kind: {}", owner.kind_label()),
     ];
+    if let Some(reading) = &environment {
+        let reason = if reading.distinguishes {
+            "the test removes the key before an exact assertion that distinguishes the old and new fallback"
+        } else {
+            "the test supplies the key before an exact assertion satisfied by that value on both versions"
+        };
+        evidence.push(format!("environment_default: `{}`: {reason}", reading.key));
+    }
     if matches!(class, ExposureClass::Exposed) {
         if let Some(boundary) = &boundary {
             evidence.extend(boundary.headline_observers(
@@ -4291,7 +4385,7 @@ fn classify_change_for_owner_inner<'a>(
             // none is credited for this change (#5572).
             evidence.push(format!(
                 "test_oracle_shape: no_{}_relevant_assertion ({})",
-                focus.family().as_str(),
+                focus.observed_family().as_str(),
                 test.name
             ));
         } else if candidate.relation.uses_oracle() {
