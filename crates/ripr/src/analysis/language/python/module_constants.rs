@@ -2137,7 +2137,7 @@ pub(super) fn imported_module_names(statements: &[Stmt]) -> Vec<String> {
     modules
 }
 
-fn assigned_attribute_targets(
+pub(super) fn assigned_attribute_targets(
     statements: &[Stmt],
     pick: &dyn Fn(&ast::ExprAttribute) -> Option<String>,
 ) -> Vec<String> {

@@ -17,12 +17,14 @@ use super::module_constants::{ModuleBindingFacts, body_bound_names, walk_expr};
 use rustpython_parser::ast::{self, Constant, Expr, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod both_sides;
 mod builtins;
 mod equal_answers;
 mod shared;
 mod telling_input;
 mod witness;
 
+pub(super) use both_sides::followed_test;
 pub(super) use equal_answers::equal_answers;
 pub(super) use witness::{WitnessSite, separating_assertion};
 

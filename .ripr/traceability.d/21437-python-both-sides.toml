@@ -1,0 +1,12 @@
+# RIPR-SPEC-0028: a plain test followed on both sides of the edit (#21436, #21437).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/version_run/both_sides/tests.rs::an_exception_check_on_an_input_the_edit_turns_is_credited",
+  "crates/ripr/src/analysis/language/python/version_run/both_sides/tests.rs::state_a_method_leaves_in_the_object_is_followed",
+  "crates/ripr/src/analysis/language/python/version_run/both_sides/tests.rs::code_that_can_change_what_the_run_reads_refuses_it",
+]
+fixtures = [
+  "fixtures/python_raise_guard_turned_input",
+  "fixtures/python_raise_guard_other_input_control",
+]

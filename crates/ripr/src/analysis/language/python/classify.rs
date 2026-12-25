@@ -3242,6 +3242,25 @@ fn classify_change_for_owner_inner<'a>(
                 },
                 &related_candidates,
             )
+            // An exception check, a method or a loop needs the whole test
+            // followed.
+            .or_else(|| {
+                (no_behavior.module_import_unshadowed && no_behavior.pytest_import_unshadowed)
+                    .then(|| {
+                        super::version_run::followed_test(
+                            &ModuleEdit {
+                                file,
+                                line,
+                                line_text,
+                                old_line_text,
+                                new_source: owner_source?,
+                            },
+                            owners,
+                            all_tests,
+                        )
+                    })
+                    .flatten()
+            })
         })
         .flatten();
     let (class, reach_state, observe_state, discriminate_state) = match &separating_assertion {

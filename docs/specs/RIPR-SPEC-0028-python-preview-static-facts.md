@@ -3801,6 +3801,31 @@ result. Rationale: inflection's `PLURALS` row edit read `no_static_path` with
 "no related test reaches this change" though `pluralize` is called by ten
 tests and the mutant fails one.
 
+## A Test Followed on Both Sides (2026-12-25, #21436, #21437)
+
+An oracle's form does not say whether a test notices an edit.
+`with pytest.raises(ValueError): parse_age(-1)` fails when `x < 0` becomes
+`x < -1`; the same check with `-5` passes. For small code ripr answers this by
+following the test, statement by statement, over the module as it was and as it
+is. A check that passes with one line and fails with the other makes the
+finding read `exposed`. Nothing is executed.
+
+- Values, operators, builtins and methods are the ones RIPR-SPEC-0238 reads for
+  one function. The test adds instances of plain classes and the steps `for`,
+  `while`, `raise`, `assert` and `with pytest.raises(E)` with an optional plain
+  `match=`.
+- It is asked only where the one-function reading names no assertion.
+- A plain class has no base and no decorator, and its body holds methods and
+  `@property` getters. Exception classes with an empty body are read too.
+- Everything else is unread, and an unread step credits nothing: neither side
+  may meet one before the test ends.
+- Each `parametrize` case runs on its own. Any other decorator, a fixture, a
+  test control, an autouse hook, or a test module that rebinds a used name
+  refuses the test.
+- The module and the workspace must meet the conditions of the call-chain
+  reading (#9226): no reflection, no dunder write, no second module of the same
+  name, and no write to a name the run used.
+
 ## Missing branch input guidance (#10705)
 
 When every readable related call to a Python function skips a direct parameter-to-literal
