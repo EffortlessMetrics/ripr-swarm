@@ -291,3 +291,32 @@ fn module_const_positive_control_still_lends() -> Result<(), Box<dyn Error>> {
     );
     Ok(())
 }
+
+#[test]
+fn the_file_is_parsed_for_its_statics_once_however_many_tests_ask() -> Result<(), Box<dyn Error>> {
+    // The fold's own parses for a file where `extra` further tests hand the
+    // helper a function value, each lent the assertion only the statics allow.
+    let fold_parses = |extra: usize| -> Result<usize, Box<dyn Error>> {
+        let call = "case(F(3), &[(F(1), true), (F(4), false)], F::contains);";
+        let more: String = (0..extra)
+            .map(|n| format!("    #[test]\n    fn more_{n}() {{\n        {call}\n    }}\n\n"))
+            .collect();
+        let mut index = index_for(&flags_source(
+            &format!("        {call}\n"),
+            &format!("{more}{BITFLAGS_CASE}"),
+        ))?;
+        credit_same_file_assertion_helpers(&mut index);
+        let parses = last_fold_parses();
+        assert_eq!(index.tests().len(), extra + 1, "premise: every test");
+        for test in index.tests() {
+            assert_eq!(assertion_texts(test).len(), 1, "premise: {}", test.name);
+        }
+        Ok(parses)
+    };
+    let (one, two, four) = (fold_parses(0)?, fold_parses(1)?, fold_parses(3)?);
+    // A further test costs a parse of its own body and two of the helper's (its
+    // callable and its lendable names), never one more of the file.
+    assert_eq!(two - one, 3);
+    assert_eq!(four - one, 9);
+    Ok(())
+}
