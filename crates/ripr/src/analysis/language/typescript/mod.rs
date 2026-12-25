@@ -151,6 +151,7 @@ mod tap;
 pub(crate) use fact_store::TypeScriptFileFactStore;
 mod bodiless_signatures;
 mod comment_whitespace_only;
+mod uvu_suites;
 type MultilineRanges = (Vec<(usize, usize)>, Vec<(usize, usize)>);
 mod collection_member_hint;
 #[cfg(test)]
