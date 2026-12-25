@@ -4257,6 +4257,7 @@ const CARGO_CONFIG_MAX_BYTES: u64 = 1024 * 1024;
 struct LinkerTempRedirect {
     vars: Vec<&'static str>,
     dirs: Vec<String>,
+    tmp_dir: Option<String>,
     all_forced: bool,
 }
 
@@ -4286,18 +4287,59 @@ fn is_workspace_relative_value(dir: &str) -> bool {
 /// are not reported — an over-broad match would warn on workspaces the
 /// failure cannot hit, and a missing directory is only a defect while it is
 /// the linker's temp directory.
+/// Whether an inherited temp path names the configured workspace directory.
+///
+/// This preflight describes the local workspace compiler, which Cargo runs
+/// at the workspace root wherever doctor itself was invoked, so a relative
+/// inherited path resolves from `root`; an absolute one keeps its own base.
+/// The configured directory is usually absent when this matters, so the
+/// comparison resolves each containing directory on disk and compares the
+/// final names. That follows `child/../target` and a link into the
+/// workspace. A spelling whose containing directory cannot be resolved
+/// selects nothing here.
+fn selects_workspace_directory(root: &Path, inherited: &Path, dir: &str) -> bool {
+    fn located(path: &Path) -> Option<PathBuf> {
+        if let Ok(resolved) = std::fs::canonicalize(path) {
+            return Some(resolved);
+        }
+        let name = path.file_name()?;
+        Some(std::fs::canonicalize(path.parent()?).ok()?.join(name))
+    }
+    if inherited.as_os_str().is_empty() {
+        return false;
+    }
+    match (located(&root.join(inherited)), located(&root.join(dir))) {
+        (Some(selected), Some(configured)) => selected == configured,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
 fn linker_temp_redirect(config_text: &str) -> Option<LinkerTempRedirect> {
+    linker_temp_redirect_with_env(config_text, Path::new("."), |_| None)
+}
+
+fn linker_temp_redirect_with_env(
+    config_text: &str,
+    root: &Path,
+    environment_value: impl Fn(&str) -> Option<PathBuf>,
+) -> Option<LinkerTempRedirect> {
     let config = toml::from_str::<toml::Value>(config_text).ok()?;
     let env = config.get("env")?.as_table()?;
     let mut redirect = LinkerTempRedirect {
         vars: Vec::new(),
         dirs: Vec::new(),
+        tmp_dir: None,
         all_forced: true,
     };
     for var in LINKER_TEMP_VARS {
         let Some(entry) = env.get(var) else {
             continue;
         };
+        let forced = entry
+            .get("force")
+            .and_then(|force| force.as_bool())
+            .unwrap_or(false);
         if !entry
             .get("relative")
             .and_then(|relative| relative.as_bool())
@@ -4311,17 +4353,26 @@ fn linker_temp_redirect(config_text: &str) -> Option<LinkerTempRedirect> {
         if !is_workspace_relative_value(dir) {
             continue;
         }
+        // A caller-supplied value may select this same missing path (including
+        // a fallback populated by a parent Cargo process). Only a different
+        // path makes the workspace-relative default irrelevant. An empty
+        // supplied value is invalid, but does not select this fallback.
+        if !forced
+            && environment_value(var)
+                .is_some_and(|path| !selects_workspace_directory(root, &path, dir))
+        {
+            continue;
+        }
         if !redirect.vars.contains(&var) {
             redirect.vars.push(var);
         }
         if !redirect.dirs.iter().any(|known| known == dir) {
             redirect.dirs.push(dir.to_string());
         }
-        if !entry
-            .get("force")
-            .and_then(|force| force.as_bool())
-            .unwrap_or(false)
-        {
+        if var == "TMP" {
+            redirect.tmp_dir = Some(dir.to_string());
+        }
+        if !forced {
             redirect.all_forced = false;
         }
     }
@@ -4349,20 +4400,22 @@ fn read_workspace_cargo_config(root: &Path) -> Option<(&'static str, String)> {
 
 /// Preflight for the workspace-relative linker-temp redirect (#5280).
 ///
-/// ripr's own `.cargo/config.toml` force-sets `TEMP`/`TMP`/`TMPDIR` to
-/// workspace-relative `target/` so MSVC `link.exe` never writes its temp
-/// files to a full system temp drive (PR #397). The redirect is deliberate
-/// and stays; the cost is that a checkout where the workspace-local
-/// directory does not exist — a fresh `git worktree add` building with an
-/// isolated `CARGO_TARGET_DIR` — fails linking with an opaque
-/// `LNK1104 ... <workspace>\target\lnk{GUID}.tmp` even though objects and
-/// `/OUT` land in the isolated target. This surfaces the constraint and the
-/// one-line repair before the build hits it. Advisory only: a normal
-/// workspace build creates `target/` itself, and a present directory means
-/// the failure cannot occur.
+/// A workspace can redirect `TEMP`/`TMP`/`TMPDIR` to a local directory even
+/// while Cargo outputs go to an external target. When that effective temp
+/// directory is absent, MSVC can fail with LNK1104. A caller's different temp
+/// path overrides non-forced defaults; forced entries still select the default.
+/// This only diagnoses the selected workspace-relative path, not the health
+/// of an external temp directory or the build volume's available capacity.
 fn linker_temp_redirect_advisory(root: &Path) -> Option<String> {
+    linker_temp_redirect_advisory_with_env(root, |name| std::env::var_os(name).map(PathBuf::from))
+}
+
+fn linker_temp_redirect_advisory_with_env(
+    root: &Path,
+    environment_value: impl Fn(&str) -> Option<PathBuf>,
+) -> Option<String> {
     let (relative_path, config_text) = read_workspace_cargo_config(root)?;
-    let redirect = linker_temp_redirect(&config_text)?;
+    let redirect = linker_temp_redirect_with_env(&config_text, root, environment_value)?;
     let absent: Vec<&str> = redirect
         .dirs
         .iter()
@@ -4405,18 +4458,29 @@ fn linker_temp_redirect_advisory(root: &Path) -> Option<String> {
             format!("Create each before building from source (for example `mkdir {repair_paths}`)"),
         )
     };
+    let variables = redirect.vars.join("/");
     let override_note = if redirect.all_forced {
-        "exported TEMP/TMP cannot override it (force = true)"
+        format!("exported {variables} cannot override these entries (force = true)")
     } else {
-        "an exported TEMP/TMP overrides entries without force = true"
+        format!("exported {variables} values override entries without force = true")
     };
+    let linker_note = redirect
+        .tmp_dir
+        .as_deref()
+        .filter(|dir| absent.contains(dir))
+        .map(|dir| {
+            format!(
+                " MSVC linking can fail with LNK1104 naming {}/lnk*.tmp when TMP selects this missing directory.",
+                output::path::human_path(&root.join(dir))
+            )
+        })
+        .unwrap_or_default();
     Some(format!(
         "{relative_path} redirects linker temp variables ({}) into workspace-relative \
-         {dirs_phrase}, which {existence}; building with an isolated CARGO_TARGET_DIR fails \
-         MSVC linking (LNK1104 naming {}/lnk*.tmp) until {persistence}. {repair}; \
+         {dirs_phrase}, which {existence}; processes using these temp paths can fail \
+         until {persistence}, even with an isolated CARGO_TARGET_DIR.{linker_note} {repair}; \
          {override_note}",
         redirect.vars.join(", "),
-        output::path::human_path(&root.join(absent[0])),
     ))
 }
 
