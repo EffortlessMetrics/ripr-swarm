@@ -90,7 +90,12 @@ The alias does not credit the owner when:
   call's module chain, or a lexical binding of the name is in scope at the
   call. A declaration in an enclosing module is shadowed by the import, and a
   sibling inline module is a different name scope: neither withholds the
-  alias, and the sibling does not itself receive the alias credit.
+  alias, and the sibling does not itself receive the alias credit. For the
+  local-function half this rule is defence in depth today (#14570): the
+  alias is read only in the module that imports it, so a nested module that
+  declares the name without importing it is already outside the import's
+  scope, and a declaration beside the import does not compile. It decides an outcome only once
+  the alias is also read through a glob import of the importing module.
 
 A test that also spells a genuine local call of the alias name keeps the
 generic direct-call credit for that call; only the alias-shaped calls are

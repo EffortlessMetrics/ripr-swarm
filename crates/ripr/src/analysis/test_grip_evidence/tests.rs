@@ -25779,11 +25779,15 @@ fn given_direct_owner_alias_when_a_sibling_module_declares_the_alias_name_then_o
 #[test]
 fn given_direct_owner_alias_when_the_test_module_declares_the_alias_name_then_owner_gets_no_related_test()
 -> Result<(), String> {
-    // #14508 review, mirror-image control for the enclosing-module case: the
+    // #14508 review, mirror-image outcome for the enclosing-module case: the
     // `use` is at the crate root and `fn dt` is inside `mod tests`, so the
     // innermost binding is the local function and the import must not credit
     // the owner. The shape compiles (the two `dt` items are in different
     // modules).
+    //
+    // This pins the withheld outcome, not `local_function_shadows_call`
+    // (#14570): `mod tests` has no import of `dt` at all, so the import-scope
+    // filter withholds first and the test passes with that guard forced off.
     let lib = "pub fn owner(amount: i32) -> i32 {\n    if amount >= 100 { amount - 10 } else { amount }\n}\n\nuse crate::owner as dt;\n\n#[cfg(test)]\nmod tests {\n    fn dt(_amount: i32) -> i32 { 0 }\n\n    #[test]\n    fn shadowed() {\n        assert_eq!(dt(100), 0);\n    }\n}\n";
     let root = alias_workspace_with_files("lib_proptest", &[("src/lib.rs", lib)])?;
     let files = [PathBuf::from("src/lib.rs")];
