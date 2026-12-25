@@ -45,6 +45,8 @@ use oxc_ast::ast::{
 use oxc_ast_visit::{Visit, walk};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+mod function_members;
+
 /// Maximum call edges followed from an exported entry to the owner. Matches
 /// the Rust helper-owner graph bound (`HELPER_OWNER_CALL_GRAPH_MAX_HOPS`).
 pub(crate) const MODULE_ENTRY_MAX_HOPS: usize = 3;
@@ -341,6 +343,10 @@ pub(crate) fn module_entries_and_outbound<'a>(
         &mut exports,
         &mut exported_values,
     );
+    // `fn.member = (...) => ...` on a function of this module (#20609).
+    let reassigned = reassigned_names(statements);
+    let function_members =
+        function_members::collect_function_members(statements, source, &reassigned, &mut nodes);
     let ModuleValues {
         names: mut values,
         decl_starts,
@@ -438,7 +444,6 @@ pub(crate) fn module_entries_and_outbound<'a>(
     let method_nodes_of_classes = method_nodes_of_classes;
     // Members of exported classes as entries (#17560). A name the module
     // reassigns may hold another class.
-    let reassigned = reassigned_names(statements);
     let exported_members: Vec<ExportedClassMember<'a>> = if exported_classes.is_empty() {
         Vec::new()
     } else {
@@ -479,6 +484,12 @@ pub(crate) fn module_entries_and_outbound<'a>(
             node_callees(node, &nodes, &names, &values, &reassigned, &built_names)
                 .into_iter()
                 .partition(|callee| nodes.contains_key(callee) || values.contains(callee));
+        let mut top_level = top_level;
+        top_level.extend(function_members::member_calls(
+            node,
+            &nodes,
+            &function_members,
+        ));
         callees.insert(*name, top_level);
         if !imported.is_empty() {
             // A local function declaration can look like a bare call in the
@@ -1805,7 +1816,7 @@ fn node_callees<'n, 'a>(
 /// #15928), which calls it before returning. An imported binding passed by
 /// reference is no edge: cross-module reach stays bare calls only.
 /// Fail-closed: every mention of `name` in the scope must be one of those two
-/// forms. Any other mention (a parameter, including destructured and
+/// forms or name a property of it (`name.member`). Any other mention (a parameter, including destructured and
 /// nested-callback parameters, an assignment, a `function name` declaration, a
 /// value stored or passed to anything else, such as `setTimeout(name)` or
 /// `promise.then(name)`) may bind, alias or defer it, so no edge is recorded.
@@ -1826,8 +1837,17 @@ fn text_calls_top_level(
         return false;
     }
     let masks = scope_masks.get_or_insert_with(|| ScopeMasks::of(text.scope));
-    every_mention_is_a_bare_call(&masks.regex_aware, name)
-        && every_mention_is_a_bare_call(&masks.division_only, name)
+    every_mention_calls_or_names_a_property(&masks.regex_aware, name)
+        && every_mention_calls_or_names_a_property(&masks.division_only, name)
+}
+
+/// Like [`every_mention_is_a_bare_call`], and a mention that only names a
+/// property of `name` (`parse.fastpaths(input)`) is no rebinding either
+/// (#20609).
+fn every_mention_calls_or_names_a_property(scope: &str, name: &str) -> bool {
+    every_mention(scope, name, |after| {
+        after.starts_with('.') && !after.starts_with("..")
+    })
 }
 
 /// A function scope with comments and literal bodies blanked, once with
@@ -1868,6 +1888,12 @@ fn is_sync_callback_reference(before: &str, after: &str) -> bool {
 }
 
 pub(super) fn every_mention_is_a_bare_call(scope: &str, name: &str) -> bool {
+    every_mention(scope, name, |_| false)
+}
+
+/// Every mention of `name` is a bare call, a reference a synchronous array
+/// callback method runs, or is `allowed` by the text after it.
+fn every_mention(scope: &str, name: &str, allowed: impl Fn(&str) -> bool) -> bool {
     scope.match_indices(name).all(|(idx, _)| {
         let before = &scope[..idx];
         let after = &scope[idx + name.len()..];
@@ -1895,7 +1921,10 @@ pub(super) fn every_mention_is_a_bare_call(scope: &str, name: &str) -> bool {
         let rest = after.trim_start();
         let called = rest.starts_with('(') || rest.starts_with("?.(");
         // `x.name(...)` is a member call, which is another binding entirely.
-        member || (called && !declared) || is_sync_callback_reference(before, after)
+        member
+            || (called && !declared)
+            || is_sync_callback_reference(before, after)
+            || (!declared && allowed(rest))
     })
 }
 

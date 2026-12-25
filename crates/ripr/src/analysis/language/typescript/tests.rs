@@ -22743,6 +22743,7 @@ mod exported_class_entry_tests;
 mod field_shadowed_method_tests;
 mod floating_promise_tests;
 mod folded_module_constant_tests;
+mod function_member_entry_tests;
 mod function_reference_callback_tests;
 mod function_replacement_tests;
 mod gap_reach_config_tests;
