@@ -273,11 +273,10 @@ fn seen_through<'a>(
     };
     let name = opened.name_ref()?;
     let mut arguments = opened.arg_list()?.args();
-    let opens = match (name.text(), arguments.next(), arguments.next()) {
-        ("unwrap", None, None) => true,
-        ("expect", Some(ast::Expr::Literal(_)), None) => true,
-        _ => false,
-    };
+    let opens = matches!(
+        (name.text(), arguments.next(), arguments.next()),
+        ("unwrap", None, None) | ("expect", Some(ast::Expr::Literal(_)), None)
+    );
     match expected {
         Constant::Wrapped("Ok" | "Some", inner) if opens && calls(&opened.receiver()?, owner) => {
             Some(inner)
