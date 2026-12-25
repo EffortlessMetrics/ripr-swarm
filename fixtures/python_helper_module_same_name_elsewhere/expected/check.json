@@ -1,0 +1,102 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_helper_module_same_name_elsewhere/input",
+  "config_path": "<cwd>/fixtures/python_helper_module_same_name_elsewhere/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":1,"changed_files_by_language":[{"language":"python","files":1},{"language":"rust","files":0}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:6865f76b1f82dc2a","base_revision":null,"input_identity":"sha256:ceddccd0392415b011a7b93b944ffb4a8354c75fae244ef05032f7821c5216a7","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:lib.py:python_preview:021c601d",
+      "classification": "static_unknown",
+      "severity": "note",
+      "confidence": 0.20,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "discriminator_not_established", "summary": "whether a test checks this behavior is not established"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:lib.py:python_preview:021c601d",
+        "family": "return_value",
+        "delta": "value",
+        "file": "lib.py",
+        "line": 3,
+        "expression": "    return len(text) - pos - 1",
+        "owner": "python:lib.py::afterpoint"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `afterpoint`"},
+        "infect": {"state":"unknown","confidence":"low","summary":"Static limit `opaque_custom_assertion_helper` prevents a safe Python infection claim."},
+        "propagate": {"state":"unknown","confidence":"low","summary":"Static limit `opaque_custom_assertion_helper` prevents a safe Python propagation claim."},
+        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `unknown` (rank 1)"},
+        "discriminate": {"state":"unknown","confidence":"low","summary":"Static limit `opaque_custom_assertion_helper` prevents a safe Python discriminator claim."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"unknown","confidence":"low"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"low"},
+        {"stage":"discriminate","state":"unknown","confidence":"low","basis":[{"code":"discriminator_not_established","summary":"whether a test checks this behavior is not established"}]}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `afterpoint`", "infection unknown: Static limit `opaque_custom_assertion_helper` prevents a safe Python infection claim.", "propagation unknown: Static limit `opaque_custom_assertion_helper` prevents a safe Python propagation claim.", "observation yes: Strongest extracted Python oracle kind: `unknown` (rank 1)", "discriminator unknown: Static limit `opaque_custom_assertion_helper` prevents a safe Python discriminator claim.", "related test test/test_lib.py:5 test_afterpoint uses an unclassified oracle, not graded against this probe: assert_equal(2, lib.afterpoint(\"123.45\"))"],
+      "flow_sinks": [
+      ],
+      "evidence": ["owner: afterpoint", "owner_kind: function", "static_limit opaque_custom_assertion_helper: related test uses an opaque custom assertion helper", "test_framework: pytest (test_afterpoint)", "test_verify_command: python -m pytest test/test_lib.py::test_afterpoint (test_afterpoint)", "related_test_relation: import_alias_call (test_afterpoint)", "test_oracle: unknown unknown (test_afterpoint)", "test_oracle_shape: unknown_custom_helper (test_afterpoint)"],
+      "missing": ["Static limit `opaque_custom_assertion_helper`: a related Python test uses a custom assertion helper such as `assert_*(...)`; the preview adapter cannot inspect the helper body or determine whether it already observes the changed discriminator."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_afterpoint",
+          "file": "test/test_lib.py",
+          "line": 5,
+          "oracle_strength": "unknown",
+          "oracle_kind": "unknown",
+          "oracle": "assert_equal(2, lib.afterpoint(\"123.45\"))"
+        }
+      ],
+      "stop_reasons": ["static_probe_unknown"],
+      "oracle_kind": "unknown",
+      "oracle_strength": "unknown",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "static_limit_kind": "opaque_custom_assertion_helper",
+      "changed_sink": "len, text, pos",
+      "oracle_alignment": "unknown",
+      "alignment_reason": "no_strong_oracle",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["lib.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"lib.py","digest":"sha256:22b3154bbd50e3fa0a4a9131c31450eec16c51565e0818e6e8213b8d0c0d9280"}]}
+}

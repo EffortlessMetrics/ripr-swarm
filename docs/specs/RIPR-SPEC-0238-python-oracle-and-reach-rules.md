@@ -2672,6 +2672,15 @@ mutant calibrates the rule; ripr reports only the static shape.
     `py-trap-wrapped-conditional` and `py-trap-wrapped-finally` stay
     non-credited, #9619).
 
+    Amended (2026-12-25, #20477): `from common import assert_equal` with an
+    undotted module name resolves to `common.py` or `common/__init__.py` in
+    the workspace root or in a directory pytest puts on `sys.path`: the
+    nearest one without an `__init__.py` above the test file, and above each
+    `conftest.py` in the test's parent directories. The name
+    must be the only top-level module of its spelling in the workspace, and
+    a standard-library name beside the test does not resolve, because the
+    module that `sys.modules` already holds wins.
+
     Amended (2026-11-16, #13723): a wrapper that provably swallows the
     helper's failure makes that call hold no assertion. Wherever admission
     meets the call `wrapper(lambda: helper(args))`, it skips the wrapper and

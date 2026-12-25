@@ -972,10 +972,12 @@ fn resolve_helper<'a>(
             if import.source_module.is_empty() {
                 return None;
             }
-            (
-                module_for(&import.source_module, modules)?,
-                import.imported.as_str(),
-            )
+            let module = if import.source_module.contains('.') {
+                module_for(&import.source_module, modules)?
+            } else {
+                top_level_module(&test.file, &import.source_module, modules)?
+            };
+            (module, import.imported.as_str())
         }
         None => (own?, name),
     };
@@ -1062,6 +1064,57 @@ fn assigns_module_attribute(text: &str, module: &str, attr: &str) -> bool {
         let rest = text[index + target.len()..].trim_start();
         rest.starts_with('=') && !rest.starts_with("==")
     })
+}
+
+/// The workspace module that `from name import ...` loads in the test module
+/// `file`. pytest puts the nearest directory above the file that is not a
+/// package on `sys.path`, so `test/common.py` is `common` for
+/// `test/test_lib.py` (#20477), and does the same for each conftest above. The module `sys.modules` already holds wins,
+/// so a standard-library name does not resolve this way, and neither does a
+/// name that another directory's top-level module also has.
+fn top_level_module<'a>(
+    file: &Path,
+    name: &str,
+    modules: &'a BTreeMap<PathBuf, PythonHelperModule>,
+) -> Option<&'a PythonHelperModule> {
+    let is_package = |directory: &Path| modules.contains_key(&directory.join("__init__.py"));
+    let base = |file: &Path| {
+        file.ancestors()
+            .skip(1)
+            .find(|directory| !is_package(directory))
+            .map(Path::to_path_buf)
+    };
+    if base(file)? == Path::new("") {
+        return module_for(name, modules);
+    }
+    let search_path: Vec<PathBuf> = file
+        .ancestors()
+        .skip(1)
+        .map(|directory| directory.join("conftest.py"))
+        .filter(|conftest| modules.contains_key(conftest))
+        .chain([file.to_path_buf()])
+        .filter_map(|file| base(&file))
+        .collect();
+    let plain = PathBuf::from(format!("{name}.py"));
+    let package = Path::new(name).join("__init__.py");
+    let mut named = modules.iter().filter(|(path, _)| {
+        [&plain, &package].into_iter().any(|end| {
+            path.ends_with(end)
+                && path
+                    .ancestors()
+                    .nth(end.components().count())
+                    .is_some_and(|directory| !is_package(directory))
+        })
+    });
+    let (path, module) = named.next()?;
+    if named.next().is_some() {
+        return None;
+    }
+    let root = path == &plain || path == &package;
+    let beside = search_path
+        .iter()
+        .any(|base| path == &base.join(&plain) || path == &base.join(&package));
+    (root || (beside && !super::module_value::names_stdlib_module(name))).then_some(module)
 }
 
 /// The workspace module a dotted `from` source names, as a plain module file
