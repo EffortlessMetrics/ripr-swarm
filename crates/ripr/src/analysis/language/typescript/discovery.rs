@@ -5,7 +5,19 @@ use rayon::prelude::*;
 
 const TEST_FILE_STEM_SUFFIXES: &[&str] =
     &[".test", "-test", "_test", ".spec", ".test-d", ".spec-d"];
-const TEST_DIRECTORY_NAMES: &[&str] = &["test", "tests", "__tests__"];
+const TEST_DIRECTORY_NAMES: &[&str] = &[
+    "test",
+    "tests",
+    "__tests__",
+    // Directories of files that only a type checker reads (#21412): tsd's
+    // default `test-d/`, and the names projects give the same thing.
+    "test-d",
+    "test-dts",
+    "dts-test",
+    "type-tests",
+    "typetests",
+    "__typetests__",
+];
 // Every source extension routed to this adapter (router.rs), so Cypress
 // `*.cy.<ext>` classification stays bounded to real adapter source surface.
 const CYPRESS_SOURCE_EXTENSIONS: &[&str] = &["ts", "tsx", "js", "jsx", "mts", "cts", "mjs", "cjs"];
@@ -24,7 +36,7 @@ const JASMINE_SPEC_DIRECTORY_NAMES: &[&str] = &["spec"];
 /// 2. Node-style names: `test.*`, `test-*`, `*-test.*`, and `*_test.*`.
 /// 3. Cypress `*.cy.{ts,tsx,js,jsx,mts,cts,mjs,cjs}` files.
 /// 4. Source files under exact `test`, `tests`, or `__tests__` directory
-///    components, plus Jasmine-style `spec/**/[sS]pec.*` paths.
+///    components, or a type-test directory (`test-d/`, `type-tests/`), plus Jasmine-style `spec/**/[sS]pec.*` paths.
 ///
 /// Directory matching is component-based, not substring-based, so
 /// `src/latest/foo.ts`, `test-utils/foo.ts`, and `src/contest.ts` remain
