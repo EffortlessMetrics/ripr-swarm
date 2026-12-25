@@ -1,7 +1,8 @@
 <!-- section: Internal / CI -->
-- Seven of the slowest tests in a merge-queue run no longer repeat identical
+- Eight of the slowest tests in a merge-queue run no longer repeat identical
   work or wait in sequence: the readiness saved-workspace lifecycle test, the
   termination-qualification hanging-stub test, the context JSON schema tests,
   the help-proof timeout cleanup test, the flake-ledger guard check, the
-  fixture denominator floor check and the reserved stop-reason scan. Their
-  assertions are unchanged (#21157).
+  fixture denominator floor check, the reserved stop-reason scan and the
+  `check --json` Git-timeout identity test. Their assertions are unchanged
+  (#21157).

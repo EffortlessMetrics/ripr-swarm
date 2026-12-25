@@ -28,7 +28,17 @@ fn analysis_sources() -> Result<Vec<(PathBuf, String)>, String> {
 /// StopReason::X)` still counts; a match-arm or or-pattern use (followed by
 /// `=>` or `|`) only reads the value and is not an emission.
 fn emission_sites(source: &str, token: &str) -> usize {
-    let compact: String = source.split_whitespace().collect();
+    emission_sites_in_compact(&without_whitespace(source), token)
+}
+
+/// `source` with every whitespace character removed.
+fn without_whitespace(source: &str) -> String {
+    source.split_whitespace().collect()
+}
+
+/// [`emission_sites`] over text [`without_whitespace`] already compacted, so
+/// one compaction of a file serves every token looked for in it.
+fn emission_sites_in_compact(compact: &str, token: &str) -> usize {
     compact
         .match_indices(token)
         .filter(|(at, _)| {
@@ -108,24 +118,23 @@ fn reserved_wire_stop_reasons_have_no_production_push_sites() -> Result<(), Stri
             sources.len()
         ));
     }
+    // Compacted once per file, not once per file and reserved reason.
+    let sources: Vec<(PathBuf, String)> = sources
+        .into_iter()
+        .map(|(path, source)| (path, without_whitespace(&source)))
+        .collect();
     for entry in STOP_REASON_CONTRACT {
         if entry.role != StopReasonEmissionRole::ReservedWire {
             continue;
         }
         let token = stringify_token(&entry.reason);
-        // An identifier holds no whitespace, so a file that never spells the
-        // variant's own name has no emission site however the path is split.
-        let variant = token.rsplit("::").next().unwrap_or(token);
         for (path, source) in &sources {
-            if !source.contains(variant) {
-                continue;
-            }
             if path.ends_with("classify/stop_reason_contract.rs")
                 || path.ends_with("classify/stop_reason_contract/tests.rs")
             {
                 continue;
             }
-            if emission_sites(source, token) != 0 {
+            if emission_sites_in_compact(source, token) != 0 {
                 return Err(format!(
                     "{} must stay reserved but {} builds or pushes it",
                     entry.reason.as_str(),

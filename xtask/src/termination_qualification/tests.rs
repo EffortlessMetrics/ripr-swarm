@@ -1302,8 +1302,8 @@ mod unix_stubs {
         )?;
         let mut options = stub_options(&root, binary);
         // The stub sleeps for ten minutes on every route, so any deadline
-        // ends each launch the same way. Every row and control launch waits
-        // the deadline out, so it is kept short.
+        // ends each launch the same way. Every row launch waits the deadline
+        // out, so it is kept short.
         options.deadline = Duration::from_millis(200);
         let packet = build_packet(&options)?;
         let _ = fs::remove_dir_all(&root);

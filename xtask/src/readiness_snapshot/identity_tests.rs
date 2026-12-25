@@ -53,6 +53,8 @@ impl Fixture {
             "user.name=Rehearsal Test",
             "-c",
             "user.email=rehearsal@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
             "commit",
             "-qm",
             "fixture",
