@@ -180,7 +180,8 @@ fn a_literal_argument_places_a_local_derived_from_the_parameter() -> Result<(), 
 
 /// Cases whose local no call places by its text, but whose assertion holds on
 /// the new guard only. Running both versions reads that (#21049).
-const STATES_ONE_VERSION: [&str; 4] = [
+const STATES_ONE_VERSION: [&str; 5] = [
+    "a two-argument call",
     "an augmented rebinding",
     "the parameter rebound first",
     "int of a float literal",
