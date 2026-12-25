@@ -271,7 +271,9 @@ pub(crate) fn ts_parameter_is_stable(owner_source: &str, name: &str) -> bool {
                     None => 0,
                 }
             } else {
-                declarator.find(['=', ';']).unwrap_or(declarator.len())
+                // `for (const row of rows(name))` only reads what follows `of`.
+                let end = declarator.find(['=', ';']).unwrap_or(declarator.len());
+                loop_target_end(&declarator[..end])
             };
             if !identifier_offsets(&declarator[..end], name).is_empty() {
                 return false;
@@ -324,12 +326,17 @@ fn loop_assigns(after: &str, name: &str) -> bool {
         }
     }
     let header = &after[..end];
-    let target = ["of", "in"]
+    !identifier_offsets(&header[..loop_target_end(header)], name).is_empty()
+}
+
+/// Where the target of `target of xs` or `target in o` ends, or the whole
+/// text when it is neither.
+fn loop_target_end(text: &str) -> usize {
+    ["of", "in"]
         .iter()
-        .filter_map(|word| identifier_offsets(header, word).first().copied())
+        .filter_map(|word| identifier_offsets(text, word).first().copied())
         .min()
-        .unwrap_or(header.len());
-    !identifier_offsets(&header[..target], name).is_empty()
+        .unwrap_or(text.len())
 }
 
 /// RIPR-SPEC-0246 rule 3: `true` when the masked text `masked` changes a
