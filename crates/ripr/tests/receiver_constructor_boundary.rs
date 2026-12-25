@@ -595,7 +595,7 @@ fn an_integration_test_on_its_own_or_a_renamed_type_is_not_exposed() -> Result<(
     Ok(())
 }
 
-/// #20375: `source` holds the owner's comparison as `{cmp}`; the diff changes
+/// #20424, #20375: `source` holds the owner's comparison as `{cmp}`; the diff changes
 /// it from `before` to `after`, and `body` is the integration test's body.
 fn field_class(source: &str, before: &str, after: &str, body: &str) -> Result<String, String> {
     let changed = source.replace("{cmp}", after);
