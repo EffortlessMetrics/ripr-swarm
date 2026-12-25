@@ -18672,9 +18672,23 @@ pub(crate) fn no_static_path_missing(owner: &TypeScriptOwner) -> String {
             owner.name
         ),
         _ => format!(
-            "No statically linked test call to `{}(` was established; inspect existing test calls and their import/export paths.",
-            owner.name
+            "No statically linked test call to {} was established; inspect existing test calls and their import/export paths.",
+            called_owner(owner)
         ),
+    }
+}
+
+/// How a test's call names `owner`: `` `name(` ``. An unnamed default export
+/// has no name of its own, and a test imports it under any name, so there is
+/// no `default(` call to look for (#20570).
+fn called_owner(owner: &TypeScriptOwner) -> String {
+    if owner.name == "default" {
+        format!(
+            "the default export of `{}`",
+            crate::analysis::stable_display_path_text(&owner.file)
+        )
+    } else {
+        format!("`{}(`", owner.name)
     }
 }
 
@@ -18800,13 +18814,14 @@ pub(crate) fn no_static_path_recommendation(owner: &TypeScriptOwner) -> String {
             let entries = exported_entry_names(owner);
             if !entries.is_empty() {
                 return format!(
-                    "TypeScript preview advisory: no statically linked test calls `{}(` or the exports that reach it ({}); {TYPESCRIPT_INSPECT_CALLS_STEP}; if no suitable test exists, add a test that calls one of those exports and asserts the changed behavior with `toBe` / `toEqual`. Then run the project's native test command and rerun `ripr check` to refresh the finding.",
-                    owner.name, entries
+                    "TypeScript preview advisory: no statically linked test calls {} or the exports that reach it ({}); {TYPESCRIPT_INSPECT_CALLS_STEP}; if no suitable test exists, add a test that calls one of those exports and asserts the changed behavior with `toBe` / `toEqual`. Then run the project's native test command and rerun `ripr check` to refresh the finding.",
+                    called_owner(owner),
+                    entries
                 );
             }
             format!(
-                "TypeScript preview advisory: no statically linked test calls `{}(`; {TYPESCRIPT_INSPECT_CALLS_STEP}; if no suitable test exists, add a test that calls the changed owner and asserts the changed behavior with `toBe` / `toEqual`. Then run the project's native test command and rerun `ripr check` to refresh the finding.",
-                owner.name
+                "TypeScript preview advisory: no statically linked test calls {}; {TYPESCRIPT_INSPECT_CALLS_STEP}; if no suitable test exists, add a test that calls the changed owner and asserts the changed behavior with `toBe` / `toEqual`. Then run the project's native test command and rerun `ripr check` to refresh the finding.",
+                called_owner(owner)
             )
         }
     }
