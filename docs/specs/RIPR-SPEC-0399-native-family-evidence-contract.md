@@ -79,7 +79,7 @@ not invent parallel vocabulary.
   invalid contract output.
 - Capability cells listed in [Capability cell registry](#capability-cell-registry)
   are registered for traceability and future manifest joins. All native cells remain
-  `not_proven` until a later adjudication slice (#5709); this spec does not add
+  `not_proven` until a later adjudication slice (#5924); this spec does not add
   manifest entries or default-enable any language.
 
 ### Shared translation-unit and configuration substrate
@@ -146,7 +146,7 @@ TranslationUnitFactV1
   from one context do not transfer to another.
 - A **candidate** compile context discovered from CMake/Meson/compilation-database
   scans is not an **admitted** context until preprocessor branches, language mode,
-  and primary source binding are resolved (#5700). Positive claims require admission.
+  and primary source binding are resolved (#5919). Positive claims require admission.
 - Include graph edges, declaration-only headers, target dependencies, library names,
   object/archive membership, linker inputs, or symbol name coincidence do not
   establish test reach or production activation.
@@ -355,7 +355,7 @@ Additional shared stops:
 ### Capability cell registry
 
 The following cells are registered by this spec for documentation, traceability, and
-future manifest joins. Support state remains `not_proven` until #5709.
+future manifest joins. Support state remains `not_proven` until #5924.
 
 | Cell ID | Semantics |
 | --- | --- |
@@ -495,9 +495,9 @@ Registering PR evidence:
 
 Planned (not part of this spec slice):
 
-- `crates/ripr/src/analysis/language/native/` — shared substrate and routers (#5698–#5700)
-- `crates/ripr/src/analysis/language/c/` — C owners/probes (#5701, #5703)
-- `crates/ripr/src/analysis/language/cpp/` — C++ owners/probes (#5702, #5704, #5705)
+- `crates/ripr/src/analysis/language/native/` — shared substrate and routers (#5914, #5919)
+- `crates/ripr/src/analysis/language/c/` — C owners/probes (#5915, #5916)
+- `crates/ripr/src/analysis/language/cpp/` — C++ owners/probes (#5917, #5918)
 - `crates/ripr/src/provider_contract/` — TU DTO serialization alongside #5697 ADR
 
 ## Metrics
