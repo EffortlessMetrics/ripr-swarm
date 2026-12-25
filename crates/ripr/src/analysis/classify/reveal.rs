@@ -147,6 +147,11 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// (#5830: `subtotal` in `tax(subtotal)` matched an unrelated
     /// `subtotal(3, 100)` test).
     pub(in crate::analysis) owner_parameters: &'a [String],
+    /// #20413: variants spelled on the result side of the changed match arm
+    /// that the owner also yields outside it
+    /// ([`super::arm_selection::shared_result_variants`]). Such a name in an
+    /// assertion does not say this arm ran, so it confirms nothing.
+    pub(in crate::analysis) arm_result_variants_shared: &'a [String],
     /// #17066: whether the test's own file declares the bare one-argument
     /// helper `(test, name)` and its body never reads the parameter
     /// (`owner_value_sink::helper_ignores_its_argument`). An owner call passed
@@ -313,6 +318,7 @@ fn reveal_evidence_closed_constant(
             closed_constant_call,
             arm_float_change: None,
             owner_parameters: &[],
+            arm_result_variants_shared: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
             asserted_operand_separates_change: &|_, _| false,
@@ -377,6 +383,7 @@ fn reveal_evidence_with_exit(
             closed_constant_call: &|_, _, _| false,
             arm_float_change: None,
             owner_parameters: &[],
+            arm_result_variants_shared: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
             asserted_operand_separates_change: &|_, _| false,
@@ -461,6 +468,7 @@ fn reveal_evidence_proximity_reach_pinning(
             closed_constant_call: &|_, _, _| false,
             arm_float_change: None,
             owner_parameters: &[],
+            arm_result_variants_shared: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
             asserted_operand_separates_change: &|_, _| false,
@@ -4717,7 +4725,15 @@ fn analyze_related_assertions(
     // that a sibling-arm assertion sharing the qualifier cannot spuriously
     // confirm observation of this arm.
     let match_arm_variants = if matches!(probe.family, ProbeFamily::MatchArm) {
-        match_arm_variant_tokens(analysis_expression)
+        let mut variants = match_arm_variant_tokens(analysis_expression);
+        // #20413: a result-side variant another arm or return site of the
+        // owner also yields does not name this arm.
+        variants.retain(|variant| {
+            !return_admission
+                .arm_result_variants_shared
+                .contains(variant)
+        });
+        variants
     } else {
         Vec::new()
     };
