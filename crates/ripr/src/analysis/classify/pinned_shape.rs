@@ -170,7 +170,7 @@ pub(in crate::analysis) fn withhold_pinned_shape_gap(
                 || (matches!(
                     shape,
                     Shape::ClosureTail | Shape::ClosureLocal | Shape::ReturnedTuple
-                ) && bound_result::pins_bound_result(test, &owner.name)))
+                ) && bound_result::pins_bound_result(test, owner, index)))
             .then(|| {
                 format!(
                     "`{}` ({}:{})",

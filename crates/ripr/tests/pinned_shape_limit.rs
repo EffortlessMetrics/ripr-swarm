@@ -698,6 +698,12 @@ impl Set {{
             .split(index, |a, b| a.cmp(b));
         (before, at)
     }}
+    pub fn of(items: Vec<i32>) -> Self {{
+        Self(items)
+    }}
+    pub fn other(items: Vec<i32>) -> Other {{
+        Other(items)
+    }}
     pub fn smallest(&mut self) -> i32 {{
         self.lead(|a, b| a.cmp(b))
     }}
@@ -712,6 +718,12 @@ impl Set {{
     ) -> (Vec<i32>, i32) {{
         self.0.sort_by(order);
         (self.0[..index].to_vec(), self.0[index])
+    }}
+}}
+pub struct Other(pub Vec<i32>);
+impl Other {{
+    pub fn nth(&mut self, index: usize) -> (Vec<i32>, i32) {{
+        (vec![1], self.0[index])
     }}
 }}
 
@@ -741,7 +753,7 @@ fn nth(body: &str) -> Result<Finding, String> {
 fn smallest(body: &str) -> Result<Finding, String> {
     finding(
         &nth_of_a_set(body),
-        9,
+        15,
         "        self.lead(|a, b| b.cmp(a))",
         "        self.lead(|a, b| a.cmp(b))",
         ProbeFamily::ReturnValue,
@@ -754,7 +766,8 @@ const SET: &str = "let mut set = Set(vec![5, 1, 4, 2, 3]);";
 fn a_result_taken_apart_with_let_and_checked_part_by_part_is_not_a_gap() -> Result<(), String> {
     for checks in [
         "let (before, at) = set.nth(1); assert_eq!(at, 2); assert_eq!(before, [1]);",
-        "let (before, at) = set.nth(1); assert_eq!(2, at); assert_eq!(before.len(), 1);",
+        "let (before, at) = set.nth(1); assert_eq!(2, at); assert_eq!(before.iter().copied().collect::<Vec<_>>(), [1]);",
+        "let (before, at) = Set::nth(&mut set, 1); assert_eq!(at, 2); assert_eq!(before, [1]);",
         "let found = set.nth(1); assert_eq!(found, (vec![1], 2));",
         "assert_eq!(set.nth(1), (vec![1], 2));",
     ] {
@@ -764,6 +777,26 @@ fn a_result_taken_apart_with_let_and_checked_part_by_part_is_not_a_gap() -> Resu
             limit(&finding),
             Some("rust_pinned_shape_unresolved"),
             "{checks}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_receiver_that_spells_the_owner_type_is_read() -> Result<(), String> {
+    let checks = "let (before, at) = set.nth(1); assert_eq!(at, 2); assert_eq!(before, [1]);";
+    for (receiver, read) in [
+        ("let mut set: Set = Set(vec![5, 1, 4, 2, 3]);", true),
+        ("let mut set = Set::of(vec![5, 1, 4, 2, 3]);", true),
+        // The function's own name does not say what it returns.
+        ("let mut set = Set::other(vec![5, 1, 2]);", false),
+        ("let mut set: Other = Other(vec![5, 2]);", false),
+    ] {
+        let finding = nth(&format!("{receiver} {checks}"))?;
+        assert_eq!(
+            limit(&finding) == Some("rust_pinned_shape_unresolved"),
+            read,
+            "{receiver}"
         );
     }
     Ok(())
@@ -795,6 +828,17 @@ fn a_result_taken_apart_and_checked_in_part_keeps_the_gap() -> Result<(), String
         "let (before, at) = set.nth(1); assert_eq!(at, 2); drop(before);",
         // No part is checked whole.
         "let (before, at) = set.nth(1); assert_eq!(before.len(), 1); assert_eq!(at.signum(), 1);",
+        // One part is checked only through a projection.
+        "let (before, at) = set.nth(2); assert_eq!(at, 3); assert_eq!(before.len(), 2);",
+        "let (before, at) = set.nth(2); assert_eq!(at, 3); assert_eq!(before.iter().copied().collect::<std::collections::HashSet<_>>().len(), 2);",
+        // A part is changed before its check, or compared with itself.
+        "let (before, mut at) = set.nth(1); at = 2; assert_eq!(at, 2); assert_eq!(before, [1]);",
+        "let (mut before, at) = set.nth(1); before.clear(); assert_eq!(at, 2); assert_eq!(before, []);",
+        "let (before, at) = set.nth(1); assert_eq!(at, 2); assert_eq!(before, before);",
+        // The pinned call is another type's method of the same name.
+        "let _ = set.nth(1); let mut o = Other(vec![5, 2]); let (before, at) = o.nth(1); assert_eq!(at, 2); assert_eq!(before, [1]);",
+        "let _ = set.nth(1); let mut o = Other(vec![5, 2]); assert_eq!(o.nth(1), (vec![1], 2));",
+        "let _ = set.nth(1); let mut o = Other(vec![5, 2]); assert_eq!(Other::nth(&mut o, 1), (vec![1], 2));",
         // The checked name is no longer the call's result.
         "let (before, at) = set.nth(1); let at = at - at + 2; assert_eq!(at, 2); assert_eq!(before, [1]);",
         // The check may not run.
@@ -832,6 +876,7 @@ fn a_returned_tuple_checked_part_by_part_is_not_a_gap() -> Result<(), String> {
     for checks in [
         "let (a, _) = pair(&[3, 5], 1); assert_eq!(a, 4);",
         "let (a, b) = pair(&[3, 5], 1); assert_eq!(a, 4); drop(b);",
+        "let (a, b) = pair(&[3, 5], 1); assert_eq!(a, 4); assert_eq!(b.signum(), 1);",
     ] {
         let partial = pair(checks)?;
         assert_eq!(partial.class, ExposureClass::WeaklyExposed, "{checks}");

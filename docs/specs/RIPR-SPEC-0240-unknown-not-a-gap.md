@@ -744,10 +744,16 @@ closure or exit may not run, so the gap stays. One matching test suffices.
 For the two closure shapes and the returned tuple the pin may also go through a receiver or a `let`
 (#21258). The call is `owner(..)`, `Path::owner(..)` or `local.owner(..)`, where
 a top-level `let` earlier in the test builds the local from an input that is not
-empty or zero. It is either a whole operand, or the initializer of a top-level
-`let` that binds one name or a tuple of names. Then every bound name must be the
-root of an operand of a later exact `assert_eq!`, at least one of them whole
-(`at`, `*at`). A dropped part (`_`), a part no assertion reads, a rebound name
+empty or zero. That `let` must also spell the owner's own type for a method
+call (`let s: Set = ..`, `Set(..)`, `Set { .. }`, a `Set::new(..)` that returns
+`Set`, `.collect::<Set>()`): another type's method of the same name is not a
+pin. The call is either a whole operand, or the initializer of a top-level
+`let` that binds one name or a tuple of names. Then every bound name must be,
+whole, an operand of a later exact `assert_eq!`: the name itself (`at`, `*at`)
+or a copy of all its elements in order (`before.to_vec()`,
+`before.iter().copied().collect::<Vec<_>>()`). A dropped part (`_`), a part no
+assertion reads, a part read only through a projection (`before.len()`), a name
+that a statement other than an assertion uses before its check (`at = 2;`)
 or a test that may leave early keeps the gap, because the change may show only
 in the part the test does not check.
 The rule runs after the framework-oracle rule and before
