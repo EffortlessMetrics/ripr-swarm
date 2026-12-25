@@ -308,6 +308,8 @@ mod table_loop_rows;
 mod table_rows;
 mod ternary_arm_guard;
 #[cfg(test)]
+mod test_file_remainder_tests;
+#[cfg(test)]
 mod tests;
 mod typeof_kind;
 #[cfg(test)]

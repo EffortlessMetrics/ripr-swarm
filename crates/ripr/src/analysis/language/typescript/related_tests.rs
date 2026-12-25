@@ -9377,6 +9377,12 @@ struct RunResolverCache {
     /// Resolved import modules (#14364), one table per (alias map, root)
     /// pair the run used, keyed inside by importer path then specifier.
     import_modules: Vec<ImportModuleTable>,
+    /// Test files with their test bodies blanked (#20787), one per file, way
+    /// of reading it and set of bodies; `None` is a refusal.
+    blanked_test_files: HashMap<
+        super::classifier::BlankedTestFileKey,
+        Option<std::rc::Rc<super::classifier::BlankedTestFile>>,
+    >,
 }
 
 /// Import-module answers for one (alias-map digest, workspace root) pair.
@@ -9446,6 +9452,15 @@ fn run_cached_shadow_index(
             .insert(body_text.to_string(), std::rc::Rc::clone(&index));
         Some(index)
     })
+}
+
+/// The blanked test file for `key`, built once per analysis run (#20787).
+/// Outside a [`DirectoryModuleCacheScope`] every call builds it afresh.
+pub(super) fn run_cached_blanked_test_file(
+    key: &super::classifier::BlankedTestFileKey,
+    compute: impl FnOnce() -> Option<std::rc::Rc<super::classifier::BlankedTestFile>>,
+) -> Option<std::rc::Rc<super::classifier::BlankedTestFile>> {
+    run_memoized(key, |cache| &mut cache.blanked_test_files, compute)
 }
 
 /// Memoize `compute` for one analysis run, keyed by `key`, in the field

@@ -3018,27 +3018,14 @@ fn test_file_names_owner_outside_test_bodies(
     name: &str,
     root: &Path,
 ) -> Option<bool> {
-    // The test bodies come from the analyzed snapshot, so the file text is
-    // read from the same one (a committed-history diff reads HEAD).
-    let mut source = super::bounded_read::normalize_crlf(super::decode_source_bytes(
-        crate::analysis::committed_source::read_source_bytes(root, &test.file).ok()??,
-    )?);
-    let bodies: Vec<&str> = sibling_tests
-        .iter()
-        .filter(|sibling| sibling.file == test.file && !sibling.body_text.is_empty())
-        .map(|sibling| sibling.body_text.as_str())
-        .collect();
-    // Blanking a body that occurs twice would also blank its copy outside
-    // the tests, hiding a call there; refuse instead.
-    if source.matches(test.body_text.as_str()).count() != 1
-        || bodies.iter().any(|body| source.matches(body).count() != 1)
-    {
+    let bodies = sibling_test_bodies(test, sibling_tests);
+    let blanked = blanked_test_file(root, &test.file, TestFileReading::AsWritten, &bodies)?;
+    if !blanked.holds_once(&test.body_text, &bodies) {
         return None;
     }
-    for body in bodies {
-        source = source.replace(body, "");
-    }
-    Some(word_occurrences(&source, name) > 0)
+    Some(!answer_once(&blanked.unnamed, name, || {
+        word_occurrences(&blanked.source, name) == 0
+    }))
 }
 
 /// Whether every call that can move the owner's state is one the rule reads
@@ -6308,145 +6295,318 @@ fn test_file_names_owner_only_outside(
     root: &Path,
     setup: TestFileSetup<'_>,
 ) -> bool {
-    // The test bodies come from the analyzed snapshot, so the file text is
-    // read from the same one (a committed-history diff reads HEAD).
-    let Some(mut file_text) =
-        crate::analysis::committed_source::read_source_bytes(root, &test.file)
-            .ok()
-            .flatten()
-            .and_then(super::decode_source_bytes)
-            .map(super::bounded_read::normalize_crlf)
+    let (reading, inert_text, literal_constants) = match setup {
+        TestFileSetup::None => (TestFileReading::PastDirective, &[][..], false),
+        TestFileSetup::LiteralConstants => (TestFileReading::PastDirective, &[][..], true),
+        TestFileSetup::InlinedHelpers => (TestFileReading::HelpersInlined, &[][..], true),
+        TestFileSetup::Rounding(rows) => (TestFileReading::NamedCallbacks, rows, false),
+    };
+    let bodies = sibling_test_bodies(test, sibling_tests);
+    let Some(blanked) = blanked_test_file(root, &test.file, reading, &bodies) else {
+        return false;
+    };
+    if !blanked.holds_once(&test.body_text, &bodies) {
+        return false;
+    }
+    let Some(outside) = blanked.outside_text(literal_constants, &test.imports_in_file, inert_text)
     else {
         return false;
     };
-    if matches!(setup, TestFileSetup::InlinedHelpers) {
-        let inlined =
-            super::parse::parse_on_worker(&test.file, &file_text, |file, text, allocator| {
-                let parsed =
-                    oxc_parser::Parser::new(allocator, text, super::source_type_for(file)).parse();
-                if !parsed.errors.is_empty() {
-                    return None;
-                }
-                super::helper_inline::inlined_source_without_helpers(&parsed.program.body, text)
-            });
-        let Ok(Some(inlined)) = inlined else {
-            return false;
-        };
-        file_text = inlined;
-    }
-    let bodies: Vec<&str> = sibling_tests
+    names.iter().all(|name| {
+        answer_once(&outside.unnamed, name, || {
+            word_occurrences(&outside.text, name) == 0
+        })
+    })
+}
+
+/// The bodies of the tests `sibling_tests` holds for `test`'s file.
+fn sibling_test_bodies<'a>(
+    test: &TypeScriptTest,
+    sibling_tests: &'a [TypeScriptTest],
+) -> Vec<&'a str> {
+    sibling_tests
         .iter()
         .filter(|sibling| sibling.file == test.file && !sibling.body_text.is_empty())
         .map(|sibling| sibling.body_text.as_str())
-        .collect();
-    let mut test = std::borrow::Cow::Borrowed(test);
-    let mut bodies = bodies;
-    let (inert_text, literal_constants) = match setup {
-        TestFileSetup::None => (&[][..], false),
-        TestFileSetup::LiteralConstants | TestFileSetup::InlinedHelpers => (&[][..], true),
-        TestFileSetup::Rounding(rows) => {
-            for index in 0..bodies.len() {
-                let body = bodies[index];
-                if let Some((registration, function)) = named_callback_parts(body, &file_text) {
-                    if body == test.body_text {
-                        test.to_mut().body_text.truncate(registration.len());
-                    }
-                    bodies[index] = registration;
-                    bodies.push(function);
-                }
-            }
-            (rows, false)
-        }
+        .collect()
+}
+
+/// How a test file is read before its test bodies are blanked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum TestFileReading {
+    /// The file as written.
+    AsWritten,
+    /// Past a leading `"use strict"` directive.
+    PastDirective,
+    /// As the extractor read it, with same-file assertion helpers inlined,
+    /// then past the directive.
+    HelpersInlined,
+    /// Past the directive, with each named test callback blanked as its
+    /// registration and its declaration.
+    NamedCallbacks,
+}
+
+/// What a [`BlankedTestFile`] depends on. The bodies are told apart by where
+/// their text is stored, which one analysis run does not move or free.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) struct BlankedTestFileKey {
+    root: PathBuf,
+    file: PathBuf,
+    reading: TestFileReading,
+    bodies: Vec<(usize, usize)>,
+}
+
+/// A test file with every test body blanked, read once per analysis run.
+///
+/// Every test of a file asks about the same remainder, and building it reads
+/// the whole file once per body, so building it per test was cubic in the
+/// number of tests one file registers.
+pub(super) struct BlankedTestFile {
+    /// The file as the reading saw it, bodies included.
+    file_text: String,
+    /// `file_text` with the bodies removed.
+    source: String,
+    /// Whether `source` leaves a name unnamed, per name asked.
+    unnamed: NameAnswers,
+    /// [`BlankedTestFile::outside_text`] answers, one per distinct question.
+    outside: std::cell::RefCell<Vec<OutsideEntry>>,
+}
+
+type NameAnswers = std::cell::RefCell<std::collections::BTreeMap<String, bool>>;
+
+fn answer_once(answers: &NameAnswers, name: &str, ask: impl FnOnce() -> bool) -> bool {
+    if let Some(known) = answers.borrow().get(name) {
+        return *known;
+    }
+    let answer = ask();
+    answers.borrow_mut().insert(name.to_string(), answer);
+    answer
+}
+
+struct OutsideEntry {
+    literal_constants: bool,
+    imports: super::types::Shared<super::types::TypeScriptImport>,
+    inert_text: Vec<String>,
+    outside: Option<std::rc::Rc<OutsideText>>,
+}
+
+/// The inert statements a test file holds outside its test bodies.
+struct OutsideText {
+    text: String,
+    unnamed: NameAnswers,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test files this thread has blanked (not served from the run memo).
+    pub(crate) static TEST_FILES_BLANKED: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+}
+
+/// The [`BlankedTestFile`] for `bodies` of `file`; `None` when the file cannot
+/// be read, or a body is not found exactly once in it.
+fn blanked_test_file(
+    root: &Path,
+    file: &Path,
+    reading: TestFileReading,
+    bodies: &[&str],
+) -> Option<std::rc::Rc<BlankedTestFile>> {
+    let key = BlankedTestFileKey {
+        root: root.to_path_buf(),
+        file: file.to_path_buf(),
+        reading,
+        bodies: bodies
+            .iter()
+            .map(|body| (body.as_ptr() as usize, body.len()))
+            .collect(),
     };
+    super::related_tests::run_cached_blanked_test_file(&key, || {
+        #[cfg(test)]
+        TEST_FILES_BLANKED.with(|count| count.set(count.get() + 1));
+        blank_test_file(root, file, reading, bodies).map(std::rc::Rc::new)
+    })
+}
+
+fn blank_test_file(
+    root: &Path,
+    file: &Path,
+    reading: TestFileReading,
+    bodies: &[&str],
+) -> Option<BlankedTestFile> {
+    // The test bodies come from the analyzed snapshot, so the file text is
+    // read from the same one (a committed-history diff reads HEAD).
+    let mut file_text = crate::analysis::committed_source::read_source_bytes(root, file)
+        .ok()
+        .flatten()
+        .and_then(super::decode_source_bytes)
+        .map(super::bounded_read::normalize_crlf)?;
+    if reading == TestFileReading::HelpersInlined {
+        let inlined = super::parse::parse_on_worker(file, &file_text, |file, text, allocator| {
+            let parsed =
+                oxc_parser::Parser::new(allocator, text, super::source_type_for(file)).parse();
+            if !parsed.errors.is_empty() {
+                return None;
+            }
+            super::helper_inline::inlined_source_without_helpers(&parsed.program.body, text)
+        });
+        let Ok(Some(inlined)) = inlined else {
+            return None;
+        };
+        file_text = inlined;
+    }
+    let mut bodies = bodies.to_vec();
+    if reading == TestFileReading::NamedCallbacks {
+        for index in 0..bodies.len() {
+            if let Some((registration, function)) = named_callback_parts(bodies[index], &file_text)
+            {
+                bodies[index] = registration;
+                bodies.push(function);
+            }
+        }
+    }
     // Blanking a body that occurs twice would also blank its copy outside
     // the tests, hiding an owner reference there; refuse instead.
-    if file_text.matches(test.body_text.as_str()).count() != 1
-        || bodies
-            .iter()
-            .any(|body| file_text.matches(body).count() != 1)
+    if bodies
+        .iter()
+        .any(|body| file_text.matches(body).count() != 1)
     {
-        return false;
+        return None;
     }
-    let mut source = super::static_require_binding::after_strict_directive(&file_text).to_owned();
+    let mut source = if reading == TestFileReading::AsWritten {
+        file_text.clone()
+    } else {
+        super::static_require_binding::after_strict_directive(&file_text).to_owned()
+    };
     for body in bodies {
         source = source.replace(body, "");
     }
-    for text in inert_text {
-        if source.matches(text.as_str()).count() != 1 {
-            return false;
-        }
-        source = source.replace(text.as_str(), "");
+    Some(BlankedTestFile {
+        file_text,
+        source,
+        unnamed: NameAnswers::default(),
+        outside: Default::default(),
+    })
+}
+
+impl BlankedTestFile {
+    /// Whether `body` occurs exactly once in the file. Each of `bodies` was
+    /// checked when the file was blanked, so only another text is read for.
+    fn holds_once(&self, body: &str, bodies: &[&str]) -> bool {
+        bodies.contains(&body) || self.file_text.matches(body).count() == 1
     }
-    // Each import statement is gathered whole and must be exactly one named,
-    // default or namespace import with nothing after its terminator; a
-    // side-effect import, `import x = require(...)`, `import (...)`, or code
-    // sharing the statement's lines would otherwise be dropped unseen.
-    let mut import_statement: Option<String> = None;
-    let mut outside_lines = Vec::new();
-    for line in source.lines() {
-        let trimmed = line.trim();
-        let continuing = import_statement.is_some();
-        let starts_import = !continuing
-            && trimmed.strip_prefix("import").is_some_and(|rest| {
-                !rest.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
+
+    fn outside_text(
+        &self,
+        literal_constants: bool,
+        imports: &super::types::Shared<super::types::TypeScriptImport>,
+        inert_text: &[String],
+    ) -> Option<std::rc::Rc<OutsideText>> {
+        if let Some(entry) = self.outside.borrow().iter().find(|entry| {
+            entry.literal_constants == literal_constants
+                && entry.imports == *imports
+                && entry.inert_text == inert_text
+        }) {
+            return entry.outside.clone();
+        }
+        let outside = self
+            .read_outside_text(literal_constants, imports, inert_text)
+            .map(|text| {
+                std::rc::Rc::new(OutsideText {
+                    text,
+                    unnamed: NameAnswers::default(),
+                })
             });
-        if !(continuing || starts_import) {
-            // #17977/#17972: a file-level `(const|let|var)` binding of
-            // `require('<literal>')` (or one member read off it) that the
-            // import reader recorded is dropped like an import.
-            if !super::static_require_binding::is_static_require_binding_line(
-                line,
-                &test.imports_in_file,
-            ) {
-                outside_lines.push(line);
+        self.outside.borrow_mut().push(OutsideEntry {
+            literal_constants,
+            imports: imports.clone(),
+            inert_text: inert_text.to_vec(),
+            outside: outside.clone(),
+        });
+        outside
+    }
+
+    /// What the blanked file holds besides imports, `inert_text` and, with
+    /// `literal_constants`, inert constants; `None` when anything else there
+    /// could run code.
+    fn read_outside_text(
+        &self,
+        literal_constants: bool,
+        imports: &[super::types::TypeScriptImport],
+        inert_text: &[String],
+    ) -> Option<String> {
+        let mut source = std::borrow::Cow::Borrowed(self.source.as_str());
+        for text in inert_text {
+            if source.matches(text.as_str()).count() != 1 {
+                return None;
             }
-            continue;
+            source = source.replace(text.as_str(), "").into();
         }
-        let mut statement = import_statement.take().unwrap_or_default();
-        statement.push(' ');
-        statement.push_str(trimmed);
-        match closed_import_statement(&statement) {
-            Some(true) => {}
-            Some(false) => return false,
-            None => import_statement = Some(statement),
+        // Each import statement is gathered whole and must be exactly one named,
+        // default or namespace import with nothing after its terminator; a
+        // side-effect import, `import x = require(...)`, `import (...)`, or code
+        // sharing the statement's lines would otherwise be dropped unseen.
+        let mut import_statement: Option<String> = None;
+        let mut outside_lines = Vec::new();
+        for line in source.lines() {
+            let trimmed = line.trim();
+            let continuing = import_statement.is_some();
+            let starts_import = !continuing
+                && trimmed.strip_prefix("import").is_some_and(|rest| {
+                    !rest.starts_with(|ch: char| {
+                        ch.is_ascii_alphanumeric() || ch == '_' || ch == '$'
+                    })
+                });
+            if !(continuing || starts_import) {
+                // #17977/#17972: a file-level `(const|let|var)` binding of
+                // `require('<literal>')` (or one member read off it) that the
+                // import reader recorded is dropped like an import.
+                if !super::static_require_binding::is_static_require_binding_line(line, imports) {
+                    outside_lines.push(line);
+                }
+                continue;
+            }
+            let mut statement = import_statement.take().unwrap_or_default();
+            statement.push(' ');
+            statement.push_str(trimmed);
+            match closed_import_statement(&statement) {
+                Some(true) => {}
+                Some(false) => return None,
+                None => import_statement = Some(statement),
+            }
         }
-    }
-    if import_statement.is_some() {
-        return false;
-    }
-    // Whatever remains must be inert: `describe` wrappers, their closers
-    // and comments. Any other statement (a hook, a helper, a loader under
-    // any spelling, a global getter) may feed the owner an input by a path
-    // no name scan can see, so it refuses.
-    let mut mutable_constants: Vec<&str> = Vec::new();
-    for line in &outside_lines {
-        if is_inert_outside_line(line) {
-            continue;
+        if import_statement.is_some() {
+            return None;
         }
-        match literal_constants
-            .then(|| literal_constant_declaration(line))
-            .flatten()
-        {
-            Some((_, LiteralConstant::Primitive)) => {}
-            Some((name, LiteralConstant::EmptyContainer)) => mutable_constants.push(name),
-            None => return false,
+        // Whatever remains must be inert: `describe` wrappers, their closers
+        // and comments. Any other statement (a hook, a helper, a loader under
+        // any spelling, a global getter) may feed the owner an input by a path
+        // no name scan can see, so it refuses.
+        let mut mutable_constants: Vec<&str> = Vec::new();
+        for line in &outside_lines {
+            if is_inert_outside_line(line) {
+                continue;
+            }
+            match literal_constants
+                .then(|| literal_constant_declaration(line))
+                .flatten()
+            {
+                Some((_, LiteralConstant::Primitive)) => {}
+                Some((name, LiteralConstant::EmptyContainer)) => mutable_constants.push(name),
+                None => return None,
+            }
         }
-    }
-    // A mutable `{}`/`[]` constant is inert only while its declaration is
-    // the one place the file names it: no test or hook can then mutate it
-    // or hand it to the owner.
-    if mutable_constants
-        .iter()
-        .any(|name| word_occurrences(&file_text, name) != 1)
-    {
-        return false;
-    }
-    let outside = outside_lines.join("\n");
-    !outside.contains("require(")
-        && !outside.contains("import(")
-        && names
+        // A mutable `{}`/`[]` constant is inert only while its declaration is
+        // the one place the file names it: no test or hook can then mutate it
+        // or hand it to the owner.
+        if mutable_constants
             .iter()
-            .all(|name| word_occurrences(&outside, name) == 0)
+            .any(|name| word_occurrences(&self.file_text, name) != 1)
+        {
+            return None;
+        }
+        let outside = outside_lines.join("\n");
+        (!outside.contains("require(") && !outside.contains("import(")).then_some(outside)
+    }
 }
 
 /// What a [`literal_constant_declaration`] binds.
