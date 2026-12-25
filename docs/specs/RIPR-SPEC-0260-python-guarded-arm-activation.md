@@ -178,6 +178,15 @@ an `and` chain (split outside quotes and brackets) may be:
 - `not` over any one of the forms here (`not flag`, `not x is None`);
 - `NAME in <literal display>` / `NAME not in <literal display>`, where the
   display is a list, set or multi-element tuple of scalar literals;
+- an `and` guard that holds a call or a walrus (#17965): Python evaluates
+  the operands in order and stops at the first false one, so an operand ahead
+  of the first call or walrus is read with the call's own values. One that is
+  false for a row excludes the row: `display_name(None, "guest")` never
+  enters `if name is not None and name.strip():`. An operand at or after the
+  first call or walrus never excludes a row, because the call may change what
+  it reads (#14273); a true or unread leading operand leaves the row its
+  credit; and a condition with a top-level `or` beside the call is refused
+  whole;
 - `NAME in CONSTANT` / `NAME not in CONSTANT`, where `CONSTANT` is a
   module-level tuple of scalar literals that the module binds once, at top
   level, and never rebinds (`membership_constant.rs`, #17965). It is read as

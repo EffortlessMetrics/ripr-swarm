@@ -237,7 +237,20 @@ jobs:
               esac
               sha="$p1"
               ;;
-            merge_group) sha="$GROUP_BASE_SHA" ;;
+            merge_group)
+              # An unlanded queue predecessor is not a control source. Pin
+              # main and its relationship to the event base in one response.
+              [[ "$GROUP_BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || exit 1
+              sha="$(gh api --method GET "repos/$REPOSITORY/compare/refs/heads/main...$GROUP_BASE_SHA?per_page=1" |
+                jq -ser --arg base "$GROUP_BASE_SHA" '
+                  select(length == 1) | .[0] |
+                  .base_commit.sha as $main | .merge_base_commit.sha as $anchor |
+                  select($main | type == "string" and test("^[0-9a-f]{40}$")) |
+                  select((.status == "ahead" and $anchor == $main and $main != $base) or
+                         (.status == "identical" and $anchor == $main and $main == $base) or
+                         (.status == "behind" and $anchor == $base and $main != $base)) |
+                  $anchor')" || { echo "::error::cannot bind queue admission to protected main"; exit 1; }
+              ;;
             push|workflow_dispatch) sha="$EVENT_SHA" ;;
             *) echo "::error::trusted admission source is undefined for this event"; exit 1 ;;
           esac
@@ -391,9 +404,8 @@ jobs:
           TIP_PR: ${{ steps.entry.outputs.pr }}
           TIP_REASON: ${{ steps.candidate.outputs.reason }}
           CONSTITUENTS: ${{ steps.entry.outputs.constituents }}
-          # #14932: the group chain is built on this commit, so every constituent
-          # is judged against the packet and declaration it was built on.
-          GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          # All members use the same landed packet, declarations and executable bundle.
+          CONTROL_SHA: ${{ steps.trusted.outputs.sha }}
         run: |
           set -euo pipefail
           count="$(jq -r 'length' <<<"$CONSTITUENTS")"
@@ -401,7 +413,7 @@ jobs:
           # #15217: a verified relocation skips diff-scoped PR evidence, which
           # is sound only when the group composes nothing else.
           [ "$TIP_REASON" != mechanical_relocation_admitted ] || { echo "::error::a verified mechanical relocation qualifies alone; merge group has $count constituents"; exit 1; }
-          [[ "$GROUP_BASE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::merge group base sha is missing or invalid"; exit 1; }
+          [[ "$CONTROL_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::protected control sha is missing or invalid"; exit 1; }
           action_root="$GITHUB_WORKSPACE/.admission-trusted/.github/actions/pr-candidate-admission"
           packet_path="policy/release-hard-cut-admission.json"
           tmp="$(mktemp -d)"
@@ -432,12 +444,12 @@ jobs:
             base_ref="$(jq -r '.base.ref // empty' "$current")"
             base_sha="$(gh api "repos/${REPOSITORY}/git/ref/heads/${base_ref}" --jq '.object.sha // empty')"
             [[ "$base_sha" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::constituent PR #${c_pr} base sha unresolved"; exit 1; }
-            # #14932: pin the packet, declaration and base commit to the group
-            # base the chain was built on; base_sha above stays the live subject
+            # #14932: pin the packet and declaration to the control source.
+            # The base_sha above stays the live subject
             # for --base-sha and the during-run movement check only.
-            gh api "repos/${REPOSITORY}/git/commits/${GROUP_BASE_SHA}" > "$base_commit"
+            gh api "repos/${REPOSITORY}/git/commits/${CONTROL_SHA}" > "$base_commit"
             packet_err="$tmp/packet-err-${c_pr}"
-            if gh api "repos/${REPOSITORY}/contents/${packet_path}?ref=${GROUP_BASE_SHA}" > "$packet_meta" 2>"$packet_err"; then
+            if gh api "repos/${REPOSITORY}/contents/${packet_path}?ref=${CONTROL_SHA}" > "$packet_meta" 2>"$packet_err"; then
               jq -r '.content' "$packet_meta" | tr -d '\r\n' | base64 --decode > "$packet"
               packet_from_base=1
             elif grep -q 'HTTP 404' "$packet_err"; then
@@ -457,7 +469,7 @@ jobs:
               jq -r '.content' "$packet_meta" | tr -d '\r\n' | base64 --decode > "$proposed_packet" && proposed_args=(--proposed-packet "$proposed_packet") || rm -f "$proposed_packet"
             fi
             attrs_args=()
-            if gh api -H "Accept: application/vnd.github.raw" "repos/${REPOSITORY}/contents/.gitattributes?ref=${GROUP_BASE_SHA}" > "$attrs" 2>"$packet_err"; then
+            if gh api -H "Accept: application/vnd.github.raw" "repos/${REPOSITORY}/contents/.gitattributes?ref=${CONTROL_SHA}" > "$attrs" 2>"$packet_err"; then
               attrs_args=(--generated-attributes "$attrs")
             elif ! grep -q 'HTTP 404' "$packet_err"; then
               echo "::error::constituent PR #${c_pr} generated-path declaration read from the group base failed for a reason other than absence"
@@ -661,7 +673,7 @@ jobs:
           echo "proof_phase=$proof_phase" >> "$GITHUB_OUTPUT"
 
       # #8198: reject formatting before any product job can be allocated.
-      # H admission and docs-only qualification install no formatting toolchain.
+      # H checks its preview separately. Only G/full qualification emits this receipt.
       - name: Isolate formatting toolchain
         if: ${{ steps.phase.outputs.proof_phase == 'qualification' && steps.scope.outputs.docs_only == 'false' }}
         run: |
@@ -778,15 +790,11 @@ jobs:
             echo "Posted the admission refusal comment on PR #$PR_NUMBER." >> "$GITHUB_STEP_SUMMARY"
           fi
 
-  # #17438: the H request also runs the gates' repository policy preflight on
-  # the admitted PR preview. Policy failures are PR-local and deterministic, yet
-  # they reached the queue: from 2026-12-07 22:00Z to 2026-12-08 22:00Z, 17 of 66
-  # failed or cancelled merge-group runs stopped in `Repository policy preflight`,
-  # 12 of them one PR's file-policy finding that every deeper composition
-  # repeated while GitHub held the failed entry behind a running front. Refusing
-  # it here costs one hosted job per request instead. This is the same
-  # `xtask ci-policy` command; the queue run still repeats it in full on G, so it
-  # proves nothing about G and grants no merge authority.
+  # #17709: H admission runs rustfmt and product-independent workflow and agent-skill
+  # source checks on the admitted PR preview. Default xtask ci-policy reaches
+  # RIPR and native test enumeration, so its complete policy obligations stay
+  # on G. A passing source preflight is eligibility, never product evidence or
+  # merge authority. Keep this job name stable for existing Result readers.
   admission-policy:
     name: Repository policy preflight for the admitted head
     needs: [admission]
@@ -807,7 +815,8 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          fetch-depth: 0
+          # Only the preview and its parents are needed for subject binding.
+          fetch-depth: 2
           ref: ${{ github.sha }}
           persist-credentials: false
 
@@ -829,7 +838,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: 1.100.0
-          components: llvm-tools-preview
+          components: rustfmt
         id: rust_toolchain
 
       - name: Verify hosted Rust toolchain
@@ -837,30 +846,13 @@ jobs:
         with:
           toolchain: ${{ steps.rust_toolchain.outputs.name }}
 
-      # Read-only use of the gates' dependency cache; a miss builds cold.
-      - name: Restore hosted Rust cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          shared-key: ripr-swarm-rust-small-${{ runner.os }}
-          save-if: false
+      # Refuse unformatted previews before the source-policy build. A fresh
+      # check on the actual queued composition still owns G's receipt.
+      - name: Formatting preflight
+        run: cargo fmt --check
 
-      - name: Prepare locked owner-return fixture dependencies
-        run: |
-          cargo fetch --locked --manifest-path fixtures/owner_return_pin_fallible_literal/input/Cargo.toml
-          cargo fetch --locked --manifest-path fixtures/owner_return_pin_json_real_literal/input/Cargo.toml
-          cargo fetch --locked --manifest-path crates/ripr/tests/fixtures/proptest_singleton/input/Cargo.toml
-
-      # Every path, declaration and architecture check runs. The test-valued
-      # covered_by build and listing (the nested ripr and xtask test builds,
-      # about 12 of a cold H job's 20 minutes on #17680) is deferred to G, which uses the existing
-      # rule: the Rust route's ci-policy enumerates in full, and the docs-only
-      # route's precommit skips only when no Rust source, manifest, workspace
-      # control file or policy/ path changed, so no listing can differ from the
-      # already-landed base. This run's report discloses it as not enumerated.
-      - name: Repository policy preflight
-        env:
-          RIPR_CI_POLICY_COVERAGE: deferred-to-merge-queue
-        run: cargo run --locked -p xtask -- ci-policy
+      - name: Workflow and agent-skill source policy
+        run: cargo run --locked -p repo-policy -- preflight
 
   rust-github:
     name: Ripr Rust Small on GitHub Hosted
@@ -1285,9 +1277,10 @@ jobs:
       # docs/how-to/first-rust-test.md (user_journeys), README.md plus
       # docs/*.md, docs/interop/*.md and docs/status/*.md
       # (documented_commands), docs/CI.md's `Run RIPR` step
-      # (generated_review_workflow) and docs/ci/coverage.md (future_clippy). They
+      # (generated_review_workflow), its settings (ripr libtest), and docs/ci/coverage.md
+      # (future_clippy). They
       # need a `ripr` build, so they run only when one of those paths changed;
-      # other docs-only PRs build nothing extra. Same runner, token and trust
+      # other docs-only PRs skip these test builds. Same runner, token and trust
       # boundary as the precommit step above.
       - name: Markdown contract tests (ripr and repo-policy asserted docs)
         env:
@@ -1296,19 +1289,29 @@ jobs:
           RIPR_DOCS_EVENT_BASE: ${{ steps.docs-scope.outputs.base }}
           RIPR_DOCS_EVENT_HEAD: ${{ steps.docs-scope.outputs.head }}
         run: |
+          set -euo pipefail
           changed="$(mktemp)"
           trap 'rm -f "$changed"' EXIT
           # The same per-entry inventory drives precommit and both selectors.
           cargo policy qualification-scope paths > "$changed"
           unset RIPR_DOCS_QUALIFICATION_SCOPE
           selected=false
+          ci_settings=false
           while IFS= read -r -d '' path; do
             case "$path" in
-              docs/interop/*.md|docs/status/*.md|docs/how-to/first-rust-test.md|docs/ci/coverage.md) selected=true; break ;;
+              docs/CI.md) selected=true; ci_settings=true ;;
+              docs/interop/*.md|docs/status/*.md|docs/how-to/first-rust-test.md|docs/ci/coverage.md) selected=true ;;
               docs/*/*) ;;
-              README.md|docs/*.md) selected=true; break ;;
+              README.md|docs/*.md) selected=true ;;
             esac
           done < "$changed"
+          if [ "$ci_settings" = true ]; then
+            # This libtest embeds docs/CI.md. A moved or absent test can exit 0
+            # with zero cases; require the exact passing line from this execution.
+            contract=cli::commands::tests::generated_workflow_env_comments_match_the_gate_contract
+            cargo test --locked -p ripr --lib "$contract" -- --exact --format=pretty --color=never | tee "$changed"
+            grep -Fxq "test $contract ... ok" "$changed" || { echo "::error::missing exact CI settings contract result"; exit 1; }
+          fi
           if [ "$selected" = true ]; then
             cargo test -p ripr \
               --test cli_reference_doc \
@@ -1323,7 +1326,7 @@ jobs:
       # #5531: a Markdown-only PR can hand-edit the generated registry block in
       # docs/status/SUPPORT_TIERS.md or docs/LANGUAGE_ADAPTER_PREVIEW.md, or rename a spec a registry cell cites. Both
       # checks need a `ripr` build, so they run only when such a file changed;
-      # other docs-only PRs build nothing extra. Same runner, token and trust
+      # other docs-only PRs skip these test builds. Same runner, token and trust
       # boundary as the precommit step above.
       - name: Capability registry checks (SUPPORT_TIERS.md, preview guide or spec change)
         env:
@@ -1424,6 +1427,7 @@ jobs:
           ADMISSION_REASON: ${{ needs.admission.outputs.reason }}
           EVENT_NAME: ${{ github.event_name }}
           GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+          GROUP_HEAD_REF: ${{ github.event.merge_group.head_ref }}
         run: |
           set -euo pipefail
           # Bind live eligibility to initial admission, never a newly adopted H.
@@ -1535,6 +1539,18 @@ jobs:
               done < <(jq -r '.[] | "\(.pr)\t\(.head)\t\(.queue_entry)"' <<<"$CONSTITUENTS")
             else
               check_pr_eligibility "$PR_NUMBER" "$EXPECTED_HEAD" "$EXPECTED_QUEUE_ENTRY" || return
+            fi
+            # A queue entry can survive recomposition at the same PR head.
+            # Only the terminal check requires a positive live ref read.
+            if [ "$EVENT_NAME" = merge_group ]; then
+              why=queue_ref
+              [[ "$GROUP_HEAD_REF" =~ ^refs/heads/gh-readonly-queue/main/pr-([1-9][0-9]*)-[0-9a-f]{40}$ ]] &&
+                [ "${BASH_REMATCH[1]}" = "$PR_NUMBER" ] && [ "$GROUP_HEAD_REF" = "$GITHUB_REF" ] &&
+                [[ "$GROUP_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] && [ "$GROUP_HEAD_SHA" = "$GITHUB_SHA" ] || return 1
+              timeout --kill-after=1s 10s gh api "repos/$REPOSITORY/git/ref/${GROUP_HEAD_REF#refs/}" |
+                jq -se --arg ref "$GROUP_HEAD_REF" --arg sha "$GROUP_HEAD_SHA" '
+                  length == 1 and (.[0] | .ref == $ref and .object.type == "commit" and .object.sha == $sha)
+                ' >/dev/null || return 1
             fi
             why=same_head_succession
             read_succession
@@ -1739,9 +1755,9 @@ jobs:
             if [ "$GITHUB_RESULT:$GITHUB_TESTS_RESULT:$DOCS_GATE_RESULT:$VSCODE_SELECT_RESULT:$VSCODE_E2E_RESULT:$VSCODE_CHECK_RESULT" != skipped:skipped:skipped:skipped:skipped:skipped ] || [ -n "$GITHUB_PR_EVIDENCE" ]; then
               status=fail; message="H admission must allocate no product jobs and carry no product evidence"
             elif [ "$ADMISSION_POLICY_RESULT" != success ]; then
-              status=fail; message="repository policy preflight result was $ADMISSION_POLICY_RESULT for the admitted head; fix the policy finding before enqueue"
+              status=fail; message="repository policy preflight result was $ADMISSION_POLICY_RESULT for the admitted head; fix the formatting or source policy finding before enqueue"
             else
-              message="current H admitted and repository policy preflight passed; product qualification remains required on the native merge group"
+              message="current H admitted after formatting, workflow and agent-skill checks passed. Complete policy and product qualification remain required on the native merge group"
             fi
           elif [ "$ADMISSION_POLICY_RESULT" != skipped ]; then status=fail; message="the H-only repository policy preflight ran outside an H admission request"
           elif { [ "$EVENT_NAME" = pull_request ] || [ "$EVENT_NAME" = merge_group ]; } && [ "$VSCODE_CHECK_RESULT" != success ]; then status=fail; message="the selected VS Code extension e2e did not succeed for the admitted head (see the vscode check step)"
