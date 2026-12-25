@@ -1,7 +1,7 @@
 use super::super::agent_tests::finding;
 use super::{comparisons, line};
 use crate::domain::{
-    DiscriminatorShape, ExposureClass, Finding, LanguageId, MissingDiscriminatorFact, StageState,
+    ExposureClass, Finding, NO_INDEXED_RUST_TESTS_NEXT_STEP, NO_PYTHON_TESTS, NO_TYPESCRIPT_TESTS,
 };
 
 fn case(line: &str) -> Option<String> {
@@ -67,69 +67,48 @@ fn a_condition_without_one_plain_boundary_names_none() {
     }
 }
 
-fn open(line: usize, expression: &str) -> Finding {
-    let mut open = finding("open", ExposureClass::InfectionUnknown, line);
-    open.probe.expression = expression.to_string();
-    open.activation.missing_discriminators.clear();
-    open.ripr.infect.state = StageState::Unknown;
-    open
+/// A finding on `expression` whose Next step is `step`.
+fn asking(expression: &str, step: &str) -> Finding {
+    let mut finding = finding("open", ExposureClass::NoStaticPath, 7);
+    finding.probe.expression = expression.to_string();
+    finding.recommended_next_step = Some(step.to_string());
+    finding
 }
 
 #[test]
-fn the_line_names_the_case_and_how_to_tell_that_a_test_has_it() {
-    assert_eq!(
-        line(&open(7, "self.minor > 0")),
-        Some((
-            "Case to check",
-            "`self.minor == 0`; a test has it if it fails with `>` and `>=` swapped there"
-                .to_string()
-        ))
-    );
-    assert_eq!(
-        line(&open(7, "at < 0 || at > len")),
-        Some((
-            "Cases to check",
-            "`at == 0` and `at == len`; a test has one if it fails with `>` and `>=` \
-             (or `<` and `<=`) swapped there"
-                .to_string()
-        ))
-    );
-    assert_eq!(line(&open(7, "plain()")), None);
+fn a_project_without_tests_gets_the_case_its_first_test_should_include() {
+    for no_tests in [NO_PYTHON_TESTS, NO_TYPESCRIPT_TESTS] {
+        let step = format!("{no_tests}, so none calls `fee(`; add a test");
+        assert_eq!(
+            line(&asking("if age > max_age:", &step)),
+            Some((
+                "Case to include",
+                "`age == max_age`; only there do `>` and `>=` differ".to_string()
+            ))
+        );
+        assert_eq!(
+            line(&asking("if at < 0 or at > length:", &step)),
+            Some((
+                "Cases to include",
+                "`at == 0` and `at == length`; only there do `>` and `>=` (or `<` and `<=`) differ"
+                    .to_string()
+            ))
+        );
+        assert_eq!(line(&asking("LIMIT = 5", &step)), None);
+    }
 }
 
+/// #21432: with a test in the project ripr cannot tell that the case is missing.
 #[test]
-fn a_case_already_settled_or_named_prints_no_line() {
-    let mut credited = open(8, "b > 0");
-    credited.class = ExposureClass::Exposed;
-    assert_eq!(line(&credited), None);
-
-    // A related Rust test already passes the boundary input.
-    let mut reached = open(8, "b > 0");
-    reached.ripr.infect.state = StageState::Yes;
-    assert_eq!(line(&reached), None);
-    reached.language = Some(LanguageId::Python);
-    assert!(line(&reached).is_some());
-
-    let missing = |value: &str| MissingDiscriminatorFact {
-        value: value.to_string(),
-        reason: "the boundary is never an input".to_string(),
-        flow_sink: None,
-        shape: DiscriminatorShape::Boundary,
-        drafted_boundary: None,
-    };
-    let mut named = open(7, "a > 0");
-    named.activation.missing_discriminators = vec![missing("limit == 0")];
-    assert_eq!(line(&named), None);
-    named.probe.expression = "a > 0 || b > 1".to_string();
-    named.activation.missing_discriminators = vec![missing("b == 1")];
-    assert!(line(&named).is_some_and(|(_, text)| text.starts_with("`a == 0`; ")));
-}
-
-#[test]
-fn a_changed_loop_over_a_length_prints_no_line() {
-    let mut finding = open(4, "index < items.len()");
-    finding.probe.before = Some("if index <= items.len() {".to_string());
-    assert!(line(&finding).is_some());
-    finding.probe.before = Some("    while index <= items.len() {".to_string());
-    assert_eq!(line(&finding), None);
+fn a_project_that_may_hold_a_test_gets_no_case() {
+    for step in [
+        "no statically linked test calls `fee(`; check the existing tests",
+        "Open the related test, check whether it reaches the changed code",
+        NO_INDEXED_RUST_TESTS_NEXT_STEP,
+    ] {
+        assert_eq!(line(&asking("if age > max_age:", step)), None, "{step}");
+    }
+    let mut silent = asking("if age > max_age:", "");
+    silent.recommended_next_step = None;
+    assert_eq!(line(&silent), None);
 }

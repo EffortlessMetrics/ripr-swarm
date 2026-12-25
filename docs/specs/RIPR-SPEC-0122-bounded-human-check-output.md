@@ -943,25 +943,23 @@ with type or const generics, impls local to a block, owners behind a cfg in
 their own file that a plain `cargo test` build may not enable, and fields of a
 literal the owner does not return are refused by name.
 
-### The boundary case of the selected finding
+### The boundary case of a first test
 
-A changed `<`, `<=`, `>` or `>=` comparison differs from its neighbour on one
-input. When ripr cannot tell whether a test has that input, the digest names it
-below the Next step (#20297): ``Case to check: `self.minor == 0`; a test has it if
-it fails with `>` and `>=` swapped there``.
+In a Python, TypeScript or JavaScript project where ripr found no tests, the
+digest names the input a first test of a changed `<`, `<=`, `>` or `>=`
+comparison should include, below the Next step (#20297): ``Case to include:
+`age == max_age`; only there do `>` and `>=` differ``.
 
 - The line needs a plain comparison in the condition of an `if`, `elif`, `while`
   or `a ? b : c`, or in a returned or asserted value. Each side of an `and` or
-  `or` is read on its own; two cases make it `Cases to check: ... and ...`. A
-  side with a second comparison, text or two numbers names none.
-- A noticed finding, old code, a boundary a test already sits on and a case the
-  Missing check names print no line. A changed `while` bounded by a collection's
-  length prints none either: a wrong operator there runs past the end in any
-  test that enters the loop.
-- The line gives no verdict on the tests. Only the selected finding carries it.
-  A list with the hidden findings' cases was measured on 45 real pull requests
-  and named five cases, all tested already (#21432). `human-full`, JSON, SARIF
-  and agent output do not carry it.
+  `or` is read on its own; two cases make it `Cases to include: ... and ...`. A
+  side with a second comparison, text or two numbers names none, and neither
+  does a `while` bounded by a collection's length.
+- It never prints when the project may hold a test, because ripr cannot tell
+  then that the case is missing: on 45 real pull requests, all five cases it
+  would have named were tested (#21432). A Rust finding carries none, since a
+  crate without Rust tests may be tested from Python.
+- `human-full`, JSON, SARIF and agent output do not carry it.
 
 ### Triage states
 

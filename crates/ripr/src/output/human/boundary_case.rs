@@ -1,13 +1,16 @@
-//! The boundary case of the selected finding, on one line of the digest (#20297).
+//! The boundary case a first test should include (#20297).
 //!
-//! When ripr cannot tell which side of `a > b` a test reaches, its advice asks
-//! the reader to look for the missing input. For an ordering comparison that
-//! input needs no knowledge of the tests: `a > b` and `a >= b` differ only
-//! where `a == b`. The line names it, and says how to tell whether a test has it
-//! without ripr. Real pull requests did not support a list of the hidden
-//! findings' cases (#21432), so only the finding on top carries the line.
+//! In a Python or TypeScript project without tests, the Next step asks for a
+//! first test of the changed function and leaves its input to the reader. For a
+//! changed ordering comparison one input matters most: `a > b` and `a >= b`
+//! differ only where `a == b`. The digest names it below the Next step.
+//!
+//! It stays away as soon as the project may hold a test, because ripr then
+//! cannot tell that the case is missing: on 45 real pull requests, all five
+//! cases it would have named were tested (#21432). A Rust finding never carries
+//! it, since a crate without Rust tests may be tested from Python.
 
-use crate::domain::{ExposureClass, Finding, LanguageId, SourceCurrentness, StageState};
+use crate::domain::{Finding, NO_PYTHON_TESTS, NO_TYPESCRIPT_TESTS};
 use std::collections::BTreeSet;
 
 /// Longest case shown; a longer one is too much to read as an input to try.
@@ -195,76 +198,41 @@ fn is_balanced(text: &str) -> bool {
     }) && depth == 0
 }
 
-/// A finding whose boundary the reader still has to settle: on present code, not
-/// credited, and not one a test already sits on (#17344). Only the Rust analysis
-/// reports the infection stage as `yes` for a test input at the boundary.
-fn is_open(finding: &Finding) -> bool {
-    finding.class != ExposureClass::Exposed
-        && !matches!(
-            finding.source_currentness,
-            SourceCurrentness::BaseDeleted
-                | SourceCurrentness::MovedOrRenamed
-                | SourceCurrentness::UnresolvedSubject
-        )
-        && !(finding
-            .language
-            .is_none_or(|language| language == LanguageId::Rust)
-            && finding.ripr.infect.state == StageState::Yes)
-        && super::triage::uncredited_boundary_test(&finding.evidence).is_none()
-}
-
-/// The comparisons of `finding` whose case its Missing check does not name. A
-/// lone comparison is matched by any named boundary, because the producer may
-/// spell it differently; of several sides only the one it spells the same way.
-fn unnamed(finding: &Finding) -> Vec<Comparison<'_>> {
-    // A Rust probe holds the bare condition; its old line still says `while`.
-    let was_loop = finding
-        .probe
-        .before
+/// Whether the finding asks for the first test of a project without any. The
+/// producers write that only after they read every source file and found no test
+/// and no sign of a test library.
+fn asks_for_first_test(finding: &Finding) -> bool {
+    finding
+        .recommended_next_step
         .as_deref()
-        .is_some_and(|before| before.trim_start().starts_with("while "));
-    let mut found = comparisons(&finding.probe.expression);
-    let lone = found.len() == 1;
-    found.retain(|comparison| {
-        let case = comparison.case();
-        case.chars().count() <= MAX_CASE_CHARS
-            && !(was_loop && comparison.names_a_length())
-            && !finding
-                .activation
-                .missing_discriminators
-                .iter()
-                .any(|missing| {
-                    missing.value.contains(case.as_str())
-                        || (lone && missing.value.contains(" == "))
-                })
-    });
-    found
+        .is_some_and(|step| step.contains(NO_PYTHON_TESTS) || step.contains(NO_TYPESCRIPT_TESTS))
 }
 
-/// The label and the text of the line, or nothing when no case is left.
+/// The label and the text of the line, or nothing when there is no such case.
 pub(super) fn line(finding: &Finding) -> Option<(&'static str, String)> {
-    if !is_open(finding) {
+    if !asks_for_first_test(finding) {
         return None;
     }
-    let found = unnamed(finding);
+    let mut found = comparisons(&finding.probe.expression);
+    found.retain(|comparison| comparison.case().chars().count() <= MAX_CASE_CHARS);
     let cases: BTreeSet<String> = found
         .iter()
         .map(|comparison| format!("`{}`", super::escape_terminal_display(&comparison.case())))
         .collect();
     let above = found.iter().any(|one| one.operator.starts_with('>'));
     let below = found.iter().any(|one| one.operator.starts_with('<'));
-    let swap = match (above, below) {
+    let pair = match (above, below) {
         (true, true) => "`>` and `>=` (or `<` and `<=`)",
         (true, false) => "`>` and `>=`",
         (false, true) => "`<` and `<=`",
         (false, false) => return None,
     };
-    let (label, test) = match cases.len() {
-        1 => ("Case to check", "a test has it if it fails"),
-        _ => ("Cases to check", "a test has one if it fails"),
+    let label = match cases.len() {
+        1 => "Case to include",
+        _ => "Cases to include",
     };
     let cases = cases.into_iter().collect::<Vec<_>>().join(" and ");
-    Some((label, format!("{cases}; {test} with {swap} swapped there")))
+    Some((label, format!("{cases}; only there do {pair} differ")))
 }
 
 #[cfg(test)]
