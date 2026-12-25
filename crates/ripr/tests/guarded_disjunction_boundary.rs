@@ -560,6 +560,7 @@ const FIELD_AND_LIMIT: &str = "pub struct Point {\n    pub on: bool,\n    pub n:
 const FLAG_AND_COUNT: &str = "pub fn f(on: bool, n: u32) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
 const TEXT_AND_COUNT: &str = "pub fn f(s: &str, n: u32) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
 const OPTION_AND_COUNT: &str = "pub fn f(o: Option<u8>, n: u32) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+const TWO_FLOATS: &str = "pub fn f(a: f64, n: f64) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
 
 /// #21394: a part of the condition that reads a variant, a field, a `bool`, a
 /// length or an `Option` decides with the changed part which call separates
@@ -622,6 +623,12 @@ fn a_boundary_call_beside_a_part_that_is_no_integer_is_exposed() -> Result<(), S
                 "o.is_some() && n > 50",
                 "assert_eq!(app::f(Some(1), 50), 2);",
             ),
+            (
+                TWO_FLOATS,
+                "a > 0.0 && n >= 12.5",
+                "a > 0.0 && n > 12.5",
+                "assert_eq!(app::f(0.5, 12.5), 2);",
+            ),
         ],
         "exposed",
     )
@@ -674,6 +681,12 @@ fn a_boundary_value_that_the_other_part_shuts_out_is_not_exposed() -> Result<(),
             "o.is_some() && n > 50",
             "assert_eq!(app::f(None, 50), 2);",
         ),
+        (
+            TWO_FLOATS,
+            "a > 0.0 && n >= 12.5",
+            "a > 0.0 && n > 12.5",
+            "assert_eq!(app::f(0.0, 12.5), 2);",
+        ),
     ] {
         let class = predicate_class(owner, old, new, body)?;
         assert_ne!(class, "exposed", "{old} -> {new}: {body}");
@@ -710,5 +723,89 @@ fn an_enum_compared_by_hand_written_code_is_not_read() -> Result<(), String> {
         "assert_eq!(app::f(app::Kind::Paid, 50), 2);",
     )?;
     assert_ne!(class, "exposed");
+    Ok(())
+}
+
+/// #21446: a condition over the elements of a list is judged at each element
+/// that the call spells.
+#[test]
+fn a_boundary_element_is_credited_and_another_is_not() -> Result<(), String> {
+    const ITEM: &str =
+        "#[derive(Clone, Debug, PartialEq)]\npub struct Item {\n    pub n: i32,\n}\n\n";
+    let count = "pub fn f(v: &[i32]) -> u32 {\n    let mut n = 0;\n    for x in v {\n        if COND {\n            n += 1;\n        }\n    }\n    n\n}\n";
+    let collect = "pub fn f(least: i32, v: Vec<i32>) -> Vec<i32> {\n    let mut out = Vec::new();\n    for &x in &v {\n        if COND {\n            out.push(x);\n        }\n    }\n    out\n}\n";
+    let search = "pub fn f(v: &[i32]) -> bool {\n    for x in v.iter() {\n        if COND {\n            return true;\n        }\n    }\n    false\n}\n";
+    let fields = format!(
+        "{ITEM}pub fn f(v: &[Item]) -> usize {{\n    v.iter().filter(|item| COND).count()\n}}\n"
+    );
+    for (owner, old, new, body, exposed) in [
+        (
+            count,
+            "*x >= 5",
+            "*x > 5",
+            "assert_eq!(app::f(&[5, 6]), 1);",
+            true,
+        ),
+        (
+            count,
+            "*x >= 5",
+            "*x > 5",
+            "assert_eq!(app::f(&[4, 6]), 1);",
+            false,
+        ),
+        (
+            count,
+            "*x >= 5",
+            "*x > 5",
+            "assert_eq!(app::f(&[]), 0);",
+            false,
+        ),
+        (
+            collect,
+            "x >= least",
+            "x > least",
+            "assert_eq!(app::f(5, vec![5, 6]), vec![6]);",
+            true,
+        ),
+        (
+            collect,
+            "x >= least",
+            "x > least",
+            "assert_eq!(app::f(4, vec![5, 6]), vec![5, 6]);",
+            false,
+        ),
+        (
+            search,
+            "*x >= 5",
+            "*x > 5",
+            "assert_eq!(app::f(&[5]), false);",
+            true,
+        ),
+        // Another element is found on both versions.
+        (
+            search,
+            "*x >= 5",
+            "*x > 5",
+            "assert_eq!(app::f(&[5, 6]), true);",
+            false,
+        ),
+        (
+            fields.as_str(),
+            "item.n >= 5",
+            "item.n > 5",
+            "assert_eq!(app::f(&[app::Item { n: 5 }, app::Item { n: 6 }]), 1);",
+            true,
+        ),
+        (
+            fields.as_str(),
+            "item.n >= 5",
+            "item.n > 5",
+            "assert_eq!(app::f(&[app::Item { n: 4 }, app::Item { n: 6 }]), 1);",
+            false,
+        ),
+    ] {
+        let class = predicate_class(owner, old, new, body)?;
+        assert_eq!(class == "exposed", exposed, "{new}, {body}: {class}");
+    }
     Ok(())
 }

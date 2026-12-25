@@ -14,11 +14,15 @@
 //! the length of a string or list and the presence of an `Option` are read as
 //! the integers they stand for; see [`operands`].
 //!
-//! Withholding only. Refused: a condition that reads anything else but unchanged
+//! A condition over the elements of a list argument is judged at each of them;
+//! see [`list_elements`].
+//!
+//! Refused: a condition that reads anything else but unchanged
 //! parameters, a name that the owner binds again, a test that names the owner
 //! other than in a call, and an argument that is not a literal, a local that
 //! holds one, or a column of a constant table.
 
+mod list_elements;
 mod operands;
 
 use self::operands::{FIELD_PREFIX, Operand, ReadOperands, read_operands};
@@ -125,7 +129,11 @@ pub(in crate::analysis) fn condition_edit_separates_at(
         let change = ChangedCondition::over(current, (&whole(new), &whole(old)), index, constant)?;
         Some(!change.agrees_at(test, arguments)?)
     };
-    separates() == Some(true)
+    separates()
+        .or_else(|| {
+            list_elements::separates_at((current, &baseline), test, arguments, index, constant)
+        })
+        .unwrap_or(false)
 }
 
 /// What must hold for `function` to evaluate the `if` condition at `start`:
@@ -520,26 +528,49 @@ impl ChangedCondition {
             .iter()
             .map(|(position, _)| arguments.get(*position).cloned())
             .collect::<Option<Vec<_>>>()?;
-        let arguments = let_bound_argument::with_let_bound_literals(test.body.as_str(), arguments);
-        let runs = table_runs(test, &arguments)?;
         let mut agrees = true;
-        for run in runs {
-            let run = run
-                .into_iter()
-                .zip(&self.read)
-                .map(|(argument, (_, operand))| {
-                    let argument = char_literal::read_chars(&argument).unwrap_or(argument);
-                    operand.of(&argument)
-                })
-                .collect::<Option<Vec<_>>>()?;
-            let at = |fold: &OwnerFold| match fold.at(None, &fold.call_values(&run)?)? {
-                Folded::Scalar(Value::Bool(answer)) => Some(answer),
-                _ => None,
-            };
-            agrees &= at(&self.current)? == at(&self.baseline)?;
+        for run in runs_of(test, &arguments)? {
+            let (new, old) = self.answers_to(run)?;
+            agrees &= new == old;
         }
         Some(agrees)
     }
+
+    /// The new and the old answer for `arguments`, one for each parameter, each
+    /// spelled in the call.
+    fn answers(&self, arguments: &[String]) -> Option<(bool, bool)> {
+        self.answers_to(
+            self.read
+                .iter()
+                .map(|(position, _)| arguments.get(*position).cloned())
+                .collect::<Option<Vec<_>>>()?,
+        )
+    }
+
+    /// [`Self::answers`] for the arguments of the parameters that are read.
+    fn answers_to(&self, read: Vec<String>) -> Option<(bool, bool)> {
+        let read = read
+            .into_iter()
+            .zip(&self.read)
+            .map(|(argument, (_, operand))| {
+                let argument = char_literal::read_chars(&argument).unwrap_or(argument);
+                operand.of(&argument)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let at = |fold: &OwnerFold| match fold.at(None, &fold.call_values(&read)?)? {
+            Folded::Scalar(Value::Bool(answer)) => Some(answer),
+            _ => None,
+        };
+        Some((at(&self.current)?, at(&self.baseline)?))
+    }
+}
+
+/// The arguments of each call that `arguments` stands for in `test`: with the
+/// literals that locals hold, one for each row of a table.
+fn runs_of(test: &TestSummary, arguments: &[String]) -> Option<Vec<Vec<String>>> {
+    let arguments =
+        let_bound_argument::with_let_bound_literals(test.body.as_str(), arguments.to_vec());
+    table_runs(test, &arguments)
 }
 
 /// The one `if`, `while` or match-guard condition in which `current` differs

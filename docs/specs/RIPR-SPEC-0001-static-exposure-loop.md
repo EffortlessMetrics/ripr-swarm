@@ -652,11 +652,18 @@ value, the finding is at most `weakly_exposed` and names
 Each part is read as an integer when its operand stands for one (#21394): a
 field of a record argument (`&Point { a: 1, n: 50 }`), the variant of an enum
 argument compared with `Kind::Paid`, a `bool`, the `len()` or `is_empty()` of a
-string or list, and the `is_some()` or `is_none()` of an `Option`. An argument
+string or list, the `is_some()` or `is_none()` of an `Option`, and an
+`f64` that is only compared, by its millionths (#21321). An argument
 that does not spell the value, another method, arithmetic beside a field, and an
 enum whose `PartialEq` the workspace writes by hand are not read. When the whole
 owner is read too and returns the same value on both versions, the call does not
 separate them, whichever branch it takes.
+
+A condition over the elements of a list argument is judged at each element that
+the call spells (#21446), and the answers are combined as the function does. The
+function is one `iter()` chain that ends in `any`, `all`, `position` or
+`filter(..).count()`, or one loop that adds one, pushes or returns a `bool`
+under that condition alone. Any other body is not read this way.
 
 An unguarded whole wildcard pattern (`assert!(matches!(value, _))` or
 `assert_matches!(value, _)`) accepts every value. Its oracle is

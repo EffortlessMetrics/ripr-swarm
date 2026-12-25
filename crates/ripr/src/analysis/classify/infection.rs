@@ -1630,7 +1630,6 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
 
 /// A related test's call at which the old and the new text of a condition with
 /// several parts, or on a field or method of a parameter, answer differently.
-/// A comparison of two plain operands is read by its boundary instead.
 fn call_that_reaches_the_edit(
     probe: &Probe,
     owner: &FunctionSummary,
@@ -1638,10 +1637,7 @@ fn call_that_reaches_the_edit(
     index: &RustIndex,
 ) -> Option<String> {
     let after = probe.expression.trim();
-    ["&&", "||", "."]
-        .iter()
-        .any(|part| after.contains(part))
-        .then_some(())?;
+    super::boundary_pairing::is_read_as_a_whole(owner, after).then_some(())?;
     crate::analysis::test_grip_evidence::call_that_separates_the_edit(
         owner,
         (probe.before.as_deref()?.trim(), after),
