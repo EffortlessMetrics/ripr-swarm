@@ -858,6 +858,13 @@ impl Reading<'_> {
                     Some(_) => return None,
                 };
                 let receiver = eval(call.receiver())?;
+                // A slice has no such method, so a crate trait answers there.
+                if matches!(receiver, Operand::Vector(_) | Operand::List(_))
+                    && body_owner::only_iterators_have(name.text())
+                    && !body_owner::is_iterator_call(&call.receiver()?)
+                {
+                    return None;
+                }
                 let none = BTreeMap::new();
                 let names = match scope {
                     Scope::Owner(names) => Some(names),
