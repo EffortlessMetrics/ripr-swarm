@@ -50,6 +50,7 @@ pub(crate) use owner_pin::dereferenced_identifier;
 pub(crate) use owner_pin::earlier_macro_takes_binding;
 pub(crate) use owner_pin::macro_binding_candidates;
 pub(crate) use owner_pin::module_declaration_unestablished_gate;
+pub(crate) use owner_pin::names_bound_in_literal_range_loops;
 pub(crate) use owner_pin::table_binds_input_around;
 pub(crate) use owner_pin::table_input_column_around;
 #[cfg(test)]
@@ -74,6 +75,7 @@ pub(crate) use owner_pin::{
     decimal_u8, is_test_scoped_trusted_macro, literal_check_syntax, literal_owner_syntax,
     qualified_drop_in_root,
 };
+pub(crate) use owner_pin::{LiteralRangeInputs, literal_range_inputs_at};
 #[cfg(test)]
 pub(crate) use owner_pin::{returns_leave_reads, returns_leave_the_function_uncached};
 pub(crate) use pattern_pin::{PatternPins, pattern_pins};
@@ -121,14 +123,14 @@ pub(crate) use ra::production_owner_module_path;
 pub(crate) use ra::rust_include_directives;
 pub(crate) use ra::{
     EnclosingScopeKind, ForwardedCallbackParam, GovernedCfgTestModule, InvokedCallbackParam,
-    LendableNames, ModuleItemScopes, block_module_declarations, call_making_closure_positions,
-    closure_argument_positions, closure_argument_positions_many, enclosing_scopes,
-    fn_name_binding_count, forwarded_callback_params, governed_cfg_test_modules,
+    LendableNames, ModuleItemScopes, ModuleStaticsByFn, block_module_declarations,
+    call_making_closure_positions, closure_argument_positions, closure_argument_positions_many,
+    enclosing_scopes, fn_name_binding_count, forwarded_callback_params, governed_cfg_test_modules,
     has_test_attribute, inline_unit_module_layout, invoked_callback_params,
     invoked_callback_params_many, lendable_names, macro_call_columns, module_item_scopes,
-    module_path_targets, opaque_callable_param_names, param_never_mentioned,
+    module_path_targets, module_statics_by_fn, opaque_callable_param_names, param_never_mentioned,
     passes_call_making_closure, passes_call_making_closure_many,
-    unconditionally_invoked_param_positions, visible_module_static_names,
+    unconditionally_invoked_param_positions,
 };
 pub(crate) use ra::{parser_oracles_for_function, parser_oracles_for_functions_many};
 pub(crate) use source_snapshot::{
