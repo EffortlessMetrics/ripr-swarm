@@ -44,7 +44,7 @@ fn a_decorator_that_returns_the_function_is_read() {
             "{}\n\n@mark\ndef price(x):\n    return x * 2\n",
             MARKS
         ),
-        "from pkg.marks import mark\n\n\nclass P:\n    @mark\n    def price(self, x):\n        return x * 2\n".to_string(),
+        "from pkg.marks import mark\n\n\nclass Shop:\n    @mark\n    def price(self, x):\n        return x * 2\n".to_string(),
     ] {
         assert!(handed_back(MARKS, &calc, false), "{calc}");
     }
@@ -81,7 +81,7 @@ fn a_decorator_that_may_replace_the_function_keeps_the_limit() {
         CALC.replace("\n\n\n@mark", "\nmark = other\n\n\n@mark"),
         CALC.replace("import mark\n", "import mark\nfrom pkg.more import *\n"),
         format!("{CALC}\n\ndef price(x):\n    return 4\n"),
-        "from pkg.marks import mark\n\n\nclass P:\n    def mark(f):\n        return other\n\n    @mark\n    def price(self, x):\n        return x * 2\n".to_string(),
+        "from pkg.marks import mark\n\n\nclass Shop:\n    def mark(f):\n        return other\n\n    @mark\n    def price(self, x):\n        return x * 2\n".to_string(),
         "from pkg.marks import mark\n\n\ndef build(mark):\n    @mark\n    def price(x):\n        return x * 2\n    return price\n".to_string(),
     ] {
         assert!(!handed_back(MARKS, &calc, false), "{calc}");
