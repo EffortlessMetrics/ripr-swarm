@@ -29,6 +29,7 @@ mod diff_touched;
 mod discarded_owner_value;
 mod display_text_flow;
 pub(in crate::analysis) use display_text_flow::{DisplayTextFlow, evaluate_display_text_flow};
+mod disjunction_boundary;
 pub(in crate::analysis) mod drafted_boundary;
 mod effect_carrier;
 mod element_field_pin;
