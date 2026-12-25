@@ -1,0 +1,25 @@
+{
+  "id": "21262-rust-hidden-result-agreeing",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/hidden_result_agreeing",
+  "vector": "closure_and_fallback_give_one_value_on_both_versions",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+# A constant in a value both versions agree on (#21014).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/constant_inputs_21014.rs::a_constant_is_read_by_its_value",
+]
+fixtures = [
+  "fixtures/constant_agreeing_input",
+  "fixtures/constant_separating_input",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/constant_agreeing_input",
+  "fixtures/constant_separating_input",
+]

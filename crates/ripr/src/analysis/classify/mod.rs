@@ -54,6 +54,10 @@ mod indirect_owner;
 mod unowned_literal;
 pub(in crate::analysis) use unowned_literal::withhold_unowned_literal_gap;
 mod infection;
+mod limit_binding;
+pub(in crate::analysis) use limit_binding::{
+    declares_a_collection, only_a_capacity_changes, limit_call,
+};
 mod literal_assertion;
 pub(in crate::analysis) use literal_assertion::{
     asserts_only_dropped_literals, compares_fresh_field_projection,
@@ -321,7 +325,8 @@ pub(in crate::analysis) use reveal::wrapper_error_seam_expression;
 pub(in crate::analysis) use reveal::{
     ASSERTION_CONTEXT_UNESTABLISHED, ASSERTION_CONTEXT_UNESTABLISHED_DISCRIMINATE_SUMMARY,
     ASSERTIONS_NOT_OBSERVING_DISCRIMINATE_SUMMARY, FileUseStatements,
-    NO_ASSERTION_DISCRIMINATE_SUMMARY, NO_OBSERVING_ASSERTION_SUMMARY, oracle_crediting_relations,
+    NO_ASSERTION_DISCRIMINATE_SUMMARY, NO_OBSERVING_ASSERTION_SUMMARY, OWNER_VALUE_MASKED,
+    oracle_crediting_relations,
 };
 pub(in crate::analysis) use reveal::{
     NO_REACHABLE_TEST_DISCRIMINATE_SUMMARY, NO_REACHABLE_TEST_OBSERVE_SUMMARY,

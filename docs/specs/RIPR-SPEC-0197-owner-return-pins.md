@@ -6435,6 +6435,203 @@ evaluation reads but finds no value for, such as an owner that underflows.
 
 The tests are `crates/ripr/tests/masked_wrapper_operand.rs`.
 
+### The operand reads a string, vector, `Option` or `Result` (#20307)
+
+`if n >= 10 { vec!["bulk", "free-ship"] } else { vec!["std", "paid-ship"] }`
+returns two elements either way, so `assert_eq!(tiers(10).len(), 2)` passes
+whichever branch the changed comparison picks. The finding reads
+`weakly_exposed`. `tiers(10)[0]` and the whole vector differ between the
+branches and keep `exposed`.
+
+When the owner does not return one integer or `bool`, the evaluation above runs
+its body on the call's arguments, once per version. It reads immutable `let`s,
+`if` statements that return, a `match` on literals, and a tail expression. The parameters have to be
+integers, `bool`, `&str` or `String`. The values it holds are string and
+character literals, `vec![..]`, `Some`, `None`, `Ok`, `Err`, and a constant or
+unit variant spelled with a path.
+
+It reads `len`, `is_empty`, `chars`, `count`, `contains`, `starts_with`,
+`ends_with`, ASCII case mapping, `first`, `last`, an index, `is_some`,
+`is_none`, `is_ok`, `is_err`, `ok`, `or`, `unwrap`, `expect`, `unwrap_or`,
+`unwrap_or_default`, and `unwrap_or_else` with a closure that is one literal.
+A file that declares or imports its own `None`, `Ok`, `Err`, `String`, `Vec`
+or `vec!` gets no answer; an import from the standard library is not its own.
+
+A body or an operand that is not read keeps its credit. These still read
+`exposed` although the assertion passes on both versions: a comparison with a
+named constant (`n >= LIMIT`), a `format!` tail or one that matches on more than
+literals, a method owner, `map_or`, and `u8::try_from(..).is_ok()`.
+
+The tests are `crates/ripr/tests/equal_branch_projection_20307.rs`.
+
+### A returned text another input also gives (#20831)
+
+`if n == 0 { return "0s"; }` changed to `return "0sec";` read `exposed` beside
+`assert_eq!(f(3), "0sec")`, because the assertion and the changed line share
+the text. `f(3)` returns `"0sec"` from the tail on both versions.
+
+For a changed returned value the evaluation above also refuses an assertion
+when each compared operand is read and has one value on both versions. Several
+calls of the owner are read together. An operand that is not read (a named
+constant as the input, a loop variable, a tail with an unread call) keeps its
+credit, and so does an assertion whose call takes the changed exit.
+
+This reading is asked of a finding that is otherwise `exposed`, and it needs
+all of these:
+
+- At least one assertion of the related tests calls the owner, and every such
+  assertion has one value on both versions. An assertion on the owner that is
+  not read keeps the credit, since it may notice the change.
+- The related tests do nothing else with what the owner returns. A test that
+  checks it by hand keeps the credit: `if f(0) != "0sec" { panic!(..) }`, a
+  `match` or `let .. else` on it, `f(0).unwrap();`.
+- No test in these files runs the owner by another way: a helper that calls it,
+  another function that uses its result, a renaming import, or a value that
+  holds the function. Such a test may notice the change.
+- Some other input gives the owner two values. The versions are run on up to
+  512 inputs made from the numbers and texts that the code and its tests spell.
+  A rewrite such as `2 * n` for `n * 2` has none, so the test that pins its
+  value keeps `exposed`.
+
+The body may also end in a `match` whose patterns are literals, `|` and `_`.
+
+The tests are `crates/ripr/tests/text_exit_other_input_20831.rs`.
+
+### A struct field both versions build alike (#20934)
+
+`minor: minor * 2` changed to `minor: minor + 2` builds the same `Version` for
+`minor` 2, so `assert_eq!(bump(1, 2, 3), Version { major: 1, minor: 4, patch: 3 })`
+passes on both versions. The finding reads `weakly_exposed`, as it does when a
+function returns the number itself.
+
+A changed field uses the evaluation above, which holds a struct literal by its
+path and its fields and reads one field with `.name`. Structs are compared
+field by field, so the type's own `PartialEq` is not asked. A literal with
+`..base`, a field built by a call that is not read, and a
+method on the struct keep their credit.
+
+The tests are `crates/ripr/tests/struct_field_same_value_20934.rs`.
+
+### Other forms of a returned value both versions agree on (#20956)
+
+`format!("v{}", n * 2)` changed to `format!("v{}", n + 2)` returns `"v4"` for 2
+on both versions, so `assert_eq!(label(2), "v4")` reads `weakly_exposed`. The
+evaluation above also reads:
+
+- `format!` with `{}` and `{name}` placeholders;
+- a tuple struct or a variant with fields, by its path and its fields;
+- a changed `match` arm, and an owner that returns a plain number;
+- `f64` and `f32` values: casts, `+ - * /`, comparisons and exact rounding;
+- `sum()` and `product()` of integers that are not negative, and `map`,
+  `filter`, `any`, `all` and `collect` over a slice, an array or a vector, with
+  a closure of one name;
+- `rev`, `skip`, `take`, `first` and `last` of those, and the `trim` methods of
+  ASCII text.
+
+A width, a precision or `{:?}` in `format!`, and arithmetic between two float
+literals without a type, are not read, so the finding keeps its credit.
+
+The tests are `crates/ripr/tests/returned_form_same_value_20956.rs`.
+
+### A receiver both versions agree on (#20969)
+
+`Some(self.k * 2)` changed to `Some(self.k + 2)` returns `Some(4)` on both
+versions for `C { k: 2 }`, so an assertion on that receiver reads
+`weakly_exposed`. A changed function without a receiver, called as `C::f(2)`, is
+run on each version in the same way, and `Self` in it is the type's name. The evaluation above runs a method with `self` held as the
+struct literal the test builds, or as the value of a constructor
+(`C::new(2)`) that is the only function of its name on the type and whose body
+the evaluation reads.
+
+The owner's file has to declare the struct at its top level, once and without a
+type parameter, so that each number is held to the type its field has. The
+method has to be the only one of its name on the type. A field of any type but
+a number, a text or a list of those is not read. Any other call, a `mut`
+binding, `&mut self` and a file with an item macro keep the finding's credit.
+
+The tests are `crates/ripr/tests/receiver_same_value_20969.rs`.
+
+### A write both versions agree on (#20986)
+
+`self.k *= 2;` changed to `self.k += 2;` leaves 4 in `C { k: 2 }` on both
+versions, so `assert_eq!(c.k, 4)` after the call reads `weakly_exposed`.
+
+The assertion reads a place and not a call, so the test's statements ahead of it
+are run on each version: a `let` whose value the evaluation reads, and a call of
+the changed function on such a local, as the receiver or as a `&mut` argument.
+The function's body may assign to a local, a field or a `&mut` parameter, and
+call `push`, `push_str` and `clear`.
+
+A name that any other statement of the test mentions is forgotten, since the
+statement may have written it. An assertion on a forgotten name, one inside a
+block or a loop, and a body with a statement that is not read keep the finding's
+credit. So does a test in which another assertion differs between the versions or
+is not read.
+
+A `call_deletion` finding is not asked. It says whether a test notices the call
+gone, and two versions that both hold the call do not tell.
+
+The tests are `crates/ripr/tests/written_same_value_20986.rs`.
+
+### A comparison both versions return one value after (#21006)
+
+`if n > 5 || self.k > 0` changed to `if n >= 5 || self.k > 0` returns the same
+value at 5 on `C { k: 1 }`, since `self.k > 0` decides there. An assertion on
+that call reads `weakly_exposed`.
+
+The evaluation above is asked about a changed condition only when a related test
+is established at the input that separates the old condition from the new one.
+Without such a test the finding already asks for that input, and its reading
+does not change.
+
+The tests are `crates/ripr/tests/condition_same_result_21006.rs`.
+
+### Constants and guarded arms (#21014)
+
+The evaluation reads a constant by its value: `f(TWO)` is `f(2)` beside
+`const TWO: u64 = 2;`. The owner's file or the test's body has to declare the
+name once, with a number, a `bool`, a text or a list of these as its type. A
+constant whose lines the diff changes is not read, since the old version has
+another value. A constant of the test's body is not read when the owner spells
+the same name. `u64::MAX`, `i32::MIN` and the other integer limits are read too,
+and so is a guarded `match` arm (`x if x > 5 => ..`).
+
+The tests are `crates/ripr/tests/constant_inputs_21014.rs`.
+
+### One of several collected results (#21131)
+
+`let both = vec![f(10), f(11)]; assert_eq!(both[1], true)` compares the result
+at 11 only. Beside `n > 10` changed to `n >= 10` both versions give `true`
+there, so the assertion reads `weakly_exposed`; `both[0]` keeps its credit. The
+calls of `vec!` and `format!` are followed to the assertion that reads them, and
+`&`, `|` and `^` between booleans and `len()` of a list are evaluated.
+
+The tests are `crates/ripr/tests/collected_results_21131.rs`.
+
+### A struct handed to the function (#21261)
+
+A parameter of type `C`, `&C` or `&mut C` is read when the owner's file declares
+the struct once, without a type parameter, and the function is an item of that
+file or a method of the struct. The field types come from the declaration, as
+they do for `self` (#20969). `f(&C { k: 2 })` then has a value on each version,
+and what the function writes through `&mut C` is compared field by field. A field
+of another type than a number, a `bool`, a text or a list of these is not read,
+and a function that uses one keeps its credit.
+
+The tests are `crates/ripr/tests/struct_argument_same_value_21261.rs`.
+
+### A result read through a match, a closure or a list (#21262)
+
+Where the owner's value is read on both versions, so is what the test does with
+it: a `match` without guards over literals, `Some(..)`, `Ok(..)`, `Err(..)` and
+`None`; `map`, `map_err`, `and_then`, `unwrap_or_else`, `is_some_and` and
+`is_ok_and` with a closure of one argument; `contains` on a list; and `{:?}` of a
+number or a `bool`. `f(10).map(|n| n + 1).unwrap_or(11)` is 11 on both versions of
+`n > 10` changed to `n >= 10` and reads `weakly_exposed`; `unwrap_or(0)` keeps its
+credit. A closure or an arm that reads another local is not evaluated.
+
+The tests are `crates/ripr/tests/hidden_result_same_value_21262.rs`.
+
 ### An asserted operand that reads the owner's value through other code (#17872)
 
 For a changed comparison, an equality whose operand holds the owner call

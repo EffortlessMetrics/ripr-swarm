@@ -1,0 +1,12 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -4,7 +4,7 @@ pub struct Account {
+ 
+ impl Account {
+     pub fn ships_free(&self, items: u64) -> u64 {
+-        if items > 5 || self.credits > 0 {
++        if items >= 5 || self.credits > 0 {
+             1
+         } else {
+             0

@@ -1,0 +1,19 @@
+{
+  "id": "20934-rust-struct-field-separating-input",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/struct_field_separating_input",
+  "vector": "asserted_struct_differs_between_the_versions_of_a_changed_field",
+  "control": "must_stay_exposed",
+  "probe_family": "field_construction",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}
