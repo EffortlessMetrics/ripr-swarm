@@ -1311,9 +1311,16 @@ verify=complete|outcome=O|findings=N|exposed=N
   never vouches for an unasserted call to another). The vouching test is
   matched by its full identity (file, name and start line), and the
   vouching finding must itself be candidate-current, non-preview and not
-  withheld. A finding whose related-test rows were packed past the bounded
-  list (`related_tests_total` above the rows listed) never completes, since
-  a dropped row could be weak. The listed counts must reconcile to the full summary. `limits`
+  withheld. When the run knows which lines its diff added, the vouching
+  test of a candidate-current finding must also be one the diff adds (its
+  start line is an added line, #20302), unless another finding reads
+  `exposed` at the same owner, file and line; a test added by the diff may
+  vouch through an ungraded (`unknown`) row as well. A finding whose
+  related-test rows were packed past the bounded
+  list (`related_tests_total` above the rows listed) never completes on
+  tests that predate the diff, since a dropped row could be weak; an added
+  exact test is the strengthening such a row would ask for, so it
+  completes. The listed counts must reconcile to the full summary. `limits`
   lists those classes in vocabulary order. It upgrades no finding: the limits
   stay unproven, and `no_static_path`, `weakly_exposed` and
   `reachable_unrevealed` findings always refuse. It is projected
@@ -1369,6 +1376,22 @@ verify=complete|outcome=O|findings=N|exposed=N
   no missing discriminator of its own and only `missing` lines the field row
   also carries (#14713). The field row is kept, and
   `next=` names the first printed row.
+- `open=ripr cannot tell from reading the code whether a test notices this
+  change, and it sees no test added by this diff that calls the changed
+  function directly; ...` (#20302) replaces the untraced-limit `stop=` while a
+  candidate-current, non-preview `static_unknown`, `infection_unknown` or
+  `propagation_unknown`
+  finding with no named static limit sits on a function that ripr sees no
+  added test reach. An added test that goes through a local helper or a
+  `macro_rules!` macro may not be seen; a direct call is. Each such finding is
+  listed first and counted in `unconfirmed_gaps=`; its class, stages and `limits=` count are unchanged.
+  Once an added test reaches the function the line is gone, whatever that
+  test asserts, and `verify=` alone says whether the loop may finish. When
+  `verify=complete_with_limits` accepts the limits, the terminal reads
+  `stop=a test calls the changed function and asserts exact values, ...;
+  these rows are analyzer limits, so finish and report them` instead of
+  naming a co-located test as the route. A run without a changed-line index
+  prints neither line.
 - `unconfirmed_gaps=U` follows `gaps=` (#13803) when the report lists gap
   records the static evidence cannot confirm, so the header never reads
   `gaps=0` alone beside a listed gap. It counts every finding on the path
