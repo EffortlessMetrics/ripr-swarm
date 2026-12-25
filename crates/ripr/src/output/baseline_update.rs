@@ -415,8 +415,8 @@ pub(crate) fn baseline_update_migrated_count(report: &BaselineUpdateReport) -> u
     report.migrated_legacy_identities
 }
 
-pub(crate) fn baseline_update_warning_count(report: &BaselineUpdateReport) -> usize {
-    report.warnings.len()
+pub(crate) fn baseline_update_warnings(report: &BaselineUpdateReport) -> &[String] {
+    &report.warnings
 }
 
 #[cfg(test)]
@@ -549,7 +549,14 @@ fn update_baseline_value(
     let Some(warnings_array) = warnings_value.as_array_mut() else {
         return Err("baseline update warnings must be a JSON array".to_string());
     };
-    warnings_array.extend(input.warnings.iter().cloned().map(Value::String));
+    // The ledger is committed, and an entry that stays unresolved warns on
+    // every run: record each warning once.
+    for warning in input.warnings {
+        let warning = Value::String(warning.clone());
+        if !warnings_array.contains(&warning) {
+            warnings_array.push(warning);
+        }
+    }
 
     Ok(())
 }

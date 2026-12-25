@@ -3,8 +3,8 @@ use super::{
     BaselineUpdateInput, baseline_update_after_entry_count, baseline_update_before_entry_count,
     baseline_update_ignored_new_current_count, baseline_update_migrated_count,
     baseline_update_preserved_stale_count, baseline_update_removed_resolved_count,
-    baseline_update_warning_count, build_baseline_update_remove_resolved,
-    render_baseline_update_json, unmatched_absence_is_build_discontinuity,
+    baseline_update_warnings, build_baseline_update_remove_resolved, render_baseline_update_json,
+    unmatched_absence_is_build_discontinuity,
 };
 
 #[test]
@@ -107,10 +107,59 @@ fn baseline_update_preserves_ambiguous_and_fallback_matches() -> Result<(), Stri
     })?;
     let rendered = render_baseline_update_json(&report)?;
     assert_eq!(baseline_update_removed_resolved_count(&report), 0);
-    assert_eq!(baseline_update_warning_count(&report), 2);
+    assert_eq!(baseline_update_warnings(&report).len(), 2);
     assert!(rendered.contains("src/fallback.rs:7:weakly_gripped"));
     assert!(rendered.contains("fallback path/line/static_class"));
     assert!(rendered.contains("matched 2 current decisions by fallback"));
+    Ok(())
+}
+
+/// The ledger is a committed file: rerunning the update on its own output
+/// must not add the same warnings again.
+#[test]
+fn baseline_update_rerun_records_each_warning_once() -> Result<(), String> {
+    let current = r#"{
+          "schema_version": "0.1",
+          "decisions": [
+            {"decision": "advisory", "static_class": "weakly_gripped", "placement": {"path": "src/ambiguous.rs", "line": 8}},
+            {"decision": "advisory", "static_class": "weakly_gripped", "placement": {"path": "src/ambiguous.rs", "line": 8}}
+          ]
+        }"#;
+    let update = |baseline: String| {
+        build_baseline_update_remove_resolved(BaselineUpdateInput {
+            baseline_path: "baseline.json".to_string(),
+            current_gate_decision_path: "current.json".to_string(),
+            baseline_json: baseline,
+            current_gate_decision_json: current.to_string(),
+            remove_resolved: false,
+            migrate_legacy_identities: true,
+        })
+        .and_then(|report| {
+            assert_eq!(baseline_update_warnings(&report).len(), 1);
+            render_baseline_update_json(&report)
+        })
+    };
+    let first = update(
+        r#"{
+          "schema_version": "0.1",
+          "kind": "gate_baseline",
+          "entries": [
+            {"identity": {"fallback": "src/ambiguous.rs:8:weakly_gripped"}, "path": "src/ambiguous.rs", "line": 8, "static_class": "weakly_gripped"}
+          ],
+          "warnings": ["kept from an earlier run"]
+        }"#
+        .to_string(),
+    )?;
+    let second = update(first.clone())?;
+    let warnings = |rendered: &str| -> Result<serde_json::Value, String> {
+        serde_json::from_str::<serde_json::Value>(rendered)
+            .map(|value| value["warnings"].clone())
+            .map_err(|err| err.to_string())
+    };
+    let recorded = warnings(&first)?;
+    assert_eq!(recorded.as_array().map(Vec::len), Some(2), "{recorded}");
+    assert_eq!(recorded[0], "kept from an earlier run");
+    assert_eq!(warnings(&second)?, recorded);
     Ok(())
 }
 
@@ -184,7 +233,7 @@ fn baseline_update_uses_unique_seam_after_shared_canonical_gap_is_ambiguous() ->
     assert_eq!(baseline_update_after_entry_count(&report), 2);
     assert_eq!(baseline_update_removed_resolved_count(&report), 0);
     assert_eq!(baseline_update_ignored_new_current_count(&report), 0);
-    assert_eq!(baseline_update_warning_count(&report), 0);
+    assert_eq!(baseline_update_warnings(&report).len(), 0);
     Ok(())
 }
 
