@@ -4,19 +4,24 @@
 //! `triple(1, 2, 3)[-2] == 3` reads element 1 of a three-element list. A child
 //! of `sink_alignment` so it shares the quote-blanking helper.
 
+use super::super::method_result_local::result_local_mutated;
+use super::super::no_behavior::matching_call_paren;
+use super::super::related_tests::builtin_is_shadowed;
 use super::*;
 
 /// The elements of a `len`-element list that `oracle` compares, by position,
 /// when it is one equality whose one side is `<base><chain>` and whose other
 /// side is a literal. `<chain>` is one or more `[..]` subscripts, each a
 /// decimal integer or a slice of decimal integers, and holds at least one
-/// slice or negative index. `None` for any other assertion, which keeps the
-/// reading the caller already has.
-pub(super) fn selected_list_elements(oracle: &str, len: usize) -> Option<Vec<usize>> {
+/// slice or negative index. The base comes back with the positions, because
+/// they hold only when it is the changed list itself ([`is_owner_result`]).
+/// `None` for any other assertion, which keeps the reading the caller already
+/// has.
+pub(super) fn selected_list_elements(oracle: &str, len: usize) -> Option<(String, Vec<usize>)> {
     let blank = blank_quoted_strings(oracle);
     let blank = blank.split('#').next()?.trim();
     let (left, right) = compared_operands(blank)?;
-    let (subject, expected) = match (subscript_chain(left), subscript_chain(right)) {
+    let ((base, subject), expected) = match (subscript_chain(left), subscript_chain(right)) {
         (Some(chain), None) => (chain, right),
         (None, Some(chain)) => (chain, left),
         _ => return None,
@@ -48,7 +53,71 @@ pub(super) fn selected_list_elements(oracle: &str, len: usize) -> Option<Vec<usi
             }
         }
     }
-    beyond_plain_index.then_some(selected)
+    beyond_plain_index.then(|| (base.to_string(), selected))
+}
+
+/// Whether `base` is the owner's result as the owner handed it back: the owner
+/// call itself, or a local bound once to exactly that call and not changed or
+/// aliased in the test. `sorted(triple(1, 2, 3))` and a local that was
+/// reversed hold the same elements at other positions, and `repr(..)` holds
+/// characters, so a subscript of those does not name an element of the
+/// changed list.
+pub(super) fn is_owner_result(base: &str, test: &PythonTest, owner: &PythonOwner) -> bool {
+    let whole_call = |text: &str, callee: &str| {
+        text.strip_prefix(callee)
+            .is_some_and(|rest| rest.starts_with('('))
+            && matching_call_paren(text, callee.len()) == Some(text.len() - 1)
+    };
+    if let Some((class, method)) = matches!(
+        owner.owner_kind,
+        Some(OwnerKind::Method | OwnerKind::ClassMethod)
+    )
+    .then(|| owner.qualified_name.rsplit_once('.'))
+    .flatten()
+    {
+        // The receiver's class is settled by the caller's own credit branches.
+        let needle = format!(".{method}(");
+        return base.rfind(&needle).is_some_and(|dot| {
+            let open = dot + needle.len() - 1;
+            matching_call_paren(base, open) == Some(base.len() - 1)
+        }) || owner_method_result_locals(test, owner, class, method)
+            .iter()
+            .any(|local| local == base);
+    }
+    let callees = owner_module_callees(test, owner);
+    if callees.iter().any(|callee| whole_call(base, callee)) {
+        return true;
+    }
+    let awaited = owner.decorators.iter().any(|name| name == "async_def");
+    owner_result_locals(test, &callees, awaited)
+        .iter()
+        .any(|local| local == base)
+        && bound_value(&test.body_text, base).is_some_and(|value| {
+            // The local reader also accepts `list(triple(..))` and
+            // `sorted(triple(..))`; only the call itself keeps every position.
+            let value = value.strip_prefix("await ").map_or(value, str::trim_start);
+            callees.iter().any(|callee| {
+                value
+                    .strip_prefix(callee.as_str())
+                    .is_some_and(|rest| rest.starts_with('('))
+            })
+        })
+        && !result_local_mutated(&test.body_text, base, &|name| {
+            builtin_is_shadowed(test, name)
+        })
+}
+
+/// The text after `local =` on the line that binds it. The caller has
+/// established that the body binds `local` once.
+fn bound_value<'a>(body: &'a str, local: &str) -> Option<&'a str> {
+    body.lines().find_map(|line| {
+        let value = line
+            .trim_start()
+            .strip_prefix(local)?
+            .trim_start()
+            .strip_prefix('=')?;
+        (!value.starts_with('=')).then(|| value.trim_start())
+    })
 }
 
 /// The two operands of `assert L == R` (a message after a depth-0 comma is
@@ -110,11 +179,11 @@ fn split_depth_zero<'a>(text: &'a str, separator: &str) -> Vec<&'a str> {
     parts
 }
 
-/// The subscripts that end `operand`, when it is one dotted name or call
+/// The base of `operand` and the subscripts that end it, when it is one dotted name or call
 /// followed only by them and holds no other subscript. `None` for an operand
 /// with no subscript, with an operator or space outside brackets, or with a
 /// subscript anywhere else.
-fn subscript_chain(operand: &str) -> Option<Vec<&str>> {
+fn subscript_chain(operand: &str) -> Option<(&str, Vec<&str>)> {
     let bytes = operand.as_bytes();
     let mut depth = 0usize;
     let mut links = Vec::new();
@@ -172,7 +241,7 @@ fn subscript_chain(operand: &str) -> Option<Vec<&str>> {
         }
     }
     let start = chain_start?;
-    (depth == 0 && start > 0 && !links.is_empty()).then_some(links)
+    (depth == 0 && start > 0 && !links.is_empty()).then(|| (&operand[..start], links))
 }
 
 /// Whether quote-blanked `text` is a literal: no name other than `True`,
