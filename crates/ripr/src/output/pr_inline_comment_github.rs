@@ -308,7 +308,9 @@ fn review_body(plan: &Value, additional: u64, suppressed: u64) -> String {
         "RIPR surfaced {inline} line-placed recommendation{}.",
         plural(inline)
     );
-    let artifacts = "the generated `target/ripr/review/comments.json` and `target/ripr/review/comments.md` artifacts";
+    // The paths inside the uploaded artifact: a reader of the pull request
+    // cannot open the runner's `target/` directory (#20325).
+    let artifacts = "`ripr/review/comments.json` and `ripr/review/comments.md` in this run's `ripr-reports` artifact";
     if additional > 0 {
         body.push_str(&format!(
             "\n\n{additional} additional recommendation{} {} in {artifacts}.",
@@ -328,6 +330,22 @@ fn review_body(plan: &Value, additional: u64, suppressed: u64) -> String {
             plural(suppressed),
             if suppressed == 1 { "is" } else { "are" }
         ));
+    }
+    // No artifact lists these, so they are never folded into the counts
+    // above (#20325).
+    let omitted = summary_count(plan, "cap_omitted_seams");
+    let unevaluated = summary_count(plan, "unevaluated_seams");
+    if omitted > 0 {
+        let least = if unevaluated > 0 { "at least " } else { "" };
+        body.push_str(&format!(
+            "\n\nRIPR reached its item limit: {least}{omitted} more finding{} {} in no report. Fix the listed ones and rerun to see more.",
+            plural(omitted),
+            if omitted == 1 { "is" } else { "are" }
+        ));
+    } else if unevaluated > 0 {
+        body.push_str(
+            "\n\nRIPR stopped before checking all the analyzed code (an item limit or time budget), so there may be more findings than these.",
+        );
     }
     body.push_str("\n\nAdvisory static evidence only; gate authority remains separate.");
     body

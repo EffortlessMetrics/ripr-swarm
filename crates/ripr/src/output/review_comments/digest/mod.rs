@@ -8,7 +8,9 @@ pub(crate) use classification::{
     unlisted_count,
 };
 
-use classification::{anchored_gap_card, limitation_placement, offers_no_test, rows};
+use classification::{
+    anchored_gap_card, cap_omitted_findings, limitation_placement, offers_no_test, rows,
+};
 use serde_json::Value;
 
 /// What the report says about whether its analysis finished.
@@ -36,6 +38,9 @@ pub(crate) struct ReviewDigest<'a> {
     pub(crate) unverified: u64,
     pub(crate) limited: Vec<&'a Value>,
     pub(crate) bounded: bool,
+    /// Findings the item limit left out of the whole report, and whether
+    /// that count is a minimum (#20325).
+    cap_omitted: Option<(u64, bool)>,
     pub(crate) complete: bool,
     pub(crate) completeness: Completeness,
     /// The report came from `review-comments --gap-ledger`.
@@ -92,6 +97,7 @@ impl<'a> ReviewDigest<'a> {
             unverified,
             limited: changed_limitations(report).collect(),
             bounded: bounded_report(report),
+            cap_omitted: cap_omitted_findings(report),
             complete: completeness == Completeness::Complete,
             completeness,
             gap_ledger: gap_cards,
@@ -130,7 +136,15 @@ impl<'a> ReviewDigest<'a> {
                 self.unverified
             ));
         }
-        if self.bounded {
+        if let Some((count, minimum)) = self.cap_omitted {
+            // The report cannot show these, so do not send the reader there.
+            notes.push(format!(
+                "RIPR reached its item limit: {}{count} more {} for this change {} neither here nor in the full report, so this list may be incomplete. Fix the listed spots and rerun to see more.",
+                if minimum { "at least " } else { "" },
+                if count == 1 { "finding" } else { "findings" },
+                if count == 1 { "is" } else { "are" },
+            ));
+        } else if self.bounded {
             notes.push("RIPR stopped before listing every finding for this change (an item limit or time budget), so this list may be incomplete. See the full report.".into());
         }
         if self.preview_unlisted {
@@ -151,6 +165,17 @@ impl<'a> ReviewDigest<'a> {
             Completeness::Unreadable => notes.push("The analysis report is unreadable for this revision, so this is not a clean result.".into()),
         }
         notes
+    }
+
+    /// The count of listed weak spots. When the report stopped early it is
+    /// what the report lists, not the total (#20325).
+    pub(crate) fn changed_spots(&self) -> String {
+        let count = self.changed.len();
+        format!(
+            "{}{count} changed-behavior {}",
+            if self.bounded { "At least " } else { "" },
+            if count == 1 { "spot" } else { "spots" }
+        )
     }
 
     /// The sentence for changed-line cards with no test to suggest, or none

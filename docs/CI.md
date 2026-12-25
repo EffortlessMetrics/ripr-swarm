@@ -2449,7 +2449,8 @@ spot with its missing check, and the `ripr agent repair` start when it is a plai
 A changed line RIPR has no test to suggest for (a card whose `gap_state` is
 present and not `actionable`) is not one of those spots: the summary and the
 pull request summary comment count such lines apart, name the first, and do not
-call the result clean. On a PR with readable guidance, the front page shows the gate status, analysis
+call the result clean. When RIPR reached its item limit, the count reads
+"At least N" and one line says how many more findings are in no report. On a PR with readable guidance, the front page shows the gate status, analysis
 limits and available report paths in the `ripr-reports` artifact. Open
 `ripr/reports/index.md` there to navigate the complete packet. Missing guidance
 and non-PR runs retain the detailed diagnostic sections. To preview those

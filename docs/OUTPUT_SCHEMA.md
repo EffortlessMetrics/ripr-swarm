@@ -12222,6 +12222,12 @@ Field contract:
 - `limits.comments_default` is `off`.
 - `summary.guidance_comments`, `summary.summary_only`, and
   `summary.suppressed` mirror the input collections when available.
+- `summary.cap_omitted_seams` (optional, present only when nonzero; #20325) is
+  the guidance's `analysis_scope.cap_omitted_seams`: findings `review-comments`
+  left out of its report at the item limit, which no other count here includes.
+  `summary.unevaluated_seams` (optional, present only when nonzero) is its
+  `unevaluated_seams` plus `budget_stopped_seams`. The published review text
+  states both.
 - `summary.publishable` counts only `comments[]` items eligible under placement,
   cap, permission, and dedupe rules.
 - `summary.safe_to_publish` is `true` only when mode is `inline` and every
