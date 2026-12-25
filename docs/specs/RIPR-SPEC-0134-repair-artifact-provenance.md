@@ -236,7 +236,8 @@ after movement succeeds but discloses `historical_noncurrent`.
   modules, the producer packages a publish stage of the admitted commit
   (#14198, a temporary uploadability bridge) together with its path
   dependencies, and an entry under `crates/ripr/src` may instead be exactly the
-  inline-test strip of its committed blob. Such an archive is accepted only
+  publish-stage transform of its committed blob (inline test modules stripped
+  and, since #20334, unpublished comments blanked). Such an archive is accepted only
   with all of: a dirty Cargo VCS record, the `.ripr-publish-stage` marker
   naming the admitted commit, at least one stripped entry and no strippable
   entry left unstripped; any other difference is refused (#15204). Exact-version
