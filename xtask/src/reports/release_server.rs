@@ -1,3 +1,4 @@
+mod native_closure;
 mod npm_native;
 mod packages;
 mod payload;
@@ -82,9 +83,18 @@ pub(crate) fn release_server_archive(args: &[String]) -> Result<(), String> {
             Path::new(&payload_dir),
             Path::new(&identity_path),
         )?;
+        let closure = native_closure::verify_receipt(
+            Path::new(&payload_dir),
+            &identity,
+            Path::new(&identity_path),
+        )?;
         eprintln!(
             "verified final native payload {} {} ({})",
             identity.version, identity.target, identity.payload_aggregate_sha256
+        );
+        eprintln!(
+            "verified native closure within {}: {:#?}",
+            closure.wheel_platform_tag, closure.closure
         );
         return Ok(());
     }
@@ -113,6 +123,8 @@ pub(crate) fn release_server_archive(args: &[String]) -> Result<(), String> {
         .ok_or_else(|| "payload identity path has no parent directory".to_string())?;
     let producer_receipt = producer::write_receipt(payload_root, &producer)?;
     let producer_receipt_sha256 = sha256_file(&producer_receipt)?;
+    let closure_receipt =
+        native_closure::write_receipt(&staged.payload_dir, &staged.identity, payload_root)?;
     let identity_sha256 = payload::payload_identity_sha256(&staged)?;
 
     let asset_path = dist_dir.join(&asset_name);
@@ -156,6 +168,7 @@ pub(crate) fn release_server_archive(args: &[String]) -> Result<(), String> {
     eprintln!("wrote {}", staged.identity_json.display());
     eprintln!("wrote {}", staged.identity_markdown.display());
     eprintln!("wrote {}", producer_receipt.display());
+    eprintln!("wrote {}", closure_receipt.display());
     eprintln!(
         "final native payload aggregate SHA-256: {}",
         staged.identity.payload_aggregate_sha256

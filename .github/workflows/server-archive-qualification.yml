@@ -280,6 +280,26 @@ jobs:
             exit 1
           fi
 
+      # Headers show what the binary asks for; this shows that a system at the
+      # floor is enough. Amazon Linux 2023 has glibc 2.34 for both architectures.
+      - name: Start the extracted Linux binary at the glibc floor
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          EXECUTABLE: ${{ matrix.executable }}
+          FLOOR_IMAGE: public.ecr.aws/amazonlinux/amazonlinux:2023
+        run: |
+          set -euo pipefail
+          floor_glibc="$(docker run --rm "${FLOOR_IMAGE}" getconf GNU_LIBC_VERSION)"
+          test "${floor_glibc}" = "glibc 2.34"
+          at_floor=(docker run --rm --network none -v "${PWD}/extracted:/payload:ro" -v "${PWD}/fixtures/boundary_gap:/fixture:ro" "${FLOOR_IMAGE}" "/payload/${EXECUTABLE}")
+          floor_version="$("${at_floor[@]}" --version)"
+          test "${floor_version}" = "$("extracted/${EXECUTABLE}" --version)"
+          "${at_floor[@]}" check --root /fixture/input --diff /fixture/diff.patch --format json > floor-report.json
+          findings="$(jq '.findings | length' floor-report.json)"
+          test "${findings}" -gt 0
+          echo "${floor_version} found ${findings} findings on ${floor_glibc}"
+
       - name: Verify archive checksum and extraction
         if: runner.os == 'Windows'
         shell: pwsh
@@ -355,6 +375,7 @@ jobs:
             target/ripr/distribution/v*/${{ matrix.target }}/payload-identity.json
             target/ripr/distribution/v*/${{ matrix.target }}/payload-identity.md
             target/ripr/distribution/v*/${{ matrix.target }}/producer-build.json
+            target/ripr/distribution/v*/${{ matrix.target }}/native-closure.json
           if-no-files-found: error
 
       - name: Record exact build inputs

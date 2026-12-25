@@ -22,6 +22,8 @@ toml = { version = "1", optional = true }
 flate2 = { version = "1", optional = true }
 tar = { version = "0.4", optional = true }
 # Archive writers use the default DEFLATE level, handled by zlib-rs.
+# Reads ELF, Mach-O and PE headers for the native closure receipt (#4621).
+object = { version = "0.41", default-features = false, features = ["read_core", "std", "elf", "macho", "pe"], optional = true }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"], optional = true }
 roxmltree = { version = "0.21", optional = true }
 
@@ -53,6 +55,7 @@ product = [
     "dep:bigdecimal",
     "dep:home",
     "dep:num-bigint",
+    "dep:object",
     "dep:rayon",
     "dep:serde",
     "dep:sha2",
