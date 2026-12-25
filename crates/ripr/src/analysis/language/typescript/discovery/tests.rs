@@ -1224,3 +1224,76 @@ fn workspace_walk_skips_excluded_and_generated_files_but_keeps_near_misses() {
         );
     }
 }
+
+/// #20592: a text is ruled out without a parse only when the parse would rule
+/// it out too, so every spelling a decoded literal can give the link's name
+/// must be kept.
+#[test]
+fn a_text_ruled_out_without_a_parse_reaches_no_alias() {
+    let file = Path::new("tests/sum.test.tsx");
+    let parts = ["alias".to_string()];
+    let reaching = [
+        "import { sum } from '../alias/sum';\n",
+        "import { sum } from '../al\\u0069as/sum';\n",
+        "import { sum } from '../al\\x69as/sum';\n",
+        "import { sum } from '../\\alias/sum';\n",
+        "import { sum } from '../al\\ias/sum';\n",
+        "import { sum } from '../al\\\nias/sum';\n",
+        "import { sum } from '../al\\\u{2028}ias/sum';\n",
+        "const sum = `../al\\ias/sum`;\n",
+        "const raw = tag`\\8`;\n",
+        "const raw = tag`\\9`;\n",
+        "const broken = ; // /alias\n",
+        "const broken = '\\u0041' = ;\n",
+    ];
+    for text in reaching {
+        assert!(
+            literal_reaches_alias(text, file, "/alias", &parts),
+            "the parse finds the link in {text:?}"
+        );
+        assert!(may_spell_alias(text, "alias"), "{text:?} must be parsed");
+    }
+    let entity = "const sum = <A from=\"../al&#105;as/sum\" />;\n";
+    assert!(may_spell_alias(entity, "alias"), "an entity is parsed");
+    let ruled_out = [
+        "",
+        "import { sum } from '../src/sum';\n",
+        "const row = /\\d+\\s/.test('a\\nb') && flag;\n",
+        "const broken = ;\n",
+        "import { sum } from '../ali/as';\n",
+    ];
+    for text in ruled_out {
+        assert!(!may_spell_alias(text, "alias"), "{text:?} needs no parse");
+        assert!(!literal_reaches_alias(text, file, "/alias", &parts));
+    }
+}
+
+/// One pass over the files answers for every link: only the links a file
+/// imports through count, and an oversized file counts for all of them.
+#[cfg(unix)]
+#[test]
+fn discovery_counts_only_the_aliases_imported_through() -> std::io::Result<()> {
+    use std::os::unix::fs::symlink;
+    let workspace = TempWorkspace::new("link-alias-many");
+    workspace.write("src/sum.ts", "export const sum = 1;\n");
+    for index in 0..40 {
+        workspace.write(
+            &format!("lib/file{index}.ts"),
+            "export const other = 'src/sum';\n",
+        );
+    }
+    workspace.write("tests/a.test.ts", "import { sum } from '../first/sum';\n");
+    for alias in ["first", "second", "third"] {
+        symlink("src", workspace.0.join(alias))?;
+    }
+    let scan =
+        visit_workspace_with_handwritten(&workspace.0, DEFAULT_TS_MAX_WORKSPACE_FILES, &[], &[]);
+    assert_eq!(scan.skipped_links, 1, "{:?}", scan.files);
+
+    let oversized = usize::try_from(ALIAS_IMPORT_SCAN_MAX_BYTES).map_err(std::io::Error::other)?;
+    workspace.write("lib/large.ts", &" ".repeat(oversized + 1));
+    let scan =
+        visit_workspace_with_handwritten(&workspace.0, DEFAULT_TS_MAX_WORKSPACE_FILES, &[], &[]);
+    assert_eq!(scan.skipped_links, 3, "{:?}", scan.files);
+    Ok(())
+}
