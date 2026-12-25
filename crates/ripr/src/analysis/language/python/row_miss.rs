@@ -104,6 +104,8 @@ pub(super) struct RowMissChange<'a> {
     pub(super) unreturned_field_store: bool,
     /// The fields only a returned `self` carries (#19495 item 2).
     pub(super) self_returned_fields: &'a [String],
+    /// Members of the built object that cannot read the changed argument (#20390).
+    pub(super) unread_members: &'a [String],
     pub(super) focus: &'a PythonAssertionFocus,
     /// The finding's changed-boundary fact. It describes the change, not a
     /// row: a row may carry it as `miss_support` only after that row's own
@@ -298,6 +300,7 @@ fn strong_row_miss(
             feeds_return: change.feeds_return,
             unreturned_field_store: change.unreturned_field_store,
             self_returned_fields: change.self_returned_fields,
+            unread_members: change.unread_members,
         },
     );
     if alignment.observes() {
@@ -330,6 +333,7 @@ fn strong_row_miss(
             feeds_return: change.feeds_return,
             unreturned_field_store: change.unreturned_field_store,
             self_returned_fields: change.self_returned_fields,
+            unread_members: change.unread_members,
         },
     );
     match row_states.first().map(|state| state.state) {

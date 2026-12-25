@@ -1179,6 +1179,16 @@ fn classify_change_for_owner_inner<'a>(
         super::bound_receiver_guard::FieldStoreCarry::SelfOnly(fields) => fields,
         _ => &[],
     };
+    // A changed constructor argument of a returned object is seen only by a
+    // read that can reach the attribute it is stored in (#20390).
+    let unread_members = owner_source.map_or_else(Vec::new, |source| {
+        super::built_object_member::members_without_changed_argument(
+            owner,
+            source,
+            line,
+            (old_line_text, line_text),
+        )
+    });
     // The alignment index depends only on the owner and the run's tests, so a
     // run's memo builds it once per owner (#10914).
     let built_prep;
@@ -1203,6 +1213,7 @@ fn classify_change_for_owner_inner<'a>(
             feeds_return,
             unreturned_field_store,
             self_returned_fields,
+            unread_members: &unread_members,
         },
     );
     // The credit retains the original assertion and its parsed context;
@@ -3176,6 +3187,7 @@ fn classify_change_for_owner_inner<'a>(
                 feeds_return,
                 unreturned_field_store,
                 self_returned_fields,
+                unread_members: &unread_members,
             },
         );
         let reason = strength_only.alignment_reason;
@@ -4034,6 +4046,7 @@ fn classify_change_for_owner_inner<'a>(
             result_selectors: result_selectors.as_deref(),
             unreturned_field_store,
             self_returned_fields,
+            unread_members: &unread_members,
             focus: &focus,
             boundary_fact: crate::domain::input_boundary_fact(
                 &missing_discriminators,

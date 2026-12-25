@@ -2881,6 +2881,19 @@ mutant calibrates the rule; ripr reports only the static shape.
     and a literal holding an escaped backslash is never a whitespace edit.
     A bare tuple return (`return a, b` to `return b, a`) is read as the
     tuple display it evaluates to.
+    A function owner whose changed line is one argument of its `return
+    <Class>(..)` builds an object, and a member of that object which cannot
+    read the argument shows nothing of the edit (#20390). An assertion earns
+    no credit when it reads the result, by call or by a local bound once to
+    it, only through such members (`user.label()`, `user.name` for a changed
+    `role=`). The class must be a top-level one of the owner's module with
+    no base and its own `__init__` that stores the argument as it is, a
+    `@dataclass` without `__post_init__`, or a pydantic `BaseModel` without
+    a validator when the new value is a literal of the declared type. A
+    method counts as reading the argument when it names the attribute, uses
+    a member that does, or passes `self` on. Both values must be names,
+    literals or `and`/`or`/`if` over them, so the edit cannot make the call
+    fail. A class from another module keeps its reading.
     A builtin over one element of the result (`sum(f(x)[0])`, or two
     constant subscripts for a deeper part) is coarse for an edit inside one
     element of the returned display, comprehension or dict value (#20425),

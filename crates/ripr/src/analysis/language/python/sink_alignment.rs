@@ -1120,6 +1120,10 @@ pub(super) struct AlignmentSite<'a> {
     /// carries them (#19495 item 2); empty otherwise. A bound-receiver
     /// assertion observes the store only when it reads one of them.
     pub(super) self_returned_fields: &'a [String],
+    /// Members of the object the owner builds and returns that cannot read
+    /// the changed constructor argument (#20390); empty when not known. An
+    /// assertion that reads the result only through them observes nothing.
+    pub(super) unread_members: &'a [String],
 }
 
 /// Per-finding state that does not depend on the related rows: the test index
@@ -1559,6 +1563,7 @@ pub(super) fn sink_alignment_and_rows(
         feeds_return,
         unreturned_field_store,
         self_returned_fields,
+        unread_members,
     } = site;
     let changed_line_is_control_flow = is_control_flow_change_line(line_text);
     // `changed_sink` describes the changed line; deduped, joined for display.
@@ -2145,6 +2150,15 @@ pub(super) fn sink_alignment_and_rows(
                 edit_shape,
             )
             && !assertion_calls_stand_in(unit, owner)
+            && !(!unread_members.is_empty()
+                && unit.test.is_some_and(|test| {
+                    super::built_object_member::reads_only_members(
+                        &unit.text,
+                        test,
+                        &coarse_owner_names(unit),
+                        unread_members,
+                    )
+                }))
     };
     // A mock assertion credits only through the effect branch, where it pins
     // the arguments of the very call the changed line makes.

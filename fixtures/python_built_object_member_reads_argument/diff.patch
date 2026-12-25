@@ -1,0 +1,10 @@
+diff --git a/users.py b/users.py
+--- a/users.py
++++ b/users.py
+@@ -10,5 +10,5 @@
+ def build_user(name, role="user"):
+     return User(
+         name=name,
+-        role=role,
++        role="user",
+     )
