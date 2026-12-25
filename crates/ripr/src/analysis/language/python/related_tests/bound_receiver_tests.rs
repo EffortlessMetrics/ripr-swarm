@@ -3,12 +3,21 @@
 //! constructs the class again elsewhere (#17495).
 use super::super::owners_tests::{extract_owners, extract_tests};
 use super::super::sink_alignment::parse_test_function_scope;
-use super::{body_calls_method_on_owner_bound_receiver, owner_method_bound_locals};
+use super::{
+    body_calls_method_on_owner_bound_receiver, owner_method_bound_locals,
+    owner_method_called_locals,
+};
 use std::path::Path;
 
 const OWNER: &str = "class Version:\n    def __init__(self, patch, pre=None):\n        self.patch = patch\n        self.pre = pre\n\n    def bump_pre(self, token):\n        return Version(self.patch, \"1\")\n";
 
 fn bound_locals(test_body: &str) -> Result<Vec<String>, String> {
+    locals_read_by(test_body, false)
+}
+
+/// The one-binding list, or with `called` the list that also admits a local
+/// rebuilt from the class (#20533).
+fn locals_read_by(test_body: &str, called: bool) -> Result<Vec<String>, String> {
     let owners = extract_owners(Path::new("src/ver.py"), OWNER);
     let owner = owners
         .iter()
@@ -19,9 +28,12 @@ fn bound_locals(test_body: &str) -> Result<Vec<String>, String> {
     let [test] = tests.as_slice() else {
         return Err("expected one test".into());
     };
-    Ok(owner_method_bound_locals(
-        test, owner, "Version", "bump_pre",
-    ))
+    let read = if called {
+        owner_method_called_locals
+    } else {
+        owner_method_bound_locals
+    };
+    Ok(read(test, owner, "Version", "bump_pre"))
 }
 
 #[test]
@@ -55,7 +67,7 @@ fn rebound_reads_bound(rebinding: &str) -> Result<bool, String> {
     let body = format!(
         "    v = Version(5)\n{rebinding}    assert v.bump_pre(\"\") == Version(6, \"1\")\n"
     );
-    let locals = !bound_locals(&body)?.is_empty();
+    let locals = !locals_read_by(&body, true)?.is_empty();
     let relation = body_calls_method_on_owner_bound_receiver(&body, "Version", "bump_pre");
     if locals != relation {
         return Err(format!("the two readers disagree on {body:?}"));
@@ -70,10 +82,20 @@ fn a_local_rebuilt_from_the_same_class_stays_bound() -> Result<(), String> {
         "    assert v.bump_pre(\"\") == Version(5, \"1\")\n    v = Version(\n        6,\n        pre=None,\n    )\n",
         "    v = Version(6); v = Version(7)\n",
         "    assert isinstance(v, Version)\n    v = Version(6)\n",
-        "    from src.ver import Version\n    v = Version(6)\n",
     ] {
         assert!(rebound_reads_bound(rebinding)?, "rebuilt by {rebinding:?}");
     }
+    Ok(())
+}
+
+/// A rebuilt local names the class at every call but not one instance, so the
+/// list that state and effect readers use leaves it out: `v.add(5); v =
+/// Cls(); assert v.total == 0` reads an instance the call never ran on.
+#[test]
+fn a_rebuilt_local_is_not_one_instance_for_state_readers() -> Result<(), String> {
+    let body = "    v = Version(5)\n    v = Version(6)\n    assert v.bump_pre(\"\") == Version(6, \"1\")\n";
+    assert_eq!(locals_read_by(body, true)?, vec!["v".to_string()]);
+    assert!(bound_locals(body)?.is_empty());
     Ok(())
 }
 
@@ -107,6 +129,10 @@ fn a_local_rebound_to_anything_else_is_not_a_receiver() -> Result<(), String> {
         "    match other:\n        case [v]:\n            pass\n",
         "    from helpers import v\n",
         "    def swap():\n        nonlocal v\n        v = Legacy()\n    swap()\n",
+        "    other = 0\n    def swap():\n        nonlocal other, v\n        v = Legacy()\n    swap()\n",
+        "    other = 0\n    class Swap:\n        nonlocal other, v\n        v = Legacy()\n",
+        "    def swap():\n        global other, Version\n        Version = Legacy\n    swap()\n    v = Version(6)\n",
+        "    from alt import Version\n    v = Version(6)\n    Version = 1\n",
         "    Version = Legacy\n    v = Version(6)\n",
         "    Version, other = Legacy, 1\n    v = Version(6)\n",
         "    [Version] = [Legacy]\n    v = Version(6)\n",

@@ -1582,7 +1582,10 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    when every binding is a `v = Cls(...)` statement of the test function
    itself, with that call as the whole value: a binding under `if`, a loop,
    `with`, `try` or `match`, any other value or binding form of `v`, a
-   parameter `v`, or a body that binds `Cls` leaves it unbound, #20533; an
+   parameter `v`, a body that binds `Cls`, or any `nonlocal` or `global`
+   statement in the body leaves it unbound; such a rebuilt `v` fixes the
+   class a `v.m(` call runs on, not one instance, so a read of state or an
+   effect the call left on `v` still needs the single assignment, #20533; an
    exact-value operand may also name a
    local the test binds once to the whole `<bound receiver>.m(...)` result,
    `r = Cls(...).m(x)` then `r["k"] == v`, #17650; the assertion must

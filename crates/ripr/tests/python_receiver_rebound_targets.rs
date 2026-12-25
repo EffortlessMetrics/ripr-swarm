@@ -214,6 +214,10 @@ fn a_receiver_rebuilt_elsewhere_or_from_another_value_stays_weak() -> Result<(),
             "class-rebound",
             "    Version = make_legacy\n    v = Version()\n",
         ),
+        (
+            "nonlocal-second-name",
+            "    other = 0\n    def swap():\n        nonlocal other, v\n        v = Legacy(None)\n    swap()\n",
+        ),
     ];
     for (label, rebinding) in rebindings {
         let classes = classes_for(label, &format!("{rebinding}{assertion}"))?;
@@ -221,6 +225,81 @@ fn a_receiver_rebuilt_elsewhere_or_from_another_value_stays_weak() -> Result<(),
             return Err(format!(
                 "{label}: `v` is not certainly a `Version`; expected one weakly_exposed finding, \
                  got {classes:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+const COUNTER_SOURCE: &str = "class Version:
+    def __init__(self):
+        self.total = 0
+
+    def add(self, amount):
+        self.total += amount * 2
+";
+
+const COUNTER_DIFF: &str = "diff --git a/src/version.py b/src/version.py
+--- a/src/version.py
++++ b/src/version.py
+@@ -3,4 +3,4 @@
+         self.total = 0
+
+     def add(self, amount):
+-        self.total += amount
++        self.total += amount * 2
+";
+
+fn counter_classes(label: &str, test_body: &str) -> Result<Vec<String>, String> {
+    let root = workspace(label, "    assert v\n")?;
+    let test = format!("from src.version import Version\n\n\ndef test_add():\n{test_body}");
+    for (path, text) in [
+        ("src/version.py", COUNTER_SOURCE),
+        ("tests/test_version.py", test.as_str()),
+        ("change.diff", COUNTER_DIFF),
+    ] {
+        fs::write(root.join(path), text).map_err(|error| format!("write {path}: {error}"))?;
+    }
+    let classes = finding_classes(&root);
+    let _ = fs::remove_dir_all(&root);
+    classes
+}
+
+/// A rebuilt local is the class at every call but not one instance (#20533):
+/// state asserted on a fresh instance is not what the earlier call wrote.
+/// Native Python passes each rebuilt body on the old and the new `add`.
+#[test]
+fn state_read_from_a_rebuilt_receiver_is_not_the_calls_effect() -> Result<(), String> {
+    // Control: one instance, called then read.
+    let single = counter_classes(
+        "state-single",
+        "    v = Version()\n    v.add(5)\n    assert v.total == 5\n",
+    )?;
+    if single != ["exposed"] {
+        return Err(format!(
+            "control: one instance is called and read; expected exposed, got {single:?}"
+        ));
+    }
+    let rebuilt = [
+        (
+            "state-rebuilt",
+            "    v = Version()\n    v.add(5)\n    v = Version()\n    assert v.total == 0\n",
+        ),
+        (
+            "state-rebuilt-one-line",
+            "    v = Version(); v.add(5); v = Version()\n    assert v.total == 0\n",
+        ),
+        (
+            "state-rebuilt-loose-first",
+            "    v = Version()\n    v.add(5)\n    assert v.total > 0\n    v = Version()\n    assert v.total == 0\n",
+        ),
+    ];
+    for (label, body) in rebuilt {
+        let classes = counter_classes(label, body)?;
+        if classes != ["weakly_exposed"] {
+            return Err(format!(
+                "{label}: the asserted instance never ran `add`; expected one weakly_exposed \
+                 finding, got {classes:?}"
             ));
         }
     }

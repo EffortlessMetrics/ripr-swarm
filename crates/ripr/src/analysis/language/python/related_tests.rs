@@ -3842,12 +3842,22 @@ pub(super) fn binding_target_for_construction(
 /// the whole value. Such a test rebuilds its receiver (`k = K(); ...; k =
 /// K(100)`), so whichever instance a later call sees, it is the class's.
 ///
-/// Fails closed on every other shape: another value (a mock, another class, a
-/// factory, a conditional expression), a binding under `if`, `for`, `while`,
+/// That is a claim about the class a call on `var` runs on, not about one
+/// instance: a reader of state the call left behind must not use it.
+///
+/// Refuses every other shape it reads: another value (a mock, another class,
+/// a factory, a conditional expression), a binding under `if`, `for`, `while`,
 /// `with`, `try` or `match`, any other binding form of `var`, `var` as a
-/// parameter, and a body that binds the class spelling itself.
+/// parameter, a body that binds the class spelling itself, and any `nonlocal`
+/// or `global` statement in the body.
 fn rebuilt_only_by(body: &str, var: &str, class_local: &str) -> bool {
     let root = class_local.split('.').next().unwrap_or(class_local);
+    // A nested scope reaches this one only through `nonlocal` or `global`,
+    // and either may list `var` or the class after other names
+    // (`nonlocal other, v`), which the keyword scan below does not read.
+    if text_contains(body, "nonlocal") || text_contains(body, "global") {
+        return false;
+    }
     if keyword_or_operator_binds_text(body, var, true)
         || plain_assignment_lines(body, root) > 0
         || keyword_or_operator_binds_text(body, root, false)
@@ -3863,10 +3873,13 @@ fn rebuilt_only_by(body: &str, var: &str, class_local: &str) -> bool {
     }
     // Any other statement that binds the class spelling. The scope walk asks
     // for two bindings, so it reads the statements twice. An unaliased import
-    // of the name is the import the class is read from.
+    // of the name is the import the class is read from; for a dotted
+    // spelling only `import pkg.mod` is, since `from other import pkg` binds
+    // the root to another object.
+    let dotted = root != class_local;
     let mut twice: Vec<Stmt> = statements
         .iter()
-        .filter(|statement| !is_unaliased_import(statement))
+        .filter(|statement| !is_unaliased_import(statement, dotted))
         .cloned()
         .collect();
     twice.extend_from_within(..);
@@ -3894,10 +3907,10 @@ fn rebuilt_only_by(body: &str, var: &str, class_local: &str) -> bool {
     !super::module_constants::body_rebinds_name(&rest, var)
 }
 
-fn is_unaliased_import(statement: &Stmt) -> bool {
+fn is_unaliased_import(statement: &Stmt, dotted: bool) -> bool {
     let names = match statement {
         Stmt::Import(import) => &import.names,
-        Stmt::ImportFrom(import) => &import.names,
+        Stmt::ImportFrom(import) if !dotted => &import.names,
         _ => return false,
     };
     names.iter().all(|alias| alias.asname.is_none())
@@ -4122,7 +4135,7 @@ pub(super) fn owner_method_result_locals(
 ) -> Vec<String> {
     let body = test.body_text.as_str();
     let class_locals = owner_class_locals(test, owner, class);
-    let mut receivers = owner_method_bound_locals(test, owner, class, method);
+    let mut receivers = owner_method_called_locals(test, owner, class, method);
     receivers.extend(setup_bound_receivers(test, owner, class, method));
     let needle = format!(".{method}(");
     let bound_receiver = |receiver: &str| {
@@ -5799,6 +5812,31 @@ pub(super) fn owner_method_bound_locals(
     class: &str,
     method: &str,
 ) -> Vec<String> {
+    bound_locals(test, owner, class, method, false)
+}
+
+/// [`owner_method_bound_locals`], plus a local the test rebuilds from the
+/// class ([`rebuilt_only_by`], #20533). Such a local names an instance of the
+/// class at every call, but not one instance: `v.add(5); v = Cls(); assert
+/// v.total == 0` reads a receiver the call never ran on. Only a reader that
+/// asks which class a `v.method(...)` call runs on may use this list; a
+/// reader of the receiver's state or effects needs the one-binding list.
+fn owner_method_called_locals(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    class: &str,
+    method: &str,
+) -> Vec<String> {
+    bound_locals(test, owner, class, method, true)
+}
+
+fn bound_locals(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    class: &str,
+    method: &str,
+    rebuilt: bool,
+) -> Vec<String> {
     let body = test.body_text.as_str();
     let mut locals = Vec::new();
     for class_local in owner_class_locals(test, owner, class) {
@@ -5816,7 +5854,8 @@ pub(super) fn owner_method_bound_locals(
         // local's single assignment to the class unambiguous.
         for &construction in &constructions {
             if let Some(var) = binding_target_for_construction(body, construction)
-                && (assignment_count(body, &var) == 1 || rebuilt_only_by(body, &var, &class_local))
+                && (assignment_count(body, &var) == 1
+                    || (rebuilt && rebuilt_only_by(body, &var, &class_local)))
                 && !binds_other_than_assignment(test, &var)
                 && !nested_parameter_named_in_test(test, &var)
                 && contains_attribute_call(body, &var, method)
@@ -5905,7 +5944,7 @@ pub(super) fn assertion_calls_method_only_on_foreign_receiver(
 ) -> bool {
     let needle = format!(".{method}");
     let class_locals = owner_class_locals(test, owner, class);
-    let bound_locals = owner_method_bound_locals(test, owner, class, method);
+    let bound_locals = owner_method_called_locals(test, owner, class, method);
     let mut saw_call = false;
     for (dot, _) in assertion_text.match_indices(&needle) {
         // `.total` must end the attribute name: `.totals` is another one.
