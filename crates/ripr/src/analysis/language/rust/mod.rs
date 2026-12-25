@@ -2424,8 +2424,8 @@ fn needs_static_unknown_reach_limit(finding: &Finding) -> bool {
 
 /// Whether a `weakly_exposed`, `reachable_unrevealed` or `infection_unknown`
 /// (#11481) finding's only reach is proximity: every
-/// related test shares the owner's file, module or a name token (an
-/// owner-named test counts only for `infection_unknown`). With reach
+/// related test shares the owner's file, module or a name token, or (except
+/// for `reachable_unrevealed`) only names the owner. With reach
 /// `weak`, the reach stage has already found no test calling the owner, so
 /// the weak reach rests on ripr not tracing a path, the same unresolved
 /// negative a `no_static_path` finding has, and a transitive or macro witness
@@ -2448,13 +2448,30 @@ fn needs_proximity_reach_limit(finding: &Finding) -> bool {
                     // #11481: a test related to an `infection_unknown`
                     // finding only by naming the owner never has to call it
                     // (RelationReason::establishes_reach is false), so it is
-                    // as unresolved as a shared file or token. Only that
-                    // class: a `weakly_exposed` owner-named test holds a real
-                    // weak assertion the repo-wide witness cannot replace
-                    // (decided under #11481).
-                    || (finding.class == ExposureClass::InfectionUnknown
-                        && reason == crate::domain::RelationReason::OwnerNamedTest)
+                    // as unresolved as a shared file or token. A
+                    // `weakly_exposed` finding is admitted too, but
+                    // `owner_named_test_is_witness` keeps its gap when the
+                    // witness is the owner-named test itself.
+                    || (matches!(
+                        finding.class,
+                        ExposureClass::InfectionUnknown | ExposureClass::WeaklyExposed
+                    ) && reason == crate::domain::RelationReason::OwnerNamedTest)
             })
+        })
+}
+
+/// Whether the test a witness names is one of a `weakly_exposed` finding's
+/// owner-named tests. That test's own weak assertion then sits on the path to
+/// the owner, so the finding's gap is about it and stays. When a different
+/// test reaches the owner, the owner-named test only shares a word with it
+/// (`read`, `walk`), and a gap claimed from its assertion can be false: the
+/// other test may already check the change (#11481).
+fn owner_named_test_is_witness(finding: &Finding, test_name: &str, test_file: &Path) -> bool {
+    finding.class == ExposureClass::WeaklyExposed
+        && finding.related_tests.iter().any(|test| {
+            test.relation_reason == Some(crate::domain::RelationReason::OwnerNamedTest)
+                && test.name == test_name
+                && test.file == test_file
         })
 }
 
@@ -2700,6 +2717,9 @@ fn apply_rust_proximity_reach_limit(
         transitive_reach.transitive_witness(&owner_name)
     };
     if let Some(witness) = transitive {
+        if owner_named_test_is_witness(finding, &witness.test_name, &witness.test_file) {
+            return;
+        }
         apply_rust_transitive_reach_limit(finding, &owner_name, &witness, transitive_reach);
         unresolved_reach_next_step(
             finding,
@@ -2711,6 +2731,9 @@ fn apply_rust_proximity_reach_limit(
         .macro_reach_witness(&owner_name)
         .filter(|witness| admits(&witness.test_file, &witness.entry_symbol))
     {
+        if owner_named_test_is_witness(finding, &witness.test_name, &witness.test_file) {
+            return;
+        }
         apply_rust_macro_reach_limit(finding, &owner_name, &witness);
         unresolved_reach_next_step(
             finding,
@@ -2723,6 +2746,9 @@ fn apply_rust_proximity_reach_limit(
     } else {
         transitive_reach.deep_transitive_witness(&owner_name)
     } {
+        if owner_named_test_is_witness(finding, &witness.test_name, &witness.test_file) {
+            return;
+        }
         apply_rust_transitive_reach_limit(finding, &owner_name, &witness, transitive_reach);
         unresolved_reach_next_step(
             finding,
