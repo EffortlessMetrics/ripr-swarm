@@ -18,6 +18,8 @@ pub(in crate::analysis) use constant_tail_change::{
 };
 #[cfg(feature = "lang-rust")]
 mod removed_call;
+#[cfg(feature = "lang-rust")]
+pub(in crate::analysis) use removed_call::name_test_calling_removed_function;
 mod tier_flow;
 #[cfg(feature = "lang-rust")]
 pub(in crate::analysis) use tier_flow::{TierFlow, evaluate_tier_flow};
@@ -309,7 +311,6 @@ pub(in crate::analysis) use related_tests::{
     owner_dispatch_trait, owner_impl_identity_shadowed, owner_trait_name, package_prefix,
     requires_inherent_receiver_identity, resolves_method_in_prefix, test_calls_free_function,
 };
-pub(in crate::analysis) use removed_call::name_test_calling_removed_function;
 #[cfg(feature = "lang-rust")]
 pub(in crate::analysis) use reveal::RELATED_TESTS_RENDER_CAP;
 pub(in crate::analysis) use reveal::assertion_comparison_operands;
