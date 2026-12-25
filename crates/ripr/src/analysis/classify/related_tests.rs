@@ -12328,6 +12328,26 @@ pub(in crate::analysis) fn call_text_spells_bare_free_call(text: &str, name: &st
         })
 }
 
+/// Whether every call of `name` in one captured call's raw source text is
+/// spelled as a free-function call: bare (`name(..)`) or through a module
+/// path (`crate::name(..)`). Such a line cannot call an associated function
+/// or method of that name, which needs a type path or a receiver (#20678).
+pub(in crate::analysis) fn call_text_only_calls_free_function(text: &str, name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    let masked = mask_comments_and_strings(text);
+    let mut calls = masked
+        .match_indices(name)
+        .map(|(at, _)| at)
+        .filter(|&at| {
+            let after = at + name.len();
+            ident_boundary(&masked, at, after) && call_paren_follows(&masked, after)
+        })
+        .peekable();
+    calls.peek().is_some() && calls.all(|at| is_free_function_call_at(&masked, at, name))
+}
+
 /// The text a captured call named like `owner` contributes as an owner
 /// call: the whole line for an owner that may be reached through a path or
 /// receiver, the free-call suffix for a module-level `fn`, `None` when the
