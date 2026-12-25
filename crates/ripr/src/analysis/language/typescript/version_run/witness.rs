@@ -156,7 +156,9 @@ fn stated<'a>(pin: &Pin, allocator: &'a Allocator) -> Option<Value<'a>> {
 /// left out, because some matchers do not see them.
 fn differs(a: &Value<'_>, b: &Value<'_>) -> bool {
     match (a, b) {
-        (Value::Num(a), Value::Num(b)) => a != b && !(a.is_nan() && b.is_nan()),
+        (Value::Num(a), Value::Num(b)) => a
+            .partial_cmp(b)
+            .map_or(!(a.is_nan() && b.is_nan()), std::cmp::Ordering::is_ne),
         (Value::Bool(a), Value::Bool(b)) => a != b,
         (Value::Str(a), Value::Str(b)) => a != b,
         (Value::Arr(a), Value::Arr(b)) => {
