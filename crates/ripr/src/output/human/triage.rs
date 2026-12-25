@@ -877,6 +877,14 @@ pub(crate) fn render_human_triage(
     }
     if let (Some(finding), Some(digest)) = (triage.selected, digest) {
         out.push_str(&digest);
+        if let Some(cases) = super::boundary_cases::block(
+            &output.root,
+            finding,
+            &triage.omitted,
+            digest.contains("  To settle it: "),
+        ) {
+            out.push_str(&cases);
+        }
         if let Some(FindingDrillIn::Commands(navigation)) = drill_in {
             // #13502: a candidate-tree subject cannot be replayed by `explain`.
             if !navigation.finding_routes_withheld() {

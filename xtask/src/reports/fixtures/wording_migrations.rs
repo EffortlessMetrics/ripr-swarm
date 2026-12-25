@@ -230,6 +230,16 @@ pub(super) fn in_current_wording(surface: &str, expected: &str) -> String {
 /// Whether `expected` (already normalized) matches `actual` only through the
 /// table. JSON surfaces never migrate.
 pub(super) fn matches_after_migration(surface: &str, expected: &str, actual: &str) -> bool {
+    // #20297: a golden from before the block of boundary cases.
+    if surface == "human.txt"
+        && let Some(without) = super::boundary_block::without(expected, actual)
+    {
+        return without == expected || matches_tables_now(surface, expected, &without);
+    }
+    matches_tables_now(surface, expected, actual)
+}
+
+fn matches_tables_now(surface: &str, expected: &str, actual: &str) -> bool {
     matches_with(
         WORDING_MIGRATIONS,
         LINE_MIGRATIONS,

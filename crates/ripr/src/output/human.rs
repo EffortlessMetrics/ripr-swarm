@@ -2189,6 +2189,7 @@ pub(crate) fn push_labeled_commands(
 mod agent;
 #[cfg(test)]
 mod agent_tests;
+mod boundary_cases;
 mod evidence_lines;
 /// The glossary rewrite of internal reason phrases, for app-built refusals
 /// that quote a classifier reason in default human text.

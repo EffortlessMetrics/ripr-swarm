@@ -97,6 +97,8 @@ Summary counts
 Start here:
   State: <plain words>
   One selected finding or safe next action
+Boundary cases to test, ...:               (only when a changed comparison is open)
+  FILE:LINE `a == b`
 Hidden:                                    (only when N > 0)
   N lower-priority finding(s) omitted from default human output [(language identity)].
   More: rerun with --format human-full (full evidence) or --format json (machine data)
@@ -138,6 +140,26 @@ When ripr could not confirm that the related test's assertion observes the
 change (`observation_unconfirmed`), the next line gives the one run that can
 settle it: `To settle it: undo this change and run that test; if its assertion
 fails, the test already covers the change`. No other miss prints it (#21212).
+
+`Boundary cases to test, if no test has them yet:` stands between `Start here:`
+and `Hidden:` (#20297). It lists, for the selected finding and the hidden ones,
+the input on which a changed `<`, `<=`, `>` or `>=` comparison differs from its
+neighbour: ``src/lib.rs:12 `self.minor == 0` `` for `self.minor > 0`.
+
+- A row needs one plain comparison as the condition of an `if`, `elif`,
+  `while` or `a ? b : c`, or as a returned value. A line with a connective, a
+  second comparison, text or two numbers prints none.
+- A noticed finding, old code, a comparison an existing test already sits on,
+  and a case the selected finding names as its Missing check print none.
+- Five rows print in file and line order, then `and N more`.
+- The last lines say how to settle a row without ripr, because a sufficient
+  test may not change ripr's answer: swap the two spellings of the comparison
+  and the test should fail, unless the code gives the same result either way.
+  They are left out when the selected finding has the only row and
+  `To settle it:` already prints for it.
+
+The block states which input to try and no verdict on the tests. `human-full`,
+JSON, SARIF and agent output do not carry it.
 
 The `Counts:` line gives the size of the diff ripr read: `Counts: 1 changed
 file, 2 changed lines`. It adds `, N candidate lines` when no behavior was

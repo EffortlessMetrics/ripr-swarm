@@ -22,6 +22,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+mod boundary_block;
 mod hidden_block;
 mod human_compaction;
 mod next_step_lift;
