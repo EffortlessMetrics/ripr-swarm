@@ -372,10 +372,8 @@ fn an_ambiguous_argument_keeps_infection_unknown() -> Result<(), String> {
     ] {
         assert_decided_by_running(&finding_for(label, body)?, label)?;
     }
-    for (label, body) in [("identifier", "  const k = 3;\n  expect(f(2, k)).toBe(6);")] {
-        let found = finding_for(label, body)?;
-        assert_unknown(&found, label)?;
-    }
+    let found = finding_for("identifier", "  const k = 3;\n  expect(f(2, k)).toBe(6);")?;
+    assert_unknown(&found, "identifier")?;
     Ok(())
 }
 
