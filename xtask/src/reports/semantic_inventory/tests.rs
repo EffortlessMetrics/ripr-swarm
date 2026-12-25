@@ -76,6 +76,7 @@ fn script_edits_have_one_language_or_stay_unresolved() -> Checked<()> {
         (header_only, UNKNOWN),
         (renamed, UNKNOWN),
         (added, "javascript"),
+        (js.replace("-old\n+new\n", " same\n"), UNKNOWN),
         (deleted, UNKNOWN),
         (format!("{}{js}", edit("src/types.d.ts")), UNKNOWN),
         (format!("{git_ts}{}", git("src/view.tsx")), "typescript"),

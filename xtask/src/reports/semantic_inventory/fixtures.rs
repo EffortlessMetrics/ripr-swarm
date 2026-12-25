@@ -129,9 +129,12 @@ pub(super) fn script_language(patch: &str) -> &'static str {
     };
     let mut language = None;
     for section in diff.sections {
-        if section.hunks.is_empty()
-            || (section.old_path.is_some() && section.old_path != section.new_path)
-        {
+        // A hunk of context lines alone edits nothing.
+        let edits = section
+            .hunks
+            .iter()
+            .any(|hunk| !hunk.added.is_empty() || !hunk.deleted.is_empty());
+        if !edits || (section.old_path.is_some() && section.old_path != section.new_path) {
             return UNKNOWN;
         }
         let Some(current @ ("javascript" | "typescript")) = section
