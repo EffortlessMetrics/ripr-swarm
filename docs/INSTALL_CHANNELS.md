@@ -65,6 +65,21 @@ generated workflow. **Do not substitute bare `ripr init --force`: that can
 reset configuration customizations.** Reapply intentional workflow edits and
 review the diff before committing. See [CI](CI.md).
 
+### Upgrade CI and every teammate before changing shared files
+
+Move CI and all teammates to 0.11 first. Only then add settings that are new in
+0.11, replace suppression IDs or re-create the baseline. 0.11 reads the files
+0.10 left, but 0.10.0 cannot read everything 0.11 writes:
+
+- **Settings.** 0.10.0 exits `2` on keys it does not know, such as
+  `[analysis] base_ref`, `[lsp] diagnostic_profile`, `[languages.python]` or the
+  `javascript` language name. It names the key.
+- **Suppressions.** A Rust suppression with a 0.11 ID matches nothing in 0.10.0,
+  so the finding comes back there.
+- **Baseline.** 0.11 records only the gaps it still reports, so the 0.10.0
+  `baseline-check` gate blocks on older gaps missing from it. The 0.10 baseline
+  keeps working in 0.11.
+
 ### Re-select the diff and review suppressions
 
 Use the installed `check --help` (`check --help --all` lists every option) and
