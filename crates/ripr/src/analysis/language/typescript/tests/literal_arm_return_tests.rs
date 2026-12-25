@@ -356,28 +356,6 @@ fn vitest(body: &str) -> String {
     )
 }
 
-/// The arm rule left the finding alone. A rule that reads which calls enter
-/// the arm (#21282) may still withdraw the credit of a test that never does.
-fn assert_arm_rule_left(label: &str, finding: &Finding) {
-    assert!(
-        matches!(
-            finding.class,
-            ExposureClass::Exposed | ExposureClass::WeaklyExposed
-        ),
-        "{label}: {:?} {:?}",
-        finding.class,
-        finding.missing
-    );
-    assert!(
-        !finding
-            .missing
-            .iter()
-            .any(|line| line.contains("expect other arms' results")),
-        "{label}: {:?}",
-        finding.missing
-    );
-}
-
 /// geolib `getCompassDirection`: the only exact assertion expects another
 /// arm's result, so changing the `case 1` arm passes the suite.
 #[test]
@@ -522,6 +500,28 @@ fn an_assertion_expecting_the_arms_new_result_keeps_exposed() -> Result<(), Stri
     )?;
     assert_eq!(finding.class, ExposureClass::InfectionUnknown);
     Ok(())
+}
+
+/// The arm rule left the finding alone. A rule that reads which calls enter
+/// the arm (#21282) may still withdraw the credit of a test that never does.
+fn assert_arm_rule_left(label: &str, finding: &Finding) {
+    assert!(
+        matches!(
+            finding.class,
+            ExposureClass::Exposed | ExposureClass::WeaklyExposed
+        ),
+        "{label}: {:?} {:?}",
+        finding.class,
+        finding.missing
+    );
+    assert!(
+        !finding
+            .missing
+            .iter()
+            .any(|line| line.contains("expect other arms' results")),
+        "{label}: {:?}",
+        finding.missing
+    );
 }
 
 /// The paired truth table when the new literal is shared: `gold` stays 7
