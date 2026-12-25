@@ -12340,6 +12340,24 @@ fn classify_resolved_owner_once(
             })
         })
     });
+    let unmatched_offset = if strong_oracle_present
+        && context.single_line_replacement
+        && matches!(probe_shape.family, ProbeFamily::ReturnValue)
+        && pin_facts.is_empty()
+        && !returned_expression_unexercised
+    {
+        ts_unmatched_offset_pin(
+            line,
+            line_text,
+            old_line_text,
+            owner,
+            related_candidates,
+            alias_map,
+            workspace_root,
+        )
+    } else {
+        None
+    };
     // #15285: a change that only differs for a named input class is not
     // observed unless a related call supplies that class.
     let unwitnessed_input_class = if strong_oracle_present {
@@ -12376,6 +12394,7 @@ fn classify_resolved_owner_once(
         && lookup_witnessed
         && literal_arm_unpinned.is_none()
         && assigned_field_unreturned.is_none()
+        && unmatched_offset.is_none()
         && !returned_expression_unexercised
         && !call_argument_field_unobserved
         && unwitnessed_input_class.is_none()
@@ -12675,6 +12694,8 @@ fn classify_resolved_owner_once(
                     .join(", "),
                 owner.name
             )
+        } else if let Some(reason) = &unmatched_offset {
+            reason.clone()
         } else if let Some((change, expected)) = &literal_arm_unpinned {
             format!(
                 "{} Add a case whose input reaches that arm and expects `{}`.",
@@ -13738,6 +13759,8 @@ fn classify_resolved_owner_once(
                 .first()
                 .map_or("see missing evidence.", String::as_str)
         )
+    } else if let Some(reason) = &unmatched_offset {
+        reason.clone()
     } else if strongest_strength >= OracleStrength::Strong.rank() && literal_arm_unpinned.is_some()
     {
         "TypeScript preview adapter: strong oracle found but every exact assertion expects another arm's result; the changed arm's old result is not pinned.".to_string()
