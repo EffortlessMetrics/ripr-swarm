@@ -1,0 +1,2 @@
+crates/ripr/tests/uncalled_function_repair_start.rs|use std::process::Command|1|cli-tests|#20755: imports the process API for the fixture git setup and ripr binary runs counted in the next entry.
+crates/ripr/tests/uncalled_function_repair_start.rs|Command::new|2|cli-tests|#20755: runs git (fixture repository setup, commits) and the built ripr binary (check, repair) in an isolated temp repository. No shell, network, or user-repository mutation.
