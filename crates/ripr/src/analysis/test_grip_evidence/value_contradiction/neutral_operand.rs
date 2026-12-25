@@ -317,7 +317,7 @@ fn plain_parameters(owner_text: &str) -> Option<Parameters> {
         let (Some(name), Some(ty)) = (pattern.name(), parameter.ty()) else {
             continue;
         };
-        if bound(&name.text()) == 1 {
+        if bound(name.text()) == 1 {
             plain.push(Parameter {
                 name: name.text().to_string(),
                 ty: ty.syntax().text().to_string(),
