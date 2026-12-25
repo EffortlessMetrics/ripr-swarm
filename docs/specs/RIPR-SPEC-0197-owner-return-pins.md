@@ -920,8 +920,9 @@ wrong credits.
      where nothing else can supply the name. The workspace must declare it
      exactly once, as a non-generic unit struct (`struct Unit;`), and in the
      test's own file. Every other spelling of the name in the workspace must
-     be an `impl` header, a method call (`Unit.f(..)`) or a `let`
-     initializer (`= Unit;`). No workspace `macro_rules!` matcher may take an
+     be an `impl` header, a method call (`Unit.f(..)`), a `let`
+     initializer (`= Unit;`) or a path that the parser reads as a type or
+     an expression (`u: &Unit`, `run(Unit)`, #21430). No workspace `macro_rules!` matcher may take an
      `ident` or `tt` fragment, no file that defines a macro may spell the
      name (one `struct Unit;` in a macro body declares a type per
      invocation), every workspace glob import must be a `crate`,

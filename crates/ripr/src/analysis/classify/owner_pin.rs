@@ -45,6 +45,7 @@ mod beside_owner_type;
 mod block_tail;
 mod call_term_fold;
 mod loop_range_bound;
+mod named_use;
 mod offset_core;
 pub(in crate::analysis) use offset_core::offset_core_is_primitive_integer;
 pub(super) mod closed_dispatch;
@@ -608,6 +609,9 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     /// computed once per run over the once-built module-name set.
     /// The index is immutable, so the memo never goes stale.
     unit_struct_facts: OnceLock<UnitStructFacts>,
+    /// #21430: per (name, test file), the answer of [`unit_struct_value`],
+    /// which reads every file that spells the name.
+    unit_struct_values: SyncMemo<BTreeMap<(String, PathBuf), bool>>,
     /// #15277: the Deref wrapper reading's workspace verdict, computed once
     /// per run (see `deref_receiver`).
     deref_workspace: OnceLock<Option<deref_receiver::DerefWorkspace>>,
@@ -21429,10 +21433,10 @@ impl UnitStructFacts {
 ///   (`struct name;`), in the test's own file;
 /// - every other spelling of the name in the workspace is an `impl` header
 ///   (`impl name {`, `impl Trait for name {`), a method call (`name.f(..)`),
-///   a `let` initializer (`= name;`) or a boxed value (`Box::new(name)`,
-///   #15277). An import, a type position, a raw
-///   identifier (`r#name`), a pattern, an enum variant, a macro argument or
-///   any `const`, `static`, `fn`, `type` or `as` rename refuses;
+///   a `let` initializer (`= name;`), a boxed value (`Box::new(name)`,
+///   #15277) or a path in a type or an expression (`r: &name`, #21430). An
+///   import, a raw identifier (`r#name`), a pattern, an enum variant, a macro
+///   argument or any `const`, `static`, `fn`, `type` or `as` rename refuses;
 /// - no workspace `macro_rules!` matcher takes an `ident` or `tt` fragment,
 ///   which could declare the name from a spelling the scan reads as inert,
 ///   and no file that defines a macro spells the name, since one `struct
@@ -21449,6 +21453,22 @@ impl UnitStructFacts {
 /// definition is not in the indexed workspace text may emit unread items,
 /// so the workspace-wide scan refuses (#7160).
 pub(super) fn unit_struct_value(
+    name: &str,
+    test_file: &Path,
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+) -> bool {
+    let key = (name.to_string(), test_file.to_path_buf());
+    if let Some(known) = syntax.unit_struct_values.borrow().get(&key) {
+        return *known;
+    }
+    let value = names_only_the_unit_struct(name, test_file, index, syntax);
+    syntax.unit_struct_values.borrow_mut().insert(key, value);
+    value
+}
+
+/// The reading behind [`unit_struct_value`].
+fn names_only_the_unit_struct(
     name: &str,
     test_file: &Path,
     index: &RustIndex,
@@ -21479,6 +21499,7 @@ pub(super) fn unit_struct_value(
         if unit_struct.macro_files.contains(file) && !whole_word_offsets(&masked, name).is_empty() {
             return false;
         }
+        let mut unplaced = Vec::new();
         for offset in whole_word_offsets(&masked, name) {
             let before = masked[..offset].trim_end();
             let after = masked[offset + name.len()..].trim_start();
@@ -21524,8 +21545,11 @@ pub(super) fn unit_struct_value(
                 _ => false,
             };
             if !inert {
-                return false;
+                unplaced.push(offset);
             }
+        }
+        if !named_use::all_only_use(&facts.source, name, &unplaced) {
+            return false;
         }
     }
     declared_in_test_file == 1
