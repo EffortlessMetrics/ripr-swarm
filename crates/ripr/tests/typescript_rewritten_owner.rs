@@ -1,0 +1,224 @@
+//! One of several changed lines of a function, beside a test that compares
+//! the function's whole result (#21212).
+//!
+//! ripr reads the line alone and cannot tie it to the assertion. That is no
+//! evidence of a gap, so the line reads `infection_unknown` and names the
+//! test. It stays `weakly_exposed` where the finding knows something concrete.
+//! Every case runs `ripr check`, the production path.
+
+#![cfg(feature = "lang-typescript")]
+
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Workspace(PathBuf);
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String> {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
+    }
+    std::fs::write(&path, contents).map_err(|error| format!("write {}: {error}", path.display()))
+}
+
+/// The finding on the new line that starts with `at`, after `old` became
+/// `new` in `src/runs.ts`.
+fn finding(old: &str, new: &str, assertion: &str, at: &str) -> Result<Value, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-ts-rewritten-owner-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&root).map_err(|error| format!("mkdir {}: {error}", root.display()))?;
+    let workspace = Workspace(root);
+    let root = &workspace.0;
+    write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
+    write_file(root, "src/runs.ts", new)?;
+    write_file(
+        root,
+        "tests/runs.test.ts",
+        &format!(
+            "import {{ expect, test }} from 'vitest';\nimport {{ runs }} from '../src/runs';\n\ntest('collapses runs', () => {{\n  {assertion}\n}});\n"
+        ),
+    )?;
+    let (old, new): (Vec<&str>, Vec<&str>) = (old.lines().collect(), new.lines().collect());
+    let same_start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let same_end = old[same_start..]
+        .iter()
+        .rev()
+        .zip(new[same_start..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut diff = format!(
+        "diff --git a/src/runs.ts b/src/runs.ts\n--- a/src/runs.ts\n+++ b/src/runs.ts\n@@ -1,{} +1,{} @@\n",
+        old.len(),
+        new.len()
+    );
+    let mut push = |mark: char, lines: &[&str]| {
+        for line in lines {
+            diff.push_str(&format!("{mark}{line}\n"));
+        }
+    };
+    push(' ', &old[..same_start]);
+    push('-', &old[same_start..old.len() - same_end]);
+    push('+', &new[same_start..new.len() - same_end]);
+    push(' ', &old[old.len() - same_end..]);
+    write_file(root, "change.diff", &diff)?;
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args(["check", "--quiet", "--format", "json", "--root"])
+        .arg(root)
+        .arg("--diff")
+        .arg(root.join("change.diff"))
+        .output()
+        .map_err(|error| format!("run ripr: {error}"))?;
+    let report: Value = serde_json::from_slice(&output.stdout).map_err(|error| {
+        format!(
+            "check output is not JSON ({error}): {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })?;
+    let line = new
+        .iter()
+        .position(|text| text.trim_start().starts_with(at))
+        .ok_or_else(|| format!("no line starts with `{at}`"))?
+        + 1;
+    report["findings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|finding| {
+            finding["probe"]["line"].as_u64() == Some(line as u64)
+                && !finding["source_currentness"]
+                    .to_string()
+                    .contains("base_deleted")
+        })
+        .cloned()
+        .ok_or_else(|| format!("no finding on line {line} (`{at}`)"))
+}
+
+fn class_of(old: &str, new: &str, assertion: &str, at: &str) -> Result<String, String> {
+    finding(old, new, assertion, at)?["classification"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| format!("no class for `{at}`"))
+}
+
+const OLD: &str = "export function runs(values: number[], limit: number): number[] {
+  return values.slice(0, limit);
+}
+";
+const NEW: &str = "export function runs(values: number[], limit: number): number[] {
+  const kept: number[] = [];
+  let last = -1;
+  for (const value of values) {
+    if (last === kept.length) {
+      continue;
+    }
+    if (Object.is(value, last)) {
+      continue;
+    }
+    if (limit > 8) {
+      break;
+    }
+    if (Number.isNaN(value)) {
+      throw new TypeError('not a number');
+    }
+    kept.push(value);
+    last = value;
+  }
+  return kept;
+}
+";
+const WHOLE: &str = "expect(runs([1, 1, 2], 5)).toEqual([1, 2]);";
+
+#[test]
+fn a_line_ripr_cannot_read_beside_a_whole_result_check_is_unknown() -> Result<(), String> {
+    for at in ["if (last ===", "if (Object.is", "let last"] {
+        let finding = finding(OLD, NEW, WHOLE, at)?;
+        if finding["classification"] != "infection_unknown" {
+            return Err(format!("`{at}` reads {}", finding["classification"]));
+        }
+        let missing = finding["missing"].to_string();
+        if !missing.contains("`collapses runs` (tests/runs.test.ts:5)") {
+            return Err(format!("`{at}` does not name the test: {missing}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_concrete_gap_stays_a_gap() -> Result<(), String> {
+    let mut misses = Vec::new();
+    for (label, assertion, at) in [
+        // The missing input can be written down: `limit` at 8.
+        ("parameter boundary", WHOLE, "if (limit >"),
+        // No test that compares a result has entered this arm.
+        ("throwing arm", WHOLE, "if (Number.isNaN"),
+        // The length alone does not hold the whole result.
+        (
+            "partial check",
+            "expect(runs([1, 1, 2], 5).length).toBe(2);",
+            "if (last ===",
+        ),
+        (
+            "membership check",
+            "expect(runs([1, 1, 2], 5)).toContain(2);",
+            "if (last ===",
+        ),
+    ] {
+        let class = class_of(OLD, NEW, assertion, at)?;
+        if class != "weakly_exposed" {
+            misses.push(format!("{label}: {class}"));
+        }
+    }
+    // One changed line: the change-specific rules have read both versions.
+    let one_line = NEW.replace("Object.is(value, last)", "Object.is(last, value)");
+    let class = class_of(&one_line, NEW, WHOLE, "if (Object.is")?;
+    if class != "weakly_exposed" {
+        misses.push(format!("one changed line: {class}"));
+    }
+    if misses.is_empty() {
+        Ok(())
+    } else {
+        Err(misses.join("; "))
+    }
+}
+
+#[test]
+fn a_new_case_label_is_unknown_only_when_a_test_names_it() -> Result<(), String> {
+    let old = "export function runs(kind: string): number {
+  switch (kind) {
+    default:
+      return 0;
+  }
+}
+";
+    let new = "export function runs(kind: string): number {
+  switch (kind) {
+    case 'iso_time':
+    case 'iso_date':
+      return Number(1);
+    default:
+      return 0;
+  }
+}
+";
+    let assertion = "expect(runs(isoTime())).toBe(1);";
+    let named = class_of(old, new, assertion, "case 'iso_time'")?;
+    let unnamed = class_of(old, new, assertion, "case 'iso_date'")?;
+    if (named.as_str(), unnamed.as_str()) == ("infection_unknown", "weakly_exposed") {
+        Ok(())
+    } else {
+        Err(format!("named {named}, not named {unnamed}"))
+    }
+}

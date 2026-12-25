@@ -282,6 +282,7 @@ mod returned_closure_count;
 mod returned_literal_pin_guard;
 mod returned_option_guard;
 mod returned_state_guard;
+mod rewritten_owner;
 mod rounding_mode_guard;
 mod row_discriminator;
 #[cfg(test)]
@@ -1986,6 +1987,16 @@ impl TypeScriptAdapter {
                                     .take(2)
                                     .count()
                                     == 1;
+                            context.several_owner_lines_changed = changed
+                                .added_lines
+                                .iter()
+                                .filter(|added| {
+                                    (owner.start_line..=owner.end_line).contains(&added.line)
+                                        && !added.text.trim().is_empty()
+                                        && !added_without_code.contains(&added.line)
+                                })
+                                .nth(1)
+                                .is_some();
                             context.named_object_sites = named_object_calls::sites_for(
                                 &named_object_sites,
                                 owner,

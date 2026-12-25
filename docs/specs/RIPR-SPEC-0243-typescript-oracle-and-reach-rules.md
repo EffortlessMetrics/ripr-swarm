@@ -4932,6 +4932,18 @@ keys); do not take the next number.
 
 ## Test Mapping
 
+- #21212 (one of several changed lines): when more than one code line of the
+  owner changed and the only thing the finding could say is that no assertion
+  ties to this line, a strong exact assertion (`toBe`, `toEqual`,
+  `toStrictEqual`, `node:assert` strict equality) on the whole result of an
+  owner call makes the line `infection_unknown` instead of `weakly_exposed`.
+  The finding names that test and credits nothing. The line stays
+  `weakly_exposed` when it compares a parameter, when it is an `if` whose arm
+  throws, when it is a `case "<text>"` whose text no related test names in any
+  spelling, when the assertion reads anything but the whole result, and when
+  it is the owner's only changed line. Pinned by
+  `crates/ripr/tests/typescript_rewritten_owner.rs`.
+
 - #17497 (changed join separator): for a synchronous function returning only
   `words.join("-")` or `words.join(joiner ?? "-")` on a `string[]` or
   `readonly string[]` parameter, an edit to the separator
@@ -6304,6 +6316,10 @@ keys); do not take the next number.
 - #13750: `unresolved_binding_may_be_owner_module` in `related_tests.rs` and
   the `NON_LITERAL_LOAD` entry of `dynamic_load_specifiers` in
   `tests_extract.rs` widen `default_object_second_binding`.
+- #21212: `crates/ripr/src/analysis/language/typescript/rewritten_owner.rs`
+  finds the whole-result assertion and refuses the concrete gaps;
+  `classify_resolved_owner` in `classifier.rs` asks it last, only for a weak
+  finding whose limitation is still the ladder's own.
 - #17137: `identifier_tokens` in `classifier.rs` skips `VALUE_KEYWORD_TOKENS`.
 - #17417: `crates/ripr/src/analysis/language/typescript/added_alternative_guard.rs`
   reads the added alternative (`ts_added_alternative`) and its witness

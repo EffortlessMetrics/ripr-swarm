@@ -1,0 +1,11 @@
+# Registers the several-changed-lines reading (#21212) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_rewritten_owner.rs::a_line_ripr_cannot_read_beside_a_whole_result_check_is_unknown",
+  "crates/ripr/tests/typescript_rewritten_owner.rs::a_concrete_gap_stays_a_gap",
+  "crates/ripr/tests/typescript_rewritten_owner.rs::a_new_case_label_is_unknown_only_when_a_test_names_it",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/rewritten_owner.rs::whole_result_check",
+]
