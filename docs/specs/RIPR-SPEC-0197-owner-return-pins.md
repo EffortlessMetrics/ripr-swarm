@@ -519,6 +519,20 @@ wrong credits.
    nested in a list (`use crate::fake::{std::thread};`) refuses. Detached threads, bound handles,
    and joins whose result is dropped or converted (`.ok()`, `let _ =`) stay
    unknown.
+   A closure handed to a function of the same file counts in place (#9080)
+   when that function does nothing but run it:
+   `fn scope<F: FnOnce(&())>(f: F) { f(&()) }`. The closure is the call's only
+   argument, and the callee is a bare name. The function takes one parameter,
+   carries no attribute, is neither `async` nor `unsafe`, and its whole body is
+   one call of that parameter whose arguments are literals, tuples or
+   references to them. It sits in the test's own module, or in the inline
+   parent module when `use super::*;` is the only glob import. The name is
+   declared once in the file, no `use` ends in it, and no item- or
+   statement-position macro other than a std statement macro could declare it
+   again. Limit: a runner in another file (`tests/common/mod.rs`, another
+   crate), one that does other work around the call, and an iterator's
+   `for_each` over a range stay refused, so a test that does check the change
+   there still reads as a gap.
    Non-empty array loops (#5328, widened by #14116): the body of an
    unlabeled `for` loop is on the path when the loop's iterable is a
    non-empty array, so its first iteration runs. The array is written inline
