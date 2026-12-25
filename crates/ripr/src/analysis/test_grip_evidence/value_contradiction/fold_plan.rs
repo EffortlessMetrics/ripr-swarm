@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 
 /// The fold as it was before the plan: every step repeated for each call.
 /// Kept verbatim so the comparison below is against the replaced behavior.
+/// Bodies with statements are read by `statement_fold` and tested there.
 fn reference_fold_function_value(body: &str, arguments: &[i128]) -> Option<Value> {
     let parse = parse_clean_source_file(body)?;
     let function = parse
@@ -116,8 +117,6 @@ const BODIES: &[&str] = &[
     "fn branch(x: i32) -> i32 { if x > 3 { x - 3 } else { x + 3 } }",
     "fn narrow_compare(a: u8) -> i32 { if a + 250 > 5 { 1 } else { 0 } }",
     "fn mixed_compare(a: u8, b: u32) -> u32 { if a + 1 > 5 { b } else { 0 } }",
-    "fn early(x: i32) -> i32 { if x < 0 { return 0; } x * 2 }",
-    "fn local(x: u16) -> u16 { let y = x + 4; y * 2 }",
     "fn commented(x: u32) -> u32 { /* } */ x + 1 // { \n }",
     "fn text(x: u32) -> u32 { let _s = \"}{\"; x + 2 }",
     "fn none() -> u32 { 41 + 1 }",

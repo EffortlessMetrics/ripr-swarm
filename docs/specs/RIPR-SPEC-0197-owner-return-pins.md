@@ -6064,6 +6064,27 @@ the first still reads a `return_value` probe there. An equivalent rewrite
 (`if x > 50 { 50 } else { x }` to `x >= 50`) keeps today's reading, as in
 condition 4.
 
+#### Bodies with statements (#21486)
+
+`if n >= 5 { return 0; } a * n` changed to `n > 5` read `exposed` under
+`assert_eq!(f(0, 5), 0)`, which passes on both versions. The fold stops at a
+`let`, an assignment, a `return` or a loop, so the versions were not compared.
+
+When the fold gives no answer, such a body is run statement by statement at
+the call's arguments. The owner is a free function whose parameters all have
+one integer type of at most 64 bits and whose result is that type or `bool`.
+The run reads `let` with one plain name or `_`, assignments, `if`, `match` on
+integer and `bool` literals and ranges, `while`, `loop`, `for` over a range,
+unlabelled `break` and `continue`, `return`, and the arithmetic, comparison
+and logic operators.
+
+It gives no answer for a call, a method, a macro, a cast, a reference, an
+attribute, a name the body does not bind, a type annotation other than the
+one integer type or `bool`, a division by zero, a shift by eight or more, and
+more than 1,024 steps. An arithmetic result must fit both the parameters' type
+and `i32`, because a value linked to no parameter is an `i32`. `usize` and
+`isize` are held to 32 bits. No answer keeps the reading the owner had.
+
 #### Tuple fields on a tuple-struct literal receiver (#19009)
 
 `self.0 * 2` changed to `self.0 + 2` under
