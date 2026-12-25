@@ -894,15 +894,82 @@ fn given_matching_first_action_report_when_hover_is_rendered_then_hover_projects
         "- missing value or check: `discount_threshold (equality boundary)`",
         "- target: `tests/pricing.rs`",
         "- related test: `tests/pricing.rs::below_threshold_has_no_discount`",
-        "- verify: `ripr agent verify --root . --json`",
-        "- receipt: `ripr agent receipt --root . --json`",
     ] {
         if !md.contains(needle) {
             return Err(format!("missing {needle:?} in:\n{md}"));
         }
     }
+    // #4001: the recorded `--root .` commands name the selected workspace
+    // root, so a copy pasted in any directory runs against this workspace.
+    let bound = crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::bound_root(
+        &root.to_string_lossy(),
+    ));
+    for needle in [
+        format!("- verify: `ripr agent verify --root {bound} --json`"),
+        format!("- receipt: `ripr agent receipt --root {bound} --json`"),
+    ] {
+        if !md.contains(&needle) {
+            return Err(format!("missing {needle:?} in:\n{md}"));
+        }
+    }
+    if md.contains("--root . ") {
+        return Err(format!("hover prints a portable root:\n{md}"));
+    }
     fs::remove_dir_all(root).map_err(|err| format!("remove temp hover root: {err}"))?;
     Ok(())
+}
+
+/// #4001: a recorded command that names another root, or is not a safe
+/// payload, is not shown, and the hover says so instead of printing it.
+#[test]
+fn first_action_command_that_cannot_be_bound_is_withheld() -> Result<(), String> {
+    let root = unique_hover_root("withheld-action-command")?;
+    let seam = weakly_gripped_classified();
+    let seam_id = seam.seam.id().as_str().to_string();
+    write_first_action_report_with_commands(
+        &root,
+        ".",
+        &seam_id,
+        "ripr agent verify --root ../elsewhere --json",
+        "ripr agent receipt --root . --json; echo injected",
+    )?;
+    let diagnostic = sample_diagnostic();
+    let mut snapshot = sample_snapshot(Mode::Ready);
+    snapshot.root = root.clone();
+    let hover = classified_seam_hover_response(&seam, &diagnostic, Some(&snapshot));
+    let md = extract_markup(&hover)?;
+    let withheld = "not shown: the recorded command cannot be bound to this workspace root";
+    for needle in [
+        format!("- verify: {withheld}"),
+        format!("- receipt: {withheld}"),
+    ] {
+        if !md.contains(&needle) {
+            return Err(format!("missing {needle:?} in:\n{md}"));
+        }
+    }
+    if md.contains("elsewhere") || md.contains("injected") {
+        return Err(format!("hover prints a withheld command:\n{md}"));
+    }
+    fs::remove_dir_all(root).map_err(|err| format!("remove temp hover root: {err}"))?;
+    Ok(())
+}
+
+/// [`write_first_action_report`] with other recorded commands.
+fn write_first_action_report_with_commands(
+    root: &Path,
+    report_root: &str,
+    seam_id: &str,
+    verify: &str,
+    receipt: &str,
+) -> Result<(), String> {
+    write_first_action_report(root, report_root, seam_id)?;
+    let report_path = root.join(DEFAULT_FIRST_USEFUL_ACTION_OUT);
+    let text = fs::read_to_string(&report_path).map_err(|err| format!("read report: {err}"))?;
+    let mut report: Value =
+        serde_json::from_str(&text).map_err(|err| format!("parse report: {err}"))?;
+    report["commands"]["verify"] = Value::String(verify.to_string());
+    report["commands"]["receipt"] = Value::String(receipt.to_string());
+    fs::write(&report_path, report.to_string()).map_err(|err| format!("write report: {err}"))
 }
 
 #[test]
