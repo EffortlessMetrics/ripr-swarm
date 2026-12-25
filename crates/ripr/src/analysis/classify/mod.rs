@@ -80,7 +80,6 @@ mod reach;
 mod receiver_unestablished;
 mod refusal_miss;
 mod related_tests;
-mod rendered_text;
 mod reveal;
 mod self_copy_comparison;
 mod shared_owner_value;
@@ -99,6 +98,7 @@ mod unary_tail;
 mod unpolled_future;
 mod value_transfer;
 mod variant_field_pattern;
+mod written_text;
 
 pub(in crate::analysis) use absorbing_tail::absorbing_tail_sink;
 #[cfg(feature = "lang-python")]

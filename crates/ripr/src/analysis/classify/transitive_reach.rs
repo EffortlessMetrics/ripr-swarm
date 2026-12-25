@@ -1565,6 +1565,8 @@ pub(in crate::analysis) struct OwnerReach<'g, 'a> {
     /// one of them, so a test that names none of them and calls no indexed
     /// function cannot get one. `None` keeps the blanket reading.
     fmt_dispatch_types: Option<Vec<String>>,
+    /// Built on the first `format!` assertion that asks (#20707).
+    display_types: OnceLock<Vec<String>>,
     /// The owner is, or is reached from, a method of some trait impl or
     /// trait, or a function of unknown container. Code ripr does not index
     /// (std or a dependency, called by a lower-case name) reaches crate code
@@ -1579,8 +1581,6 @@ pub(in crate::analysis) struct OwnerReach<'g, 'a> {
     /// Every name with a name path to the owner at any depth, built on the
     /// first assertion that asks (#11552).
     unbounded_reaching: OnceLock<HashSet<&'a str>>,
-    /// Built on the first `format!` assertion that asks (#20707).
-    display_types: OnceLock<Vec<String>>,
 }
 
 impl OwnerReach<'_, '_> {
@@ -1675,12 +1675,12 @@ impl OwnerReach<'_, '_> {
         test: &TestFact,
         assertion: &OracleFact,
     ) -> bool {
-        let Some(value) = super::rendered_text::rendered_value(&assertion.text) else {
+        let Some(value) = super::written_text::rendered_value(&assertion.text) else {
             return false;
         };
-        super::rendered_text::is_written_buffer(&test.body, &value, |name| {
+        super::written_text::is_written_buffer(&test.body, &value, |name| {
             name == self.owner_name || self.reaching.contains(name)
-        }) || super::rendered_text::is_value_of(&test.body, &value, self.display_types())
+        }) || super::written_text::is_value_of(&test.body, &value, self.display_types())
     }
 
     /// The names of the types, their aliases and their constants whose
@@ -3165,13 +3165,13 @@ impl<'a> TransitiveReachIndex<'a> {
             reaching,
             implicit_dispatch,
             fmt_dispatch_types,
+            display_types: OnceLock::new(),
             trait_dispatch_reachable,
             // A macro body naming the owner, or any function on a path to it
             // (`outer -> mac!(helper) -> helper -> owner`), hides a hop from
             // the name walk.
             path_untraced,
             unbounded_reaching: OnceLock::new(),
-            display_types: OnceLock::new(),
         }
     }
 

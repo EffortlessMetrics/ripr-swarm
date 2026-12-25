@@ -1,4 +1,4 @@
-#![cfg(not(ripr_lib_test_skip = "analysis::classify::rendered_text"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::written_text"))]
 use super::{is_value_of, is_written_buffer, rendered_value};
 
 #[test]

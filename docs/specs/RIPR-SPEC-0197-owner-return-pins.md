@@ -5850,7 +5850,7 @@ One owner call with another operand, or with an operand that is not read
 only withholds credit.
 
 Proof: `crates/ripr/tests/unobserved_change.rs` and the unit rows
-in `value_contradiction/neutral_operand/tests.rs`.
+in `value_contradiction/unmoved_operand/tests.rs`.
 
 #### Integer widths in range-shaped tails (#17067)
 

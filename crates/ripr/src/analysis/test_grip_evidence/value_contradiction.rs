@@ -3617,6 +3617,8 @@ mod branch_index;
 mod branch_line;
 mod byte_literal;
 mod call_wrapper_peel;
+mod changed_return;
+pub(in crate::analysis) use changed_return::change_is_invisible_at_receiver_or_changed_return;
 mod constructor_receiver;
 mod enum_cast_receiver;
 mod file_shadow;
@@ -3632,18 +3634,16 @@ pub(in crate::analysis) use literal_range_input::{
     literal_range_call_may_pin, literal_range_operands_vary,
 };
 mod module_const_inline;
-mod neutral_operand;
 mod operand_change;
 mod owner_fold;
-mod return_position;
-pub(in crate::analysis) use return_position::change_is_invisible_at_receiver_or_changed_return;
 mod row_argument;
 mod transformed_call;
 mod tuple_guard;
 mod tuple_pair;
+mod unmoved_operand;
+pub(in crate::analysis) use unmoved_operand::every_call_leaves_the_right_operand_neutral;
 mod zero_factor;
 pub(in crate::analysis) use branch_line::skipped_branch_change;
-pub(in crate::analysis) use neutral_operand::every_call_leaves_the_right_operand_neutral;
 pub(in crate::analysis) use operand_change::{
     OperandFiles, asserted_operand_hides_change, rebinds_a_read_name,
 };
