@@ -32,7 +32,7 @@ use crate::analysis::facts::{FunctionImplContext, FunctionSummary};
 use crate::analysis::rust_index::RustIndex;
 use crate::analysis::test_grip_evidence::{
     RangeChangeVisibility, ReceiverConstructors, condition_agrees_at_every_call,
-    owner_change_visibility_at_receiver, same_wrapped_literal_count,
+    format_agrees_at_every_call, owner_change_visibility_at_receiver, same_wrapped_literal_count,
 };
 use crate::domain::{Confidence, Probe, ProbeFamily, StageEvidence, StageState};
 use ra_ap_syntax::{AstNode, SyntaxNode, ast, ast::HasAttrs};
@@ -42,6 +42,9 @@ pub(in crate::analysis) enum OwnerBaseline {
     /// #21311: the changed condition gives one answer on both versions at every
     /// call the tests make. Carries one such call.
     AgreeingCondition(String),
+    /// A changed `format!` gives one text on both versions at every call the
+    /// tests make. Carries one such call.
+    AgreeingFormat(String),
     EquivalentRangeCount,
 }
 
@@ -103,8 +106,15 @@ pub(in crate::analysis) fn sole_line_owner_baseline(
             Some(index),
             &|name| unchanged_constant(name, owner, changed, index),
         )?)
-    } else {
+    } else if super::activation::macro_names_rebound(index, &["format"]) {
         return None;
+    } else {
+        OwnerBaseline::AgreeingFormat(format_agrees_at_every_call(
+            owner,
+            &baseline,
+            tests,
+            Some(index),
+        )?)
     };
     base_item_is_the_restored_owner(
         owner,
@@ -275,7 +285,12 @@ pub(in crate::analysis) fn agreeing_inputs_infection(
         OwnerBaseline::AgreeingCondition(call) if !owner_has_other_callers => {
             format!("Every related test calls the owner only with literal inputs at which the changed condition and its baseline give the same answer (for example `{call}`), so no test input reaches a difference")
         }
-        OwnerBaseline::EquivalentRangeCount | OwnerBaseline::AgreeingCondition(_) => return None,
+        OwnerBaseline::AgreeingFormat(call) if !owner_has_other_callers => {
+            format!("Every related test calls the owner only with literal inputs at which the changed `format!` and its baseline give the same text (for example `{call}`), so no test input reaches a difference")
+        }
+        OwnerBaseline::EquivalentRangeCount
+        | OwnerBaseline::AgreeingCondition(_)
+        | OwnerBaseline::AgreeingFormat(_) => return None,
         OwnerBaseline::AgreeingInputs(baseline) => {
             let RangeChangeVisibility::EveryAssertedInputAgrees(call) =
                 owner_change_visibility_at_receiver(

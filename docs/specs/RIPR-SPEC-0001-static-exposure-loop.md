@@ -234,6 +234,11 @@ owner returns something the fold does not evaluate, such as a string, an
 needs a condition over unchanged integer and `char` parameters and an owner
 that does not call itself. Anything unread keeps today's reading.
 
+A changed `format!` earns no return-value credit when it gives one text on both
+versions at every call the related tests make (#21459). Its placeholders have no
+format specification and show unchanged integer or `&str` parameters, and the
+rest of the owner is unchanged.
+
 A removed line that is one bare literal (a number, `true`/`false`, or one
 quoted string or char, optionally followed by `,` or `;`) adds no removed-side
 `static_unknown` probe when its positional replacement in the same block

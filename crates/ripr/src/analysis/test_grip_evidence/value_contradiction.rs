@@ -3632,10 +3632,12 @@ mod branch_line;
 mod byte_literal;
 mod call_wrapper_peel;
 mod changed_condition;
+mod changed_format;
 mod char_literal;
 pub(in crate::analysis) use changed_condition::{
     call_that_separates_the_edit, condition_agrees_at_every_call, condition_edit_separates_at,
 };
+pub(in crate::analysis) use changed_format::format_agrees_at_every_call;
 mod constructor_receiver;
 mod enum_cast_receiver;
 mod file_shadow;

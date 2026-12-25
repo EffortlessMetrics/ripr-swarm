@@ -3173,3 +3173,56 @@ fn a_wrapper_zero_is_not_read_as_a_zero_product_and_borrowed_rows_are_read() -> 
     }
     Ok(())
 }
+
+/// #21459: swapped `format!` arguments show nothing where they are equal.
+#[test]
+fn a_call_with_equal_arguments_does_not_expose_swapped_format_arguments() -> Result<(), String> {
+    for (parameters, old, new, body, expected) in [
+        (
+            "a: i32, n: i32",
+            "format!(\"{n}-{a}\")",
+            "format!(\"{a}-{n}\")",
+            "assert_eq!(f(0, 0), \"0-0\");",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "a: i32, n: i32",
+            "format!(\"{n}-{a}\")",
+            "format!(\"{a}-{n}\")",
+            "assert_eq!(f(0, 1), \"0-1\");",
+            ExposureClass::Exposed,
+        ),
+        (
+            "a: i32, n: i32",
+            "format!(\"{n}-{a}\")",
+            "format!(\"{a}-{n}\")",
+            "assert_eq!(f(0, 0), \"0-0\");\n    assert_eq!(f(2, 1), \"2-1\");",
+            ExposureClass::Exposed,
+        ),
+        (
+            "first: &str, last: &str",
+            "format!(\"{} {}\", last, first)",
+            "format!(\"{} {}\", first, last)",
+            "assert_eq!(f(\"Ann\", \"Ann\"), \"Ann Ann\");",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "first: &str, last: &str",
+            "format!(\"{} {}\", last, first)",
+            "format!(\"{} {}\", first, last)",
+            "assert_eq!(f(\"Ann\", \"Lee\"), \"Ann Lee\");",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let lib = format!("pub fn f({parameters}) -> String {{\n    {new}\n}}\n");
+        let test = format!("use invisible::f;\n\n#[test]\nfn pinned() {{\n    {body}\n}}\n");
+        let findings = findings(&lib, &format!("    {old}"), &test)?;
+        let class = findings
+            .iter()
+            .find(|finding| finding.probe.family == ripr::domain::ProbeFamily::ReturnValue)
+            .map(|finding| finding.class.clone())
+            .ok_or_else(|| format!("premise: a return finding: {findings:?}"))?;
+        assert_eq!(class, expected, "{new}, {body}");
+    }
+    Ok(())
+}

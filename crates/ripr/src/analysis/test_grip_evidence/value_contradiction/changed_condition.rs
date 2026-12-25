@@ -601,7 +601,7 @@ fn computed_names(condition: &str) -> Option<Vec<String>> {
 
 /// Every call of `name` in the code of `body` with its arguments. `None` when
 /// the body names it other than in a call.
-fn owner_calls(body: &str, name: &str) -> Option<Vec<(String, Vec<String>)>> {
+pub(super) fn owner_calls(body: &str, name: &str) -> Option<Vec<(String, Vec<String>)>> {
     let masked = mask_comments_and_strings(body);
     let word =
         |byte: Option<&u8>| byte.is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_');
