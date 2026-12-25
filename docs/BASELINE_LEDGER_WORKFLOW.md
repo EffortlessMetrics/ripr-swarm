@@ -168,6 +168,29 @@ Commit that baseline in its own PR. Keep `RIPR_GATE_MODE=visible-only` on the
 first baseline PR unless the team has already validated `baseline-check` in a
 controlled trial run.
 
+### Review metadata
+
+`ripr baseline create` writes each entry's `review` object with `reviewed:
+false`, `owner: null` and `review_after: null`, and no command sets them: after
+the checklist above, edit the baseline JSON by hand (or with `jq`) before
+committing it. Per entry, set `review.owner` (a person or team) and
+`review.review_after` (a `YYYY-MM-DD` date by which the entry must be looked at
+again), and set `review.reviewed` and the top-level `reviewed` to `true` once a
+person has confirmed it. `ripr zero status` counts an entry as missing review
+metadata until `owner` and `review_after` are set (`reason` and `created_at` are
+written by `create`) and as stale once `review_after` has passed; `reviewed`
+alone does not clear the warning. For example:
+
+```bash
+jq '.reviewed = true
+    | .entries[].review |= (.reviewed = true | .owner = "team-testing" | .review_after = "2027-06-30")' \
+  .ripr/gate-baseline.json > .ripr/gate-baseline.json.new \
+  && mv .ripr/gate-baseline.json.new .ripr/gate-baseline.json
+```
+
+Review the resulting diff like any other change; `baseline-check` still reads
+the edited file.
+
 ## 3. Compare Baseline Debt
 
 Use `ripr baseline diff` to compare the checked-in baseline with current gate
@@ -260,7 +283,8 @@ safe workflow is shrink-only.
 
 Baseline refresh guardrails:
 
-- `ripr baseline update` only supports `--remove-resolved`.
+- `ripr baseline update` only supports the shrink-only `--remove-resolved`
+  and `--migrate-legacy-identities`; it never adopts new debt.
 - `--adopt-new` is not a supported CLI argument.
 - generated CI may run `ripr baseline diff`, but it must not run
   `ripr baseline update`;
@@ -323,9 +347,24 @@ the ledger's `analysis_coverage.corpus.analysis_inputs` (copied from the
 repo-exposure artifact's top-level `analysis_inputs`, not from
 `source_subject.corpus`). A ledger produced under different inputs
 stays `not_evaluated`, so run the gate under the same inputs: a byte-different
-`ripr.toml` (comments, whitespace, CRLF) refuses coverage, `RIPR_CFG_FEATURES`
-and the toolchain must match the producer's, and the Cargo manifest identity is
-bound to the checkout path, so gate in the checkout that produced the ledger.
+`ripr.toml` (comments, whitespace, CRLF) refuses coverage, and `RIPR_CFG_FEATURES`
+must match the producer's. The Cargo manifest identity and the toolchain label
+are machine-bound. When `workspace_manifests` differs (with `toolchain`
+optionally differing too, never `toolchain` alone) and every other class matches,
+the gate admits the ledger on the in-tree inputs instead
+(`portable_workspace_identity`, #10166), whatever made them differ: another path,
+another runner, or machine-level Cargo setup that drifted at the same path. The
+gate output then says `workspace_inputs_compared: in_tree_only` and that Cargo
+setup outside the checkout was not compared; `baseline diff` repeats that line.
+The route does not compare parent-directory Cargo configuration, Cargo home,
+`PATH`, `CARGO_*`/`RUSTUP_*` values, the toolchain label or the provider
+metadata from `cargo metadata` (the dependency information Cargo reports for
+this machine). It is withheld (refusal stays) for a workspace
+member outside the checkout, a link leaving the checkout, a root nested under a
+parent `[workspace]` or parent `Cargo.lock` or naming another workspace through
+`package.workspace`, an unreadable in-root Cargo
+configuration, a ledger from an older ripr, or any in-tree difference. Line
+endings are compared as bytes, so a CRLF checkout of the same tree refuses.
 The hashes are 64-bit FNV digests (non-adversarial change detection). The
 differing classes are named in the gate scope's `coverage_refused` and quoted by
 `baseline diff`. A writer who deletes

@@ -1,6 +1,7 @@
 use crate::agent::loop_commands::{self, display_path};
 use crate::analysis::ClassifiedSeam;
-use crate::analysis::repair_route::repair_packet_eligibility;
+use crate::analysis::repair_route::{RepairPacketIneligibility, repair_packet_eligibility};
+use crate::config::RiprConfig;
 use crate::domain::{
     CanonicalNextActionV1, NextActionCurrentness, NextActionDiffSource, NextActionInput,
     NextActionPilotDelegation, NextActionProducer, NextActionStop, current_command_platform,
@@ -25,8 +26,12 @@ use std::path::Path;
 ///
 /// Built here rather than in `agent::loop_commands`, whose file xtask includes
 /// into its own tree: a template only pilot calls reads as dead code there.
-fn offered_repair_start_route(root: &Path, entry: &ClassifiedSeam) -> Option<String> {
-    if !has_repair_route(entry) {
+fn offered_repair_start_route(
+    root: &Path,
+    entry: &ClassifiedSeam,
+    config: Option<&RiprConfig>,
+) -> Option<String> {
+    if !has_repair_route(entry, config) {
         return None;
     }
     // `root_path_display` before `bound_root`, like the CLI recovery route:
@@ -51,11 +56,12 @@ fn offered_repair_start_route(root: &Path, entry: &ClassifiedSeam) -> Option<Str
 pub(super) fn canonical_next_action_for_pilot(
     root: &Path,
     entry: &ClassifiedSeam,
+    config: Option<&RiprConfig>,
 ) -> Result<CanonicalNextActionV1, String> {
     let root_display = display_path(root);
     let seam_id = entry.seam.id().as_str().to_string();
     let delegation =
-        offered_repair_start_route(root, entry).map(|route| NextActionPilotDelegation {
+        offered_repair_start_route(root, entry, config).map(|route| NextActionPilotDelegation {
             transaction_ref: seam_id.clone(),
             route,
         });
@@ -105,22 +111,102 @@ pub(super) fn canonical_next_action_for_pilot(
 /// outcome renders no repair line. A projection that cannot be built falls
 /// back to the shared offered-route mapping the projection itself consumes,
 /// so the render stays total and the two cannot disagree.
-pub(super) fn repair_start_command(root: &Path, entry: &ClassifiedSeam) -> Option<String> {
-    match canonical_next_action_for_pilot(root, entry) {
+pub(super) fn repair_start_command(
+    root: &Path,
+    entry: &ClassifiedSeam,
+    config: Option<&RiprConfig>,
+) -> Option<String> {
+    match canonical_next_action_for_pilot(root, entry, config) {
         Ok(action) => match action.stop() {
             Some(NextActionStop::PilotDelegated { route, .. }) => Some(route.clone()),
             _ => None,
         },
-        Err(_) => offered_repair_start_route(root, entry),
+        Err(_) => offered_repair_start_route(root, entry, config),
     }
 }
 
 /// Whether pilot may offer a repair start for `entry`: the fail-closed
-/// repair-packet flip plus an edit target the cage can route. The one
-/// predicate behind the offered route, the ranking preference and the
-/// "no gap has a route" note (#11292), so the three cannot disagree.
-pub(super) fn has_repair_route(entry: &ClassifiedSeam) -> bool {
-    repair_packet_eligibility(entry).eligible() && recommended_test_is_repair_edit_target(entry)
+/// repair-packet flip, the agent-result policy the repair start enforces
+/// (#18941) and an edit target the cage can route. The one predicate behind
+/// the offered route, the ranking preference and the "no gap has a route"
+/// note (#11292), so the three cannot disagree.
+pub(super) fn has_repair_route(entry: &ClassifiedSeam, config: Option<&RiprConfig>) -> bool {
+    repair_ineligibility(entry, config).is_none()
+}
+
+/// The first failing gate behind a withheld repair start (#11977): the
+/// repair-packet flip's typed reason, or a seam that passes the flip but whose
+/// recommended test is not a target the edit cage can route. Typed until the
+/// renderer asks for the token, so every case is handled exhaustively.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PilotRepairIneligibilityReason {
+    Packet(RepairPacketIneligibility),
+    /// Configuration turns the seam's class or file off for agent results, so
+    /// `ripr agent repair` refuses to start (#18941).
+    ConfiguredOff,
+    NoEditableTestTarget,
+}
+
+impl PilotRepairIneligibilityReason {
+    /// The stable token `top_actionable_seams[].repair_ineligibility.reason`
+    /// carries (`docs/OUTPUT_SCHEMA.md`).
+    pub(super) fn as_str(self) -> &'static str {
+        match self {
+            Self::Packet(reason) => reason.as_str(),
+            Self::ConfiguredOff => "configured_off",
+            Self::NoEditableTestTarget => "no_editable_test_target",
+        }
+    }
+}
+
+/// Why pilot offers no repair start for a seam (#11977): the first failing
+/// gate and, for a route that is not ready, the evidence the producer still
+/// needs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct PilotRepairIneligibility {
+    pub(super) reason: PilotRepairIneligibilityReason,
+    pub(super) missing_evidence: Vec<String>,
+}
+
+/// The gate behind [`has_repair_route`], with its reason: `None` when pilot
+/// may offer a repair start for `entry`. The repair-packet flip is asked
+/// first and its typed reason is kept; a seam that passes the flip but whose
+/// class or file configuration turns off for agent results reads
+/// [`PilotRepairIneligibilityReason::ConfiguredOff`], decided by the same
+/// `AgentBriefPolicy` the repair start asks (#18941), in the repair start's
+/// own order; a seam that passes both but has no edit target the cage can route reads
+/// [`PilotRepairIneligibilityReason::NoEditableTestTarget`]. This projects
+/// the two shared authorities and decides nothing of its own, so each
+/// `top_actionable_seams` row states the same answer the offered route and
+/// the ranking use.
+pub(super) fn repair_ineligibility(
+    entry: &ClassifiedSeam,
+    config: Option<&RiprConfig>,
+) -> Option<PilotRepairIneligibility> {
+    let eligibility = repair_packet_eligibility(entry);
+    if let Some(reason) = eligibility.ineligibility {
+        // Only a route that is not ready names evidence a test could
+        // supply; the other gates park the seam whatever readiness lists.
+        let missing_evidence = if reason == RepairPacketIneligibility::RouteNotReady {
+            eligibility.readiness.missing_evidence
+        } else {
+            Vec::new()
+        };
+        return Some(PilotRepairIneligibility {
+            reason: PilotRepairIneligibilityReason::Packet(reason),
+            missing_evidence,
+        });
+    }
+    if crate::output::evidence_record::repair_start_configured_off(entry, config) {
+        return Some(PilotRepairIneligibility {
+            reason: PilotRepairIneligibilityReason::ConfiguredOff,
+            missing_evidence: Vec::new(),
+        });
+    }
+    (!recommended_test_is_repair_edit_target(entry)).then(|| PilotRepairIneligibility {
+        reason: PilotRepairIneligibilityReason::NoEditableTestTarget,
+        missing_evidence: Vec::new(),
+    })
 }
 
 /// Where the focused test may go for `entry`'s repair, stated after the
@@ -266,13 +352,19 @@ impl PilotCommands {
             None,
         );
         let retry_timeout_ms = suggested_retry_timeout_ms(context.timeout_ms);
+        // #17423: a retry reads the same range the user asked for.
+        let base = context
+            .requested_base
+            .map(|base| format!(" --base {}", loop_commands::shell_arg(base)))
+            .unwrap_or_default();
         let retry = format!(
-            "ripr pilot --root {} --out {} --mode {} --max-seams {} --timeout-ms {}",
+            "ripr pilot --root {} --out {} --mode {} --max-seams {} --timeout-ms {}{}",
             loop_commands::shell_arg(&command_root),
             loop_commands::shell_arg(&loop_commands::root_path_display(&out_dir)),
             context.mode.as_str(),
             context.max_seams,
-            retry_timeout_ms
+            retry_timeout_ms,
+            base
         );
         Self {
             after_snapshot,

@@ -6,4 +6,9 @@ tests = [
   "crates/ripr/src/analysis/language/python/local_receivers/tests.rs::a_wrapped_replaced_or_guarded_method_keeps_the_relation",
   "crates/ripr/src/analysis/language/python/local_receivers/tests.rs::conftest_dispatch_uses_its_own_module",
   "crates/ripr/src/analysis/language/python/local_receivers/tests.rs::inert_builtin_descriptors_and_unrelated_bindings_stay_excluded",
+  "crates/ripr/src/analysis/language/python/local_receivers/tests.rs::an_assigned_dispatch_hook_keeps_the_relation",
+  "crates/ripr/src/analysis/language/python/local_receivers/tests.rs::a_name_the_double_binds_itself_is_not_a_builtin",
+  "crates/ripr/src/analysis/language/python/local_receivers/tests.rs::a_class_name_the_test_binds_again_keeps_the_relation",
+  "crates/ripr/src/analysis/language/python/local_receivers/tests.rs::a_method_written_outside_the_class_keeps_the_relation",
+  "crates/ripr/src/analysis/language/python/local_receivers/tests.rs::a_parenthesis_inside_a_string_argument_opens_no_call",
 ]

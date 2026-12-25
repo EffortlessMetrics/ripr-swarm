@@ -2,6 +2,7 @@
 //! of a same-named owner method.
 use super::super::owners_tests::{extract_owners, extract_tests};
 use super::super::related_tests::{PythonRelationKind, related_test_relation};
+use super::super::source_facts::extract_source_facts;
 use std::path::Path;
 
 const VIEW: &str = "class StatusView:\n    def __init__(self, healthy):\n        self.healthy = healthy\n\n    def get(self, request):\n        status_code = 200 if self.healthy else 500\n        return {\"status\": status_code}\n";
@@ -173,7 +174,31 @@ fn a_test_double_that_may_delegate_to_the_owner_keeps_the_relation() -> Result<(
     Ok(())
 }
 
+/// A mixin's test that another module inherits (#17852) reads the classes of
+/// the module its body is written in.
+#[test]
+fn an_exported_mixin_test_reads_its_own_modules_classes() -> Result<(), String> {
+    let module = "class FakeClient:\n    def get(self, path):\n        return 200\n\n\nclass ViewMixin:\n    def test_fake(self):\n        client = FakeClient()\n        self.assertEqual(client.get(\"/\"), 200)\n\n    def test_view(self):\n        self.assertEqual(self.view.get(None), {\"status\": 500})\n";
+    let facts = extract_source_facts(Path::new("tests/test_base.py"), module);
+    let owners = extract_owners(Path::new("app/views.py"), VIEW);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "StatusView.get")
+        .ok_or("expected the StatusView.get owner")?;
+    let related = |name: &str| {
+        facts
+            .exported_mixin_tests
+            .iter()
+            .find(|test| test.name == name)
+            .map(|test| related_test_relation(test, owner).is_some())
+    };
+    assert_eq!(related("test_fake"), Some(false));
+    assert_eq!(related("test_view"), Some(true));
+    Ok(())
+}
+
 const DOUBLE: &str = "from app.views import StatusView\n\nclass FakeClient:\n    def get(self, path):\n        return 200\n";
+
 const INLINE: &str =
     "\ndef test_inline():\n    assert FakeClient().get(None) == {\"status\": 500}\n";
 
@@ -326,4 +351,195 @@ fn inert_builtin_descriptors_and_unrelated_bindings_stay_excluded() -> Result<()
         );
     }
     Ok(())
+}
+
+/// The double's `get` answers 200, and the test reads the owner's 500: each
+/// form below runs the owner's `get` although the receiver is spelled as the
+/// double.
+fn assert_related(module: &str) -> Result<(), String> {
+    assert_eq!(
+        relation(module, "test_inline")?,
+        Some(PythonRelationKind::SyntacticCall),
+        "{module}"
+    );
+    Ok(())
+}
+
+fn assert_unrelated(module: &str) -> Result<(), String> {
+    assert_eq!(relation(module, "test_inline")?, None, "{module}");
+    Ok(())
+}
+
+#[test]
+fn an_assigned_dispatch_hook_keeps_the_relation() -> Result<(), String> {
+    let module = format!("{DOUBLE}{INLINE}");
+    for hook in [
+        "__new__ = staticmethod(lambda cls: StatusView(False))",
+        "__getattribute__ = lambda self, name: getattr(StatusView(False), name)",
+        "__init__: object = lambda self: vars(self).update(get=StatusView(False).get)",
+    ] {
+        assert_related(&module.replace(
+            "class FakeClient:",
+            &format!("class FakeClient:\n    {hook}\n"),
+        ))?;
+    }
+    // A response class whose construction is hooked is not inert either.
+    assert_related(&format!(
+        "{}{INLINE}",
+        DOUBLE
+            .replace("return 200", "return Answer()")
+            .replace(
+                "class FakeClient:",
+                "class Answer:\n    __new__ = lambda cls: StatusView(False).get(None)\n\nclass FakeClient:",
+            )
+    ))?;
+    // Other class-body names change neither construction nor lookup.
+    assert_unrelated(&module.replace(
+        "class FakeClient:",
+        "class FakeClient:\n    __test__ = False\n    __slots__ = ()\n",
+    ))
+}
+
+#[test]
+fn a_name_the_double_binds_itself_is_not_a_builtin() -> Result<(), String> {
+    let module = format!("{DOUBLE}{INLINE}");
+    for (from, to) in [
+        // The called parameter's default is the owner's method.
+        (
+            "self, path):\n        return 200",
+            "self, path, len=StatusView(False).get):\n        return len(path)",
+        ),
+        (
+            "self, path):\n        return 200",
+            "self, path, *, answer=StatusView(False).get(None)):\n        return answer",
+        ),
+        (
+            "self, path):\n        return 200",
+            "self, len):\n        return len(None)",
+        ),
+        ("return 200", "len = self.handler\n        return len(path)"),
+    ] {
+        assert_related(&module.replace(from, to))?;
+    }
+    assert_unrelated(&module.replace(
+        "self, path):\n        return 200",
+        "self, path, size=0):\n        return len(path or ())",
+    ))
+}
+
+#[test]
+fn a_class_name_the_test_binds_again_keeps_the_relation() -> Result<(), String> {
+    let module = format!("{DOUBLE}{INLINE}");
+    for binding in [
+        "FakeClient, other = (lambda: StatusView(False)), None",
+        "FakeClient: object = lambda: StatusView(False)",
+        "match (lambda: StatusView(False)):\n        case FakeClient: pass",
+    ] {
+        assert_related(&module.replace(
+            "def test_inline():\n",
+            &format!("def test_inline():\n    {binding}\n"),
+        ))?;
+    }
+    for binding in [
+        "client, other = StatusView(False), None",
+        "match StatusView(False):\n        case client: pass",
+    ] {
+        assert_related(&format!(
+            "{DOUBLE}\ndef test_inline():\n    client = FakeClient()\n    {binding}\n    assert client.get(None) == {{\"status\": 500}}\n"
+        ))?;
+    }
+    assert_unrelated(&module.replace(
+        "def test_inline():\n",
+        "def test_inline():\n    match 1:\n        case other: pass\n",
+    ))
+}
+
+#[test]
+fn a_method_written_outside_the_class_keeps_the_relation() -> Result<(), String> {
+    let test = |params: &str, write: &str| {
+        format!(
+            "{DOUBLE}\ndef test_inline({params}):\n    client = FakeClient()\n    {write}\n    assert client.get(None) == {{\"status\": 500}}\n"
+        )
+    };
+    for (params, write) in [
+        ("", "client.get = StatusView(False).get"),
+        (
+            "",
+            "FakeClient.get = lambda self, path: StatusView(False).get(path)",
+        ),
+        ("", "client.__class__ = StatusView"),
+        ("", "setattr(client, \"get\", StatusView(False).get)"),
+        (
+            "",
+            "name = \"get\"\n    setattr(client, name, StatusView(False).get)",
+        ),
+        (
+            "monkeypatch",
+            "monkeypatch.setattr(FakeClient, \"get\", lambda self, path: StatusView(False).get(path))",
+        ),
+        (
+            "monkeypatch",
+            "monkeypatch.setattr(\"tests.test_api.FakeClient.get\", lambda self, path: StatusView(False).get(path))",
+        ),
+    ] {
+        assert_related(&test(params, write))?;
+    }
+    // A module-level write, and one a decorator or a fixture makes.
+    let module = format!("{DOUBLE}{INLINE}");
+    for write in [
+        "FakeClient.get = lambda self, path: StatusView(False).get(path)\n",
+        "@pytest.fixture(autouse=True)\ndef swap(monkeypatch):\n    monkeypatch.setattr(FakeClient, \"get\", lambda self, path: StatusView(False).get(path))\n",
+    ] {
+        assert_related(&format!("import pytest\n{DOUBLE}\n{write}{INLINE}"))?;
+    }
+    for decorator in [
+        "@mock.patch.object(FakeClient, \"get\", lambda self, path: StatusView(False).get(path))",
+        "@patch.multiple(FakeClient, get=lambda self, path: StatusView(False).get(path))",
+        "@patch(\"tests.test_api.FakeClient.get\", lambda self, path: StatusView(False).get(path))",
+    ] {
+        assert_related(
+            &module.replace("def test_inline", &format!("{decorator}\ndef test_inline")),
+        )?;
+    }
+    // A request spelled `patch` is no mock patch.
+    assert_unrelated(&format!(
+        "{module}\ndef test_patch(client, url):\n    client.patch(url)\n"
+    ))?;
+    // A write of another member leaves the double's method in place.
+    for (params, write) in [
+        ("", "client.base_url = \"/\""),
+        ("", "setattr(client, \"base_url\", \"/\")"),
+        (
+            "monkeypatch",
+            "monkeypatch.setattr(FakeClient, \"base_url\", \"/\", raising=False)",
+        ),
+        (
+            "mocker",
+            "mocker.patch.object(FakeClient, \"base_url\", \"/\", create=True)",
+        ),
+    ] {
+        assert_unrelated(&test(params, write))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_parenthesis_inside_a_string_argument_opens_no_call() -> Result<(), String> {
+    let related = format!(
+        "{DOUBLE}\ndef make_view(label):\n    return StatusView(False)\n{}",
+        INLINE.replace("FakeClient()", "make_view(\"FakeClient(\")")
+    );
+    assert_related(&related)?;
+    assert_unrelated(&format!(
+        "{DOUBLE}{}",
+        INLINE.replace("FakeClient()", "FakeClient(\"(\")")
+    ))?;
+    // The strings before the call pair up across a docstring and a comment.
+    assert_unrelated(&format!(
+        "{DOUBLE}{}",
+        INLINE.replace(
+            "test_inline():\n",
+            "test_inline():\n    \"\"\"It's (inert.\"\"\"\n    # don't (\n"
+        )
+    ))
 }

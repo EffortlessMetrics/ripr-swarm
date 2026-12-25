@@ -12,3 +12,25 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — python_method_call_on_test_module_class_not_owner_reach (2)
+
+Reason:
+RIPR-SPEC-0028: a call on a class the test module defines is not a call of the owner, so only the heuristic link remains (#17644, #17674)
+
+Command:
+`cargo xtask goldens bless python_method_call_on_test_module_class_not_owner_reach --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — python_method_call_on_test_module_class_not_owner_reach (3)
+
+Reason:
+RIPR-SPEC-0311: the generic no-repair-card reason no longer denies a Missing check the finding prints (#19532)
+
+Command:
+`cargo xtask goldens bless python_method_call_on_test_module_class_not_owner_reach --reason "..."`
+
+Updated:
+- `expected/human.txt`

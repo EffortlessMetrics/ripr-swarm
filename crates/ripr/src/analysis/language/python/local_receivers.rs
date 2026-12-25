@@ -6,19 +6,27 @@
 //! decorators, no base other than `object`, no class keywords, and a module
 //! that does not also import or assign its name. An instance dispatches to
 //! a directly defined method only if a decorator, a class binding or an
-//! instance attribute cannot replace that method.
+//! instance attribute cannot replace that method. A dispatch hook the class
+//! body assigns (`__new__ = ...`) or a write of the method anywhere else in
+//! the module (`client.get = ...`, `monkeypatch.setattr(FakeClient, "get",
+//! ...)`) can, so the class then does not record that method.
 //!
 //! A class that may delegate to the owner records no method: a test double
 //! whose `get` calls `StatusView(False).get(None)`, or calls `self._call(...)`
 //! which does, still drives the owner. Every method body of the class must
 //! make no call other than a builtin (`len`, `dict`, ...) or the construction
 //! of a module class that defines no method, and name nothing the module
-//! imports, defines as a function or assigns at module level. A module with a
-//! star import records no class at all.
+//! imports, defines as a function or assigns at module level, in its parameter
+//! defaults too. A name the method binds itself is not the builtin or the
+//! module class. A module with a star import records no class at all.
 
 use super::module_callees::{own_scope_bindings, own_scope_binds};
-use super::module_constants::{visit_exprs_in_statements, visit_statements, walk_expr};
-use rustpython_parser::ast::{Arguments, Expr, ExprContext, Stmt, StmtClassDef};
+use super::module_constants::{
+    assigned_attribute_names, visit_exprs_in_statements, visit_statements, walk_expr,
+};
+use rustpython_parser::ast::{
+    Arguments, Constant, Expr, ExprCall, ExprContext, Ranged, Stmt, StmtClassDef,
+};
 use std::collections::HashMap;
 
 /// A plain class the test module defines and the method names its body
@@ -73,6 +81,14 @@ pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> 
         })
         .collect();
     let inert = inert_module_classes(&plain);
+    let writes: Vec<_> = if plain.is_empty() {
+        Vec::new()
+    } else {
+        statements
+            .iter()
+            .map(|statement| (statement.range(), member_writes(statement)))
+            .collect()
+    };
     let mut classes = Vec::new();
     for class in plain {
         let Some(members) = binding_counts(&class.body) else {
@@ -104,7 +120,10 @@ pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> 
         // A decorator or a second binding can replace the method altogether.
         // One method that may reach the owner makes even a sibling call
         // through `self` a possible path to it.
-        if defined.iter().any(|(method, body, decorators, args)| {
+        let hooked = DISPATCH_HOOKS.iter().any(|hook| {
+            members.contains_key(*hook) && !defined.iter().any(|(method, ..)| method == hook)
+        });
+        let delegating = defined.iter().any(|(method, body, decorators, args)| {
             // The builtin descriptors only change how the receiver is passed.
             // A class or module binding can replace either decorator.
             let wrapped = decorators.iter().any(|decorator| {
@@ -115,8 +134,14 @@ pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> 
             wrapped
                 || members.get(*method) != Some(&1)
                 || may_delegate(body, args, &bindings, &inert, &methods)
-        }) {
+        });
+        if hooked || delegating {
             methods.clear();
+        }
+        // The class's own methods are read above, where a write on another
+        // parameter is told apart from one on the instance.
+        for (_, written) in writes.iter().filter(|(range, _)| *range != class.range()) {
+            methods.retain(|method| !written.may_replace(method));
         }
         classes.push(TestModuleClass {
             name: class.name.to_string(),
@@ -124,6 +149,101 @@ pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> 
         });
     }
     classes
+}
+
+/// Names that change what a class builds or how its instances look up a
+/// method, when something other than a `def` in the class body binds them.
+const DISPATCH_HOOKS: [&str; 6] = [
+    "__bases__",
+    "__class__",
+    "__dict__",
+    "__getattribute__",
+    "__init__",
+    "__new__",
+];
+
+/// The members a module statement may write on some object. The object is not
+/// resolved: a write on an unrelated one only keeps a relation.
+struct MemberWrites {
+    names: Vec<String>,
+    /// A `setattr` or patch call whose member name is not a literal.
+    unread: bool,
+}
+
+impl MemberWrites {
+    fn may_replace(&self, method: &str) -> bool {
+        self.unread
+            || self
+                .names
+                .iter()
+                .any(|name| name == method || DISPATCH_HOOKS.contains(&name.as_str()))
+    }
+}
+
+fn member_writes(statement: &Stmt) -> MemberWrites {
+    let statements = std::slice::from_ref(statement);
+    let mut writes = MemberWrites {
+        names: assigned_attribute_names(statements),
+        unread: false,
+    };
+    visit_exprs_in_statements(statements, &mut |expr| {
+        if let Expr::Call(call) = expr {
+            written_by_call(call, &mut writes);
+        }
+    });
+    writes
+}
+
+/// `setattr(obj, "get", ...)`, `monkeypatch.setattr("pkg.Fake.get", ...)`,
+/// `patch.object(Fake, "get", ...)`, `patch("pkg.Fake.get")` and
+/// `patch.multiple(Fake, get=...)`.
+fn written_by_call(call: &ExprCall, writes: &mut MemberWrites) {
+    let (callee, base) = match call.func.as_ref() {
+        Expr::Name(name) => (name.id.as_str(), None),
+        Expr::Attribute(attr) => (
+            attr.attr.as_str(),
+            match attr.value.as_ref() {
+                Expr::Name(name) => Some(name.id.as_str()),
+                Expr::Attribute(inner) => Some(inner.attr.as_str()),
+                _ => None,
+            },
+        ),
+        _ => return,
+    };
+    let writes_member = matches!(callee, "setattr" | "delattr" | "__setattr__" | "patch")
+        || (matches!(callee, "object" | "multiple") && base == Some("patch"));
+    if !writes_member {
+        return;
+    }
+    if callee == "multiple" {
+        // An unpacked mapping (`**members`) names its members elsewhere.
+        writes.unread |= call.keywords.iter().any(|keyword| keyword.arg.is_none());
+        writes.names.extend(
+            call.keywords
+                .iter()
+                .filter_map(|keyword| keyword.arg.as_ref().map(ToString::to_string)),
+        );
+        return;
+    }
+    let literal = call
+        .args
+        .iter()
+        .take(2)
+        .chain(call.keywords.iter().map(|keyword| &keyword.value))
+        .filter_map(|arg| match arg {
+            Expr::Constant(constant) => match &constant.value {
+                Constant::Str(text) => text.rsplit('.').next(),
+                _ => None,
+            },
+            _ => None,
+        })
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    // `client.patch(url)` is a request: only a mock's `patch` leaves its
+    // target unread.
+    writes.unread |=
+        literal.is_empty() && (callee != "patch" || base.is_none_or(|base| base.contains("mock")));
+    writes.names.extend(literal);
 }
 
 /// Count unpacked targets and match captures individually. Only a star
@@ -138,7 +258,8 @@ fn binding_counts(statements: &[Stmt]) -> Option<HashMap<String, usize>> {
 
 /// Module-level classes whose construction runs no code of the module: no
 /// decorators, keywords or bases other than `object`, and no method defined
-/// in the body (`class FakeResponse: status_code = 200`).
+/// or dispatch hook assigned in the body (`class FakeResponse: status_code =
+/// 200`).
 fn inert_module_classes(plain: &[&StmtClassDef]) -> Vec<String> {
     plain
         .iter()
@@ -148,7 +269,9 @@ fn inert_module_classes(plain: &[&StmtClassDef]) -> Vec<String> {
                     member,
                     Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_)
                 )
-            })
+            }) && !DISPATCH_HOOKS
+                .iter()
+                .any(|hook| own_scope_binds(&class.body, hook))
         })
         .map(|class| class.name.to_string())
         .collect()
@@ -190,6 +313,16 @@ fn may_delegate(
     methods: &[String],
 ) -> bool {
     let mut delegates = false;
+    let is_parameter = |name: &str| {
+        args.posonlyargs
+            .iter()
+            .chain(&args.args)
+            .chain(&args.kwonlyargs)
+            .map(|arg| &arg.def)
+            .chain(args.vararg.as_deref())
+            .chain(args.kwarg.as_deref())
+            .any(|arg| arg.arg.as_str() == name)
+    };
     let mut inspect = |expr: &Expr| match expr {
         Expr::Name(name) => {
             delegates |= bindings.contains_key(name.id.as_str());
@@ -211,14 +344,25 @@ fn may_delegate(
             let inert_call = matches!(
                 call.func.as_ref(),
                 Expr::Name(name)
-                    if INERT_BUILTINS.contains(&name.id.as_str())
-                        || inert.iter().any(|class| class == name.id.as_str())
+                    if (INERT_BUILTINS.contains(&name.id.as_str())
+                        || inert.iter().any(|class| class == name.id.as_str()))
+                        && !is_parameter(name.id.as_str())
+                        && !own_scope_binds(body, name.id.as_str())
             );
             delegates |= !inert_call;
         }
         _ => {}
     };
     visit_exprs_in_statements(body, &mut inspect);
+    for default in args
+        .posonlyargs
+        .iter()
+        .chain(&args.args)
+        .chain(&args.kwonlyargs)
+        .filter_map(|arg| arg.default.as_deref())
+    {
+        walk_expr(default, &mut inspect);
+    }
     // The statement expression walker reads match subjects and case bodies,
     // but guards can also call the owner before selecting a case.
     visit_statements(body, &mut |stmt| {
