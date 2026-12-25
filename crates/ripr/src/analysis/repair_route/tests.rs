@@ -334,6 +334,8 @@ fn reachable_unrevealed_with_unknown_activation_names_activation_need() -> Resul
         SeamGripClass::ReachableUnrevealed,
         vec![rust_related_test(RelationReason::DirectOwnerCall)],
     );
+    // No producer-owned boundary fact, so the route is not ready.
+    entry.evidence.missing_discriminators.clear();
     entry.evidence.activate = stage(StageState::Unknown);
     let readiness = repair_packet_eligibility(&entry).readiness;
     const ACTIVATION: &str = UNCONFIRMED_ACTIVATION_EVIDENCE;
@@ -345,6 +347,25 @@ fn reachable_unrevealed_with_unknown_activation_names_activation_need() -> Resul
         return Err(format!(
             "missing list must name unknown activation: {:?}",
             readiness.missing_evidence
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_ready_route_with_unknown_activation_lists_nothing_missing() -> Result<(), String> {
+    // #12257: the repair card prints `repair_ready` beside the missing list,
+    // so a ready route must not name an unconfirmed stage as missing.
+    let mut entry = classified_with(
+        boundary_seam(),
+        SeamGripClass::ReachableUnrevealed,
+        vec![rust_related_test(RelationReason::DirectOwnerCall)],
+    );
+    entry.evidence.activate = stage(StageState::Unknown);
+    let readiness = repair_packet_eligibility(&entry).readiness;
+    if !readiness.is_repair_ready() || !readiness.missing_evidence.is_empty() {
+        return Err(format!(
+            "a ready route must list nothing missing: {readiness:?}"
         ));
     }
     Ok(())

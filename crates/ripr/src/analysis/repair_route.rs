@@ -482,6 +482,11 @@ fn apply_unknown_activation_stage(
     {
         return;
     }
+    // A route the readiness calls ready names nothing missing: its repair card
+    // would otherwise list a gap beside `repair_ready=true`.
+    if readiness.is_repair_ready() {
+        return;
+    }
     for list in [
         &mut readiness.required_evidence,
         &mut readiness.missing_evidence,

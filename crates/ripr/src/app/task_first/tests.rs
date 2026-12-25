@@ -2833,8 +2833,8 @@ fn module_only_blocker_names_the_return_and_error_stub_routes() -> Result<(), St
 /// #12257 (`rust_slice_table_try_exit` shape): a test already calls the
 /// owner directly, so an unknown activation stage is a lack of static
 /// evidence, not a missing input. The refusal must say "unconfirmed", must
-/// not claim an input is missing, and must not offer the stub route that
-/// only answers a missing owner call. Eligibility stays fail-closed.
+/// not claim an input is missing, and must still offer the stub route that
+/// answers the missing boundary value. Eligibility stays fail-closed.
 #[test]
 fn unknown_activation_with_a_direct_call_is_worded_as_unconfirmed() -> Result<(), String> {
     use crate::analysis::seams::SeamGripClass;
@@ -2879,7 +2879,9 @@ fn unknown_activation_with_a_direct_call_is_worded_as_unconfirmed() -> Result<()
         !refusal
             .reason
             .contains("a test input that reaches the changed code")
-            && !refusal.reason.contains("agent stub"),
+            && refusal
+                .reason
+                .contains("--kind predicate` for a fill-in skeleton"),
         "{}",
         refusal.reason
     );
