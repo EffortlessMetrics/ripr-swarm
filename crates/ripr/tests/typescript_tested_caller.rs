@@ -504,7 +504,7 @@ fn a_projected_read_steps_back_for_a_tested_caller() -> Result<(), String> {
             r#"import { expect, it } from "vitest";
 import { f } from "./m";
 it("f", () => {
-  expect(Math.round(f(0.2))).toBeLessThan(2);
+  expect(Math.round(f(0.1))).toBeLessThan(2);
   expect(Math.min(f(5), 3)).toBe(3);
 });
 "#,

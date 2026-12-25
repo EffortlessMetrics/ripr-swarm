@@ -4184,9 +4184,12 @@ that function on the inputs that the related assertions write. The finding reads
   value on both versions;
 - at least one of them calls the owner;
 - those test files call the owner nowhere else in a way that may be a check
-  ripr did not extract (`const verify = expect; verify(f("x"))`), and no other
-  test file loads the owner's module and names the owner, or loads a file that
-  discovery leaves out, such as a build;
+  ripr did not extract (`const verify = expect; verify(f("x"))`), and do not
+  hand it on under another name (`const g = f`);
+- no other test file loads the owner's module, or a file that exports the owner
+  again, and names the owner or a name either file gives it (`export const h =
+  f`, `export { f as h }`), and none loads a file that discovery leaves out,
+  such as a build;
 - some input near a tested one gives different values on the two versions.
   Nearby inputs draw on the literals of the changed line, then of the
   function and the file, and include longer and deeper lists, texts just past
