@@ -371,7 +371,7 @@ fn given_cross_module_factory_when_dunder_reaches_helper_then_weak_link_exists()
 fn table_link_count(test_body: &str) -> Result<usize, String> {
     factory_helper_link_count(
         &[],
-        &format!("import pytest\nfrom isodate import Duration\n\n{test_body}"),
+        &format!("import pytest\nfrom isodate.duration import Duration\n\n{test_body}"),
     )
 }
 
