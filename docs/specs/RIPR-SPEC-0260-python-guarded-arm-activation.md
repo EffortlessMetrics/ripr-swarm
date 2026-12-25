@@ -201,6 +201,14 @@ an `and` chain (split outside quotes and brackets) may be:
   constants (bound once, no `global` writer, no attribute write, no dynamic
   namespace write). Arithmetic over another name (`MB = KB * 1024`) is not
   read;
+- `NAME.startswith(ARG)` / `NAME.endswith(ARG)` (`str_affix_guard.rs`,
+  #17965), where `ARG` is one plain string literal or a tuple of them and the
+  call row binds `NAME` to a plain string literal. A `str` instance's methods
+  cannot be replaced, so the call is the builtin one and changes nothing
+  another conjunct reads. A start or end index, a keyword, a name or call in
+  the argument, a prefixed, escaped, triple-quoted or concatenated literal, a
+  receiver that is not a bare name, and a binding that is not a plain string
+  are not read: the conjunct keeps its call, and the row keeps its credit;
 - `isinstance(NAME, C)` where `C` is `int`, `float`, `str`, `bool` or a tuple
   of them and none of those builtins is rebound (`isinstance(True, int)`
   holds). A rebinding includes a module-level shadow and a patch through the
