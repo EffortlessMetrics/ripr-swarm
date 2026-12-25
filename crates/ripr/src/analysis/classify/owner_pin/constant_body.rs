@@ -41,6 +41,9 @@ pub(super) struct ConstantBody {
     old_is_known: bool,
     /// The old body, when it is one constant too.
     old: Option<Constant>,
+    /// The old body always built another side: `Err(..)` where `Ok(())` is
+    /// returned now.
+    old_is_another_side: bool,
 }
 
 impl ConstantBody {
@@ -64,17 +67,23 @@ impl ConstantBody {
         let old = before
             .filter(|_| old_is_known)
             .and_then(|before| expression_constant(before).or_else(|| body_constant(before)));
+        let old_is_another_side = before
+            .filter(|_| old_is_known)
+            .and_then(built_side)
+            .zip(side(&new))
+            .is_some_and(|(old, new)| old != new);
         Some(Self {
             new,
             old_is_known,
             old,
+            old_is_another_side,
         })
     }
 
-    /// Whether the old body is another constant, so every call tells the
-    /// versions apart.
+    /// Whether the old body is another constant, or the other side of an
+    /// `Option` or `Result`, so every call tells the versions apart.
     pub(super) fn old_is_another_constant(&self) -> bool {
-        self.old.as_ref().is_some_and(|old| *old != self.new)
+        self.old_is_another_side || self.old.as_ref().is_some_and(|old| *old != self.new)
     }
 
     /// Whether a comparison of the owner call `operand`, `unwrapped` or whole,
@@ -128,6 +137,41 @@ fn body_constant(definition: &str) -> Option<Constant> {
 fn expression_constant(text: &str) -> Option<Constant> {
     let text = text.trim().trim_end_matches(';');
     body_constant(&format!("fn probe() {{ {text}\n }}"))
+}
+
+fn side(constant: &Constant) -> Option<&'static str> {
+    match constant {
+        Constant::None => Some("None"),
+        Constant::Wrapped(side, _) => Some(side),
+        _ => None,
+    }
+}
+
+/// The side the one expression `text` builds for every input. `Some(x?)` can
+/// return `None` instead, so an exit inside the payload refuses.
+fn built_side(text: &str) -> Option<&'static str> {
+    let text = text.trim().trim_end_matches(';');
+    let tail = tail_expression(&format!("fn probe() {{ {text}\n }}"))?;
+    if tail
+        .syntax()
+        .descendants()
+        .any(|node| ast::TryExpr::can_cast(node.kind()) || ast::ReturnExpr::can_cast(node.kind()))
+    {
+        return None;
+    }
+    let path = match &tail {
+        ast::Expr::CallExpr(call) => match call.expr()? {
+            ast::Expr::PathExpr(path) => path.path()?,
+            _ => return None,
+        },
+        ast::Expr::PathExpr(path) => path.path()?,
+        _ => return None,
+    };
+    let name = first_plain_segment(&path)?;
+    let called = matches!(tail, ast::Expr::CallExpr(_));
+    ["None", "Some", "Ok", "Err"]
+        .into_iter()
+        .find(|side| *side == name && called == (*side != "None"))
 }
 
 /// The tail of the first function in `source`, when its body has no statement.

@@ -140,6 +140,14 @@ fn a_pin_on_the_constant_itself_is_not_credited() -> Result<(), String> {
             "String::new()",
             "let expected = \"\";\n        assert_eq!(expected, up(\"\"));",
         ),
+        // `?` returned `None` for this input before the change too.
+        case(
+            "an_inner_exit_gave_it_too",
+            "fn p(s: Option<u32>) -> Option<u32>",
+            "Some(s? + 1)",
+            "None",
+            "assert_eq!(p(None), None);",
+        ),
         case(
             "an_early_return_gave_it_too",
             "fn n(x: u32) -> u32",
@@ -210,6 +218,14 @@ fn a_pin_that_separates_the_constant_reads_exposed() -> Result<(), String> {
             "10",
             "20",
             "assert_eq!(n(), 20);",
+        ),
+        // The old body builds the other side whatever its payload is.
+        case(
+            "other_side",
+            "fn n(x: u32) -> Result<(), String>",
+            "Err(format!(\"{x}\"))",
+            "Ok(())",
+            "assert_eq!(n(4), Ok(()));",
         ),
         case(
             "old_sum",

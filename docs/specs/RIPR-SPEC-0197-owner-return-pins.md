@@ -5998,7 +5998,9 @@ returned. When the whole new body is one constant and the test expects that
 constant, the pin is credited as `exposed` only if ripr reads that the old
 version returns something else there:
 
-- the old body is a different constant (`10` to `20`), or
+- the old body is a different constant (`10` to `20`),
+- the old body builds the other side of the `Option` or `Result`, with no `?`
+  or `return` inside (`Err(..)` to `Ok(())`), or
 - one line changed, and both versions are evaluated at the test's literal
   arguments and differ (`x + 1` to `0` at 4).
 
