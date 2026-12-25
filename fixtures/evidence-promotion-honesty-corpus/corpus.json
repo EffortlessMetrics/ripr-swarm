@@ -4745,7 +4745,7 @@
         },
         {
           "type": "expected_class",
-          "class": "reachable_unrevealed"
+          "class": "weakly_exposed"
         }
       ]
     },

@@ -235,9 +235,11 @@ fn unrelated_documentation_does_not_hide_known_table_inputs() -> Result<(), Stri
     let subject = Subject::new(&source)?;
     let finding = subject.finding()?;
     // #17469: the exact assertions in this file belong to tests that call
-    // `average`/`initial`, never `mean_latency`; they lend no oracle, so the
-    // table finding reads reachable_unrevealed (as `rust_slice_table_boundary`).
-    assert_eq!(finding.class, ExposureClass::ReachableUnrevealed);
+    // `average`/`initial`, never `mean_latency`, and lend no oracle. The
+    // relational assertions on `mean_latency`'s own result are weak ones
+    // (#21130), so the table finding reads weakly_exposed (as
+    // `rust_slice_table_boundary`).
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     assert!(
         finding
             .activation
@@ -257,9 +259,11 @@ fn an_anyhow_module_does_not_hide_known_table_inputs() -> Result<(), String> {
     let subject = Subject::new(&source)?;
     let finding = subject.finding()?;
     // #17469: the exact assertions in this file belong to tests that call
-    // `average`/`initial`, never `mean_latency`; they lend no oracle, so the
-    // table finding reads reachable_unrevealed (as `rust_slice_table_boundary`).
-    assert_eq!(finding.class, ExposureClass::ReachableUnrevealed);
+    // `average`/`initial`, never `mean_latency`, and lend no oracle. The
+    // relational assertions on `mean_latency`'s own result are weak ones
+    // (#21130), so the table finding reads weakly_exposed (as
+    // `rust_slice_table_boundary`).
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     assert!(
         finding
             .activation
@@ -410,9 +414,11 @@ fn retained_property_table_names_the_missing_empty_slice() -> Result<(), String>
     let finding = subject.finding()?;
     assert_eq!(finding.probe.location.line, 18);
     // #17469: the exact assertions in this file belong to tests that call
-    // `average`/`initial`, never `mean_latency`; they lend no oracle, so the
-    // table finding reads reachable_unrevealed (as `rust_slice_table_boundary`).
-    assert_eq!(finding.class, ExposureClass::ReachableUnrevealed);
+    // `average`/`initial`, never `mean_latency`, and lend no oracle. The
+    // relational assertions on `mean_latency`'s own result are weak ones
+    // (#21130), so the table finding reads weakly_exposed (as
+    // `rust_slice_table_boundary`).
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
     let missing = finding
         .activation
         .missing_discriminators
@@ -616,10 +622,11 @@ fn inert_attributes_elsewhere_keep_slice_table_reading() -> Result<(), String> {
             assert_eq!(findings.len(), 1, "{case}/{variant}");
             assert_eq!(
                 findings[0].class,
-                // #17577: the bounded reading no longer credits the same-file
-                // test's oracle, so it reads `reachable_unrevealed`.
+                // #17577: the bounded reading does not credit the same-file
+                // test's exact oracle. The relational assertions on the
+                // owner's own result are weak ones (#21130).
                 if bounded {
-                    ExposureClass::ReachableUnrevealed
+                    ExposureClass::WeaklyExposed
                 } else {
                     ExposureClass::InfectionUnknown
                 },
