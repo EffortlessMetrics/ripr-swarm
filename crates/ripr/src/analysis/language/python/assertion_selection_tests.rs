@@ -564,9 +564,17 @@ fn a_test_with_only_wrong_family_assertions_reports_none_in_evidence() -> Result
         &tests,
     )
     .ok_or("a return change in a related owner must classify")?;
+    // The row shows the assertion the test does make, ungraded (#20254).
     let row = &finding.related_tests[0];
-    assert_eq!(row.oracle, None);
+    assert_eq!(
+        row.oracle.as_deref(),
+        Some("pytest.raises(ValueError, match=\"neg\")")
+    );
     assert_eq!(row.oracle_strength, OracleStrength::Unknown);
+    assert_eq!(
+        row.miss,
+        Some(crate::domain::RelatedTestMiss::ObservationUnconfirmed)
+    );
     assert!(
         finding
             .evidence

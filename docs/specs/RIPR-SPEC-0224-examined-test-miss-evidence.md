@@ -174,6 +174,12 @@ unsupported state as unknown and fabricates no reason conforms.
 Rust "yes" means the reason is emitted; it does not claim conformance with every
 law above (see Current Rust conformance gaps).
 
+A Python row whose test calls the owner but asserts only another behavior
+family, such as a return value beside a changed `raise`, also carries
+`observation_unconfirmed` (#20254). It shows the test's strongest assertion
+and leaves `oracle_strength` at `unknown`: the assertion is not graded against
+the change.
+
 TypeScript (#5495) maps only row-local merged evidence: the owner-path
 disposition (#5523), assertion admission, the family-relevant assertion (#5525)
 and per-row predicate activation (#5527). `weak_assertion` is a row whose own selected oracle is weak or smoke (a medium

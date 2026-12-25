@@ -1,0 +1,10 @@
+# Registers the #20254 ungraded-assertion rows under RIPR-SPEC-0224.
+[[extend]]
+id = "RIPR-SPEC-0224"
+tests = [
+  "crates/ripr/tests/python_other_behavior_assertion.rs::an_exact_assertion_on_another_behavior_is_shown_ungraded",
+  "crates/ripr/tests/python_other_behavior_assertion.rs::a_weak_assertion_on_another_behavior_keeps_the_weak_assertion_cap",
+  "crates/ripr/tests/python_other_behavior_assertion.rs::a_test_with_no_assertion_shows_none",
+  "crates/ripr/tests/python_other_behavior_assertion.rs::a_weak_matching_assertion_stays_the_reason_beside_an_exact_one",
+  "crates/ripr/tests/python_other_behavior_assertion.rs::an_exception_assertion_is_still_the_one_to_strengthen",
+]

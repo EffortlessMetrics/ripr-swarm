@@ -45,7 +45,7 @@ Evidence
   - observation yes: Strongest extracted Python oracle kind: `exact_error_variant` (rank 5)
   - discriminator weak: Related Python test uses an `exact_error_variant` oracle, but static evidence does not establish discrimination of the changed behavior
   - local flow reaches error variant: raise ValueError(f"end must be -1 or a nonnegative index, got {end}") (line 11)
-  - related test tests/test_clip.py:6 test_clip_keeps_a_prefix uses no oracle
+  - related test tests/test_clip.py:6 test_clip_keeps_a_prefix uses exact value oracle, not graded against this probe: assert clip("abc", 2) == "ab"; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
   - related test tests/test_clip.py:15 test_clip_rejects_an_end_past_the_region uses strong exact error variant oracle: pytest.raises(IndexError, match="past the painted region"); misses: no assertion pins `message "end must be -1 or a nonnegative index, got {...}"`
   - related test tests/test_clip.py:10 test_clip_rejects_cursor_left uses strong exact error variant oracle: pytest.raises(ValueError, match="Cursor left movement"); misses: no assertion pins `message "end must be -1 or a nonnegative index, got {...}"`
 

@@ -56,7 +56,7 @@
         {"stage":"observe","state":"weak","confidence":"low"},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 2 related Python test(s) found for owner `parse`", "infection yes: Changed Python error path can alter raised exception/control behavior: `f\"Bad level: {text!r} is longer than {limit}\"`", "propagation yes: Changed Python error path propagates through the exception/control boundary.", "observation weak: Strongest extracted Python oracle kind: `broad_error` (rank 3)", "discriminator weak: Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape.", "local flow reaches error variant: f\"Bad level: {text!r} is longer than {limit}\" (line 4)", "related test tests/test_levels.py:6 test_parse uses no oracle", "related test tests/test_levels.py:10 test_too_long uses weak broad error oracle: pytest.raises(ValueError)"],
+      "evidence_path": ["reach yes: 2 related Python test(s) found for owner `parse`", "infection yes: Changed Python error path can alter raised exception/control behavior: `f\"Bad level: {text!r} is longer than {limit}\"`", "propagation yes: Changed Python error path propagates through the exception/control boundary.", "observation weak: Strongest extracted Python oracle kind: `broad_error` (rank 3)", "discriminator weak: Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape.", "local flow reaches error variant: f\"Bad level: {text!r} is longer than {limit}\" (line 4)", "related test tests/test_levels.py:6 test_parse uses exact value oracle, not graded against this probe: assert parse(text, 5) == expected", "related test tests/test_levels.py:10 test_too_long uses weak broad error oracle: pytest.raises(ValueError)"],
       "flow_sinks": [
         {"kind":"error_variant","text":"f\"Bad level: {text!r} is longer than {limit}\"","line":4}
       ],
@@ -81,8 +81,10 @@
           "file": "tests/test_levels.py",
           "line": 6,
           "oracle_strength": "unknown",
-          "oracle_kind": "unknown",
-          "oracle": ""
+          "oracle_kind": "exact_value",
+          "oracle": "assert parse(text, 5) == expected",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
         },
         {
           "name": "test_too_long",
