@@ -421,12 +421,7 @@ fn an_input_no_literal_names_is_found() -> Result<(), String> {
             "len(n) >= 3",
             "assert f([1, 2, 3, 4, 5]) is True",
         ),
-        (
-            RETURN,
-            "[x * 2 for x in n]",
-            "[x * 3 for x in n]",
-            "assert f([]) == []",
-        ),
+        (RETURN, "sum(n) * 2", "sum(n) * 3", "assert f([]) == 0"),
         (
             RETURN,
             "n[\"a\"] > 9",
