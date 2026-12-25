@@ -106,6 +106,7 @@ mod commonjs_default_class;
 mod commonjs_entries;
 mod commonjs_reexports;
 mod comparison_edit_guard;
+mod component_class_entries;
 mod computed_module_loads;
 mod constructor_message;
 mod custom_matcher_guard;
@@ -1496,7 +1497,7 @@ impl TypeScriptAdapter {
         };
         let mut cross_module_fan_in_limited = FanInLimitedOwners::new();
         for owner in &mut all_owners {
-            if owner.class_name.is_none()
+            if (owner.class_name.is_none() || reaches_through_a_component(owner))
                 && changed_paths.contains(&normalized_path(&owner.file))
                 && !reexport_index.is_empty_outbound()
             {

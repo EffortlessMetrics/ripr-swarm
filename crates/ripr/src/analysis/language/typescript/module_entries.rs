@@ -83,8 +83,8 @@ pub(crate) struct TypeScriptModuleEntry {
     /// relation ignores it.
     #[serde(default)]
     pub(crate) instance_factory: bool,
-    /// How an `instance_factory` entry yields the instance (#15924);
-    /// meaningless on any other entry.
+    /// How an `instance_factory` entry yields the instance (#15924), or that
+    /// the entry is a rendered component; meaningless on any other entry.
     #[serde(default)]
     pub(crate) instance_kind: TypeScriptInstanceKind,
     /// Call edges from this entry's code to the owner (same-module entries),
@@ -181,6 +181,10 @@ pub(crate) enum TypeScriptInstanceKind {
     /// `exported_as_default` its default-export state and `cross_module`
     /// its file with every module on the `extends` chain.
     Subclass,
+    /// Not a factory: the entry is the owner's own React component class, or
+    /// an export built from it (`memo(Greeting)`), which a test renders
+    /// (#20703).
+    Component,
 }
 
 /// Receiver required to reach the calling export. An ordinary export
@@ -190,6 +194,9 @@ pub(crate) enum TypeScriptImportReceiver {
     StaticClass(String),
     /// The entry already holds the full `Namespace.member` name.
     Namespace,
+    /// Not a receiver: the export is built from an imported component. Read
+    /// only for a class component the import binds (#20703).
+    Component,
 }
 
 /// Where a cross-module entry lives and which modules and bindings its reach
@@ -1139,9 +1146,20 @@ fn collect_variables<'a>(
 /// Identifier references and bindings of one declaration's code (#13592).
 /// Type positions are skipped: a `typeof f` annotation runs nothing.
 #[derive(Default)]
-struct References<'a> {
+pub(super) struct References<'a> {
     referenced: Vec<&'a str>,
     bound: std::collections::HashSet<&'a str>,
+}
+
+impl<'a> References<'a> {
+    /// The names the code reads and does not bind itself.
+    pub(super) fn unbound(self) -> BTreeSet<&'a str> {
+        let Self { referenced, bound } = self;
+        referenced
+            .into_iter()
+            .filter(|name| !bound.contains(name))
+            .collect()
+    }
 }
 
 impl<'a> Visit<'a> for References<'a> {

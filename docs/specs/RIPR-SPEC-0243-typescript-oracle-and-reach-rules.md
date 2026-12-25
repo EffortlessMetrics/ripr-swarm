@@ -1936,6 +1936,21 @@ Candidates come from the first non-empty tier:
    modules. A static member read into a variable or argument preserves it,
    while a write, a computed member, a use of the object as a value or an
    inherited member refuses it. A shadowed receiver cannot establish a call.
+   **React class components (2026-12-25, #20703).** A method of a
+   top-level class that extends `Component` or `PureComponent` imported from
+   `react`, `preact` or `preact/compat` has the exported class itself as an
+   entry: a test that renders `<Greeting />` or passes `Greeting` on
+   (`createElement(Greeting)`) relates to it. React runs the constructor,
+   `getDerivedStateFromProps`, `render` and `componentDidMount` on every
+   mount; any other method is a closure entry, because whether it runs is
+   not modeled. Every export whose code uses the class by name and does not
+   bind that name itself (`memo(Greeting)`, `connect(...)(Greeting)`, a
+   subclass, a component that renders it), directly or through the module's
+   other declarations, is a closure entry as well, and so is such an export
+   of a module that imports the class, within the closure bound. None of
+   these is ever `exposed`. A wrapper declared in the test file is not
+   followed. A method is never matched to an import of its own bare name, so
+   a `render` imported from a testing library names no missing path alias.
    **Closure continuation (#13592).** The same-module graph also records
    closure edges: a reference to another top-level declaration that is not a
    recorded bare call, read from the AST of the declaration's code (a
