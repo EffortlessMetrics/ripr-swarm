@@ -444,6 +444,14 @@ the changed code does. Every other kind of change already refuses it. A call of
 any other function, a constant, a whole record and a `mut` or rebound local end
 that reading and keep today's.
 
+Given an owner whose one changed line differs only by a cleaning method on an
+unmodified parameter (`trim`, `trim_start`, `trim_end`, the `to_` case methods or
+`abs`, added or dropped), an assertion that reads the owner only through calls
+whose literal argument the method gives back unchanged is capped the same way
+(#20444): `slug("a b")` returns the same with and without `.trim()`. A literal the
+method alters, an argument ripr cannot read and any other method keep today's
+reading.
+
 The scalar self-computed cap maps Strong and Medium to Weak and preserves
 Weak, Smoke, None and Unknown exactly. An independent assertion keeps its
 original strength. The exact-variant contract and its bounded proof are in

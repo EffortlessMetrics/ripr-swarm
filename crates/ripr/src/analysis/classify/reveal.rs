@@ -176,7 +176,8 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// Whether the diff itself lets the assertion hold on both versions: its
     /// expected side depends on another declaration the diff changes
     /// ([`MovedExpectations`], #20854), or it compares only values the test
-    /// wrote itself ([`super::sealed_assertion`], #21140).
+    /// wrote itself ([`super::sealed_assertion`], #21140), or passes an argument the added or dropped cleaning method
+    /// gives back unchanged ([`super::unmoved_argument`], #20444).
     pub(in crate::analysis) equality_may_hold_on_both:
         &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// RIPR-SPEC-0035: the value an expected operand `(test, operand)`

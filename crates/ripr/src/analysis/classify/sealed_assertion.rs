@@ -75,7 +75,7 @@ fn sealed_operands(body: &str, assertion: &str) -> Option<bool> {
     Some(!operands.is_empty() && operands.iter().all(sealed))
 }
 
-fn is_sealed(body: &SyntaxNode, value: &ast::Expr, depth: usize) -> bool {
+pub(super) fn is_sealed(body: &SyntaxNode, value: &ast::Expr, depth: usize) -> bool {
     let sealed = |part: Option<ast::Expr>| part.is_some_and(|part| is_sealed(body, &part, depth));
     let all = |parts: Vec<ast::Expr>| parts.iter().all(|part| is_sealed(body, part, depth));
     match value {
@@ -112,12 +112,14 @@ fn is_sealed(body: &SyntaxNode, value: &ast::Expr, depth: usize) -> bool {
             }
         }
         ast::Expr::CallExpr(call) => {
-            matches!(call.expr(), Some(ast::Expr::PathExpr(callee))
-                if plain_name(&callee)
-                    .is_some_and(|name| matches!(name.as_str(), "Some" | "Ok" | "Err")))
-                && call
-                    .arg_list()
-                    .is_some_and(|list| all(list.args().collect()))
+            call.expr().is_some_and(|callee| {
+                matches!(
+                    callee.syntax().text().to_string().as_str(),
+                    "Some" | "Ok" | "Err" | "String::from"
+                )
+            }) && call
+                .arg_list()
+                .is_some_and(|list| all(list.args().collect()))
         }
         ast::Expr::MethodCallExpr(call) => {
             call.name_ref()
@@ -174,7 +176,7 @@ fn record_part(
 
 /// The initializer of `name` when one immutable plain `let` is all that binds
 /// it in the body.
-fn initializer(body: &SyntaxNode, name: &str) -> Option<ast::Expr> {
+pub(super) fn initializer(body: &SyntaxNode, name: &str) -> Option<ast::Expr> {
     let mut bindings = body
         .descendants()
         .filter_map(ast::IdentPat::cast)
@@ -202,7 +204,7 @@ fn initializer(body: &SyntaxNode, name: &str) -> Option<ast::Expr> {
 }
 
 /// The one plain segment of a path, `None` for a qualified or generic path.
-fn plain_name(path: &ast::PathExpr) -> Option<String> {
+pub(super) fn plain_name(path: &ast::PathExpr) -> Option<String> {
     let path = path.path().filter(|path| path.qualifier().is_none())?;
     let segment = path.segment()?;
     if segment.generic_arg_list().is_some() {

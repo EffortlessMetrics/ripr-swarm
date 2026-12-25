@@ -1609,6 +1609,7 @@ impl ClassifiedProbeEvidence {
         // own values; every other family already refuses it, and its next step
         // reads the assertion's own strength.
         let reads_a_condition = context.probe.family == ProbeFamily::Predicate;
+        let cleaned_argument = crate::analysis::classify::CleanedArgument::of(context);
         let expected_reaches_owner = |ty: Option<&str>, name: &str| {
             context.owner_fn.is_some_and(|owner| {
                 if let Some(memo) = context.owner_caller_names {
@@ -2413,6 +2414,9 @@ impl ClassifiedProbeEvidence {
                             test,
                             &assertion.text,
                         ))
+                        || cleaned_argument
+                            .as_ref()
+                            .is_some_and(|cleaned| cleaned.leaves(test, &assertion.text))
                         || context
                             .moved_expectations
                             .zip(context.owner_fn)

@@ -1,0 +1,13 @@
+# An argument the added or dropped cleaning method gives back unchanged does
+# not confirm the change (#20444).
+[[extend]]
+id = "RIPR-SPEC-0035"
+tests = [
+  "crates/ripr/tests/unmoved_argument_20444.rs::an_input_the_method_gives_back_does_not_confirm",
+  "crates/ripr/tests/unmoved_argument_20444.rs::an_input_the_method_changes_keeps_the_credit",
+  "crates/ripr/src/analysis/classify/unmoved_argument/tests.rs::one_cleaning_method_on_a_parameter_is_read",
+  "crates/ripr/src/analysis/classify/unmoved_argument/tests.rs::only_an_argument_the_method_gives_back_is_left_alone",
+]
+code = [
+  "crates/ripr/src/analysis/classify/unmoved_argument.rs",
+]
