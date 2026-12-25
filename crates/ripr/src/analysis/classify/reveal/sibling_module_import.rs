@@ -23,6 +23,20 @@ pub(super) fn use_statements_of(file: &Path, source: &str) -> Vec<String> {
     {
         return statements;
     }
+    // Most files import no module they declare; the text shows that unparsed.
+    let imports_a_module = statements.iter().any(|statement| {
+        let path = statement.strip_prefix("use").unwrap_or_default();
+        path.split_once("::").is_some_and(|(first, _)| {
+            let first = first.trim();
+            !first.is_empty()
+                && source
+                    .match_indices(first)
+                    .any(|(at, _)| source[..at].trim_end().ends_with("mod"))
+        })
+    });
+    if !imports_a_module {
+        return statements;
+    }
     let Some(parse) = parse_clean_source_file_memoized(source) else {
         return statements;
     };
