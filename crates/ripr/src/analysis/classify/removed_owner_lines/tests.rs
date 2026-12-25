@@ -71,16 +71,9 @@ fn a_removed_let_that_a_kept_tail_line_reads_is_not_inert() {
 #[test]
 fn an_old_tail_is_written_on_one_line() {
     for (lines, expected) in [
-        (
-            &[
-                "if n == 4 {",
-                "    12 // four",
-                "} else {",
-                "    n * 2",
-                "}",
-            ][..],
-            Some("if n == 4 { 12 } else { n * 2 }"),
-        ),
+        (&["n * 2 // twice", "    + 12"][..], Some("n * 2 + 12")),
+        // A branch can return the new tail's value at a tested input.
+        (&["if n == 4 {", "    12", "} else {", "    n * 2", "}"], None),
         (&["(n * 2)", "    .max(12)"], Some("(n * 2).max(12)")),
         // One line cannot hold a string that spans lines.
         (&["\"a", "b\""], None),
