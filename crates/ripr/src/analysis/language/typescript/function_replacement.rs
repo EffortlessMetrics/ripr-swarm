@@ -70,6 +70,12 @@ const MAX_ARGUMENT_BYTES: usize = 8192;
 /// identifier records the keys its sources write, and a module-table or
 /// loader write records [`FUNCTION_REPLACEMENT_ANY`] (#17990). A match on a
 /// comment line is not read.
+///
+/// A `replace` whose first argument is an array literal and whose second is
+/// not a string literal records nothing (#20570): radash calls its own
+/// `_.replace(['a'], item, match)`, and an array written in the call is never
+/// the module that holds the owner, whichever function `replace` names. Any
+/// other target the text does not place keeps the "any member" entry.
 pub(crate) fn replaced_function_member_names(source: &str) -> Vec<String> {
     let mut names = std::collections::BTreeSet::new();
     record_object_assign_writes(source, &mut names);
@@ -133,6 +139,12 @@ pub(crate) fn replaced_function_member_names(source: &str) -> Vec<String> {
             }
             let target = arguments.first().copied().and_then(root_identifier);
             let member = arguments.get(1).copied().and_then(plain_string_literal);
+            if member.is_none()
+                && word == "replace"
+                && arguments.first().copied().is_some_and(is_array_literal)
+            {
+                continue;
+            }
             names.insert(replacement_entry(target, member));
         }
     }
@@ -152,6 +164,33 @@ pub(crate) fn replaced_function_member_names(source: &str) -> Vec<String> {
         ));
     }
     names.into_iter().collect()
+}
+
+/// Whether `argument` is, as a whole, an array literal, with or without a
+/// trailing `as` or `satisfies` type. `[ns][0]` and `[ns].at(0)` read an
+/// element, which may be a module, and `[] && ns` is its right side.
+fn is_array_literal(argument: &str) -> bool {
+    let code = ts_mask_literals_and_comments(argument);
+    let code = code.trim();
+    if !code.starts_with('[') {
+        return false;
+    }
+    let mut depth = 0usize;
+    for (at, ch) in code.char_indices() {
+        match ch {
+            '[' => depth += 1,
+            ']' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        if depth == 0 {
+            let rest = code[at + ch.len_utf8()..].trim_start();
+            return rest.is_empty()
+                || ((rest.starts_with("as ") || rest.starts_with("satisfies "))
+                    && !rest.contains("&&")
+                    && !rest.contains('?'));
+        }
+    }
+    false
 }
 
 /// `true` when the test's file replaces the owner function: an entry names
