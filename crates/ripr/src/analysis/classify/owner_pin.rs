@@ -58,8 +58,8 @@ mod fallible_check;
 mod fixture_receiver;
 pub(super) mod float_tail;
 mod helper_arguments;
-pub(in crate::analysis::classify) mod path_value;
 mod parent_declared_type;
+pub(in crate::analysis::classify) mod path_value;
 mod persisted_macro_scan;
 mod refusal_memo;
 pub(super) mod result_map;
@@ -22496,15 +22496,55 @@ pub(super) fn workspace_type_name_count(name: &str, index: &RustIndex) -> usize 
         .unwrap_or(0)
 }
 
-/// Whether `name` can only be one type of the workspace: the index holds one
-/// type declaration of it, and no package a narrowed index left out may
-/// declare it (#21301).
-pub(super) fn type_name_is_the_workspaces_one(name: &str, index: &RustIndex) -> bool {
-    workspace_type_name_count(name, index) == 1
-        && !index
-            .package_scope
-            .as_deref()
-            .is_some_and(|scope| scope.may_declare(name))
+/// Whether `name`, spelled in `from`, can only be one type of the workspace:
+/// the index holds one type declaration of it, and no package a narrowed index
+/// left out may declare it (#21301). Library code cannot name what a file of
+/// `tests/`, `examples/` or `benches/` declares, so those do not count for it.
+pub(super) fn type_name_is_the_workspaces_one(name: &str, from: &Path, index: &RustIndex) -> bool {
+    if index
+        .package_scope
+        .as_deref()
+        .is_some_and(|scope| scope.may_declare(name))
+    {
+        return false;
+    }
+    match workspace_type_name_count(name, index) {
+        0 => false,
+        1 => true,
+        _ => {
+            !file_of_another_target(from)
+                && index.call_identity_memos.memo_flag(
+                    format!("library_type_unique:{name}"),
+                    || {
+                        index
+                            .files()
+                            .iter()
+                            .filter(|(file, facts)| {
+                                !file_of_another_target(file) && facts.source.contains(name)
+                            })
+                            .map(|(_, facts)| {
+                                let masked = mask_comments_and_strings(&facts.source);
+                                type_name_counts::declared_type_names(&masked)
+                                    .into_iter()
+                                    .filter(|declared| *declared == name)
+                                    .count()
+                            })
+                            .sum::<usize>()
+                            == 1
+                    },
+                )
+        }
+    }
+}
+
+/// Whether `file` sits in a package's `tests/`, `examples/` or `benches/`
+/// directory, outside any `src/`: a target of its own that library code never
+/// names.
+fn file_of_another_target(file: &Path) -> bool {
+    file.components()
+        .filter_map(|component| component.as_os_str().to_str())
+        .find(|part| matches!(*part, "src" | "tests" | "examples" | "benches"))
+        .is_some_and(|part| part != "src")
 }
 
 /// Whether some `type NAME` item of the workspace (a type alias, or an

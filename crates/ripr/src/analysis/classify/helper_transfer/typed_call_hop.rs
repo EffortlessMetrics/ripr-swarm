@@ -56,7 +56,11 @@ pub(super) fn typed_call_hop(
     let ty = super::impl_self_type(callee)?;
     if caller.id == callee.id
         || !super::inherent_entry_type_is_unambiguous(index, callee)
-        || !crate::analysis::classify::owner_pin::type_name_is_the_workspaces_one(&ty, index)
+        || !crate::analysis::classify::owner_pin::type_name_is_the_workspaces_one(
+            &ty,
+            &caller.file,
+            index,
+        )
     {
         return None;
     }

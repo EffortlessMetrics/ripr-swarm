@@ -147,6 +147,25 @@ fn a_type_of_the_same_name_from_elsewhere_does_not_carry_the_chain() -> Result<(
         ],
     )?;
     assert!(!found, "foreign glob");
+    // A test of another target reads its own `Unit`; the library cannot.
+    let own = format!(
+        "struct Unit;\nimpl Unit {{\n    fn outer(_: u32) -> u32 {{\n        4\n    }}\n}}\n{CASE}"
+    );
+    let library = format!("{TYPE}{INNER}");
+    let found = reached(
+        "own_type_in_tests",
+        &[("src/lib.rs", library.clone()), ("tests/a.rs", own.clone())],
+    )?;
+    assert!(!found, "the integration test's own type");
+    let glob = unit_tests("use super::*;");
+    let found = reached(
+        "beside_another_targets_type",
+        &[
+            ("src/lib.rs", format!("{library}{glob}")),
+            ("tests/a.rs", own),
+        ],
+    )?;
+    assert!(found, "the unit test beside it");
     Ok(())
 }
 

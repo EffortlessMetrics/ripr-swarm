@@ -41,7 +41,7 @@ pub(super) fn test_calls_entry_by_type_name(
             && (test.start_line..=test.end_line).contains(&call.line)
             && super::super::helper_transfer::call_spells_type_path(&call.text, &entry.name, &ty)
             && super::super::call_identity::text_calls_only_owner(index, entry, test, &call.text)
-    }) && super::super::owner_pin::type_name_is_the_workspaces_one(&ty, index)
+    }) && super::super::owner_pin::type_name_is_the_workspaces_one(&ty, &test.file, index)
         && index.files().get(&test.file).is_some_and(|facts| {
             file_takes_type_from_workspace(&facts.source, &ty, index)
                 && !impl_identity_is_shadowed(test, entry, &ty, Some(&facts.source), index)
