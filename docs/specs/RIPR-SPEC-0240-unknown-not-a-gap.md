@@ -731,8 +731,9 @@ test that may notice the change (#9440):
   may produce the error: not a second call of `callee` (`parse(a)?` before the
   changed `parse(b)?` can return first), not a workspace function that names
   the variant or returns a `Result`, and not a macro ripr does not know. ripr
-  does not follow the changed arguments into that error. An `Ok(..)` pin, an
-  error the owner builds itself, and an empty or zero input keep the gap.
+  does not follow the changed arguments into that error. An edit beside the call
+  (`Ok(check(x)? / 2)` to `Ok(check(x)? >> 1)`) runs only after a success, so
+  the gap stays. An `Ok(..)` pin, an error the owner builds itself, and an empty or zero input keep the gap.
 
 `pinned_shape::withhold_pinned_shape_gap` withholds a `weakly_exposed` finding
 with no `static_limit_kind` under `rust_pinned_shape_unresolved` when the
