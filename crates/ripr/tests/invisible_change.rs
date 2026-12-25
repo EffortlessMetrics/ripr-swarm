@@ -404,16 +404,27 @@ fn a_call_that_the_edit_does_not_change_is_not_credited() -> Result<(), String> 
             "{before}: {body}: {class:?}"
         );
     }
-    // Both branches give the same value at the boundary input.
-    let lib = "pub fn f(a: i32, n: i32) -> i32 {\n    if a > 9 || n > 50 {\n        2\n    } else {\n        n - 48\n    }\n}\n";
-    let test = "use invisible::f;\n\n#[test]\nfn pinned() {\n    assert_eq!(f(1, 50), 2);\n}\n";
-    let findings = findings(lib, "    if a > 9 || n >= 50 {", test)?;
-    assert!(
-        findings
-            .iter()
-            .all(|finding| finding.class != ExposureClass::Exposed),
-        "{findings:?}"
-    );
+    // Both branches give 2 at the boundary input, or 2 and 3.
+    for (constant, limit) in [("", "50"), ("const LIMIT: i32 = 50;\n", "LIMIT")] {
+        for (other, returned, exposed) in [("n - 48", 2, false), ("n - 47", 3, true)] {
+            let lib = format!(
+                "{constant}pub fn f(a: i32, n: i32) -> i32 {{\n    if a > 9 || n > {limit} {{\n        2\n    }} else {{\n        {other}\n    }}\n}}\n"
+            );
+            let old = format!("    if a > 9 || n >= {limit} {{");
+            let test = format!(
+                "use invisible::f;\n\n#[test]\nfn pinned() {{\n    assert_eq!(f(1, 50), {returned});\n}}\n"
+            );
+            let findings = findings_at(&lib, constant.lines().count() + 2, &old, &test)?;
+            assert!(!findings.is_empty(), "premise: {lib}");
+            assert_eq!(
+                findings
+                    .iter()
+                    .any(|finding| finding.class == ExposureClass::Exposed),
+                exposed,
+                "{limit}, {other}: {findings:?}"
+            );
+        }
+    }
     Ok(())
 }
 

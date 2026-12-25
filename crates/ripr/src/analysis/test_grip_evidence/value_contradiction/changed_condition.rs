@@ -110,7 +110,7 @@ pub(in crate::analysis) fn condition_edit_separates_at(
         return false;
     }
     let baseline = current.replacen(after, before, 1);
-    if result_agrees(current, &baseline, test, arguments) == Some(true) {
+    if result_agrees(current, &baseline, test, arguments, constant) == Some(true) {
         return false;
     }
     let separates = || {
@@ -249,10 +249,12 @@ fn result_agrees(
     baseline: &str,
     test: &TestSummary,
     arguments: &[String],
+    constant: &dyn Fn(&str) -> Option<String>,
 ) -> Option<bool> {
     let read = |version: &str| {
-        let version = with_early_returns_joined(version);
-        OwnerFold::read(version.as_deref()?)
+        let version = with_early_returns_joined(version)?;
+        let read = with_constants_read(&version, constant);
+        OwnerFold::read(read.as_deref().unwrap_or(&version))
     };
     let (current, baseline) = (read(current)?, read(baseline)?);
     let arguments =
