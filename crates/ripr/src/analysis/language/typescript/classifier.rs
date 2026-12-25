@@ -11679,19 +11679,12 @@ fn classify_resolved_owner_once(
     // Ghost relative import disclosure (#4104-C): when an uncredited test
     // name-calls the owner through a relative specifier that resolves to no
     // workspace file, the exclusion is correct but was silent — name it.
-    // A name-only heuristic link does not count as credit here (#15342): it
-    // would hide the build-output cause behind generic heuristic advice.
-    let trusted_test_files: std::collections::HashSet<PathBuf> = related_candidates
-        .iter()
-        .filter(|candidate| candidate.relation.uses_oracle())
-        .map(|candidate| candidate.test.file.clone())
-        .collect();
     let named_limitations_from_relative_import: Vec<TypeScriptNamedLimitation> =
         if let Some(root) = workspace_root {
             named_limitations_for_relative_import_unresolved(
                 owner,
                 all_tests,
-                |test| trusted_test_files.contains(&test.file),
+                |test| credited_test_files.contains(&test.file),
                 root,
                 alias_map,
             )
@@ -12544,9 +12537,18 @@ fn classify_resolved_owner_once(
                     "Only heuristic TypeScript test links were found for the component `{}`; verify the suggested test location or render `<{} .../>` in a Jest/Vitest test with an exact-value assertion on the rendered output.",
                     owner.name, owner.name
                 )
-            } else if let Some(limitation) = named_limitations_from_relative_import.first() {
-                // #15342: the test does call the owner; its import lands on
-                // build output, so direct-call advice would be wrong.
+            } else if let Some(limitation) = workspace_root.and_then(|root| {
+                // #15342: a linked test does call the owner; its import lands
+                // on build output, so direct-call advice would be wrong. Only
+                // the linked tests are read: another test's stale specifier
+                // does not explain this link.
+                build_output_import_limitation(
+                    owner,
+                    related_candidates.iter().map(|candidate| candidate.test),
+                    root,
+                    alias_map,
+                )
+            }) {
                 format!(
                     "Only heuristic TypeScript test links were found for `{}`: {}. A test that imports the tracked source file directly would let ripr relate it.",
                     owner.name, limitation.why_not_actionable

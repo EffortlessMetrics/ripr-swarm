@@ -322,70 +322,104 @@ pub(crate) fn named_limitations_for_relative_import_unresolved(
     workspace_root: &Path,
     alias_map: Option<&TsAliasMap>,
 ) -> Vec<TypeScriptNamedLimitation> {
-    let mut limitations: Vec<TypeScriptNamedLimitation> = Vec::new();
-    for test in all_tests {
-        if !limitations.is_empty() {
-            break;
-        }
-        if owner_was_credited(test) {
-            // Already credited — no gap to disclose.
+    all_tests
+        .iter()
+        // Already credited: no gap to disclose.
+        .filter(|test| !owner_was_credited(test))
+        .find_map(|test| relative_import_gap(owner, test, workspace_root, alias_map))
+        .map(|gap| gap.limitation)
+        .into_iter()
+        .collect()
+}
+
+/// The disclosure for the first of `tests` whose relative import of the owner
+/// lands on its package's own build output (#15342). A specifier that resolves
+/// to no workspace file is not this kind.
+pub(crate) fn build_output_import_limitation<'a>(
+    owner: &TypeScriptOwner,
+    tests: impl IntoIterator<Item = &'a TypeScriptTest>,
+    workspace_root: &Path,
+    alias_map: Option<&TsAliasMap>,
+) -> Option<TypeScriptNamedLimitation> {
+    tests
+        .into_iter()
+        .filter_map(|test| relative_import_gap(owner, test, workspace_root, alias_map))
+        .find(|gap| gap.build_output)
+        .map(|gap| gap.limitation)
+}
+
+/// A relative import of the owner that static analysis cannot attribute.
+struct RelativeImportGap {
+    limitation: TypeScriptNamedLimitation,
+    /// The specifier lands on the package's own build output, rather than on
+    /// no workspace file at all.
+    build_output: bool,
+}
+
+/// The first unattributable relative import of the owner in `test`'s file.
+fn relative_import_gap(
+    owner: &TypeScriptOwner,
+    test: &TypeScriptTest,
+    workspace_root: &Path,
+    alias_map: Option<&TsAliasMap>,
+) -> Option<RelativeImportGap> {
+    for import in &test.imports_in_file {
+        if !is_relative_specifier(&import.source) {
             continue;
         }
-        for import in &test.imports_in_file {
-            if !is_relative_specifier(&import.source) {
+        let name_matches = match &import.imported {
+            Some(name) if name == "default" => import.local == owner.name,
+            Some(name) => name == &owner.name,
+            // Namespace imports cannot pin a single owner name — skip.
+            None => false,
+        };
+        if !name_matches {
+            continue;
+        }
+        // An escaping join cannot name an in-workspace package. It
+        // still needs the unresolved-import disclosure.
+        let base = relative_import_base(&test.file, &import.source);
+        let entry = base.as_deref().and_then(|path| {
+            let module = normalized_path(path);
+            alias_map
+                .and_then(|map| map.own_build_entry(&test.file, &module))
+                .filter(|_| !file_module_exists(workspace_root, &module))
+        });
+        let build_output = entry.is_some();
+        let why_not_actionable = if let Some(entry) = entry {
+            match entry.source.as_deref() {
+                Some(source) if normalized_path_eq(&owner.file, source) => format!(
+                    "test `{}` imports `{}`, whose package main `{}` is build output outside the source index. RIPR found the tracked source `{}`, but could not attribute this test to it",
+                    test.name, import.source, entry.main, source
+                ),
+                Some(_) => continue,
+                None => format!(
+                    "test `{}` imports `{}`, whose package main `{}` is build output outside the source index. No unique tracked source entry could be attributed to this import",
+                    test.name, import.source, entry.main
+                ),
+            }
+        } else {
+            if base.as_deref().is_some_and(|path| {
+                relative_import_resolves_to_workspace_file(workspace_root, path)
+            }) {
                 continue;
             }
-            let name_matches = match &import.imported {
-                Some(name) if name == "default" => import.local == owner.name,
-                Some(name) => name == &owner.name,
-                // Namespace imports cannot pin a single owner name — skip.
-                None => false,
-            };
-            if !name_matches {
-                continue;
-            }
-            // An escaping join cannot name an in-workspace package. It
-            // still needs the unresolved-import disclosure.
-            let base = relative_import_base(&test.file, &import.source);
-            let entry = base.as_deref().and_then(|path| {
-                let module = normalized_path(path);
-                alias_map
-                    .and_then(|map| map.own_build_entry(&test.file, &module))
-                    .filter(|_| !file_module_exists(workspace_root, &module))
-            });
-            let why_not_actionable = if let Some(entry) = entry {
-                match entry.source.as_deref() {
-                    Some(source) if normalized_path_eq(&owner.file, source) => format!(
-                        "test `{}` imports `{}`, whose package main `{}` is build output outside the source index. RIPR found the tracked source `{}`, but could not attribute this test to it",
-                        test.name, import.source, entry.main, source
-                    ),
-                    Some(_) => continue,
-                    None => format!(
-                        "test `{}` imports `{}`, whose package main `{}` is build output outside the source index. No unique tracked source entry could be attributed to this import",
-                        test.name, import.source, entry.main
-                    ),
-                }
-            } else {
-                if base.as_deref().is_some_and(|path| {
-                    relative_import_resolves_to_workspace_file(workspace_root, path)
-                }) {
-                    continue;
-                }
-                format!(
-                    "test `{}` name-calls owner `{}` via relative specifier `{}`, which resolves to no workspace file (module renamed or moved without updating the import?); the test is therefore excluded from trusted relations, so `no_static_path` for this owner can be a false negative",
-                    test.name, owner.name, import.source
-                )
-            };
-            limitations.push(TypeScriptNamedLimitation {
+            format!(
+                "test `{}` name-calls owner `{}` via relative specifier `{}`, which resolves to no workspace file (module renamed or moved without updating the import?); the test is therefore excluded from trusted relations, so `no_static_path` for this owner can be a false negative",
+                test.name, owner.name, import.source
+            )
+        };
+        return Some(RelativeImportGap {
+            limitation: TypeScriptNamedLimitation {
                 name: "typescript_relative_import_unresolved",
                 sample_source: format!("{}:{}", normalized_path(&test.file), test.line),
                 why_not_actionable,
                 repair_route: "analysis/typescript-relative-import-resolution",
-            });
-            break;
-        }
+            },
+            build_output,
+        });
     }
-    limitations
+    None
 }
 
 /// Whether the relative import hits an indexed-language extension or index file.

@@ -23,6 +23,12 @@ struct Subject(PathBuf);
 
 impl Subject {
     fn create(import: &str) -> Result<Self, String> {
+        Self::create_beside(import, None)
+    }
+
+    /// An empty `import` leaves the owner import out of the subject test.
+    /// `sibling` is the text of `test/a_test.ts`, read before the subject test.
+    fn create_beside(import: &str, sibling: Option<&str>) -> Result<Self, String> {
         static SEQUENCE: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
             "ripr-ts-build-output-import-{}-{}",
@@ -31,8 +37,13 @@ impl Subject {
         ));
         std::fs::create_dir_all(root.join("src")).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(root.join("test")).map_err(|e| e.to_string())?;
+        let import = if import.is_empty() {
+            String::new()
+        } else {
+            format!("import mitt from '{import}';\n")
+        };
         let test = format!(
-            "import mitt from '{import}';\nimport {{ expect }} from 'chai';\n\ndescribe('mitt', () => {{\n  it('accepts a map', () => {{\n    const map = new Map();\n    const inst = mitt(map);\n    expect(inst.all).to.equal(map);\n  }});\n}});\n"
+            "{import}import {{ expect }} from 'chai';\n\ndescribe('mitt', () => {{\n  it('accepts a map', () => {{\n    const map = new Map();\n    const inst = mitt(map);\n    expect(inst.all).to.equal(map);\n  }});\n}});\n"
         );
         let manifest = r#"{"name":"mitt","main":"dist/mitt.js","source":"src/index.ts","scripts":{"test":"mocha"},"devDependencies":{"mocha":"^10.0.0","chai":"^4.0.0"}}"#;
         for (name, body) in [
@@ -42,7 +53,10 @@ impl Subject {
             ("src/index.ts", SOURCE),
             ("test/index_test.ts", test.as_str()),
             ("change.diff", DIFF),
-        ] {
+        ]
+        .into_iter()
+        .chain(sibling.map(|body| ("test/a_test.ts", body)))
+        {
             std::fs::write(root.join(name), body).map_err(|e| e.to_string())?;
         }
         // The heuristic link reads tracked files, so commit the subject. The
@@ -134,6 +148,33 @@ fn a_source_import_keeps_its_own_reading() -> Result<(), String> {
     let missing = Subject::create("../src")?.missing()?;
     if missing.iter().any(|line| line.contains("build output")) {
         return Err(format!("a source import is not build output: {missing:?}"));
+    }
+    Ok(())
+}
+
+/// A test file whose import of the owner resolves to no workspace file.
+const STALE_SIBLING: &str = "import mitt from '../lib/gone';\nimport { expect } from 'chai';\n\ndescribe('gone', () => {\n  it('is stale', () => {\n    expect(mitt).to.equal(mitt);\n  });\n});\n";
+
+#[test]
+fn a_stale_import_in_another_test_does_not_replace_the_build_output() -> Result<(), String> {
+    let line = |import: &str| -> Result<String, String> {
+        let missing = Subject::create_beside(import, Some(STALE_SIBLING))?.missing()?;
+        missing
+            .iter()
+            .find(|line| line.starts_with("Only heuristic TypeScript test links"))
+            .cloned()
+            .ok_or_else(|| format!("expected the heuristic-link reading: {missing:?}"))
+    };
+    let build_output = line("..")?;
+    if !build_output.contains("`dist/mitt.js` is build output")
+        || build_output.contains("resolves to no workspace file")
+    {
+        return Err(format!("expected the build-output import: {build_output}"));
+    }
+    // Without a build-output import the stale sibling is not the cause either.
+    let stale = line("")?;
+    if stale.contains("build output") || stale.contains("resolves to no workspace file") {
+        return Err(format!("expected the generic reading: {stale}"));
     }
     Ok(())
 }
