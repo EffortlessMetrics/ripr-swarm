@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! A module that only imports a class or function identifies it (#21329).
 
 use crate::analysis::language::python::reexport_tests::{analyze_one_line, related_names};
