@@ -2563,12 +2563,15 @@ pub(super) fn caller_chain_cut_limit(
 /// A definition a module-level `if` or `try` binds, where ripr cannot show it
 /// is the one that runs (#20409). No test evidence is graded against it.
 pub(super) fn conditional_definition_limit(owner: &PythonOwner) -> Option<PythonStaticLimit> {
-    let ConditionalDefinition::Unestablished { name } = &owner.conditional else {
-        return None;
+    let reason = match &owner.conditional {
+        ConditionalDefinition::Unestablished { name } => format!(
+            "which definition of `{name}` runs is not established (another binding, a runtime condition or a rebind can replace it)"
+        ),
+        ConditionalDefinition::MayBeMissing { name } => format!(
+            "`{name}` is defined only when its module-level `if` or `try` runs that far, and no test that would credit the edit is shown to fail when `{name}` is missing"
+        ),
+        _ => return None,
     };
-    let reason = format!(
-        "which definition of `{name}` runs is not established (another binding, a runtime condition or a rebind can replace it)"
-    );
     Some(PythonStaticLimit {
         kind: StaticLimitKind::UnsupportedSyntax,
         evidence: format!("static_limit unsupported_syntax: {reason}"),

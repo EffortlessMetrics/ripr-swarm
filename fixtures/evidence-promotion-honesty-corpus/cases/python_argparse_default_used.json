@@ -1,0 +1,24 @@
+{
+  "id": "python_argparse_default_used_stays_exposed",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_argparse_default_used",
+  "vector": "a_test_leaves_the_changed_option_out",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

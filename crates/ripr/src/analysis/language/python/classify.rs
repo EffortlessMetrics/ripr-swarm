@@ -1,3 +1,4 @@
+mod argparse_edit;
 mod conditional_default;
 
 #[cfg(test)]
@@ -540,6 +541,44 @@ pub(super) fn classify_change_for_owner_with_value_origins<'a>(
         related.as_deref_mut(),
         &[],
     )?;
+    // A definition under an undecided `if` or in a `try` may not exist where
+    // the tests run, so only a test that fails without it can credit an edit
+    // of it (#20409).
+    if ordinary.class == ExposureClass::Exposed
+        && let Some(needing) = super::conditional_defs::tests_that_need(site.owner, all_tests)
+    {
+        let credited = classify_with_mock_siblings(
+            site.clone(),
+            line_text,
+            old_line_text,
+            owners,
+            &needing,
+            no_behavior,
+            owner_source,
+            None,
+            None,
+            &[],
+        )
+        .is_some_and(|finding| finding.class == ExposureClass::Exposed);
+        if !credited {
+            let owner = super::conditional_defs::that_may_be_missing(site.owner);
+            return classify_with_mock_siblings(
+                ChangeSite {
+                    owner: &owner,
+                    ..site
+                },
+                line_text,
+                old_line_text,
+                owners,
+                all_tests,
+                no_behavior,
+                owner_source,
+                value_origins,
+                None,
+                &[],
+            );
+        }
+    }
     // An existing negative can identify exactly which boundary is missing.
     // Only a promotion needs a second reading without the provably failing tests.
     let failed: Vec<_> = if ordinary.class == ExposureClass::Exposed
@@ -1734,6 +1773,17 @@ fn classify_change_for_owner_inner<'a>(
             &focus,
         )
     });
+    // An option default every test overrides, and error text no test reads
+    // (#20394).
+    let argparse_site = argparse_edit::ArgparseSite {
+        old_line_text: old_line_text
+            .filter(|_| static_limit.is_none() && !no_behavior.new_line_in_multiline_string),
+        line,
+        owner,
+        owner_source,
+        related: &related_candidates,
+        run: (owners, all_tests),
+    };
     // A strip side, `round` digit count, sort direction or `get` fallback
     // edit (#16203) differs only for an argument with whitespace on the
     // dropped side, more decimal places, two different elements, or no such
@@ -1776,7 +1826,8 @@ fn classify_change_for_owner_inner<'a>(
                 &related_candidates,
                 (owners, all_tests),
             )
-        });
+        })
+        .or_else(|| argparse_edit::overridden_option_default(argparse_site, &focus));
 
     // A changed relational predicate (`qty > on_hand` -> `qty >= on_hand`) only
     // behaves differently when its operands are equal, so a strong exact-value
@@ -2344,7 +2395,8 @@ fn classify_change_for_owner_inner<'a>(
                 })?
             })
         })
-        .flatten();
+        .flatten()
+        .or_else(|| argparse_edit::unread_error_text(argparse_site));
     // Class-attribute text gate (#15294): a changed class-body string constant
     // is exposed only when a related assertion carries a literal that the old
     // text accepts and the new text rejects. A non-string value (#16009) is
@@ -2543,7 +2595,7 @@ fn classify_change_for_owner_inner<'a>(
 
     let (class, reach_state, observe_state, discriminate_state, mut missing) = if matches!(
         owner.conditional,
-        ConditionalDefinition::Unestablished { .. }
+        ConditionalDefinition::Unestablished { .. } | ConditionalDefinition::MayBeMissing { .. }
     ) {
         // Related tests reach a name, not necessarily this definition of it.
         (

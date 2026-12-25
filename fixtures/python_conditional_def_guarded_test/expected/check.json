@@ -1,0 +1,102 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_conditional_def_guarded_test/input",
+  "config_path": "<cwd>/fixtures/python_conditional_def_guarded_test/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":1,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:7ab0727a2ab387bec50fe799bace09dbf0a6f968a6de24bf7017fa3c8a1c666e","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:tool.py:python_preview:a5a64320",
+      "classification": "static_unknown",
+      "severity": "note",
+      "confidence": 0.20,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "discriminator_not_established", "summary": "whether a test checks this behavior is not established"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:tool.py:python_preview:a5a64320",
+        "family": "return_value",
+        "delta": "value",
+        "file": "tool.py",
+        "line": 6,
+        "expression": "        return path[:1]",
+        "owner": "python:tool.py::drive"
+       },
+      "ripr": {
+        "reach": {"state":"unknown","confidence":"low","summary":"1 related Python test(s) found for owner `drive`"},
+        "infect": {"state":"unknown","confidence":"low","summary":"Static limit `unsupported_syntax` prevents a safe Python infection claim."},
+        "propagate": {"state":"unknown","confidence":"low","summary":"Static limit `unsupported_syntax` prevents a safe Python propagation claim."},
+        "observe": {"state":"unknown","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"unknown","confidence":"low","summary":"Static limit `unsupported_syntax` prevents a safe Python discriminator claim."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"unknown","confidence":"low"},
+        {"stage":"infect","state":"unknown","confidence":"low"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
+        {"stage":"observe","state":"unknown","confidence":"low"},
+        {"stage":"discriminate","state":"unknown","confidence":"low","basis":[{"code":"discriminator_not_established","summary":"whether a test checks this behavior is not established"}]}
+      ],
+      "evidence_path": ["reach unknown: 1 related Python test(s) found for owner `drive`", "infection unknown: Static limit `unsupported_syntax` prevents a safe Python infection claim.", "propagation unknown: Static limit `unsupported_syntax` prevents a safe Python propagation claim.", "observation unknown: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator unknown: Static limit `unsupported_syntax` prevents a safe Python discriminator claim.", "related test tests/test_tool.py:4 test_drive uses strong exact value oracle: assert tool.drive(\"C:/x\") == \"C:\""],
+      "flow_sinks": [
+      ],
+      "evidence": ["owner: drive", "owner_kind: function", "static_limit unsupported_syntax: `drive` is defined only when its module-level `if` or `try` runs that far, and no test that would credit the edit is shown to fail when `drive` is missing", "test_framework: pytest (test_drive)", "test_verify_command: python -m pytest tests/test_tool.py::test_drive (test_drive)", "related_test_relation: import_alias_call (test_drive)", "test_oracle: exact_value strong (test_drive)"],
+      "missing": ["Static limit `unsupported_syntax`: the changed line is in `drive`, and `drive` is defined only when its module-level `if` or `try` runs that far, and no test that would credit the edit is shown to fail when `drive` is missing, so ripr does not grade a test against this edit."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_drive",
+          "file": "tests/test_tool.py",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert tool.drive(\"C:/x\") == \"C:\""
+        }
+      ],
+      "stop_reasons": ["static_probe_unknown"],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "static_limit_kind": "unsupported_syntax",
+      "changed_sink": "path",
+      "oracle_alignment": "unknown",
+      "alignment_reason": "no_strong_oracle",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["tool.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"tool.py","digest":"sha256:e6888a9bafe2278375404db4782c8c72e7afb3f35501c4ecb744e3a7b8effca9"}]}
+}

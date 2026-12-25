@@ -1,0 +1,24 @@
+{
+  "id": "python_conditional_def_guarded_test_never_exposed",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_conditional_def_guarded_test",
+  "vector": "a_test_that_looks_for_a_conditional_definition_first",
+  "control": "must_stay_static_unknown",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "static_unknown"
+    }
+  ]
+}

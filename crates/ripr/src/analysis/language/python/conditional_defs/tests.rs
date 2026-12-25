@@ -77,6 +77,7 @@ fn bindings(source: &str) -> Result<Vec<(String, &'static str)>, String> {
                 ConditionalDefinition::Sole => "sole",
                 ConditionalDefinition::Decided => "decided",
                 ConditionalDefinition::Unestablished { .. } => "unestablished",
+                ConditionalDefinition::MayBeMissing { .. } => "may be missing",
             };
             Some((definition_name(stmt)?.to_string(), kind))
         })
@@ -93,32 +94,38 @@ fn kinds(source: &str) -> Result<Vec<&'static str>, String> {
 #[test]
 fn a_single_binding_under_if_or_try_is_its_own_definition() -> Check {
     for source in [
-        "import sys\n\nif sys.platform == 'linux':\n    class C:\n        pass\n",
+        "import sys\n\nif sys.platform == 'linux':\n    class C():\n        pass\n",
         "import sys\n\nif sys.version_info >= (3, 11):\n    def f():\n        pass\n",
-        "try:\n    class C:\n        pass\nexcept ImportError:\n    raise\n",
-        "try:\n    pass\nfinally:\n    def f():\n        pass\n",
+        "try:\n    class C():\n        pass\nexcept ImportError:\n    raise\n",
         "import os\n\nif os.name:\n    pass\nelif os.sep:\n    def f():\n        pass\n",
     ] {
         assert_eq!(kinds(source)?, ["sole"], "{source}");
+    }
+    // A block that always runs binds its name wherever the module does.
+    for source in [
+        "try:\n    pass\nfinally:\n    def f():\n        pass\n",
+        "if 1:\n    def f():\n        pass\n",
+    ] {
+        assert_eq!(kinds(source)?, ["decided"], "{source}");
     }
     Ok(())
 }
 
 #[test]
 fn another_binding_or_a_rebind_leaves_the_definition_unestablished() -> Check {
-    let conditional = "if x:\n    def f():\n        pass\n";
+    let conditional = "if (x):\n    def f():\n        pass\n";
     for rebind in [
         "f = g\n",
         "f += 1\n",
         "f: object = g\n",
         "del f\n",
         "def f():\n    pass\n",
-        "class f:\n    pass\n",
+        "class f():\n    pass\n",
         "import f\n",
         "from m import f\n",
         "for f in items:\n    pass\n",
-        "with ctx() as f:\n    pass\n",
-        "try:\n    pass\nexcept ValueError as f:\n    pass\n",
+        "with ctx() as fh:\n    pass\n",
+        "try:\n    pass\nexcept ValueError as fh:\n    pass\n",
         "from m import *\n",
         "(f := g)\n",
         "def w():\n    global f\n    f = 1\n",
@@ -135,13 +142,13 @@ fn another_binding_or_a_rebind_leaves_the_definition_unestablished() -> Check {
     }
     // A method of a conditional class replaced by attribute.
     assert_eq!(
-        kinds("if x:\n    class C:\n        def m(self):\n            pass\nC.m = g\n")?,
+        kinds("if (x):\n    class C():\n        def m(self):\n            pass\nC.m = g\n")?,
         ["unestablished"]
     );
     // Both arms of an undecided test, and a `try` fallback.
     for source in [
-        "import sys\n\nif sys.version_info >= (3, 11):\n    class C:\n        pass\nelse:\n    class C:\n        pass\n",
-        "try:\n    class C:\n        pass\nexcept ImportError:\n    class C:\n        pass\n",
+        "import sys\n\nif sys.version_info >= (3, 11):\n    class C():\n        pass\nelse:\n    class C():\n        pass\n",
+        "try:\n    class C():\n        pass\nexcept ImportError:\n    class C():\n        pass\n",
     ] {
         assert_eq!(
             kinds(source)?,
@@ -185,7 +192,7 @@ fn a_type_checking_flag_decides_only_when_it_is_typings() -> Check {
 #[test]
 fn a_later_block_that_may_replace_a_top_level_definition_marks_it() -> Check {
     let top = "def f():\n    pass\n";
-    let block = "if x:\n    def f():\n        pass\n";
+    let block = "if (x):\n    def f():\n        pass\n";
     assert_eq!(
         kinds(&format!("{top}{block}"))?,
         ["unestablished", "unestablished"]
@@ -203,11 +210,11 @@ fn a_later_block_that_may_replace_a_top_level_definition_marks_it() -> Check {
 #[test]
 fn loops_with_blocks_and_nested_scopes_are_left_alone() -> Check {
     for source in [
-        "for x in y:\n    def f():\n        pass\n",
-        "while x:\n    def f():\n        pass\n",
-        "with x:\n    def f():\n        pass\n",
-        "def g():\n    if x:\n        def f():\n            pass\n",
-        "class C:\n    if x:\n        def f(self):\n            pass\n",
+        "for x in (y):\n    def f():\n        pass\n",
+        "while (x):\n    def f():\n        pass\n",
+        "with (x):\n    def f():\n        pass\n",
+        "def g():\n    if (x):\n        def f():\n            pass\n",
+        "class C():\n    if (x):\n        def f(self):\n            pass\n",
     ] {
         assert!(bindings(source)?.is_empty(), "{source}");
     }
@@ -217,14 +224,20 @@ fn loops_with_blocks_and_nested_scopes_are_left_alone() -> Check {
 #[test]
 fn conditional_members_are_owners_and_unestablished_ones_call_nothing() -> Check {
     let file = Path::new("app.py");
-    let source = "def helper():\n    return 1\n\n\nif x:\n    class C:\n        def m(self):\n            return helper()\n\nif y:\n    def g():\n        return helper()\nelse:\n    def g():\n        return 2\n";
+    let source = "def helper():\n    return 1\n\n\nif (x):\n    class C():\n        def m(self):\n            return helper()\n\n        def n(self):\n            return self.m()\n\nif (y):\n    def g():\n        return helper()\nelse:\n    def g():\n        return 2\n";
     let owners = extract_owners(file, source);
     let method = owners
         .iter()
         .find(|owner| owner.qualified_name == "C.m")
         .ok_or("no method owner")?;
     assert_eq!(method.conditional, ConditionalDefinition::Sole);
-    assert_eq!(method.module_callees, ["helper"]);
+    // A test that allows for a missing `C` never runs `helper`.
+    assert!(method.module_callees.is_empty());
+    let sibling = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "C.n")
+        .ok_or("no sibling owner")?;
+    assert_eq!(sibling.same_class_callees, ["m"]);
     for owner in owners.iter().filter(|owner| owner.name == "g") {
         assert!(matches!(
             owner.conditional,
@@ -239,7 +252,7 @@ fn conditional_members_are_owners_and_unestablished_ones_call_nothing() -> Check
 #[test]
 fn another_file_or_a_shadowed_typing_withdraws_a_conditional_definition() -> Check {
     let file = Path::new("app.py");
-    let source = "from typing import TYPE_CHECKING\n\nif x:\n    class C:\n        def m(self):\n            return 1\n\nif not TYPE_CHECKING:\n    def f():\n        return 2\n";
+    let source = "from typing import TYPE_CHECKING\n\nif (x):\n    class C():\n        def m(self):\n            return 1\n\nif not TYPE_CHECKING:\n    def f():\n        return 2\n";
     let binding = |foreign_source: &str, typing_shadowed: bool| {
         let mut owners = extract_owners(file, source);
         let foreign = ForeignIndex::build_with_prior(

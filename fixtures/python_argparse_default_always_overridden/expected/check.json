@@ -1,0 +1,171 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_argparse_default_always_overridden/input",
+  "config_path": "<cwd>/fixtures/python_argparse_default_always_overridden/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:0834f9d3b47b834af782d4ddefefbcb08ba599d5e5c6e63371b4ee658f70373a","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:tool.py:python_preview:ff129c72",
+      "canonical_gap_id": "gap:python:tool.py:main:call_or_output_effect:side_effect:parser.add_argument--maxkb_type=int_default=5000",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:tool.py:main:call_or_output_effect:side_effect:parser.add_argument--maxkb_type=int_default=5000",
+        "language": "python",
+        "file": "tool.py",
+        "owner": "main",
+        "behavior_kind": "call_or_output_effect",
+        "probe_kind": "side_effect",
+        "normalized_discriminator": "parser.add_argument--maxkb_type=int_default=5000"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "observation_not_confirmed", "summary": "the assertion is not confirmed to observe the changed value"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:tool.py:python_preview:ff129c72",
+        "family": "side_effect",
+        "delta": "effect",
+        "file": "tool.py",
+        "line": 7,
+        "expression": "    parser.add_argument(\"--maxkb\", type=int, default=5000)",
+        "owner": "python:tool.py::main"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"2 related Python test(s) found for owner `main`"},
+        "infect": {"state":"weak","confidence":"low","summary":"Related tests reach the changed call, but no strong related test call is seen to pass an argument list without `--maxkb`, so whether `default=500` and `default=5000` return different values there is not established."},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python call/output behavior can propagate through side effects; runtime target resolution is not inferred."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"weak","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 2 related Python test(s) found for owner `main`", "infection weak: Related tests reach the changed call, but no strong related test call is seen to pass an argument list without `--maxkb`, so whether `default=500` and `default=5000` return different values there is not established.", "propagation weak: Changed Python call/output behavior can propagate through side effects; runtime target resolution is not inferred.", "observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches call effect: parser.add_argument(\"--maxkb\", type=int, default=5000) (line 7)", "related test tests/test_tool.py:4 test_over uses strong exact value oracle: assert main([\"--maxkb\", \"9\", \"10\"]) == 1", "related test tests/test_tool.py:8 test_under uses strong exact value oracle: assert main([\"--maxkb\", \"9\", \"9\"]) == 0", "missing discriminator call `main` with an argument list without `--maxkb`: the change at line 7 only changes `default=500` to `default=5000`, and no related call is seen to pass an argument list without `--maxkb`; whether the current tests would notice the change is not established"],
+      "flow_sinks": [
+        {"kind":"call_effect","text":"parser.add_argument(\"--maxkb\", type=int, default=5000)","line":7}
+      ],
+      "evidence": ["owner: main", "owner_kind: function", "missing_discriminator: call `main` with an argument list without `--maxkb`", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_tool.py", "suggested_test_name: test_over", "suggested_test_node_id: tests/test_tool.py::test_over", "suggested_verify_command: python -m pytest tests/test_tool.py::test_over", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_over)", "test_verify_command: python -m pytest tests/test_tool.py::test_over (test_over)", "related_test_relation: syntactic_call (test_over)", "test_oracle: exact_value strong (test_over)", "test_framework: pytest (test_under)", "test_verify_command: python -m pytest tests/test_tool.py::test_under (test_under)", "related_test_relation: syntactic_call (test_under)", "test_oracle: exact_value strong (test_under)"],
+      "missing": ["A strong Python oracle reaches `main`, but the edit only changes `default=500` to `default=5000`, and no strong related call is seen to pass an argument list without `--maxkb`; whether these tests would notice the change is not established, so static evidence cannot confirm the change is discriminated. Add a test that calls `main` with an argument list without `--maxkb`."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "call `main` with an argument list without `--maxkb`",
+            "reason": "the change at line 7 only changes `default=500` to `default=5000`, and no related call is seen to pass an argument list without `--maxkb`; whether the current tests would notice the change is not established",
+            "flow_sink": {"kind":"call_effect","text":"parser.add_argument(\"--maxkb\", type=int, default=5000)","line":7}
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "call `main` with an argument list without `--maxkb`",
+          "reason": "the change at line 7 only changes `default=500` to `default=5000`, and no related call is seen to pass an argument list without `--maxkb`; whether the current tests would notice the change is not established",
+          "flow_sink": {"kind":"call_effect","text":"parser.add_argument(\"--maxkb\", type=int, default=5000)","line":7}
+        }
+      ],
+      "related_tests_total": 2,
+      "related_tests": [
+        {
+          "name": "test_over",
+          "file": "tests/test_tool.py",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert main([\"--maxkb\", \"9\", \"10\"]) == 1"
+        },
+        {
+          "name": "test_under",
+          "file": "tests/test_tool.py",
+          "line": 8,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert main([\"--maxkb\", \"9\", \"9\"]) == 0"
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_tool.py",
+        "suggested_test_name": "test_over",
+        "suggested_test_node_id": "tests/test_tool.py::test_over",
+        "verify_command": "python -m pytest tests/test_tool.py::test_over",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:tool.py:main:call_or_output_effect:side_effect:parser.add_argument--maxkb_type=int_default=5000",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "main",
+        "changed_behavior": "call_or_output_effect changed at tool.py:7: `parser.add_argument(\"--maxkb\", type=int, default=5000)`",
+        "current_test_evidence": "tests/test_tool.py:4 test_over currently has oracle_strength=strong, oracle_kind=exact_value: assert main([\"--maxkb\", \"9\", \"10\"]) == 1",
+        "missing_discriminator": "call `main` with an argument list without `--maxkb`",
+        "recommended_test_shape": "Strengthen the existing pytest output/log/call-effect assertion for `call `main` with an argument list without `--maxkb``.",
+        "suggested_assertion": "Assert the changed output, log text, or call effect for `call `main` with an argument list without `--maxkb``.",
+        "suggested_location": {
+          "test_file": "tests/test_tool.py",
+          "test_name": "test_over",
+          "pytest_node_id": "tests/test_tool.py::test_over"
+         },
+        "verify": {
+          "command": "python -m pytest tests/test_tool.py::test_over",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Python preview: strengthen the existing related test with an output/log/call-effect assertion for the missing check `call `main` with an argument list without `--maxkb``.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with an output/log/call-effect assertion for the missing check `call `main` with an argument list without `--maxkb``.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "changed_sink": "parser, add_argument, maxkb, type, int, default, --maxkb",
+      "observed_sink": "assert main([\"--maxkb\", \"9\", \"10\"]) == 1",
+      "oracle_alignment": "direct",
+      "alignment_reason": "strong_oracle_observes_owner_name",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["tool.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"tests/test_tool.py","digest":"sha256:a7b0f5617870e26f4f379e0a7885c0da134e1cf1fae7331f24fac04b8a183ffe"},{"path":"tool.py","digest":"sha256:de121fe214c9f1e9585ae7b224b560a4ff79bf305020d0c2c5018ec465951dee"}]}
+}

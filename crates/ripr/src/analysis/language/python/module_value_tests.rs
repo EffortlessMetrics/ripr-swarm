@@ -3546,3 +3546,52 @@ fn package_init_prefilter_ignores_non_init_files() {
     assert!(!opaque);
     assert!(!parsed);
 }
+
+#[test]
+fn a_definition_that_may_be_missing_is_credited_only_by_a_test_that_needs_it() -> Check {
+    let platform =
+        "import sys\n\nif sys.platform == 'zz':\n    def scale(x):\n        return x * 3\n";
+    let optional = "try:\n    import nope_\n    def scale(x):\n        return x * 3\nexcept ImportError:\n    pass\n";
+    let read = |source: &str, test: &str| -> Result<Finding, String> {
+        let line = source
+            .lines()
+            .position(|line| line.contains("return x * 3"))
+            .ok_or("changed return must be present")?
+            + 1;
+        classify_edit(
+            source,
+            line,
+            "        return x * 3",
+            "        return x * 2",
+            &[("tests/test_settings.py", test)],
+            true,
+        )
+    };
+    let direct =
+        "from hostile import settings\n\ndef test_it():\n    assert settings.scale(3) == 9\n";
+    for source in [platform, optional] {
+        let finding = read(source, direct)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+        for test in [
+            // The name is looked up first.
+            "from hostile import settings\n\ndef test_it():\n    if hasattr(settings, 'scale'):\n        assert settings.scale(3) == 9\n",
+            "from hostile import settings\n\ndef test_it():\n    try:\n        assert settings.scale(3) == 9\n    except AttributeError:\n        pass\n",
+            // The test repeats the platform guard.
+            "import sys\nfrom hostile import settings\n\ndef test_it():\n    if sys.platform == 'zz':\n        assert settings.scale(3) == 9\n",
+        ] {
+            let finding = read(source, test)?;
+            assert_eq!(
+                finding.class,
+                ExposureClass::StaticUnknown,
+                "{test}: {finding:?}"
+            );
+        }
+    }
+    // A built-in of the same name answers where the definition is missing.
+    let finding = read(
+        &platform.replace("scale", "abs"),
+        "from hostile.settings import *\n\ndef test_it():\n    assert abs(9) == 9\n",
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}

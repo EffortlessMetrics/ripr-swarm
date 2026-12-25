@@ -1,7 +1,8 @@
 use super::PythonFramework;
 use super::admission::{PythonAdmissionContext, PythonTestFunction, assertion_admission};
 use super::conditional_defs::{
-    ConditionalDefinition, conditional_definitions, drop_call_edges, live_conditional_functions,
+    ConditionalDefinition, conditional_definitions, drop_call_edges,
+    drop_calls_out_of_the_definition, live_conditional_functions,
 };
 use super::module_constants::{
     PythonModuleConstant, PythonModuleNames, constants_visible_in_function, python_test_rebinding,
@@ -255,8 +256,10 @@ pub(super) fn collect_owners_from_statements(
 fn mark_conditional(owners: &mut [PythonOwner], binding: &ConditionalDefinition) {
     for owner in owners {
         owner.conditional = binding.clone();
-        if matches!(binding, ConditionalDefinition::Unestablished { .. }) {
-            drop_call_edges(owner);
+        match binding {
+            ConditionalDefinition::Unestablished { .. } => drop_call_edges(owner),
+            ConditionalDefinition::Sole => drop_calls_out_of_the_definition(owner),
+            _ => {}
         }
     }
 }

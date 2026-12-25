@@ -3186,6 +3186,26 @@ cannot settle with no other key matching, leaves the call unread. The key and
 both fallbacks must be literals other than f-strings, and the two fallbacks
 must differ in value.
 
+Two edits of an `argparse` command are read closed as well (#20394). The
+function must build one local parser with a plain `argparse.ArgumentParser(..)`
+and use it only for `add_argument`, `parse_args`, `parse_known_args`, `error`
+and `exit`, and every path a test takes to the function must be a direct call
+in a test. A closing `if __name__ == "__main__":` block is set aside unless a
+test names `runpy`, `subprocess` or `__main__`.
+
+- An edit of only the `default=` value of an option reads `weakly_exposed` when
+  every strong related call passes the option in a written argument list
+  (`["--maxkb", "9"]`, `["--maxkb=9"]`) before any `--` and none asks for the
+  help text. The missing discriminator names an argument list without the
+  option. `append`, `extend` and `count` start from the default, and a custom
+  action may, so they are not read; nor is a parser that also uses
+  `REMAINDER`, or a function that reads its argument parameter anywhere else.
+- An edit of only the string in `parser.error("..")` reads `weakly_exposed`
+  when no related test may read standard error: none names a capture fixture,
+  a standard stream, a patch or `ArgumentParser`, or requests a fixture ripr
+  does not know. The missing discriminator names the new text on standard
+  error.
+
 Tests: `call_variant_tests.rs::inputs_without_trailing_whitespace_do_not_expose_strip_to_lstrip`,
 `call_variant_tests.rs::an_input_with_trailing_whitespace_keeps_strip_to_lstrip_exposed`,
 `call_variant_tests.rs::inputs_within_the_smaller_digit_count_do_not_expose_a_round_change`,
@@ -3796,6 +3816,22 @@ evidence applies only the file's own checks. Definitions in
 an arm a decided test never runs are not named; their lines keep the
 `<module>` owner. Other version comparisons, platform tests and import
 fallbacks are not decided: which interpreter runs the tests is unknown.
+
+A sole definition under an undecided `if`, or in the body, a handler or the
+`else` of a `try`, may not exist at all where the tests run. It earns `exposed`
+only from a test that fails without its name. Such a test reads the name in
+straight-line code: every statement is an assignment, expression, assertion or
+import, or a `with` whose one context is `pytest.raises` or `assertRaises` for
+a single built-in exception other than `Exception`, `BaseException`,
+`NameError`, `AttributeError` and `ImportError` (and their subclasses). An
+`if`, `try`, loop, `return`, other context manager or skip call refuses the
+test, as does reading the name only where it may be left out (`hasattr(m, "f")
+and m.f(3)`), through a parameter or a local of the same name, or when the name
+is a built-in's. Without such a test, an otherwise `exposed` finding reads
+`static_unknown` and says that the definition may be missing. The calls that
+leave such a definition relate no test to the functions it calls. A definition
+in a `finally`, or under a constant test that holds, is graded like a top-level
+one.
 
 A top-level definition that a later `if` or `try` block may replace is also
 unestablished. An unestablished owner's findings read `static_unknown` with the

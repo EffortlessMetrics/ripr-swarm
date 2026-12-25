@@ -15,8 +15,12 @@
 //! Every other `def` or `class` under a module-level `if` or `try` is an owner
 //! too (#20409, [`conditional_definitions`]). It is graded like a top-level
 //! definition only while its name has one binding that can run; otherwise the
-//! owner carries the reason and its findings abstain with it. `with`, `for`,
+//! owner carries the reason and its findings abstain with it. A binding that
+//! may not run at all is credited only by a test that fails without the name
+//! (`missing_name.rs`). `with`, `for`,
 //! `while` and `match` blocks keep the `<module>` owner.
+
+mod missing_name;
 
 use super::module_constants::ModuleBindingFacts;
 use super::type_checking_block::Bindings;
@@ -74,12 +78,16 @@ pub(super) enum ConditionalDefinition {
     /// A top-level definition, or a method or nested def of one.
     #[default]
     Unconditional,
-    /// Under an `if` or `try`, and the only binding of its name.
+    /// The only binding of its name, under an undecided `if` or in a `try`:
+    /// the name may not be defined at all where the tests run.
     Sole,
-    /// Chosen by a decided test on `typing.TYPE_CHECKING` or the version.
+    /// The only binding of its name, in a block that always runs: a decided
+    /// test on `typing.TYPE_CHECKING`, the version or a constant, or `finally`.
     Decided,
     /// Which binding of `name` runs is not established.
     Unestablished { name: String },
+    /// `name` may not be defined, and a related test would pass without it.
+    MayBeMissing { name: String },
 }
 
 /// A `def` or `class` statement and how it is bound.
@@ -131,12 +139,13 @@ pub(super) fn conditional_definitions<'a>(
                 || module_getattr
                 || !facts.bound_once(name)
                 || replaces_a_method(found.stmt, &facts)
+                || (found.arm.may_not_run && found.arm.decided)
             {
                 unestablished(name)
-            } else if found.arm.decided {
-                ConditionalDefinition::Decided
-            } else {
+            } else if found.arm.may_not_run {
                 ConditionalDefinition::Sole
+            } else {
+                ConditionalDefinition::Decided
             };
             out.push((found.stmt, binding));
         }
@@ -173,6 +182,8 @@ struct Arm {
     dead: bool,
     /// Reached through a test on a value another file could replace.
     decided: bool,
+    /// Under an undecided test, or in a `try` that can leave it out.
+    may_not_run: bool,
     /// Under `if __name__ == "__main__":`, which an import does not run.
     main_only: bool,
 }
@@ -268,25 +279,37 @@ impl Conditions {
                         body.decided |= read;
                         orelse.decided |= read;
                     }
-                    None => body.main_only |= reads_name(&if_stmt.test),
+                    None => {
+                        body.main_only |= reads_name(&if_stmt.test);
+                        body.may_not_run = true;
+                        orelse.may_not_run = true;
+                    }
                 }
                 block(&if_stmt.body, body);
                 block(&if_stmt.orelse, orelse);
             }
             Stmt::Try(try_stmt) => {
-                block(&try_stmt.body, arm);
+                let skippable = Arm {
+                    may_not_run: true,
+                    ..arm
+                };
+                block(&try_stmt.body, skippable);
                 for ast::ExceptHandler::ExceptHandler(handler) in &try_stmt.handlers {
-                    block(&handler.body, arm);
+                    block(&handler.body, skippable);
                 }
-                block(&try_stmt.orelse, arm);
+                block(&try_stmt.orelse, skippable);
                 block(&try_stmt.finalbody, arm);
             }
             Stmt::TryStar(try_stmt) => {
-                block(&try_stmt.body, arm);
+                let skippable = Arm {
+                    may_not_run: true,
+                    ..arm
+                };
+                block(&try_stmt.body, skippable);
                 for ast::ExceptHandler::ExceptHandler(handler) in &try_stmt.handlers {
-                    block(&handler.body, arm);
+                    block(&handler.body, skippable);
                 }
-                block(&try_stmt.orelse, arm);
+                block(&try_stmt.orelse, skippable);
                 block(&try_stmt.finalbody, arm);
             }
             _ => {}
@@ -315,10 +338,56 @@ fn plain_sys(module: &[Stmt], facts: &ModuleBindingFacts) -> bool {
         && !facts.may_assign_attribute("version_info")
 }
 
+/// The name a definition of [`ConditionalDefinition::Sole`] binds at module
+/// level: the function's own, or its outermost class's.
+fn binding_name(owner: &super::PythonOwner) -> String {
+    let path = if owner.class_path.is_empty() {
+        &owner.qualified_name
+    } else {
+        &owner.class_path
+    };
+    path.split('.').next().unwrap_or_default().to_string()
+}
+
+/// The tests that fail when `owner`'s name is not defined, for an owner that
+/// may not be. `None` when the owner exists wherever its module does.
+pub(super) fn tests_that_need(
+    owner: &super::PythonOwner,
+    tests: &[super::PythonTest],
+) -> Option<Vec<super::PythonTest>> {
+    if owner.conditional != ConditionalDefinition::Sole {
+        return None;
+    }
+    let name = binding_name(owner);
+    Some(
+        tests
+            .iter()
+            .filter(|test| missing_name::fails_without(test, &name))
+            .cloned()
+            .collect(),
+    )
+}
+
+/// `owner` with no test graded against it, because the tests that would credit
+/// it pass without its name.
+pub(super) fn that_may_be_missing(owner: &super::PythonOwner) -> super::PythonOwner {
+    let mut missing = owner.clone();
+    missing.conditional = ConditionalDefinition::MayBeMissing {
+        name: binding_name(owner),
+    };
+    missing
+}
+
 /// Leaves an owner unable to pass evidence on: a definition that may not be
 /// the one that runs relates no test to anything it calls.
 pub(super) fn drop_call_edges(owner: &mut super::PythonOwner) {
     owner.same_class_callees.clear();
+    drop_calls_out_of_the_definition(owner);
+}
+
+/// Leaves only the calls between methods of one class. A test that allows for
+/// the definition being missing runs none of what it calls elsewhere.
+pub(super) fn drop_calls_out_of_the_definition(owner: &mut super::PythonOwner) {
     owner.module_callees.clear();
     owner.opaque_callees.clear();
     owner.route_scope_callees.clear();
@@ -347,12 +416,7 @@ pub(super) fn retain_workspace_certain(
             ConditionalDefinition::Decided => true,
             _ => continue,
         };
-        let binding = if owner.class_path.is_empty() {
-            &owner.qualified_name
-        } else {
-            &owner.class_path
-        };
-        let binding = binding.split('.').next().unwrap_or_default().to_string();
+        let binding = binding_name(owner);
         let flag_replaced = flag
             && (typing_shadowed
                 || foreign.may_rebind("TYPE_CHECKING", std::path::Path::new("typing.py"))

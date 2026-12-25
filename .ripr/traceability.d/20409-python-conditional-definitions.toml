@@ -9,7 +9,13 @@ tests = [
   "crates/ripr/src/analysis/language/python/conditional_defs/tests.rs::loops_with_blocks_and_nested_scopes_are_left_alone",
   "crates/ripr/src/analysis/language/python/conditional_defs/tests.rs::conditional_members_are_owners_and_unestablished_ones_call_nothing",
   "crates/ripr/src/analysis/language/python/conditional_defs/tests.rs::another_file_or_a_shadowed_typing_withdraws_a_conditional_definition",
+  "crates/ripr/src/analysis/language/python/conditional_defs/missing_name/tests.rs::a_test_with_no_way_around_the_name_needs_it",
+  "crates/ripr/src/analysis/language/python/conditional_defs/missing_name/tests.rs::a_test_that_may_step_past_the_name_does_not_need_it",
+  "crates/ripr/src/analysis/language/python/conditional_defs/missing_name/tests.rs::a_built_in_stands_in_for_a_missing_definition",
+  "crates/ripr/src/analysis/language/python/module_value_tests.rs::a_definition_that_may_be_missing_is_credited_only_by_a_test_that_needs_it",
 ]
+fixtures = ["fixtures/python_conditional_def_guarded_test"]
 code = [
+  "crates/ripr/src/analysis/language/python/conditional_defs/missing_name.rs",
   "crates/ripr/src/analysis/language/python/conditional_defs.rs",
 ]

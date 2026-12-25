@@ -1,0 +1,69 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/python_conditional_def_guarded_test/input
+config: <cwd>/fixtures/python_conditional_def_guarded_test/input/ripr.toml
+
+Summary: 1 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 1 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: python = 1
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+NOTE tool.py:6
+  id: probe:tool.py:python_preview:a5a64320
+
+Changed
+  after:          return path[:1]
+
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  python:tool.py::drive
+
+Language
+  language: python
+  status: preview
+  owner kind: function
+
+Static exposure
+  static_unknown (note, confidence 0.20)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach unknown: 1 related Python test(s) found for owner `drive`
+  - infection unknown: Analysis limit (syntax ripr does not model) prevents a safe Python infection claim
+  - propagation unknown: Analysis limit (syntax ripr does not model) prevents a safe Python propagation claim
+  - observation unknown: Strongest extracted Python oracle kind: `exact_value` (rank 5)
+  - discriminator unknown: Analysis limit (syntax ripr does not model) prevents a safe Python discriminator claim
+  - related test tests/test_tool.py:4 test_drive uses strong exact value oracle: assert tool.drive("C:/x") == "C:"
+
+Weakness
+  - Analysis limit (syntax ripr does not model): the changed line is in `drive`, and `drive` is defined only when its module-level `if` or `try` runs that far, and no test that would credit the edit is shown to fail when `drive` is missing, so ripr does not grade a test against this edit
+
+Stop reasons:
+  - ripr could not model this change well enough to classify it (static_probe_unknown)
+    Next: Add a test that calls the changed code and asserts an exact result.
+
+Static limitation
+  unsupported_syntax — The surrounding syntax is not yet supported by ripr's static model, so the reaching path is not resolvable.
+  Next: Move the changed logic into a plain function and test that function, or report the syntax in an issue so ripr can model it.
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_conditional_def_guarded_test/input --diff <cwd>/fixtures/python_conditional_def_guarded_test/diff.patch --mode fast probe:tool.py:python_preview:a5a64320
+  ripr context --root <cwd>/fixtures/python_conditional_def_guarded_test/input --diff <cwd>/fixtures/python_conditional_def_guarded_test/diff.patch --mode fast --at probe:tool.py:python_preview:a5a64320
+
+Note: ripr could not classify any of the 1 changed expression(s) in this diff well enough to
+  establish a static test path. Scope analyzed: 1 changed expression(s) and 1 statically linked
+  related test(s). This is not a coverage assessment. A test may already exercise these changes
+  through macros, helper-call chains, or integration tests that ripr's static model does not yet
+  trace; if none does, add co-located tests that observe the changed behavior.
+
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
