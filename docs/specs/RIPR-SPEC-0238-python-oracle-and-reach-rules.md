@@ -3325,8 +3325,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     would be `exposed`, ripr runs every call the related tests make on both
     versions. When it has read every call and each returns the same value both
     times, no assertion on a result can notice the edit. ripr then runs nearby
-    inputs, and when one returns two different values the finding is
-    `weakly_exposed` and asks for that input. When none does, as for `a * b` made
+    inputs (one argument changed, then two, and the number where the answer
+    changes, found by halving), and when one returns two different values the
+    finding is `weakly_exposed` and asks for that input. When none does, as for `a * b` made
     `b * a` or `sum(n)` made `sum(n, 0)`, the edit may change no result at all:
     there is nothing a test could notice, and the finding keeps its class (#17309).
     So `max(n, 0)` made `max(n, 1)` is not credited by
