@@ -7,9 +7,12 @@ tests = [
   "crates/ripr/tests/moved_expectation_20854.rs::a_name_that_leads_to_the_moved_value_does_not_confirm",
   "crates/ripr/tests/moved_expectation_20854.rs::an_expected_value_the_diff_leaves_alone_keeps_the_credit",
   "crates/ripr/tests/moved_expectation_20854.rs::a_moved_caller_that_observes_the_owner_keeps_the_credit",
+  "crates/ripr/tests/moved_expectation_20854.rs::a_line_inserted_into_the_expected_function_moves_it",
+  "crates/ripr/tests/moved_expectation_20854.rs::the_same_names_in_two_packages_are_read_apart",
   "crates/ripr/src/analysis/diff/moved_declarations/tests.rs::a_changed_declaration_moves_and_an_added_one_does_not",
   "crates/ripr/src/analysis/diff/moved_declarations/tests.rs::associated_items_aliases_and_trait_impls_move_by_type",
   "crates/ripr/src/analysis/diff/moved_declarations/tests.rs::a_reexport_moves_with_its_path",
+  "crates/ripr/src/analysis/diff/moved_declarations/tests.rs::a_line_inserted_into_or_taken_from_a_declaration_moves_it",
 ]
 code = [
   "crates/ripr/src/analysis/diff/moved_declarations.rs",

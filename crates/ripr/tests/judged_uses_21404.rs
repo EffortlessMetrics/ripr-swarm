@@ -72,6 +72,19 @@ fn classes(
         .collect())
 }
 
+const STR_SLUG: (&str, &str, &str) = (
+    "fn inner(s: &str) -> &str {\n    s\n}\npub fn slug(s: &str) -> &str {\n@\n}\n",
+    "    inner(s)",
+    "    inner(s.trim())",
+);
+
+/// `slug("a")` also reaches the changed line as `slug(" b")`.
+const RECURSIVE_SLUG: (&str, &str, &str) = (
+    "fn inner(s: &str) -> usize {\n    s.len()\n}\npub fn slug(s: &str) -> usize {\n    let more = if s == \"a\" { slug(\" b\") } else { 0 };\n@\n}\n",
+    "    more + inner(s)",
+    "    more + inner(s.trim())",
+);
+
 const SLUG: (&str, &str, &str) = (
     "fn inner(s: &str) -> usize {\n    s.len()\n}\npub fn slug(s: &str) -> usize {\n@\n}\n",
     "    inner(s)",
@@ -114,5 +127,40 @@ fn the_blind_assertion_alone_adds_none() -> Result<(), String> {
             "{body}: {found:?}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn a_method_that_checks_the_result_keeps_the_credit() -> Result<(), String> {
+    let blind = "assert_eq!(slug(\"a\"), \"a\");";
+    let checked = "let _checked = slug(\" a\").strip_prefix('a').unwrap();";
+    let found = classes(STR_SLUG, "", &format!("{checked}\n    {blind}"))?;
+    assert!(found.contains(&ExposureClass::Exposed), "{found:?}");
+    let read = "let got = slug(\"a\").strip_prefix('a').unwrap();\n    assert_eq!(got, \"\");";
+    for body in [blind, read] {
+        let found = classes(STR_SLUG, "", body)?;
+        assert!(
+            !found.contains(&ExposureClass::Exposed),
+            "{body}: {found:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_function_that_calls_itself_with_another_input_keeps_the_credit() -> Result<(), String> {
+    let found = classes(RECURSIVE_SLUG, "", "assert_eq!(slug(\"a\"), 2);")?;
+    assert!(found.contains(&ExposureClass::Exposed), "{found:?}");
+    Ok(())
+}
+
+#[test]
+fn an_input_bound_to_itself_is_not_followed_for_ever() -> Result<(), String> {
+    let found = classes(
+        SLUG,
+        "const input: &str = \"a\";",
+        "let input = &input;\n    assert_eq!(slug(input), 1);",
+    )?;
+    assert!(!found.is_empty());
     Ok(())
 }

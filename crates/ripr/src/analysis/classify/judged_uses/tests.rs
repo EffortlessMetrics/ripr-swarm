@@ -43,6 +43,7 @@ fn a_use_inside_a_judged_assertion_is_judged() {
         "assert_eq!(app::scale(0), 0); assert_eq!(scale(0), 0);",
         "let got = scale(0);\n    assert_eq!(got, 0);",
         "use app::scale;\n    let got = Some(app::scale(0));\n    let kept = got;\n    assert_eq!(kept, 0);",
+        "let got = scale(0).checked_sub(0).unwrap();\n    assert_eq!(got, 0);",
         "let b = Item { n: 0 };\n    let got = b.scale().abs();\n    assert_eq!(got, 0);",
         "// scale(4)\n    let label = \"scale(4) {scale}\";\n    assert_eq!(scale(0), 0);",
         "assert_eq!(other(1), 1);",
@@ -70,6 +71,9 @@ fn any_other_use_is_not() {
         "let run = || scale(4);",
         "log.push(scale(4));",
         "b.scale(4);",
+        "let _checked = scale(4).checked_sub(12).unwrap();",
+        "let got = scale(4);\n    let _checked = got.checked_sub(12).unwrap();",
+        "let _checked = scale(4).checked_sub(12).unwrap();\n    assert_eq!(_checked, 1);",
     ] {
         let statements = format!("{beside}\n    assert_eq!(scale(0), 0);");
         assert_eq!(every(&statements, false), Some(false), "{beside}");

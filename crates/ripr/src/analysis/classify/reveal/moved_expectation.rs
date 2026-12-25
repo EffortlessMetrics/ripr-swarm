@@ -43,8 +43,9 @@ struct Reader<'a> {
 /// The `use path as name` renames of one file, by name.
 type Renames = Arc<BTreeMap<String, String>>;
 
-/// The owner's name and the call asked about, with the steps left.
-type CallKey = (String, Mention, usize);
+/// The test's and the owner's files, which decide the constants in scope, the
+/// owner's name and the call asked about, with the steps left.
+type CallKey = (PathBuf, PathBuf, String, Mention, usize);
 
 /// The declarations one diff moves, with the answers a run already has.
 #[derive(Clone, Debug, Default)]
@@ -175,7 +176,13 @@ impl Reader<'_> {
             return moved;
         }
         if mention.called {
-            let key = (self.owner.name.clone(), mention.clone(), depth);
+            let key = (
+                self.test.file.clone(),
+                self.owner.file.clone(),
+                self.owner.name.clone(),
+                mention.clone(),
+                depth,
+            );
             if let Ok(known) = self.shared.calls.lock()
                 && let Some(answer) = known.get(&key)
             {

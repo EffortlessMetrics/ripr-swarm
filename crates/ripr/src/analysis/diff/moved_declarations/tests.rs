@@ -101,3 +101,50 @@ fn tests_name_nothing() {
     let inline = |text: &str| format!("#[cfg(test)]\nmod tests {{\n    {text}}}\n");
     assert!(moved("src/lib.rs", &inline(old), &inline(new)).is_empty());
 }
+
+/// A file that only adds, or only removes, lines `at` of `text`.
+fn one_sided(text: &str, at: &[usize], adds: bool) -> MovedDeclarations {
+    let changed: Vec<ChangedLine> = text
+        .lines()
+        .enumerate()
+        .filter(|(line, _)| at.contains(&(line + 1)))
+        .map(|(line, text)| ChangedLine {
+            line: line + 1,
+            new_side_line: line + 1,
+            text: text.to_string(),
+        })
+        .collect();
+    let rest: String = text
+        .lines()
+        .enumerate()
+        .filter(|(line, _)| !at.contains(&(line + 1)))
+        .map(|(_, text)| format!("{text}\n"))
+        .collect();
+    let (added_lines, removed_lines, new) = if adds {
+        (changed, Vec::new(), text.to_string())
+    } else {
+        (Vec::new(), changed, rest)
+    };
+    let file = ChangedFile {
+        path: "src/lib.rs".into(),
+        added_lines,
+        removed_lines,
+    };
+    MovedDeclarations::read([&file], |_| Some(new.clone()))
+}
+
+#[test]
+fn a_line_inserted_into_or_taken_from_a_declaration_moves_it() {
+    let text = "pub fn want() -> usize {\n    let mut n = 1;\n    n += 1;\n    n\n}\npub const NEW: u8 = 1;\n";
+    for adds in [true, false] {
+        let found = one_sided(text, &[3], adds);
+        assert!(found.item("want"), "adds {adds}");
+        assert!(!found.item("NEW"), "adds {adds}");
+        // A declaration on one side only is an addition or a removal.
+        assert!(one_sided(text, &[6], adds).is_empty(), "adds {adds}");
+        assert!(
+            one_sided(text, &[1, 2, 3, 4, 5, 6], adds).is_empty(),
+            "adds {adds}"
+        );
+    }
+}

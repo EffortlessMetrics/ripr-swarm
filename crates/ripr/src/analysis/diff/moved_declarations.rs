@@ -41,17 +41,17 @@ pub(crate) struct MovedDeclarations {
 }
 
 impl MovedDeclarations {
-    /// Read every file of `changed` that both adds and removes lines; `source`
-    /// answers a file's new text. A file with a side that does not parse
-    /// cleanly names nothing.
+    /// Read every file of `changed`, one that only adds or only removes lines
+    /// too: a line inserted into `want` moves `want`. `source` answers a file's
+    /// new text. A new file, or one with a side that does not parse cleanly,
+    /// names nothing.
     pub(crate) fn read<'a, S: AsRef<str>>(
         changed: impl IntoIterator<Item = &'a ChangedFile>,
         source: impl Fn(&std::path::Path) -> Option<S>,
     ) -> Self {
         let mut keys = BTreeSet::new();
         for file in changed {
-            if file.added_lines.is_empty()
-                || file.removed_lines.is_empty()
+            if file.added_lines.is_empty() && file.removed_lines.is_empty()
                 || file.path.extension().is_none_or(|kind| kind != "rs")
                 || crate::analysis::rust_index::is_test_file(&file.path)
             {
@@ -61,6 +61,7 @@ impl MovedDeclarations {
                 continue;
             };
             let Some((old_root, new_root)) = reconstruct_old_source(new.as_ref(), file)
+                .filter(|old| !old.trim().is_empty())
                 .and_then(|old| Some((clean_root(&old)?, clean_root(new.as_ref())?)))
             else {
                 continue;

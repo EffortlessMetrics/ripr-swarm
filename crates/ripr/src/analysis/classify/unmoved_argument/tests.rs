@@ -1,4 +1,4 @@
-use super::{CleanedArgument, Cleaning, cleaned_parameter};
+use super::{CleanedArgument, Cleaning, calls_itself, cleaned_parameter};
 
 fn change(signature: &str, old: &str, new: &str) -> Option<(bool, usize, Cleaning)> {
     cleaned_parameter(&format!("{signature} {{\n    {new}\n}}"), old, new)
@@ -93,7 +93,26 @@ fn only_an_argument_the_method_gives_back_is_left_alone() {
         ("", "assert_eq!(run(slug), \"a\")"),
         ("let w = wrap(\" a\");", "assert_eq!(slug(\"a\"), w)"),
         ("", "assert_eq!(other(\"a\"), \"a\")"),
+        // A local bound to itself has no literal to read.
+        ("let i = &i;", "assert_eq!(slug(i), \"a\")"),
+        ("let i = (&i).to_string();", "assert_eq!(slug(&i), \"a\")"),
+        ("let i = &j;\n    let j = &i;", "assert_eq!(slug(i), \"a\")"),
     ] {
         assert!(!leaves(statements, assertion), "{statements} {assertion}");
+    }
+}
+
+#[test]
+fn a_function_that_calls_itself_is_told_from_one_that_does_not() {
+    for (body, expected) in [
+        (
+            "fn slug(s: &str) -> usize { if s == \"a\" { return slug(\" a\"); } s.len() }",
+            true,
+        ),
+        ("fn slug(&self) -> usize { self.next.slug() }", true),
+        ("fn slug(s: &str) -> usize { slugs(s) }", false),
+        ("fn slug(s: &str) -> usize { s.len() } // slug(s)", false),
+    ] {
+        assert_eq!(calls_itself(body), expected, "{body}");
     }
 }

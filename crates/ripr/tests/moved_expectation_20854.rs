@@ -224,3 +224,101 @@ fn a_moved_caller_that_observes_the_owner_keeps_the_credit() -> Result<(), Strin
     );
     Ok(())
 }
+
+const HEADER: &str = "[package]\nversion = \"0.1.0\"\nedition = \"2024\"\n";
+const BOUNDARY_HUNK: &str = "@@ -2,1 +2,1 @@\n-    n > 10\n+    n >= 10\n";
+
+fn file_patch(path: &str, hunk: &str) -> String {
+    format!("diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n{hunk}")
+}
+
+#[test]
+fn a_line_inserted_into_the_expected_function_moves_it() -> Result<(), String> {
+    // `over` is lines 1 to 3 of one file, `want` stands in another whose diff
+    // only adds a line.
+    let want = "pub fn want() -> bool {\n    let mut on = false;\n    on |= true;\n    on\n}\n";
+    for (inserted, confirms) in [("    on |= true;", false), ("    // A note.", true)] {
+        let findings = TempRepo::create(&[
+            (
+                "Cargo.toml",
+                format!("{HEADER}name = \"app\"\n\n[workspace]\n"),
+            ),
+            (
+                "src/lib.rs",
+                format!("{OWNER_NEW}mod want;\npub use want::want;\n"),
+            ),
+            ("src/want.rs", want.replace("    on |= true;", inserted)),
+            ("tests/t.rs", test_body("assert_eq!(over(10), want());")),
+            (
+                "diff.patch",
+                file_patch("src/lib.rs", BOUNDARY_HUNK)
+                    + &file_patch("src/want.rs", &format!("@@ -2,0 +3,1 @@\n+{inserted}\n")),
+            ),
+        ])?
+        .findings()?;
+        let class = findings
+            .iter()
+            .find(|finding| {
+                finding.probe.family == ProbeFamily::Predicate
+                    && finding.probe.location.file.ends_with("lib.rs")
+            })
+            .map(|finding| finding.class.clone())
+            .ok_or("premise: the boundary has a finding")?;
+        assert_eq!(class == ExposureClass::Exposed, confirms, "{inserted}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_same_names_in_two_packages_are_read_apart() -> Result<(), String> {
+    // Both packages change their own `over` and expect their own `want()`.
+    // Only the first package's `LIMIT` leads to the constant the diff moves.
+    let package = |limit: &str| {
+        format!("{OWNER_NEW}pub fn want() -> bool {{ LIMIT }}\npub const LIMIT: bool = {limit};\n")
+    };
+    let test = |name: &str| {
+        format!("use {name}::*;\n\n#[test]\nfn t() {{\n    assert_eq!(over(10), want());\n}}\n")
+    };
+    let findings = TempRepo::create(&[
+        (
+            "Cargo.toml",
+            "[workspace]\nmembers = [\"crates/first\", \"crates/second\"]\nresolver = \"3\"\n".to_string(),
+        ),
+        ("crates/first/Cargo.toml", format!("{HEADER}name = \"first\"\n")),
+        (
+            "crates/first/src/lib.rs",
+            package("BASE") + "const BASE: bool = true;\n",
+        ),
+        ("crates/first/tests/t.rs", test("first")),
+        ("crates/second/Cargo.toml", format!("{HEADER}name = \"second\"\n")),
+        ("crates/second/src/lib.rs", package("true")),
+        ("crates/second/tests/t.rs", test("second")),
+        (
+            "diff.patch",
+            file_patch(
+                "crates/first/src/lib.rs",
+                &format!(
+                    "{BOUNDARY_HUNK}@@ -6,1 +6,1 @@\n-const BASE: bool = false;\n+const BASE: bool = true;\n"
+                ),
+            ) + &file_patch("crates/second/src/lib.rs", BOUNDARY_HUNK),
+        ),
+    ])?
+    .findings()?;
+    let class_in = |package: &str| {
+        findings
+            .iter()
+            .find(|finding| {
+                finding.probe.family == ProbeFamily::Predicate
+                    && finding
+                        .probe
+                        .location
+                        .file
+                        .ends_with(format!("crates/{package}/src/lib.rs"))
+            })
+            .map(|finding| finding.class.clone())
+            .ok_or_else(|| format!("premise: {package} has a boundary finding: {findings:?}"))
+    };
+    assert_ne!(class_in("first")?, ExposureClass::Exposed);
+    assert_eq!(class_in("second")?, ExposureClass::Exposed);
+    Ok(())
+}

@@ -427,7 +427,8 @@ and after. The expected side is followed from its names through a test `let`,
 a `use .. as` in the test file, a constant's initializer and a called
 function's body, up to four steps, to a production `const`, `static`, `fn`,
 `type`, re-export, macro, associated item or trait implementation whose text
-differs between the old and the new file. A declaration only one side has is
+differs between the old and the new file, through an inserted or deleted line
+too. A declaration only one side has is
 not a change of that name, and a file under `tests/` or a `#[cfg(test)]`
 module is not production. A literal, an unchanged item and the test's own
 constant keep the credit. When neither side names the owner, a side that moves
@@ -449,13 +450,15 @@ unmodified parameter (`trim`, `trim_start`, `trim_end`, the `to_` case methods o
 `abs`, added or dropped), an assertion that reads the owner only through calls
 whose literal argument the method gives back unchanged is capped the same way
 (#20444): `slug("a b")` returns the same with and without `.trim()`. A literal the
-method alters, an argument ripr cannot read and any other method keep today's
-reading.
+method alters, an argument ripr cannot read, any other method and an owner that
+calls itself, which may pass on another argument, keep today's reading.
 
 The caps of #20854 and #20444 apply only when every use of the owner in the test, and of each other free function or local the assertion
 compares, is inside an assertion they cap. A result bound to a local that
-only such assertions read counts as inside, and so does a statement call of an
-owner that returns nothing. Any other use, such as a helper call, an `if`, a loop,
+only such assertions read counts as inside. When a method gives the local its
+value (`let v = slug(" a").strip_prefix('a').unwrap();`), one of them must read
+the local, because the method may be the test's own check. Inside is
+also a statement call of an owner that returns nothing. Any other use, such as a helper call, an `if`, a loop,
 a discarded call that may overflow or a printed value, keeps today's reading,
 because the test may notice the change there.
 

@@ -27,6 +27,9 @@ enum Use {
     Judged,
     /// Into the local this pattern binds.
     Bound(String),
+    /// Into that local through a method (`slug(" a").strip_prefix('a').unwrap()`)
+    /// that may itself check the value.
+    Checked(String),
     Elsewhere,
 }
 
@@ -72,23 +75,40 @@ fn every_use_in(
     let block = function.body()?.syntax().clone();
     let mut names = vec![owner.trim_start_matches("r#").to_string()];
     for name in compared_names(assertion).unwrap_or_default() {
-        if !names.contains(&name) {
-            names.push(name);
-        }
+        add_name(&mut names, name);
     }
+    let mut checked = Vec::new();
     let mut next = 0;
     while let Some(name) = names.get(next).cloned() {
         for token in mentions(&block, &name) {
             match use_at(&token, &block, next == 0 && returns_nothing, judged) {
                 Use::Judged => {}
-                Use::Bound(local) if names.contains(&local) => {}
-                Use::Bound(local) => names.push(local),
+                Use::Bound(local) => add_name(&mut names, local),
+                Use::Checked(local) => {
+                    checked.push(local.clone());
+                    add_name(&mut names, local);
+                }
                 Use::Elsewhere => return Some(false),
             }
         }
         next += 1;
     }
-    Some(true)
+    // A judged assertion that reads the local answers for the method too.
+    // With no such reader the method may be the test's own check.
+    Some(checked.iter().all(|local| {
+        mentions(&block, local).iter().any(|token| {
+            token
+                .parent_ancestors()
+                .find_map(ast::MacroCall::cast)
+                .is_some_and(|call| judged(&call.syntax().text().to_string()))
+        })
+    }))
+}
+
+fn add_name(names: &mut Vec<String>, name: String) {
+    if !names.contains(&name) {
+        names.push(name);
+    }
 }
 
 /// The free functions `assertion` calls and the locals it compares whole.
@@ -178,6 +198,7 @@ fn use_at(
         return Use::Judged;
     }
     let mut passed = false;
+    let mut through_method = false;
     for (child, node) in nodes.iter().zip(nodes.iter().skip(1)) {
         if let Some(statement) = ast::LetStmt::cast(node.clone()) {
             let Some(ast::Pat::IdentPat(pattern)) = statement.pat() else {
@@ -189,7 +210,12 @@ fn use_at(
             }
             return match pattern.name() {
                 Some(bound) if statement.let_else().is_none() => {
-                    Use::Bound(bound.text().trim_start_matches("r#").to_string())
+                    let local = bound.text().trim_start_matches("r#").to_string();
+                    if through_method {
+                        Use::Checked(local)
+                    } else {
+                        Use::Bound(local)
+                    }
                 }
                 _ => Use::Elsewhere,
             };
@@ -205,6 +231,9 @@ fn use_at(
             return Use::Elsewhere;
         }
         passed |= is_call(child);
+        through_method |= ast::MethodCallExpr::cast(node.clone())
+            .and_then(|call| call.receiver())
+            .is_some_and(|receiver| receiver.syntax() == child);
     }
     Use::Elsewhere
 }

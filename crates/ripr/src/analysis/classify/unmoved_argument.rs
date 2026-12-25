@@ -49,11 +49,19 @@ pub(in crate::analysis) struct CleanedArgument {
     cleaning: Cleaning,
 }
 
+/// How many bindings, references and conversions lead from an argument to its
+/// literal. `let input = &input;` would otherwise be followed for ever.
+const DEPTH: usize = 8;
+
 impl CleanedArgument {
     pub(in crate::analysis) fn of(context: &ProbeContext<'_>) -> Option<Self> {
         let (old, owner) = context.owner_sole_change.as_deref().zip(context.owner_fn)?;
         let at = context.probe.location.line.checked_sub(owner.start_line)?;
         let new = owner.body.lines().nth(at)?;
+        // A clean argument may still reach the changed line as another one.
+        if calls_itself(&owner.body) {
+            return None;
+        }
         let (has_receiver, position, cleaning) = cleaned_parameter(&owner.body, old, new)?;
         Some(Self {
             owner: owner.name.trim_start_matches("r#").to_string(),
@@ -157,7 +165,7 @@ impl CleanedArgument {
                 continue;
             };
             let argument = arguments.args().nth(self.position)?;
-            if !self.is_clean(body, &argument) {
+            if !self.is_clean(body, &argument, DEPTH) {
                 return None;
             }
             calls += 1;
@@ -165,18 +173,21 @@ impl CleanedArgument {
         Some(calls)
     }
 
-    fn is_clean(&self, body: &SyntaxNode, argument: &ast::Expr) -> bool {
+    fn is_clean(&self, body: &SyntaxNode, argument: &ast::Expr, depth: usize) -> bool {
+        let Some(depth) = depth.checked_sub(1) else {
+            return false;
+        };
         match argument {
             ast::Expr::ParenExpr(inner) => inner
                 .expr()
-                .is_some_and(|inner| self.is_clean(body, &inner)),
+                .is_some_and(|inner| self.is_clean(body, &inner, depth)),
             ast::Expr::RefExpr(inner) if inner.mut_token().is_none() => inner
                 .expr()
-                .is_some_and(|inner| self.is_clean(body, &inner)),
+                .is_some_and(|inner| self.is_clean(body, &inner, depth)),
             ast::Expr::PathExpr(_) => local(argument)
                 .and_then(|name| initializer(body, &name))
                 .is_some_and(|value| {
-                    !matches!(value, ast::Expr::PathExpr(_)) && self.is_clean(body, &value)
+                    !matches!(value, ast::Expr::PathExpr(_)) && self.is_clean(body, &value, depth)
                 }),
             ast::Expr::MethodCallExpr(call) => {
                 call.name_ref()
@@ -186,7 +197,7 @@ impl CleanedArgument {
                         .is_some_and(|list| list.args().next().is_none())
                     && call
                         .receiver()
-                        .is_some_and(|receiver| self.is_clean(body, &receiver))
+                        .is_some_and(|receiver| self.is_clean(body, &receiver, depth))
             }
             ast::Expr::CallExpr(call) => {
                 call.expr()
@@ -194,7 +205,7 @@ impl CleanedArgument {
                     && call
                         .arg_list()
                         .and_then(|list| list.args().next())
-                        .is_some_and(|inner| self.is_clean(body, &inner))
+                        .is_some_and(|inner| self.is_clean(body, &inner, depth))
             }
             ast::Expr::Literal(literal) => match literal.kind() {
                 ast::LiteralKind::String(text) => text
@@ -279,6 +290,34 @@ fn receiver_name(text: &str) -> Option<String> {
     letters
         .all(|ch| ch.is_alphanumeric() || ch == '_')
         .then(|| name.to_string())
+}
+
+/// Whether the function in `body` holds a call of its own name.
+fn calls_itself(body: &str) -> bool {
+    let read = || {
+        let parse = parse_clean_source_file_memoized(body)?;
+        let function = parse
+            .tree()
+            .syntax()
+            .descendants()
+            .find_map(ast::Fn::cast)?;
+        let own = function.name()?;
+        let is_own = |name: ast::NameRef| {
+            name.text().trim_start_matches("r#") == own.text().trim_start_matches("r#")
+        };
+        Some(function.syntax().descendants().any(|node| {
+            if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
+                return call.name_ref().is_some_and(is_own);
+            }
+            ast::CallExpr::cast(node)
+                .and_then(|call| match call.expr()? {
+                    ast::Expr::PathExpr(callee) => callee.path()?.segment()?.name_ref(),
+                    _ => None,
+                })
+                .is_some_and(is_own)
+        }))
+    };
+    read().unwrap_or(true)
 }
 
 /// Where a call passes the parameter `name`, when nothing else in the function
