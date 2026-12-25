@@ -3491,6 +3491,45 @@ fn unreached_no_path_agent_and_human_surfaces_keep_the_co_located_test_route() {
     assert!(!note.contains("tracing limitation"), "{note}");
 }
 
+/// #20570: a finding the producer refused to report as a gap names the existing
+/// assertion to check first. Both agent `stop=` lines carry that step instead
+/// of the co-located-test route, which had an agent write a second test. The
+/// typed stop reason decides, never the wording.
+#[test]
+fn unreported_gap_agent_stops_carry_the_producers_check_first_step() {
+    let step = "ripr could not read whether the assertions in `encodes` run as the standard `assert_eq!`, so it does not report a gap. Check that one of them compares the changed value; add a test only if none does.";
+    let mut withheld = trace_limited_infection_unknown("probe:withheld", 7);
+    withheld.class = ExposureClass::StaticUnknown;
+    withheld.static_limit_kind = Some(StaticLimitKind::RustAssertionContextUnresolved);
+    withheld.recommended_next_step = Some(step.to_string());
+    withheld.stop_reasons = vec![crate::domain::StopReason::GapEvidenceUnresolved];
+    let stops = |finding: &Finding| -> Vec<String> {
+        [rendered(&output(vec![finding.clone()])), explained(finding)]
+            .iter()
+            .map(|text| {
+                text.lines()
+                    .find(|line| line.starts_with("stop="))
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect()
+    };
+    let expected = format!(
+        "stop={}; static advisory, not runtime proof",
+        step.trim_end_matches('.')
+    );
+    assert_eq!(stops(&withheld), vec![expected.clone(), expected]);
+
+    let mut control = withheld.clone();
+    control.stop_reasons.clear();
+    for stop in stops(&control) {
+        assert!(
+            stop.contains("the documented route is a co-located test"),
+            "{stop}"
+        );
+    }
+}
+
 /// #18998: when the producer names a direct test that ripr can read, the Note
 /// keeps the test route. Saying tests cannot close the limit would contradict
 /// the finding's own next step.

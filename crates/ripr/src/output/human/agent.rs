@@ -1793,13 +1793,29 @@ fn gap_row(
 /// The agent `stop=` line for a static limit whose producer named the
 /// unresolved edge: the shared human-surface action from
 /// [`crate::output::next_step::analyzer_limitation_guidance`], collapsed to
-/// one field (#17221). `None` keeps the generic co-located-test route.
+/// one field (#17221). A finding the producer refused to report as a gap
+/// (`gap_evidence_unresolved`) carries its own next step, which names the
+/// assertion to check first (#20570). `None` keeps the generic
+/// co-located-test route.
 fn unresolved_edge_stop(finding: &Finding) -> Option<String> {
-    let guidance = crate::output::next_step::analyzer_limitation_guidance(finding)?;
+    let guidance = crate::output::next_step::analyzer_limitation_guidance(finding)
+        .or_else(|| unreported_gap_step(finding))?;
     Some(format!(
         "stop={}; static advisory, not runtime proof",
         field(guidance.trim_end_matches('.'))
     ))
+}
+
+/// The producer's next step for a current finding it did not report as a gap
+/// because it could not follow an existing test's check.
+fn unreported_gap_step(finding: &Finding) -> Option<String> {
+    (finding.is_candidate_actionable()
+        && finding.class != ExposureClass::Exposed
+        && finding
+            .stop_reasons
+            .contains(&crate::domain::StopReason::GapEvidenceUnresolved))
+    .then(|| crate::output::next_step::reconcile_next_step(finding))
+    .filter(|step| !step.trim().is_empty())
 }
 
 /// One line, `|`-safe: whitespace collapses and the field separator is
