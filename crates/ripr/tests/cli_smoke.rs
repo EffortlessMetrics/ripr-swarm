@@ -223,8 +223,6 @@ mod receipt_recovery_root;
 #[cfg(unix)]
 #[path = "cli_smoke/receipt_write_containment.rs"]
 mod receipt_write_containment;
-#[path = "cli_smoke/repo_growth_work.rs"]
-mod repo_growth_work;
 #[path = "cli_smoke/related_test_count.rs"]
 mod related_test_count;
 #[cfg(feature = "lang-typescript")]
@@ -236,6 +234,8 @@ mod related_test_miss;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/repair_orderfile.rs"]
 mod repair_orderfile;
+#[path = "cli_smoke/repo_growth_work.rs"]
+mod repo_growth_work;
 #[cfg(all(unix, feature = "lang-rust"))]
 #[path = "cli_smoke/requested_scope_complete.rs"]
 mod requested_scope_complete;
