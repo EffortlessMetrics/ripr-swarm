@@ -414,6 +414,7 @@ mod plain_case_bases;
 mod positional_only_marker;
 mod probe_shape;
 mod property_read;
+mod raised_local;
 mod reexports;
 mod related_tests;
 mod replaced_checks;
@@ -3186,6 +3187,8 @@ mod handler_entry_tests;
 mod integer_expression_tests;
 #[cfg(test)]
 mod loop_entry_tests;
+#[cfg(test)]
+mod negated_guard_tests;
 #[cfg(test)]
 mod str_affix_guard_tests;
 
