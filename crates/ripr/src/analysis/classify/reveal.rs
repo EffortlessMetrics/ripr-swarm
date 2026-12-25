@@ -7229,6 +7229,8 @@ mod tuple_operand_read;
 
 mod owner_independent_operands;
 
+mod result_side_owner;
+
 /// True when an equality assertion compares one stable value read with a copy
 /// of itself (#13037): both operands are the same place (a binding with
 /// optional field or tuple-index projections, `b.0`, `cfg.limits.max`), each
@@ -8532,9 +8534,25 @@ fn assertion_matches_probe_detail_with_literals(
         );
     }
     let family_match = oracle_matches_family(family, assertion);
+    // #21130: a result-side check of a bare owner call observes the side a
+    // changed guard predicate decides (RIPR-SPEC-0227), at the weak
+    // strength its kind carries, whatever the literal and however many
+    // other assertions the test holds.
+    let owner_result_side = matches!(family, ProbeFamily::Predicate)
+        && matches!(
+            assertion.kind,
+            OracleKind::BroadError | OracleKind::SmokeOnly
+        )
+        && !import_defeats_owner
+        && !cross_package_defeats_owner
+        && !owner_shadowed
+        && owner_callee.is_some_and(|owner| {
+            result_side_owner::observes_owner_result_side(&assertion.text, owner)
+        });
     let matched = token_match
         || effect_literal_match
         || family_match
+        || owner_result_side
         || producer_owned_result
         || owner_return_pinned
         || assertion_count == 1;

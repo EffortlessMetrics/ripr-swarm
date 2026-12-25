@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: `assert!(check(10).is_err())` and `assert!(check(9).is_ok())` on both sides of a guard such as `n >= 10` now read `exposed`, as they already did for `n >= 100`. A result-side assertion on the changed function's own call now observes the guard at weak strength whatever the literal, a second `is_ok()` no longer drops the reading to "not noticed", and an exact assertion elsewhere in the test no longer cancels the both-sides credit (#21130).
