@@ -901,7 +901,10 @@ start artifacts remain byte-identical, and refusal envelopes remain unchanged.
 Production-path nonempty fixtures with max-seams 1 cover 1,000 contiguous and
 isolated lines plus multiple files, semantic expansion and final-byte counts.
 Literal unit controls cover Unicode/path punctuation and integer boundaries.
-Shared schema controls reject mixed, missing and unknown profiles and malformed
-pairs; deliberate dropped/merged-range controls challenge the semantic oracle.
+The schema requires exactly two nonnegative integers per pair and rejects
+mixed, missing and unknown profiles. The producer emits pairs with `start <= end`.
+The CLI test checks endpoint order within each pair and preserves overlap
+between pairs during expansion. Dropped or incorrectly merged ranges fail the
+full-document comparison.
 No truncation, token dependency, runtime authority change, universal byte/token
 savings, provider cost, or complete journey improvement is claimed.
