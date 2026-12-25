@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+  "crates/ripr/src/analysis/language/typescript/infection_shape.rs",
+  "crates/ripr/src/analysis/language/typescript/returned_value_witness.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/returned_expression_tests.rs::an_identity_operand_needs_a_numeric_difference_to_earn_credit",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_expression_tests.rs::identity_operands_refuse_coercion_and_respect_negative_zero",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_expression_tests.rs::numeric_identity_needs_a_whole_call_without_global_folds",
+]

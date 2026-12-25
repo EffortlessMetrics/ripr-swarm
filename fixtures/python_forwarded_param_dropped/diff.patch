@@ -1,0 +1,9 @@
+diff --git a/src/lib.py b/src/lib.py
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -7,4 +7,4 @@ def loads(text, parse_float=float):
+ 
+ def load(fp, parse_float=float):
+     text = fp.read()
+-    return loads(text, parse_float=parse_float)
++    return loads(text)

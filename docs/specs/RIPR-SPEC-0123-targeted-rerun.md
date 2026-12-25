@@ -271,7 +271,7 @@ a whole-workspace classification whose test evidence is stale.
 
 ### Stored payload integrity
 
-File-fact, full/compact classified, classified-shard and corpus-fingerprint
+File-fact, full classified, classified-shard and corpus-fingerprint
 entries require a matching domain-separated SHA-256 digest of their unsigned
 typed serialized body, including every served completeness/provenance field.
 Matching current entries with missing or invalid digests are corruption;
@@ -280,7 +280,7 @@ corruption. Previous unsigned generations cold-recompute. Invalid file facts
 must not contribute known-file inventory; an invalid shard rejects the whole
 set, and corrupt monolithic entries must not select a sharded substitute.
 
-Full and compact classified-cache loads check for cancellation after reads,
+Full classified-cache loads check for cancellation after reads,
 decodes, and digest verification, before using the phase result. This includes
 a digest failure that would otherwise report corruption. Checkpoints also run
 between shards and before admitting a hit. A cancelled lookup propagates the
