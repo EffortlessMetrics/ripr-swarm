@@ -1694,7 +1694,10 @@ fn oracle_for_call(
             OracleStrength::Strong,
             oracle_shape_for_call_arguments(call, PythonOracleShape::FieldAssertion),
         )),
-        "assertIn" | "assertRegex" => Some((
+        // #17435: `assertNotIn` is the same weak membership check as a bare
+        // `assert x not in y`, which is already graded; leaving it out made
+        // its test read as having no assertion at all.
+        "assertIn" | "assertNotIn" | "assertRegex" => Some((
             OracleKind::RelationalCheck,
             OracleStrength::Weak,
             oracle_shape_for_call_arguments(call, PythonOracleShape::FieldAssertion),

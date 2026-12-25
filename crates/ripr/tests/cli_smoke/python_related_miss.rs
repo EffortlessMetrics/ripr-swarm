@@ -418,7 +418,9 @@ fn python_membership_check_on_the_owner_result_withholds_the_repair_card() -> Re
     };
     for assertion in [
         "self.assertIn(typedkey(1), cache)",
+        "self.assertNotIn(typedkey(2), cache)",
         "assert typedkey(1) in cache",
+        "assert typedkey(2) not in cache",
     ] {
         let (finding, human) = run_case(&tests(assertion, ""), "weakly_exposed")?;
         assert!(withheld(&finding), "{assertion}: {finding}");
