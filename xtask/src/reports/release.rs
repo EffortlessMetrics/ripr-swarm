@@ -4073,7 +4073,25 @@ pub(crate) fn command_details(result: &CommandResult) -> Vec<String> {
     });
     push_trimmed_detail(&mut details, "stdout", &result.stdout);
     push_trimmed_detail(&mut details, "stderr", &result.stderr);
+    if !result.success {
+        push_last_stderr_line(&mut details, &result.stderr);
+    }
     details
+}
+
+/// A failed `cargo xtask` command opens stderr with Cargo's build output and
+/// ends it with the reason, so the first line alone never says what failed.
+fn push_last_stderr_line(details: &mut Vec<String>, stderr: &str) {
+    let mut lines = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let first = lines.next();
+    if let Some(last) = lines.next_back()
+        && first != Some(last)
+    {
+        details.push(format!("stderr (last line): {last}"));
+    }
 }
 
 fn push_trimmed_detail(details: &mut Vec<String>, label: &str, text: &str) {
@@ -4277,9 +4295,9 @@ mod tests {
     use super::{
         CommandResult, EditorVersion, FIRST_PR_HELP_NEEDLES, FIRST_SCREEN_NEEDLES, PackageVersion,
         RELEASE_LOOP_NEEDLES, ReleaseReadinessCheck, ReleaseReadinessReport,
-        changelog_has_release_heading, check_install_provenance, create_external_doctor_fixture,
-        extension_version_check_from, extract_packaged_crate, file_url_path,
-        init_generator_self_pin_problems, init_pin_version_check_from,
+        changelog_has_release_heading, check_install_provenance, command_details,
+        create_external_doctor_fixture, extension_version_check_from, extract_packaged_crate,
+        file_url_path, init_generator_self_pin_problems, init_pin_version_check_from,
         latency_parity_contradiction, latency_readiness_from, latest_released_version_in,
         missing_required_needles, package_version, packaged_archive_commit,
         parse_release_readiness_args, read_crate_version, readiness_check, records_ripr_bin,
@@ -5042,6 +5060,36 @@ mod tests {
             return Err("invalid expected package commit was accepted".to_string());
         }
         Ok(())
+    }
+
+    /// The readiness report is what an operator reads when a gate fails, so a
+    /// failed nested `cargo xtask` command must carry its closing reason and
+    /// not only Cargo's opening build line.
+    #[test]
+    fn failed_command_details_carry_the_closing_stderr_line() {
+        let result = |success: bool, stderr: &str| CommandResult {
+            status: Some(i32::from(!success)),
+            success,
+            stdout: String::new(),
+            stderr: stderr.to_string(),
+        };
+        let built = "Finished `dev` profile\n     Running `xtask`\nxtask: clone failed\n\n";
+        assert_eq!(
+            command_details(&result(false, built)),
+            [
+                "exit code: 1",
+                "stderr: Finished `dev` profile",
+                "stderr (last line): xtask: clone failed",
+            ]
+        );
+        assert_eq!(
+            command_details(&result(true, built)),
+            ["exit code: 0", "stderr: Finished `dev` profile"]
+        );
+        for repeated in ["xtask: clone failed\n", "same\nmiddle\nsame\n"] {
+            assert_eq!(command_details(&result(false, repeated)).len(), 2);
+        }
+        assert_eq!(command_details(&result(false, "")), ["exit code: 1"]);
     }
 
     #[test]
