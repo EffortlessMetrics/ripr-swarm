@@ -1561,3 +1561,148 @@ fn generated_hunk() -> impl proptest::prelude::Strategy<Value = String> {
         hunk
     })
 }
+
+/// #15268: a path edited before and after a commit boundary has no single
+/// coordinate space and is dropped. Text that only starts like a boundary
+/// must not drop the file's changes.
+#[test]
+fn only_a_real_commit_line_splits_a_file_into_two_versions() {
+    let section = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-old\n+new\n";
+    let sha1 = "d218730df2a5e1b323f294571b25575a6afbfe86";
+    let sha256 = format!("{sha1}{}", &sha1[..24]);
+    let not_hex = "z".repeat(40);
+    for (between, kept) in [
+        (format!("commit {sha1}"), false),
+        (format!("commit {sha256} (HEAD -> main)"), false),
+        (format!("From {sha1} Mon Sep 17 00:00:00 2001"), false),
+        ("commit d218730".to_string(), true),
+        (format!("commit {not_hex}"), true),
+        (format!("From {sha1} "), true),
+        ("From d218730 Mon Sep 17".to_string(), true),
+        (format!("From {not_hex} Mon Sep 17"), true),
+    ] {
+        let parsed = parse_unified_diff_with_metadata(&format!("{section}{between}\n{section}"));
+        assert_eq!(parsed.changed_files.len(), usize::from(kept), "{between}");
+    }
+}
+
+/// Two abbreviations of one blob id are the same version of the file,
+/// whichever section spells it longer.
+#[test]
+fn a_shorter_blob_abbreviation_is_not_another_version() {
+    let section = |old: &str| {
+        format!(
+            "diff --git a/src/lib.rs b/src/lib.rs\nindex {old}..2222222 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-old\n+new\n"
+        )
+    };
+    for (first, second, kept) in [
+        ("1111111aaa", "1111111", 1),
+        ("1111111", "1111111aaa", 1),
+        ("1111111", "3333333", 0),
+    ] {
+        let parsed =
+            parse_unified_diff_with_metadata(&format!("{}{}", section(first), section(second)));
+        assert_eq!(parsed.changed_files.len(), kept, "{first} then {second}");
+    }
+}
+
+#[test]
+fn rename_counts_need_a_valid_similarity_line_and_count_once() {
+    let rename = |similarity: &str, tail: &str| {
+        format!(
+            "diff --git a/src/old.rs b/src/new.rs\n{similarity}rename from src/old.rs\nrename to src/new.rs\n{tail}"
+        )
+    };
+    for (similarity, tail, count) in [
+        ("similarity index 90%\n", "", 1),
+        ("similarity index 90%\n", "rename to src/new.rs\n", 1),
+        ("similarity index 101%\n", "", 0),
+        ("", "", 0),
+    ] {
+        let parsed = parse_unified_diff_with_metadata(&rename(similarity, tail));
+        assert_eq!(parsed.renamed_file_count, count, "{similarity:?} {tail:?}");
+        assert_eq!(parsed.pure_rename_file_count, 0, "{similarity:?} {tail:?}");
+    }
+}
+
+#[test]
+fn unheadered_gitlinks_need_two_full_commit_lines_and_count_once() {
+    let sha = "d218730df2a5e1b323f294571b25575a6afbfe86";
+    let not_hex = "z".repeat(40);
+    let pair = format!("-Subproject commit {sha}\n+Subproject commit {sha}-dirty\n");
+    for (body, count) in [
+        (pair.clone(), 1),
+        (format!("{pair}{pair}"), 1),
+        (format!("-Subproject commit {sha}\n+gone\n"), 0),
+        (
+            "-Subproject commit d218730\n+Subproject commit e218730\n".to_string(),
+            0,
+        ),
+        (
+            format!("-Subproject commit {not_hex}\n+Subproject commit {not_hex}\n"),
+            0,
+        ),
+    ] {
+        let lines = body.lines().count() / 2;
+        let parsed = parse_unified_diff_with_metadata(&format!(
+            "diff --git a/vendor/dep b/vendor/dep\n--- a/vendor/dep\n+++ b/vendor/dep\n@@ -1,{lines} +1,{lines} @@\n{body}"
+        ));
+        assert_eq!(parsed.submodule_file_count, count, "{body}");
+    }
+}
+
+/// A refused new path is not `/dev/null`: the section must not read as a
+/// deletion of the old file.
+#[test]
+fn a_refused_new_path_is_not_a_deletion() {
+    let parsed = parse_unified_diff_with_metadata(
+        "--- a/src/lib.rs\n+++ b/../outside.rs\n@@ -1 +1 @@\n-old\n+new\n",
+    );
+    assert!(parsed.changed_files.is_empty());
+    assert_eq!(parsed.deleted_file_count, 0);
+    assert!(parsed.deleted_paths.is_empty());
+}
+
+#[test]
+fn a_deleted_regular_file_is_not_a_symlink() {
+    let deletion = |mode: &str| {
+        format!(
+            "diff --git a/src/old.rs b/src/old.rs\ndeleted file mode {mode}\n--- a/src/old.rs\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n"
+        )
+    };
+    for (mode, symlinks) in [("100644", 0), ("120000", 1)] {
+        let parsed = parse_unified_diff_with_metadata(&deletion(mode));
+        assert_eq!(parsed.deleted_file_count, 1, "{mode}");
+        assert_eq!(parsed.symlink_file_count, symlinks, "{mode}");
+    }
+}
+
+/// Every spelling git uses for a file section opens a new one.
+#[test]
+fn combined_diff_headers_open_their_own_section() {
+    let edit = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1 +1 @@\n-old\n+new\n";
+    for header in [
+        "diff --git a/src/b.rs b/src/b.rs",
+        "diff --cc src/b.rs",
+        "diff --combined src/b.rs",
+    ] {
+        let parsed = parse_unified_diff_with_metadata(&format!("{edit}{header}\n"));
+        assert_eq!(parsed.non_deletion_section_count, 2, "{header}");
+        assert_eq!(parsed.changed_files.len(), 1, "{header}");
+    }
+}
+
+/// Conflict markers may carry no label, and only a closing marker on the side
+/// that opened the region ends it.
+#[test]
+fn a_conflict_region_ends_at_its_own_sides_marker() {
+    let parsed = parse_unified_diff_with_metadata(
+        "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,1 +1,5 @@\n+<<<<<<<\n->>>>>>>\n+inside();\n+=======\n+>>>>>>>\n+after();\n",
+    );
+    let added: Vec<_> = parsed.changed_files[0]
+        .added_lines
+        .iter()
+        .map(|line| (line.line, line.text.as_str()))
+        .collect();
+    assert_eq!(added, [(5, "after();")]);
+}
