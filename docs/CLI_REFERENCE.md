@@ -816,15 +816,17 @@ LSP/MCP surfaces.
 
 Refusal contract: a typed verify refusal — drifted analysis inputs
 (`analysis input identities differ`) or no repository movement between the
-artifacts — names the cause on stderr, exits `3`, and leaves stdout empty
-. Other rejections (unreadable or invalid artifacts, lineage
-or metadata mismatches) exit `2`.
+artifacts — names the cause on stderr, exits `3`, and leaves stdout empty.
+Other rejections (unreadable or invalid artifacts, lineage or metadata
+mismatches) exit `2`.
 
 Movement vocabulary: the JSON output uses two related fields:
   - `change` (per-item): improved | changed | regressed | unchanged | new | resolved
-  - `gap_movement` (per-item): closed | persisted | new
-Precedence: `change: improved` means the grip class moved up; `gap_movement: closed`
-means the gap disappeared entirely. A gap can persist even when grip improves.
+  - `gap_movement` (per-item): closed | opened | improved | regressed |
+    changed | unchanged
+Precedence: `change: improved` means the grip class moved up; `gap_movement:
+closed` means the item no longer needs attention. A gap can stay open
+(`gap_movement: improved`) even when grip improves.
 
 The stdout document is the artifact `ripr agent receipt --verify-json` reads;
 save it in the verify loop, for example:
@@ -1571,7 +1573,7 @@ Common options:
   --committed       Compare committed history only (base...HEAD).
   --format FORMAT   human (default); human-full lists every finding with
                     drill-in commands; json (or --json) for scripts and CI;
-                    json-compact keeps the same JSON with less whitespace;
+                    json-terse has the same findings, much shorter, for agents;
                     agent gives compact triage; github/sarif for annotations.
   --mode MODE       instant, draft (default), fast (same as draft), deep, or
                     ready: how much is indexed (never changes a class).
@@ -1687,10 +1689,10 @@ Options:
                            every finding with drill-in commands -> human-full;
                            machine consumer (jq, CI scripts) -> json (--json);
                            same document with less whitespace for a machine
-                           or coding agent -> json-compact;
-                           same findings with repeated evidence prose coded
-                           against a document-head legend -> json-terse;
-                           compact report for a coding agent -> agent;
+                           -> json-compact;
+                           same findings, shorter and without the ripr
+                           repair command, for a coding agent -> json-terse;
+                           shortest report for a coding agent -> agent;
                            one sorted path:line:col gap line per actionable
                            finding, nothing for exposed -> missed-txt;
                            file annotations in Actions logs -> github; code
@@ -2008,7 +2010,9 @@ Validate the repository's ripr.toml without running workspace probes.
 Usage: ripr config validate [--root PATH]
 
 Options:
-  --root PATH  Starting root for ancestor config discovery. Defaults to `.`.
+  --root PATH  Workspace root. Defaults to the current directory, then walks up
+               to the enclosing workspace or package, or the git top level,
+               as `ripr check` does; `--root .` pins this directory.
 
 The command uses the same ancestor-aware loader as analysis and fails with the
 path-qualified parser or policy error. Unknown keys and wrong-typed values

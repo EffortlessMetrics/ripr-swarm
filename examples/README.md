@@ -38,8 +38,8 @@ The results are static evidence about what the tests assert. `ripr` does not
 run the tests or any mutant, so `exposed` means a test appears to check the
 changed behavior exactly, not that a mutation run was performed.
 
-`crates/ripr/tests/starter_examples.rs` runs the commands below on every
-example and checks the finding before and after, so these pages stay true.
+`crates/ripr/tests/starter_examples.rs` runs each example's `ripr check`
+command and checks the finding before and after, so these pages stay true.
 
 To use the library API instead of the CLI, see the Rust examples in
 [`crates/ripr/examples`](../crates/ripr/examples).

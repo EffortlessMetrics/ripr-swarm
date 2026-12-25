@@ -79,7 +79,7 @@ fn boundary_stub_inserts_into_the_existing_inline_module_and_stops_at_the_expect
         use super::*;
         let amount: u32 = 100;
         let threshold: u32 = 100;
-        let expected: u32 = todo!(\"ripr: write the value `price` should return for amount = 100, threshold = 100 after the predicate change (what the changed code returns now)\");
+        let expected: u32 = todo!(\"ripr: write the value `price` should return for amount = 100, threshold = 100 after the predicate change (what the change is meant to return; report a mismatch instead of asserting it)\");
         assert_eq!(price(amount, threshold), expected);
     }
 ";
@@ -1292,7 +1292,7 @@ impl Number for u128 {{ {assignment}
                 // The inputs are not written for this boundary, so the label names
                 // the condition (#16390) and then the pre-change value contract.
                 let expected = format!(
-                    "ripr: write the value `score` should return when {condition} after the predicate change (what the changed code returns now)"
+                    "ripr: write the value `score` should return when {condition} after the predicate change (what the change is meant to return; report a mismatch instead of asserting it)"
                 );
                 assert!(
                     stub.fill_ins.iter().any(|line| line.as_str() == expected),
@@ -1515,7 +1515,7 @@ impl Number for u128 { fn score(self) -> Self::Buffer { if self != 0 { 7 } else 
     // (#16390) and then the pre-change value contract.
     assert!(
         stub.text.contains(
-            "when self != 0 after the predicate change (what the changed code returns now)"
+            "when self != 0 after the predicate change (what the change is meant to return; report a mismatch instead of asserting it)"
         )
     );
     Ok(())
@@ -1620,7 +1620,7 @@ impl fmt::Display for Level {
         .find(|line| line.starts_with("ripr: write the exact text `"))
         .ok_or_else(|| format!("format fill-in: {:?}", stub.fill_ins))?;
     assert!(
-        label.ends_with(" after the predicate change (what the changed code returns now)"),
+        label.ends_with(" after the predicate change (what the change is meant to return; report a mismatch instead of asserting it)"),
         "{label}"
     );
     Ok(())
@@ -3801,22 +3801,25 @@ fn old_predicate_prompt_preserves_existing_written_stub() -> Result<(), String> 
     let TestStubPlacement::ExistingInlineModule { offset, .. } = first.placement else {
         return Err("expected inline placement".to_string());
     };
-    let previous = first
-        .text
-        .replace(PREDICATE_CHANGE_HINT, " before the predicate change");
-    if previous == first.text {
-        return Err("fixture must contain the predicate prompt".to_string());
-    }
-    let (head, tail) = PRICE
-        .split_at_checked(offset)
-        .ok_or("invalid placement offset")?;
-    let source = format!("{head}{previous}{tail}");
-    let second = rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
-    if !second.already_present || second.test_name != first.test_name {
-        return Err(format!(
-            "old predicate prompt would create a duplicate: {}",
-            second.test_name
-        ));
+    // Both earlier endings: the pre-change prompt, and the #17726 one that
+    // asked for what the changed code returns (replaced in #20247).
+    for old_hint in PREVIOUS_PREDICATE_CHANGE_HINTS {
+        let previous = first.text.replace(PREDICATE_CHANGE_HINT, old_hint);
+        if previous == first.text {
+            return Err("fixture must contain the predicate prompt".to_string());
+        }
+        let (head, tail) = PRICE
+            .split_at_checked(offset)
+            .ok_or("invalid placement offset")?;
+        let source = format!("{head}{previous}{tail}");
+        let second =
+            rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+        if !second.already_present || second.test_name != first.test_name {
+            return Err(format!(
+                "old predicate prompt {old_hint:?} would create a duplicate: {}",
+                second.test_name
+            ));
+        }
     }
     Ok(())
 }
@@ -4178,7 +4181,7 @@ fn expected_fill_in_names_what_the_changed_code_returns() -> Result<(), String> 
             stub.text
         );
         assert_eq!(
-            expected.contains("after the predicate change (what the changed code returns now)"),
+            expected.contains("after the predicate change (what the change is meant to return; report a mismatch instead of asserting it)"),
             kind == SeamKind::PredicateBoundary,
             "{needle}: {expected}"
         );
@@ -4884,11 +4887,19 @@ fn boundary_stub_copies_other_inputs_from_an_existing_test() -> Result<(), Strin
         )?;
         let stub =
             rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
-        assert!(
-            stub.text.contains("let rate: u32 = 10_000;"),
-            "{}",
-            stub.text
-        );
+        // #20286: a `mut` parameter reassigned before the comparison, a
+        // `let rate = ..` rebinding and a non-standard macro call naming
+        // `rate` (which could rebind it) leave no boundary value of the parameter's own,
+        // so `rate` stays a fill-in there.
+        let rate_line = if ["mut rate", "let rate", "zero!(rate"]
+            .iter()
+            .any(|form| source.contains(form))
+        {
+            "let rate: u32 = todo!("
+        } else {
+            "let rate: u32 = 10_000;"
+        };
+        assert!(stub.text.contains(rate_line), "{source}\n{}", stub.text);
         // The expected value always stays the developer's to write.
         assert!(
             stub.text.contains(if source.contains("-> Unit {") {
@@ -5112,5 +5123,66 @@ fn placed_file_edition_reads_the_owning_member_and_inherited_editions() -> Resul
         pointed.path(),
         Path::new("nested/plain/tests/new.rs")
     ));
+    Ok(())
+}
+
+/// #20286: a boundary input is written only where the compared name still
+/// holds the parameter's value, and a constant the owner declares in its
+/// own body stays a fill-in. The plain owner keeps its derived input.
+#[test]
+fn boundary_input_needs_the_parameter_itself_at_the_comparison() -> Result<(), String> {
+    let module = |body: &str| {
+        format!(
+            "pub fn over(amount: u32) -> u32 {{\n{body}}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn works() {{\n        assert!(over(1) < 2);\n    }}\n}}\n"
+        )
+    };
+    let derived = |source: &str, needle: &str| -> Result<Vec<String>, String> {
+        let seam = seam_at(
+            "src/lib.rs",
+            source,
+            needle,
+            SeamKind::PredicateBoundary,
+            boundary(&needle.replace(">=", "==")),
+        )?;
+        rust_test_stub(&seam, None, source, None)
+            .map(|stub| stub.derived_inputs)
+            .map_err(|refusal| refusal.reason().to_string())
+    };
+    let plain = module("    if amount >= 100 { 1 } else { 0 }\n");
+    assert_eq!(
+        derived(&plain, "amount >= 100")?,
+        vec!["amount = 100".to_string()],
+        "the plain parameter keeps its boundary input"
+    );
+    let checked = module("    debug_assert!(amount > 0);\n    if amount >= 100 { 1 } else { 0 }\n");
+    assert_eq!(
+        derived(&checked, "amount >= 100")?,
+        vec!["amount = 100".to_string()],
+        "a standard assertion that only reads the parameter keeps it"
+    );
+    for (label, body, needle) in [
+        (
+            "rebound",
+            "    let amount = amount * 2;\n    if amount >= 100 { 1 } else { 0 }\n",
+            "amount >= 100",
+        ),
+        (
+            "mutated",
+            "    let mut amount = amount;\n    amount += 7;\n    if amount >= 100 { 1 } else { 0 }\n",
+            "amount >= 100",
+        ),
+        (
+            "local constant",
+            "    const LIMIT: u32 = 100;\n    if amount >= LIMIT { 1 } else { 0 }\n",
+            "amount >= LIMIT",
+        ),
+    ] {
+        let source = module(body);
+        let inputs = derived(&source, needle)?;
+        assert!(
+            !inputs.iter().any(|input| input.starts_with("amount = ")),
+            "{label}: no boundary input for `amount`, got {inputs:?}"
+        );
+    }
     Ok(())
 }
