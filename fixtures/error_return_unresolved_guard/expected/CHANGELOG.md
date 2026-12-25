@@ -103,3 +103,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — error_return_unresolved_guard (10)
+
+Reason:
+RIPR-SPEC-0122: joined human wording after main's plain error-path entry
+
+Command:
+`cargo xtask goldens bless error_return_unresolved_guard --reason "..."`
+
+Updated:
+- `expected/human.txt`
