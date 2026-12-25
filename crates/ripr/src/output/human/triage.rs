@@ -526,17 +526,17 @@ pub(crate) fn render_human_triage(
     // has one authority.
     let check_case = check_case_or_fallback(triage, output, drill_in, provenance);
     let all_noticed = reads_all_clear_for_case(check_case, output);
-    let first_test_owner = triage
-        .selected
-        .filter(|finding| super::no_path_note::offers_first_rust_test(finding))
-        .and_then(|finding| finding.probe.owner.as_ref())
-        .and_then(|owner| owner.0.rsplit("::").next());
+    let first_test_owner = triage.selected.and_then(|finding| {
+        let first = super::no_path_note::first_test(finding)?;
+        let owner = finding.probe.owner.as_ref()?;
+        Some((first, owner.0.rsplit("::").next()?))
+    });
     out.push_str(&format!(
         "  State: {}\n",
         if all_noticed {
             "no test gap found"
-        } else if first_test_owner.is_some() {
-            "ripr found no Rust tests in the analyzed workspace"
+        } else if let Some((first, _)) = first_test_owner {
+            first.no_tests
         } else if triage.selected.is_none()
             && triage.state == HumanTriageState::NoActionableGap
             && removal_action::is_removal_only(&triage.omitted)
@@ -567,11 +567,14 @@ pub(crate) fn render_human_triage(
         .selected
         .map(|finding| render_finding_digest_with_config(finding, config, &output.root));
     match check_case {
-        NextActionCheckCase::TopGap | NextActionCheckCase::StaticLimited
-            if let Some(owner) = first_test_owner =>
+        NextActionCheckCase::TopGap
+        | NextActionCheckCase::StaticLimited
+        | NextActionCheckCase::PreviewAdvisory
+            if let Some((first, owner)) = first_test_owner =>
         {
             out.push_str(&format!(
-                "  Safe next action: write a first Rust test for `{owner}`\n"
+                "  Safe next action: write a first {} test for `{owner}`\n",
+                first.language
             ));
         }
         NextActionCheckCase::TopGap => out.push_str(top_gap_safe_action_line(
