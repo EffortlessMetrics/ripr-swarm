@@ -13,6 +13,11 @@ add the extracted directory to your user `Path` (search the Start menu for "Edit
 [install channels](INSTALL_CHANNELS.md) for which channels exist today; the
 npm and PyPI packages are Linux-only until more platforms publish.
 
+From 0.11, the released `ripr.exe` carries its own C runtime and needs nothing
+beyond Windows. If an earlier archive prints nothing, or Windows reports that
+`VCRUNTIME140.dll` was not found, install the x64
+[Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist).
+
 ## Which shell
 
 Generated commands (workflow packets, repair loops, receipts) are quoted for the

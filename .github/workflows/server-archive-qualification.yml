@@ -313,6 +313,33 @@ jobs:
           $candidateHead = (& git rev-parse HEAD).Trim()
           if ($versionExit -ne 0 -or $versionOutput -ne "ripr $expectedBinaryVersion ($candidateHead)") { throw "archive binary version check failed" }
 
+      # Runner images carry the Visual C++ runtime, so a binary that needs it
+      # starts here and prints nothing on a stock Windows machine (#20837).
+      # Server Core has no such runtime, no Rust toolchain and no git.
+      - name: Start the extracted Windows binary without the Visual C++ runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          EXECUTABLE: ${{ matrix.executable }}
+          CLEAN_IMAGE: mcr.microsoft.com/windows/servercore:ltsc2025
+        run: |
+          docker run --rm $env:CLEAN_IMAGE cmd /c "if exist %SystemRoot%\System32\vcruntime140.dll exit 3"
+          if ($LASTEXITCODE -ne 0) { throw "clean image is unavailable or carries the Visual C++ runtime: exit $LASTEXITCODE" }
+          $payload = (Resolve-Path extracted).Path
+          # Container paths sit on the system drive, which has the same letter there.
+          $payloadMount = "$env:SystemDrive\payload"
+          $fixtureMount = "$env:SystemDrive\fixture"
+          $expectedVersion = & "extracted\$env:EXECUTABLE" --version
+          $cleanVersion = docker run --rm -v "${payload}:${payloadMount}:ro" $env:CLEAN_IMAGE "$payloadMount\$env:EXECUTABLE" --version
+          $cleanExit = $LASTEXITCODE
+          if ($cleanExit -ne 0 -or -not $cleanVersion -or $cleanVersion -ne $expectedVersion) { throw "archive binary does not start without the Visual C++ runtime: exit $cleanExit, output '$cleanVersion'" }
+          $fixture = (Resolve-Path fixtures/boundary_gap).Path
+          $report = docker run --rm -v "${payload}:${payloadMount}:ro" -v "${fixture}:${fixtureMount}:ro" $env:CLEAN_IMAGE "$payloadMount\$env:EXECUTABLE" check --root "$fixtureMount\input" --diff "$fixtureMount\diff.patch" --format json
+          $checkExit = $LASTEXITCODE
+          $findings = @(($report | Out-String | ConvertFrom-Json).findings)
+          if ($checkExit -ne 0 -or $findings.Count -eq 0) { throw "archive binary found nothing in the fixture: exit $checkExit" }
+          "clean Windows start: $cleanVersion, $($findings.Count) findings"
+
       - name: Upload qualified server artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
