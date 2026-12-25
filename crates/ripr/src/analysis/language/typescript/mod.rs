@@ -1987,6 +1987,11 @@ impl TypeScriptAdapter {
                                     .take(2)
                                     .count()
                                     == 1;
+                            context.removed_lines = changed
+                                .removed_lines
+                                .iter()
+                                .map(|removed| removed.text.clone())
+                                .collect();
                             context.named_object_sites = named_object_calls::sites_for(
                                 &named_object_sites,
                                 owner,

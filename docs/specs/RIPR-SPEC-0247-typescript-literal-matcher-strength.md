@@ -575,6 +575,28 @@ which credits an edit smaller than 0.005; and reading it as weak, which
 leaves a discriminating pin `weakly_exposed` and so a false actionable
 gap.
 
+**Rule 7. A literal default the change adds, recorded by a mock (#21212).**
+The changed line is a whole statement `receiver.method(value || 'literal')`
+(or `??`) with one argument, and an assertion reads
+`expect(mock).toHaveBeenCalledWith('literal')`. The payload is credited as the
+changed call's when all of these hold:
+
+- the owner names the literal once and calls `.method` once;
+- no removed line of the file names the literal, and each removed call of the
+  method passed `value` itself, or a `const` a removed line bound to it. So
+  the old code could not hand the literal over;
+- the test names the literal only in that assertion, so no argument or prop
+  carries it;
+- the mock stands for the method: the test file binds it once
+  (`this.method = mock` or `method: mock`, for `const mock = vi.fn(..)` or
+  `jest.fn(..)`), or the test declares it as
+  `vi.spyOn(<object>, 'method')`. The test uses it otherwise only through its
+  `.mock..` members.
+
+The recorded call then shows that the line ran, inside whatever callback holds
+it, with an input that needs the default. So the rules that ask a test for
+such an input, or for proof that a callback runs, do not withdraw this credit.
+
 ## Required Evidence
 
 - Each rule moves a finding to a stronger class only through an assertion
@@ -811,6 +833,8 @@ gap.
   a variable argument or expected value, a shadowed owner and a rebound
   parameter. `fixtures/typescript-verdict-corpus` pins it:
   `shape-barrel-namespace-reexport` reads `credited`.
+- `crates/ripr/tests/typescript_new_default_mock.rs` pins rule 7: the replaced
+  class and the prototype spy, and each fact that refuses.
 
 ## Implementation Mapping
 
@@ -828,6 +852,9 @@ gap.
   `module_object_calls`, `spy_safe_test_file` and `credits_spy` (rule 4),
   read through `MockCallFacts::read_module_object_calls`,
   `admit_spy_files` and `credits_in_test`.
+- `crates/ripr/src/analysis/language/typescript/mock_payload_guard/new_default.rs`:
+  `NewDefault` (rule 7), read through `MockCallFacts::read_new_default` and
+  `sees_new_default_in`.
 - `crates/ripr/src/analysis/language/typescript/classifier.rs`:
   `strongest_family_matching_oracle` and `ts_changed_value_is_observed`
   read the credited payload as strong (rules 1 and 4), and `project_credited_mock_rows`
