@@ -264,6 +264,173 @@ fn conftest_ignore_outside_the_test_directory_does_not_apply() -> Result<(), Str
     )
 }
 
+/// The version marker hook of boltons' `tests/conftest.py`.
+const VERSION_MARKER_HOOK: &str = "import re\nimport sys\n\n_VERSION_MARKER = re.compile(r'_py(?P<major_version>\\d)(?P<minor_version>\\d)?')\n\n\ndef pytest_ignore_collect(collection_path, config):\n    \"\"\"Ignore tests for another version.\"\"\"\n    filename = collection_path.name\n    modulename = filename.split('.', 1)[0]\n\n    match = _VERSION_MARKER.search(modulename)\n    if not match:\n        return False\n\n    major_version = match.group('major_version')\n    return sys.version_info[0] != int(major_version)\n";
+
+#[test]
+fn an_ignore_hook_leaves_files_it_does_not_name() -> Result<(), String> {
+    let hook = |body: &str| format!("def pytest_ignore_collect(collection_path, config):\n{body}");
+    let suffix = hook("    return str(collection_path).endswith('_py99.py')\n");
+    let guarded = hook("    if collection_path.name in SKIPPED:\n        return True\n");
+    let guarded = format!("SKIPPED = ('test_old.py', 'legacy')\n\n\n{guarded}");
+    let option = hook(
+        "    if not config.getoption('--slow') and 'slow' in collection_path.name:\n        return True\n    return None\n",
+    );
+    let legacy = "def pytest_ignore_collect(path):\n    return path.basename.startswith('bench_') or path.ext == '.txt'\n";
+    for (label, conftest, skipped) in [
+        ("marker", VERSION_MARKER_HOOK, "tests/test_calc_py2.py"),
+        ("suffix", suffix.as_str(), "tests/test_calc_py99.py"),
+        ("names", guarded.as_str(), "tests/test_old.py"),
+        (
+            "names-directory",
+            guarded.as_str(),
+            "tests/legacy/test_calc.py",
+        ),
+        ("option", option.as_str(), "tests/test_slow_calc.py"),
+        ("legacy", legacy, "tests/bench_x/test_calc.py"),
+    ] {
+        assert_credited(
+            label,
+            &[
+                ("tests/conftest.py", conftest),
+                ("tests/test_calc.py", TEST_BODY),
+            ],
+        )?;
+        let got = controls_of(
+            label,
+            &[("tests/conftest.py", conftest), (skipped, TEST_BODY)],
+            skipped,
+        )?;
+        assert_eq!(
+            got,
+            ["pytest.collection(pytest_ignore_collect hook)"],
+            "{label}: {skipped}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_ignore_hook_that_is_not_read_withholds_credit() -> Result<(), String> {
+    let hook = |body: &str| format!("def pytest_ignore_collect(collection_path, config):\n{body}");
+    let suffix = "    return str(collection_path).endswith(OLD)\n";
+    for (label, conftest) in [
+        ("always", hook("    return True\n")),
+        (
+            "conditional",
+            "if SLOW:\n    def pytest_ignore_collect(collection_path):\n        return True\n"
+                .to_string(),
+        ),
+        ("option", hook("    return config.getoption('--fast')\n")),
+        (
+            "negated",
+            hook("    return collection_path.name != 'x.py'\n"),
+        ),
+        (
+            "platform",
+            hook("    import sys\n    return sys.platform.startswith('win')\n"),
+        ),
+        ("helper", hook("    return skipped(collection_path.name)\n")),
+        (
+            "whole-path",
+            hook("    return 'old' in str(collection_path)\n"),
+        ),
+        (
+            "directory-suffix",
+            hook("    return str(collection_path).endswith('tests/x.py')\n"),
+        ),
+        (
+            "contents",
+            hook("    return 'x' in collection_path.read_text()\n"),
+        ),
+        (
+            "any-of",
+            hook("    return any(collection_path.match(name) for name in ('test_calc*', 'x'))\n"),
+        ),
+        ("unknown-name", hook(suffix)),
+        (
+            "rebound",
+            format!("OLD = '_x.py'\nOLD = '.py'\n\n\n{}", hook(suffix)),
+        ),
+        (
+            "imported-over",
+            format!("OLD = '_x.py'\nfrom names import OLD\n\n\n{}", hook(suffix)),
+        ),
+        (
+            "loop-target",
+            format!(
+                "OLD = '_x.py'\nfor OLD in ('.py',):\n    pass\n\n\n{}",
+                hook(suffix)
+            ),
+        ),
+        (
+            "namespace-write",
+            format!(
+                "OLD = '_x.py'\nglobals()['OL' + 'D'] = '.py'\n\n\n{}",
+                hook(suffix)
+            ),
+        ),
+        (
+            "other-re",
+            format!(
+                "import regex as re\nOLD = re.compile('_x')\n\n\n{}",
+                hook("    return bool(OLD.search(collection_path.name))\n")
+            ),
+        ),
+        (
+            "extended",
+            format!(
+                "OLD = ['x.py']\nOLD.append('test_calc.py')\n\n\n{}",
+                hook("    return collection_path.name in OLD\n")
+            ),
+        ),
+        (
+            "parameter",
+            format!(
+                "OLD = '_x.py'\n\n\ndef pytest_ignore_collect(collection_path, OLD='.py'):\n{suffix}"
+            ),
+        ),
+        (
+            "global",
+            format!(
+                "OLD = '_x.py'\n\n\ndef pytest_configure(config):\n    global OLD\n    OLD = '.py'\n\n\n{}",
+                hook(suffix)
+            ),
+        ),
+        (
+            "own-str",
+            format!(
+                "OLD = '_x.py'\n\n\ndef str(path):\n    return OLD\n\n\n{}",
+                hook(suffix)
+            ),
+        ),
+        (
+            "optional-literal",
+            format!(
+                "import re\nOLD = re.compile('_?x')\n\n\n{}",
+                hook("    return bool(OLD.search(collection_path.name))\n")
+            ),
+        ),
+        (
+            "alternative",
+            format!(
+                "import re\nOLD = re.compile('_x|calc')\n\n\n{}",
+                hook("    return bool(OLD.search(collection_path.name))\n")
+            ),
+        ),
+    ] {
+        assert_withheld(
+            label,
+            &[
+                ("tests/conftest.py", conftest.as_str()),
+                ("tests/test_calc.py", TEST_BODY),
+            ],
+            "pytest.collection(pytest_ignore_collect hook)",
+        )?;
+    }
+    Ok(())
+}
+
 #[test]
 fn unevaluable_conftest_collection_forms_withhold_credit() -> Result<(), String> {
     for (label, conftest) in [
@@ -271,10 +438,6 @@ fn unevaluable_conftest_collection_forms_withhold_credit() -> Result<(), String>
         (
             "conditional-computed",
             "if SLOW:\n    collect_ignore = [name for name in NAMES]\n",
-        ),
-        (
-            "conditional-hook",
-            "if SLOW:\n    def pytest_ignore_collect(collection_path):\n        return True\n",
         ),
         (
             "conditional-decorated-hook",
@@ -297,8 +460,8 @@ fn unevaluable_conftest_collection_forms_withhold_credit() -> Result<(), String>
         ("class-set", "collect_ignore_glob = ['[a-z]*.py']\n"),
         ("parent", "collect_ignore = ['../x.py']\n"),
         (
-            "hook",
-            "def pytest_ignore_collect(collection_path):\n    return True\n",
+            "hook-assigned",
+            "from hooks import skip\n\npytest_ignore_collect = skip\n",
         ),
         ("unparsable", "collect_ignore = [\n"),
     ] {

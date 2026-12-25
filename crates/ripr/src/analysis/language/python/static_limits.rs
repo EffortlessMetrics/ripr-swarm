@@ -9,7 +9,7 @@ use super::assertion_selection::{
 use super::callee_patch::callee_only_patch;
 use super::caplog_text::{PythonLogEvidence, substitute_caplog_aliases};
 use super::cli_subcommand::CliSubcommand;
-use super::collection_config::{COLLECT_IGNORE, UNEVALUATED_CONFTEST};
+use super::collection_config::{COLLECT_IGNORE, IGNORE_HOOK, UNEVALUATED_CONFTEST};
 use super::effect_alignment::ChangedEffect;
 use super::fixtures::{inert_tool_fixture, literal_owner_instance_fixture};
 use super::forwarding_decorator::is_forwarding_decorator;
@@ -47,8 +47,8 @@ pub(super) struct PythonStaticLimit {
 
 /// Collection controls share the activation limit kind with decorators. Keep
 /// their own diagnosis so the detailed report can recommend checking discovery.
-/// The conftest ignore controls (`COLLECT_IGNORE`, `UNEVALUATED_CONFTEST`) keep
-/// their own wording at the call site and never reach this function.
+/// The conftest ignore controls (`COLLECT_IGNORE`, `IGNORE_HOOK`,
+/// `UNEVALUATED_CONFTEST`) keep their own wording at the call site and never reach this function.
 fn collection_control_missing(test: &str, control: &str) -> Option<String> {
     control
         .strip_prefix("pytest.collection(")?
@@ -333,6 +333,11 @@ pub(super) fn static_limit_for_focused_change(
             missing: if decorator == UNEVALUATED_CONFTEST {
                 format!(
                     "Static limit `test_activation_unresolved`: a `conftest.py` above related test `{}` sets `collect_ignore`, `collect_ignore_glob` or a collection hook in a form the Python preview adapter does not evaluate, so static evidence does not establish that pytest collects the test. Inspect that conftest, or give the ignore list as plain string literals.",
+                    test.qualified_name
+                )
+            } else if decorator == IGNORE_HOOK {
+                format!(
+                    "Static limit `test_activation_unresolved`: the `pytest_ignore_collect` hook in a `conftest.py` above related test `{}` may skip its file, so static evidence does not establish that pytest collects the test. Check what the hook returns for that file, or add a test in a file the hook does not select.",
                     test.qualified_name
                 )
             } else if decorator == COLLECT_IGNORE {

@@ -1,0 +1,17 @@
+{
+  "id": "python_ignore_collect_hook_other_file_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_ignore_collect_hook_other_file_control",
+  "vector": "ignore_hook_leaves_other_files_credited",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

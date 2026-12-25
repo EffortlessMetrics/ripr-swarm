@@ -44,6 +44,9 @@
 //! arguments given on the command line, and plugins. Those are named limits of
 //! this pass, not claims that the tests run.
 
+mod ignore_hook;
+
+use self::ignore_hook::IgnoreHook;
 use super::source_facts::parse_module_result;
 use super::test_activation::{DeclarationSite, collection_control};
 use super::{PythonFramework, PythonTest};
@@ -58,6 +61,8 @@ const MAX_CONFIG_BYTES: u64 = 1 << 20;
 
 pub(super) const COLLECT_IGNORE: &str = "pytest.collection(collect_ignore)";
 pub(super) const UNEVALUATED_CONFTEST: &str = "pytest.collection(unevaluated conftest)";
+/// A `pytest_ignore_collect` hook that skips the test, or may (#20476).
+pub(super) const IGNORE_HOOK: &str = "pytest.collection(pytest_ignore_collect hook)";
 const UNEVALUATED_CONFIG: &str = "pytest.collection(unevaluated config)";
 const PYTHON_FILES: &str = "pytest.collection(python_files)";
 const PYTHON_CLASSES: &str = "pytest.collection(python_classes)";
@@ -418,6 +423,7 @@ impl DirRules {
 /// `collect_ignore` / `collect_ignore_glob` of one `conftest.py`.
 #[derive(Default)]
 struct ConftestRules {
+    hooks: Vec<IgnoreHook>,
     ignore: Vec<String>,
     ignore_glob: Vec<String>,
     unevaluated: bool,
@@ -441,7 +447,10 @@ impl ConftestRules {
     }
 
     fn is_inert(&self) -> bool {
-        !self.unevaluated && self.ignore.is_empty() && self.ignore_glob.is_empty()
+        !self.unevaluated
+            && self.hooks.is_empty()
+            && self.ignore.is_empty()
+            && self.ignore_glob.is_empty()
     }
 
     fn parse(source: &str) -> Self {
@@ -457,7 +466,7 @@ impl ConftestRules {
             return Self::unevaluated();
         };
         for stmt in &module.body {
-            rules.visit(stmt, source, false);
+            rules.visit(stmt, &module.body, source, false);
         }
         rules
     }
@@ -468,13 +477,19 @@ impl ConftestRules {
     /// could ignore are withheld and nothing else is. A statement that names
     /// a collection switch in a form not understood marks the conftest
     /// unevaluated.
-    fn visit(&mut self, stmt: &Stmt, source: &str, branch: bool) {
+    fn visit(&mut self, stmt: &Stmt, module: &[Stmt], source: &str, branch: bool) {
+        if let Some(hook) = IgnoreHook::read(stmt, module, source)
+            && collection_name_count(source, stmt.range()) == 1
+        {
+            self.hooks.push(hook);
+            return;
+        }
         if let Stmt::If(node) = stmt {
             if mentions_collection_name(source, node.test.range()) {
                 self.unevaluated = true;
             }
             for inner in node.body.iter().chain(&node.orelse) {
-                self.visit(inner, source, true);
+                self.visit(inner, module, source, true);
             }
             return;
         }
@@ -552,6 +567,14 @@ impl ConftestRules {
         if self.unevaluated {
             return Some(UNEVALUATED_CONFTEST);
         }
+        // pytest asks about each directory above the file too.
+        if self
+            .hooks
+            .iter()
+            .any(|hook| !relative.split('/').all(|component| hook.keeps(component)))
+        {
+            return Some(IGNORE_HOOK);
+        }
         let mut excluded = false;
         for entry in &self.ignore {
             let Some(entry) = normalize_entry(entry) else {
@@ -590,6 +613,17 @@ fn range_with_decorators(stmt: &Stmt) -> rustpython_parser::text_size::TextRange
         .min()
         .unwrap_or_else(|| range.start());
     rustpython_parser::text_size::TextRange::new(start, range.end())
+}
+
+/// How often a statement spells a collection switch.
+fn collection_name_count(source: &str, range: rustpython_parser::text_size::TextRange) -> usize {
+    let text = source
+        .get(usize::from(range.start())..usize::from(range.end()))
+        .unwrap_or(source);
+    COLLECTION_NAMES
+        .iter()
+        .map(|name| text.matches(name).count())
+        .sum()
 }
 
 fn mentions_collection_name(source: &str, range: rustpython_parser::text_size::TextRange) -> bool {

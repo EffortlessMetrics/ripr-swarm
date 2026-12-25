@@ -2464,17 +2464,27 @@ mutant calibrates the rule; ripr reports only the static shape.
     collected and credited; an existing binding that cannot be resolved, such
     as a computed, destructured, `match`-arm or conditional one, withholds
     credit because collection is uncertain), a `conftest.py` `collect_ignore` or
-    `collect_ignore_glob` entry that covers the file, and the pytest options
+    `collect_ignore_glob` entry that covers the file, a plain
+    `pytest_ignore_collect` hook (#20476), and the pytest options
     `python_files`, `python_classes` (pytest-style classes),
     `python_functions` (pytest-style tests), `testpaths`, `norecursedirs`
     and `--ignore` / `--ignore-glob` in `addopts`, read from `pytest.ini`,
     `.pytest.ini`, `tox.ini`, `setup.cfg`, `pyproject.toml`
     `pytest.toml` and `.pytest.toml` on the test file's directory chain. The read is
     parse-everything-or-refuse: a collection form the adapter cannot
-    evaluate (a computed `collect_ignore`, a collection hook, a character
+    evaluate (a computed `collect_ignore`, another collection hook, a character
     class, an unparsable or unreadable file, `-o`, `-c` or `--rootdir` in
     `addopts`) withholds credit for its scope. The detailed report directs the
     reader to check collection with `python -m pytest --collect-only -q`.
+    An undecorated `def pytest_ignore_collect` in a conftest is run on the
+    names of the test file and of each directory between it and the conftest
+    (#20476). The evaluation knows the path's name, stem, suffix and text
+    end, string tests against literals, a compiled pattern that starts with
+    literal text the name lacks, names the conftest binds once to a literal,
+    and `if`, assignment and `return`. An option, environment, platform or
+    version check is read both ways. When every answer is `False` or `None`,
+    the hook does not withhold credit; a true answer, or any form outside
+    this list, takes `pytest.collection(pytest_ignore_collect hook)`.
     With no `python_files` option, the module's own name decides (#20122):
     pytest selects `test_*.py` and `*_test.py`, and unittest also selects a
     class in `test*.py` or a package's `__init__.py`, unless every base of
