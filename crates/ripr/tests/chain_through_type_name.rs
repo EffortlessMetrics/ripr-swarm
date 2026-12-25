@@ -154,7 +154,7 @@ fn a_type_of_the_same_name_from_elsewhere_does_not_carry_the_chain() -> Result<(
     let library = format!("{TYPE}{INNER}");
     let found = reached(
         "own_type_in_tests",
-        &[("src/lib.rs", library.clone()), ("tests/a.rs", own.clone())],
+        &[("src/lib.rs", library.clone()), ("tests/a.rs", own)],
     )?;
     assert!(!found, "the integration test's own type");
     let glob = unit_tests("use super::*;");
@@ -162,7 +162,7 @@ fn a_type_of_the_same_name_from_elsewhere_does_not_carry_the_chain() -> Result<(
         "beside_another_targets_type",
         &[
             ("src/lib.rs", format!("{library}{glob}")),
-            ("tests/a.rs", own),
+            ("tests/a.rs", "struct Unit;\n".to_string()),
         ],
     )?;
     assert!(found, "the unit test beside it");

@@ -26,6 +26,27 @@ under different Cargo manifests, ripr omits that test’s inspection pointer.
 The invocation still supports the unresolved limitation. Unknown package
 identity retains the existing unresolved behavior.
 
+### Code behind the program (#21323)
+
+Most packages keep the program's code in `src/lib.rs` and start the program
+from one shared test helper, so no single test body holds both the program's
+name and the call that starts it. ripr also emits the limitation when all of
+these hold:
+
+- the owner is in a package's `src/`;
+- no test is seen calling it: the finding is `no_static_path`, or it is
+  `weakly_exposed`, `reachable_unrevealed` or `infection_unknown` and every
+  related test is linked by a shared file, module or name only;
+- no traced, macro, facade or dispatch witness names a more specific limit;
+- an integration test file of the same package names a program Cargo built for
+  it in code: `env!("CARGO_BIN_EXE_name")`, `cargo_bin("name")`, `cargo_bin!`
+  or `cargo_bin_cmd!`. A comment or a text does not count, and both files must
+  have one known manifest in common.
+
+The finding keeps its class, and no test is credited or related. Its next step
+points at the file and line that names the program and says that the
+limitation does not establish a missing test.
+
 The recognizer is source-only and deterministic. It does not spawn a process,
 parse arbitrary shell commands, infer a binary target map, or credit the test as
 reaching any owner.
@@ -57,6 +78,7 @@ nearby, is not accepted.
 - `crates/ripr/src/analysis/language/rust/tests.rs::subprocess_limit_only_applies_to_binary_source_paths_and_integration_tests`
 - `crates/ripr-contract/src/domain/language.rs` static-limit wire and description tests
 - `crates/ripr/src/lsp/gap_artifacts.rs` static-limit validation test
+- `crates/ripr/tests/program_run_by_tests.rs` code behind the program
 
 ## Metrics
 
@@ -67,6 +89,8 @@ receipt-validity, coverage, or repair-success metric.
 ## Implementation Mapping
 
 - Rust adapter classification in `crates/ripr/src/analysis/language/rust/mod.rs`
+- Program names in integration test files:
+  `crates/ripr/src/analysis/language/rust/program_tests.rs`
 - Wire value and description in `crates/ripr-contract/src/domain/language.rs`
 - LSP known-kind validation in `crates/ripr/src/lsp/gap_artifacts.rs`
 - Contract registration in `.ripr/traceability.toml`, `docs/STATIC_LIMITS.md`,

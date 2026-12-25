@@ -11901,11 +11901,16 @@ tests = [
   "crates/ripr-contract/src/domain/language/tests.rs::static_limit_kind_wire_strings_are_stable",
   "crates/ripr-contract/src/domain/language/tests.rs::static_limit_kind_describe_is_present_and_distinct",
   "crates/ripr/src/lsp/gap_artifacts/tests.rs::validation_accepts_rust_subprocess_binary_static_limit_kind",
+  "crates/ripr/tests/program_run_by_tests.rs::code_behind_the_program_names_the_limit_and_keeps_its_class",
+  "crates/ripr/tests/program_run_by_tests.rs::a_mention_of_the_program_that_is_not_code_names_no_limit",
+  "crates/ripr/tests/program_run_by_tests.rs::another_packages_program_test_names_no_limit",
+  "crates/ripr/tests/program_run_by_tests.rs::a_unit_test_that_calls_the_code_keeps_its_own_reading",
 ]
 fixtures = ["fixtures/benches_harness_evidence"]
 code = [
   "crates/ripr-contract/src/domain/language.rs",
   "crates/ripr/src/analysis/language/rust/mod.rs",
+  "crates/ripr/src/analysis/language/rust/program_tests.rs",
   "crates/ripr/src/lsp/gap_artifacts.rs",
 ]
 outputs = [
