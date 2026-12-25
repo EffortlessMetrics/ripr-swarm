@@ -32,9 +32,9 @@ Start here:
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
   Why unknown: the analysis could not determine a static exposure state
   Changed behavior: return x * 3
-  Analyzer limit: a test mocks or replaces the module; fixture `stand_in` in `tests/conftest.py`,
-    which related test `test_price` runs under, uses patch/mock/monkeypatch module syntax; the
-    preview adapter does not resolve runtime substitution semantics
+  Analyzer limit: a test mocks or replaces the module; a related Python test uses
+    patch/mock/monkeypatch module syntax; the preview adapter does not resolve runtime substitution
+    semantics
   Related test: tests/test_calc.py:6 test_price
   Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion unknown
     - reach yes: 1 related Python test(s) found for owner `price`
