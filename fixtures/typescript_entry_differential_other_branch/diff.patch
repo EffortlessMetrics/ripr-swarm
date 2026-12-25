@@ -1,0 +1,11 @@
+diff --git a/src/label.ts b/src/label.ts
+--- a/src/label.ts
++++ b/src/label.ts
+@@ -1,4 +1,7 @@
+ function count(n: number): string {
++  if (n >= 100) {
++    return `${Math.round(n / 100)}H`;
++  }
+   return `${n}u`;
+ }
+ 

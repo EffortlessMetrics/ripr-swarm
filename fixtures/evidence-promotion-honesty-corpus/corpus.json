@@ -29092,6 +29092,30 @@
         {"type": "must_not_promote"},
         {"type": "expected_class", "class": "no_static_path"}
       ]
+    },
+    {
+      "id": "typescript_entry_differential_other_branch",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_entry_differential_other_branch",
+      "vector": "an_exact_assertion_on_a_caller_that_never_enters_the_changed_helper_arm_does_not_credit_it",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 2
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "static_unknown"
+        }
+      ]
     }
   ]
 }

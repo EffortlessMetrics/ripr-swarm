@@ -2525,6 +2525,64 @@ still calls the original withholds too. Not read: a static write
 (`Cart.total = ...`) from another module, a computed key, a bare, aliased or
 computed specifier, and a writer only a runner setup file loads.
 
+### Differential evaluation through a same-module caller (#20723)
+
+A free function or `const` arrow that related tests reach only through callers
+in its own module reads `static_unknown`: the syntax does not show that a
+test's input reaches the changed line, or that the helper's value reaches the
+asserted one. For a Predicate or ReturnValue finding under that one reading
+(never the callback, cross-module or mixed-entry readings, and never under a
+static limit) the adapter evaluates the module. It reads `exposed` only when
+all of the following hold; otherwise the reading is unchanged, including when
+the module evaluates and no assertion tells the versions apart.
+
+- **Edit.** The changed line is in a run of added lines that removed nothing
+  and starts a whole `if` with no `else`, or a one-line `return`, that lies
+  inside that run; or one added line replaced exactly one removed line and
+  starts an `if` or a one-line `return`.
+- **Alterations.** The module with only that change taken back: the added
+  statement replaced by `;`, or the old line restored. For a relational `if`
+  condition also the module with `>`/`>=` or `<`/`<=` flipped. An `if`
+  condition must be a comparison (relational, `===`, `!==`), a name, a member
+  read, a call or a negated one of those; `&&`, `||` and `??` are not read.
+  Each alteration needs an assertion that tells it from the written module.
+  The whole base file is not the alteration: in one added run with several
+  arms, a test of one arm must not credit another.
+- **Assertion.** `expect(<call>).toBe|toEqual|toStrictEqual(<literal>)` or
+  `assert.strictEqual|deepStrictEqual(<call>, <literal>)`, where `<call>`
+  calls a named or default import, from a relative specifier naming only the
+  owner's file, with literal arguments (literals, arithmetic on number
+  literals and plain object literals). The written module gives exactly the
+  expected literal (`Object.is`) and the altered module completes with a
+  different value.
+- **The assertion runs.** It is in the body of a parameterless `it`/`test`
+  callback reached through `describe` calls, and every earlier statement of
+  that body is another assertion or a literal declaration. The test file
+  imports only runner and assertion modules and the owner's module; holds no
+  mock, spy, hook, focus or skip-capable name (`vi`, `jest`, `before*`,
+  `only`, `extend` and the like) or reflective global; assigns no member of
+  `Math` or `Number`; and declares none of the names the case is read through.
+  A related test with a module or setup-file mock refuses.
+- **The module is closed.** Its top level holds only function declarations,
+  `const` declarations whose values the evaluator computes or inert literals,
+  type declarations, type-only imports and export lists. No value import, `let`,
+  `var`, class, enum or load-time statement; nothing reassigns a top-level
+  name; `Math` and `Number` appear only as property reads.
+- **Evaluation.** Number, string, boolean, `null`, `undefined` and literal
+  object values; `const`/`let` declarations, blocks, `if` and `return`;
+  `+ - * / %`, relational operators on numbers, `===`, `!==`, `!`, unary
+  `-`/`+`, `typeof`, `&&`, `||`, `??`, conditionals, template literals,
+  property reads and one `?.` on literal objects, `Math.abs`, `round`,
+  `floor`, `ceil`, `trunc`, `min`, `max`, `Number.isFinite`, `isNaN`,
+  `isInteger`, and calls of the module's own functions with plain parameters.
+  A number is turned into text only where the JavaScript spelling is certain
+  (safe integers, the non-finite values and short decimals). Anything else, a
+  `throw`, or a spent step or depth budget gives no value and no credit.
+
+The finding names the test, its assertion, the alteration and the value the
+altered module gives. This is a reading of the source under a stated subset,
+not a test run.
+
 ### Observation guard
 
 The guard runs at ladder step 4. Predicate, MatchArm, ErrorPath and
@@ -4879,6 +4937,12 @@ keys); do not take the next number.
 
 ## Test Mapping
 
+- #20723 (differential evaluation through a same-module caller):
+  `crates/ripr/tests/typescript_entry_differential.rs` pins the credited edit
+  shapes through `check` with a withheld twin for each, and
+  `classifier/entry_differential/tests.rs` pins evaluator results printed by
+  Node, the unmodeled constructs and module shapes, and the edit shapes.
+
 - #17497 (changed join separator): for a synchronous function returning only
   `words.join("-")` or `words.join(joiner ?? "-")` on a `string[]` or
   `readonly string[]` parameter, an edit to the separator
@@ -6013,6 +6077,10 @@ keys); do not take the next number.
   production `check` output.
 
 ## Implementation Mapping
+
+- #20723: `classifier/entry_differential.rs` owns the edit, test-file and
+  alteration reading, `entry_differential/machine.rs` the evaluator, and
+  `classifier.rs` admits the credit only for the same-module-caller unknown.
 
 - #10157: `call_removal_guard.rs` owns parsed receiver/order witnesses;
   `classifier.rs` admits only its additional call-deletion credit.

@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod boundary_numeric_kind_tests;
 mod changed_constant;
+pub(super) mod entry_differential;
 
 use super::inline_new_receiver::{INLINE_NEW_RECEIVER, rewrite_inline_new_receivers};
 use super::local_constant::{BodyConstant, test_body_integer_constant, test_file_integer_constant};
@@ -10957,6 +10958,9 @@ pub(crate) struct OwnerLineContext<'a> {
     /// One aligned replacement in the owner. Other owners can have their
     /// own aligned edits. Only a proof confined to this owner can use it.
     pub(crate) single_owner_replacement: bool,
+    /// Added and removed lines of the changed file, for the differential
+    /// reading of a same-module caller's reach.
+    pub(crate) changed_line_runs: Option<std::rc::Rc<entry_differential::ChangedLineRuns>>,
     /// Trimmed removed lines of the changed file that could have thrown the
     /// old side's error (#13827, [`removed_line_may_throw`]). The message pin
     /// needs every one of them to be the changed throw's own paired old line:
@@ -11021,6 +11025,7 @@ pub(crate) fn owner_line_context<'a>(
         named_limitations_from_spy,
         single_line_replacement: false,
         single_owner_replacement: false,
+        changed_line_runs: None,
         removed_throw_candidates: Vec::new(),
         cross_module_fan_in_limited: false,
         collection_member_scan: CollectionMemberScan::default(),
@@ -13142,6 +13147,35 @@ fn classify_resolved_owner_once(
             owner.name, change.reason
         )];
     }
+    // #20723: reach only through same-module callers is decided when the
+    // module evaluates on a test's literal inputs and the assertion tells the
+    // changed line from its absence.
+    let entry_differential = if static_limit.is_none()
+        && ladder_entry_unknown
+        && verdict.class == ExposureClass::StaticUnknown
+        && !reach_through_closure_entry
+        && !reach_only_through_cross_module_entry
+        && !reach_through_mixed_module_entries
+    {
+        entry_differential::entry_differential_witness(
+            owner,
+            line,
+            line_text,
+            &probe_shape.family,
+            related_candidates,
+            context.changed_line_runs.as_deref(),
+            workspace_root,
+        )
+    } else {
+        None
+    };
+    let ladder_entry_unknown = ladder_entry_unknown && entry_differential.is_none();
+    if let Some(witness) = &entry_differential {
+        verdict.class = ExposureClass::Exposed;
+        verdict.observe_state = StageState::Yes;
+        verdict.discriminate_state = StageState::Yes;
+        verdict.missing = vec![witness.clone()];
+    }
     let TsLadderVerdict {
         class,
         observe_state,
@@ -13518,7 +13552,9 @@ fn classify_resolved_owner_once(
     // #19531: set only by the two strong-but-untied readings below whose
     // misses track the `exposed` rate on the Stryker corpus.
     let mut untied_strong_oracle: Option<&'static str> = None;
-    let discriminate_summary = if let Some(witness) = &loop_count_credit {
+    let discriminate_summary = if let Some(witness) = &entry_differential {
+        witness.clone()
+    } else if let Some(witness) = &loop_count_credit {
         format!(
             "For `{}`, the modeled rejecting path gives {} calls before the edit and {} after it for {} attempts.",
             witness.test_name, witness.before, witness.after, witness.input
