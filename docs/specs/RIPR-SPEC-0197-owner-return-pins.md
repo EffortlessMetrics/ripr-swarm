@@ -921,7 +921,11 @@ wrong credits.
      of the same file. The reading is not taken at all for a doc example, or
      when any module of the test's file holds a macro call or an `include!`
      among its items (it may write an import or a module that takes the
-     name), when the test's file imports or declares the crate's name, or
+     name), when any file of the test's crate renames something to the
+     crate's name, declares or imports that name, or holds a glob import
+     that does not start at it (`extern crate helper as fx;` in the test
+     target's root file reaches every module of the target), when the
+     owner's crate root declares or renames that name, or
      when the test's file, the owner's file or a file above the owner starts
      with `#!` other than `#![`. A test the rules above already credit keeps
      its credit whatever this reading says. A `mod` whose `path` attribute

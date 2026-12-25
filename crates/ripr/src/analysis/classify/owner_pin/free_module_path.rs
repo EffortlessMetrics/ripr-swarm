@@ -10,9 +10,9 @@
 
 use super::{
     FreeOwnerBinding, ModuleScope, OwnerPinSyntax, ScopeContext, composed_root,
-    declared_module_names, file_use_statements, flattened_use_paths, partition_name_uses,
-    split_binding_use, split_glob_prefix, test_crate_binds_root, use_statement_binds_name,
-    whole_word_offsets,
+    declared_module_names, file_renames_to, file_use_statements, flattened_use_paths,
+    partition_name_uses, split_binding_use, split_glob_prefix, test_crate_binds_root,
+    use_statement_binds_name, whole_word_offsets,
 };
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::rust_index::{RustIndex, TestSummary};
@@ -126,6 +126,60 @@ impl FreeOwnerBinding<'_> {
                     .map(|name| name.trim_start_matches("r#"));
                 bound == Some(module) && path.trim_start_matches("::").contains("::")
             })
+    }
+
+    /// Whether `first`, read from `scope_file`, may name something other
+    /// than the crate of that name. An `extern crate .. as first;`, a module
+    /// or an import of the name in any file of the test's crate takes it
+    /// from the dependency, and so may a glob import there. The owner's
+    /// crate root may not hold a module or a rename of the name either: a
+    /// glob import of the crate would bring it into the test.
+    pub(super) fn crate_name_may_be_rebound(
+        &self,
+        first: &str,
+        scope_file: &Path,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        let roots = syntax.target_roots(index);
+        let Some(test_root) = roots.root(scope_file, index) else {
+            return true;
+        };
+        let key = (test_root, format!("followed {first}"));
+        if let Some(known) = syntax.path_memo.borrow().test_crate_binds.get(&key) {
+            return *known;
+        }
+        let raw = format!("r#{first}");
+        let binds = |source: &str| {
+            file_renames_to(source, first)
+                || file_renames_to(source, &raw)
+                || Self::source_binds_module_name(source, first)
+        };
+        let owner_root = composed_root(self.owner_file, index);
+        let rebound = index
+            .files()
+            .get(&owner_root)
+            .is_none_or(|facts| binds(&facts.data().source))
+            || index.files().iter().any(|(path, facts)| {
+                let source: &str = &facts.data().source;
+                roots.may_belong(path, &key.0, index)
+                    && (binds(source)
+                        || flattened_use_paths(source).iter().any(|import| {
+                            import.path.ends_with("::*")
+                                && import
+                                    .path
+                                    .trim_start_matches("::")
+                                    .split("::")
+                                    .next()
+                                    .is_none_or(|root| root.trim_start_matches("r#") != first)
+                        }))
+            });
+        syntax
+            .path_memo
+            .borrow_mut()
+            .test_crate_binds
+            .insert(key, rebound);
+        rebound
     }
 
     /// [`Self::resolve_use_prefix`] for a path as written. A path that does

@@ -10562,7 +10562,7 @@ impl FreeOwnerBinding<'_> {
                 self.resolve_module_path(index, syntax, scope, &root, &[], segments, reexport_hops)
             }
             _ => {
-                if (self.follow && Self::source_binds_module_name(scope.source, first))
+                if (self.follow && self.crate_name_may_be_rebound(first, scope.file, index, syntax))
                     || !self.krate_root_names_owner_crate(first, scope.file, scope.source, index)
                 {
                     return None;

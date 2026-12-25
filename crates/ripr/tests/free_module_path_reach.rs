@@ -264,6 +264,44 @@ fn a_test_file_that_may_rebind_the_name_stays_undecided() -> Result<(), String> 
 }
 
 #[test]
+fn a_crate_name_bound_in_another_file_of_the_test_crate_stays_undecided() -> Result<(), String> {
+    // `extern crate helper as fx;` in the test target's root file gives the
+    // name `fx` to the helper crate in every module of that target.
+    let manifest = format!("{CARGO_TOML}[dev-dependencies]\nhelper = {{ path = \"helper\" }}\n");
+    let helper_manifest = "[package]\nname = \"helper\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let repo = Repo::create(&[
+        ("Cargo.toml", manifest.as_str()),
+        ("src/lib.rs", "mod rates;\npub use rates::scale;\n"),
+        ("helper/Cargo.toml", helper_manifest),
+        ("helper/src/lib.rs", TWIN),
+        ("tests/t.rs", "extern crate helper as fx;\nmod h;\n"),
+        (
+            "tests/h/mod.rs",
+            "use fx::scale;\n#[test]\nfn scales() { assert_eq!(scale(2), 10); }\n",
+        ),
+    ])?;
+    expect(
+        "extern crate alias in the target root",
+        false,
+        repo.exposed()?,
+    )?;
+    // The same layout without the alias is credited.
+    let plain = Repo::create(&[
+        ("src/lib.rs", "mod rates;\npub use rates::scale;\n"),
+        ("tests/t.rs", "mod h;\n"),
+        (
+            "tests/h/mod.rs",
+            "use fx::scale;\n#[test]\nfn scales() { assert_eq!(scale(2), 10); }\n",
+        ),
+    ])?;
+    expect(
+        "test in a module file of the target",
+        true,
+        plain.exposed()?,
+    )
+}
+
+#[test]
 fn a_module_another_file_or_build_may_replace_stays_undecided() -> Result<(), String> {
     let twin = [("src/tw.rs", TWIN)];
     expect(
