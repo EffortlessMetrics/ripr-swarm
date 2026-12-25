@@ -71,7 +71,7 @@ fn worktree_ripr() -> Command {
 }
 
 fn run_mcp(root: &Path, chunks: &[&[u8]]) -> Result<Output, String> {
-    run_mcp_with_input_custody(root, chunks, false, None)
+    run_mcp_with_input_custody(root, chunks, false, None, None)
 }
 
 fn run_mcp_with_observation_retention(
@@ -79,7 +79,7 @@ fn run_mcp_with_observation_retention(
     chunks: &[&[u8]],
     retention_directory: &Path,
 ) -> Result<Output, String> {
-    run_mcp_with_input_custody(root, chunks, false, Some(retention_directory))
+    run_mcp_with_input_custody(root, chunks, false, Some(retention_directory), None)
 }
 
 fn run_mcp_with_input_custody(
@@ -87,11 +87,18 @@ fn run_mcp_with_input_custody(
     chunks: &[&[u8]],
     hold_input_until_exit: bool,
     retention_directory: Option<&Path>,
+    git_ceiling: Option<&Path>,
 ) -> Result<Output, String> {
     let (executable, executable_sha256) =
         Observation::executable_custody(Path::new(env!("CARGO_BIN_EXE_ripr")))?;
     let launched = Instant::now();
-    let mut child = worktree_ripr()
+    let mut command = worktree_ripr();
+    // A marker-less fixture must not be answered for by an enclosing checkout
+    // (#20434): the cargo config points the temp directory inside this one.
+    if let Some(ceiling) = git_ceiling {
+        command.env("GIT_CEILING_DIRECTORIES", ceiling);
+    }
+    let mut child = command
         .args(["mcp", "--stdio", "--root"])
         .arg(root)
         // The default listing must not depend on the caller's environment.
@@ -2515,12 +2522,7 @@ fn unavailable_workspace_evidence_names_restart_before_any_refresh() -> Result<(
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
-    // Outside every work tree, so the root is plainly marker-less (#20434).
-    let temp = if cfg!(unix) {
-        PathBuf::from("/tmp")
-    } else {
-        std::env::temp_dir()
-    };
+    let temp = std::env::temp_dir();
     std::fs::create_dir_all(&temp).map_err(|error| format!("create temp root: {error}"))?;
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2584,7 +2586,8 @@ fn unavailable_workspace_evidence_names_restart_before_any_refresh() -> Result<(
             "jsonrpc": "2.0", "id": "survivor", "method": "tools/call",
             "params": { "_meta": current_meta(), "name": "ripr_workspace_status", "arguments": {} }
         }))?);
-        let output = run_mcp(root, &[&requests.concat()])?;
+        let output =
+            run_mcp_with_input_custody(root, &[&requests.concat()], false, None, Some(&temp))?;
         let responses = response_lines_with_root_warning(&output)?;
         if responses.len() != 19 {
             return Err(format!(
@@ -6015,19 +6018,9 @@ fn unusable_root_warns_once_on_stderr_and_keeps_stdout_clean() -> Result<(), Str
     let base =
         std::env::temp_dir().join(format!("ripr-mcp-root-warn-{}-{stamp}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
-    // A plain directory has to sit outside every work tree (#20434), and the
-    // cargo config points TMPDIR inside this checkout.
-    let plain_dir = if cfg!(unix) {
-        PathBuf::from("/tmp").join(format!(
-            "ripr-mcp-root-plain-{}-{stamp}",
-            std::process::id()
-        ))
-    } else {
-        base.join("plain")
-    };
-    let _plain_cleanup = FixtureGuard {
-        root: plain_dir.clone(),
-    };
+    // The cargo config points TMPDIR inside this checkout, so the run is
+    // ceilinged at `base` to leave the plain directory in no repository.
+    let plain_dir = base.join("plain");
     let git_dir = base.join("repo");
     std::fs::create_dir_all(&plain_dir).map_err(|error| error.to_string())?;
     std::fs::create_dir_all(&git_dir).map_err(|error| error.to_string())?;
@@ -6044,6 +6037,7 @@ fn unusable_root_warns_once_on_stderr_and_keeps_stdout_clean() -> Result<(), Str
         worktree_ripr()
             .args(["mcp", "--stdio", "--root"])
             .arg(root)
+            .env("GIT_CEILING_DIRECTORIES", &base)
             .stdin(Stdio::null())
             .output()
             .map_err(|error| error.to_string())

@@ -143,6 +143,124 @@ fn conflicted_tree_recovery_resolves_and_offers_the_committed_read() -> Result<(
     Ok(())
 }
 
+const MARKED: &str = "<<<<<<< HEAD\npub fn f(x: i32) -> bool { x >= 3 }\n=======\npub fn f(x: i32) -> bool { x > 9 }\n>>>>>>> other\n";
+
+/// The one `git ... grep` command a recovery prints, run as printed; `true`
+/// when it finds a marker line.
+#[cfg(unix)]
+fn printed_grep_finds(recovery: &str) -> Result<bool, String> {
+    let command = recovery
+        .split('`')
+        .find(|part| part.starts_with("git -C ") && part.contains(" grep "))
+        .ok_or_else(|| format!("recovery prints no grep: {recovery}"))?;
+    let status = Command::new("sh")
+        .args(["-c", command])
+        .current_dir("/")
+        .stdout(Stdio::null())
+        .status()
+        .map_err(|error| error.to_string())?;
+    match status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        other => Err(format!("`{command}` failed: {other:?}")),
+    }
+}
+
+/// Markers with no unmerged index entry: there is nothing for `git status` to
+/// list and no committed read to offer while `HEAD` holds them.
+#[cfg(unix)]
+#[test]
+fn markers_outside_an_operation_say_find_and_remove_them() -> Result<(), String> {
+    for (label, committed, arguments) in [
+        ("dirty-edit", true, json!({})),
+        ("staged", false, json!({})),
+        (
+            "committed-read",
+            true,
+            json!({"base": "main", "source": "committed"}),
+        ),
+    ] {
+        let (root, _guard) = scratch(label)?;
+        init_feature_repo(&root)?;
+        write_source(&root, MARKED)?;
+        if committed {
+            commit_fixture(&root, "markers")?;
+        } else {
+            fixture_git_ok(&root, &["add", "src/lib.rs"])?;
+        }
+        if label == "dirty-edit" {
+            let manifest = root.join("Cargo.toml");
+            let mut text = std::fs::read_to_string(&manifest).map_err(|error| error.to_string())?;
+            text.push_str("# unrelated\n");
+            std::fs::write(&manifest, text).map_err(|error| error.to_string())?;
+        }
+        let mut session = session(&root)?;
+        let recovery = failure_text(&refresh(&mut session, arguments)?, "recovery")?;
+        if recovery.contains("conflicted files")
+            || recovery.contains("meanwhile")
+            || !printed_grep_finds(&recovery)?
+        {
+            return Err(format!("{label}: wrong recovery: {recovery}"));
+        }
+        let retry = printed_arguments(&recovery)
+            .first()
+            .cloned()
+            .ok_or_else(|| format!("{label}: no call: {recovery}"))?;
+        write_source(&root, &BOUNDARY.replace("> 3", ">= 9"))?;
+        if label == "committed-read" {
+            commit_fixture(&root, "remove markers")?;
+        }
+        require_completed(&refresh(&mut session, retry)?, label)?;
+    }
+    Ok(())
+}
+
+/// Removing committed markers leaves them on the removed side of a diff
+/// against `HEAD`; the answer's last call, after a commit, reads past them.
+#[cfg(unix)]
+#[test]
+fn markers_left_only_in_removed_lines_say_commit_the_removal() -> Result<(), String> {
+    let (root, _guard) = scratch("removed")?;
+    init_feature_repo(&root)?;
+    write_source(&root, MARKED)?;
+    commit_fixture(&root, "markers")?;
+    write_source(&root, BOUNDARY)?;
+    let mut session = session(&root)?;
+    let failed = refresh(&mut session, json!({"base": "HEAD", "source": "worktree"}))?;
+    let recovery = failure_text(&failed, "recovery")?;
+    if printed_grep_finds(&recovery)? || !recovery.contains("commit the removal") {
+        return Err(format!("wrong recovery: {recovery}"));
+    }
+    let after = printed_arguments(&recovery)
+        .pop()
+        .ok_or_else(|| format!("no call: {recovery}"))?;
+    commit_fixture(&root, "remove markers")?;
+    require_completed(&refresh(&mut session, after)?, "commit the removal")
+}
+
+/// Mid-merge on a branch whose `HEAD` already holds markers: the committed
+/// read would fail, so it is not offered.
+#[cfg(unix)]
+#[test]
+fn a_conflict_over_committed_markers_offers_no_committed_read() -> Result<(), String> {
+    let (root, _guard) = scratch("merge-marked")?;
+    init_feature_repo(&root)?;
+    std::fs::write(root.join("src/marked.rs"), MARKED).map_err(|error| error.to_string())?;
+    commit_fixture(&root, "markers")?;
+    fixture_git_ok(&root, &["checkout", "-qb", "other", "main"])?;
+    write_source(&root, &BOUNDARY.replace("3", "9"))?;
+    commit_fixture(&root, "other")?;
+    fixture_git_ok(&root, &["checkout", "-q", "feat"])?;
+    if fixture_git_ok(&root, &["merge", "other"]).is_ok() {
+        return Err("the merge must stop on a conflict".to_string());
+    }
+    let recovery = failure_text(&refresh(&mut session(&root)?, json!({}))?, "recovery")?;
+    if !recovery.contains("conflicted files") || recovery.contains("meanwhile") {
+        return Err(format!("wrong recovery: {recovery}"));
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn unborn_repository_recovery_names_steps_that_work() -> Result<(), String> {
@@ -209,6 +327,39 @@ fn marker_less_roots_inside_git_are_never_told_to_git_init() -> Result<(), Strin
         ))
     };
 
+    // The status tool and resource say the same next step, without a path.
+    let status_texts = |root: &Path| -> Result<[String; 2], String> {
+        let mut session = session(root)?;
+        let tool = session.call_tool("status", "ripr_workspace_status", json!({}), LIMIT)?;
+        let resource = session.call(
+            "status-resource",
+            "resources/read",
+            json!({ "uri": "ripr://workspace/status" }),
+            LIMIT,
+        )?;
+        let text = |reply: &Value, pointer: &str| {
+            reply
+                .pointer(pointer)
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .ok_or_else(|| format!("no recovery text: {reply}"))
+        };
+        Ok([
+            text(&tool, "/result/content/1/text")?,
+            text(&resource, "/result/contents/1/text")?,
+        ])
+    };
+    for (root, step) in [
+        (repo.join("src"), "already inside that repository"),
+        (bare.clone(), "this is a bare repository"),
+    ] {
+        for text in status_texts(&root)? {
+            if !text.contains(step) || text.contains(base.to_string_lossy().as_ref()) {
+                return Err(format!("status next step for {}: {text}", root.display()));
+            }
+        }
+    }
+
     // A subdirectory: restart at the printed root, then refresh.
     let (detail, recovery, stderr) = answer(&repo.join("src"))?;
     if [&detail, &recovery, &stderr]
@@ -248,6 +399,26 @@ fn marker_less_roots_inside_git_are_never_told_to_git_init() -> Result<(), Strin
         &refresh(&mut session(&checkout)?, json!({}))?,
         "the bare work tree",
     )?;
+
+    // A directory inside the bare repository is that repository, so the
+    // command names the Git directory, not the configured root.
+    let (_, inside, _) = answer(&bare.join("refs"))?;
+    if !inside.contains(&format!("git {git_dir} worktree add <path>")) {
+        return Err(format!("must name the bare repository: {inside}"));
+    }
+
+    // An inherited `GIT_DIR` does not make a plain directory a bare repository.
+    let stray = worktree_ripr()
+        .args(["mcp", "--stdio", "--root"])
+        .arg(&plain)
+        .env("GIT_DIR", &bare)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| error.to_string())?;
+    let stray = String::from_utf8_lossy(&stray.stderr);
+    if !stray.contains("run `git init` there") {
+        return Err(format!("GIT_DIR answered for a plain directory: {stray}"));
+    }
 
     // Control: a directory that is in no repository keeps the advice.
     let (detail, _, stderr) = answer(&plain)?;
@@ -317,6 +488,65 @@ fn root_deleted_during_a_refresh_answers_restart() -> Result<(), String> {
             return Err(format!(
                 "{source}: in-flight and retry answers differ: {answers:?}"
             ));
+        }
+    }
+    Ok(())
+}
+
+/// What Git does not accept as an enclosing repository is not named as one:
+/// an empty `.git`, a dangling gitfile, or a repository past the ceiling.
+#[cfg(unix)]
+#[test]
+fn only_git_accepted_repositories_enclose_a_root() -> Result<(), String> {
+    use std::os::unix::ffi::OsStrExt;
+    let (base, _guard) = scratch("enclosing")?;
+    let empty = base.join("empty");
+    std::fs::create_dir_all(empty.join(".git")).map_err(|error| error.to_string())?;
+    let dangling = base.join("dangling");
+    std::fs::create_dir_all(&dangling).map_err(|error| error.to_string())?;
+    std::fs::write(dangling.join(".git"), "gitdir: /nonexistent/ripr-gitdir\n")
+        .map_err(|error| error.to_string())?;
+    let ceilinged = base.join("repo");
+    init_crate(&ceilinged)?;
+    // A name that is not UTF-8 cannot be printed, so no lossy path is.
+    let unprintable = base.join(std::ffi::OsStr::from_bytes(b"r\xff"));
+    let named = init_crate(&unprintable).is_ok();
+
+    let answer = |root: PathBuf, ceiling: Option<&Path>| -> Result<(String, String), String> {
+        std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+        let mut env = Vec::new();
+        if let Some(ceiling) = ceiling {
+            env.push((
+                "GIT_CEILING_DIRECTORIES",
+                ceiling.to_str().ok_or("path is not UTF-8")?,
+            ));
+        }
+        let mut session = SequentialStdio::spawn_with_env(&root, &env)?;
+        session.call("discover", "server/discover", json!({}), LIMIT)?;
+        let failed = refresh(&mut session, json!({}))?;
+        Ok((
+            failure_text(&failed, "detail")?,
+            failure_text(&failed, "recovery")?,
+        ))
+    };
+    for (root, ceiling) in [
+        (empty.join("sub"), None),
+        (dangling.join("sub"), None),
+        (ceilinged.join("plain"), Some(ceilinged.as_path())),
+    ] {
+        let (detail, recovery) = answer(root.clone(), ceiling)?;
+        if !detail.contains("run `git init` there") || recovery.contains("that contains") {
+            return Err(format!("{}: {detail} {recovery}", root.display()));
+        }
+    }
+    // Some filesystems refuse a non-UTF-8 name; there is then nothing to ask.
+    if named {
+        // ripr reads only UTF-8 arguments, so the name arrives by a link.
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&unprintable, &link).map_err(|error| error.to_string())?;
+        let (_, recovery) = answer(link.join("plain"), None)?;
+        if recovery.contains('\u{fffd}') || !recovery.contains("not valid UTF-8") {
+            return Err(format!("a lossy path cannot work: {recovery}"));
         }
     }
     Ok(())

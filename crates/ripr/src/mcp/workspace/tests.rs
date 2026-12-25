@@ -4808,3 +4808,18 @@ fn since_previous_names_each_kind_of_movement_and_caps_lists() -> Result<(), Str
     );
     Ok(())
 }
+
+/// Only an absent or replaced root needs a restart; a permission or other I/O
+/// failure can clear while the session runs (#20434).
+#[test]
+fn only_an_absent_or_replaced_root_counts_as_gone() {
+    use std::io::{Error, ErrorKind};
+    assert!(!super::stat_says_gone(Ok(true)));
+    assert!(super::stat_says_gone(Ok(false)));
+    for kind in [ErrorKind::NotFound, ErrorKind::NotADirectory] {
+        assert!(super::stat_says_gone(Err(Error::from(kind))), "{kind:?}");
+    }
+    for kind in [ErrorKind::PermissionDenied, ErrorKind::Other] {
+        assert!(!super::stat_says_gone(Err(Error::from(kind))), "{kind:?}");
+    }
+}

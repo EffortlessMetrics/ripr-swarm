@@ -452,7 +452,7 @@ host-local hash), `failed` with a typed failure code and bounded detail (the
 last-known-good snapshot is kept), `in_flight`, or `workspace_unavailable`.
 A failed attempt's `recovery` follows the cause: for a failure the analysis reports, a deleted root says do not retry and restart the server with
 a valid `--root`, a failure naming a missing merge base on a shallow clone says fetch history before retrying, an oversized diff scope says do not retry the same call and pick a nearer base after the current merge base (the comparison already starts at the merge base) or raise the limit, and only a failure with no
-such cause says to retry `ripr_refresh`. A repository with no commit yet says so and names the two routes that work: `git add` the files and call `ripr_refresh` with `{"base":"HEAD","source":"worktree"}`, or commit once and retry. A root that vanishes while the refresh runs answers the same restart route from whichever stage meets it (#20434). Unresolved conflict markers (`unsupported_profile`) carry the analysis's own `resolve_conflicts` instruction, and a saved-worktree attempt also names the `source: committed` read that works meanwhile. A configuration refusal raised before the analysis starts (`ripr.toml`, `RIPR_GIT_TIMEOUT`) keeps its own recovery.
+such cause says to retry `ripr_refresh`. A branch with no commit yet says so and names the two routes that work: `git add` the files and call `ripr_refresh` with `{"base":"HEAD","source":"worktree"}`, or commit once and retry. A root that vanishes while the refresh runs answers the same restart route from whichever stage meets it (#20434). Unresolved conflict markers (`unsupported_profile`) carry the analysis's own `resolve_conflicts` instruction. Where the index holds unmerged entries, a saved-worktree attempt says to resolve and `git add` them, and names the `source: committed` read only when that read's own diff holds no conflict region; with no unmerged entry it names a `git grep` that finds the marker lines, and says to commit their removal when they remain only in removed lines. A root that is absent or no longer a directory gets the restart route; a permission or other I/O failure keeps the retry and its cause. A configuration refusal raised before the analysis starts (`ripr.toml`, `RIPR_GIT_TIMEOUT`) keeps its own recovery.
 An attempt runs to a terminal state and never manufactures a snapshot. A
 `notifications/cancelled` for the running refresh, or end of input during it,
 aborts the analysis through the same bounded cancellation a termination signal
@@ -1130,10 +1130,16 @@ identity_unnameable    budget_overflow     incomplete_inventory
 owner_opt_out
 ```
 
-A `--root` with no repository marker is `workspace_unavailable`. The next step
-says `git init` only where Git holds no repository: a directory below a
-repository root is told to restart at that root (named in `recovery`), and a
-bare repository is told how to add a work tree (#20434).
+A `--root` with no repository marker is `workspace_unavailable`. Git's own
+discovery, `GIT_CEILING_DIRECTORIES` included, decides what holds it: a
+directory below a repository root is told to restart at that root, and a bare
+repository, or a directory inside one, is told how to add a work tree. The
+failure `recovery` of the refresh and evidence tools names the path (withheld
+when it is not valid UTF-8); the startup warning, the failure `detail` and the
+`ripr_workspace_status` and status-resource text give the same step without a
+path. `git init` can still be printed inside a repository that Git refuses to
+open: a bare repository under `safe.bareRepository=explicit` or with another
+owner, or, when Git cannot run, a bare repository (#20434).
 
 Before the first successful refresh the evidence tools fail with
 `no_snapshot` and the repair-attempt / receipt reads fail with

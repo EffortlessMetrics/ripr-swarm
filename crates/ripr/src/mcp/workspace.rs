@@ -396,10 +396,12 @@ pub(crate) fn available_root<'a>(
 fn unavailable_root_restart(status: &crate::workspace_status::WorkspaceStatus) -> String {
     use crate::workspace_status::UnmarkedRoot;
     match &status.root.unmarked {
-        Some(UnmarkedRoot::InsideRepository(top)) => format!(
-            "restart the server with `ripr mcp --stdio --root {}`, the repository that contains the configured root",
-            quoted_root(top)
-        ),
+        Some(UnmarkedRoot::InsideRepository(top)) => match quoted_root(top) {
+            Some(top) => format!(
+                "restart the server with `ripr mcp --stdio --root {top}`, the repository that contains the configured root"
+            ),
+            None => "restart the server with `ripr mcp --stdio --root <repository>`, where <repository> is the top-level directory of the repository that contains the configured root (its path is not valid UTF-8, so no command here can spell it)".to_string(),
+        },
         Some(UnmarkedRoot::BareRepository(repository)) => format!(
             "{}. Then restart the server with `ripr mcp --stdio --root <path>`",
             crate::work_tree_route::bare_root_work_tree_route_or_plain(repository)
@@ -409,12 +411,26 @@ fn unavailable_root_restart(status: &crate::workspace_status::WorkspaceStatus) -
 }
 
 /// The root as one shell argument, spelled as every other printed command
-/// spells it.
-fn quoted_root(root: &Path) -> String {
-    crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::root_path_text_for_host(
-        &root.to_string_lossy(),
-        cfg!(windows),
-    ))
+/// spells it. `None` when the path is not UTF-8: a lossy spelling would name
+/// no directory.
+fn quoted_root(root: &Path) -> Option<String> {
+    root.to_str().map(|text| {
+        crate::agent::loop_commands::shell_arg(
+            &crate::agent::loop_commands::root_path_text_for_host(text, cfg!(windows)),
+        )
+    })
+}
+
+/// The `git` prefix that binds a printed command to the root, and the words
+/// that follow the command when the path cannot be spelled.
+fn git_at(root: &Path) -> (String, &'static str) {
+    match quoted_root(root) {
+        Some(root) => (format!("git -C {root}"), ""),
+        None => (
+            "git".to_string(),
+            " (run from the repository root, whose path is not valid UTF-8)",
+        ),
+    }
 }
 
 fn bounded_detail(detail: impl Into<String>) -> String {
@@ -478,11 +494,27 @@ fn root_cause_text(error: &crate::core_error::CoreError) -> String {
 /// succeed until the server is restarted against a valid root.
 pub(crate) const RESTART_ROOT_GONE_RECOVERY: &str = "the repository root no longer exists, so do not retry: no call can succeed until the server restarts; restart the server with `ripr mcp --stdio --root <repository>` pointing at an existing Git work tree";
 
+/// Whether the server root is gone, as opposed to unreadable right now. Only
+/// a root that is absent, or no longer a directory, needs a restart: a
+/// permission or other I/O failure can clear while this session runs, so it
+/// keeps the retry and the real cause.
+fn root_is_gone(root: &Path) -> bool {
+    stat_says_gone(std::fs::metadata(root).map(|metadata| metadata.is_dir()))
+}
+
+fn stat_says_gone(is_dir: std::io::Result<bool>) -> bool {
+    use std::io::ErrorKind;
+    match is_dir {
+        Ok(is_dir) => !is_dir,
+        Err(error) => matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
+    }
+}
+
 /// A failure met after the repository root vanished, replaced by the restart
 /// route. A failure that already carries it keeps its own detail, and a
 /// cancelled attempt stays cancelled.
 fn root_gone_or(root: &Path, failure: AttemptFailure) -> AttemptFailure {
-    if root.is_dir()
+    if !root_is_gone(root)
         || crate::analysis::cancellation::current_abort_kind().is_some()
         || failure.recovery == RESTART_ROOT_GONE_RECOVERY
     {
@@ -983,9 +1015,9 @@ fn limitation_summary(outcome: &AnalysisOutcome) -> String {
 
 /// The recovery for conflict markers, which no other `base` can narrow away
 /// (#20434). The instruction is the limitation's own `resolve_conflicts` text;
-/// this adds only the session's calls. A saved-worktree attempt can also read
-/// committed history while the conflict is open; a committed attempt cannot,
-/// because there the markers are the committed content.
+/// this adds only the session's calls, chosen by what the repository holds:
+/// the mid-operation route needs unmerged index entries, and the committed
+/// read is offered only when its own diff holds no conflict region.
 fn conflict_recovery(
     outcome: &AnalysisOutcome,
     output: &crate::app::CheckOutput,
@@ -995,18 +1027,72 @@ fn conflict_recovery(
         limitation.recovery.kind == crate::analysis_outcome::AnalysisRecoveryKind::ResolveConflicts
     })?;
     let detail = &resolve.recovery.detail;
+    let root = output.root.as_path();
     let base = output.base.as_deref();
-    let status = format!("git -C {} status", quoted_root(&output.root));
-    Some(match source {
-        RefreshSource::Worktree => format!(
-            "{detail} `{status}` lists the conflicted files: resolve each and `git add` it, then retry ripr_refresh with {}. To read committed history meanwhile, without the unresolved or uncommitted edits, call ripr_refresh with {}",
-            refresh_retry_arguments(base, source),
-            refresh_retry_arguments(base, RefreshSource::Committed),
-        ),
-        RefreshSource::Committed => format!(
-            "{detail} The markers are in committed content: remove them, commit, then retry ripr_refresh with {}",
-            refresh_retry_arguments(base, source),
-        ),
+    let (git, place) = git_at(root);
+    let retry = refresh_retry_arguments(base, source);
+    if source == RefreshSource::Worktree && has_unmerged_entries(root) {
+        let meanwhile = if committed_read_is_marker_free(root, base) {
+            format!(
+                ". To read committed history meanwhile, without the unresolved or uncommitted edits, call ripr_refresh with {}",
+                refresh_retry_arguments(base, RefreshSource::Committed)
+            )
+        } else {
+            String::new()
+        };
+        return Some(format!(
+            "{detail} `{git} status`{place} lists the conflicted files: resolve each and `git add` it, then retry ripr_refresh with {retry}{meanwhile}"
+        ));
+    }
+    // The committed read sees `HEAD`; the saved-worktree read sees the files.
+    let tree = match source {
+        RefreshSource::Committed => " HEAD",
+        RefreshSource::Worktree => "",
+    };
+    let pattern = crate::agent::loop_commands::shell_arg("^(<<<<<<<|>>>>>>>)");
+    let find = format!("{git} grep -nE {pattern}{tree}");
+    let commit = match source {
+        RefreshSource::Committed => ", commit",
+        RefreshSource::Worktree => "",
+    };
+    Some(format!(
+        "{detail} Find the marker lines with `{find}`{place}, remove them{commit}, then retry ripr_refresh with {retry}. If none is left, the markers read are in lines the diff removes: commit the removal, then call ripr_refresh with {}",
+        refresh_retry_arguments(Some("HEAD"), RefreshSource::Worktree)
+    ))
+}
+
+/// Whether Git records an unresolved operation: unmerged index entries. A
+/// probe that fails claims none.
+fn has_unmerged_entries(root: &Path) -> bool {
+    crate::git::run_git_output_with_deadline(
+        root,
+        &["diff", "--name-only", "--no-ext-diff", "--diff-filter=U"],
+        mcp_git_timeout().ok().flatten(),
+    )
+    .is_ok_and(|output| output.status.success() && !output.stdout.is_empty())
+}
+
+/// Whether a committed read of the same `base` would meet no conflict region,
+/// asked of the diff loader and parser that read uses. Unknown is `false`.
+fn committed_read_is_marker_free(root: &Path, base: Option<&str>) -> bool {
+    let Some(base) = base else {
+        return false;
+    };
+    crate::analysis::load_diff_range_with_deadline_and_git_stdout_limit_core(
+        root,
+        base,
+        "HEAD",
+        mcp_git_timeout().ok().flatten(),
+        None,
+    )
+    .is_ok_and(|diff| {
+        !crate::analysis::parse_unified_diff_with_metadata(&diff)
+            .limitations
+            .iter()
+            .any(|limitation| {
+                limitation.kind
+                    == crate::analysis_outcome::AnalysisLimitationKind::UnresolvedConflictMarkers
+            })
     })
 }
 
@@ -3052,7 +3138,8 @@ fn run_worktree_check(
     let custody = super::repair_card::gather_seam_inventory(&root, config, &output.findings)
         .map_err(|failure| {
             // A vanished root fails the attempt: nothing can be read after it.
-            if crate::analysis::cancellation::current_abort_kind().is_some() || !root.is_dir() {
+            if crate::analysis::cancellation::current_abort_kind().is_some() || root_is_gone(&root)
+            {
                 Err(failure)
             } else {
                 Ok(format!(
@@ -3352,15 +3439,17 @@ fn check_failure(
         // own recovery): no retry or other
         // `base` can succeed until the server restarts against a valid root,
         // so this filesystem fact outranks each typed route.
-        _ if !root.is_dir() => RESTART_ROOT_GONE_RECOVERY.to_string(),
+        _ if root_is_gone(root) => RESTART_ROOT_GONE_RECOVERY.to_string(),
         // With no commit there is no branch, tag or commit to name as `base`
         // (#20434). The shared HEAD probe decides; `HEAD` with the worktree
         // source is the first-commit route the detail prints for the CLI.
-        ("base_unresolvable", _) if head_is_unborn(root) => format!(
-            "this repository has no commit yet, so no `base` resolves for committed history: stage the files to analyze with `git -C {} add <path>`, then call ripr_refresh with {}; or commit once first, then retry ripr_refresh",
-            quoted_root(root),
-            refresh_retry_arguments(Some("HEAD"), RefreshSource::Worktree),
-        ),
+        ("base_unresolvable", _) if head_is_unborn(root) => {
+            let (git, place) = git_at(root);
+            format!(
+                "the current branch has no commit yet, so it has no committed history to compare: stage the files to analyze with `{git} add <path>`{place}, then call ripr_refresh with {}; or commit once first, then retry ripr_refresh",
+                refresh_retry_arguments(Some("HEAD"), RefreshSource::Worktree),
+            )
+        }
         ("base_unresolvable", None) => format!(
             "retry ripr_refresh with the `base` argument set to a branch, tag or commit this repository has (the detail names candidates), for example {}",
             retry(Some("<ref>"))

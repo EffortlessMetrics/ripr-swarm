@@ -86,21 +86,36 @@ impl RootStatus {
     }
 }
 
-/// How long the bare-repository question may take; doctor gives its tools the
+/// How long each repository question may take; doctor gives its tools the
 /// same.
-const BARE_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+const UNMARKED_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Git's own answer decides what holds a marker-less root: an empty `.git`
+/// directory or a dangling gitfile is not a repository, and
+/// `GIT_CEILING_DIRECTORIES` bounds the walk. The marker walk answers only
+/// when Git gives no verdict: it cannot run, it refuses a repository it found
+/// (ownership), or the root is inside a `.git` directory.
 fn unmarked_root(root: &Path) -> Option<UnmarkedRoot> {
-    let bare = crate::git::run_git_output_with_deadline(
-        root,
-        &["rev-parse", "--is-bare-repository"],
-        Some(BARE_PROBE_TIMEOUT),
-    )
-    .is_ok_and(|output| {
-        output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "true"
-    });
-    if bare {
-        return Some(UnmarkedRoot::BareRepository(root.to_path_buf()));
+    let ask = |args: &[&str]| {
+        crate::git::run_git_discovery_probe(root, args, UNMARKED_PROBE_TIMEOUT).ok()
+    };
+    // A root inside a bare repository (`refs/`, `hooks/`) is that repository,
+    // so it is named by its Git directory, not by the configured root.
+    if let Some(output) = ask(&["rev-parse", "--is-bare-repository", "--absolute-git-dir"])
+        && output.status.success()
+        && let Some(git_dir) = output.stdout.strip_prefix(b"true\n").and_then(printed_path)
+    {
+        return Some(UnmarkedRoot::BareRepository(git_dir));
+    }
+    if let Some(output) = ask(&["rev-parse", "--show-toplevel"]) {
+        if output.status.success() {
+            let top = printed_path(&output.stdout)?.canonicalize().ok()?;
+            return (top != root && root.starts_with(&top))
+                .then_some(UnmarkedRoot::InsideRepository(top));
+        }
+        if String::from_utf8_lossy(&output.stderr).contains("not a git repository") {
+            return None;
+        }
     }
     root.ancestors()
         .skip(1)
@@ -108,6 +123,25 @@ fn unmarked_root(root: &Path) -> Option<UnmarkedRoot> {
             ancestor.join(".git").exists() && git_work_tree_for(ancestor) == GitWorkTree::Detected
         })
         .map(|ancestor| UnmarkedRoot::InsideRepository(ancestor.to_path_buf()))
+}
+
+/// One path as Git prints it, kept as bytes on Unix so a name that is not
+/// UTF-8 still names its directory.
+fn printed_path(stdout: &[u8]) -> Option<PathBuf> {
+    let line = stdout.strip_suffix(b"\n").unwrap_or(stdout);
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    if line.is_empty() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Some(PathBuf::from(std::ffi::OsStr::from_bytes(line)))
+    }
+    #[cfg(not(unix))]
+    {
+        std::str::from_utf8(line).ok().map(PathBuf::from)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
