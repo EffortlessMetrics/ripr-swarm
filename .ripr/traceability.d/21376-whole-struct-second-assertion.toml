@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0231"
+tests = [
+  "crates/ripr/tests/predicate_assertion_strength/whole_struct_equality_match.rs::a_second_assertion_keeps_the_credit_of_a_whole_struct_boundary_test",
+  "crates/ripr/tests/predicate_assertion_strength/whole_struct_equality_match.rs::whole_struct_assertions_that_pass_on_both_versions_are_not_credited",
+]
+code = [
+  "crates/ripr/src/analysis/classify/reveal.rs",
+]

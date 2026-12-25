@@ -797,6 +797,15 @@ that is not the owner's result shares only the enum qualifier and observes
 nothing. The admitted oracle is weak, so the finding reads
 `weakly_exposed`, never `exposed`.
 
+### Families a whole-object equality may observe
+
+A `whole_object_equality` assertion can observe a changed `predicate` or
+`match_arm` probe in the same way as an `exact_value` one (#21376). Before
+that, those two families admitted the kind only as the test's sole assertion,
+so a second assertion turned a correct whole-struct boundary test into "no
+assertion observes the change". Admission is not credit: the input, pairing and
+`match_arm` token checks still decide whether the finding reads `exposed`.
+
 ### Decisions
 
 Steven delegated these choices on 2026-10-04 ("make reasonable documented
@@ -1283,6 +1292,9 @@ rejected alternative. Any can be reversed later without touching the rest.
   `crates/ripr/src/analysis/value_resolution/tests.rs`.
 - `crates/ripr/tests/rust_test_attribute_contracts/rstest_named_case_rows.rs` (rule 9 named rstest rows,
   #15341) and `extract_rstest_cases_reads_named_case_rows`.
+- #21376: `crates/ripr/tests/predicate_assertion_strength/whole_struct_equality_match.rs`
+  (a second assertion keeps the credit; the same values on both versions, a
+  dropped result, an unrelated function and an inequality earn none).
 
 ## Implementation Mapping
 
