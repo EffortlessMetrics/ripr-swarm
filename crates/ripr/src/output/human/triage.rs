@@ -255,10 +255,6 @@ impl HumanTriageState {
     }
 }
 
-/// The plain `State:` words for a top gap whose reach the evidence does not
-/// establish (#15336).
-const UNCONFIRMED_REACH_TOP_GAP_LABEL: &str = "a possible test gap (test reach not confirmed)";
-
 /// The plain `State:` words for a preview finding that ripr could not decide:
 /// the answer a Rust finding of these classes gets, then the preview note
 /// (#21212). "Advisory" alone did not say that there is no verdict.
@@ -275,6 +271,10 @@ fn leads_with_undecided_preview(triage: &HumanTriage<'_>) -> bool {
             )
         })
 }
+
+/// The plain `State:` words for a top gap whose reach the evidence does not
+/// establish (#15336).
+const UNCONFIRMED_REACH_TOP_GAP_LABEL: &str = "a possible test gap (test reach not confirmed)";
 
 pub(crate) fn select_human_triage<'a>(
     output: &'a CheckOutput,

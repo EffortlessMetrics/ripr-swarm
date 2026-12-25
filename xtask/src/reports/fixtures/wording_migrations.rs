@@ -207,11 +207,6 @@ fn migrate_verify_confidence_splits_with(
 /// Whether `expected` (already normalized) matches `actual` only through the
 /// table. JSON surfaces never migrate.
 pub(super) fn matches_after_migration(surface: &str, expected: &str, actual: &str) -> bool {
-    let undecided = super::undecided_preview_state::migrate(surface, expected);
-    if undecided.as_deref() == Some(actual) {
-        return true;
-    }
-    let expected = undecided.as_deref().unwrap_or(expected);
     matches_with(
         WORDING_MIGRATIONS,
         LINE_MIGRATIONS,
@@ -231,6 +226,11 @@ fn matches_with(
     if surface.ends_with(".json") {
         return false;
     }
+    let undecided = super::undecided_preview_state::migrate(surface, expected);
+    if undecided.as_deref() == Some(actual) {
+        return true;
+    }
+    let expected = undecided.as_deref().unwrap_or(expected);
     let plain_migrated = migrate_with(migrations, expected);
     let split_migrations = if matches!(surface, "human.txt" | "human-full.txt") {
         VERIFY_CONFIDENCE_SPLIT_MIGRATIONS
