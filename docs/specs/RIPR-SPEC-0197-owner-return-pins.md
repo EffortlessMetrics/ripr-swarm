@@ -6417,6 +6417,25 @@ binding, `&mut self` and a file with an item macro keep the finding's credit.
 
 The tests are `crates/ripr/tests/receiver_same_value_20969.rs`.
 
+### A write both versions agree on (#20986)
+
+`self.k *= 2;` changed to `self.k += 2;` leaves 4 in `C { k: 2 }` on both
+versions, so `assert_eq!(c.k, 4)` after the call reads `weakly_exposed`.
+
+The assertion reads a place and not a call, so the test's statements ahead of it
+are run on each version: a `let` whose value the evaluation reads, and a call of
+the changed function on such a local, as the receiver or as a `&mut` argument.
+The function's body may assign to a local, a field or a `&mut` parameter, and
+call `push`, `push_str` and `clear`.
+
+A name that any other statement of the test mentions is forgotten, since the
+statement may have written it. An assertion on a forgotten name, one inside a
+block or a loop, and a body with a statement that is not read keep the finding's
+credit. So does a test in which another assertion differs between the versions or
+is not read.
+
+The tests are `crates/ripr/tests/written_same_value_20986.rs`.
+
 ### An asserted operand that reads the owner's value through other code (#17872)
 
 For a changed comparison, an equality whose operand holds the owner call

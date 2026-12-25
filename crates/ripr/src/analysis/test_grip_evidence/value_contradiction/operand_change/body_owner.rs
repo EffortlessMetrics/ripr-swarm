@@ -7,18 +7,21 @@
 //! comparison picks another branch, and both branches have two elements. To
 //! see that, both returned values have to be read, so the body is run on the
 //! call's arguments: `let NAME = EXPR;` statements, `if` statements that
-//! return, a `match` on literals, and a tail whose taken branch is a value
-//! the evaluation reads.
+//! return, a `match` on literals, writes to a local, a field or a `&mut`
+//! parameter, and a tail whose taken branch is a value the evaluation reads.
 //! Any other statement, and any name the body does not bind, leaves the
 //! owner's value unread.
 
 use super::agreement::{Seeds, combinations};
 use super::float::Width;
 use super::{
-    BTreeMap, Operand, Reading, Scalar, Scope, Version, integer, literal_value,
+    BTreeMap, Operand, Reading, Scalar, Scope, Version, binary_value, integer, literal_value,
     parse_clean_source_file_memoized, parse_operand, shared_type,
 };
-use ra_ap_syntax::{AstNode, ast, ast::HasGenericArgs, ast::HasName};
+use ra_ap_syntax::{
+    AstNode, ast,
+    ast::{BinaryOp, HasArgList, HasGenericArgs, HasName},
+};
 
 /// The owner's body on each version.
 pub(super) struct BodyOwner {
@@ -28,10 +31,24 @@ pub(super) struct BodyOwner {
 
 /// One function's body, with what it declares.
 pub(super) struct Body {
-    is_method: bool,
-    parameters: Vec<(String, Declared)>,
+    receiver: Option<Lent>,
+    parameters: Vec<(String, Lent, Declared)>,
     returned: Declared,
     block: ast::BlockExpr,
+}
+
+/// Whether a function may write the value it is given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Lent {
+    Read,
+    /// `&mut`: the caller sees what the function writes.
+    Written,
+}
+
+/// What a call leaves behind: the receiver, then each argument.
+pub(super) struct Written {
+    pub(super) receiver: Option<Operand>,
+    pub(super) arguments: Vec<Operand>,
 }
 
 /// A type as its values are held: the integer type of a number inside it, and
@@ -71,11 +88,14 @@ impl BodyOwner {
         receiver: Option<Operand>,
         arguments: Vec<Operand>,
     ) -> Option<Operand> {
+        self.of(version).at(reading, version, receiver, arguments)
+    }
+
+    pub(super) fn of(&self, version: Version) -> &Body {
         match version {
             Version::Current => &self.current,
             Version::Baseline => &self.baseline,
         }
-        .at(reading, version, receiver, arguments)
     }
 }
 
@@ -85,15 +105,13 @@ impl BodyOwner {
     /// their neighbors.
     pub(super) fn separates(&self, reading: &Reading<'_>, seeds: &Seeds) -> bool {
         // A method's receiver is tried like a first argument.
-        let receivers = self
-            .current
-            .is_method
-            .then(|| reading.receiver.as_ref().map(|of| of.samples(seeds)));
+        let is_method = self.current.receiver.is_some();
+        let receivers = is_method.then(|| reading.receiver.as_ref().map(|of| of.samples(seeds)));
         let parameters = self
             .current
             .parameters
             .iter()
-            .map(|(_, declared)| Some(declared.samples(seeds)));
+            .map(|(_, _, declared)| Some(declared.samples(seeds)));
         let choices: Option<Vec<Vec<Operand>>> = receivers
             .into_iter()
             .chain(parameters)
@@ -101,17 +119,38 @@ impl BodyOwner {
             .collect();
         choices.is_some_and(|choices| {
             combinations(&choices).any(|mut arguments| {
-                let receiver = self.current.is_method.then(|| arguments.remove(0));
-                self.at(
-                    reading,
-                    Version::Current,
-                    receiver.clone(),
-                    arguments.clone(),
-                )
-                .zip(self.at(reading, Version::Baseline, receiver, arguments))
-                .is_some_and(|(changed, unchanged)| !changed.same(&unchanged))
+                let receiver = is_method.then(|| arguments.remove(0));
+                let leaves = |version| {
+                    let body = self.of(version);
+                    let (receiver, arguments) = (receiver.clone(), arguments.clone());
+                    if !body.writes_any() {
+                        return Some(vec![body.at(reading, version, receiver, arguments)?]);
+                    }
+                    let written = body.written(reading, version, receiver, arguments)?;
+                    Some(
+                        written
+                            .receiver
+                            .into_iter()
+                            .chain(written.arguments)
+                            .collect(),
+                    )
+                };
+                leaves(Version::Current)
+                    .zip(leaves(Version::Baseline))
+                    .is_some_and(|(changed, unchanged): (Vec<_>, Vec<_>)| {
+                        changed.len() == unchanged.len()
+                            && changed
+                                .iter()
+                                .zip(&unchanged)
+                                .any(|(changed, unchanged)| !changed.same(unchanged))
+                    })
             })
         })
+    }
+
+    /// Whether the current version writes a value its caller sees.
+    pub(super) fn writes_any(&self) -> bool {
+        self.current.writes_any()
     }
 }
 
@@ -124,12 +163,69 @@ impl Body {
         receiver: Option<Operand>,
         arguments: Vec<Operand>,
     ) -> Option<Operand> {
-        if arguments.len() != self.parameters.len() || receiver.is_some() != self.is_method {
+        // A caller of this one does not see what the call writes.
+        if self.writes_any() {
+            return None;
+        }
+        let mut names = self.bound(receiver, arguments)?;
+        match run(reading, version, &self.block, &mut names)? {
+            Exit::Returned(value) | Exit::Tail(value) => self.returned.hold(value),
+            Exit::Through => None,
+        }
+    }
+
+    /// #20986: what a call on `receiver` and `arguments` leaves in them. `None`
+    /// when the body holds a statement that is not read.
+    pub(super) fn written(
+        &self,
+        reading: &Reading<'_>,
+        version: Version,
+        receiver: Option<Operand>,
+        arguments: Vec<Operand>,
+    ) -> Option<Written> {
+        let mut names = self.bound(receiver, arguments)?;
+        run(reading, version, &self.block, &mut names)?;
+        Some(Written {
+            receiver: names.remove("self"),
+            arguments: self
+                .parameters
+                .iter()
+                .map(|(name, _, declared)| declared.hold(names.remove(name)?))
+                .collect::<Option<_>>()?,
+        })
+    }
+
+    /// Whether the caller sees anything the function writes.
+    pub(super) fn writes_any(&self) -> bool {
+        self.receiver == Some(Lent::Written)
+            || self
+                .parameters
+                .iter()
+                .any(|(_, lent, _)| *lent == Lent::Written)
+    }
+
+    /// Whether the caller sees what the function writes to the parameter at
+    /// `position`, or to `self`.
+    pub(super) fn writes(&self, position: Option<usize>) -> bool {
+        let lent = match position {
+            None => self.receiver,
+            Some(position) => self.parameters.get(position).map(|(_, lent, _)| *lent),
+        };
+        lent == Some(Lent::Written)
+    }
+
+    fn bound(
+        &self,
+        receiver: Option<Operand>,
+        arguments: Vec<Operand>,
+    ) -> Option<BTreeMap<String, Operand>> {
+        if arguments.len() != self.parameters.len() || receiver.is_some() != self.receiver.is_some()
+        {
             return None;
         }
         let mut names = BTreeMap::new();
         names.extend(receiver.map(|receiver| (String::from("self"), receiver)));
-        for ((name, declared), argument) in self.parameters.iter().zip(arguments) {
+        for ((name, _, declared), argument) in self.parameters.iter().zip(arguments) {
             // Only these are certain to hold the argument's value as the call
             // spells it.
             if !declared.is_typed() {
@@ -137,10 +233,7 @@ impl Body {
             }
             names.insert(name.clone(), declared.hold(argument)?);
         }
-        match run(reading, version, &self.block, names)? {
-            Exit::Returned(value) | Exit::Tail(value) => self.returned.hold(value),
-            Exit::Through => None,
-        }
+        Some(names)
     }
 
     pub(super) fn read(function_text: &str) -> Option<Self> {
@@ -163,7 +256,7 @@ impl Body {
         let receiver = list.self_param();
         if receiver
             .as_ref()
-            .is_some_and(|receiver| receiver.mut_token().is_some() || receiver.ty().is_some())
+            .is_some_and(|receiver| receiver.ty().is_some())
             || function.async_token().is_some()
         {
             return None;
@@ -175,21 +268,65 @@ impl Body {
                     return None;
                 };
                 let name = plain_binding(&pattern)?;
-                Some((name, Declared::read(&param.ty()?)))
+                let (lent, declared) = match param.ty()? {
+                    ast::Type::RefType(reference) if reference.mut_token().is_some() => {
+                        (Lent::Written, Declared::read(&reference.ty()?))
+                    }
+                    ty => (Lent::Read, Declared::read(&ty)),
+                };
+                Some((name, lent, declared))
             })
             .collect::<Option<Vec<_>>>()?;
+        let block = function.body()?;
+        let written = parameters
+            .iter()
+            .filter(|(_, lent, _)| *lent == Lent::Written)
+            .map(|(name, ..)| name.as_str())
+            .chain(["self"]);
+        if keeps_a_reference(&block, &written.collect::<Vec<_>>()) {
+            return None;
+        }
         Some(Self {
-            is_method: receiver.is_some(),
+            receiver: receiver.map(|receiver| {
+                if receiver.amp_token().is_some() && receiver.mut_token().is_some() {
+                    Lent::Written
+                } else {
+                    Lent::Read
+                }
+            }),
             parameters,
-            returned: Declared::read(&function.ret_type()?.ty()?),
-            block: function.body()?,
+            returned: match function.ret_type() {
+                Some(returned) => Declared::read(&returned.ty()?),
+                None => Declared::Other,
+            },
+            block,
         })
     }
 }
 
-/// The name an immutable plain pattern binds.
+/// Whether a `let` of `block` may hold a reference to one of `lent`: a write
+/// through it would change a value under another name.
+fn keeps_a_reference(block: &ast::BlockExpr, lent: &[&str]) -> bool {
+    block
+        .syntax()
+        .descendants()
+        .filter_map(ast::LetStmt::cast)
+        .filter_map(|binding| binding.initializer())
+        .flat_map(|value| value.syntax().descendants().filter_map(ast::PathExpr::cast))
+        .filter(|path| lent.contains(&path.syntax().text().to_string().as_str()))
+        .any(|path| {
+            path.syntax().parent().is_none_or(|around| {
+                !(ast::FieldExpr::can_cast(around.kind())
+                    || ast::IndexExpr::can_cast(around.kind())
+                    || ast::MethodCallExpr::can_cast(around.kind())
+                    || ast::PrefixExpr::can_cast(around.kind()))
+            })
+        })
+}
+
+/// The name a plain pattern binds.
 fn plain_binding(pattern: &ast::IdentPat) -> Option<String> {
-    if pattern.ref_token().is_some() || pattern.mut_token().is_some() || pattern.pat().is_some() {
+    if pattern.ref_token().is_some() || pattern.pat().is_some() {
         return None;
     }
     Some(pattern.name()?.text().to_string())
@@ -317,12 +454,31 @@ impl Declared {
     }
 }
 
-/// Run a block on the values in `names`.
+/// Run a block on the values in `names`, and leave in them what it writes. A
+/// name the block binds itself is gone after it.
 fn run(
     reading: &Reading<'_>,
     version: Version,
     block: &ast::BlockExpr,
-    mut names: BTreeMap<String, Operand>,
+    names: &mut BTreeMap<String, Operand>,
+) -> Option<Exit> {
+    let mut hidden = Vec::new();
+    let exit = run_statements(reading, version, block, names, &mut hidden)?;
+    for (name, outer) in hidden.into_iter().rev() {
+        match outer {
+            Some(outer) => names.insert(name, outer),
+            None => names.remove(&name),
+        };
+    }
+    Some(exit)
+}
+
+fn run_statements(
+    reading: &Reading<'_>,
+    version: Version,
+    block: &ast::BlockExpr,
+    names: &mut BTreeMap<String, Operand>,
+    hidden: &mut Vec<(String, Option<Operand>)>,
 ) -> Option<Exit> {
     if block.modifier().is_some() {
         return None;
@@ -338,15 +494,16 @@ fn run(
                     return None;
                 }
                 let value =
-                    reading.eval(&binding.initializer()?, version, Scope::Owner(&names), 0)?;
+                    reading.eval(&binding.initializer()?, version, Scope::Owner(names), 0)?;
                 let value = match binding.ty() {
                     Some(ty) => Declared::read(&ty).hold(value)?,
                     None => value,
                 };
-                names.insert(plain_binding(&pattern)?, value);
+                let name = plain_binding(&pattern)?;
+                hidden.push((name.clone(), names.insert(name, value)));
             }
             ast::Stmt::ExprStmt(statement) => {
-                match end(reading, version, &statement.expr()?, &names)? {
+                match end(reading, version, &statement.expr()?, names)? {
                     exit @ Exit::Returned(_) => return Some(exit),
                     Exit::Tail(_) | Exit::Through => {}
                 }
@@ -355,7 +512,7 @@ fn run(
         }
     }
     match statements.tail_expr() {
-        Some(tail) => end(reading, version, &tail, &names),
+        Some(tail) => end(reading, version, &tail, names),
         None => Some(Exit::Through),
     }
 }
@@ -365,29 +522,34 @@ fn end(
     reading: &Reading<'_>,
     version: Version,
     expr: &ast::Expr,
-    names: &BTreeMap<String, Operand>,
+    names: &mut BTreeMap<String, Operand>,
 ) -> Option<Exit> {
-    let eval = |expr: &ast::Expr| reading.eval(expr, version, Scope::Owner(names), 0);
+    if let Some(written) = write(reading, version, expr, names) {
+        return written.then_some(Exit::Through);
+    }
+    let eval = |expr: &ast::Expr, names: &BTreeMap<String, Operand>| {
+        reading.eval(expr, version, Scope::Owner(names), 0)
+    };
     match expr {
-        ast::Expr::ReturnExpr(returned) => Some(Exit::Returned(eval(&returned.expr()?)?)),
-        ast::Expr::BlockExpr(block) => run(reading, version, block, names.clone()),
+        ast::Expr::ReturnExpr(returned) => Some(Exit::Returned(eval(&returned.expr()?, names)?)),
+        ast::Expr::BlockExpr(block) => run(reading, version, block, names),
         ast::Expr::IfExpr(branch) => {
-            let Operand::Bool(taken) = eval(&branch.condition()?)? else {
+            let Operand::Bool(taken) = eval(&branch.condition()?, names)? else {
                 return None;
             };
             if taken {
-                return run(reading, version, &branch.then_branch()?, names.clone());
+                return run(reading, version, &branch.then_branch()?, names);
             }
             match branch.else_branch() {
                 None => Some(Exit::Through),
-                Some(ast::ElseBranch::Block(block)) => run(reading, version, &block, names.clone()),
+                Some(ast::ElseBranch::Block(block)) => run(reading, version, &block, names),
                 Some(ast::ElseBranch::IfExpr(nested)) => {
                     end(reading, version, &ast::Expr::IfExpr(nested), names)
                 }
             }
         }
         ast::Expr::MatchExpr(choice) => {
-            let value = eval(&choice.expr()?)?;
+            let value = eval(&choice.expr()?, names)?;
             for arm in choice.match_arm_list()?.arms() {
                 if arm.guard().is_some() {
                     return None;
@@ -398,8 +560,131 @@ fn end(
             }
             None
         }
-        other => eval(other).map(Exit::Tail),
+        other => eval(other, names).map(Exit::Tail),
     }
+}
+
+/// #20986: run `expr` when it writes: `x = ..`, `self.k += ..`, `*count -= ..`,
+/// `v.push(..)`, `text.push_str(..)` or `v.clear()`. The outer `None` when it is
+/// no write, `Some(false)` when it is one that is not read.
+fn write(
+    reading: &Reading<'_>,
+    version: Version,
+    expr: &ast::Expr,
+    names: &mut BTreeMap<String, Operand>,
+) -> Option<bool> {
+    let eval = |expr: Option<ast::Expr>, names: &BTreeMap<String, Operand>| {
+        reading.eval(&expr?, version, Scope::Owner(names), 0)
+    };
+    let (place, value) = match expr {
+        ast::Expr::BinExpr(assignment) => {
+            let BinaryOp::Assignment { op } = assignment.op_kind()? else {
+                return None;
+            };
+            let read = || {
+                let place = assignment.lhs()?;
+                let given = eval(assignment.rhs(), names)?;
+                let held = held_at(&place, names)?.clone();
+                let value = match op {
+                    Some(op) => binary_value(BinaryOp::ArithOp(op), held.clone(), given)?,
+                    None => given,
+                };
+                Some((place, typed_like(&held, value)?))
+            };
+            let Some(read) = read() else {
+                return Some(false);
+            };
+            read
+        }
+        ast::Expr::MethodCallExpr(call) => {
+            let method = call.name_ref()?.text().to_string();
+            if !matches!(method.as_str(), "push" | "push_str" | "clear") {
+                return None;
+            }
+            let read = || {
+                let place = call.receiver()?;
+                let mut arguments = call.arg_list()?.args();
+                let argument = arguments.next();
+                let value = match (method.as_str(), held_at(&place, names)?.clone(), argument) {
+                    ("push", Operand::Vector(mut values), Some(value)) => {
+                        values.push(eval(Some(value), names)?);
+                        Operand::Vector(values)
+                    }
+                    ("push" | "push_str", Operand::Text(text), Some(value)) => {
+                        let Operand::Text(more) = eval(Some(value), names)? else {
+                            return None;
+                        };
+                        Operand::Text(text + &more)
+                    }
+                    ("clear", Operand::Vector(_), None) => Operand::Vector(Vec::new()),
+                    ("clear", Operand::Text(_), None) => Operand::Text(String::new()),
+                    _ => return None,
+                };
+                Some((place, value))
+            };
+            let Some(read) = read() else {
+                return Some(false);
+            };
+            read
+        }
+        _ => return None,
+    };
+    Some(place_in(&place, names).map(|held| *held = value).is_some())
+}
+
+/// `value` in a place that holds `held`: a number keeps the place's type.
+fn typed_like(held: &Operand, value: Operand) -> Option<Operand> {
+    match (held, value) {
+        (Operand::Int { ty, .. }, Operand::Int { value, ty: given }) => {
+            integer(value, shared_type(*ty, given)?)
+        }
+        (Operand::Int { .. }, _) => None,
+        (_, value) => Some(value),
+    }
+}
+
+/// The names from the outside in of `total`, `*total` or `self.total`.
+fn place_names(place: &ast::Expr) -> Option<(String, Vec<String>)> {
+    match place {
+        ast::Expr::PathExpr(_) => Some((super::plain_name(place)?, Vec::new())),
+        ast::Expr::ParenExpr(paren) => place_names(&paren.expr()?),
+        ast::Expr::PrefixExpr(prefix) if prefix.op_kind() == Some(ast::UnaryOp::Deref) => {
+            place_names(&prefix.expr()?)
+        }
+        ast::Expr::FieldExpr(field) => {
+            let (name, mut fields) = place_names(&field.expr()?)?;
+            fields.push(field.name_ref()?.text().to_string());
+            Some((name, fields))
+        }
+        _ => None,
+    }
+}
+
+fn held_at<'a>(place: &ast::Expr, names: &'a BTreeMap<String, Operand>) -> Option<&'a Operand> {
+    let (name, fields) = place_names(place)?;
+    let mut held = names.get(&name)?;
+    for field in &fields {
+        let Operand::Record(_, inner) = held else {
+            return None;
+        };
+        held = inner.get(field)?;
+    }
+    Some(held)
+}
+
+fn place_in<'a>(
+    place: &ast::Expr,
+    names: &'a mut BTreeMap<String, Operand>,
+) -> Option<&'a mut Operand> {
+    let (name, fields) = place_names(place)?;
+    let mut held = names.get_mut(&name)?;
+    for field in &fields {
+        let Operand::Record(_, inner) = held else {
+            return None;
+        };
+        held = inner.get_mut(field)?;
+    }
+    Some(held)
 }
 
 /// Whether a pattern of literals, `|` and `_` takes `value`. `None` for any

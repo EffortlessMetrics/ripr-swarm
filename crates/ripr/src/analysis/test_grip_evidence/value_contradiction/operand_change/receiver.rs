@@ -147,6 +147,17 @@ impl Receiver {
             .collect()
     }
 
+    /// `before`, with the fields this type reads as `after` holds them.
+    pub(super) fn updated(&self, before: Operand, after: Operand) -> Option<Operand> {
+        let (Operand::Record(path, mut fields), Operand::Record(_, after)) =
+            (before, self.hold(after)?)
+        else {
+            return None;
+        };
+        fields.extend(after);
+        Some(Operand::Record(path, fields))
+    }
+
     /// `value` as this type holds it, without the fields whose type is not
     /// read. `None` when it is not a literal of this type.
     pub(super) fn hold(&self, value: Operand) -> Option<Operand> {

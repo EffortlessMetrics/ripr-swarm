@@ -39,6 +39,7 @@ mod agreement;
 mod body_owner;
 mod float;
 mod receiver;
+mod written;
 
 pub(in crate::analysis) use agreement::tests_agree_on_the_change;
 use body_owner::BodyOwner;
@@ -60,8 +61,8 @@ pub(in crate::analysis) struct OperandFiles<'a> {
     /// change.
     pub(in crate::analysis) rebind_a_read_name: &'a dyn Fn(bool) -> bool,
     /// Whether [`tests_agree_on_the_change`] holds for a change to a value the
-    /// owner returns, so an assertion whose every operand is one value on both
-    /// versions observes none of it (#20831). A changed condition asks for the
+    /// owner returns or writes (#20986), so an assertion whose every operand is
+    /// one value on both versions observes none of it (#20831). A changed condition asks for the
     /// input that separates it, and the infection reading says so.
     pub(in crate::analysis) returned_value_change: bool,
     /// The owner's whole text before the diff. A changed text the body spells
@@ -100,6 +101,22 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
     // A bare local stays a name here, so its binding is read by the rule
     // every other local follows.
     let operands = invisibility_operands(oracle_text, reading.test_body);
+    let current = owner.body.as_str();
+    let baseline = baseline_text(current, change, files.old_owner);
+    if files.returned_value_change
+        && let Some(baseline) = &baseline
+    {
+        reading.receiver = files
+            .owner_source
+            .and_then(|source| Receiver::read(owner, source))
+            .map(Rc::new);
+        reading.body_owner = BodyOwner::read(current, baseline).map(Rc::new);
+        if reading.leaves_one_value(&operands) == Some(true) {
+            return !(files.rebind_a_read_name)(true);
+        }
+        reading.receiver = None;
+        reading.body_owner = None;
+    }
     let mut holding = operands
         .iter()
         .map(|operand| operand.binding.as_deref().unwrap_or(&operand.text))
@@ -107,8 +124,6 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
     let (Some(operand), None) = (holding.next(), holding.next()) else {
         return false;
     };
-    let current = owner.body.as_str();
-    let baseline = baseline_text(current, change, files.old_owner);
     if let Some(baseline) = &baseline {
         reading.owner = OwnerVersions::read(current, baseline);
         reading.receiver = files

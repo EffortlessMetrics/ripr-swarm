@@ -61,16 +61,22 @@ pub(in crate::analysis) fn tests_agree_on_the_change<'a>(
                 continue;
             };
             let operands = invisibility_operands(&assertion.text, reading.test_body);
-            if reading.call_tokens(&mask_comments_and_strings(&assertion.text)) == 0
-                && !operands.iter().any(|operand| {
+            let holds_call = reading.call_tokens(&mask_comments_and_strings(&assertion.text)) > 0
+                || operands.iter().any(|operand| {
                     reading.may_hold_call(operand.binding.as_deref().unwrap_or(&operand.text), 0)
-                })
-            {
+                });
+            // #20986: an assertion after the call reads what the owner wrote.
+            if !holds_call && (!body.writes_any() || reading.call_tokens(&test.body) == 0) {
                 continue;
             }
             reading.body_owner = Some(Rc::clone(&body));
             reading.receiver = receiver.clone();
-            match reading.agree(&operands).filter(|_| !operands.is_empty()) {
+            let agrees = if holds_call {
+                reading.agree(&operands).filter(|_| !operands.is_empty())
+            } else {
+                reading.leaves_one_value(&operands)
+            };
+            match agrees {
                 Some(true) => agreeing = Some(reading),
                 Some(false) => return false,
                 None if assertion.strength == OracleStrength::Strong => return false,

@@ -64,11 +64,14 @@ fn old_owner_text(context: &ProbeContext<'_>) -> Option<String> {
 fn probe_change<'a>(
     context: &'a ProbeContext<'_>,
     old_owner: Option<&'a str>,
+    tests_agree: bool,
 ) -> Option<(&'a str, &'a str)> {
-    // #20956: an arm's probe holds part of the changed line, so the whole
-    // owner stands for both versions of it.
-    if matches!(context.probe.family, ProbeFamily::MatchArm) {
-        return old_owner.zip(context.owner_fn.map(|owner| owner.body.as_str()));
+    // #20956: a probe may hold part of the changed line (an arm, a write), so
+    // the question about the tests is asked of the whole owner on both versions.
+    if tests_agree
+        && let Some(whole) = old_owner.zip(context.owner_fn.map(|owner| owner.body.as_str()))
+    {
+        return Some(whole);
     }
     let before = context.probe.before.as_deref()?;
     Some((before, context.probe.expression.as_str()))
@@ -80,7 +83,11 @@ pub(in crate::analysis) fn related_tests_agree(context: &ProbeContext<'_>) -> bo
     let Some(owner) = context.owner_fn.filter(|_| {
         matches!(
             context.probe.family,
-            ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction | ProbeFamily::MatchArm
+            ProbeFamily::ReturnValue
+                | ProbeFamily::FieldConstruction
+                | ProbeFamily::MatchArm
+                | ProbeFamily::SideEffect
+                | ProbeFamily::CallDeletion
         )
     }) else {
         return false;
@@ -109,7 +116,7 @@ pub(in crate::analysis) fn related_tests_agree(context: &ProbeContext<'_>) -> bo
     crate::analysis::test_grip_evidence::tests_agree_on_the_change(
         owner,
         &forwarders,
-        probe_change(context, old_owner.as_deref()),
+        probe_change(context, old_owner.as_deref(), true),
         &tests,
         &sources,
         crate::analysis::test_grip_evidence::OperandFiles {
@@ -172,7 +179,8 @@ pub(in crate::analysis) struct ClassifiedProbeEvidence {
     /// too (`assigned_field_weak_read_start`), or reads only other fields of
     /// the receiver (RIPR-SPEC-0228 examples 3, 4 and 6;
     /// `assigned_field_gap_is_placed`). Only then does a weakly exposed field
-    /// assignment keep its class instead of abstaining.
+    /// assignment keep its class instead of abstaining. Also set when the
+    /// assertion reads the field and finds one value on both versions (#20986).
     pub(in crate::analysis) assigned_field_weakly_read: bool,
     /// When the reveal is not fully established: where a refused related
     /// assertion is, why it was refused, and whether its text calls the
@@ -2299,7 +2307,7 @@ impl ClassifiedProbeEvidence {
                     if !context.tests_agree && context.probe.family != ProbeFamily::Predicate {
                         return false;
                     }
-                    let change = probe_change(context, old_owner.as_deref());
+                    let change = probe_change(context, old_owner.as_deref(), context.tests_agree);
                     // The test's file, the owner's and each wrapper's hold the
                     // text the reading evaluates.
                     let rebind_a_read_name = |returned_values: bool| {
@@ -3712,6 +3720,8 @@ impl ClassifiedProbeEvidence {
             pin_syntax,
             &mut related_tests,
         );
+        let one_value_on_both_versions =
+            discriminate.summary == crate::analysis::classify::OWNER_VALUE_MASKED;
         Self {
             ripr,
             evidence,
@@ -3730,7 +3740,7 @@ impl ClassifiedProbeEvidence {
             discriminate,
             reach_ruled_out,
             proximity_reach_of_named_owner,
-            assigned_field_weakly_read,
+            assigned_field_weakly_read: assigned_field_weakly_read || one_value_on_both_versions,
             assertion_refusal,
             refusals_are_analyzer_limits,
             mixed_refusal_is_analyzer_limit,
