@@ -1258,7 +1258,7 @@ stages=reach:S,infect:S,propagate:S,observe:S,discriminate:S
 owner=OWNER_NAME
 place=TEST|run=COMMAND|confidence=C
 tK=FILE:LINE TEST_NAME ORACLE_KIND `ORACLE TEXT` miss=MISS
-+M more gaps not shown; `--format json` lists all
++M more gaps not shown: FILE:LINE,LINE-LINE; FILE:LINE
 limits=CLASS:COUNT,...
 next=COMMAND
 verify=complete|outcome=O|findings=N|exposed=N
@@ -1430,7 +1430,13 @@ verify=complete|outcome=O|findings=N|exposed=N
 - 5 gap lines are printed, plus one more per 8 gaps, up to 10 (#13081): top
   triage gap first, then the remaining gaps in finding order; `+M more gaps not
   shown` states the exact remainder. The `open=` form (unconfirmed findings)
-  stays at 5 lines with `+M more open findings not shown`.
+  stays at 5 lines with `+M more open findings not shown`, and limited records
+  with `+M more unconfirmed gaps not shown` (the ones `unconfirmed_gaps=`
+  counts) and `+M more limited findings not shown`. Each of these lines names where the
+  hidden records are (#21275): one `FILE:LINE` group per file, consecutive lines
+  joined as `LINE-LINE`, which `ripr explain FILE:LINE` reads. The list holds
+  about 400 characters; `; K further lines` counts the rest, which
+  `--format human-full` lists.
   Fields are whitespace-collapsed, the changed expression and oracle text are
   clipped to 80 characters, and a literal `|` inside a field is written `\|`.
   `missing=` is the first missing discriminator value, or `-`.

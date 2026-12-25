@@ -42,6 +42,8 @@ use crate::output::python_repair_card::{
 use std::collections::BTreeMap;
 use std::path::Path;
 
+mod hidden_rows;
+
 /// Suppressed-finding preview lines when an explicit `--suppression-policy`
 /// ran (#13185). Further entries keep an exact omitted count.
 pub(super) const MAX_SUPPRESSED_PREVIEW_LINES: usize = 5;
@@ -321,10 +323,7 @@ fn render_report(
         out.push_str(&format!("t{}={}\n", index + 1, test.line));
     }
     if rows.len() > budget {
-        out.push_str(&format!(
-            "+{} more gaps not shown; `--format json` lists all\n",
-            rows.len() - budget
-        ));
+        out.push_str(&hidden_rows::line(&output.root, "gaps", &rows[budget..]));
     }
     push_limits(&mut out, &considered, &gaps);
     if let Some(line) = next {
@@ -975,9 +974,10 @@ fn render_open_limited(
         out.push_str(&format!("t{}={}\n", index + 1, test.line));
     }
     if open.len() > MIN_GAP_LINES {
-        out.push_str(&format!(
-            "+{} more open findings not shown; `--format json` lists all\n",
-            open.len() - MIN_GAP_LINES
+        out.push_str(&hidden_rows::line(
+            &output.root,
+            "open findings",
+            &open[MIN_GAP_LINES..],
         ));
     }
     push_limits(&mut out, considered, &[]);
@@ -1110,10 +1110,20 @@ fn render_limited_records(
         out.push_str(&format!("t{}={}\n", index + 1, test.line));
     }
     if records.len() > MIN_GAP_LINES {
-        out.push_str(&format!(
-            "+{} more limited findings not shown; `--format json` lists all\n",
-            records.len() - MIN_GAP_LINES
-        ));
+        // The header counts `unconfirmed_gaps=` apart from other limited
+        // findings, so the hidden ones are named apart too.
+        let (unconfirmed, other): (Vec<&Finding>, Vec<&Finding>) = records[MIN_GAP_LINES..]
+            .iter()
+            .copied()
+            .partition(|finding| is_unconfirmed_preview_gap(finding));
+        for (kind, hidden) in [
+            ("unconfirmed gaps", unconfirmed),
+            ("limited findings", other),
+        ] {
+            if !hidden.is_empty() {
+                out.push_str(&hidden_rows::line(&output.root, kind, &hidden));
+            }
+        }
     }
     out.push_str(terminal);
     push_limits(&mut out, considered, &[]);

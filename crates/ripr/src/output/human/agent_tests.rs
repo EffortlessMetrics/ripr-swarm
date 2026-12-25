@@ -876,7 +876,7 @@ fn open_limited_findings_over_the_cap_report_the_omitted_count() {
         "{text}"
     );
     assert!(
-        text.contains("\n+2 more open findings not shown; `--format json` lists all\n"),
+        text.contains("\n+2 more open findings not shown: src/lib.rs:15-16\n"),
         "{text}"
     );
 }
@@ -948,7 +948,7 @@ fn all_limited_records_cap_over_the_floor_and_count_the_rest() {
         "{text}"
     );
     assert!(
-        text.contains("\n+2 more limited findings not shown; `--format json` lists all\n"),
+        text.contains("\n+2 more limited findings not shown: src/lib.rs:15-16\n"),
         "{text}"
     );
     assert!(text.contains("\nlimits=no_static_path:7\n"), "{text}");
@@ -1284,7 +1284,10 @@ fn gap_lines_are_bounded_and_the_rest_is_counted_explicitly() {
         "{text}"
     );
     assert!(text.contains(" gaps=7 "), "{text}");
-    assert!(text.contains("\n+2 more gaps not shown;"), "{text}");
+    assert!(
+        text.contains("\n+2 more gaps not shown: src/lib.rs:6-7\n"),
+        "{text}"
+    );
     assert_eq!(
         text.matches("\nt1=").count(),
         1,
@@ -2188,7 +2191,29 @@ fn preview_limited_records_with_discriminators_cap_and_count_the_rest() {
         "{text}"
     );
     assert!(
-        text.contains("\n+2 more limited findings not shown; `--format json` lists all\n"),
+        text.contains("\n+2 more unconfirmed gaps not shown: src/lib.rs:15-16\n"),
+        "{text}"
+    );
+}
+
+/// #21275: hidden unconfirmed gaps, which the header counts, are not lumped
+/// with the hidden findings ripr could not judge at all.
+#[test]
+fn hidden_unconfirmed_gaps_are_named_apart_from_other_limited_findings() {
+    let mut findings: Vec<Finding> = (0..MIN_GAP_LINES + 1)
+        .map(|index| preview_weak_gap(&format!("probe:pv{index}"), 10 + index))
+        .collect();
+    let mut unreached = preview_weak_gap("probe:none", 40);
+    unreached.class = ExposureClass::NoStaticPath;
+    unreached.activation.missing_discriminators.clear();
+    findings.push(unreached);
+    let text = rendered(&output(findings));
+    assert!(text.contains(" unconfirmed_gaps=6 "), "{text}");
+    assert!(
+        text.contains(
+            "\n+1 more unconfirmed gaps not shown: src/lib.rs:15\n\
+             +1 more limited findings not shown: src/lib.rs:40\n"
+        ),
         "{text}"
     );
 }
@@ -2627,7 +2652,10 @@ fn a_larger_diff_prints_more_gap_lines_and_counts_the_rest() {
     assert_eq!(budget, MAX_GAP_LINES);
     assert_eq!(text.matches("\nweakly_exposed|").count(), budget, "{text}");
     assert!(text.contains(" gaps=40 "), "{text}");
-    assert!(text.contains("\n+30 more gaps not shown;"), "{text}");
+    assert!(
+        text.contains("\n+30 more gaps not shown: src/lib.rs:11-40\n"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -2668,7 +2696,7 @@ fn the_open_path_stays_at_the_floor_however_many_findings() {
         "{text}"
     );
     assert!(
-        text.contains("\n+7 more open findings not shown;"),
+        text.contains("\n+7 more open findings not shown: src/lib.rs:15-21\n"),
         "{text}"
     );
 }

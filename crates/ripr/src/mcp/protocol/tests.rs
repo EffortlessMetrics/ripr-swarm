@@ -1112,7 +1112,9 @@ fn description_length_budgets_keep_session_context_lean() -> Result<(), String> 
     // #15361 sentence asks for what the change is meant to do and for a
     // report when the code does otherwise, instead of "what it does now"
     // (+53): the change may be the bug.
-    assert_eq!(total, 10780);
+    // #21275: the instructions say which read fits a ready item and what to
+    // do when none is ready (+202 with the three tool descriptions).
+    assert_eq!(total, 10982);
     Ok(())
 }
 
@@ -1475,7 +1477,7 @@ fn tool_descriptions_state_positive_contracts_and_bounds() -> Result<(), String>
             "/tools/8/description",
             GET_REPAIR_CARD_TOOL_NAME,
             &[
-                "When the agent intends to repair",
+                "When the agent intends to repair a repair_packet_ready item",
                 "prefer it over ripr_get_gap, the lighter read",
                 "in-memory session transactions never ride a card",
                 "same repair_card.v1 document as `ripr agent card` and the editor",
