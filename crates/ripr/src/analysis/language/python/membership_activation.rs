@@ -672,6 +672,12 @@ fn member_gap(
                 .any(|row| row_hits(row, member, old, new, rebinding))
         })
         .collect();
+    // One member put in the place of another (`("admin", "root")` ->
+    // `("admin", "owner")`) is one edit: a call that passes either of the two
+    // changes its result with the edit (#21441).
+    if unhit.len() < altered.len() && is_one_replaced_member(&old.members, &new.members) {
+        return None;
+    }
     let first = unhit.first()?;
     let observed_values = observed_subject_values(subject, &rows);
     let shown: Vec<&str> = unhit.iter().map(|member| member.text.as_str()).collect();
@@ -937,6 +943,12 @@ fn forced_gap(site: &Site, first: Option<&Member>, why: &str) -> PythonBoundaryE
                 .unwrap_or_default()
         ),
     }
+}
+
+/// Whether the edit writes one member over another at the same position and
+/// leaves the rest as they were.
+fn is_one_replaced_member(old: &[Member], new: &[Member]) -> bool {
+    old.len() == new.len() && old.iter().zip(new).filter(|(a, b)| !a.same(b)).count() == 1
 }
 
 /// Readable members present on one side only, without the kept-member

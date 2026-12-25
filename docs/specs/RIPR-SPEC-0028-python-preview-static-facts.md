@@ -3801,6 +3801,18 @@ result. Rationale: inflection's `PLURALS` row edit read `no_static_path` with
 "no related test reaches this change" though `pluralize` is called by ten
 tests and the mutant fails one.
 
+## Three Everyday Test Shapes (2026-12-25, #21439, #21441)
+
+Three common shapes notice an edit although their form looks weak:
+
+- `assert f(x) is want` is an exact check when `want` is a `parametrize`
+  argument whose every case is `True` or `False` (#21441);
+- a member written over another at the same place (`("admin", "root")` ->
+  `("admin", "owner")`) needs one call that passes either of the two (#21441);
+- a dict literal of the same name in another module is that module's own
+  table, unless the module imports the name, uses a star import or reads the
+  name through another object (#21439).
+
 ## Missing branch input guidance (#10705)
 
 When every readable related call to a Python function skips a direct parameter-to-literal
