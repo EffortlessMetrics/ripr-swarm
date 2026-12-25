@@ -118,6 +118,16 @@ filters `kind != Unknown` → `propagation_unknown`.
 Preserve sink-KIND labeling (display); gate only the propagate STATE on
 escape.
 
+### Trailing comment on a changed return line (#20419)
+
+The returned-value sink is read from the code of the changed line. A comment
+that ends the line (`Some(4) // note`, `Some(4) /* note */`) is not part of
+the returned expression, so the line reads as `Some(4)` does. Only a comment
+after the last code token is dropped; comment markers inside a string or
+character literal are text and stay. The reading can only equal the
+uncommented line's reading, never exceed it: a smoke check beside a commented
+line earns what it earns beside the bare line.
+
 ## Non-Goals
 
 - Part D: confidence aggregation (deferred to follow-up PR).
@@ -221,6 +231,11 @@ The shared wildcard predicate has three direct controls.
 - `crates/ripr/src/analysis/classify/text/wildcard/tests.rs::accepts_wildcard_discards_across_whitespace_shapes`
 - `crates/ripr/src/analysis/classify/text/wildcard/tests.rs::rejects_named_bindings_and_non_binding_wildcards`
 - `crates/ripr/src/analysis/classify/text/wildcard/tests.rs::whitespace_is_the_rust_lexical_set_not_general_unicode`
+
+- Trailing comment on a changed return line (#20419):
+  `crates/ripr/tests/trailing_comment_return_sink.rs` (line and block comments,
+  a computed tail and a mutation-tool marker read like the uncommented line
+  for an exact check and for a smoke check; the smoke check stays uncredited).
 
 ## Implementation Mapping
 
