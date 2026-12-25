@@ -681,7 +681,11 @@ it, also for the changed function's own name; the finding then names it. When
 only a default export as a whole leads to the function, as with
 `export default create(deps)`, the test file has to use that export itself,
 as in `lib(1)` or `mount(Lib)`: `lib.parse()` runs one member, and which
-member leads to the function is not known. A test
+member leads to the function is not known. Nearly every test of a package
+uses its entry, so a use of the entry's whole default export does not count
+for a function behind a further module: `ky(url)` says nothing about one
+helper deep inside. The entry is a script file named `index`, `main` or `mod`,
+or one that only tests import; a re-export is no further module. A test
 file does not count when it mocks a module on the way or spies on a name on
 the way, and a module that writes `module.exports` twice exports nothing here.
 The walk ignores conditions and argument values, so it says only that the code

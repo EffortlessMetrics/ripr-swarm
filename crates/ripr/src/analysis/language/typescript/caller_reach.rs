@@ -307,7 +307,9 @@ impl<'a> CallerReachIndex<'a> {
                     User::Test(_, None) if place.owner => {}
                     User::Test(test_file, through) => {
                         used = true;
-                        if !self.replaces(&test_file, &place, &seen) {
+                        if !self.far_below_an_entry(&place, &seen)
+                            && !self.replaces(&test_file, &place, &seen)
+                        {
                             tests.push((test_file, through));
                         }
                     }
@@ -345,6 +347,46 @@ impl<'a> CallerReachIndex<'a> {
             self.unused.borrow_mut().extend(seen.into_keys());
         }
         None
+    }
+
+    /// Whether `place` is the whole default export of the package's entry
+    /// file, and the owner lies behind another module of the package. Nearly
+    /// every test of such a package starts there (`ky(url)`), so the use says
+    /// nothing about one function deep inside.
+    fn far_below_an_entry(&self, place: &Place, seen: &HashMap<Place, Option<Place>>) -> bool {
+        if place.name != DEFAULT || place.member.is_some() {
+            return false;
+        }
+        let Some(file) = self.graph.files.get(&place.module) else {
+            return false;
+        };
+        // A component file has one default export and its own tests.
+        let is_script = file.extension().is_some_and(|extension| {
+            ["ts", "js", "mts", "mjs", "cts", "cjs"]
+                .iter()
+                .any(|script| extension == *script)
+        });
+        let is_entry = matches!(file_stem(file).as_str(), "index" | "main" | "mod")
+            || self
+                .importers()
+                .get(&place.module)
+                .into_iter()
+                .flatten()
+                .all(|importer| is_test_file(importer));
+        if !is_script || !is_entry {
+            return false;
+        }
+        // The modules whose declarations stand on the way. One that only
+        // passes a name on is no step.
+        let mut modules = BTreeSet::new();
+        let mut at = Some(place);
+        while let Some(place) = at {
+            if !place.exported {
+                modules.insert(place.module.as_str());
+            }
+            at = seen.get(place).and_then(Option::as_ref);
+        }
+        modules.len() > 2
     }
 
     /// Whether the test file mocks a module between it and the owner, or

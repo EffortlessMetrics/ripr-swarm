@@ -172,6 +172,45 @@ fn a_whole_default_export_counts_only_when_the_test_uses_it_whole() -> Result<()
     Ok(())
 }
 
+/// Nearly every test of a package calls its entry, so that call says nothing
+/// about a function deep inside; it does about one a single step below.
+#[test]
+fn a_package_entry_says_nothing_about_a_function_deep_inside() -> Result<(), String> {
+    let inner = "import { width } from \"./width\";\nexport class Inner {\n  constructor(readonly n: number) {}\n  run() {\n    return width(this.n);\n  }\n}\n";
+    let entry = "import { Inner } from \"./inner\";\nconst lib = (n: number) => new Inner(n).run();\nexport default lib;\n";
+    let named = "import { Inner } from \"./inner\";\nexport const lib = (n: number) => new Inner(n).run();\n";
+    let near = "import { width } from \"./width\";\nconst lib = (n: number) => width(n);\nexport default lib;\n";
+    let test = |import: &str, module: &str| {
+        format!(
+            "import {{ expect, it }} from \"vitest\";\nimport {import} from \"../src/{module}\";\nit(\"runs\", () => {{\n  expect(lib(1)).toBe(2);\n}});\n"
+        )
+    };
+    let user = "import lib from \"./tool\";\nexport const twice = (n: number) => lib(lib(n));\n";
+    let unknown = ExposureClass::StaticUnknown;
+    let gap = ExposureClass::NoStaticPath;
+    for (label, module, source, import, other, expected) in [
+        ("entry-index-deep", "index", entry, "lib", "", &gap),
+        ("entry-only-tested-deep", "tool", entry, "lib", "", &gap),
+        ("entry-near", "index", near, "lib", "", &unknown),
+        ("entry-named", "index", named, "{ lib }", "", &unknown),
+        ("inner-default-export", "tool", entry, "lib", user, &unknown),
+    ] {
+        let finding = finding(
+            label,
+            "src/width.ts",
+            &[
+                ("src/width.ts", CHANGED),
+                ("src/inner.ts", inner),
+                (&format!("src/{module}.ts"), source),
+                ("src/user.ts", other),
+                ("test/lib.test.ts", &test(import, module)),
+            ],
+        )?;
+        assert_eq!(&finding.class, expected, "{label}");
+    }
+    Ok(())
+}
+
 #[test]
 fn a_function_no_tested_code_leads_to_keeps_no_test_found() -> Result<(), String> {
     let caller = "import { width } from \"./width\";\nexport const persist = (n: number) => [n].map(width)[0];\nexport const plain = (n: number) => n;\n";
