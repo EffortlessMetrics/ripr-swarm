@@ -257,6 +257,13 @@ Not-enabled (default) case:
 Note: this diff contains 1 TypeScript file. The TypeScript adapter is preview and not enabled, so these files were not analyzed — this is not an all-clear. Enable it in ripr.toml [languages] to analyze them.
 ```
 
+When no `languages.enabled` list is set, project detection made the choice, and
+one paragraph after the note says so (#17738): it names the project files and
+source directories detection looks for at the root, read from the lists
+detection itself uses, and that it found none. Beside a root `Cargo.toml` the
+`package.json` clause names only `src/`, as detection does. An explicit list
+prints no such paragraph: the edit below the note already names the list.
+
 The note names the language by its display name (`TypeScript`,
 `JavaScript`, `Python`, `Perl`, owned by `LanguageId::display_name`) and
 counts files as `1 <Language> file` or `N <Language> files`.
