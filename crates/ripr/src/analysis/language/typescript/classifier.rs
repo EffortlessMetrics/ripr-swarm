@@ -12,6 +12,7 @@ use changed_constant::{
     TsChangedConstant, array_argument_pins_length, typescript_changed_constant,
 };
 
+mod never_reached;
 mod nullish_param_guard;
 mod owner_mentions;
 mod projected_read;
@@ -10983,6 +10984,9 @@ pub(crate) struct OwnerLineContext<'a> {
     /// Every path the diff changes (#18936). A related test in one of them
     /// may be new or re-expected, so nothing says it held before the edit.
     pub(crate) changed_paths: Vec<PathBuf>,
+    /// The lines of the owner's file the diff added, and those it removed
+    /// something before.
+    pub(crate) changed_lines: Vec<usize>,
     pub(super) named_object_sites: Vec<super::named_object_calls::Site>,
     /// The package's manifest declares a test runner ripr does not recognise
     /// (#16962), so an empty relation set does not establish that no test
@@ -11050,6 +11054,7 @@ pub(crate) fn owner_line_context<'a>(
         collection_member_scan: CollectionMemberScan::default(),
         computed_module_load: None,
         changed_paths: Vec::new(),
+        changed_lines: Vec::new(),
         named_object_sites: Vec::new(),
         unrecognized_runner: None,
     }
@@ -12446,8 +12451,24 @@ fn classify_resolved_owner_once(
     // finding. Both versions of a small function are run on the inputs the
     // strong assertions write; the same value everywhere is a change none
     // sees.
+    let line_never_reached = || {
+        never_reached::ts_line_never_reached(
+            &never_reached::ChangedAt {
+                line,
+                text: line_text,
+                changed: &context.changed_lines,
+            },
+            owner,
+            related_candidates,
+            sources?,
+            alias_map,
+            workspace_root?,
+        )
+    };
     let unseen_by_tested_inputs = || {
-        (context.single_line_replacement && pin_facts.is_empty() && lookup_change.is_none())
+        // An added line is judged against the owner without it, one replaced
+        // line of a larger edit against the owner with that line put back.
+        (pin_facts.is_empty() && lookup_change.is_none())
             .then(|| {
                 unseen_change::ts_change_unseen_by_tested_inputs(
                     &unseen_change::ReplacedLine {
@@ -12975,7 +12996,7 @@ fn classify_resolved_owner_once(
     // After every rule that names a shape of its own.
     let mut inputs_hide_change = false;
     if matches!(verdict.class, ExposureClass::Exposed)
-        && let Some(unseen) = unseen_by_tested_inputs()
+        && let Some(unseen) = unseen_by_tested_inputs().or_else(line_never_reached)
     {
         inputs_hide_change = true;
         verdict.class = ExposureClass::WeaklyExposed;

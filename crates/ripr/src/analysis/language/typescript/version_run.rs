@@ -14,9 +14,9 @@
 //! assertion handed in must read, agree on both versions, and one of
 //! them must call the owner. The two versions must also differ on some input
 //! near a tested one, so a rewrite that changes nothing is not called unseen.
-//! Anything the reader does not model ends the reading with no result:
-//! an import, `this`, `new`, `throw`, module state, a clock, a name the test
-//! rebinds. It never grants credit.
+//! Anything the reader does not model ends the reading with no result: a
+//! package, `this`, a class of the project, module state, a clock, a name the
+//! test rebinds. It never grants credit.
 
 use super::*;
 use interpreter::{Binding, Export, Run, declared_names, unwrapped};

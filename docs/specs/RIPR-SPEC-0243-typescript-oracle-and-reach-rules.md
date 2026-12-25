@@ -4209,28 +4209,39 @@ members does not count; where the code reads that order, it does.
 `lowercase` default all pass on both versions. The finding names a call that
 tells the versions apart, with both results.
 
-The reading covers literals, operators, templates, arrays, objects,
-destructuring, defaults, `const` and `let` locals, `if`, `switch`, `for`,
-`for..of`, `while`, callbacks, other functions and constants of the same
-file and of the files it imports by a relative path, common string, array,
-`Math`, `Number` and `Object` functions, `instanceof` a built-in class, writes
-to a local array or object that no other name holds, `match`, and regular
-expressions
-without look-behind, named groups or back-references, over ASCII text.
-In the test it follows locals, module constants and tables: `for..of`,
-`for..in`, `forEach` and `it.each` run the assertion once for each row, and
-every row must give the same value on both versions. A helper that the test
+The reading covers literals (`bigint` too), operators, templates, arrays,
+objects, destructuring, defaults, `const` and `let` locals, `if`, `switch`,
+`for`, `for..of`, `while`, `try` with `catch` and `finally`, `throw`,
+callbacks, `arguments`, other functions and constants of the same file and of
+the files it imports by a relative path, common string, array, `Math`,
+`Number`, `Object`, `JSON.stringify` and `Symbol.for` functions, `Map` and
+`Set`, `instanceof` and `Object.prototype.toString` for the built-in classes,
+`match`, and regular expressions without look-behind, named groups or
+back-references, over ASCII text. An array or an object is written to only
+while no other name holds it. A `Map` or a `Set` is written to only by the
+call that made it, so no assertion depends on what an earlier one did. The
+time in `new Date()` is a number the reading does not know.
+
+An assertion on a thrown error compares the class and what its constructor
+was given. `toBe` on an array or an object asks whether it is the very one the
+test names, and the answer must be the same on both versions.
+
+In the test it follows locals, module constants and tables. A `let` that the
+test assigns more than once holds what the last assignment above the
+assertion gave it. The tables are `for..of`,
+`for..in`, `forEach` and `it.each`: they run the assertion once for each row,
+and every row must give the same value on both versions. A helper that the test
 imports by a relative path runs with the version under test. An assertion
 under an `if`, or below `if (..) return`, counts as run unless the condition
 can be read and keeps it from running on that version. Everything
 else ends the reading and the class stays as it was: an import from a
 package or from another file of the change, an imported binding that its
 module writes to, a row that the test
-writes to, `this`, `new`, `throw`, a clock or random number, module state that is
+writes to, `this`, `new` of a class of the project, a clock or random number, module state that is
 written or exported, state that a returned function keeps between calls, a
 test file that mocks the module, rebinds the function
 or replaces a built-in the reading used, an expected side that is not
-written down, an identity matcher on an array or object, and more work than
+written down, and more work than
 the step limit allows. The rule only withdraws credit. Owners:
 `typescript/version_run.rs`, `typescript/classifier/unseen_change.rs` and
 `typescript/classifier/owner_mentions.rs`.

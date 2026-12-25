@@ -6,7 +6,7 @@
 //! owner call in test code that ripr did not extract, and test files that
 //! leave the built-ins the reading used alone.
 
-use super::super::discovery::resolve_relative_specifier;
+use super::super::{discovery::resolve_relative_specifier, paths::normalized_path};
 use super::{
     OracleKind, OracleStrength, OwnerKind, Path, PathBuf, TsAliasMap, TypeScriptOwner,
     TypeScriptRelatedCandidate,
@@ -44,7 +44,8 @@ struct OwnerMentions<'a> {
     lines: Vec<usize>,
 }
 
-/// One replaced line of the owner's file.
+/// One changed line of the owner's file; without `old_text` the change added
+/// it.
 pub(super) struct ReplacedLine<'a> {
     pub(super) number: usize,
     pub(super) text: &'a str,
@@ -71,7 +72,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     let versions = owner_versions(
         line.number,
         line.text,
-        line.old_text?,
+        line.old_text.unwrap_or_default(),
         owner,
         root,
         changed_paths,
@@ -188,15 +189,28 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     }) {
         return None;
     }
+    let (same, before, after) = if line.old_text.is_some() {
+        (
+            "the old and the changed code return the same value, so it passes on both versions. Add an input on which the two versions differ.",
+            "before the change",
+            "after it",
+        )
+    } else {
+        (
+            "the code returns the same value with and without the added line, so it passes either way. Add an input on which the line changes the result.",
+            "without the line",
+            "with it",
+        )
+    };
     let example = match unseen.example {
         Some(example) => format!(
-            " For example, `{}` gives `{}` before the change and `{}` after it.",
+            " For example, `{}` gives `{}` {before} and `{}` {after}.",
             example.call, example.before, example.after
         ),
         None => String::new(),
     };
     Some(format!(
-        "Every related assertion calls `{}` with inputs on which the old and the changed code return the same value, so it passes on both versions. Add an input on which the two versions differ.{example}",
+        "Every related assertion calls `{}` with inputs on which {same}{example}",
         owner.name
     ))
 }

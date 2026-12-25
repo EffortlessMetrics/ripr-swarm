@@ -2,8 +2,8 @@
 //! over literal values.
 //!
 //! The reader has no notion of a failure it can describe: whatever it does
-//! not model (an import, `this`, `new`, `throw`, a write to module state, a
-//! prototype method) is `None`, and the caller keeps its verdict.
+//! not model (a package, `this`, a class of the project, a write to module
+//! state) is `None`, and the caller keeps its verdict.
 
 use super::builtins;
 use super::collections;
