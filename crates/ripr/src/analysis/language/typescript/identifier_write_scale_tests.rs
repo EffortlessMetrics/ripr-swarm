@@ -5,8 +5,8 @@
 //! earlier per-name rescans cost minutes in debug.
 
 use super::tests_extract::{
-    assigned_identifier_names, identifier_writes, rewritten_identifier_names,
-    strict_identifier_writes,
+    assigned_identifier_names, identifier_writes, identifier_written_strictly,
+    rewritten_identifier_names, strict_identifier_writes, take_write_scans,
 };
 
 /// The definition the summaries must keep: names in first-write order, the
@@ -225,4 +225,77 @@ fn tests_of_one_scope_share_their_file_wide_lists() {
         shadowed.is_some_and(|binding| binding.constructed_by.is_none()),
         "a row parameter must shadow the enclosing binding"
     );
+}
+
+/// #11613: extracting a file asks whether a class name is written once for
+/// each method of the class and once for each class, so a large file was
+/// scanned hundreds of times over. The scans no longer grow with either.
+#[test]
+fn a_file_is_scanned_for_writes_as_often_with_many_methods_as_with_few() {
+    use super::owners::extract_owners;
+    use std::path::Path;
+
+    let scans = |methods: usize| {
+        let mut text = String::new();
+        for class in ["Cart", "Basket"] {
+            text.push_str(&format!("export class {class} {{\n"));
+            for index in 0..methods {
+                text.push_str(&format!(
+                    "  m{index}(n: number) {{ return n + {index}; }}\n"
+                ));
+            }
+            text.push_str("}\n");
+        }
+        text.push_str("export function make() { return new Cart(); }\n");
+        let _ = take_write_scans();
+        let owners = extract_owners(Path::new("shop.ts"), &text);
+        assert!(owners.len() >= 2 * methods, "{} owners", owners.len());
+        // Control: the scanned-for fact still reaches each method's owner.
+        assert!(
+            owners
+                .iter()
+                .filter(|owner| owner.class_name.as_deref() == Some("Cart"))
+                .all(|owner| owner
+                    .module_entries
+                    .iter()
+                    .any(|entry| entry.instance_factory)),
+        );
+        take_write_scans()
+    };
+    let few = scans(4);
+    assert!(few > 0);
+    assert_eq!(scans(60), few);
+}
+
+/// The kept answer is the scan's answer, for the text it was asked about.
+#[test]
+fn kept_written_names_answer_for_their_own_text() {
+    let padding = "// a comment that makes the text long enough to be kept\n".repeat(8);
+    let texts: Vec<String> = [
+        "Cart = make();",
+        "class Cart {}",
+        "(Cart as any) = make();",
+        "globalThis.Cart = make();",
+        "[Cart, Basket] = make();",
+        "Basket = make();",
+    ]
+    .iter()
+    .map(|text| format!("{padding}{text}\n"))
+    .collect();
+    for _ in 0..2 {
+        for text in texts.iter().chain(texts.iter().rev()) {
+            for name in ["Cart", "Basket", "make"] {
+                let scanned = strict_identifier_writes(text)
+                    .iter()
+                    .any(|(written, _)| written == name);
+                assert_eq!(
+                    identifier_written_strictly(text, name),
+                    scanned,
+                    "{name} in {text}"
+                );
+            }
+        }
+    }
+    assert!(identifier_written_strictly(&texts[0], "Cart"));
+    assert!(!identifier_written_strictly(&texts[1], "Cart"));
 }
