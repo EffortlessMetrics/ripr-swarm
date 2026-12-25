@@ -383,9 +383,9 @@ fn a_for_of_body_some_call_may_run_keeps_credit() -> Result<(), String> {
             "  expect(f(undefined)).toBe(2);",
         ),
         (
-            "a text argument is not read as an array",
+            "a text argument runs the body once a letter",
             untyped.as_str(),
-            "  expect(f(\"\")).toBe(0);",
+            "  expect(f(\"5\")).toBe(10);",
         ),
         (
             "a rest parameter holds the argument list, not the argument",
@@ -393,9 +393,9 @@ fn a_for_of_body_some_call_may_run_keeps_credit() -> Result<(), String> {
             "  expect(f([])).toBe(0);",
         ),
         (
-            "a braceless loop is not read",
+            "a braceless loop runs its body",
             braceless.as_str(),
-            "  expect(f([])).toBe(0);",
+            "  expect(f([1])).toBe(2);",
         ),
         (
             "a computed iterable is not the argument",
@@ -405,6 +405,15 @@ fn a_for_of_body_some_call_may_run_keeps_credit() -> Result<(), String> {
     ] {
         let (before, after) = loop_edit(source);
         assert_eq!(class(before, &after, body)?, "exposed", "{name}");
+    }
+    // This rule leaves these alone. Running the owner shows that the loop
+    // body never runs (#20873).
+    for (source, body) in [
+        (untyped.as_str(), "  expect(f(\"\")).toBe(0);"),
+        (braceless.as_str(), "  expect(f([])).toBe(0);"),
+    ] {
+        let (before, after) = loop_edit(source);
+        assert_eq!(class(before, &after, body)?, "reachable_unrevealed");
     }
     Ok(())
 }
@@ -429,8 +438,8 @@ fn an_empty_array_held_in_a_const_never_runs_a_for_of_body() -> Result<(), Strin
             "  const e: number[] = [];\n  e.push(1);\n  expect(f(e)).toBe(0);",
         ),
         (
-            "a let binding is not read",
-            "  let e: number[] = [];\n  expect(f(e)).toBe(0);",
+            "a filled array held in a let runs the body",
+            "  let e: number[] = [1];\n  expect(f(e)).toBe(2);",
         ),
         (
             "a non-literal initializer is not read",
@@ -439,6 +448,9 @@ fn an_empty_array_held_in_a_const_never_runs_a_for_of_body() -> Result<(), Strin
     ] {
         assert_eq!(class(before, &after, body)?, "exposed", "{name}");
     }
+    // This rule does not read a `let`; running the owner does (#20873).
+    let held = "  let e: number[] = [];\n  expect(f(e)).toBe(0);";
+    assert_eq!(class(before, &after, held)?, "reachable_unrevealed");
     Ok(())
 }
 
@@ -506,13 +518,19 @@ fn another_use_of_a_property_named_owner_keeps_credit() -> Result<(), String> {
             recursive.as_str(),
             "  expect(price({ price: 0 })).toBe(0);",
         ),
+    ] {
+        let (before, after) = price_edit(source);
+        assert_eq!(
+            class_of("price", before, &after, body)?,
+            "exposed",
+            "{name}"
+        );
+    }
+    // This rule leaves these alone. Running the owner shows that no test
+    // passes null, and no test calls the sibling export (#20873).
+    for (source, body) in [
+        (aliased.as_str(), "  expect(price({ price: 4 })).toBe(4);"),
         (
-            "a sibling export calls the owner with null",
-            aliased.as_str(),
-            "  expect(price({ price: 4 })).toBe(4);",
-        ),
-        (
-            "a call through the member is not a property read",
             called.as_str(),
             "  expect(price({ price: () => 4 })).toBe(4);",
         ),
@@ -520,8 +538,7 @@ fn another_use_of_a_property_named_owner_keeps_credit() -> Result<(), String> {
         let (before, after) = price_edit(source);
         assert_eq!(
             class_of("price", before, &after, body)?,
-            "exposed",
-            "{name}"
+            "reachable_unrevealed"
         );
     }
     Ok(())
@@ -598,11 +615,16 @@ fn a_table_some_row_or_call_may_enter_keeps_credit() -> Result<(), String> {
         ),
         (
             "a registration with a third argument is not read",
-            each(quiet, ROW_BODY).replace("\n});", "\n}, 500);"),
+            each("  [5, false, \"base5\"],\n  [6, true, \"vip\"],", ROW_BODY)
+                .replace("\n});", "\n}, 500);"),
         ),
     ] {
         assert_eq!(tier_class(&test)?, "exposed", "{name}");
     }
+    // This rule still leaves such a table alone. With quiet rows both versions
+    // give every expected value, which the two-version reading sees (#20427).
+    let timed = each(quiet, ROW_BODY).replace("\n});", "\n}, 500);");
+    assert_eq!(tier_class(&timed)?, "weakly_exposed");
     Ok(())
 }
 

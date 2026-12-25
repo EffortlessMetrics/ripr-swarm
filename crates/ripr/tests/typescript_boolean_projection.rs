@@ -412,7 +412,7 @@ fn exact_comparisons_keep_their_credit() -> Result<(), String> {
             (
                 "arrow-inside-the-actual",
                 Style::NodeAssert,
-                "assert.strictEqual([get({ a: 1 }, 'a')].map((v) => v > 0).length, 1);",
+                "assert.strictEqual([get({ a: 1 }, 'a')].filter((v) => v > 1).length, 1);",
                 "exact_value",
                 "exposed",
             ),

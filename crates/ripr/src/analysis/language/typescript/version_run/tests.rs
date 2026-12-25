@@ -193,13 +193,8 @@ fn an_expression_outside_the_model_is_not_read() {
 
 #[test]
 fn a_pattern_finds_what_javascript_finds() {
-    type Case = (
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static [(usize, usize)],
-    );
-    let cases: [Case; 9] = [
+    type Case<'t> = (&'t str, &'t str, &'t str, &'t [(usize, usize)]);
+    let cases: [Case<'_>; 9] = [
         ("~", "g", "a~b~", &[(1, 2), (3, 4)]),
         ("[^a-z0-9]+", "gi", "Hello, World!x", &[(5, 7), (12, 13)]),
         ("a*?b", "", "aaab", &[(0, 4)]),

@@ -1993,7 +1993,9 @@ Candidates come from the first non-empty tier:
    test that mocks the owner's module or a test whose assertions name
    nothing (`g(5); expect(1 + 1).toBe(2)`). An assertion that names a value
    other than the call's result still counts, because the call may have
-   changed it (`g(5); expect(totals.sum).toBe(11)`). An owner past the
+   changed it (`g(5); expect(totals.sum).toBe(11)`). A constant has readers
+   and no callers: `expect(GREETING).toBe('hi')` after an edit to `'hi'` keeps
+   its gap and the remedy that names the value. An owner past the
    fan-in cap reads the same way, because the tests of its callers were not
    looked at.
    **Exported namespace functions (#18443).** A directly exported concrete
