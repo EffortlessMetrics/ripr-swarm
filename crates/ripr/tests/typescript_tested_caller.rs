@@ -381,3 +381,24 @@ it("f", () => {
         "",
     )
 }
+
+/// `Math.round` hides the edit from the owner's own test (#20317).
+#[test]
+fn a_projected_read_steps_back_for_a_tested_caller() -> Result<(), String> {
+    assert_reads(
+        &[(
+            "a rounded result",
+            &DOUBLE,
+            r#"import { expect, it } from "vitest";
+import { f } from "./m";
+it("f", () => {
+  expect(Math.round(f(0.2))).toBeLessThan(2);
+  expect(Math.min(f(5), 3)).toBe(3);
+});
+"#,
+            &[("src/g.ts", CALLER), ("src/g.test.ts", CALLER_TEST)],
+        )],
+        "static_unknown",
+        "through its callers (`g`)",
+    )
+}

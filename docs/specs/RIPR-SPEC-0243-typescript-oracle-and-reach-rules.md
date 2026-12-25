@@ -4060,6 +4060,8 @@ expected side that names the owner, a test that binds the owner's name, a read
 through `Math` or `parseInt` in a test file that declares, assigns, spies on or
 hands on that global, and a returned expression that names `String`, `JSON` or
 `Math`.
+When a caller of the owner is tested, the finding
+reads `static_unknown` instead ("Tested callers").
 
 **Rule 25. A read of an unchanged child of a changed field is not witnessed
 (#14858).** When a changed field's new value is an object literal of simple
