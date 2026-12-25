@@ -130,7 +130,6 @@ pub(super) fn without_attribute_stores(
 const LIBRARY_MODULES: &[&str] = &[
     "ftplib",
     "getpass",
-    "http.client",
     "random",
     "secrets",
     "smtplib",
