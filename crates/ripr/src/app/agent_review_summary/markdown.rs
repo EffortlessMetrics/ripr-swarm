@@ -71,7 +71,7 @@ pub(crate) fn render_agent_review_summary_markdown(report: &AgentReviewSummaryRe
             rendered.push_str(&format!("Analysis outcome: {NO_ANALYSIS_YET}\n"));
         }
         None => {
-            rendered.push_str("Analysis outcome: not available yet\n");
+            rendered.push_str("Analysis outcome: unavailable (incomplete)\n");
             // Carry the producer-artifact reason (for example a findings-bounded
             // check document and its RIPR_CHECK_FINDINGS_BYTES recovery) as
             // an escaped code span instead of dropping it (#9010).

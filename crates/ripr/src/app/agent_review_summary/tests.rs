@@ -740,7 +740,7 @@ fn agent_review_summary_refuses_bounded_check_document_with_reason_and_recovery(
             "{name}: {summary}"
         );
         assert!(
-            markdown.contains("Analysis outcome: not available yet"),
+            markdown.contains("Analysis outcome: unavailable (incomplete)"),
             "{name}: {markdown}"
         );
         assert!(
