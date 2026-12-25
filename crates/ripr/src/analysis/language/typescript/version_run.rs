@@ -247,6 +247,9 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
             .collect();
         // One argument moved at a time, then two.
         let mut inputs: Vec<Vec<Value<'a>>> = Vec::new();
+        if old.literals.fallback || new.literals.fallback {
+            inputs.extend(without_a_value(&call));
+        }
         for (at, axis) in axes.iter().enumerate() {
             for value in axis {
                 let mut input = call.clone();
@@ -301,6 +304,34 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
         }
     }
     unwritten.then_some(None)
+}
+
+/// `call` with one value left out, for a changed line that reads a missing
+/// one (`a ?? 7`): the last argument, another argument as `undefined`, a
+/// member of an object.
+fn without_a_value<'a>(call: &[Value<'a>]) -> Vec<Vec<Value<'a>>> {
+    let mut inputs = Vec::new();
+    for (at, value) in call.iter().enumerate() {
+        if at + 1 == call.len() {
+            inputs.push(call.iter().take(at).cloned().collect());
+        }
+        let mut replaced = vec![Value::Undefined, Value::Null];
+        if let Value::Obj(members) = value {
+            for left_out in 0..members.len().min(6) {
+                let mut members = members.to_vec();
+                members.remove(left_out);
+                replaced.push(Value::Obj(std::rc::Rc::new(members)));
+            }
+        }
+        for value in replaced {
+            let mut input = call.to_vec();
+            if let Some(slot) = input.get_mut(at) {
+                *slot = value;
+            }
+            inputs.push(input);
+        }
+    }
+    inputs
 }
 
 /// Values of the same kind near `value`, drawing on the changed line's own

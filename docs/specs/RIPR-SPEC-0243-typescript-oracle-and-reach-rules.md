@@ -4187,8 +4187,10 @@ that function on the inputs that the related assertions write. The finding reads
   ripr did not extract (`const verify = expect; verify(f("x"))`), and no other
   test file loads the owner's module and names the owner, or loads a file that
   discovery leaves out, such as a build;
-- some input near a tested one gives different values on the two versions. A
-  rewrite that changes no result finds no such input and keeps its class.
+- some input near a tested one gives different values on the two versions.
+  Where the changed line reads a missing value (`a ?? 7`), the call without
+  that argument or member is such an input. A rewrite that changes no result
+  finds none and keeps its class.
 
 `expect(f("abc")).toBe(false)` for a list that gains `"c"`,
 `expect(pick(5, false)).toBe(false)` for `x > 5 && enabled` made

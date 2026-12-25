@@ -243,6 +243,8 @@ impl<'a> Visit<'a> for FileFacts {
 pub(super) struct LineLiterals {
     pub(super) words: Vec<String>,
     pub(super) numbers: Vec<f64>,
+    /// The line reads a missing value: `??`, `undefined` or `null`.
+    pub(super) fallback: bool,
     line: Range<u32>,
 }
 
@@ -269,6 +271,19 @@ impl LineLiterals {
 }
 
 impl<'a> Visit<'a> for LineLiterals {
+    fn visit_logical_expression(&mut self, logical: &LogicalExpression<'a>) {
+        self.fallback |= logical.operator == LogicalOperator::Coalesce && self.holds(logical.span);
+        walk::walk_logical_expression(self, logical);
+    }
+
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        self.fallback |= identifier.name == "undefined" && self.holds(identifier.span);
+    }
+
+    fn visit_null_literal(&mut self, literal: &NullLiteral) {
+        self.fallback |= self.holds(literal.span);
+    }
+
     fn visit_string_literal(&mut self, literal: &StringLiteral<'a>) {
         if self.holds(literal.span) {
             self.word(literal.value.as_str());

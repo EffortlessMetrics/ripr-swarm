@@ -248,6 +248,16 @@ const PARAMETER: Edit = Edit {
     new: "false",
 };
 
+/// A default value for a missing argument.
+const FALLBACK: Edit = Edit {
+    source: r#"export function f(a?: number) {
+  return @@;
+}
+"#,
+    old: "a ?? 7",
+    new: "a ?? 8",
+};
+
 /// A test of two conditions replaced by `true`.
 const ALWAYS_TRUE: Edit = Edit {
     source: r#"export function f(s: string) {
@@ -763,6 +773,15 @@ it("c", () => { expect(f([1, 3])).toEqual([3]); });
 "#,
                 ),
             ),
+            (
+                "a fallback no call uses",
+                &FALLBACK,
+                file(
+                    r#"import { f } from "./m";
+it("c", () => { expect(f(3)).toBe(3); });
+"#,
+                ),
+            ),
         ],
         "weakly_exposed",
     )
@@ -773,6 +792,15 @@ it("c", () => { expect(f([1, 3])).toEqual([3]); });
 fn an_edit_the_tests_can_tell_or_that_changes_nothing_keeps_its_class() -> Result<(), String> {
     assert_class(
         &[
+            (
+                "a fallback one call uses",
+                &FALLBACK,
+                file(
+                    r#"import { f } from "./m";
+it("c", () => { expect(f(3)).toBe(3);expect(f()).toBe(7); });
+"#,
+                ),
+            ),
             (
                 "a row that expects false",
                 &ALWAYS_TRUE,
