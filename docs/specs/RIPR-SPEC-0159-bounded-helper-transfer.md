@@ -785,7 +785,10 @@ close that gap, both reach-only and both fail-closed:
   module in another member neither satisfies nor ambiguates the path), the caller mentions the name exactly
   once, and the qualifier (`crate::`, `self::`, `super::` or a child module of
   the caller's module; no import, crate alias, type alias, generic parameter,
-  local declaration or item expansion can rebind a bare first segment) resolves to the callee's module path. Anything else keeps the
+  local declaration or item expansion can rebind a bare first segment) resolves to the callee's module path. An import or
+  declaration inside an inline module that does not hold the caller binds names
+  only there, so `mod tests { use super::*; }` does not refuse the hop.
+  Anything else keeps the
   "not statically splittable" stop. The bound hop carries the same positional
   arguments as a direct call.
 - **Inherent method entry.** A test relates to the helper as
@@ -1398,12 +1401,13 @@ public-wrapper and unrelated-import positives, the below-`exposed` bound, and
 the other-crate, wrong-path, rebound-name, second-mention, opaque-macro and
 `[lib] name` refusals);
 `crates/ripr/src/analysis/classify/helper_transfer/qualified_hop/tests.rs` (the qualifier
-resolution and each decline);
+resolution, each decline and the imports of another inline module);
 `crates/ripr/tests/module_qualified_hop_forwarding.rs` (#5330 qualified tail
 forwarding: the bare baseline, the `eval::`, `crate::eval::` and
 `self::eval::` positives, the reshaped and wrapped tail refusals and the
 non-unique callee refusal); fixtures
-`rust_module_qualified_hop_forwards_result` and
+`rust_module_qualified_hop_forwards_result`,
+`rust_module_qualified_hop_test_module_glob` and
 `rust_module_qualified_hop_reshaped_result_not_credited` with their
 honesty-corpus rows; corpus cases `spec-b-0159-path-qualified-call-site` (accept shape of
 example 5) and `spec-b-0159-path-qualified-imported-module` (reject shape).
