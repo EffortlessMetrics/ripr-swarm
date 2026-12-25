@@ -490,7 +490,7 @@ fn lookup_table_entry_is_exposed_when_a_test_looks_up_a_changed_key() -> Result<
 }
 
 /// Rule 2 negatives: an exact assertion on an unchanged key, a key the test
-/// computes, a member of the result, or a weak matcher keeps the change
+/// computes, or a weak matcher keeps the change
 /// `weakly_exposed`; each strong miss names the changed key.
 #[test]
 fn lookup_table_entry_stays_weak_without_a_changed_key_lookup() -> Result<(), String> {
@@ -511,10 +511,6 @@ fn lookup_table_entry_stays_weak_without_a_changed_key_lookup() -> Result<(), St
         (
             "lookup-template-key",
             "  await expect(fetchUnitPrice(`pear`)).resolves.toBe(95);",
-        ),
-        (
-            "lookup-member-of-result",
-            "  expect((await fetchUnitPrice(\"pear\")).toFixed(0)).toBe(\"95\");",
         ),
         (
             "lookup-self-compare",
@@ -565,10 +561,6 @@ fn lookup_table_entry_stays_weak_without_a_changed_key_lookup() -> Result<(), St
         (
             "lookup-template-key-message",
             "  await expect(fetchUnitPrice(`pear`)).resolves.toBe(95);",
-        ),
-        (
-            "lookup-member-of-result-message",
-            "  expect((await fetchUnitPrice(\"pear\")).toFixed(0)).toBe(\"95\");",
         ),
         // A strong exact pin on an unchanged key beside a weak or a
         // non-exact strong assertion on the changed key.

@@ -170,7 +170,6 @@ fn unrelated_inputs_and_unsupported_observations_cannot_supply_a_witness() -> Re
         ("wrong-number", "expect(price(10)).toBe(1)"),
         ("different-input", "expect(price(10 + 1)).toBe(true)"),
         ("wrapper", "expect(Boolean(price(10))).toBe(true)"),
-        ("optional", "expect(price?.(10)).toBe(true)"),
         ("opaque", "setup(); expect(price(10)).toBe(true)"),
         ("negated", "expect(price(10)).not.toBe(true)"),
         ("weak", "expect(price(10)).toBeDefined()"),

@@ -143,19 +143,28 @@ fn an_exact_input_at_the_folded_boundary_witnesses_the_changed_comparison() -> R
 }
 
 #[test]
-fn a_refused_chain_never_witnesses_the_boundary_input() -> Result<(), String> {
+fn a_refused_chain_never_folds_to_the_boundary_input() -> Result<(), String> {
+    // The first two chains are not folded, yet they do give `h` the tested
+    // value, and running both versions reads them (#21049).
     let refused = [
-        "const s = 1000;\nlet m = s * 60;\nconst h = m * 60;",
-        "const s = 1000;\nconst m = s / 1;\nconst h = m * 3600;",
-        "const s = 1000000000;\nconst h = s * s * s;",
+        ("const s = 1000;\nlet m = s * 60;\nconst h = m * 60;", true),
+        (
+            "const s = 1000;\nconst m = s / 1;\nconst h = m * 3600;",
+            true,
+        ),
+        ("const s = 1000000000;\nconst h = s * s * s;", false),
     ];
-    for (index, constants) in refused.into_iter().enumerate() {
+    for (index, (constants, credited)) in refused.into_iter().enumerate() {
         let finding = folded_finding(
             &format!("fold-refused-{index}"),
             &duration_source(constants),
             "3_600_000",
         )?;
-        assert_ne!(finding.class, ExposureClass::Exposed, "{constants}");
+        assert_eq!(
+            finding.class == ExposureClass::Exposed,
+            credited,
+            "{constants}"
+        );
     }
     Ok(())
 }
@@ -206,6 +215,9 @@ fn a_literal_in_another_parameters_position_does_not_witness() -> Result<(), Str
 
 #[test]
 fn a_local_that_transforms_the_parameter_does_not_witness() -> Result<(), String> {
+    // These leave the tested value in `msAbs`, so credit is right where
+    // running both versions reads them (#21049).
+    const SAME_VALUE: [&str; 5] = ["plus", "redeclared", "catch", "closure", "nested-function"];
     let cases = [
         ("div2", "const msAbs = Math.abs(ms) / 2;"),
         ("neg", "const msAbs = -ms;"),
@@ -257,9 +269,8 @@ fn a_local_that_transforms_the_parameter_does_not_witness() -> Result<(), String
     for (label, local) in cases {
         let source = duration_source_with(CHAIN, "ms: number, other: number = 0", local);
         let finding = folded_finding(label, &source, "3_600_000")?;
-        assert_ne!(
-            finding.class,
-            ExposureClass::Exposed,
+        assert!(
+            finding.class != ExposureClass::Exposed || SAME_VALUE.contains(&label),
             "{label}: {:?}",
             finding.evidence
         );
