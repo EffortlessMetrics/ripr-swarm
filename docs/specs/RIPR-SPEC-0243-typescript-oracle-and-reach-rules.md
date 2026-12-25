@@ -2147,6 +2147,21 @@ not parse, `automock` and automatic `__mocks__` are not modelled. A nearer
 config of another project is not told apart from the one that governs:
 applying both can only withhold a relation.
 
+Runner alias stubs (#20821): a runner config that sends an imported
+specifier to another workspace file replaces the module for every test file
+under the config's directory, exactly like a setup-file mock of that
+specifier. Read, at any depth of the same configs: `alias` as an object or as
+`{ find, replacement }` entries, and `moduleNameMapper`. The first entry that
+matches the specifier decides. A key is literal text, or a regular expression
+of literal text around at most one `(.*)` or `(.+)` group; a target is a
+literal path, `resolve(__dirname, ...)`, `new URL(..., import.meta.url)` or a
+`${__dirname}/...` template. The relation is withheld only when the target
+names an existing workspace file that is not the module the specifier
+resolves to, does not load that module through a relative import, and lies
+outside the package the specifier names. An alias onto the package's own
+source keeps its credit, and an unreadable key or target proves nothing. Only
+specifiers the test file itself imports are read.
+
 Replaced methods (#15950, #6980): an instance method (not a getter, which
 has the wider #13726 rule, and not a constructor) or a static method has no
 tier-1 relation when the test file may replace the member. That is: the
