@@ -740,7 +740,7 @@ fn agent_review_summary_refuses_bounded_check_document_with_reason_and_recovery(
             "{name}: {summary}"
         );
         assert!(
-            markdown.contains("Analysis outcome: unavailable (incomplete)"),
+            markdown.contains("Analysis outcome: not available yet"),
             "{name}: {markdown}"
         );
         assert!(
@@ -960,7 +960,7 @@ fn agent_review_summary_fresh_repo_uses_plain_early_state_copy() -> Result<(), S
     // #20589: the headline says it once; no other line repeats it.
     assert_eq!(markdown.matches(EXPECTED).count(), 1, "{markdown}");
     assert!(
-        markdown.contains("Analysis outcome: unavailable (incomplete)"),
+        markdown.contains("Analysis outcome: not available yet"),
         "{markdown}"
     );
     assert!(!markdown.contains("What changed:"), "{markdown}");
