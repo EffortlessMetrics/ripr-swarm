@@ -518,6 +518,8 @@ fn module_wide_test_facts_are_stored_once_per_file() -> Result<(), String> {
     let stored = StoredFacts::from_facts(&facts);
     assert_eq!(stored.rebinding_modules.values.len(), 1);
     assert_eq!(stored.test_value_helpers.values.len(), 1);
+    assert!(stored.owner_module_rebound_names.indexes.len() > 3);
+    assert_eq!(stored.owner_module_rebound_names.values.len(), 1);
     assert_eq!(stored.test_value_helpers.tests, [[0], [0], [0]]);
     let bytes = serde_json::to_vec(&stored).map_err(|err| err.to_string())?;
     let decoded: StoredFacts = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;

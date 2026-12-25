@@ -198,9 +198,10 @@ struct StoredFacts {
     test_value_helpers: ValueHelperTable,
     /// Owner fields the workspace pass fills after the store is read (the
     /// foreign writes) or that every function of a module repeats (its module
-    /// objects).
+    /// objects and rebound names).
     owner_foreign_writes: Interned<ForeignWrites>,
-    owner_module_objects: Interned<Vec<String>>,
+    owner_module_objects: Interned<Arc<Vec<String>>>,
+    owner_module_rebound_names: Interned<Arc<Vec<String>>>,
 }
 
 /// [`PythonTestRebinding`]'s module-level lists, as one interned value.
@@ -355,6 +356,12 @@ impl StoredFacts {
                 .iter_mut()
                 .map(|owner| std::mem::take(&mut owner.class_facts.module_objects)),
         );
+        let owner_module_rebound_names = Interned::intern(
+            facts
+                .owners
+                .iter_mut()
+                .map(|owner| std::mem::take(&mut owner.class_facts.module_rebound_names)),
+        );
         Self {
             facts,
             owner_imports,
@@ -364,6 +371,7 @@ impl StoredFacts {
             test_value_helpers,
             owner_foreign_writes,
             owner_module_objects,
+            owner_module_rebound_names,
         }
     }
 
@@ -379,24 +387,28 @@ impl StoredFacts {
             test_value_helpers,
             owner_foreign_writes,
             owner_module_objects,
+            owner_module_rebound_names,
         } = self;
         let owner_imports = owner_imports.expand(facts.owners.len())?;
         let owner_foreign_writes = owner_foreign_writes.expand(facts.owners.len())?;
         let owner_module_objects = owner_module_objects.expand(facts.owners.len())?;
+        let owner_module_rebound_names = owner_module_rebound_names.expand(facts.owners.len())?;
         let test_imports = test_imports.expand(facts.tests.len())?;
         let test_rebindings = test_rebindings.expand(facts.tests.len())?;
         let rebinding_modules = rebinding_modules.expand(facts.tests.len())?;
         let test_value_helpers = test_value_helpers.expand(facts.tests.len())?;
-        for (((owner, imports), foreign_writes), module_objects) in facts
+        for ((((owner, imports), foreign_writes), module_objects), rebound_names) in facts
             .owners
             .iter_mut()
             .zip(owner_imports)
             .zip(owner_foreign_writes)
             .zip(owner_module_objects)
+            .zip(owner_module_rebound_names)
         {
             owner.imports = imports;
             owner.foreign_writes = foreign_writes;
             owner.class_facts.module_objects = module_objects;
+            owner.class_facts.module_rebound_names = rebound_names;
         }
         for ((((test, imports), mut rebinding), lists), value_helpers) in facts
             .tests
