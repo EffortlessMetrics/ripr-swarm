@@ -226,6 +226,12 @@ pub(crate) fn owners_from_program(
         &repeated_names,
     );
     assign_decorated_entries(program, source, &mut owners);
+    super::component_class_entries::assign_component_class_entries(
+        program,
+        &entry_imports,
+        &repeated_names,
+        &mut owners,
+    );
     reshare_owner_imports(&mut owners);
     (owners, outbound)
 }
