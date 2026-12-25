@@ -76,6 +76,22 @@ pub(in crate::analysis) fn is_display_fmt_owner(owner: &FunctionSummary) -> bool
     matches!(fmt_owner(owner), Some((FmtTrait::Display, _)))
 }
 
+/// #18826: whether `fmt`, a `Display::fmt` owner, is the one formatter a
+/// `{}` placeholder of its self type runs: the type is
+/// declared exactly once, no inherent `to_string` competes with `Display`, and
+/// no `macro_rules!` or non-std `use` rebinds `write!`.
+pub(in crate::analysis) fn display_dispatch_is_unambiguous(
+    index: &RustIndex,
+    fmt: &FunctionSummary,
+) -> bool {
+    is_display_fmt_owner(fmt)
+        && FmtContext::new(index, fmt).is_some_and(|context| {
+            context.type_declared_once
+                && !context.competing_to_string
+                && !context.shadowed_macros.contains(&"write")
+        })
+}
+
 /// Cheap lexical prefilter for the candidate index: the body may format.
 pub(super) fn body_may_dispatch_fmt(body: &str) -> bool {
     ["format", "write", "print", "to_string"]
@@ -111,7 +127,7 @@ impl FmtContext {
         for file in index.files().values() {
             let source: &str = &file.source;
             let names_type = source.contains(self_type.as_str());
-            let names_macro = source.contains("macro_rules") || source.contains("use ");
+            let names_macro = source.contains("macro_rules") || source.contains("use");
             if !names_type && !names_macro {
                 continue;
             }
@@ -214,18 +230,26 @@ fn rebinds_macro(masked: &str, name: &str) -> bool {
     }
     masked.split(';').any(|statement| {
         let Some(at) = statement
-            .match_indices("use ")
+            .match_indices("use")
             .map(|(at, _)| at)
             .find(|&at| {
+                // The keyword as a whole word. What follows it need not be a
+                // space: `use` then a newline, a tab, `::` or `{` imports too.
                 !statement[..at]
                     .bytes()
                     .next_back()
                     .is_some_and(is_ident_byte)
+                    && !statement[at + "use".len()..]
+                        .bytes()
+                        .next()
+                        .is_some_and(is_ident_byte)
+                    // `use<'a, T>` is a precise-capture bound, not an import.
+                    && !statement[at + "use".len()..].trim_start().starts_with('<')
             })
         else {
             return false;
         };
-        let path = &statement[at + "use ".len()..];
+        let path = &statement[at + "use".len()..];
         let names = imports_leaf(path, name);
         let root = path.trim_start().split("::").next().unwrap_or("").trim();
         names && !matches!(root, "std" | "core" | "alloc")
