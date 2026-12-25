@@ -529,7 +529,8 @@
             "eol_only_churn",
             "verification_only_change",
             "unevaluated_condition",
-            "requested_scope_excluded"
+            "requested_scope_excluded",
+            "evidence_only_change"
           ]
         },
         "producer_stage": {
@@ -566,7 +567,10 @@
             "inspect_failure",
             "declare_handwritten_files",
             "declare_preview_excluded_patterns",
-            "rename_generated_marked_source"
+            "rename_generated_marked_source",
+            "verify_separately",
+            "edit_source",
+            "inspect_unindexed_tests"
           ]
         },
         "detail": { "type": "string", "minLength": 1 }
@@ -686,6 +690,20 @@
           "type": "integer",
           "minimum": 0
         },
+        "diff_review_file_counts": {
+          "description": "File counts measured by the base/head review when its diff includes unsupported source. Rows exist for changed production files admitted to seam extraction and changed files excluded for lack of an adapter. Other files, immediate callers and ledger records are outside these two counts.",
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["reviewed_changed_production_files", "unsupported_changed_files"],
+            "properties": {
+              "reviewed_changed_production_files": { "type": "integer", "minimum": 0 },
+              "unsupported_changed_files": { "type": "integer", "minimum": 0 }
+            }
+          }
+        },
         "excluded_languages": {
           "description": "Changed source outside adapter scope on the base/head route. Each row uses the check language-completeness projection. These rows are disclosure only and contribute no recommendations. Absent when there are no such rows, including on older documents.",
           "type": "array",
@@ -705,6 +723,11 @@
         },
         "static_limited_omitted_seams": {
           "description": "The part of omitted_by_policy withheld because static evidence is opaque or unknown at a stage: seams whose class is itself a static limitation (the *_unknown classes and opaque, unless configured off), gap-class seams with a limited stage, and seams naming an unresolved panic outcome or framework oracle. ripr could not judge these changed seams, so their absence from this document is not a clean result; the gate adds a warning and never reports pass. Present only when at least one such seam was withheld.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "strongly_gripped_omitted_seams": {
+          "description": "The part of omitted_by_policy whose class is strongly_gripped (configured off, the default, or visible but not a gap). ripr evaluated these seams and found a discriminating test, so baseline diff does not count them as dropped: when they are the only policy omissions, an absent baseline entry in an analyzed file reads as resolved (#18050). Present only when at least one such seam was omitted.",
           "type": "integer",
           "minimum": 1
         },
@@ -800,6 +823,52 @@
           "type": "integer",
           "minimum": 0
         },
+        "phase_timings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["phase", "elapsed_ms", "completed", "steps"],
+            "properties": {
+              "phase": {
+                "type": "string",
+                "minLength": 1
+              },
+              "elapsed_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "completed": {
+                "type": "boolean"
+              },
+              "steps": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["step", "elapsed_ms", "completed"],
+                  "properties": {
+                    "step": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "elapsed_ms": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "completed": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "phase_timings_measured_through_unix_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
         "completed_artifacts": {
           "type": "array",
           "items": {
@@ -815,7 +884,7 @@
           }
         },
         "reusable_cache_identity": {
-          "type": "string",
+          "type": ["string", "null"],
           "minLength": 1
         },
         "limitations": {

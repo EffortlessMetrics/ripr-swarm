@@ -1,0 +1,231 @@
+//! An assertion that calls the owner's method name on a value of another
+//! type does not observe the owner (#17875; RIPR-SPEC-0197). With
+//! `m.discount(5); assert_eq!(f.discount(100), 100);` the test reaches
+//! `Meta::discount` but pins `Flag::discount`, which the change does not
+//! touch, so the test passes on both sides of the change.
+
+use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, ProbeFamily, check_workspace};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Scratch(PathBuf);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const MANIFEST: &str =
+    "[package]\nname = \"chan\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
+
+/// The class of the one changed-line finding of `family` when the workspace
+/// holds `library`, the integration test file `test` and the change `diff`.
+fn class_of(
+    library: &str,
+    diff: &str,
+    test: &str,
+    family: ProbeFamily,
+) -> Result<ExposureClass, String> {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let scratch = Scratch(std::env::temp_dir().join(format!(
+        "ripr-other-receiver-method-{}-{}",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    )));
+    for (relative, text) in [
+        ("Cargo.toml", MANIFEST),
+        ("src/lib.rs", library),
+        ("tests/probe.rs", test),
+        ("diff.patch", diff),
+    ] {
+        let path = scratch.0.join(relative);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        std::fs::write(&path, text).map_err(|error| error.to_string())?;
+    }
+    let output = check_workspace(CheckInput {
+        root: scratch.0.clone(),
+        diff_file: Some(scratch.0.join("diff.patch")),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    let mut findings = output
+        .findings
+        .into_iter()
+        .filter(|finding| finding.probe.family == family);
+    let (Some(finding), None) = (findings.next(), findings.next()) else {
+        return Err(format!("expected one {family:?} finding for:\n{test}"));
+    };
+    Ok(finding.class)
+}
+
+/// `Meta::discount` is the changed owner; `Flag::discount` spells the old
+/// comparison and is not changed.
+const LIBRARY: &str = "pub struct Meta {\n    kind: u32,\n}\n\n\
+impl Meta {\n    pub fn new(kind: u32) -> Self {\n        Meta { kind }\n    }\n\n    \
+pub fn discount(&self, price: u32) -> u32 {\n        if price >= 100 {\n            \
+price - 10 + self.kind\n        } else {\n            price\n        }\n    }\n}\n\n\
+pub struct Flag {\n    kind: u32,\n}\n\n\
+impl Flag {\n    pub fn new(kind: u32) -> Self {\n        Flag { kind }\n    }\n\n    \
+pub fn discount(&self, price: u32) -> u32 {\n        if price > 100 {\n            \
+price - 10 + self.kind\n        } else {\n            price\n        }\n    }\n}\n";
+
+const DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -10,3 +10,3 @@ impl Meta {\n     pub fn discount(&self, price: u32) -> u32 {\n-        if price > 100 {\n+        if price >= 100 {\n             price - 10 + self.kind\n";
+
+fn class_with(body: &str) -> Result<ExposureClass, String> {
+    if LIBRARY.lines().nth(10) != Some("        if price >= 100 {") {
+        return Err("the library does not spell the changed line where the diff says".to_string());
+    }
+    let test = format!("use chan::{{Flag, Meta}};\n\n#[test]\nfn method_call() {{\n{body}}}\n");
+    class_of(LIBRARY, DIFF, &test, ProbeFamily::Predicate)
+}
+
+#[test]
+fn an_assertion_on_the_owners_own_receiver_is_credited() -> Result<(), String> {
+    for body in [
+        "    let m = Meta::new(1);\n    assert_eq!(m.discount(100), 91);\n",
+        // The other type's call is beside the owner's, not instead of it.
+        "    let m = Meta::new(1);\n    let f = Flag::new(1);\n    assert_eq!(f.discount(5), 5);\n    assert_eq!(m.discount(100), 91);\n",
+        "    let m = Meta::new(1);\n    let f = Flag::new(1);\n    assert_eq!(m.discount(100), f.discount(101) - 1);\n",
+        "    let m = chan::Meta::new(1);\n    assert_eq!(m.discount(100), 91);\n",
+        "    assert_eq!(chan::Meta::new(1).discount(100), chan::Flag::new(1).discount(101) - 1);\n",
+    ] {
+        assert_eq!(
+            class_with(body)?,
+            ExposureClass::Exposed,
+            "the assertion reads the changed owner:\n{body}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_assertion_on_another_types_same_named_method_is_not_credited() -> Result<(), String> {
+    for body in [
+        "    let m = Meta::new(1);\n    let f = Flag::new(1);\n    m.discount(5);\n    assert_eq!(f.discount(100), 100);\n",
+        "    let m = Meta::new(1);\n    m.discount(5);\n    assert_eq!(Flag::new(1).discount(100), 100);\n",
+        "    let m = Meta::new(1);\n    let f = Flag::new(1);\n    let _ = m.discount(100);\n    let got = f.discount(100);\n    assert_eq!(got, 100);\n",
+        // The crate-qualified spellings: a bound receiver and an inline
+        // constructor, with no import of the type names.
+        "    let m = chan::Meta::new(1);\n    let f = chan::Flag::new(1);\n    let _ = m.discount(100);\n    assert_eq!(f.discount(100), 100);\n",
+        "    let m = chan::Meta::new(1);\n    let _ = m.discount(100);\n    assert_eq!(chan::Flag::new(1).discount(100), 100);\n",
+    ] {
+        assert_ne!(
+            class_with(body)?,
+            ExposureClass::Exposed,
+            "the assertion reads `Flag::discount`, not the owner:\n{body}"
+        );
+    }
+    Ok(())
+}
+
+/// `Buffer::wrapping_add` is the changed owner; `u32::wrapping_add` is std's.
+const NUMBER_LIBRARY: &str = "pub struct Buffer;\n\n\
+impl Buffer {\n    pub fn new() -> Buffer {\n        Buffer\n    }\n\n    \
+pub fn wrapping_add(&self, x: u32) -> u32 {\n        if x >= 5 {\n            \
+10\n        } else {\n            20\n        }\n    }\n}\n";
+
+const NUMBER_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -8,3 +8,3 @@ impl Buffer {\n     pub fn wrapping_add(&self, x: u32) -> u32 {\n-        if x > 5 {\n+        if x >= 5 {\n             10\n";
+
+fn number_class_with(extra: &str, body: &str) -> Result<ExposureClass, String> {
+    if NUMBER_LIBRARY.lines().nth(8) != Some("        if x >= 5 {") {
+        return Err("the library does not spell the changed line where the diff says".to_string());
+    }
+    let library = format!("{NUMBER_LIBRARY}{extra}");
+    let test = format!("use chan::*;\n\n#[test]\nfn method_call() {{\n{body}}}\n");
+    class_of(&library, NUMBER_DIFF, &test, ProbeFamily::Predicate)
+}
+
+/// #20159: a receiver the test wrote as a number literal runs the primitive's
+/// own method, so the assertion passes whichever way the owner goes.
+#[test]
+fn an_assertion_on_a_number_literals_same_named_method_is_not_credited() -> Result<(), String> {
+    for body in [
+        "    let real = Buffer::new();\n    let _ = real.wrapping_add(0);\n    let b = 5u32;\n    assert_eq!(b.wrapping_add(5), 10);\n",
+        "    let real = Buffer::new();\n    let _ = real.wrapping_add(0);\n    let b: u32 = 5;\n    assert_eq!(b.wrapping_add(5), 10);\n",
+        "    let real = Buffer::new();\n    let _ = real.wrapping_add(0);\n    assert_eq!(5u32.wrapping_add(5), 10);\n",
+        "    let real = Buffer::new();\n    let _ = real.wrapping_add(0);\n    let b: i64 = -5;\n    assert_eq!(b.wrapping_add(5), 0);\n",
+        "    let real = Buffer::new();\n    let _ = real.wrapping_add(0);\n    let b = 5_u32;\n    let got = b.wrapping_add(5);\n    assert_eq!(got, 10);\n",
+    ] {
+        assert_ne!(
+            number_class_with("", body)?,
+            ExposureClass::Exposed,
+            "the assertion reads `u32::wrapping_add`, not the owner:\n{body}"
+        );
+    }
+    Ok(())
+}
+
+/// The number reading leaves alone every receiver that can hold the owner's
+/// result, and every workspace that can supply the method for a number.
+#[test]
+fn a_number_receiver_that_may_carry_the_owner_keeps_its_reading() -> Result<(), String> {
+    for (extra, body) in [
+        (
+            "",
+            "    let real = Buffer::new();\n    assert_eq!(real.wrapping_add(5), 10);\n",
+        ),
+        // The ascribed local holds the owner's result.
+        (
+            "",
+            "    let real = Buffer::new();\n    let v: u32 = real.wrapping_add(5);\n    assert_eq!(v.wrapping_add(0), 10);\n",
+        ),
+        // The owner's result is the number method's argument.
+        (
+            "",
+            "    let real = Buffer::new();\n    let got = real.wrapping_add(5);\n    assert_eq!(0u32.wrapping_add(got), 10);\n",
+        ),
+        (
+            "",
+            "    let real = Buffer::new();\n    let got = real.wrapping_add(5);\n    let z = 0u32;\n    assert_eq!(z.wrapping_add(got), 10);\n",
+        ),
+        // The owner's result reaches the number method through a closure, a
+        // written local and a block that rebinds the name.
+        (
+            "",
+            "    let real = Buffer::new();\n    let f = || real.wrapping_add(5);\n    assert_eq!(0u32.wrapping_add(f()), 10);\n",
+        ),
+        (
+            "",
+            "    let real = Buffer::new();\n    let mut got = real.wrapping_add(5);\n    assert_eq!(0u32.wrapping_add(got), 10);\n",
+        ),
+        (
+            "",
+            "    let real = Buffer::new();\n    let _ = real.wrapping_add(0);\n    let b = 5u32;\n    assert_eq!({ let b = Buffer::new(); b.wrapping_add(5) }, 10);\n",
+        ),
+        // A local named like the method holds the owner's result.
+        (
+            "",
+            "    let real = Buffer::new();\n    let wrapping_add = real.wrapping_add(5);\n    let a = wrapping_add;\n    let got = (a);\n    assert_eq!(0u32.wrapping_add(got), 10);\n",
+        ),
+        // A `use` in the assertion's block renames the number local.
+        (
+            "\npub mod g {\n    #[allow(non_upper_case_globals)]\n    pub static b: super::Buffer = super::Buffer;\n}\n",
+            "    let real = Buffer::new();\n    let _ = real.wrapping_add(0);\n    let b = 5u32;\n    {\n        use chan::g::b;\n        assert_eq!(b.wrapping_add(5), 10);\n    }\n",
+        ),
+        // The number assertion is beside the owner's, not instead of it.
+        (
+            "",
+            "    let real = Buffer::new();\n    let b = 5u32;\n    assert_eq!(b.wrapping_add(5), 10);\n    assert_eq!(real.wrapping_add(5), 10);\n",
+        ),
+    ] {
+        assert_eq!(
+            number_class_with(extra, body)?,
+            ExposureClass::Exposed,
+            "the assertion reads the changed owner:\n{body}"
+        );
+    }
+    // The assertion is a helper's, whose parameter is not the test's number
+    // local of the same name: the reading stays the helper route's own.
+    let helper = "    let got = 0u32;\n    let _ = got;\n    check(Buffer::new().wrapping_add(5));\n}\n\nfn check(got: u32) {\n    assert_eq!(0u32.wrapping_add(got), 10);\n";
+    assert_eq!(
+        number_class_with("", helper)?,
+        ExposureClass::WeaklyExposed,
+        "a helper's assertion is not read with the test's locals"
+    );
+    Ok(())
+}

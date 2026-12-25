@@ -16,7 +16,8 @@ advisory, not runtime mutation results.
 
 ## Install and First Run
 
-Install `EffortlessMetrics.ripr` and open a Rust/Cargo workspace. The released
+Install `EffortlessMetrics.ripr` and open a Rust, Python or TypeScript/JavaScript project (Python and
+TypeScript/JavaScript are preview). The released
 extension uses a compatible `ripr` already on your `PATH` and otherwise
 downloads and caches its matching native server, so you do not need to build
 that server with `cargo install ripr`. A `PATH` binary older than the
@@ -125,11 +126,11 @@ with the defaults.
 | `ripr.server.autoDownload` | Download a matching server when needed. | `true` |
 | `ripr.server.version` | Pin a server version. | Empty; match the extension |
 | `ripr.server.downloadBaseUrl` | Use an internal download mirror. | Built-in release location |
-| `ripr.check.mode` | Choose editor analysis mode. | `draft` |
+| `ripr.check.mode` | Choose editor analysis mode. | `inherit`: `ripr.toml`, else `draft` |
 | `ripr.baseRef` | Select the Git comparison base. Empty resolves the repository default branch; set it when that fails. | `""` |
-| `ripr.includeUnchangedTests` | Include unchanged tests as evidence. | `true` |
-| `ripr.seamDiagnostics` | Include repository-scoped diagnostics. | `true` |
-| `ripr.diagnosticProfile` | Show actionable routes or full audit output. | `actionable` |
+| `ripr.includeUnchangedTests` | Include unchanged tests as evidence. | `inherit`: `ripr.toml`, else on |
+| `ripr.seamDiagnostics` | Include repository-scoped diagnostics. Needs `ripr.diagnosticProfile` set to `full`. | `inherit`: `ripr.toml`, else on |
+| `ripr.diagnosticProfile` | Show actionable routes or full audit output. | `inherit`: `ripr.toml`, else `actionable` |
 | `ripr.gitTimeoutMs` | Bound each Git invocation. | `30000` |
 | `ripr.refreshDeadlineMs` | Bound one refresh attempt. | `600000` |
 | `ripr.trace.server` | Configure language-server tracing. | See extension settings |

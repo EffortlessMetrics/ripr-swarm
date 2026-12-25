@@ -1,8 +1,10 @@
 //! Same-class receiver-call facts for Python method owners.
 //!
 //! Collects `self.helper(` / `cls.helper(` and bound-method aliases
-//! (`fn = self.helper` then `fn(`). Nested functions and classes are not
-//! walked. `getattr`, `super()`, and non-receiver attributes are ignored.
+//! (`fn = self.helper` then `fn(`), also through a local bound to the
+//! receiver's class (`cls = type(self)` then `cls.helper(`, #17472; instance
+//! methods only, since `type(cls)` in a classmethod is the metaclass). Nested
+//! functions and classes are not walked. `getattr`, `super()`, and non-receiver attributes are ignored.
 //! Used only to name a Python transitive-reach limitation (#4765).
 
 use rustpython_parser::ast::{self, Expr, Stmt};
@@ -22,7 +24,20 @@ pub(super) fn method_receiver_name<'a>(
     parameters.first().map(|parameter| parameter.name.as_str())
 }
 
-pub(super) fn same_class_callees_from_body(body: &[Stmt], receiver: Option<&str>) -> Vec<String> {
+/// Whether a method's receiver is an instance: not a `@classmethod` (or a
+/// `@staticmethod`, which has no receiver). For a classmethod, `type(cls)` is
+/// the metaclass, not the class (#17472).
+pub(super) fn receiver_is_instance(decorators: &[String]) -> bool {
+    !decorators
+        .iter()
+        .any(|decorator| decorator.ends_with("classmethod") || decorator.ends_with("staticmethod"))
+}
+
+pub(super) fn same_class_callees_from_body(
+    body: &[Stmt],
+    receiver: Option<&str>,
+    receiver_is_instance: bool,
+) -> Vec<String> {
     let Some(receiver) = receiver else {
         return Vec::new();
     };
@@ -30,9 +45,64 @@ pub(super) fn same_class_callees_from_body(body: &[Stmt], receiver: Option<&str>
     collect_bound_method_aliases(body, receiver, &mut aliases);
     let mut callees = Vec::new();
     collect_receiver_calls(body, receiver, &aliases, &mut callees);
+    // #17472: `cls = type(self)` or `cls = self.__class__` names the class, so
+    // `cls._helper(..)` is a same-class call too (python-semver
+    // `bump_prerelease` -> `_increment_prerelease`). Only a top-level
+    // assignment of the method body is read. These facts only name a "may"
+    // limitation, never credit. Only an instance receiver names its class
+    // this way: for a `@classmethod`, `type(cls)` and `cls.__class__` are the
+    // metaclass, whose methods are not the class's.
+    let class_aliases = if receiver_is_instance {
+        class_receiver_aliases(body, receiver)
+    } else {
+        Vec::new()
+    };
+    for class_alias in class_aliases {
+        let mut alias_methods = Vec::new();
+        collect_bound_method_aliases(body, &class_alias, &mut alias_methods);
+        collect_receiver_calls(body, &class_alias, &alias_methods, &mut callees);
+    }
     callees.sort();
     callees.dedup();
     callees
+}
+
+/// Local names a top-level statement binds to the receiver's class:
+/// `name = type(receiver)` or `name = receiver.__class__` (#17472).
+fn class_receiver_aliases(body: &[Stmt], receiver: &str) -> Vec<String> {
+    let mut aliases = Vec::new();
+    for stmt in body {
+        let (target, value) = match stmt {
+            Stmt::Assign(assign) => match assign.targets.as_slice() {
+                [Expr::Name(target)] => (target, assign.value.as_ref()),
+                _ => continue,
+            },
+            Stmt::AnnAssign(assign) if assign.simple => {
+                match (assign.target.as_ref(), assign.value.as_deref()) {
+                    (Expr::Name(target), Some(value)) => (target, value),
+                    _ => continue,
+                }
+            }
+            _ => continue,
+        };
+        let names_class = match value {
+            Expr::Call(call) => {
+                matches!(call.func.as_ref(), Expr::Name(func) if func.id.as_str() == "type")
+                    && call.keywords.is_empty()
+                    && matches!(call.args.as_slice(), [Expr::Name(arg)] if arg.id.as_str() == receiver)
+            }
+            Expr::Attribute(attribute) => {
+                attribute.attr.as_str() == "__class__"
+                    && matches!(attribute.value.as_ref(), Expr::Name(name) if name.id.as_str() == receiver)
+            }
+            _ => false,
+        };
+        let name = target.id.as_str();
+        if names_class && name != receiver && !aliases.iter().any(|alias| alias == name) {
+            aliases.push(name.to_string());
+        }
+    }
+    aliases
 }
 
 fn collect_bound_method_aliases(

@@ -682,7 +682,7 @@ fn python_flat_layout_journey_runs_the_gap_bound_loop_from_the_printed_start() -
         ],
     )?;
     expect_exit(before_ok, true, "agent repair --gap-id --phase before")?;
-    if before.contains("Some TypeScript test runners write ignored cache files") {
+    if before.contains("Vitest cache files under a Git-ignored node_modules") {
         return Err(format!(
             "Python repair received TypeScript cache guidance:\n{before}"
         ));
@@ -813,6 +813,26 @@ fn python_receipt_route_consumes_the_bound_verify_and_refuses_forgery() -> Resul
     need(&after, "closed: weakly_exposed -> exposed", "closure")?;
 
     let workflow = root.join("target/ripr/workflow");
+    // #17731: with no reported run, the finish repeats the packet's test
+    // command under its next step, so the user need not scroll back to check.
+    let packet_text = std::fs::read_to_string(workflow.join("gap-repair-packet.json"))
+        .map_err(|error| format!("read gap packet: {error}"))?;
+    let packet: serde_json::Value =
+        serde_json::from_str(&packet_text).map_err(|error| format!("gap packet json: {error}"))?;
+    let packet_command = packet["packets"][0]["verify_command"]
+        .as_str()
+        .filter(|command| command.contains("pytest"))
+        .ok_or_else(|| format!("precondition: the packet has a pytest command:\n{packet_text}"))?;
+    let next_at = after
+        .find("\nNext: Run the focused test")
+        .ok_or_else(|| format!("continue printed no run-the-test next step:\n{after}"))?;
+    need(
+        &after[next_at..],
+        &format!(
+            "\n  test command from the repair packet (run from the repository root; ripr did not run it; written for `test_above_boundary_gets_discount`, so run your test instead if you added a different one): {packet_command}\n"
+        ),
+        "repeated test command",
+    )?;
     let verify_path = workflow.join("agent-verify.json");
     let verify_text =
         std::fs::read_to_string(&verify_path).map_err(|error| format!("read verify: {error}"))?;
@@ -1158,6 +1178,103 @@ fn shell_words(command: &str) -> Result<Vec<String>, String> {
     Ok(words)
 }
 
+#[cfg(all(feature = "lang-python", unix))]
+fn run_printed_receipt(cwd: &Path, command: &str) -> Result<std::process::Output, String> {
+    let bin = Path::new(env!("CARGO_BIN_EXE_ripr"))
+        .parent()
+        .ok_or("missing binary directory")?;
+    let path = boundary_gap::isolated_path(bin)?;
+    boundary_gap::run_program_recorded(
+        "bash",
+        Some(cwd),
+        &["--noprofile", "--norc", "-c", command],
+        &[("PATH".as_ref(), &path), ("BASH_ENV".as_ref(), "".as_ref())],
+        None,
+        std::time::Duration::from_secs(30),
+    )
+}
+
+// Both versions of this real Python boundary used to print the same dashed --out.
+#[cfg(all(feature = "lang-python", unix))]
+#[test]
+fn python_printed_ledger_receipts_round_trip_colliding_comparators()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_guard, root, _) = materialize(
+        "blind_journey_installed_python",
+        "head",
+        "py-receipt-pair",
+        None,
+    )?;
+    let mut checks = Vec::new();
+    for (base, predicate, ledger) in [
+        ("HEAD~1", "units>=20", "inclusive.json"),
+        ("HEAD", "units>20", "exclusive.json"),
+    ] {
+        if base == "HEAD" {
+            fixture_git_ok(&root, &["checkout", "HEAD~1", "--", "pricing/core.py"])?;
+        }
+        let check = ripr_output(&root, &["check", "--base", base, "--json"])?;
+        assert!(check.status.success(), "{check:?}");
+        std::fs::write(root.join("check.json"), check.stdout)?;
+        let (ok, report) = ripr(
+            &root,
+            &[
+                "reports",
+                "gap-ledger",
+                "--check-output",
+                "check.json",
+                "--out",
+                ledger,
+                "--out-md",
+                "ledger.md",
+            ],
+        )?;
+        assert!(ok, "{report}");
+        let markdown = std::fs::read_to_string(root.join("ledger.md"))?;
+        let printed = markdown
+            .split_once("- Receipt:\n")
+            .and_then(|(_, rest)| rest.lines().next())
+            .and_then(|line| line.strip_prefix("  - `")?.strip_suffix('`'))
+            .ok_or("no printed receipt")?;
+        let write = run_printed_receipt(&root, printed)?;
+        assert!(write.status.success(), "{write:?}");
+        let gap = format!(
+            "gap:python:pricing/core.py:bulk_discount_rate:predicate_boundary:predicate:{predicate}"
+        );
+        // Without --json the printed command reports only `Wrote <path>` (#17769),
+        // so read the receipt back from the file it names.
+        let stdout = String::from_utf8(write.stdout)?;
+        let written = stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("Wrote "))
+            .ok_or("receipt write named no file")?
+            .to_string();
+        let receipt: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(root.join(&written))?)?;
+        assert_eq!(receipt["canonical_gap_id"], gap);
+        checks.push((gap, ledger, written));
+    }
+    assert_ne!(
+        checks[0].2, checks[1].2,
+        "colliding comparators share a file"
+    );
+    let checks = checks.into_iter().map(|(gap, ledger, _)| (gap, ledger));
+
+    // Look up both IDs only after both writes, using each one's own source ledger.
+    for (gap, ledger) in checks {
+        let result = ripr_output(
+            &root,
+            &[
+                "receipt", "check", "--gap", &gap, "--ledger", ledger, "--json",
+            ],
+        )?;
+        assert!(result.status.success(), "{result:?}");
+        let verdict: serde_json::Value = serde_json::from_slice(&result.stdout)?;
+        assert_eq!(verdict["cross_reference"]["kind"], "receipt_ok");
+    }
+    Ok(())
+}
+
 /// #4518: the Python `first-pr` receipt route. The `Receipt path:` line equals
 /// the printed receipt command's `--out`; the `Receipt status` line names all
 /// three values; and the exact printed command, run from the selected root,
@@ -1243,7 +1360,7 @@ fn python_first_pr_receipt_path_matches_out_and_statuses_stay_separate() -> Resu
         )?;
     }
 
-    // Run the exact printed command from the selected root (its `cd`).
+    // The explicit-path controls below record separate caller-supplied outcomes.
     let write = |status: &str, out: &str| -> Result<std::process::Output, String> {
         ripr_output(
             &root,
@@ -1269,7 +1386,7 @@ fn python_first_pr_receipt_path_matches_out_and_statuses_stay_separate() -> Resu
     if root.join(&out).exists() {
         return Err("the receipt existed before the command ran".to_string());
     }
-    let written = write("not_run", &out)?;
+    let written = run_printed_receipt(&decoy, receipt_line)?;
     expect_exit(written.status.success(), true, "printed receipt command")?;
     let printed = read(&out)?;
     if printed["verify_status"] != "not_run" || printed["canonical_gap_id"] != gap.as_str() {
@@ -1671,7 +1788,7 @@ fn typescript_incomplete_analysis_withholds_the_gap_bound_start() -> Result<(), 
         .map_err(|error| format!("read {}: {error}", test_path.display()))?;
     let guarded = test_text.replace(
         "    expect(discountedTotal(9999)).toBe(9999);",
-        "    if (process.env.RIPR_FIXTURE_FLAG) {\n      expect(discountedTotal(9999)).toBe(9999);\n    }",
+        "    if (globalThis.RIPR_FIXTURE_FLAG) {\n      expect(discountedTotal(9999)).toBe(9999);\n    }",
     );
     if guarded == test_text {
         return Err("fixture construction: the guarded assertion was not applied".to_string());
@@ -2217,13 +2334,18 @@ fn typescript_literal_threshold_packet_is_complete_and_controls_fail_closed() ->
     need(&repair, "test/pricing.test.ts", "edit target is the test")?;
     need(
         &repair,
-        "Some TypeScript test runners write ignored cache files",
+        "Vitest cache files under a Git-ignored node_modules",
         "cache warning",
     )?;
     need(
         &repair,
-        "run the focused test after continue",
+        "the focused test may run before continue",
         "safe test order",
+    )?;
+    need(
+        &repair,
+        "add node_modules/ to .gitignore",
+        "un-ignored node_modules advice",
     )?;
     need(
         &repair,
@@ -3117,8 +3239,8 @@ fn gap_before_stdout_discloses_test_runner_cache_limit_in_both_modes() -> Result
         };
         need(
             &guidance,
-            "run the focused test after continue succeeds",
-            "stdout cache order",
+            "the focused test may run before continue",
+            "stdout cache order (#17725)",
         )?;
         need(
             &guidance,
@@ -3911,7 +4033,7 @@ fn gap_currentness_survives_only_proven_workflow_projection_cleanup() -> Result<
 #[cfg(feature = "lang-typescript")]
 #[test]
 fn gap_projection_cleanup_ignores_the_derived_scan_bundle() -> Result<(), String> {
-    const BUNDLE: &str = "target/ripr/cache/repo-module-tree-scans/0.1/scans.json";
+    const BUNDLE: &str = "target/ripr/cache/repo-module-tree-scans/0.3/scans.json";
     let attempt = GapAttempt::start("gap-projection-cleanup-bundle")?;
     let bundle = attempt.root.join(BUNDLE);
     let parent = bundle.parent().ok_or("bundle has no parent")?;
@@ -4660,39 +4782,83 @@ fn gap_bound_after_phase_enforces_the_edit_cage() -> Result<(), String> {
     Ok(())
 }
 
-/// An ignored transformed module is executable test input, not a safe edit.
+/// #17725: running Vitest between `--phase before` and `continue`, as `check`
+/// suggests, writes ignored caches under `node_modules`. They are not an
+/// attempt edit (the accepted residual mirrors Python bytecode, #10801), so
+/// the attempt closes with a receipt. Controls: an ordinary ignored file under
+/// `node_modules` and a cache that Git does not ignore still end the attempt.
 #[cfg(feature = "lang-typescript")]
 #[test]
-fn gap_bound_after_phase_still_refuses_ignored_vitest_module_cache() -> Result<(), String> {
+fn gap_bound_after_phase_accepts_ignored_vitest_caches_written_mid_attempt() -> Result<(), String> {
+    let write = |root: &Path, dir: &str, file: &str| -> Result<(), String> {
+        let cache = root.join(dir);
+        std::fs::create_dir_all(&cache).map_err(|error| format!("cache directory: {error}"))?;
+        std::fs::write(cache.join(file), "transformed test code")
+            .map_err(|error| format!("cache file: {error}"))
+    };
     let attempt = GapAttempt::start("ts-cage-vitest-cache")?;
     std::fs::write(attempt.root.join(".git/info/exclude"), "node_modules/\n")
         .map_err(|error| format!("exclude cache: {error}"))?;
     attempt.commit_closing_test()?;
-    let cache = attempt.root.join("node_modules/.vitest-cache");
-    std::fs::create_dir_all(&cache).map_err(|error| format!("cache directory: {error}"))?;
-    std::fs::write(cache.join("transformed"), "transformed test code")
-        .map_err(|error| format!("cache file: {error}"))?;
+    for (dir, file) in [
+        ("node_modules/.vitest-cache", "transformed"),
+        ("node_modules/.vite/vitest/abc", "results.json"),
+        ("node_modules/.vitest", ".vitest-secret-token"),
+    ] {
+        write(&attempt.root, dir, file)?;
+    }
     let output = attempt.after(false)?;
-    let (_, stderr) = text_of(&output);
-    expect_exit(output.status.success(), false, "ignored module cache")?;
-    need(
-        &stderr,
-        "node_modules/.vitest-cache/transformed",
-        "refused cache",
+    let (stdout, stderr) = text_of(&output);
+    expect_exit(
+        output.status.success(),
+        true,
+        &format!("ignored Vitest caches:\n{stdout}\n{stderr}"),
     )?;
-    need(&stderr, "terminal", "attempt remains fail-closed")?;
-    if attempt
+    if !attempt
         .root
         .join("target/ripr/reports/agent-receipt.json")
         .exists()
     {
-        return Err("receipt issued after cache violation".to_string());
+        return Err(format!("no receipt after ignored Vitest caches:\n{stderr}"));
+    }
+
+    for (label, exclude, dir, file) in [
+        (
+            "ts-cage-ignored-dependency-file",
+            "node_modules/\n",
+            "node_modules/pkg",
+            "index.js",
+        ),
+        (
+            "ts-cage-unignored-vitest-cache",
+            "",
+            "node_modules/.vitest-cache",
+            "transformed",
+        ),
+    ] {
+        let attempt = GapAttempt::start(label)?;
+        std::fs::write(attempt.root.join(".git/info/exclude"), exclude)
+            .map_err(|error| format!("exclude: {error}"))?;
+        attempt.commit_closing_test()?;
+        write(&attempt.root, dir, file)?;
+        let output = attempt.after(false)?;
+        let (_, stderr) = text_of(&output);
+        expect_exit(output.status.success(), false, label)?;
+        need(&stderr, &format!("{dir}/{file}"), "refused path is named")?;
+        need(&stderr, "terminal", "attempt remains fail-closed")?;
+        if attempt
+            .root
+            .join("target/ripr/reports/agent-receipt.json")
+            .exists()
+        {
+            return Err(format!("{label}: receipt issued after a cage violation"));
+        }
     }
     Ok(())
 }
 
-/// The documented ordering (run the focused test after `continue`) keeps the
-/// receipt current: Vitest cache files written after the verdict cannot change
+/// Running the focused test after `continue` keeps the receipt current:
+/// Vitest cache files written after the verdict cannot change
 /// the static evidence it describes (#11534). Any other ignored path under
 /// `node_modules` still stales the attempt.
 #[cfg(feature = "lang-typescript")]
@@ -5380,8 +5546,12 @@ fn python_printed_module_verify_succeeds_while_bare_pytest_fails_in_flat_layout(
     let action = check
         .lines()
         .find_map(|line| line.trim().strip_prefix("Verify command (Bash): "))
-        .and_then(|line| line.strip_suffix(" (high)"))
         .ok_or_else(|| format!("check printed no verify action:\n{check}"))?;
+    need(
+        &check,
+        "  Verify confidence: high\n",
+        "verify confidence line",
+    )?;
     if !action.contains("python -m pytest ") {
         return Err(format!("verify is not module-form pytest: {action}"));
     }
@@ -5656,8 +5826,12 @@ fn python_real_pytest_replays_printed_verify_and_discriminates_boundary() -> Res
     let action = check
         .lines()
         .find_map(|line| line.trim().strip_prefix("Verify command (Bash): "))
-        .and_then(|line| line.strip_suffix(" (high)"))
         .ok_or_else(|| format!("check printed no verify action:\n{check}"))?;
+    need(
+        &check,
+        "  Verify confidence: high\n",
+        "verify confidence line",
+    )?;
     need(action, "python -m pytest ", "printed module-form route")?;
     let printed = run(&decoy, action)?;
     expect_exit(
@@ -5757,8 +5931,12 @@ fn python_printed_verify_runs_in_selected_root_from_foreign_cwd() -> Result<(), 
     let action = check
         .lines()
         .find_map(|line| line.trim().strip_prefix("Verify command (Bash): "))
-        .and_then(|line| line.strip_suffix(" (high)"))
         .ok_or("missing printed verify action")?;
+    need(
+        &check,
+        "  Verify confidence: high\n",
+        "verify confidence line",
+    )?;
     let bin = guard.0.join("bin");
     std::fs::create_dir(&bin).map_err(|e| e.to_string())?;
     let python = bin.join("python");
@@ -5810,7 +5988,6 @@ fn python_printed_verify_runs_in_selected_root_from_foreign_cwd() -> Result<(), 
     let alias_action = alias_check
         .lines()
         .find_map(|line| line.trim().strip_prefix("Verify command (Bash): "))
-        .and_then(|line| line.strip_suffix(" (high)"))
         .ok_or("missing alias action")?;
     let result = run(
         &decoy,
@@ -5878,8 +6055,12 @@ fn python_printed_verify_runs_in_selected_root_from_foreign_cwd() -> Result<(), 
     let full_action = full
         .lines()
         .find_map(|line| line.trim().strip_prefix("verify (Bash): "))
-        .and_then(|line| line.strip_suffix(" (high)"))
         .ok_or_else(|| format!("missing rooted full-output action: {full}"))?;
+    need(
+        &full,
+        "  verify confidence: high\n",
+        "full-output verify confidence line",
+    )?;
     let result = run(
         &decoy,
         full_action,
