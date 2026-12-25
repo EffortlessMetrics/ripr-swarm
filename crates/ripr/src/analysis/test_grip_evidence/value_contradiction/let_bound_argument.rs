@@ -7,8 +7,9 @@
 //! #20188: the same holds when the name is passed more than once
 //! (`price(a, a)`) or copied to another local first (`let b = a;`).
 //!
-//! Invisibility only: the resolved literal feeds the one reading that can
-//! withhold credit. A name is resolved under a deliberately narrow rule, so
+//! Invisibility only: the resolved literal feeds readings that can only
+//! withhold credit, this one and the joined-condition boundary (#20206), which
+//! also resolves `true` and `false`. A name is resolved under a deliberately narrow rule, so
 //! every other spelling keeps the unread fold and today's verdict.
 
 use super::{is_ident_byte, whole_integer_literal};
@@ -63,13 +64,13 @@ fn is_plain_name(text: &str) -> bool {
 ///
 /// The code of the body (`masked`: comments and strings erased, offsets kept)
 /// must hold the name first as the binder of
-/// `let name[: type] = <integer literal>;` and after that only as
+/// `let name[: type] = <literal>;` (one `is_literal` accepts) and after that only as
 ///
 /// - a whole argument of the one call (`price(a, a)`, #20188): as many
 ///   occurrences as `arguments` holds the name, written in one flat argument
 ///   list, so a second call, a pattern or an operand is not among them; and
 /// - the whole initializer of another `let` (`let b = a;`, #20188), which
-///   copies the integer and leaves the name as it was.
+///   copies the value and leaves the name as it was.
 ///
 /// That leaves no room for a `let mut`, a reassignment, a borrow, a shadowing
 /// `let`, a loop variable, a closure parameter or a match binding, since each

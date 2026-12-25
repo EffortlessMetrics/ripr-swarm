@@ -418,14 +418,21 @@ fn let_bound_arguments(
         .tests
         .iter()
         .map(|test| (test.start_line, test.end_line, &test.body));
-    let Some((_, _, body)) = functions
+    // The line only narrows the choice: two functions can share it, so the
+    // body must be found in the source around the call itself.
+    let holds_the_call = |body: &str| {
+        source
+            .match_indices(body)
+            .any(|(start, _)| (start..start + body.len()).contains(&at))
+    };
+    let Some(body) = functions
         .chain(tests)
-        .filter(|(start, end, _)| (*start..=*end).contains(&line))
-        .min_by_key(|(start, end, _)| end - start)
+        .filter(|(start, end, body)| (*start..=*end).contains(&line) && holds_the_call(body))
+        .map(|(_, _, body)| body.as_str())
+        .min_by_key(|body| body.len())
     else {
         return arguments;
     };
-    let body = body.as_str();
     // An item nested in the body does not see the body's `let`s.
     let masked = crate::analysis::extract::mask_comments_and_strings(body);
     let nested_items = masked

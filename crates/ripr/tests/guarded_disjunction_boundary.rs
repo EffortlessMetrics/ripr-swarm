@@ -304,6 +304,26 @@ fn a_let_bound_guard_that_may_be_false_stays_exposed() -> Result<(), String> {
 }
 
 #[test]
+fn a_let_in_another_test_on_the_same_line_is_not_read() -> Result<(), String> {
+    // The deciding call sits in `u`; the `let flag = true;` before it on the
+    // line belongs to `v`.
+    let class = predicate_class_beside(
+        IF_OWNER,
+        "flag || price > 100",
+        "flag || price >= 100",
+        "assert_eq!(app::cut(99, false), 2);",
+        &[(
+            "tests/u.rs",
+            "#[test] fn v() { let flag = true; assert!(flag); } #[test] fn u() { let flag = false; assert_eq!(app::cut(100, flag), 1); }\n",
+        )],
+    )?;
+    if class != "exposed" {
+        return Err(format!("expected exposed, found {class}"));
+    }
+    Ok(())
+}
+
+#[test]
 fn a_changed_guard_no_call_tells_apart_is_not_exposed() -> Result<(), String> {
     // The edit moves the guard and the comparison together, and the one
     // call gets the same result from the whole condition before and after.
@@ -474,6 +494,12 @@ fn a_suite_without_the_boundary_value_keeps_its_missing_boundary() -> Result<(),
                 "flag || price > 100",
                 "flag || price >= 100",
                 "let _call = \"cut(100, true)\";\n    assert_eq!(app::cut(99, false), 2);",
+            ),
+            (
+                IF_OWNER,
+                "!flag && price > 100",
+                "flag && price >= 100",
+                "assert_eq!(app::cut(99, false), 2);",
             ),
             (
                 PRODUCTION_CALL_OWNER,

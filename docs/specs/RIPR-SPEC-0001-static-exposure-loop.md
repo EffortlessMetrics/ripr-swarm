@@ -1166,7 +1166,9 @@ below. Then:
   numbers and commas, and the compared literal fitting the parameter's
   integer type. A call gives a value by spelling it, or by a plain name that
   one immutable `let` in the function holding the call binds to that literal
-  (directly or through plain copies) and that the function uses nowhere else.
+  (directly or through plain `let` copies). Apart from those copies the
+  function may use the name only as arguments of that one call, and it may
+  hold no nested item such as a `fn` or a `const`.
   The rule runs only on a complete workspace index, and an
   indexed file that spells `include`, carries a `path` attribute, declares
   a `mod` whose file is not indexed beside it, or defines a macro beside a
