@@ -1608,7 +1608,7 @@ impl ClassifiedProbeEvidence {
         // from the workspace's indexed functions. Both package scopes must
         // resolve; an unscopable side (single-crate relative paths, absolute
         // paths) keeps today's behavior.
-        let cross_package_defeats = |test: &TestSummary, callee: &str| {
+        let cross_package_name_defeats = |test: &TestSummary, callee: &str| {
             memoized_file_defeat(&package_defeats_by_file, &test.file, callee, || {
                 let Some(test_package) = package_prefix(&test.file) else {
                     return false;
@@ -1624,6 +1624,66 @@ impl ClassifiedProbeEvidence {
                         && package_prefix(&function.file).as_deref() == Some(test_package.as_str())
                 })
             })
+        };
+        // #8116 (review 5817339252): the structural lookup above is shared per
+        // (file, callee), but the SCIP lift reads this test's own calls, so it
+        // is evaluated per test and never enters the file memo.
+        let cross_package_defeats = |test: &TestSummary, callee: &str| {
+            if !cross_package_name_defeats(test, callee) {
+                return false;
+            }
+            // #8116 (review 5783736897): the defeat lifts only when every
+            // same-named call in the test resolves to the owner, matching
+            // `scip_reference_admits_owner_call`. One call that binds a
+            // local function keeps the defeat, whatever order it appears.
+            if let (Some(bindings), Some(root), Some(owner)) = (
+                context.scip_bindings,
+                context.workspace_root,
+                context.owner_fn,
+            ) && test.calls.iter().any(|call| call.name == callee)
+                && test
+                    .calls
+                    .iter()
+                    .filter(|call| call.name == callee)
+                    .all(|call| {
+                        let Some(owner_range) = context
+                            .index
+                            .files()
+                            .get(&owner.file)
+                            .and_then(|facts| owner.body.range_in(&facts.data().source))
+                        else {
+                            return false;
+                        };
+                        let Some(source_line) =
+                            context.index.files().get(&test.file).and_then(|facts| {
+                                call.line
+                                    .checked_sub(1)
+                                    .and_then(|line| facts.data().source.lines().nth(line))
+                            })
+                        else {
+                            return false;
+                        };
+                        let same_line_count = test
+                            .calls
+                            .iter()
+                            .filter(|other| other.name == callee && other.line == call.line)
+                            .count();
+                        bindings.call_resolves_to_owner(
+                            root,
+                            &test.file,
+                            call.line,
+                            source_line,
+                            callee,
+                            &owner.file,
+                            &owner.name,
+                            owner_range,
+                            same_line_count,
+                        )
+                    })
+            {
+                return false;
+            }
+            true
         };
         // #15274: a value arm of a one-line tail `if` sits on its condition's
         // line, where the branch-selection readers (tuple guard, agreeing
@@ -1653,7 +1713,29 @@ impl ClassifiedProbeEvidence {
                 Some(PropagationWitnessDiagnostic::Valid(witness))
                     if witness.limitations.iter().any(|limit| limit == "result_map_callback_payload")
             );
+        // #17829: a loop over a literal range runs, but a call that reads its
+        // variable observes the change only where the two versions differ.
+        let range_input_baseline = std::cell::OnceCell::new();
+        let range_input_may_pin = |test: &TestSummary, assertion: &OracleFact| {
+            let baseline = range_input_baseline.get_or_init(|| {
+                let old = context.owner_sole_change.as_deref()?;
+                let owner = context.owner_fn?;
+                let changed = context.probe.location.line.checked_sub(owner.start_line)?;
+                let mut lines: Vec<&str> = owner.body.lines().collect();
+                *lines.get_mut(changed)? = old;
+                Some(lines.join("\n"))
+            });
+            crate::analysis::test_grip_evidence::literal_range_call_may_pin(
+                context.owner_fn,
+                baseline.as_deref(),
+                test,
+                assertion,
+            )
+        };
         let direct_owner_pin_admits = |test: &TestSummary, assertion: &OracleFact| {
+            if !range_input_may_pin(test, assertion) {
+                return false;
+            }
             owner_return_pin.as_ref().is_some_and(|pin| {
                 pin.admits(
                     test,
@@ -1707,6 +1789,9 @@ impl ClassifiedProbeEvidence {
                 .collect()
         };
         let owner_pin_admits = |test: &TestSummary, assertion: &OracleFact| {
+            if !range_input_may_pin(test, assertion) {
+                return false;
+            }
             // Refuses every owner-pin route, not only token overlap: none of them
             // observes the written output without an admitted display pin.
             if fmt_write_tail && !fmt_literal_edit {
@@ -2005,7 +2090,8 @@ impl ClassifiedProbeEvidence {
                     })
         };
         let owner_return_pin_admits = |test: &TestSummary, assertion: &OracleFact| {
-            owner_pin_admits(test, assertion) || inline_arm_reached_pin(test, assertion)
+            owner_pin_admits(test, assertion)
+                || range_input_may_pin(test, assertion) && inline_arm_reached_pin(test, assertion)
         };
         // #18663: only a workspace the index read completely, and an owner
         // whose sole change is a plain `return Err(..)` line, can name the

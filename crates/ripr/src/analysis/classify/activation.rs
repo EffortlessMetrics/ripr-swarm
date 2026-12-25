@@ -1117,6 +1117,17 @@ fn observed_discriminator_values(
             | GuardedReading::Unread => Vec::new(),
         };
     }
+    // #20206: no call of the owner makes this `||` comparison decide.
+    if super::disjunction_boundary::boundary_no_call_decides(
+        probe,
+        owner,
+        index,
+        workspace_complete,
+    )
+    .is_some()
+    {
+        return Vec::new();
+    }
     let parameters = function_parameters(owner);
     let owner_source = index
         .files()
@@ -4753,7 +4764,20 @@ fn missing_boundary_discriminator(
     // compound reading (#9637), which ignores the guards. Every shape that
     // is not guarded keeps the reading below unchanged.
     let Some(guarded) = guarded_comparison(probe, owner) else {
-        return legacy(unresolved);
+        let missing = legacy(unresolved);
+        // #20206: the reading above takes a boundary row for an observed
+        // boundary. When no call of the owner makes this `||` comparison
+        // decide, that row settles nothing. A boundary value the tests lack,
+        // or a reason already named, stands as it is.
+        if missing.is_none() && unresolved.is_none() {
+            *unresolved = super::disjunction_boundary::boundary_no_call_decides(
+                probe,
+                owner,
+                index,
+                workspace_complete,
+            );
+        }
+        return missing;
     };
     match guarded.reading(probe, owner, related_tests, helper_chain, index) {
         GuardedReading::Reached(_) => None,
@@ -13028,7 +13052,7 @@ fn first_decision_is_clear(
 /// `continue`. A row that an earlier branch or early return handles never
 /// reaches the changed predicate, so equal-to-a-constant rows prove nothing
 /// about it (#10856). Fails closed on unreadable source.
-fn changed_line_is_first_decision(
+pub(super) fn changed_line_is_first_decision(
     start_line: usize,
     source: &str,
     line: usize,
