@@ -66,35 +66,27 @@ fn packed_cli_sha256(path: &Path) -> Result<String, String> {
 }
 
 #[test]
-fn packed_cli_refuses_missing_or_substituted_executables() -> Result<(), String> {
+fn packed_cli_refuses_missing_or_substituted_executables() -> Result<(), Box<dyn std::error::Error>>
+{
+    use std::fs::{File, write};
     let root = TempRoot::new("packed-cli")?;
     let path = root.root.join("ripr with spaces");
-    std::fs::write(&path, b"original CLI!").map_err(|e| e.to_string())?;
-    let modified = path
-        .metadata()
-        .and_then(|m| m.modified())
-        .map_err(|e| e.to_string())?;
+    write(&path, b"original CLI!")?;
+    let modified = path.metadata()?.modified()?;
     let hash = crate::reports::release_server::sha256_file(&path)?;
     assert_eq!(verify_packed_cli(&path, &hash)?, selected_path(&path)?);
-    assert_eq!(
-        verify_packed_cli(&path, "wrong pin"),
-        Err(format!("missing or changed packed CLI: {}", path.display()))
-    );
-    std::fs::write(&path, b"different CLI").map_err(|e| e.to_string())?;
-    std::fs::File::options()
+    let refused = |file: &Path, pin: &str| {
+        let message = format!("missing or changed packed CLI: {}", file.display());
+        assert_eq!(verify_packed_cli(file, pin), Err(message));
+    };
+    refused(&path, "wrong pin");
+    write(&path, b"different CLI")?;
+    File::options()
         .write(true)
-        .open(&path)
-        .and_then(|file| file.set_modified(modified))
-        .map_err(|e| e.to_string())?;
-    for invalid in [path, root.root.join("missing")] {
-        assert_eq!(
-            verify_packed_cli(&invalid, &hash),
-            Err(format!(
-                "missing or changed packed CLI: {}",
-                invalid.display()
-            ))
-        );
-    }
+        .open(&path)?
+        .set_modified(modified)?;
+    refused(&path, &hash);
+    refused(&root.root.join("missing"), &hash);
     Ok(())
 }
 

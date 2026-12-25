@@ -1178,7 +1178,7 @@ pub(crate) struct DogfoodPrInlineCommentRun {
 
 pub(crate) fn dogfood_impl() -> Result<(), String> {
     // Same shared-binary build as fixtures_impl (#2110).
-    run("cargo", &["build", "-p", "ripr"])?;
+    prepare_report_binary(None)?;
     let runs = dogfood_scenarios()
         .into_iter()
         .map(|scenario| dogfood_run(&scenario))
@@ -3476,7 +3476,7 @@ pub(crate) fn dogfood_generated_ci_cockpit_run() -> Result<DogfoodGeneratedCiCoc
     .map(|value| (*value).to_string())
     .collect::<Vec<_>>();
     let started = Instant::now();
-    let workflow = run_output_owned("cargo", &args)?;
+    let workflow = run_report_ripr(&args)?;
     let summary = generated_ci_summary_for_cockpit()?;
     Ok(dogfood_generated_ci_cockpit_run_from_surfaces(
         "generated-pr-ci-review-workflow",
@@ -3556,7 +3556,7 @@ fn render_generated_ci_summary_at(root: &Path) -> Result<String, String> {
     .iter()
     .map(|value| (*value).to_string())
     .collect::<Vec<_>>();
-    run_output_owned("cargo", &args)
+    run_report_ripr(&args)
 }
 
 /// Slice of the generated `Add RIPR advisory summary` step, from its
