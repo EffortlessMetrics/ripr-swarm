@@ -277,7 +277,9 @@ fn intrinsic_write_targets_this(class: &Class<'_>) -> bool {
     #[derive(Default)]
     struct Visitor {
         intrinsic_aliases: HashSet<String>,
+        namespace_aliases: HashSet<String>,
         identifier_aliases: Vec<(String, String)>,
+        member_aliases: Vec<(String, String, String)>,
         aliased_this_calls: Vec<String>,
         found: bool,
     }
@@ -287,6 +289,17 @@ fn intrinsic_write_targets_this(class: &Class<'_>) -> bool {
             match expression.get_inner_expression() {
                 expression if is_mutation_intrinsic_access(expression) => {
                     self.intrinsic_aliases.insert(name.to_string());
+                }
+                Expression::StaticMemberExpression(member)
+                    if mutation_method_name(member.property.name.as_str()) =>
+                {
+                    if let Expression::Identifier(object) = member.object.get_inner_expression() {
+                        self.member_aliases.push((
+                            name.to_string(),
+                            object.name.to_string(),
+                            member.property.name.to_string(),
+                        ));
+                    }
                 }
                 Expression::Identifier(identifier) => {
                     self.identifier_aliases
@@ -305,18 +318,7 @@ fn intrinsic_write_targets_this(class: &Class<'_>) -> bool {
                 let Some(key) = property.key.static_name() else {
                     continue;
                 };
-                let intrinsic = match object {
-                    "Object" => matches!(
-                        key.as_ref(),
-                        "assign" | "defineProperty" | "defineProperties" | "setPrototypeOf"
-                    ),
-                    "Reflect" => matches!(
-                        key.as_ref(),
-                        "set" | "defineProperty" | "deleteProperty" | "setPrototypeOf"
-                    ),
-                    _ => false,
-                };
-                if !intrinsic {
+                if !mutation_method_name(key.as_ref()) {
                     continue;
                 }
                 let value = match &property.value {
@@ -324,26 +326,44 @@ fn intrinsic_write_targets_this(class: &Class<'_>) -> bool {
                     value => value,
                 };
                 if let oxc_ast::ast::BindingPattern::BindingIdentifier(identifier) = value {
-                    self.intrinsic_aliases.insert(identifier.name.to_string());
+                    self.member_aliases.push((
+                        identifier.name.to_string(),
+                        object.to_string(),
+                        key.as_ref().to_string(),
+                    ));
                 }
             }
         }
 
+        fn is_namespace_alias(&self, name: &str) -> bool {
+            matches!(name, "Object" | "Reflect") || self.namespace_aliases.contains(name)
+        }
+
         fn resolve_aliases(&mut self) {
             loop {
-                let newly_resolved: Vec<String> = self
-                    .identifier_aliases
-                    .iter()
-                    .filter(|(name, target)| {
-                        self.intrinsic_aliases.contains(target)
-                            && !self.intrinsic_aliases.contains(name)
-                    })
-                    .map(|(name, _)| name.clone())
-                    .collect();
-                if newly_resolved.is_empty() {
+                let mut changed = false;
+                for (name, target) in &self.identifier_aliases {
+                    if self.intrinsic_aliases.contains(target)
+                        && self.intrinsic_aliases.insert(name.clone())
+                    {
+                        changed = true;
+                    }
+                    if self.is_namespace_alias(target)
+                        && self.namespace_aliases.insert(name.clone())
+                    {
+                        changed = true;
+                    }
+                }
+                for (name, object, _) in &self.member_aliases {
+                    if self.is_namespace_alias(object)
+                        && self.intrinsic_aliases.insert(name.clone())
+                    {
+                        changed = true;
+                    }
+                }
+                if !changed {
                     break;
                 }
-                self.intrinsic_aliases.extend(newly_resolved);
             }
             self.found |= self
                 .aliased_this_calls
@@ -408,6 +428,18 @@ fn first_argument_is_this(call: &oxc_ast::ast::CallExpression<'_>) -> bool {
         .is_some_and(|target| {
             matches!(target.get_inner_expression(), Expression::ThisExpression(_))
         })
+}
+
+fn mutation_method_name(name: &str) -> bool {
+    matches!(
+        name,
+        "assign"
+            | "defineProperty"
+            | "defineProperties"
+            | "set"
+            | "deleteProperty"
+            | "setPrototypeOf"
+    )
 }
 
 fn is_mutation_intrinsic_access(expression: &Expression<'_>) -> bool {

@@ -4497,7 +4497,9 @@ the masker.
     resolved the same way. A resolved constant whose object is written at the
     asserted member or `__proto__`, through a computed member, or through a
     reflective/object mutation intrinsic, whether the write names the constant
-    or an identity alias, is not an immutable control and refuses. A top-level
+    or an identity alias and whether the intrinsic is direct, destructured or
+    reached through a small namespace alias, is not an immutable control and
+    refuses. A top-level
     test-file `extends` chain is followed
     under the same member and opacity rules as a source-file subclass, so
     `class Quiet extends Colord {}` keeps credit while `class Loud extends

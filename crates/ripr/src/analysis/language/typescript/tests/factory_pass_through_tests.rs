@@ -442,6 +442,21 @@ fn non_instance_and_resolved_factory_inputs_keep_their_reading() -> Result<(), S
                 .to_string(),
         ),
         (
+            "constant-exact-destructured-intrinsic-write",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  const alias = q;\n  const { set: write } = Reflect;\n  write(alias, 'isBig', () => true);\n  const c = colord(q);\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "constant-exact-namespace-intrinsic-write",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  const alias = q;\n  const R = Reflect;\n  const write = R.set;\n  write(alias, 'isBig', () => true);\n  const c = colord(q);\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "namespace-reflect-constructor",
+            "import { colord, Colord } from '../src/colord';\n\nclass Loud extends Colord {\n  constructor() {\n    super(10);\n    const R = Reflect;\n    const write = R.set;\n    write(this, 'isBig', () => true);\n  }\n}\n\ntest('t', () => {\n  const c = colord(new Loud());\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
             "mixed-inline-assertion",
             format!(
                 "import {{ colord, Colord }} from '../src/colord';\n\n{loud}test('t', () => {{\n  colord(10).isBig();\n  expect(colord(new Loud(10)).isBig()).toBe(true);\n}});\n"

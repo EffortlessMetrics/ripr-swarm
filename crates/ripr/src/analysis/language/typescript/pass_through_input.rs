@@ -404,6 +404,7 @@ struct BindingScan {
     member_writes: HashMap<String, HashSet<Option<String>>>,
     intrinsic_mutations: HashSet<String>,
     potential_intrinsic_mutations: Vec<(String, String)>,
+    destructured_intrinsic_candidates: Vec<(String, String, String)>,
     identity_aliases: HashMap<String, HashSet<String>>,
     binding_expression_spans: HashMap<String, Vec<(u32, u32)>>,
 }
@@ -416,6 +417,7 @@ impl BindingScan {
             member_writes,
             intrinsic_mutations,
             potential_intrinsic_mutations,
+            destructured_intrinsic_candidates,
             identity_aliases,
             binding_expression_spans,
         } = self;
@@ -444,9 +446,35 @@ impl BindingScan {
                 )
             })
             .collect();
+        let mut intrinsic_bindings = HashSet::new();
+        for (local, object, method) in destructured_intrinsic_candidates {
+            if mutation_method_name(&method)
+                && binding_can_be_mutation_namespace(&binding_expressions, &object, 0)
+            {
+                intrinsic_bindings.insert(local);
+            }
+        }
+        loop {
+            let newly_resolved: Vec<String> = identity_aliases
+                .iter()
+                .filter(|(name, targets)| {
+                    !intrinsic_bindings.contains(*name)
+                        && targets
+                            .iter()
+                            .any(|target| intrinsic_bindings.contains(target))
+                })
+                .map(|(name, _)| name.clone())
+                .collect();
+            if newly_resolved.is_empty() {
+                break;
+            }
+            intrinsic_bindings.extend(newly_resolved);
+        }
         let mut intrinsic_mutations = intrinsic_mutations;
         for (callee, root) in potential_intrinsic_mutations {
-            if binding_can_be_mutation_intrinsic(&binding_expressions, &callee, 0) {
+            if intrinsic_bindings.contains(&callee)
+                || binding_can_be_mutation_intrinsic(&binding_expressions, &callee, 0)
+            {
                 intrinsic_mutations.insert(root);
             }
         }
@@ -469,6 +497,32 @@ impl BindingScan {
 
     fn record_unknown_member_write(&mut self, expression: &Expression<'_>) {
         self.record_member_write(expression, None);
+    }
+
+    fn record_destructured_intrinsic_candidates(
+        &mut self,
+        pattern: &oxc_ast::ast::ObjectPattern<'_>,
+        object: &str,
+    ) {
+        for property in &pattern.properties {
+            let Some(key) = property.key.static_name() else {
+                continue;
+            };
+            if !mutation_method_name(key.as_ref()) {
+                continue;
+            }
+            let value = match &property.value {
+                BindingPattern::AssignmentPattern(default) => &default.left,
+                value => value,
+            };
+            if let BindingPattern::BindingIdentifier(identifier) = value {
+                self.destructured_intrinsic_candidates.push((
+                    identifier.name.to_string(),
+                    object.to_string(),
+                    key.as_ref().to_string(),
+                ));
+            }
+        }
     }
 
     /// Remember every value a binding may hold. Stable constant resolution is
@@ -503,10 +557,21 @@ impl<'a> Visit<'a> for BindingScan {
     }
 
     fn visit_variable_declarator(&mut self, declarator: &oxc_ast::ast::VariableDeclarator<'a>) {
-        if let BindingPattern::BindingIdentifier(identifier) = &declarator.id
-            && let Some(init) = &declarator.init
-        {
-            self.record_binding_expression(identifier.name.as_str(), init);
+        if let Some(init) = &declarator.init {
+            match &declarator.id {
+                BindingPattern::BindingIdentifier(identifier) => {
+                    self.record_binding_expression(identifier.name.as_str(), init);
+                }
+                BindingPattern::ObjectPattern(pattern) => {
+                    if let Expression::Identifier(object) = transparent_expression(init) {
+                        self.record_destructured_intrinsic_candidates(
+                            pattern,
+                            object.name.as_str(),
+                        );
+                    }
+                }
+                _ => {}
+            }
         }
         walk::walk_variable_declarator(self, declarator);
     }
@@ -604,6 +669,46 @@ fn is_mutation_intrinsic_expression(expression: &Expression<'_>) -> bool {
         .any(|(object, method)| expression.is_specific_member_access(object, method))
 }
 
+fn mutation_method_name(name: &str) -> bool {
+    MUTATION_INTRINSICS
+        .iter()
+        .any(|(_, method)| *method == name)
+}
+
+/// Whether a binding can resolve to the `Object` or `Reflect` namespace.
+/// Deep or cyclic alias chains fail closed as possible namespace values.
+fn binding_can_be_mutation_namespace(
+    binding_expressions: &HashMap<String, Vec<String>>,
+    name: &str,
+    depth: usize,
+) -> bool {
+    if matches!(name, "Object" | "Reflect") {
+        return true;
+    }
+    if depth >= 8 {
+        return true;
+    }
+    let Some(expressions) = binding_expressions.get(name) else {
+        return false;
+    };
+    expressions.iter().any(|text| {
+        let allocator = Allocator::default();
+        let Ok(expression) =
+            Parser::new(&allocator, text.trim(), SourceType::ts()).parse_expression()
+        else {
+            return true;
+        };
+        match transparent_expression(&expression) {
+            Expression::Identifier(identifier) => binding_can_be_mutation_namespace(
+                binding_expressions,
+                identifier.name.as_str(),
+                depth + 1,
+            ),
+            _ => false,
+        }
+    })
+}
+
 /// Whether any value ever assigned to `name` can be one of the object-mutation
 /// intrinsics. Assignments are treated may-alias rather than ordered: a
 /// mutation call through the binding then fails closed even when a later
@@ -624,7 +729,7 @@ fn binding_can_be_mutation_intrinsic(
         let Ok(expression) =
             Parser::new(&allocator, text.trim(), SourceType::ts()).parse_expression()
         else {
-            return false;
+            return true;
         };
         match transparent_expression(&expression) {
             expression if is_mutation_intrinsic_expression(expression) => true,
@@ -633,6 +738,17 @@ fn binding_can_be_mutation_intrinsic(
                 identifier.name.as_str(),
                 depth + 1,
             ),
+            Expression::StaticMemberExpression(member) => {
+                mutation_method_name(member.property.name.as_str())
+                    && match transparent_expression(&member.object) {
+                        Expression::Identifier(object) => binding_can_be_mutation_namespace(
+                            binding_expressions,
+                            object.name.as_str(),
+                            depth + 1,
+                        ),
+                        _ => false,
+                    }
+            }
             _ => false,
         }
     })
