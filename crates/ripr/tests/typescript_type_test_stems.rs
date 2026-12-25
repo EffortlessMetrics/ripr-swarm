@@ -1,8 +1,10 @@
-//! CLI regression for tsd/vitest type-test files (#8536).
+//! CLI regression for tsd/vitest type-test files (#8536, #21412).
 //!
 //! `*.test-d.ts` / `*.spec-d.ts` must be classified as tests so an edit there
 //! does not emit a false `no_static_path` finding. Exact stem suffixes only:
-//! a production name like `foo.test-data.ts` stays a production owner.
+//! a production name like `foo.test-data.ts` stays a production owner. The same
+//! holds for a type-test directory (`test-d/`) and for an `errors.ts` that
+//! `check-dts` reads (`// THROWS`).
 //!
 //! Inline temp repo; no fixture goldens. A build without `lang-typescript`
 //! cannot observe this adapter path.
@@ -179,8 +181,48 @@ fn spec_d_ts_edit_is_a_changed_test_file_with_no_finding() -> Result<(), String>
     type_test_edit_is_a_changed_test_file_with_no_finding("index.spec-d.ts")
 }
 
+#[test]
+fn test_d_directory_edit_is_a_changed_test_file_with_no_finding() -> Result<(), String> {
+    type_test_edit_is_a_changed_test_file_with_no_finding("test-d/hooks.ts")
+}
+
+#[test]
+fn check_dts_errors_edit_has_no_finding_and_plain_errors_edit_does() -> Result<(), String> {
+    let throws = "  // THROWS Type 'string' is not assignable\n";
+    for (label, line, importer, expected) in [
+        ("throws", throws, "", false),
+        ("plain", "  // throws when the limit is missing\n", "", true),
+        (
+            "imported",
+            throws,
+            "import { build } from \"./errors\";\nexport const built = build();\n",
+            true,
+        ),
+    ] {
+        let root = unique_root(label)?;
+        let _guard = FixtureGuard { root: root.clone() };
+        let source = |limit: u8| {
+            format!("export function build(): number {{\n{line}  return {limit};\n}}\n")
+        };
+        write_file(&root, "map/app.ts", importer)?;
+        write_js_workspace(&root, "map/errors.ts", &source(1), &source(2))?;
+        let document = parse_check_json(&run_check(&root)?)?;
+        if typescript_changed_files(&document)? == 0 {
+            return Err(format!(
+                "setup: map/errors.ts must count as changed: {document}"
+            ));
+        }
+        if findings(&document)?.is_empty() == expected {
+            return Err(format!(
+                "{label}: findings expected = {expected}: {document}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn type_test_edit_is_a_changed_test_file_with_no_finding(relative: &str) -> Result<(), String> {
-    let root = unique_root(relative.replace('.', "-").as_str())?;
+    let root = unique_root(relative.replace(['.', '/'], "-").as_str())?;
     let _guard = FixtureGuard { root: root.clone() };
     write_js_workspace(&root, relative, TYPE_TEST_OLD, TYPE_TEST_NEW)?;
     let output = run_check(&root)?;
