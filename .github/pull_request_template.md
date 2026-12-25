@@ -187,7 +187,7 @@ normal CI cannot validate the revert, document that explicitly.
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings`
 - [ ] `cargo doc --workspace --no-deps`
 - [ ] `cargo package -p ripr --list`
-- [ ] `cargo publish -p ripr --dry-run`
+- [ ] `cargo xtask publish-dry-run`
 - [ ] `cargo xtask check-static-language`
 - [ ] `cargo xtask check-doc-artifacts`
 - [ ] `cargo xtask check-support-tiers`
