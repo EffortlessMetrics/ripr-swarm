@@ -179,13 +179,21 @@ Each publishable or stale-comment operation in `operations[]` must have one
   `analysis_scope` passes the baseline delta's rule for reading absence as
   resolved for the comment's file (#9301), in its form for a reported gap: a
   diff-scoped disclosure with `cap_omitted_seams` present and 0,
-  `omitted_by_policy` present, no `static_limited_omitted_seams`,
-  `unevaluated_seams` or `budget_stopped_seams`, and the file listed in
+  `omitted_by_policy` present, no `unevaluated_seams` or
+  `budget_stopped_seams`, no unjudged seam that may sit in the comment's own
+  function, and the file listed in
   `changed_production_files` and neither parser-declined nor absent.
   `omitted_by_policy` may be above 0: once the test is added, the seam on the
   changed line is judged, found not actionable and counted there, so that
   count is the fixed gap itself. Seams ripr could not judge are counted in
-  `static_limited_omitted_seams` and do refuse. A listed key is also compared
+  `static_limited_omitted_seams`, which covers the whole diff scope. When it
+  is present, the comment's line must be inside a function listed in
+  `fully_judged_changed_functions`: a changed function whose span holds no
+  unjudged seam and overlaps no function that holds one (#20321). An unjudged
+  seam in a function the pull request did not change, or in another changed
+  function, therefore does not hold the comment. An unjudged seam in the
+  comment's own function does, and so does a guidance document without the
+  list, or a comment outside every listed function. A listed key is also compared
   by its `file:line` tail, so a summary-only item with no placement still
   holds a comment whose seam got a new id on the same line. A gap class the
   repository configures off is likewise no longer reported, and its comment
@@ -360,6 +368,13 @@ Field contract:
 - `limits.comments_default` is `off`.
 - `summary.guidance_comments`, `summary.summary_only`, and
   `summary.suppressed` mirror the input collections when available.
+- `summary.cap_omitted_seams` and `summary.unevaluated_seams` are present only
+  when nonzero. They carry the guidance's findings left out at the item limit
+  (`analysis_scope.cap_omitted_seams`) and the seams it never evaluated
+  (`unevaluated_seams` plus `budget_stopped_seams`). The review text must state
+  the left-out findings apart from the recommendations that remain in the
+  report, because no report lists them (#20325). It names the report files by
+  their path in the `ripr-reports` artifact, not by the runner's `target/` path.
 - `summary.publishable` counts `comments[]` items eligible under placement,
   cap, permission, and dedupe rules.
 - `summary.safe_to_publish` is `true` only when mode is `inline`, every
@@ -388,6 +403,19 @@ Field contract:
   unsupported optional metadata, and other non-authoritative context.
 - `limits_note` preserves the default-off, advisory, no-summary-only-inline,
   and separate-gate-authority boundaries.
+
+## Comment Card
+
+A reviewer without ripr installed has only the comment to act on. The card's
+`Test to add` section, and the visible lead above the folded card, name what
+the source `comments[]` item carries (#20324): the function (`owner`, without
+the file the comment sits on), the test file
+(`suggested_test.recommended_file`, or the repair route's `target_file` on a
+gap-ledger card), the related test to follow with its location
+(`suggested_test.related_test`) and the assertion shape
+(`suggested_test.assertion_shape`, unless the Repair line already is that
+text). Each is one bounded code span on its own line. A fact the item does not
+carry adds no line; the publisher infers none.
 
 ## Markdown Shape
 
