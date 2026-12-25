@@ -334,8 +334,8 @@ pub(in crate::analysis::language::python) fn apply_class_facts(owners: &mut [Pyt
             },
         )
         .collect();
-    let reached = dunder_entries_by_method(owners);
     let rivals = method_rivals(owners);
+    let reached = dunder_entries_by_method(owners);
     for owner in owners.iter_mut() {
         if let Some((methods, enter_returns_self, factories, totals)) =
             grouped.get(&(owner.file.clone(), owner.class_path.clone()))
