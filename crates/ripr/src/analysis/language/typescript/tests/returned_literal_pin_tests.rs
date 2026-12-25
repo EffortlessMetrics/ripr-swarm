@@ -1337,8 +1337,6 @@ fn a_relaxed_clause_a_check_may_tell_keeps_its_verdict() -> Result<(), String> {
     Ok(())
 }
 
-/// A helper file that hands the test an object recording what is read from it
-/// lets a second check notice an edit that returns the same value.
 /// The diff edits the object the test passes in as well, so nothing says the
 /// test passed on the old expression.
 #[test]
@@ -1383,6 +1381,8 @@ fn an_imported_file_the_diff_also_edits_keeps_exposed() -> Result<(), String> {
     Ok(())
 }
 
+/// A helper file that hands the test an object recording what is read from it
+/// lets a second check notice an edit that returns the same value.
 #[test]
 fn an_imported_file_that_may_record_the_read_keeps_exposed() -> Result<(), String> {
     const OLD: &str = "  return value.a === 1 && value.b === 2;";
