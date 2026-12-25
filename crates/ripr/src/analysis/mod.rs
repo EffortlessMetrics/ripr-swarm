@@ -282,6 +282,15 @@ pub(crate) fn workspace_preview_language_files(
     workspace::discover_preview_language_files(root)
 }
 
+/// Budgeted [`workspace_preview_language_files`] that also skips hidden,
+/// dependency and build-output directories.
+pub(crate) fn workspace_preview_language_files_bounded(
+    root: &Path,
+    max_entries: usize,
+) -> Vec<(language::LanguageId, PathBuf)> {
+    workspace::discover_preview_language_files_bounded(root, max_entries)
+}
+
 /// Source files in languages no ripr adapter reads, counted per language
 /// name in stable name order; see `workspace::discover_unanalyzed_source_files_bounded`.
 pub(crate) fn workspace_unanalyzed_source_languages(root: &Path) -> Vec<(&'static str, usize)> {
@@ -454,6 +463,8 @@ pub(crate) fn targeted_typescript_findings_for_scope(
         resolve_tsconfig_paths: config.typescript().resolve_tsconfig_paths(),
         perl_facts_path: None,
         perl_producer_failure: None,
+        scip_index_path: None,
+        scip_manifest_path: None,
         git_timeout: None,
         git_candidate: None,
         production_like_targets: Default::default(),
@@ -501,6 +512,14 @@ pub(crate) fn detect_python_test_frameworks(root: &Path) -> Vec<&'static str> {
         .into_iter()
         .map(|framework| framework.as_str())
         .collect()
+}
+
+/// Whether the root is a `src/`-layout Python project that the printed pytest
+/// command can import only once it is installed (#17341). Static: reads
+/// project files and the project virtualenv's listing, never runs Python.
+#[cfg(feature = "lang-python")]
+pub(crate) fn python_src_layout_needs_install(root: &Path) -> bool {
+    language::src_layout_import_unestablished(root)
 }
 
 #[cfg(feature = "lang-typescript")]
@@ -955,9 +974,15 @@ pub enum AnalysisMode {
 pub(crate) enum DisclosureProbes {
     /// Run the probes and populate the disclosure fields (CLI, MCP, tests).
     Run,
-    /// Skip the probes; the disclosure fields stay empty. Only honest for
-    /// consumers that render neither field.
-    Skip,
+    /// Run no probe worker (#7716). The analyzed-revisions field stays empty,
+    /// and the untracked routed files are named only when the analysis scope
+    /// came back empty (#20388): an empty scope did no analysis work, so the
+    /// one `git status` call is not on a latency path that matters, and it is
+    /// the case where a consumer otherwise tells the user to change the base
+    /// while the unread input is an untracked file. Only honest for a
+    /// consumer that renders no revisions and renders the untracked naming
+    /// for an empty scope only.
+    UntrackedOnEmptyScope,
 }
 
 #[derive(Clone, Debug)]
@@ -1017,6 +1042,10 @@ pub struct AnalysisOptions {
     /// diff identities. Never caller-settable.
     pub(crate) resolved_subject_identity:
         Option<crate::analysis_outcome::GitCandidateSubjectIdentity>,
+    /// Optional admitted SCIP index and companion manifest for semantic
+    /// reference edges (#8116). Both must be set together.
+    pub scip_index_path: Option<PathBuf>,
+    pub scip_manifest_path: Option<PathBuf>,
 }
 
 /// Advisory record for one compiled preview-language adapter whose files are

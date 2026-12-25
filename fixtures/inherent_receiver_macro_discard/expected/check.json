@@ -38,8 +38,8 @@
         "reach": {"state":"weak","confidence":"low","summary":"No test is seen calling as_object; tests share only a name token"},
         "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
         "propagate": {"state":"yes","confidence":"medium","summary":"Changed behavior appears to influence match arm result: Some(*value)"},
-        "observe": {"state":"no","confidence":"medium","summary":"Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"},
-        "discriminate": {"state":"no","confidence":"medium","summary":"Related tests contain assertions, but none is established as observing the changed behavior"}
+        "observe": {"state":"no","confidence":"medium","summary":"No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)"},
+        "discriminate": {"state":"no","confidence":"medium","summary":"No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"weak","confidence":"low"},
@@ -48,12 +48,12 @@
         {"stage":"observe","state":"no","confidence":"medium"},
         {"stage":"discriminate","state":"no","confidence":"medium"}
       ],
-      "evidence_path": ["reach weak: No test is seen calling as_object; tests share only a name token", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Changed behavior appears to influence match arm result: Some(*value)", "observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect", "discriminator no: Related tests contain assertions, but none is established as observing the changed behavior", "local flow reaches match arm result: Some(*value) (line 6)", "related test src/lib.rs:14 ignored_operand uses strong exact value oracle: assert_eq!(value.as_object(), Some(7));", "source assertion argument value 7 at line 16"],
+      "evidence_path": ["reach weak: No test is seen calling as_object; tests share only a name token", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Changed behavior appears to influence match arm result: Some(*value)", "observation no: No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "discriminator no: No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "local flow reaches match arm result: Some(*value) (line 6)", "related test src/lib.rs:14 ignored_operand uses no oracle", "source assertion argument value 7 at line 16"],
       "flow_sinks": [
         {"kind":"match_arm","text":"Some(*value)","line":6}
       ],
-      "evidence": ["Changed behavior appears to influence match arm result: Some(*value)", "No test is seen calling as_object; tests share only a name token", "Reachable tests can plausibly activate this changed behavior", "Related tests contain assertions, but none is established as observing the changed behavior", "Related tests were found, but no assertion appears to observe the changed value, error, field, or effect"],
-      "missing": ["No detected assertion observes the changed value, error, field, or effect", "No relevant oracle was detected", "No strong discriminator was detected"],
+      "evidence": ["Changed behavior appears to influence match arm result: Some(*value)", "No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "No test is seen calling as_object; tests share only a name token", "Reachable tests can plausibly activate this changed behavior", "assertion not credited: `assert_eq!` in ignored_operand at src/lib.rs:16: src/lib.rs:13 defines a macro named `assert_eq`"],
+      "missing": ["No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "No strong discriminator was detected"],
       "assertion_texts": {
         "16": "assert_eq!(value.as_object(), Some(7));"
       },
@@ -83,13 +83,13 @@
           "name": "ignored_operand",
           "file": "src/lib.rs",
           "line": 14,
-          "oracle_strength": "strong",
-          "oracle_kind": "exact_value",
-          "oracle": "assert_eq!(value.as_object(), Some(7));",
+          "oracle_strength": "none",
+          "oracle_kind": "unknown",
+          "oracle": "",
           "relation_reason": "weak_token_substring",
           "relation_confidence": "low",
-          "miss": "no_call_path",
-          "why": "no established call path to the changed code; linked by name only"
+          "miss": "assertion_inert",
+          "why": "assertion inert: this test's assertion has a shape that can keep it from running as a standard check here"
         }
       ],
       "stop_reasons": [],
