@@ -4284,6 +4284,22 @@ the message of a built-in error. A `throw` that is caught, or that rejects the
 promise of an `async` function, an error the engine raises itself (a member of
 `null`), `.not` and a call whose two versions both throw grant nothing.
 
+A change inside a class is settled by a test that makes an object of it
+(#21435, #21436): `expect(new Account(100).canWithdraw(100)).toBe(true)` for
+`this.balance >= amount` made `>`, or `counter.add(1);
+expect(counter.count).toBe(1)`. What the object holds depends on everything
+before the assertion, so the reading runs, on both versions, the `beforeEach`
+hooks of the enclosing suites in their order, then each statement of the test
+up to the assertion. One statement it cannot read ends it. Read are fields,
+constructor parameters with an access modifier, methods, getters and private
+members of an exported class without a base class, decorators, computed names
+or a static block. An object that a constant of the file or a suite holds, a
+`let` that no `beforeEach` of the test assigns, a spied or replaced method, a
+write through a setter, tests that run concurrently, a hook that is registered
+inside a condition or a helper, and a class of the test file that extends the
+owner grant nothing. Owners: `typescript/version_run/classes.rs` and
+`typescript/version_run/replay.rs`.
+
 **Rule 25. A read of an unchanged child of a changed field is not witnessed
 (#14858).** When a changed field's new value is an object literal of simple
 `key: value` members whose values are plain literals (a number, a string,

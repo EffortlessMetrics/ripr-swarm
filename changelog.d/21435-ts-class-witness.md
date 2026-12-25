@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a change inside a class now earns `exposed` when a test that makes an object of it asserts exactly what only one of the two versions gives, such as `expect(new Account(100).canWithdraw(100)).toBe(true)` (#21435) or `counter.add(1); expect(counter.count).toBe(1)` (#21436). ripr runs the constructor, the `beforeEach` hooks and the test's own statements on both versions; a test that passes on both earns nothing.

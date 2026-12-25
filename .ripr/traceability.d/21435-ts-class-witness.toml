@@ -1,0 +1,7 @@
+# Registers credit for changes inside a class (#21435, #21436) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_computed_value.rs::a_test_of_an_object_that_only_one_version_passes_is_credited",
+  "crates/ripr/tests/typescript_computed_value.rs::a_test_of_an_object_that_both_versions_pass_is_left_alone",
+]
