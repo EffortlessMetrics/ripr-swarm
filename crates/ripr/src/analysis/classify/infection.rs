@@ -1,4 +1,4 @@
-use super::super::rust_index::{FunctionSummary, TestSummary, extract_literals};
+use super::super::rust_index::{FunctionSummary, RustIndex, TestSummary, extract_literals};
 use super::activation::{
     OperatorEditRows, boundary_constant_operand_name, comparison_operands,
     definite_unread_argument_reason, has_observed_boundary_equality, is_computed_value_expression,
@@ -1196,6 +1196,20 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                     assertion_rebinding.possible,
                     index,
                 )
+            } else if !assertion_rebinding.possible
+                && let Some(call) = owner.and_then(|owner| {
+                    call_that_reaches_the_edit(probe, owner, related_tests, index)
+                })
+            {
+                StageEvidence::new(
+                    StageState::Yes,
+                    Confidence::Medium,
+                    format!(
+                        "`{}` and `{}` give different answers at `{call}`, which a related test calls",
+                        probe.before.as_deref().unwrap_or_default().trim(),
+                        probe.expression.trim()
+                    ),
+                )
             } else if activation
                 .missing_discriminators
                 .iter()
@@ -1612,6 +1626,28 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
             }
         }
     }
+}
+
+/// A related test's call at which the old and the new text of a condition with
+/// several parts answer differently, whatever its operands compute.
+fn call_that_reaches_the_edit(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+    index: &RustIndex,
+) -> Option<String> {
+    let after = probe.expression.trim();
+    ["&&", "||"]
+        .iter()
+        .any(|part| after.contains(part))
+        .then_some(())?;
+    crate::analysis::test_grip_evidence::call_that_separates_the_edit(
+        owner,
+        (probe.before.as_deref()?.trim(), after),
+        related_tests,
+        Some(index),
+        &|name| super::argument_fold::constant_of_owner(index, owner, name),
+    )
 }
 
 /// #14815: infection for a prefix `-`/`!` added to or removed from the

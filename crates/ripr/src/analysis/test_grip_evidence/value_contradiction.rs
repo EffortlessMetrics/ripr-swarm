@@ -3634,7 +3634,7 @@ mod call_wrapper_peel;
 mod changed_condition;
 mod char_literal;
 pub(in crate::analysis) use changed_condition::{
-    condition_agrees_at_every_call, condition_edit_separates_at,
+    call_that_separates_the_edit, condition_agrees_at_every_call, condition_edit_separates_at,
 };
 mod constructor_receiver;
 mod enum_cast_receiver;

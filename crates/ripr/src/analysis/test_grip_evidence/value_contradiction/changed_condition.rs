@@ -28,7 +28,7 @@ use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
 use crate::analysis::rust_index::RustIndex;
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{
-    AstNode, TextRange, ast,
+    AstNode, SyntaxNode, TextRange, ast,
     ast::{HasGenericParams, HasName},
 };
 use std::ops::Range;
@@ -310,6 +310,28 @@ fn early_return(statement: &ast::Stmt) -> Option<(String, String)> {
     ))
 }
 
+/// The first call in `tests` at which that edit gives another answer
+/// ([`condition_edit_separates_at`]), as the test spells it.
+pub(in crate::analysis) fn call_that_separates_the_edit(
+    owner: &FunctionSummary,
+    edit: (&str, &str),
+    tests: &[&TestSummary],
+    index: Option<&RustIndex>,
+    constant: &dyn Fn(&str) -> Option<String>,
+) -> Option<String> {
+    tests
+        .iter()
+        .filter(|test| !owner_name_rebinds_in_test(test, owner, index))
+        .find_map(|test| {
+            owner_calls(test.body.as_str(), &owner.name)?
+                .into_iter()
+                .find(|(_, arguments)| {
+                    condition_edit_separates_at(owner, edit, test, arguments, constant)
+                })
+                .map(|(call, _)| call)
+        })
+}
+
 struct ChangedCondition {
     current: OwnerFold,
     baseline: OwnerFold,
@@ -396,12 +418,32 @@ impl ChangedCondition {
             .collect::<Vec<_>>()
             .join(", ");
         let function_of = |condition: &str| {
+            // A `char` is read as its code point with a `u32` suffix, and the
+            // fold evaluates no arithmetic beside a suffixed literal.
+            let condition = match char_literal::read_chars(condition) {
+                Some(read) if !condition.contains("u32") => read.replace("u32", ""),
+                _ => condition.to_string(),
+            };
             let text = format!("fn condition({signature}) -> bool {{ {condition} }}");
             read_quoted_literals(&text, true).unwrap_or(text)
         };
         let (new_text, old_text) = (function_of(new), function_of(old));
-        // Arithmetic must stay inside the one width its operands share.
-        let range = bool_payload_operand_range(&new_text);
+        // Arithmetic must stay inside the one width its operands share. A part
+        // that only compares, as `a == 'k'`, may have another.
+        let range = bool_payload_operand_range(&new_text).or_else(|| {
+            let computed = [new, old]
+                .into_iter()
+                .map(computed_names)
+                .collect::<Option<Vec<_>>>()?
+                .concat();
+            let operands = declared
+                .iter()
+                .filter(|(name, _)| computed.contains(name))
+                .map(|(name, ty)| format!("{name}: {ty}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            bool_payload_operand_range(&format!("fn operands({operands}) -> bool {{ true }}"))
+        });
         if range.is_none() && [new, old].into_iter().any(computes) {
             return None;
         }
@@ -532,6 +574,29 @@ fn computes(condition: &str) -> bool {
         || masked.contains(">>")
         || masked.replace("&&", "").contains('&')
         || masked.replace("||", "").contains('|')
+}
+
+/// The names that `condition` reads anywhere under arithmetic, a sign or a
+/// method call.
+fn computed_names(condition: &str) -> Option<Vec<String>> {
+    let parse = parse_clean_source_file_memoized(&format!("fn f() -> bool {{ {condition} }}"))?;
+    let computes = |node: &SyntaxNode| {
+        ast::MethodCallExpr::can_cast(node.kind())
+            || ast::PrefixExpr::cast(node.clone())
+                .is_some_and(|prefix| prefix.op_kind() != Some(ast::UnaryOp::Not))
+            || ast::BinExpr::cast(node.clone())
+                .is_some_and(|binary| matches!(binary.op_kind(), Some(ast::BinaryOp::ArithOp(_))))
+    };
+    Some(
+        parse
+            .tree()
+            .syntax()
+            .descendants()
+            .filter_map(ast::PathExpr::cast)
+            .filter(|path| path.syntax().ancestors().any(|node| computes(&node)))
+            .map(|path| path.syntax().text().to_string())
+            .collect(),
+    )
 }
 
 /// Every call of `name` in the code of `body` with its arguments. `None` when

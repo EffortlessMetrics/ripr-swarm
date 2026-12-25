@@ -35,7 +35,17 @@ pub(super) struct FoldScope<'a> {
     /// Exact input owned by a current registered property receipt. Ordinary
     /// `String::new()` calls never establish this value on their own.
     property_singleton: Option<(&'a str, &'a str)>,
-    index: Option<&'a RustIndex>,
+    pub(super) index: Option<&'a RustIndex>,
+}
+
+/// The integer that the constant `name` of the file `owner` lives in holds.
+pub(super) fn constant_of_owner(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    name: &str,
+) -> Option<String> {
+    let source = &index.files().get(&owner.file)?.data().source;
+    named_constant(source, name).value().map(str::to_string)
 }
 
 impl<'a> FoldScope<'a> {
@@ -69,8 +79,7 @@ impl<'a> FoldScope<'a> {
     /// The integer that the constant `name` of the file `owner` lives in holds
     /// (#21321).
     pub(super) fn owner_constant(self, owner: &FunctionSummary, name: &str) -> Option<String> {
-        let source = &self.index?.files().get(&owner.file)?.data().source;
-        named_constant(source, name).value().map(str::to_string)
+        constant_of_owner(self.index?, owner, name)
     }
 
     /// The closed empty-string profile passes its typed singleton by shared
