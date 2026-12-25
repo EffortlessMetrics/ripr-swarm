@@ -64,7 +64,9 @@ prefer the most specific safe explanation it can support:
 | State | Required status behavior |
 | --- | --- |
 | No workspace | Explain that no workspace root is available and no saved-workspace analysis can be matched. |
+| No recognized project | Explain that a folder is open but holds no project marker the extension recognizes, so no server was started; name the markers and both ways forward (open the project root, or restart the server to start anyway). Do not report the workspace as not open or the server as missing. |
 | Server unavailable | Explain that the server did not start or respond and show the known binary path or missing path. |
+| Incomplete input | Name the recovery the server reported for the limitation; suggest a refresh only when the server named none. |
 | Artifact missing | Explain that no supported saved-workspace artifact was found and name the expected artifact path when known. |
 | Artifact stale | Explain that evidence is stale and suppress repair actions except refresh. |
 | Wrong root | Explain that an artifact was ignored because its root does not match the workspace. |
