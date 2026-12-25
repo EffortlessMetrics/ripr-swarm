@@ -189,7 +189,12 @@ jobs:
       ((contains(toJSON(inputs), '"subject_sha"') && needs.source-identity.result == 'success' && inputs.run_rust_only) ||
       (!contains(toJSON(inputs), '"subject_sha"') && (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'merge-ready') && (github.event.action == 'labeled' && github.event.label.name == 'merge-ready')))))
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # #20634, run 51703902944: under one-binary-at-a-time `cargo test` this job
+    # spent 11m49s building, 5.6 minutes in library tests and about 27 minutes
+    # in integration targets, and the former 45-minute limit cancelled it as the
+    # doctests started. nextest runs the test binaries in parallel; 60 minutes
+    # leaves room for a cold build and the doctest step.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -253,6 +258,12 @@ jobs:
         with:
           shared-key: ripr-rust-only-1.100-${{ runner.os }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install nextest
+        if: steps.surface.outputs.rust == 'true'
+        uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
+        with:
+          tool: nextest@0.9.149
+          fallback: none
       - name: Prepare locked owner-return fixture dependencies
         if: steps.surface.outputs.rust == 'true'
         run: cargo fetch --locked --manifest-path fixtures/owner_return_pin_fallible_literal/input/Cargo.toml
@@ -267,7 +278,13 @@ jobs:
 
       - name: Test --no-default-features --features lang-rust
         if: steps.surface.outputs.rust == 'true'
-        run: cargo test -p ripr --locked --no-default-features --features lang-rust --no-fail-fast
+        run: cargo nextest run -p ripr --locked --no-default-features --features lang-rust --no-fail-fast --profile ci
+
+      # nextest does not run doctests. `!cancelled()` keeps them reporting after a
+      # test failure, as `cargo test --no-fail-fast` did.
+      - name: Doctest --no-default-features --features lang-rust
+        if: ${{ !cancelled() && steps.surface.outputs.rust == 'true' }}
+        run: cargo test -p ripr --locked --no-default-features --features lang-rust --no-fail-fast --doc
 
   msrv:
     # The build/release compiler is newer than the declared minimum. Select
