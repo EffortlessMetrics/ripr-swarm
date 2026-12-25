@@ -143,6 +143,7 @@ fn class_with_test(before: &str, after: &str, test: &str) -> Result<String, Stri
 const TEXT_EMPTY: &str = "export function f(s: string): number {\n  if (s.length === 0) {\n    return 0;\n  }\n  return s.length;\n}\n";
 const TEXT_LONG: &str = "export function f(s: string): number {\n  if (s.length > 2) {\n    return 9;\n  }\n  return s.length;\n}\n";
 const LIST_EMPTY: &str = "export function f(xs: number[]): number {\n  if (xs.length === 0) {\n    return -1;\n  }\n  return xs[0];\n}\n";
+const LIST_SHORT: &str = "export function f(xs: unknown[]): number {\n  if (xs.length < 3) {\n    return -1;\n  }\n  return xs.length;\n}\n";
 const NULL_GUARD: &str = "export function f(u: { name: string } | null): string {\n  if (u === null) {\n    return \"anon\";\n  }\n  return u.name;\n}\n";
 const FALSY_GUARD: &str = "export function f(u?: { name: string }): string {\n  if (!u) {\n    return \"anon\";\n  }\n  return u.name;\n}\n";
 const LOOSE_GUARD: &str = "export function f(u: { name: string } | null): string {\n  if (u == undefined) {\n    return \"anon\";\n  }\n  return u.name;\n}\n";
@@ -169,6 +170,7 @@ fn a_literal_argument_that_leaves_the_guard_unmet_is_not_credited() -> Result<()
         falsy_guard,
         loose_guard,
     ] = cases();
+    let list_short = (LIST_SHORT, LIST_SHORT.replace("return -1;", "return -2;"));
     for (name, (before, after), body) in [
         (
             "text length, non-empty text",
@@ -184,6 +186,12 @@ fn a_literal_argument_that_leaves_the_guard_unmet_is_not_credited() -> Result<()
             "array length, non-empty array",
             &list_empty,
             "  expect(f([4, 5])).toBe(4);",
+        ),
+        // #18637: three elements, one of them holding a comma of its own.
+        (
+            "array length, a generic element among three",
+            &list_short,
+            "  expect(f([new Map<string, number>(), 1, 2])).toBe(3);",
         ),
         (
             "strict null comparison, object argument",
@@ -224,6 +232,7 @@ fn a_call_that_enters_the_guard_keeps_credit() -> Result<(), String> {
     let popped = (popped, popped.replace("return -1;", "return -2;"));
     let rebound = "export function f(u: { name: string } | null): string {\n  u = null;\n  if (u === null) {\n    return \"anon\";\n  }\n  return \"x\";\n}\n";
     let rebound = (rebound, rebound.replace("anon", "nobody"));
+    let list_short = (LIST_SHORT, LIST_SHORT.replace("return -1;", "return -2;"));
     let callback = "export function f(cb: (() => number) | null): number {\n  if (cb) {\n    return cb() + 1;\n  }\n  return 0;\n}\n";
     let callback = (callback, callback.replace("+ 1", "+ 2"));
     for (name, (before, after), body) in [
@@ -266,6 +275,17 @@ fn a_call_that_enters_the_guard_keeps_credit() -> Result<(), String> {
             "an array the body shrinks before the guard",
             &popped,
             "  expect(f([4])).toBe(-1);",
+        ),
+        // #18637: two elements, though a comma count gives three.
+        (
+            "an array with a generic element enters the guard",
+            &list_short,
+            "  expect(f([new Map<string, number>(), 1])).toBe(-1);",
+        ),
+        (
+            "an array with a regex element enters the guard",
+            &list_short,
+            "  expect(f([/,/, 1])).toBe(-1);",
         ),
         (
             "null enters the guard",
