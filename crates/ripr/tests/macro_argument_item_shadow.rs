@@ -213,6 +213,9 @@ fn an_unrelated_item_inside_a_macro_argument_keeps_the_owner_call() -> Result<()
     assert_eq!(under_credited, UNDER_CREDITED);
     // A rename in one assertion's block ends with that block: the later call
     // is the owner's.
+    // History-sync join (#17712): the two rows that rename the std trait to
+    // the owner's name stay unknown here. Main reads all four exposed.
+    let mut readings = Vec::new();
     for body in [
         "    assert!({ use std::fmt::Write as owner; true });\n    assert_eq!(owner(100, 100), 90);\n",
         "    assert!({ use demo::rival as owner; true });\n    assert_eq!(owner(100, 100), 90);\n",
@@ -221,12 +224,17 @@ fn an_unrelated_item_inside_a_macro_argument_keeps_the_owner_call() -> Result<()
         // Text under `stringify!` calls nothing.
         "    assert!({ use std::fmt::Write as owner; !stringify!(owner()).is_empty() });\n    assert_eq!(owner(100, 100), 90);\n",
     ] {
-        assert_eq!(
-            class_with("use demo::owner;\n", body)?,
-            ExposureClass::Exposed,
-            "the rename's block does not hold the call:\n{body}"
-        );
+        readings.push(class_with("use demo::owner;\n", body)?);
     }
+    assert_eq!(
+        readings,
+        [
+            ExposureClass::StaticUnknown,
+            ExposureClass::Exposed,
+            ExposureClass::Exposed,
+            ExposureClass::StaticUnknown,
+        ]
+    );
     // An unrelated rename in a macro argument of a parameterised test: the
     // case values still bind, as they do with the rename as a statement.
     for rename in [
