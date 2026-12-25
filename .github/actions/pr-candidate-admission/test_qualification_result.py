@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import runpy
+import tempfile
 import unittest
 
 reader = runpy.run_path(str(Path(__file__).with_name("qualification_result.py")))
@@ -117,6 +118,168 @@ class QualificationResultTests(unittest.TestCase):
         del plan["obligations"][0]
         with self.assertRaisesRegex(ValueError, "obligation set"):
             verify(encoded(plan, env), frame, env)
+
+
+
+inventory = runpy.run_path(str(Path(__file__).with_name("qualification_inventory.py")))
+ledger = b"""[[allow]]
+covered_by = ["cargo test -p xtask --bin xtask --locked --offline portable_consumer", "cargo xtask check-file-policy"]
+covered_by_unix = ["cargo test -p ripr --locked --offline --test portable_consumer_packet"]
+covered_by_windows = ["cargo test -p xtask --test windows"]
+[[allow]]
+covered_by = ["cargo test -p ripr --lib", "cargo test -p ripr --test portable_consumer_packet"]
+"""
+
+
+def inventories(root, env, mutate=lambda doc: None, gate_mutate=lambda doc: None):
+    digest = inventory["digest"]
+    policy = root / "policy"
+    policy.mkdir()
+    (root / "issued/ledger.toml").write_bytes(ledger)
+    env.update(GATE_UPLOAD="14", RIPR_UPLOAD="15", NATIVE_DOWNLOAD="success",
+               LEDGER_SHA=digest(ledger), LOCK_SHA="7" * 64)
+    gate = [(1, "cargo test -p xtask --bin xtask --locked --offline portable_consumer", "all"),
+            (1, "cargo test -p xtask --test windows", "windows")]
+    ripr = [(1, "cargo test -p ripr --locked --offline --test portable_consumer_packet", "unix"),
+            (5, "cargo test -p ripr --lib", "all"), (5, "cargo test -p ripr --test portable_consumer_packet", "all")]
+    native = {"rust-build-meta":{"target-directory":"/build","build-script-out-dirs":{"ripr":"out"}},
+              "rust-binaries":{}}
+    files = {}
+    for key, kind in [("ripr", "lib"), ("ripr::portable_consumer_packet", "test")]:
+        name = key.split("::")[-1]
+        native["rust-binaries"][key] = {"kind":kind, "binary-name":name,
+                                         "binary-path":"/deps/"+name, "package-id":"ripr"}
+        files["/deps/"+name] = {"sha256":"3"*64}
+    binaries = json.dumps(native).encode()
+    files["target/nextest/ci/prepared/binaries.json"] = {"sha256":digest(binaries)}
+    package = dict(transfer="16:" + "b" * 64, sha256="c" * 64)
+    env["CLI_BINDING"] = package["transfer"] + ":" + package["sha256"]
+    producer = json.dumps(dict(files=files, ripr_library_cfgs=[], package_cli=package)).encode()
+    (policy / "binaries.json").write_bytes(binaries)
+    (policy / "producer.json").write_bytes(producer)
+    env["PRODUCER"] = digest(producer)
+    listed = root / "policy-list" / "nextest" / "ci"
+    listed.mkdir(parents=True)
+    portable = sorted(inventory["PACKET"]["ripr"][2])
+    (listed / "list-all.txt").write_text("ripr case\n" + "".join(
+        f"ripr::portable_consumer_packet {case}\n" for case in portable))
+    (listed / "run-context.txt").write_text(
+        f"repository={REPO}\ncheckout_sha={HEAD}\nrun_id=123\nrun_attempt=1\nprofile=ci\n"
+        f"shard=1/2\nproducer_sha256={env['PRODUCER']}\nnextest_exit=0\n")
+    def declarations(data):
+        return digest(json.dumps(data, separators=(",", ":")).encode())
+    for side, declared in (("gate", gate), ("ripr", ripr)):
+        prepared = side == "ripr"
+        context = dict(schema="ripr.file-policy-native-receipt.v3", repository=REPO, checkout=HEAD,
+                       tree=env["PLAN_TREE"], plan_digest=env["PLAN_SHA"], ledger_sha256=digest(ledger),
+                       run="123", attempt="1", lock_sha256="7" * 64, gate_count=2, ripr_count=3,
+                       gate_sha256=declarations(gate), ripr_sha256=declarations(ripr), side=side,
+                       producer=env["PRODUCER"] if prepared else "",
+                       status="prepared_verified" if prepared else "full_proof_pending")
+        rows = [dict(line=n, command=c, declared_host=h,
+                     selected=None if h == "windows" else ["case"]) for n, c, h in declared]
+        rows[0]["selected"] = sorted(inventory["PACKET"][side][2])
+        if prepared:
+            rows[2]["selected"] = portable.copy()
+        products = [dict(kind=k, target=t, product=dict(package="ripr", executable="/deps/" + t,
+                          sha256="3" * 64, build_script_out_dir="/build/out", library_cfgs=[]))
+                    for k, t in [("lib", "ripr"), ("test", "portable_consumer_packet")]] if prepared else None
+        doc = dict(context=context, rows=rows, products=products, cargo="cargo 1", rustc="rustc 1", host="linux")
+        if prepared:
+            mutate(doc)
+        else:
+            rows[0]["listing"] = "".join(f"{case}: test\n" for case in rows[0]["selected"])
+            gate_mutate(doc)
+        raw = json.dumps(doc).encode()
+        (policy / f"file-policy-native-{side}.json").write_bytes(raw)
+        env[side.upper() + "_RECEIPT"] = json.dumps(dict(context, inventory_sha256=digest(raw)))
+
+
+class InventoryTests(unittest.TestCase):
+    def check_pair(self, mutate=lambda doc: None, oversized=None, damage=None, gate_mutate=lambda doc: None, **overrides):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "issued").mkdir()
+            env = dict(packet()[2], PLAN_TREE="c" * 40, PLAN_SHA="e" * 64, PRODUCER="d" * 64,
+                       ONE="11", TWO="12", ARTIFACT_ID="10", VERIFIED="verified:13")
+            inventories(root, env, mutate, gate_mutate)
+            if damage:
+                filename, missing = damage
+                path = root / "policy" / filename
+                if missing:
+                    path.unlink()
+                else:
+                    path.write_bytes(path.read_bytes() + b" ")
+            if oversized:
+                with (root / "policy" / f"file-policy-native-{oversized}.json").open("r+b") as stream:
+                    stream.truncate(64 * 1024 * 1024 + 1)
+            return inventory["verify"](ledger, root / "policy", {**env, **overrides})
+
+    def test_compatible_selectors_match_the_partition_one_workspace_listing(self):
+        for filename, missing in (("list-all.txt", True), ("list-all.txt", False),
+                                  ("run-context.txt", True), ("run-context.txt", False)):
+            with self.subTest(filename=filename, missing=missing), self.assertRaises(ValueError):
+                self.check_pair(damage=("../policy-list/nextest/ci/" + filename, missing))
+        for index, names in [(1, ["other"]), (1, ["case", "extra"]), (2, ["case"]),
+                             (2, sorted(inventory["PACKET"]["ripr"][2])[:1])]:
+            with self.subTest(index=index, names=names), self.assertRaises(ValueError):
+                self.check_pair(lambda doc: doc["rows"][index].update(selected=names))
+
+    def test_incompatible_native_filters_and_repeated_listings_must_agree(self):
+        observed = {}
+        check = inventory["check_selector"]
+        cmd = "cargo test -p xtask --bin xtask"
+        check(cmd, ["scope::a", "scope::b", "other"], observed, None)
+        check(cmd + " --offline scope", ["scope::b", "scope::a"], observed, None)
+        for suffix, names in [(" scope", ["different"]), (" scope", ["scope::a"]),
+                              ("", ["other"]), (" --locked scope::b", ["scope::b", "scope::bad"])]:
+            with self.subTest(suffix=suffix), self.assertRaises(ValueError):
+                check(cmd + suffix, names, observed, None)
+
+    def test_gate_names_must_come_from_its_own_native_output(self):
+        for mutation in [lambda d: d["rows"][0]["selected"].append("portable_consumer::made_up"),
+                         lambda d: d["rows"][0].pop("listing"),
+                         lambda d: d["rows"][0].update(listing="portable_consumer::other: test\n")]:
+            with self.assertRaisesRegex(ValueError, "gate listing"):
+                self.check_pair(gate_mutate=mutation)
+
+    def test_manifests_must_be_present_and_unchanged(self):
+        for filename in ("producer.json", "binaries.json"):
+            for missing in (False, True):
+                with self.subTest(filename=filename, missing=missing), self.assertRaises(ValueError):
+                    self.check_pair(damage=(filename, missing))
+
+    def test_oversized_receipts_refused_before_decoding(self):
+        for side in ("gate", "ripr"):
+            with self.subTest(side=side), self.assertRaisesRegex(ValueError, "oversized native policy inventory"):
+                self.check_pair(oversized=side)
+
+    def test_both_inventories_required_and_bound_to_production(self):
+        self.assertEqual(self.check_pair(), 5)
+        for overrides in (dict(RIPR_UPLOAD="11"), dict(GATE_UPLOAD="15"), dict(LEDGER_SHA="0" * 64),
+                          dict(RIPR_RECEIPT="{}"), dict(GITHUB_RUN_ATTEMPT="2"), dict(PRODUCER="f" * 64)):
+            with self.assertRaises(ValueError):
+                self.check_pair(**overrides)
+
+    def test_rehashed_mutations_still_refused(self):
+        def swap(doc):
+            one, two = doc["products"]
+            one["product"], two["product"] = two["product"], one["product"]
+
+        def reassign(doc):
+            for row in doc["products"]:
+                row["product"].update(package="foreign")
+
+        for mutate in (swap, reassign, lambda d: d["rows"].pop(), lambda d: d["rows"].reverse(),
+                       lambda d: d["rows"][0].update(line=4), lambda d: d["context"].update(gate_count=1),
+                       lambda d: d["rows"][0].update(selected=[]), lambda d: d.update(cargo="cargo 2"),
+                       lambda d: d["rows"][0].update(selected=["other"]), lambda d: d["products"].pop(), lambda d: d["products"][0].update(target="unknown"),
+                       lambda d: d["products"][0]["product"].update(sha256="1"*64),
+                       lambda d: d["products"][0]["product"].update(executable="/deps/foreign"),
+                       lambda d: d["products"][0]["product"].update(build_script_out_dir="/foreign"),
+                       lambda d: d["products"][1]["product"].update(library_cfgs=["ripr_lib_test_area"])):
+            with self.assertRaises(ValueError):
+                self.check_pair(mutate)
 
 
 if __name__ == "__main__":
