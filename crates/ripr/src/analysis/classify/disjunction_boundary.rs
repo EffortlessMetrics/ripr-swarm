@@ -39,6 +39,7 @@ enum Joiner {
     And,
 }
 
+#[derive(Clone)]
 struct Condition {
     joiner: Joiner,
     guards: Vec<Guard>,
@@ -56,6 +57,16 @@ impl Condition {
             (false, true) => Some((&self.right, &self.left)),
             _ => None,
         }
+    }
+
+    /// The guards whose operands are all false, as a reason names them
+    /// (`` `member = false` ``).
+    fn false_guards(&self) -> String {
+        self.guards
+            .iter()
+            .map(|(name, negated)| format!("`{name} = {negated}`"))
+            .collect::<Vec<_>>()
+            .join(" and ")
     }
 
     /// The condition's value for one call, whose arguments are `parameters`
@@ -198,22 +209,74 @@ pub(in crate::analysis) fn boundary_no_call_decides(
         || old.guards != new.guards
         || old.left != new.left
         || old.right != new.right
-        || !no_call_tells_apart(&old, &new, probe, owner, index, workspace_complete)
+        || !workspace_complete
+        || !no_call_tells_apart(
+            &old,
+            &new,
+            &probe.expression,
+            probe.location.line,
+            owner,
+            index,
+        )
     {
         return None;
     }
     let parameters = super::activation::function_parameters(owner);
     let (compared, boundary) = new.compared(&parameters)?;
-    let others = new
-        .guards
-        .iter()
-        .map(|(name, negated)| format!("`{name} = {negated}`"))
-        .collect::<Vec<_>>()
-        .join(" and ");
+    let others = new.false_guards();
     Some(format!(
         "the changed boundary `{} {} {}` decides the result only when {others}, and no call of `{}` with {others} passes `{compared}` at the boundary value `{boundary}`, so ripr cannot tell whether a test reaches it",
         new.left, new.operator, new.right, owner.name
     ))
+}
+
+/// #20231: the same reading for a whole-repo predicate seam, which has no
+/// old operator: the condition is compared with itself under the other form
+/// of its direction (`>` for `>=`). `line_text` is the seam's source line and
+/// `comparison` its expression; the answer is the guard list
+/// (`` `member = false` ``) when every call of the owner is read in full and
+/// none holds the guards on the boundary value.
+///
+/// Like the `check` reading, it stands in for a credited boundary row and
+/// nothing else: `related_arguments(at)` gives the argument at position
+/// `at` of each owner call in the seam's related tests, and unless one of
+/// them is the boundary value the suite keeps its missing boundary value,
+/// whatever a comment or production code passes.
+pub(in crate::analysis) fn seam_boundary_no_call_decides(
+    line_text: &str,
+    comparison: &str,
+    line: usize,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    related_arguments: &dyn Fn(usize) -> Vec<String>,
+) -> Option<String> {
+    let predicate = line_text.trim().strip_prefix("if ")?.strip_suffix('{')?;
+    let new = parse(predicate.trim())?;
+    let squash = |text: &str| text.split_whitespace().collect::<String>();
+    let own = format!("{}{}{}", new.left, new.operator, new.right);
+    if new.joiner != Joiner::Or || squash(comparison) != own {
+        return None;
+    }
+    let parameters = super::activation::function_parameters(owner);
+    let (compared, boundary) = new.compared(&parameters)?;
+    let boundary_value = decimal(boundary)?;
+    let compared_at = parameters.iter().position(|name| name == compared)?;
+    if !related_arguments(compared_at)
+        .iter()
+        .any(|argument| decimal(argument.trim()) == Some(boundary_value))
+    {
+        return None;
+    }
+    let old = Condition {
+        operator: match new.operator {
+            ">" => ">=",
+            ">=" => ">",
+            "<" => "<=",
+            _ => "<",
+        },
+        ..new.clone()
+    };
+    no_call_tells_apart(&old, &new, predicate, line, owner, index).then(|| new.false_guards())
 }
 
 /// #20206: an edit that changes a guard beside the comparison
@@ -261,13 +324,14 @@ fn changed_guard_no_call_tells_apart(context: &super::ProbeContext<'_>) -> Optio
         || old.left != new.left
         || old.right != new.right
         || holds_other_names(&owner.body)
+        || !context.workspace_complete
         || !no_call_tells_apart(
             &old,
             &new,
-            probe,
+            &probe.expression,
+            probe.location.line,
             owner,
             context.index,
-            context.workspace_complete,
         )
     {
         return None;
@@ -280,20 +344,19 @@ fn changed_guard_no_call_tells_apart(context: &super::ProbeContext<'_>) -> Optio
     ))
 }
 
-/// Whether every call of the owner in the workspace is read in full, one of
-/// them passes the boundary value, and `old` and `new` agree on each.
+/// Whether every indexed call of the owner is read in full, one of them
+/// passes the boundary value, and `old` and `new` agree on each. "No call" is
+/// a claim about every call, so the callers need a complete index.
 fn no_call_tells_apart(
     old: &Condition,
     new: &Condition,
-    probe: &Probe,
+    expression: &str,
+    line: usize,
     owner: &FunctionSummary,
     index: &RustIndex,
-    workspace_complete: bool,
 ) -> bool {
-    // "No call" is a claim about every call: a narrowed index cannot make it.
-    workspace_complete
-        && calls_agree(old, new, probe, owner, index)
-            .is_some_and(|boundary_calls| boundary_calls > 0)
+    calls_agree(old, new, expression, line, owner, index)
+        .is_some_and(|boundary_calls| boundary_calls > 0)
 }
 
 /// How many calls pass the boundary value, when every call is read and none
@@ -301,7 +364,8 @@ fn no_call_tells_apart(
 fn calls_agree(
     old: &Condition,
     new: &Condition,
-    probe: &Probe,
+    expression: &str,
+    line: usize,
     owner: &FunctionSummary,
     index: &RustIndex,
 ) -> Option<usize> {
@@ -322,7 +386,8 @@ fn calls_agree(
     };
     if guards().any(|name| name == compared || position(name).is_none())
         || !owner_reads_callers_values(
-            probe,
+            expression,
+            line,
             owner,
             index,
             &guards().chain([compared]).collect::<Vec<_>>(),
@@ -563,7 +628,8 @@ fn attribute_path(source: &str) -> bool {
 /// decision, in a function without `self` whose body does not mention the
 /// condition's parameters (`names`) before that line.
 fn owner_reads_callers_values(
-    probe: &Probe,
+    expression: &str,
+    line: usize,
     owner: &FunctionSummary,
     index: &RustIndex,
     names: &[&str],
@@ -572,14 +638,13 @@ fn owner_reads_callers_values(
         return false;
     };
     let source: &str = &file.data().source;
-    let line = probe.location.line;
     let squash = |text: &str| text.split_whitespace().collect::<String>();
     let opens_the_condition = source
         .lines()
         .nth(line.saturating_sub(1))
         .and_then(|text| text.trim().strip_prefix("if "))
         .and_then(|text| text.strip_suffix('{'))
-        .is_some_and(|text| squash(text) == squash(&probe.expression));
+        .is_some_and(|text| squash(text) == squash(expression));
     if !opens_the_condition || line <= owner.start_line {
         return false;
     }
