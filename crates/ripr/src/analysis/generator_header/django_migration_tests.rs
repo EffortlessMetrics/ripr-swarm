@@ -1,4 +1,4 @@
-#![cfg(not(ripr_lib_test_skip = "analysis::generator_header::django_migration::tests"))]
+#![cfg(not(ripr_lib_test_skip = "analysis::generator_header"))]
 use super::{is_generated_only, is_migration_path};
 use std::path::Path;
 
