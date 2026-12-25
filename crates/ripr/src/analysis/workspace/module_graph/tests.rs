@@ -777,23 +777,33 @@ fn declarers_in_skipped_dirs_ancestors_and_head_only_manifests_are_asked() -> Re
         context.module_graph_orphans,
         BTreeSet::from([PathBuf::from("b/src/stray.rs"), PathBuf::from("stray.rs")])
     );
-    // A manifest that exists only at `HEAD` is invisible to the listing,
-    // so no verdict is issued.
-    let overlay = crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
-        &root,
-        [(
-            "c/Cargo.toml",
-            Some(b"[package]\nname='c'\nversion='0.1.0'\nedition='2021'\n".as_slice()),
-        )],
-    );
-    let committed =
+    // A manifest that exists only at `HEAD` is listed from `HEAD` (#20777)
+    // and read through the committed-source view: a plain one compiles
+    // neither orphan, and one whose `[lib]` names `b/src/stray.rs` compiles
+    // it.
+    let committed = |manifest: &'static [u8]| {
+        let overlay = crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
+            &root,
+            [("c/Cargo.toml", Some(manifest))],
+        );
         crate::analysis::committed_source::with_overlay(Some(std::sync::Arc::new(overlay)), || {
             evidence_for(&root, &candidates)
-        });
+        })
+    };
+    let plain = committed(b"[package]\nname='c'\nversion='0.1.0'\nedition='2021'\n");
+    assert_eq!(
+        plain.module_graph_orphans,
+        BTreeSet::from([PathBuf::from("b/src/stray.rs"), PathBuf::from("stray.rs")])
+    );
+    let declaring = committed(
+        b"[package]\nname='c'\nversion='0.1.0'\nedition='2021'\n[lib]\npath='../b/src/stray.rs'\n",
+    );
     assert!(
-        committed.module_graph_orphans.is_empty(),
-        "{:?}",
-        committed.module_graph_orphans
+        !declaring
+            .module_graph_orphans
+            .contains(Path::new("b/src/stray.rs")),
+        "the `HEAD` manifest compiles `b/src/stray.rs`: {:?}",
+        declaring.module_graph_orphans
     );
     std::fs::remove_dir_all(root).map_err(|error| error.to_string())
 }
