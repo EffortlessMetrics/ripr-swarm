@@ -316,7 +316,7 @@ mod tests {
         std::fs::set_permissions(&exporter, std::fs::Permissions::from_mode(0o700))
             .map_err(|error| error.to_string())?;
         let start = Instant::now();
-        let packet = crate::run_producer(
+        let packet = super::super::run_producer(
             exporter.to_str().ok_or("non-UTF-8 exporter path")?,
             &root.path,
             "diff.patch",
@@ -355,7 +355,7 @@ mod tests {
             "producer waited for an inherited pipe holder"
         );
         std::fs::write(&exporter, "#!/bin/sh\nexit 0\n").map_err(|error| error.to_string())?;
-        let error = crate::run_producer(
+        let error = super::super::run_producer(
             exporter.to_str().ok_or("non-UTF-8 exporter path")?,
             &root.path,
             "diff.patch",
