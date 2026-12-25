@@ -19,9 +19,9 @@
 //! `unused_imports` and `unused_macros` can fire there for an item only those
 //! tests use. What the whole unit uses is the union of what the passes use,
 //! so such a finding is set aside only when another pass that compiled the
-//! file shows the place in use: it stays silent about it and does not flag
-//! the item that owns it (rustc reports an unused type once and says nothing
-//! about its fields, variants and methods). A truly unused item is therefore
+//! file shows the place in use: it stays silent about it and flags nothing
+//! that holds it (rustc reports an unused item once and says nothing about
+//! its fields, variants, trait items or nested items). A truly unused item is therefore
 //! never dropped; a finding this rule cannot settle fails the run. Any other
 //! failure of any pass fails the run, as does anything this module cannot
 //! read with certainty, including a pass whose compiler was stopped early.
@@ -30,6 +30,8 @@
 //! fire at all. Hosted qualification lints the whole unit and still owns it.
 
 use std::collections::{BTreeMap, BTreeSet};
+
+use ra_ap_syntax::{AstNode, Edition, SourceFile, SyntaxKind, TextSize, ast};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -54,6 +56,8 @@ const USAGE_LINTS: [&str; 3] = ["dead_code", "unused_imports", "unused_macros"];
 pub(crate) struct Plan {
     /// Disjoint area groups; together they hold every gated area.
     pub(crate) groups: Vec<Vec<String>>,
+    /// Every gated file, as a path from the repository root, with its area.
+    pub(crate) gates: BTreeMap<String, String>,
     /// Cargo's target directory, for the unit's dependency file.
     pub(crate) target_dir: PathBuf,
 }
@@ -88,11 +92,36 @@ pub(crate) fn staging_covers_all_targets(targets: &[Target]) -> bool {
     lib && integration_test
 }
 
+const SKIP_SETTING: &str = "ripr_lib_test_skip";
+
 /// The area a gate line names, in the form `crates/ripr/build.rs` reads.
-fn gate_area(first_line: &str) -> Option<&str> {
-    first_line
-        .strip_prefix("#![cfg(not(ripr_lib_test_skip = \"")?
+fn gate_area(line: &str) -> Option<&str> {
+    line.strip_prefix("#![cfg(not(ripr_lib_test_skip = \"")?
         .strip_suffix("\"))]")
+}
+
+/// The area whose gate takes `text`'s file out of the unit: `Ok(None)` for
+/// an ungated file. `Err` when the file sets the skip setting in any other
+/// form, because a file left out in a way this module does not read would
+/// count as linted by a pass that never held it.
+fn file_gate(text: &str) -> Result<Option<&str>, String> {
+    let mut area = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(gate) = gate_area(line) {
+            if area.is_some_and(|known| known != gate) {
+                return Err("two area gates in one file".to_string());
+            }
+            area = Some(gate);
+        } else if line
+            .split(SKIP_SETTING)
+            .skip(1)
+            .any(|rest| rest.trim_start().starts_with('=') && !rest.trim_start().starts_with("=="))
+        {
+            return Err(format!("an unread use of `{SKIP_SETTING}`: {line}"));
+        }
+    }
+    Ok(area)
 }
 
 fn collect_rust_files(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
@@ -112,19 +141,29 @@ fn collect_rust_files(dir: &Path, files: &mut Vec<PathBuf>) -> Result<(), String
     Ok(())
 }
 
-/// Source bytes of every gated area under `root`'s `crates/ripr/src`.
-pub(crate) fn area_sizes(root: &Path) -> Result<BTreeMap<String, u64>, String> {
+/// Every gated file under `root`'s `crates/ripr/src` with its area, and the
+/// source bytes of each area.
+pub(crate) fn gated_files(
+    root: &Path,
+) -> Result<(BTreeMap<String, String>, BTreeMap<String, u64>), String> {
     let mut files = Vec::new();
     collect_rust_files(&root.join(SOURCE_ROOT), &mut files)?;
+    let mut gates = BTreeMap::new();
     let mut sizes = BTreeMap::new();
     for file in files {
         let text = std::fs::read_to_string(&file)
             .map_err(|error| format!("{}: {error}", file.display()))?;
-        if let Some(area) = text.lines().next().and_then(gate_area) {
+        let name = file
+            .strip_prefix(root)
+            .unwrap_or(&file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if let Some(area) = file_gate(&text).map_err(|error| format!("{name}: {error}"))? {
             *sizes.entry(area.to_string()).or_insert(0) += text.len() as u64;
+            gates.insert(name, area.to_string());
         }
     }
-    Ok(sizes)
+    Ok((gates, sizes))
 }
 
 /// Split the areas into `count` groups of similar source size: largest area
@@ -271,12 +310,20 @@ fn span_text(span: &Value) -> String {
         .join(" ")
 }
 
+/// What Cargo itself printed after its last JSON line: its closing error
+/// text, where no source snippet of a diagnostic can appear. `None` when
+/// Cargo never printed its closing JSON line.
+fn cargo_closing_text(output: &str) -> Option<&str> {
+    output
+        .rsplit_once("\"reason\":\"build-finished\"")
+        .map(|(_, closing)| closing)
+}
+
 /// How many errors Cargo says stopped the lib-test unit, from its closing
-/// `could not compile ... due to N previous errors` line. `None` when no such
-/// line exists, which is what a compiler stopped from outside leaves behind.
-fn reported_error_count(output: &str) -> Option<usize> {
+/// `could not compile ... due to N previous errors` line.
+fn reported_error_count(closing: &str) -> Option<usize> {
     let mut total = None;
-    for line in output.lines() {
+    for line in closing.lines() {
         let Some((_, rest)) = line.split_once("could not compile `ripr` (lib test) due to ") else {
             continue;
         };
@@ -293,14 +340,21 @@ fn reported_error_count(output: &str) -> Option<usize> {
 
 /// Read a failed pass's output. `Err` when it cannot be read with certainty:
 /// a malformed line, truncated output, a compiler that was stopped rather than
-/// finishing, or a diagnostic count that differs from the one Cargo reports.
-/// A stopped compiler may already have printed some findings, so the ones it
-/// printed are never taken for the whole list.
+/// finishing (Cargo says the process did not exit successfully), or a
+/// diagnostic count that differs from the one Cargo reports. A stopped
+/// compiler may already have printed some findings, so the ones it printed
+/// are never taken for the whole list. With `CARGO_TERM_VERBOSE` Cargo
+/// prints the same words for an ordinary lint failure; that pass is refused
+/// as well, which fails closed.
 pub(crate) fn pass_findings(output: &str) -> Result<PassFindings, String> {
     if output.contains("output truncated") {
         return Err("the pass's output was truncated".to_string());
     }
-    if output.contains("process didn't exit successfully") || output.contains("(signal:") {
+    let closing = cargo_closing_text(output)
+        .ok_or_else(|| "Cargo did not report the end of the pass".to_string())?;
+    // Cargo names an error count for a compiler stopped from outside too, so
+    // the count alone does not show that the compiler finished.
+    if closing.contains("process didn't exit successfully") || closing.contains("(signal:") {
         return Err("the pass's compiler was stopped before it finished".to_string());
     }
     let mut findings = PassFindings::default();
@@ -364,7 +418,7 @@ pub(crate) fn pass_findings(output: &str) -> Result<PassFindings, String> {
             _ => findings.hard.push(rendered),
         }
     }
-    match reported_error_count(output) {
+    match reported_error_count(closing) {
         Some(reported) if reported == errors && errors > 0 => Ok(findings),
         Some(reported) => Err(format!(
             "the pass printed {errors} error diagnostic(s) but Cargo reports {reported}"
@@ -394,30 +448,89 @@ fn has_word(text: &str, word: &str) -> bool {
             .any(|token| token == word)
 }
 
+/// The source range of the item that owns the name at `start`: the nearest
+/// enclosing item, enum variant or field. `None` when the place cannot be
+/// found in the tree.
+fn item_extent(tree: &ra_ap_syntax::SyntaxNode, start: u64) -> Option<(u64, u64)> {
+    let offset = TextSize::from(u32::try_from(start).ok()?);
+    if offset > tree.text_range().end() {
+        return None;
+    }
+    let token = tree.token_at_offset(offset).right_biased()?;
+    let node = token.parent_ancestors().find(|node| {
+        ast::Item::can_cast(node.kind())
+            || matches!(
+                node.kind(),
+                SyntaxKind::VARIANT | SyntaxKind::RECORD_FIELD | SyntaxKind::TUPLE_FIELD
+            )
+    })?;
+    let range = node.text_range();
+    Some((
+        u32::from(range.start()).into(),
+        u32::from(range.end()).into(),
+    ))
+}
+
+/// Parsed source files, read once each through the caller's reader.
+struct Sources<'a> {
+    read: &'a dyn Fn(&str) -> Option<String>,
+    trees: BTreeMap<String, Option<ra_ap_syntax::SyntaxNode>>,
+}
+
+impl Sources<'_> {
+    /// The extent of the item a finding names, `None` when unknown.
+    fn extent(&mut self, range: &Range) -> Option<(u64, u64)> {
+        let read = self.read;
+        let tree = self.trees.entry(range.file.clone()).or_insert_with(|| {
+            read(&range.file).map(|text| SourceFile::parse(&text, Edition::CURRENT).syntax_node())
+        });
+        item_extent(tree.as_ref()?, range.start)
+    }
+}
+
 /// Whether `outer`, a `dead_code` finding of another pass, may be the reason
-/// that pass says nothing about `finding`. rustc reports an unused struct,
-/// enum, trait or implementing type once and stays silent about its fields,
-/// variants and methods. So silence about a member means "used" only when the
-/// pass does not flag the member's owner: the item `finding`'s diagnostic
-/// marks beside it, or one that an `impl` header beside it names.
-fn may_hide(outer: &UsageFinding, finding: &UsageFinding) -> bool {
-    outer.lint == "dead_code"
-        && finding.lint == "dead_code"
-        && finding
-            .context
-            .iter()
-            .any(|(range, text)| overlaps(&outer.range, range) || has_word(text, &outer.name))
+/// that pass says nothing about `finding`. rustc reports an unused item once
+/// and stays silent about what it holds: the fields and variants of a type,
+/// the items of a trait, and anything declared inside a function or constant
+/// body. So silence about a place means "used" only when the pass flags
+/// nothing that holds it: no item whose source extent encloses the place, no
+/// item the finding's own diagnostic marks beside it, and none an `impl`
+/// header beside it names. An extent that cannot be read counts as enclosing.
+fn may_hide(outer: &UsageFinding, finding: &UsageFinding, sources: &mut Sources<'_>) -> bool {
+    if outer.lint != "dead_code" || finding.lint != "dead_code" {
+        return false;
+    }
+    if finding
+        .context
+        .iter()
+        .any(|(range, text)| overlaps(&outer.range, range) || has_word(text, &outer.name))
+    {
+        return true;
+    }
+    outer.range.file == finding.range.file
+        && !overlaps(&outer.range, &finding.range)
+        && sources
+            .extent(&outer.range)
+            .is_none_or(|(start, end)| start <= finding.range.start && finding.range.end <= end)
 }
 
 /// The rendered findings that fail the staged lint; empty when it passes.
+/// `read` returns the text of a source file a finding names.
 ///
 /// A usage-lint finding is one the whole unit reports when no pass shows the
-/// place in use. A pass shows that by compiling the file and staying silent
-/// about the place while not flagging its owner ([`may_hide`]). What remains
-/// of the flagged range after every such pass has had its say fails the run.
-/// When any pass's file list is unknown, nothing is reasoned about and every
-/// usage finding fails.
-pub(crate) fn failing_findings(passes: &[Pass]) -> Vec<String> {
+/// place in use. A pass shows that by holding the file and staying silent
+/// about the place while flagging nothing that holds it ([`may_hide`]). What
+/// remains of the flagged range after every such pass has had its say fails
+/// the run. When any pass's file list is unknown, nothing is reasoned about
+/// and every usage finding fails.
+pub(crate) fn failing_findings(
+    passes: &[Pass],
+    read: &dyn Fn(&str) -> Option<String>,
+) -> Vec<String> {
+    let mut sources = Sources {
+        read,
+        trees: BTreeMap::new(),
+    };
     let lists_known = passes.iter().all(|pass| pass.compiled.is_some());
     let mut failing = BTreeSet::new();
     for (index, pass) in passes.iter().enumerate() {
@@ -445,26 +558,34 @@ pub(crate) fn failing_findings(passes: &[Pass]) -> Vec<String> {
                     .findings
                     .as_ref()
                     .map_or(&[][..], |findings| findings.usage.as_slice());
-                if others.iter().any(|outer| may_hide(outer, finding)) {
-                    continue;
-                }
-                remaining = remaining
+                let confirming = others
+                    .iter()
+                    .filter(|candidate| {
+                        candidate.lint == finding.lint && candidate.range.file == *file
+                    })
+                    .map(|candidate| (candidate.range.start, candidate.range.end))
+                    .collect::<Vec<_>>();
+                let narrowed = remaining
                     .iter()
                     .flat_map(|&(start, end)| {
-                        others
+                        confirming
                             .iter()
-                            .filter(|candidate| {
-                                candidate.lint == finding.lint && candidate.range.file == *file
-                            })
-                            .map(move |candidate| {
-                                (
-                                    start.max(candidate.range.start),
-                                    end.min(candidate.range.end),
-                                )
+                            .map(move |&(other_start, other_end)| {
+                                (start.max(other_start), end.min(other_end))
                             })
                             .filter(|(start, end)| start < end)
                     })
-                    .collect();
+                    .collect::<Vec<_>>();
+                // The pass is silent about part of the place. That shows use
+                // only when it flags nothing that would hide the place.
+                if narrowed != remaining
+                    && others
+                        .iter()
+                        .any(|outer| may_hide(outer, finding, &mut sources))
+                {
+                    continue;
+                }
+                remaining = narrowed;
             }
             if !remaining.is_empty() {
                 failing.insert(finding.rendered.clone());
@@ -517,19 +638,16 @@ pub(crate) fn pass_start(target_dir: &Path) -> Result<SystemTime, String> {
         .map_err(|error| format!("{}: {error}", mark.display()))
 }
 
-/// The files the lib-test pass that started at `since` compiled: the one
-/// `ripr-*.d` in the target directory written since then that lists the
-/// library root.
-pub(crate) fn compiled_since(
-    target_dir: &Path,
+fn fresh_dep_info(
+    dir: &Path,
     since: SystemTime,
-) -> Result<BTreeSet<String>, String> {
-    let deps = target_dir.join("debug").join("deps");
-    let entries =
-        std::fs::read_dir(&deps).map_err(|error| format!("{}: {error}", deps.display()))?;
-    let mut found = Vec::new();
+    found: &mut Vec<BTreeSet<String>>,
+) -> Result<(), String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Ok(());
+    };
     for entry in entries {
-        let entry = entry.map_err(|error| format!("{}: {error}", deps.display()))?;
+        let entry = entry.map_err(|error| format!("{}: {error}", dir.display()))?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if !(name.starts_with("ripr-") && name.ends_with(".d")) {
             continue;
@@ -548,17 +666,52 @@ pub(crate) fn compiled_since(
             found.push(sources);
         }
     }
-    match (found.pop(), found.is_empty()) {
-        (Some(sources), true) => Ok(sources),
-        (None, _) => Err(format!(
-            "no dependency file for the pass in {}",
-            deps.display()
-        )),
-        (Some(_), false) => Err(format!(
-            "more than one dependency file for the pass in {}",
-            deps.display()
-        )),
+    Ok(())
+}
+
+/// The files the lib-test pass for `group` that started at `since` held: the
+/// one `ripr-*.d` written since then that lists the library root, less the
+/// gated files of the areas the pass skips. rustc lists a file it opened and
+/// then left out by the file's own gate; the modules below such a file are
+/// never opened. Cargo keeps the dependency file in `debug/deps` or, from
+/// 1.100, in `debug/build/ripr/<hash>/out`.
+pub(crate) fn compiled_since(
+    plan: &Plan,
+    group: usize,
+    since: SystemTime,
+) -> Result<BTreeSet<String>, String> {
+    let debug = plan.target_dir.join("debug");
+    let mut dirs = vec![debug.join("deps")];
+    if let Ok(units) = std::fs::read_dir(debug.join("build").join("ripr")) {
+        for unit in units {
+            let unit = unit.map_err(|error| format!("{}: {error}", debug.display()))?;
+            dirs.push(unit.path().join("out"));
+        }
     }
+    let mut found = Vec::new();
+    for dir in &dirs {
+        fresh_dep_info(dir, since, &mut found)?;
+    }
+    let sources = match (found.pop(), found.is_empty()) {
+        (Some(sources), true) => sources,
+        (None, _) => {
+            return Err(format!(
+                "no dependency file for the pass under {}",
+                debug.display()
+            ));
+        }
+        (Some(_), false) => {
+            return Err(format!(
+                "more than one dependency file for the pass under {}",
+                debug.display()
+            ));
+        }
+    };
+    let kept = plan.groups.get(group).map_or(&[][..], Vec::as_slice);
+    Ok(sources
+        .into_iter()
+        .filter(|file| plan.gates.get(file).is_none_or(|area| kept.contains(area)))
+        .collect())
 }
 
 /// Whether this host lints the lib tests in passes: its memory is known and
@@ -640,8 +793,8 @@ pub(crate) fn host_plan(root: &Path) -> Option<Plan> {
     if !staging_covers_all_targets(&targets) {
         return decline("the ripr package has a target staging does not cover".to_string());
     }
-    let groups = match area_sizes(root) {
-        Ok(sizes) => group_areas(&sizes, LIB_TEST_GROUPS),
+    let (gates, groups) = match gated_files(root) {
+        Ok((gates, sizes)) => (gates, group_areas(&sizes, LIB_TEST_GROUPS)),
         Err(error) => return decline(error),
     };
     if groups.len() < 2 {
@@ -653,6 +806,7 @@ pub(crate) fn host_plan(root: &Path) -> Option<Plan> {
     );
     Some(Plan {
         groups,
+        gates,
         target_dir: PathBuf::from(target_dir),
     })
 }

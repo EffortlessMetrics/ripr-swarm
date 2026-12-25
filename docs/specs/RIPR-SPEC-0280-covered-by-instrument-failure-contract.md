@@ -374,22 +374,33 @@ All calls keep `-D warnings`. A pass does not hold the other groups' tests,
 so `dead_code`, `unused_imports` and `unused_macros` can fire there for an
 item only those tests use. The whole unit uses an item exactly when some pass
 uses it. A finding of one of these three lints is therefore set aside only
-when another pass shows the flagged place in use: that pass compiled the
-file, reports nothing of the same lint on that place, and does not flag the
-place's owner. rustc reports an unused type once and stays silent about its
-fields, variants and methods, so a pass that flags the struct or enum a
-finding's diagnostic marks, or an item an `impl` header beside the finding
-names, shows nothing about the member and the finding stays. Each flagged
-place of a diagnostic is judged on its own, and the part of its range that no
-pass shows in use fails the run; an unused item is never dropped. Which files
-a pass compiled is read from the unit's dependency file, written after a mark
-file made when the pass started.
+when another pass shows the flagged place in use: that pass held the file,
+reports nothing of the same lint on that place, and flags nothing that holds
+the place. rustc reports an unused item once and stays silent about what it
+holds: the fields and variants of a type, the items of a trait, anything
+declared inside a function or constant body. So a pass shows nothing about a
+place, and the finding stays, when the pass flags an item whose source extent
+(read from the file's syntax tree) encloses the place, an item the finding's
+own diagnostic marks beside it, or an item an `impl` header beside it names;
+an extent that cannot be read counts as enclosing. Each flagged place of a
+diagnostic is judged on its own, and the part of its range that no pass shows
+in use fails the run; an unused item is never dropped.
+
+Which files a pass held is the unit's dependency file, written after a mark
+file made when the pass started (in `debug/deps`, or
+`debug/build/ripr/<hash>/out` from Cargo 1.100), less the gated files of the
+areas the pass skips: rustc lists a file it opened and then left out by the
+file's own gate. On main `972b00d5` plus this rule, the four passes reported
+2,656 places for the three lints and none remained after judging, as the
+whole-unit lint is clean there.
 
 Everything else fails the run: any other error of any pass; a failed pass
 that is not shown to have finished, which needs Cargo's closing
 `could not compile ... due to N previous errors` line with N equal to the
-error diagnostics read (a compiler stopped from outside may already have
-printed some findings); truncated or unparseable output; a usage finding
+error diagnostics read and no `process didn't exit successfully` or signal
+text after Cargo's last JSON line (a compiler stopped from outside may
+already have printed some findings, and Cargo still names a count for it);
+truncated or unparseable output; a usage finding
 without a primary range or in a file its own pass did not compile; and, when
 any usage finding exists, any pass, passing ones included, whose dependency
 file cannot be identified. The failure shows the findings that were read and
@@ -397,6 +408,8 @@ names `RIPR_PRECOMMIT_WHOLE_CLIPPY`.
 
 Staging is not used, and the single `--all-targets` call runs as before,
 when `cargo metadata` cannot be read, when `CARGO_BUILD_TARGET` is set, when
+a file under `crates/ripr/src` sets `ripr_lib_test_skip` in any form other
+than the one-line file gate (it could leave a file out unseen), when
 `RIPR_PRECOMMIT_WHOLE_CLIPPY` is set to anything but `0`, when the `ripr`
 package has a target
 the two calls of step 1 do not match exactly (a bench, an example built as a
@@ -569,7 +582,10 @@ succeeds, the existing enumeration mode and packet acceptance checks apply.
    run fails with that finding. A field that the one pass building its
    struct never reads is reported there while the other passes report the
    struct, and the run fails with the field's finding. A pass whose compiler
-   is stopped after printing a finding fails the run. With `RIPR_PRECOMMIT_WHOLE_CLIPPY=1`, or on
+   is stopped after printing a finding fails the run. A function declared
+   inside a helper that only one group uses is reported by that group's pass
+   while the others report the helper, and the run fails with the inner
+   function's finding. With `RIPR_PRECOMMIT_WHOLE_CLIPPY=1`, or on
    a 32 GB host, the single `--all-targets` call runs.
 
 Source resolution precedes combined preparation: only the native remainder may

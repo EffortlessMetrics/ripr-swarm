@@ -640,6 +640,7 @@ fn run_staged_ripr_clippy(
     let mut passes = Vec::new();
     let mut unreadable = Vec::new();
     let mut unlisted = Vec::new();
+    let mut failed_commands = Vec::new();
     let mut last = None;
     for group in 0..plan.groups.len() {
         let args = crate::staged_clippy::lib_test_pass_args(root, plan, group);
@@ -650,7 +651,7 @@ fn run_staged_ripr_clippy(
         );
         let started = crate::staged_clippy::pass_start(&plan.target_dir);
         let outcome = status("cargo", &args);
-        let compiled = started.and_then(|started| compiled_since(&plan.target_dir, started));
+        let compiled = started.and_then(|started| compiled_since(plan, group, started));
         let findings = match outcome {
             Ok(diagnostic) => {
                 record_diagnostic_pass(report, &command, diagnostic, root);
@@ -665,6 +666,7 @@ fn run_staged_ripr_clippy(
                     ));
                     Default::default()
                 });
+                failed_commands.push(command.clone());
                 last = Some((command.clone(), error));
                 Some(findings)
             }
@@ -709,7 +711,9 @@ fn run_staged_ripr_clippy(
         unreadable.append(&mut unlisted);
     }
     // The findings that were read are shown beside what could not be judged.
-    let mut failing = failing_findings(&passes);
+    let mut failing = failing_findings(&passes, &|file| {
+        std::fs::read_to_string(root.join(file)).ok()
+    });
     failing.extend(unreadable.into_iter().map(|reason| {
         format!(
             "staged Clippy could not judge its findings ({reason}); set {}=1 to lint the unit whole",
@@ -719,7 +723,9 @@ fn run_staged_ripr_clippy(
     if failing.is_empty() {
         // Every finding was one a pass reports only because it leaves the
         // other groups' tests out; the whole unit does not report it.
-        record_pass(report, &command);
+        for command in &failed_commands {
+            record_pass(report, command);
+        }
         return Ok(());
     }
     for package in remaining_packages {
@@ -2943,10 +2949,11 @@ mod tests {
             },
         })
         .to_string();
-        let finished =
-            format!("{dead}\nerror: could not compile `ripr` (lib test) due to 1 previous error");
+        let finished = format!(
+            "{dead}\n{{\"reason\":\"build-finished\",\"success\":false}}; error: could not compile `ripr` (lib test) due to 1 previous error"
+        );
         let stopped = format!(
-            "{dead}\nerror: could not compile `ripr` (lib test)\n\nCaused by:\n  process didn't exit successfully: `clippy-driver` (signal: 9, SIGKILL: kill)"
+            "{dead}\n{{\"reason\":\"build-finished\",\"success\":false}}; error: could not compile `ripr` (lib test) due to 1 previous error\n\nCaused by:\n  process didn't exit successfully: `clippy-driver` (signal: 9, SIGKILL: kill)"
         );
         let (finished, stopped) = (finished.as_str(), stopped.as_str());
         // (case, pass outputs: None passes, Some(text) fails with that
@@ -3044,6 +3051,7 @@ mod tests {
             fs::create_dir_all(&deps).map_err(|error| error.to_string())?;
             let plan = crate::staged_clippy::Plan {
                 groups: vec![vec!["lsp".to_string()], vec!["output".to_string()]],
+                gates: std::collections::BTreeMap::new(),
                 target_dir: target_dir.clone(),
             };
             let pass_args = [
