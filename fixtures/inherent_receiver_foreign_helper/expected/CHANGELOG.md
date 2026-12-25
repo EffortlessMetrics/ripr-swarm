@@ -307,3 +307,16 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — inherent_receiver_foreign_helper (26)
+
+Reason:
+RIPR-SPEC-0114 (#18010): the limitation text names the first edge the helper chain could not follow; class and stages unchanged
+
+Command:
+`cargo xtask goldens bless inherent_receiver_foreign_helper --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

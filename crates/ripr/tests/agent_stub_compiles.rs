@@ -2382,8 +2382,8 @@ fn limited_journey_public_api_helper_boundary_stays_limited() -> Result<(), Stri
     assert_eq!(finding["classification"], "no_static_path", "{report}");
     assert_eq!(
         finding["static_limitation"]["first_unresolved_edge"],
-        "entry `outer` -> owner `inner` through a transitive Rust helper path",
-        "canonical edge is stable: {report}"
+        "entry `outer` -> owner `inner` through a transitive Rust helper path; helper chain from the owner stops at `inner`: callee `inner` is not a unique function in the workspace",
+        "the edge keeps its entry and owner and names the stop (#18010): {report}"
     );
     let evidence = finding["evidence"].as_array().ok_or("missing evidence")?;
     assert!(evidence.iter().any(|line| line.as_str() == Some("limitation_helper_boundary: restricted-visibility helper `inner` behind public entry point `outer`; candidate path only")), "{report}");

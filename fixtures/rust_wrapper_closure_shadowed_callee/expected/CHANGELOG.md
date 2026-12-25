@@ -256,3 +256,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — rust_wrapper_closure_shadowed_callee (21)
+
+Reason:
+RIPR-SPEC-0114 (#18010): the limitation text names the first edge the helper chain could not follow; class and stages unchanged
+
+Command:
+`cargo xtask goldens bless rust_wrapper_closure_shadowed_callee --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
