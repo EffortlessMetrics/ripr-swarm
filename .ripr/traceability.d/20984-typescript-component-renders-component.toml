@@ -1,0 +1,10 @@
+# #20984: integration test runs the worktree-built ripr binary against isolated temporary TypeScript fixtures whose components render each other.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_component_renders_component.rs::a_component_rendered_by_the_tested_component_relates",
+  "crates/ripr/tests/typescript_component_renders_component.rs::a_component_that_is_not_rendered_there_keeps_no_static_path",
+]
+fixtures = [
+  "fixtures/typescript_component_renders_component",
+]

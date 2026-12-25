@@ -1203,7 +1203,9 @@ fn typescript_error_value(prefix: &str, expression: &str) -> Option<String> {
 }
 
 fn typescript_field_value_discriminator(line_text: &str) -> Option<String> {
-    let text = line_text.trim().trim_end_matches(';').trim();
+    // A default in a multi-line parameter or destructuring list ends in `,`,
+    // which is no part of the value (#20706).
+    let text = line_text.trim().trim_end_matches([';', ',']).trim();
     if let Some(discriminator) = typescript_return_object_field_discriminator(text) {
         return Some(discriminator);
     }
@@ -1211,11 +1213,47 @@ fn typescript_field_value_discriminator(line_text: &str) -> Option<String> {
         return Some(discriminator);
     }
     let (lhs, rhs) = split_typescript_assignment(text)?;
-    if lhs.is_empty() || rhs.is_empty() || lhs.contains('[') || lhs.contains(']') {
+    if lhs.is_empty()
+        || rhs.is_empty()
+        || lhs.contains('[')
+        || lhs.contains(']')
+        || is_function_value(rhs)
+    {
         None
     } else {
         Some(format!("{lhs} == {rhs}"))
     }
+}
+
+/// `() => ...`, `x => ...`, `async (a) => ...` or `function ...`: no test
+/// asserts that a name equals a function's source text (#20706).
+fn is_function_value(value: &str) -> bool {
+    let value = value.strip_prefix("async ").unwrap_or(value).trim_start();
+    if let Some(rest) = value.strip_prefix("function") {
+        return rest.starts_with(['(', ' ', '*']);
+    }
+    let Some((head, _)) = value.split_once("=>") else {
+        return false;
+    };
+    let head = head.trim();
+    if !head.starts_with('(') {
+        return is_simple_typescript_object_key(head);
+    }
+    // `(a, b)` or `(a): string`, not the receiver of `(a ?? b).map(x => ...)`.
+    let mut depth = 0usize;
+    for (at, character) in head.char_indices() {
+        match character {
+            '(' => depth += 1,
+            ')' if depth == 1 => {
+                let rest = head[at + 1..].trim_start();
+                return rest.is_empty() || rest.starts_with(':');
+            }
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    // The list has a default or a type that holds an arrow of its own.
+    true
 }
 
 fn typescript_return_object_field_discriminator(line_text: &str) -> Option<String> {
