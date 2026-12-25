@@ -3,6 +3,7 @@
 //! primitive gives `None`, and the reader stops there.
 
 use super::budget;
+use super::classes::{ClassOf, Instance};
 use super::pattern::Pattern;
 use std::cmp::Ordering;
 use std::rc::Rc;
@@ -17,6 +18,10 @@ pub(super) struct Func<'a> {
     pub(super) is_async: bool,
     /// The frame the function was written in.
     pub(super) frame: usize,
+    /// `this` and `arguments` are those around it.
+    pub(super) arrow: bool,
+    /// The object a method was called on.
+    pub(super) this: Option<Rc<Instance<'a>>>,
 }
 
 #[derive(Clone)]
@@ -31,6 +36,9 @@ pub(super) enum Value<'a> {
     Obj(Rc<Vec<(String, Value<'a>)>>),
     Regex(Rc<Pattern>),
     Func(Rc<Func<'a>>),
+    Class(Rc<ClassOf<'a>>),
+    /// An object made with `new` from a class of the file.
+    Instance(Rc<Instance<'a>>),
     /// A built-in named by its global path: `Math`, `Math.max`, `String`.
     Builtin(&'static str),
     /// What an `async` function returned; only `await` reads inside.
@@ -131,8 +139,21 @@ impl<'a> Value<'a> {
                 .iter()
                 .try_for_each(|(_, member)| member.fits(depth + 1)),
             Value::Promise(value) => value.fits(depth + 1),
+            Value::Instance(object) => object.fits(depth),
             _ => Some(()),
         }
+    }
+
+    pub(super) fn holds_an_instance(&self) -> bool {
+        // Past the budget the caller stops either way.
+        budget::spend(1).is_none()
+            || match self {
+                Value::Instance(_) => true,
+                Value::Arr(items) => items.iter().any(Value::holds_an_instance),
+                Value::Obj(members) => members.iter().any(|(_, value)| value.holds_an_instance()),
+                Value::Promise(value) => value.holds_an_instance(),
+                _ => false,
+            }
     }
 
     pub(super) fn truthy(&self) -> bool {
@@ -163,7 +184,7 @@ impl<'a> Value<'a> {
             Value::Bool(_) => "boolean",
             Value::Num(_) => "number",
             Value::Str(_) => "string",
-            Value::Func(_) => "function",
+            Value::Func(_) | Value::Class(_) => "function",
             Value::Builtin(name) if !matches!(*name, "Math" | OBJECT_PROTOTYPE) => "function",
             _ => "object",
         }

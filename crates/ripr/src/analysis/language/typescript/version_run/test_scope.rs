@@ -85,6 +85,14 @@ impl<'a> TestFile<'a> {
             &format!("({});", observed.text.trim()),
             allocator,
         )?;
+        version.run.made = 0;
+        if matches!(version.owner, Value::Class(_)) {
+            let frame = self.replayed(observed.start?, version)?;
+            let [Statement::ExpressionStatement(expression)] = expression.body.as_slice() else {
+                return None;
+            };
+            return version.run.value(&expression.expression, frame);
+        }
         let mut scopes: Scopes<'a> = Vec::new();
         match observed.start {
             Some(start) => self.enter_statements(&self.program.body, start, &mut scopes)?,
@@ -108,18 +116,29 @@ impl<'a> TestFile<'a> {
         let mut frame = None;
         for (depth, mut names) in scopes.into_iter().enumerate() {
             if depth == 0 {
-                for owner in &self.owners {
-                    names.push((owner, Binding::Value(version.owner.clone())));
-                }
-                for module in &self.modules {
-                    let member = (version.name.to_string(), version.owner.clone());
-                    let whole = Value::object(vec![member])?;
-                    names.push((module, Binding::Value(whole)));
-                }
+                names.extend(self.owner_names(version)?);
             }
             frame = Some(version.run.frame(frame, true, names));
         }
         version.run.value(&expression.expression, frame?)
+    }
+
+    /// The names under which the file knows the owner of `version`.
+    pub(super) fn owner_names(&self, version: &Version<'a>) -> Option<Vec<(&'a str, Binding<'a>)>> {
+        let mut names: Vec<(&'a str, Binding<'a>)> = Vec::new();
+        for owner in &self.owners {
+            names.push((owner, Binding::Value(version.owner.clone())));
+        }
+        for module in &self.modules {
+            let member = (version.name.to_string(), version.owner.clone());
+            let whole = Value::object(vec![member])?;
+            names.push((module, Binding::Value(whole)));
+        }
+        Some(names)
+    }
+
+    pub(super) fn source(&self) -> &str {
+        &self.source
     }
 
     /// What the observed callback returns when it is called.
@@ -157,7 +176,7 @@ impl<'a> TestFile<'a> {
             .then_some(())
     }
 
-    fn names(&self, statements: &'a [Statement<'a>]) -> Vec<(&'a str, Binding<'a>)> {
+    pub(super) fn names(&self, statements: &'a [Statement<'a>]) -> Vec<(&'a str, Binding<'a>)> {
         steady_names(statements, &self.facts)
     }
 
@@ -290,7 +309,7 @@ pub(super) fn holds(span: oxc_span::Span, at: u32) -> bool {
     span.start <= at && at < span.end
 }
 
-fn unread<'a>(pattern: &'a BindingPattern<'a>) -> Vec<(&'a str, Binding<'a>)> {
+pub(super) fn unread<'a>(pattern: &'a BindingPattern<'a>) -> Vec<(&'a str, Binding<'a>)> {
     pattern
         .get_binding_identifiers()
         .into_iter()

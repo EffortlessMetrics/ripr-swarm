@@ -15,7 +15,7 @@
 //! them must call the owner. The two versions must also differ on some input
 //! near a tested one, so a rewrite that changes nothing is not called unseen.
 //! Anything the reader does not model ends the reading with no result:
-//! an import, `this`, `new`, `throw`, module state, a clock, a name the test
+//! an import, a caught error, module state, a clock, a name the test
 //! rebinds. This part never grants credit; `witness` asks the converse
 //! question and can.
 
@@ -29,9 +29,11 @@ use values::{Value, text};
 
 mod budget;
 mod builtins;
+mod classes;
 mod facts;
 mod interpreter;
 mod pattern;
+mod replay;
 mod test_scope;
 #[cfg(test)]
 mod tests;
@@ -43,6 +45,7 @@ pub(super) use witness::{Pin, PinnedFile, Witness, change_is_witnessed};
 /// The owner before and after the change of one line.
 pub(super) struct OwnerVersions {
     pub(super) file: PathBuf,
+    /// The function, or the class of a method.
     pub(super) name: String,
     /// The function of the same file the tests call instead of the owner.
     pub(super) entry: Option<String>,
@@ -185,6 +188,7 @@ impl<'a> Version<'a> {
         // The changed line must be the owner's own.
         let span = match binding {
             Binding::Function(function) => function.span,
+            Binding::Class(class) => class.span,
             Binding::Pending(initializer) => unwrapped(initializer).span(),
             _ => return None,
         };

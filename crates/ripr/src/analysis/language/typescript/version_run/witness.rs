@@ -373,7 +373,7 @@ fn runs_in<'a>(
 }
 
 /// Whether `callee` is `it`, `test.each(rows)`, `describe.only` and the like.
-fn registers(callee: &Expression<'_>) -> bool {
+pub(super) fn registers(callee: &Expression<'_>) -> bool {
     match callee {
         Expression::Identifier(name) => REGISTRATIONS.contains(&name.name.as_str()),
         Expression::StaticMemberExpression(member) => {

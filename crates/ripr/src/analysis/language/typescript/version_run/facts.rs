@@ -524,6 +524,9 @@ pub(super) fn exports_under_its_name(program: &Program<'_>, name: &str) -> bool 
             Some(Declaration::FunctionDeclaration(function)) => {
                 function.id.as_ref().is_some_and(|id| id.name == name)
             }
+            Some(Declaration::ClassDeclaration(class)) => {
+                class.id.as_ref().is_some_and(|id| id.name == name)
+            }
             Some(Declaration::VariableDeclaration(variables)) => variables
                 .declarations
                 .iter()

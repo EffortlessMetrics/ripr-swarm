@@ -46,6 +46,13 @@ pub(super) fn ts_computed_value_witness(
     names: Names<'_>,
 ) -> Option<String> {
     let root = names.workspace_root?;
+    if let (OwnerKind::Method, Some(class)) = (owner.owner_kind, owner.class_name.as_deref()) {
+        let own = candidates.iter().filter(|candidate| {
+            candidate.relation.uses_oracle()
+                && imports_only_from_the_owner(candidate.test, class, owner, names)
+        });
+        return witness_among(edit, owner, None, own, names, root);
+    }
     if !matches!(
         owner.owner_kind,
         OwnerKind::Function | OwnerKind::ArrowFunction | OwnerKind::ModuleFunction
@@ -120,6 +127,8 @@ fn witness_among<'c, 't: 'c>(
         .map(|file| (file.file.path.clone(), file.file.source.clone()))
         .collect();
     let through = |versions: OwnerVersions| OwnerVersions {
+        // A method runs on an object the test makes from its class.
+        name: owner.class_name.clone().unwrap_or(versions.name),
         entry: entry.map(str::to_string),
         ..versions
     };
@@ -292,25 +301,32 @@ fn called_entries<'o>(
             && !entry.instance_factory
     })
     .map(|entry| entry.name.as_str())
-    .filter(|entry| {
-        // Every import of that name is the one of the owner's file. A default
-        // import under the name is another function.
-        test.imports_in_file.iter().all(|import| {
-            let named = import.imported.as_deref();
-            if named == Some("default") && import.local == **entry {
-                return false;
-            }
-            named != Some(*entry)
-                || import_source_matches_owner(
-                    import,
-                    &test.file,
-                    owner,
-                    names.alias_map,
-                    names.workspace_root,
-                )
-        })
-    })
+    .filter(|entry| imports_only_from_the_owner(test, entry, owner, names))
     .collect()
+}
+
+/// Whether every import of `name` is the one of the owner's file. A default
+/// import under the name is something else.
+fn imports_only_from_the_owner(
+    test: &TypeScriptTest,
+    name: &str,
+    owner: &TypeScriptOwner,
+    names: Names<'_>,
+) -> bool {
+    test.imports_in_file.iter().all(|import| {
+        let named = import.imported.as_deref();
+        if named == Some("default") && import.local == name {
+            return false;
+        }
+        named != Some(name)
+            || import_source_matches_owner(
+                import,
+                &test.file,
+                owner,
+                names.alias_map,
+                names.workspace_root,
+            )
+    })
 }
 
 /// Whether the assertion is that a callback throws. The reader looks at the
