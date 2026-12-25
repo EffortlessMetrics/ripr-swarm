@@ -30,8 +30,7 @@ tests or mutants; "exposed" is static evidence only. It does not edit files.
 Before you start: save the source change; steps 1-5 read it uncommitted. Commit it only for guided repair.
 Only edit tests; never change production code to make a gap go away. Resolve the intended base
 to a commit once (`git rev-parse <branch>`) and pass `--worktree` with that fixed `--base <sha>`
-to every check; untracked files are invisible until `git add -N PATH`; `/target/` in .gitignore.
-Run `cargo test` on the change first: a test that fails already notices it, so STOP and report that instead of writing one.
+to every check; untracked files are invisible until `git add -N PATH`; `/target/` in .gitignore. Run `cargo test` on the change first: a test that fails already notices it, so STOP and report that instead of writing one.
 
 Loop (max 3 rounds per gap):
 1. FIND    `ripr check --quiet --format agent --worktree --base <sha>`.
