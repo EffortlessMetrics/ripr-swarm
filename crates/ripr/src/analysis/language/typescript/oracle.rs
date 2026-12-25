@@ -2226,6 +2226,8 @@ pub(crate) struct TypeScriptAssertionBindings {
     /// function declaration stays inside its block. A sloppy script (`.cjs`)
     /// hoists it to the enclosing function scope (Annex B).
     block_functions_are_lexical: bool,
+    /// Literal tables the file holds in constants (#21502).
+    table_constants: std::sync::Arc<Vec<super::table_constants::TableConstant>>,
 }
 
 /// What the identifier `expect` names in a test body (RIPR-SPEC-0243 rule 3).
@@ -2272,6 +2274,15 @@ const RUNNER_EXPECT_MODULES: [&str; 4] =
 
 impl TypeScriptAssertionBindings {
     /// Collect the assertion-library bindings of a file from its extracted
+    /// The rows of the table constant that `expression` names.
+    pub(crate) fn table_constant(
+        &self,
+        expression: &Expression<'_>,
+    ) -> Option<&super::table_constants::TableConstantRows> {
+        super::table_constants::named_table(&self.table_constants, expression)
+            .map(|table| &table.rows)
+    }
+
     /// `imports` plus top-level `require('<module>').<member>` declarations
     /// (`const expect = require('chai').expect`), which the import extractor
     /// does not record.
@@ -2280,7 +2291,10 @@ impl TypeScriptAssertionBindings {
         imports: &[TypeScriptImport],
         source: &str,
     ) -> Self {
-        let mut bindings = Self::default();
+        let mut bindings = Self {
+            table_constants: super::table_constants::table_constants(statements, source).into(),
+            ..Self::default()
+        };
         for import in imports {
             bindings.bind(
                 &import.source,
@@ -2521,6 +2535,7 @@ impl TypeScriptAssertionBindings {
     /// imported library, so crediting it would credit a local helper.
     pub(crate) fn without_shadowed(&self, is_shadowed: impl Fn(&str) -> bool) -> Self {
         Self {
+            table_constants: self.table_constants.clone(),
             assert_objects: self
                 .assert_objects
                 .iter()

@@ -874,6 +874,16 @@ literals (`it.each([0, 5])`) hands each element to the callback as its one
 argument, and reads one case per element when the callback takes exactly one
 parameter.
 
+Amended for #21502: the table may be a `const` array literal elsewhere in the
+file, declared before it is read. The whole file may mention its name only
+there and in the one place that reads it; an exported table, or a file with
+`eval`, `with` or a `\u` escape, stays unread. A `for (const .. of ..)` loop in
+a test body reads such a table, an inline one, and plain values
+(`for (const n of [0, 1])`) under the conditions above. A loop that registers
+one test per row reads array rows too, and takes array and object rows apart in
+its header (`[n, want]`, `{ n, want }`); a title may then hold the names in a
+template or joined to a string.
+
 Amended for #9533: a `for (const [a, b] of rows) { ... }` loop over a
 test-local table reads the same way. `rows` must be a top-level `const`
 in the test body holding an inline array of literal rows, declared before

@@ -20,6 +20,7 @@
 //! substitutions, regular-expression literals, a non-ASCII parameter or
 //! body, and a substituted body that does not re-parse.
 
+use super::table_constants::TableConstantRows;
 use super::*;
 
 /// Rows beyond this bound leave the table unresolved.
@@ -60,11 +61,16 @@ fn statement_list_dynamic_on_parse(list_text: &str) -> Option<bool> {
         return None;
     };
     let body = function.body.as_ref()?;
+    Some(statements_hold_dynamic_code(&body.statements))
+}
+
+/// Whether the statements name `eval` or hold a `with` statement.
+pub(crate) fn statements_hold_dynamic_code(statements: &[Statement<'_>]) -> bool {
     let mut finder = StatementListDynamicFinder(false, 0);
-    for stmt in &body.statements {
+    for stmt in statements {
         oxc_ast_visit::Visit::visit_statement(&mut finder, stmt);
     }
-    Some(finder.0)
+    finder.0
 }
 
 /// Sets its flag on a `with` statement and on `eval` as a reference, a
@@ -390,7 +396,7 @@ pub(crate) fn table_row_assertions(
     if !row_text_is_inert(call_text) {
         return None;
     }
-    let Some(rows) = literal_table_rows(each_call, source) else {
+    let Some(rows) = literal_table_rows(each_call, source, bindings) else {
         // RIPR-SPEC-0250 rule 4: a positional array cell is normally
         // unresolved. Admit it only for a confirmed Vitest string comparison.
         if bindings.vitest_string_equality()
@@ -882,7 +888,7 @@ fn rewrite_indexed_row_reads(body: &str, row: &str, width: usize) -> Option<(Str
 
 /// The single-cell rows of an inline array of one-line literal scalars
 /// (`test.for([1, 2, 3])`).
-fn literal_scalar_rows(
+pub(crate) fn literal_scalar_rows(
     table: &oxc_ast::ast::ArrayExpression<'_>,
     source: &SourceText<'_>,
 ) -> Option<Vec<Vec<String>>> {
@@ -923,10 +929,16 @@ pub(crate) fn table_array<'b, 'a>(
 fn literal_table_rows(
     each_call: &oxc_ast::ast::CallExpression<'_>,
     source: &SourceText<'_>,
+    bindings: &TypeScriptAssertionBindings,
 ) -> Option<Vec<Vec<String>>> {
     let [table] = each_call.arguments.as_slice() else {
         return None;
     };
+    if let Some(TableConstantRows::Cells(rows) | TableConstantRows::Values(rows)) =
+        bindings.table_constant(table.as_expression()?)
+    {
+        return Some(rows.clone());
+    }
     let table = table_array(table)?;
     literal_array_rows(table, source).or_else(|| literal_scalar_rows(table, source))
 }
@@ -1328,7 +1340,7 @@ pub(crate) fn each_row_bodies(registration: &str) -> Option<Vec<String>> {
             return None;
         }
         let source = SourceText::new(registration);
-        let rows = literal_table_rows(each_call, &source)?;
+        let rows = literal_table_rows(each_call, &source, &TypeScriptAssertionBindings::default())?;
         let (params, _, body_span) = plain_callback_parameters(callback)?;
         if rows.iter().any(|row| row.len() != params.len())
             || callback_writes_row(callback, |name| params.iter().any(|p| p == name))
