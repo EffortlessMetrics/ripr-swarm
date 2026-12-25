@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: `assert` imported from `vitest` (chai's `assert`, re-exported by Vitest) is read like chai's own, so a suite that checks with `assert.deepEqual` or `assert.strictEqual` no longer reads "strongest extracted oracle is `unknown`" and `weakly_exposed` on values it compares exactly. A type-only import, a re-export, another export under that name and a redeclared local stay unbound (#20504).
