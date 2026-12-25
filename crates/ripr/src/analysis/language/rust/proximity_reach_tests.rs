@@ -1518,8 +1518,8 @@ fn related(
 // (b) and (c) pin the trigger on a real owner-named finding, varying only the
 // class and the relation set.
 #[test]
-fn the_owner_named_admission_is_limited_to_infection_unknown_all_owner_named() -> Result<(), String>
-{
+fn the_owner_named_admission_needs_every_row_and_excludes_reachable_unrevealed()
+-> Result<(), String> {
     let lib = format!(
         "{NUMERIC_OWNER}pub struct Version(pub u64);\nimpl Version {{\n    pub fn parse(text: &str) -> Result<Self, String> {{\n        Ok(Version(numeric_identifier(text)?))\n    }}\n}}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn numeric_identifier_rejects_garbage() {{\n        assert!(Version::parse(\"1x\").is_err());\n    }}\n}}\n"
     );
@@ -1545,10 +1545,12 @@ fn the_owner_named_admission_is_limited_to_infection_unknown_all_owner_named() -
         finding.related_tests = vec![base.clone(), related(&template, other)];
         assert!(!super::needs_proximity_reach_limit(&finding), "{other:?}");
     }
-    // (c) deliberate asymmetry: owner_named_test alone does not limit a
-    // weakly_exposed finding (decided, #11481; see the natural-fixture pair below).
-    finding.class = ExposureClass::WeaklyExposed;
+    // (c) a weakly_exposed finding is searched too (the natural fixtures below
+    // show which witness limits it); a reachable_unrevealed one is not.
     finding.related_tests = vec![base];
+    finding.class = ExposureClass::WeaklyExposed;
+    assert!(super::needs_proximity_reach_limit(&finding));
+    finding.class = ExposureClass::ReachableUnrevealed;
     assert!(!super::needs_proximity_reach_limit(&finding));
     Ok(())
 }
@@ -1819,14 +1821,11 @@ fn a_self_qualified_call_from_the_single_caller_behaves_as_the_plain_call() -> R
     Ok(())
 }
 
-// #11481 follow-up decision (fail-closed, no extension): `owner_named_test`
-// is NOT admitted for `weakly_exposed`. That class only exists because a
-// related test carries a credited weak assertion; an owner-named test is the
-// strongest "this test is about the owner" signal short of a call, so its weak
-// assertion is a real gap. The witness walk is repo-wide and name-only and is
-// not tied to that test, so naming "reach unresolved" and dropping the gap
-// lines could hide a weak assertion the test really holds. The pair below
-// differs only in the test's name, so the relation alone decides.
+// #11481: for a `weakly_exposed` finding an owner-named test is admitted like
+// a proximity row, with one exception. When the witness is that owner-named
+// test itself, its weak assertion sits on the path to the owner and is a real
+// gap, so the finding stays unlimited while no other test reaches the owner. The pair below differs only in the
+// test's name, so the relation alone decides.
 fn weak_assertion_fixture(test_name: &str) -> Result<Finding, String> {
     assert!(
         MACRO_ROUTED.contains("fn outer_triples() {\n        assert_eq!(outer(4), 12);"),
@@ -1859,7 +1858,8 @@ fn a_weakly_exposed_owner_named_weak_assertion_keeps_its_gap_while_proximity_is_
         "{:?}",
         named.related_tests
     );
-    assert!(!super::needs_proximity_reach_limit(&named));
+    // The finding is searched, and the witness is its own owner-named test.
+    assert!(super::needs_proximity_reach_limit(&named));
     assert_unlimited(&named, "owner-named weak assertion");
 
     // Discriminating alternate: the same shape without the owner's name in the
@@ -1877,6 +1877,164 @@ fn a_weakly_exposed_owner_named_weak_assertion_keeps_its_gap_while_proximity_is_
         "{:?}",
         proximity.evidence
     );
+    Ok(())
+}
+
+/// `MACRO_ROUTED` with the route from `outer` to the owner as four plain calls.
+fn routed_through_calls() -> String {
+    let lib = MACRO_ROUTED.replace(
+        "pub fn outer(x: i64) -> i64 {\n    call_inner!(x)\n}",
+        "fn first(x: i64) -> i64 {\n    inner_rate(x)\n}\nfn second(x: i64) -> i64 {\n    first(x)\n}\nfn third(x: i64) -> i64 {\n    second(x)\n}\npub fn outer(x: i64) -> i64 {\n    third(x)\n}",
+    );
+    assert!(lib.contains("    third(x)"), "{lib}");
+    lib
+}
+
+/// `lib` with a second test that names `inner_rate` but never runs it, and
+/// holds a weak assertion about something else.
+fn with_unreaching_owner_named_test(lib: &str) -> String {
+    format!(
+        "{lib}    #[test]\n    fn inner_rate_label_is_long() {{\n        let label = String::from(\"rate\");\n        assert!(label.len() > 2);\n    }}\n}}\n"
+    )
+}
+
+#[test]
+fn a_test_that_only_shares_the_owner_name_does_not_hide_the_test_that_reaches_it()
+-> Result<(), String> {
+    // `outer_triples` checks the owner exactly, behind a macro or several
+    // calls away. `inner_rate_label_is_long` only shares the owner's name, so it
+    // must not turn "cannot trace the path" into a claimed gap.
+    let calls_away = routed_through_calls();
+    for (label, lib, limit) in [
+        (
+            "macro",
+            MACRO_ROUTED,
+            StaticLimitKind::RustMacroReachUnresolved,
+        ),
+        (
+            "calls",
+            calls_away.as_str(),
+            StaticLimitKind::RustTransitiveReachUnresolved,
+        ),
+    ] {
+        let finding = Fixture::new(
+            &format!("shared-name-{label}"),
+            &with_unreaching_owner_named_test(lib),
+        )?
+        .rate_finding()?;
+        // Fixture construction: weak class and reach, and the owner-named row.
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
+        assert_eq!(finding.ripr.reach.state, StageState::Weak, "{label}");
+        assert!(
+            finding.related_tests.iter().any(|test| {
+                test.name == "inner_rate_label_is_long"
+                    && test.relation_reason == Some(RelationReason::OwnerNamedTest)
+            }),
+            "{label}: {:?}",
+            finding.related_tests
+        );
+        assert_eq!(
+            finding.static_limit_kind,
+            Some(limit),
+            "{label}: {:?}",
+            finding.evidence
+        );
+        assert!(
+            finding
+                .evidence
+                .iter()
+                .any(|line| line.contains("outer_triples")),
+            "{label}: the limit names the test that reaches the owner: {:?}",
+            finding.evidence
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn the_reading_does_not_depend_on_which_reaching_test_sorts_first() -> Result<(), String> {
+    // Two tests reach the owner, one of them named after it. Either order
+    // names the limit through the other test, whatever that test asserts.
+    let owner_named =
+        "    #[test]\n    fn inner_rate_positive() {\n        assert!(outer(4) > 0);\n    }\n";
+    let exact = "    #[test]\n    fn outer_triples() {\n        assert_eq!(outer(4), 12);\n    }\n";
+    let loose = "    #[test]\n    fn outer_positive() {\n        assert!(outer(4) > 0);\n    }\n";
+    let calls_away = routed_through_calls();
+    for (route, lib, limit) in [
+        (
+            "macro",
+            MACRO_ROUTED,
+            StaticLimitKind::RustMacroReachUnresolved,
+        ),
+        (
+            "calls",
+            calls_away.as_str(),
+            StaticLimitKind::RustTransitiveReachUnresolved,
+        ),
+    ] {
+        assert!(lib.contains(exact), "fixture template drifted: {lib}");
+        for (order, tests, witness) in [
+            ("named-exact", [owner_named, exact], "outer_triples"),
+            ("exact-named", [exact, owner_named], "outer_triples"),
+            ("named-loose", [owner_named, loose], "outer_positive"),
+            ("loose-named", [loose, owner_named], "outer_positive"),
+        ] {
+            let label = format!("{route}-{order}");
+            let body = format!("{}}}\n", lib.replace(exact, &tests.concat()));
+            let finding = Fixture::new(&label, &body)?.rate_finding()?;
+            assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
+            assert!(
+                finding.related_tests.iter().any(|test| {
+                    test.name == "inner_rate_positive"
+                        && test.relation_reason == Some(RelationReason::OwnerNamedTest)
+                }),
+                "{label}: {:?}",
+                finding.related_tests
+            );
+            assert_eq!(
+                finding.static_limit_kind,
+                Some(limit),
+                "{label}: {:?}",
+                finding.evidence
+            );
+            assert!(
+                finding.evidence.iter().any(|line| line.contains(witness)),
+                "{label}: {:?}",
+                finding.evidence
+            );
+        }
+        // Only owner-named tests reach it: the gap is about their weak
+        // assertions and stays.
+        let alone = format!(
+            "{}}}\n",
+            lib.replace(
+                exact,
+                &format!(
+                    "{owner_named}{}",
+                    owner_named.replace("inner_rate_positive", "z_inner_rate_positive")
+                )
+            )
+        );
+        let finding = Fixture::new(&format!("{route}-alone"), &alone)?.rate_finding()?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{route}");
+        assert_unlimited(&finding, route);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_shared_owner_name_without_any_reaching_test_keeps_its_gap() -> Result<(), String> {
+    // Discriminating negative: `outer` never reaches the owner, so no witness
+    // exists and the finding is unchanged.
+    let lib = MACRO_ROUTED.replace("    call_inner!(x)", "    3 * x");
+    assert!(!lib.contains("call_inner!(x)"), "{lib}");
+    let finding = Fixture::new(
+        "shared-name-no-path",
+        &with_unreaching_owner_named_test(&lib),
+    )?
+    .rate_finding()?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_unlimited(&finding, "no reaching test");
     Ok(())
 }
 
