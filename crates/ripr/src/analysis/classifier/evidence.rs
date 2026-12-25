@@ -2159,6 +2159,7 @@ impl ClassifiedProbeEvidence {
             .and_then(|(owner, old_line)| {
                 crate::analysis::classify::ArmFloatChange::read(context.probe, owner, old_line)
             });
+        let default_receivers = std::cell::OnceCell::new();
         let reveal = reveal_outcome(
             context.probe,
             reveal_expression,
@@ -2399,12 +2400,14 @@ impl ClassifiedProbeEvidence {
                                 receiver.admits(owner, context.index, test, assertion, pin_syntax)
                             })
                 },
-                compared_method_owner_call: &|test, assertion| {
+                carries_owner_value: &|test, assertion, read_as| {
                     context.owner_fn.is_some_and(|owner| {
-                        crate::analysis::classify::assertion_compares_inherent_owner_call(
+                        crate::analysis::classify::assertion_carries_owner_value(
                             test,
                             assertion,
                             owner,
+                            read_as,
+                            &default_receivers,
                             context.index,
                         )
                     })

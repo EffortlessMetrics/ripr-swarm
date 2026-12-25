@@ -14679,7 +14679,7 @@
         },
         {
           "type": "expected_class",
-          "class": "weakly_exposed"
+          "class": "exposed"
         },
         {
           "type": "expected_related_test",
@@ -25187,17 +25187,11 @@
           "count": 1
         },
         {
-          "type": "expected_class",
-          "class": "weakly_exposed"
+          "type": "must_promote"
         },
         {
-          "type": "expected_related_test",
-          "name": "boiling_converts",
-          "file": "src/lib.rs",
-          "line": 17,
-          "kind": "exact_value",
-          "strength": "strong",
-          "relation_reason": "direct_owner_call"
+          "type": "expected_class",
+          "class": "exposed"
         }
       ]
     },

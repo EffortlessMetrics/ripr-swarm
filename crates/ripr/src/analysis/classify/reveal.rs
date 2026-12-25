@@ -193,12 +193,12 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// Affirmative call-site/established-carrier binding, never absence of a veto.
     pub(in crate::analysis) effect_observer_identity: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     pub(in crate::analysis) value_observer_identity: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
-    /// #17712: whether a compared operand of the assertion is a method call
-    /// whose own receiver the inherent receiver authority binds to this owner
-    /// (`related_tests::assertion_compares_inherent_owner_call`). This is the
-    /// sink identity of a `&self` owner: the operand, not a call beside it.
-    pub(in crate::analysis) compared_method_owner_call:
-        &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
+    /// #17712: whether a compared operand of the assertion holds the value of
+    /// a call that resolves to this owner, read through the named record field
+    /// when the change sets one (`related_tests::assertion_carries_owner_value`).
+    /// This is a sink identity: the operand, not a call beside it.
+    pub(in crate::analysis) carries_owner_value:
+        &'a dyn Fn(&TestSummary, &OracleFact, super::related_tests::CarriedRead<'_>) -> bool,
     /// RIPR-SPEC-0040 builder override (#6613): whether the owner type's
     /// method `(type, setter, field)` plainly stores its argument in the
     /// field (`builder_override::setter_plainly_writes`). Only a verified
@@ -357,7 +357,7 @@ fn reveal_evidence_with_test_answers(
             effect_state_carried: &|_, _| EffectObservation::Possible,
             effect_observer_identity: &|_, _| false,
             value_observer_identity: identity,
-            compared_method_owner_call: &|_, _| false,
+            carries_owner_value: &|_, _, _| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
             successful_push_call: &|_, _| false,
@@ -426,7 +426,7 @@ fn reveal_evidence_with_exit(
             effect_state_carried: &|_, _| EffectObservation::Possible,
             effect_observer_identity: &|_, _| false,
             value_observer_identity: &|_, _| false,
-            compared_method_owner_call: &|_, _| false,
+            carries_owner_value: &|_, _, _| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
             successful_push_call: &|_, _| false,
@@ -515,7 +515,7 @@ fn reveal_evidence_proximity_reach_pinning(
             effect_state_carried: &|_, _| EffectObservation::Possible,
             effect_observer_identity: &|_, _| false,
             value_observer_identity: &|_, _| false,
-            compared_method_owner_call: &|_, _| false,
+            carries_owner_value: &|_, _, _| false,
             setter_writes_field: &|_, _, _| true,
             collection_argument_observed: &|_, _| false,
             successful_push_call: &|_, _| false,
@@ -5535,6 +5535,39 @@ fn analyze_related_assertions(
         // test has without the literal.
         let full_assertion_count = test.assertions.len();
         let related_before = related.len();
+        // The record fields the change sets, when it sets named ones.
+        let changed_record_fields: Vec<&str> = [constructed_field, record_field, predicate_field]
+            .into_iter()
+            .flatten()
+            .chain(named_literal_fields.iter().map(String::as_str))
+            .collect();
+        // #17712: whether the assertion's operand holds the value of a call
+        // that resolves to the owner on its own. A same-named import is passed
+        // on, since the call may still be the owner's through a re-export.
+        let changes_an_error = probe.family == ProbeFamily::ErrorPath
+            || contains_as_whole_word(&mask_comments_and_strings(&probe.expression), "Err");
+        let owner_call_is_settled = *reason == RelationReason::DirectOwnerCall
+            && !is_effect_family(&probe.family)
+            && !match_context.owner_shadowed
+            && !cross_package_defeats_owner;
+        let carries_owner_value = |assertion: &OracleFact| {
+            let read = |kept_field| {
+                (return_admission.carries_owner_value)(
+                    test,
+                    assertion,
+                    super::related_tests::CarriedRead {
+                        kept_field,
+                        import_is_open: import_defeats_owner,
+                        changes_an_error,
+                    },
+                )
+            };
+            owner_call_is_settled
+                && match changed_record_fields.as_slice() {
+                    [] => read(None),
+                    fields => fields.iter().any(|field| read(Some(field))),
+                }
+        };
         for assertion in assertions {
             let assertion_count = if literal_only > 0
                 && super::literal_assertion::reads_owner_result(
@@ -5738,6 +5771,31 @@ fn analyze_related_assertions(
                 owner_pinned,
                 owner_bound,
             );
+            // #17712: a token both sides of the edit share says nothing by
+            // itself, so only the edit's own tokens confirm a return value.
+            // An operand that holds the owner's value is no coincidence:
+            // there every token of the changed expression counts again.
+            let mut assertion_context = assertion_context;
+            if !has_token_match && matched && assertion_context.confirmation_tokens.is_some() {
+                let unnarrowed = RevealMatchContext {
+                    confirmation_tokens: None,
+                    ..assertion_context
+                };
+                if assertion_matches_probe_detail_with_literals(
+                    &unnarrowed,
+                    assertion,
+                    assertion_count,
+                    import_defeats_owner,
+                    cross_package_defeats_owner,
+                    owner_pinned,
+                    owner_bound,
+                )
+                .1 && carries_owner_value(assertion)
+                {
+                    assertion_context = unnarrowed;
+                    has_token_match = true;
+                }
+            }
             // #18943: name the refusal only when the shared token is what the
             // proximity-only test lost; an assertion that never named the
             // changed expression keeps the generic unconfirmed wording.
@@ -6605,18 +6663,6 @@ fn analyze_related_assertions(
                             .owner_callee
                             .is_some_and(|owner| bound_result_identity(test, assertion, owner)))
                     || record_field_identity
-                    // #17712: a `&self` owner is called on a receiver, which
-                    // the free-call reader above refuses by design. The
-                    // assertion's compared operand must itself be the call
-                    // and its receiver must resolve to the owner's type, so a
-                    // call on another receiver, a nested call and a name
-                    // match stay unresolved.
-                    || (*reason == RelationReason::DirectOwnerCall
-                        && !import_defeats_owner
-                        && !cross_package_defeats_owner
-                        && !match_context.owner_shadowed
-                        && constructed_field_sink_identity
-                        && (return_admission.compared_method_owner_call)(test, assertion))
                     // Composed with swarm's strict owner-result field read
                     // (#15274): `let q = owner(..); assert_eq!(q.total, 7)`
                     // reads the changed field on the owner's own result, the
@@ -6766,7 +6812,16 @@ fn analyze_related_assertions(
                             match_context.owner_callee,
                             return_admission.owner_is_free_function,
                         )
-                        && (return_admission.proximity_may_reach_owner)(test));
+                        && (return_admission.proximity_may_reach_owner)(test))
+                    // #17712: every shape the readers above do not list, when
+                    // the operand carries the value of a call that resolves
+                    // to the owner on its own. Asked last, and only where the
+                    // answer can decide the strongest oracle.
+                    || (observation_confirmed
+                        && !owner_value_masked
+                        && constructed_field_sink_identity
+                        && record_field_sink_identity
+                        && carries_owner_value(assertion));
                 // #14206: relative to this probe, an assertion that drops the
                 // owner call's value is no stronger than a smoke check.
                 if owner_value_masked && relative_strength.rank() > OracleStrength::Weak.rank() {

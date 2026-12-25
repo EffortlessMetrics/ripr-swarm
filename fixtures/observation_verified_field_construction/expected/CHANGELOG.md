@@ -725,3 +725,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — observation_verified_field_construction (61)
+
+Reason:
+RIPR-SPEC-0001: an assertion that holds the changed function's own value supplies the oracle identity again, as before the public history sync (#17712)
+
+Command:
+`cargo xtask goldens bless observation_verified_field_construction --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

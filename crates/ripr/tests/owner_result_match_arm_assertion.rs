@@ -133,17 +133,7 @@ fn arm_that_is_the_only_way_to_finish_is_credited() -> Result<(), String> {
     ] {
         // The last shape has a guard on a sibling, which is allowed; the arm
         // that holds the assertion itself has none.
-        // This composed tree's owner-return pin follows a direct owner call
-        // into the arm but not the bound local, so the local's rows stay weak
-        // (under-credit tracked in #17712; `exposed` without that
-        // requirement). They stay apart from the `reachable_unrevealed` rows
-        // of an arm the test may not take, below.
-        let want = if label == "owner call in the arm" {
-            ExposureClass::Exposed
-        } else {
-            ExposureClass::WeaklyExposed
-        };
-        assert_class(label, tail, want)?;
+        assert_class(label, tail, ExposureClass::Exposed)?;
     }
     Ok(())
 }

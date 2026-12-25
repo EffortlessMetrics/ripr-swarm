@@ -4569,6 +4569,16 @@ pub(super) fn operand_is_the_only_spelled_path_call(operand: &str, body: &str, n
         .all(|qualifier| qualifier.as_ref() == Some(spelled))
 }
 
+/// Whether the body names `name` only to call it, and only bare (`name(..)`).
+pub(super) fn every_call_is_bare(body: &str, name: &str) -> bool {
+    let sites = call_sites(body, name, true);
+    !sites.is_empty()
+        && sites.len() == mentions(body, name)
+        && sites.iter().all(|(qualifier, is_method)| {
+            !is_method && qualifier.as_ref().is_some_and(|path| path.is_empty())
+        })
+}
+
 /// The type each call of `name` in `body` is path-qualified to (#19631):
 /// the last segment of `T::name(..)` / `a::T::name(..)`, one per call site.
 /// `None` when any site is a bare call, a method call (`x.name(..)`), or a
@@ -4581,15 +4591,7 @@ pub(super) fn path_qualified_call_types(body: &str, name: &str) -> Option<Vec<St
     // Every mention must be such a call: a path not called in place
     // (`let f = Size::add;`, `.map(Size::add)`) or a nested `fn name` may
     // still run a same-named function.
-    let masked = mask_comments_and_strings(body);
-    let bare = name.strip_prefix("r#").unwrap_or(name);
-    let mentions = masked
-        .match_indices(bare)
-        .filter(|(start, _)| {
-            !ident_char_before(&masked, *start) && !ident_char_at(&masked, start + bare.len())
-        })
-        .count();
-    if mentions != sites.len() {
+    if mentions(body, name) != sites.len() {
         return None;
     }
     sites
@@ -4599,6 +4601,18 @@ pub(super) fn path_qualified_call_types(body: &str, name: &str) -> Option<Vec<St
             _ => None,
         })
         .collect()
+}
+
+/// How often `body` names `name` outside comments and strings.
+pub(super) fn mentions(body: &str, name: &str) -> usize {
+    let masked = mask_comments_and_strings(body);
+    let bare = name.strip_prefix("r#").unwrap_or(name);
+    masked
+        .match_indices(bare)
+        .filter(|(start, _)| {
+            !ident_char_before(&masked, *start) && !ident_char_at(&masked, start + bare.len())
+        })
+        .count()
 }
 
 /// [`call_sites`] with each site's byte offset of the name in `body`.

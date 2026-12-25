@@ -362,3 +362,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_returned_type_drop_wrapped_ok (29)
+
+Reason:
+RIPR-SPEC-0001: an assertion that holds the changed function's own value supplies the oracle identity again, as before the public history sync (#17712)
+
+Command:
+`cargo xtask goldens bless rust_returned_type_drop_wrapped_ok --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

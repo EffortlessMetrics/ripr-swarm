@@ -2,7 +2,7 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/enum_cast_clamp_separating_variant_exposed/input
 
-Summary: 1 changed behavior(s) checked: 0 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Summary: 1 changed behavior(s) checked: 1 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
 Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
   only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
   (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
@@ -13,7 +13,7 @@ Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a
 Analysis outcome: findings below (analysis complete; complete_with_findings)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
 
-WARNING ./src/lib.rs:35
+INFO ./src/lib.rs:35
   id: probe:src_lib.rs:return_value:275074d2
 
 Changed
@@ -28,29 +28,23 @@ Change type
   gap id (for scripts): gap:rust:src/lib.rs:impl LevelFilter::to_level:return_value:return_value:level_from_usize*self_as_usize_.min_4
 
 Static exposure
-  weakly_exposed (warning, confidence 0.92)
+  exposed (info, confidence 1.00)
 
 Evidence
   - reach yes: Related tests appear to reach to_level: filters_map_to_their_levels
   - infection yes: Reachable tests can plausibly activate this changed behavior
   - propagation yes: Complete propagation witness reaches returned value: Level::from_usize((*self as usize).min(4))
   - observation yes: A related test observes a value or effect near the changed behavior
-  - discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
+  - discriminator yes: Strong oracle found: exact value or pattern assertion
   - local flow reaches returned value: Level::from_usize((*self as usize).min(4)) (line 35)
-  - related test tests/level.rs:4 filters_map_to_their_levels uses strong exact value oracle: assert_eq!(Some(Level::Error), LevelFilter::Error.to_level()); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
-  - related test tests/level.rs:4 filters_map_to_their_levels uses strong exact value oracle: assert_eq!(None, LevelFilter::Off.to_level()); unconfirmed
-  - related test tests/level.rs:4 filters_map_to_their_levels uses strong exact value oracle: assert_eq!(Some(Level::Debug), LevelFilter::Trace.to_level()); unconfirmed
+  - related test tests/level.rs:4 filters_map_to_their_levels uses strong exact value oracle: assert_eq!(Some(Level::Error), LevelFilter::Error.to_level());
+  - related test tests/level.rs:4 filters_map_to_their_levels uses strong exact value oracle: assert_eq!(None, LevelFilter::Off.to_level());
+  - related test tests/level.rs:4 filters_map_to_their_levels uses strong exact value oracle: assert_eq!(Some(Level::Debug), LevelFilter::Trace.to_level());
   - source enum variant value Level::Error at line 5
   - source enum variant value LevelFilter::Error at line 5
   - source enum variant value LevelFilter::Off at line 6
   - source enum variant value Level::Debug at line 7
   - source enum variant value LevelFilter::Trace at line 7
-
-Weakness
-  - No strong discriminator was detected
-
-Next step
-  The related test `filters_map_to_their_levels` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/enum_cast_clamp_separating_variant_exposed/input --diff <cwd>/fixtures/enum_cast_clamp_separating_variant_exposed/diff.patch --mode fast probe:src_lib.rs:return_value:275074d2

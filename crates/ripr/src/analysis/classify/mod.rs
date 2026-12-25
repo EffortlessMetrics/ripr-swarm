@@ -317,7 +317,7 @@ pub(in crate::analysis) use refusal_miss::{
     split_assertion_not_credited_misses,
 };
 pub(in crate::analysis) use related_tests::{
-    DependencyEdgeContext, RelatedTestCandidateIndex, assertion_compares_inherent_owner_call,
+    DependencyEdgeContext, RelatedTestCandidateIndex, assertion_carries_owner_value,
     assertion_observes_named_add_result, assertion_pins_display_string, body_contains_owner_call,
     call_text_may_call_free_function, changes_only_string_literals, companion_scope_admits,
     declared_dependent_package_calls_owner, find_related_tests_with_candidate_index,

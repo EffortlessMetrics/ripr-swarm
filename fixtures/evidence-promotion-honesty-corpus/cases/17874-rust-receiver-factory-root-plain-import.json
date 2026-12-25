@@ -4,7 +4,7 @@
   "tier": "pure",
   "source_fixture": "fixtures/receiver_factory_root_plain_import",
   "vector": "plain_root_import_keeps_the_factory_return_type",
-  "control": "must_stay_weakly_exposed",
+  "control": "must_stay_exposed",
   "probe_family": "predicate",
   "assertions": [
     {
@@ -15,8 +15,11 @@
       "count": 1
     },
     {
+      "type": "must_promote"
+    },
+    {
       "type": "expected_class",
-      "class": "weakly_exposed"
+      "class": "exposed"
     }
   ]
 }

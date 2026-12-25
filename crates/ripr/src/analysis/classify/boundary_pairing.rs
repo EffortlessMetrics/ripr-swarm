@@ -2442,7 +2442,7 @@ fn pairing_plain_literal(pattern: &str) -> bool {
 /// helper body is the equality alone, optionally preceded by a single
 /// binding of a callback's result. Neither a discarded argument nor an
 /// oracle comparing two copies of the same value establishes a pairing.
-fn compared_helper_arguments<'arg>(
+pub(super) fn compared_helper_arguments<'arg>(
     helper: &FunctionSummary,
     oracle: &OracleFact,
     arguments: &'arg [String],

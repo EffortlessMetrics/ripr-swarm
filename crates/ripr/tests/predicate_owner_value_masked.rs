@@ -153,19 +153,9 @@ fn a_zero_scaled_method_call_does_not_observe_the_owner_value() -> Result<(), St
         "assert_eq!(m.discount(100) * 3, 273);",
     ] {
         let finding = method_predicate_finding(assertion)?;
-        // A `&self` method call stays weak on this composed tree for its
-        // identity gate alone (under-credit tracked in #17712; `exposed`
-        // without it), never for the masking the zero scale earns above.
         assert_eq!(
-            finding["classification"], "weakly_exposed",
+            finding["classification"], "exposed",
             "{assertion}: {finding}"
-        );
-        let summary = finding["ripr"]["discriminate"]["summary"]
-            .as_str()
-            .ok_or("missing discriminate summary")?;
-        assert!(
-            !summary.contains("discards or masks") && summary.contains("identity_unresolved"),
-            "{assertion}: {summary}"
         );
     }
     Ok(())

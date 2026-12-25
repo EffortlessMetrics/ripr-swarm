@@ -91,9 +91,6 @@ fn class_with(test: &str) -> Result<ExposureClass, String> {
     class_of(LIBRARY, DIFF, test, ProbeFamily::Predicate)
 }
 
-/// `s.send(100)` is a `&self` method call, which this composed tree's identity
-/// gate keeps at `weakly_exposed` once the receiver is typed (under-credit
-/// tracked in #17712; the typed rows in this file are `exposed` without it).
 #[test]
 fn a_factory_or_annotation_the_root_imports_plainly_types_the_receiver() -> Result<(), String> {
     for test in [
@@ -107,7 +104,7 @@ fn a_factory_or_annotation_the_root_imports_plainly_types_the_receiver() -> Resu
     ] {
         assert_eq!(
             class_with(test)?,
-            ExposureClass::WeaklyExposed,
+            ExposureClass::Exposed,
             "the receiver is the changed owner's type:\n{test}"
         );
     }
@@ -192,7 +189,7 @@ fn a_crate_alias_or_a_rename_the_test_build_drops_still_types_the_receiver() -> 
     ] {
         assert_eq!(
             class_with(test)?,
-            ExposureClass::WeaklyExposed,
+            ExposureClass::Exposed,
             "the receiver is the changed owner's type:\n{test}"
         );
     }
@@ -226,7 +223,7 @@ fn an_alias_inside_a_sibling_test_leaves_this_annotation_alone() -> Result<(), S
     let sibling_alias = "use chan::*;\n\n#[test]\nfn other() {\n    type Sender<T> = Receiver<T>;\n    let (_a, b) = channel::<u32>();\n    let r: Sender<u32> = b;\n    assert_eq!(r.send(100), Ok(()));\n}\n\n#[test]\nfn sends() {\n    let (s, _r): (Sender<u32>, Receiver<u32>) = channel();\n    assert_eq!(s.send(100), Err(101));\n}\n";
     assert_eq!(
         class_with(sibling_alias)?,
-        ExposureClass::WeaklyExposed,
+        ExposureClass::Exposed,
         "the sibling's alias cannot reach this annotation"
     );
     // Controls: the same alias in this test's own body, at the root, or in

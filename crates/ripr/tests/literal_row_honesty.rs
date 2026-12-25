@@ -876,10 +876,12 @@ fn residual_refusals() -> Vec<Case> {
 fn residual_controls() -> Vec<Case> {
     const BOTH: &[&str] = &["predicate", "return_value"];
     const PREDICATE: &[&str] = &["predicate"];
-    /// A row whose table comparison wraps the owner call in arithmetic. The
-    /// tests do tell the versions apart, but this composed tree's identity
-    /// gate takes only a direct owner operand, so both families stay weak
-    /// (under-credit tracked in #17712; the predicate is `exposed` without it).
+    /// A row whose table comparison wraps the owner call in arithmetic that
+    /// only folding shows to keep the two values apart (`.pow(1)`, a named
+    /// factor). The tests do tell the versions apart, but this composed
+    /// tree's identity reader takes no such operand, so both families stay
+    /// weak (under-credit tracked in #17712; swarm main reads the predicate
+    /// `exposed`).
     const UNDER_CREDITED: &[&str] = &[];
     let after_halt = |name: &'static str, items: &str, call: &str| {
         control(
@@ -968,14 +970,14 @@ fn residual_controls() -> Vec<Case> {
         control(
             "folded name plus the owner call",
             &OVER,
-            UNDER_CREDITED,
+            PREDICATE,
             "",
             "        for (q, e) in [(10, 1u32), (9, 0)] {\n            let a = over(q) as u32 * 0;\n            assert_eq!(a + over(q) as u32, e);\n        }",
         ),
         control(
             "folded name through lets plus the owner call",
             &OVER,
-            UNDER_CREDITED,
+            PREDICATE,
             "",
             "        for (q, e) in [(10, 1u32), (9, 0)] {\n            let a = over(q) as u32 * 0;\n            let b = a;\n            let c = b;\n            assert_eq!(c + over(q) as u32, e);\n        }",
         ),
@@ -1071,7 +1073,7 @@ fn residual_controls() -> Vec<Case> {
         control(
             "tainted name minus zero",
             &OVER,
-            UNDER_CREDITED,
+            PREDICATE,
             "",
             "        for (q, e) in [(10, 1u32), (9, 0)] {\n            let a = over(q) as u32;\n            assert_eq!(a - 0, e);\n        }",
         ),

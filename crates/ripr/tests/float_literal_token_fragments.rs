@@ -140,6 +140,8 @@ fn a_pin_of_a_returned_float_literal_stays_exposed() -> Result<(), String> {
         ("1.125", "1.375", "1.125"),
         ("2.125", "3.125", "3.125"),
         ("1.0", "1.5", "1.5"),
+        ("100.0", "100.5", "100.5 + 0.0"),
+        ("100.0", "100.5", "(0.0..100.5).end"),
         // The pin is compared by value, not by spelling.
         ("200.0", "100.5", "100.5f64"),
         ("200.0", "100.5", "100.5_f64"),
@@ -160,33 +162,20 @@ fn a_pin_of_a_returned_float_literal_stays_exposed() -> Result<(), String> {
     Ok(())
 }
 
-/// #17712 under-credit: these pins discriminate too, but the identity gate
-/// (#12010) does not read a computed expected operand as the owner's value.
-#[test]
-fn a_computed_pin_of_a_returned_float_literal_reads_weakly_exposed() -> Result<(), String> {
-    for pin in ["100.5 + 0.0", "(0.0..100.5).end"] {
-        let class = class_of("100.0", "100.5", pin)?;
-        if class != ExposureClass::WeaklyExposed {
-            return Err(format!("100.0 to 100.5, pin {pin}: reads {class:?}"));
-        }
-    }
-    Ok(())
-}
-
 /// An integer literal is still a token: its digits spell the value, also
 /// as a component of a dotted run (`"1.105.0"`), which is not a float.
 #[test]
 fn an_integer_return_keeps_its_token_reading() -> Result<(), String> {
-    integer_return_reads("105", ExposureClass::Exposed)?;
-    // #17712 under-credit: the rendered owner call is not identified as the
-    // compared value (#12010), though the pin discriminates.
-    integer_return_reads(
+    for pin in [
+        "105",
         "format!(\"1.{}.0\", limit(true)).as_str(), \"1.105.0\"",
-        ExposureClass::WeaklyExposed,
-    )
+    ] {
+        integer_return_reads_exposed(pin)?;
+    }
+    Ok(())
 }
 
-fn integer_return_reads(pin: &str, class: ExposureClass) -> Result<(), String> {
+fn integer_return_reads_exposed(pin: &str) -> Result<(), String> {
     let assertion = if pin.contains(',') {
         format!("assert_eq!({pin});")
     } else {
@@ -213,15 +202,15 @@ fn integer_return_reads(pin: &str, class: ExposureClass) -> Result<(), String> {
     );
     let repo = TempRepo::create(&after, &patch)?;
     let findings = repo.findings()?;
-    let read = findings.iter().any(|f| {
-        f.probe.family == ProbeFamily::ReturnValue && f.probe.location.line == 3 && f.class == class
+    let exposed = findings.iter().any(|f| {
+        f.probe.family == ProbeFamily::ReturnValue
+            && f.probe.location.line == 3
+            && f.class == ExposureClass::Exposed
     });
-    if read {
+    if exposed {
         Ok(())
     } else {
-        Err(format!(
-            "integer pin {pin} does not read {class:?}: {findings:?}"
-        ))
+        Err(format!("integer pin {pin} lost exposed: {findings:?}"))
     }
 }
 

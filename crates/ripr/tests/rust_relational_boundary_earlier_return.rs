@@ -430,11 +430,8 @@ fn a_guard_the_arguments_do_not_decide_keeps_the_reading() -> Result<(), String>
         QTY,
         &["assert_eq!(discount(10, 0), 3);"],
     )?;
-    // A receiver field is not read; this receiver passes the guard. The
-    // boundary row stays (nothing missing), but a `&self` method call reads
-    // weak on this composed tree (under-credit tracked in #17712; `exposed`
-    // without its identity gate).
-    assert_row_kept_under_credited(
+    // A receiver field is not read; this receiver passes the guard.
+    assert_exposed(
         SHOP,
         QTY,
         &[

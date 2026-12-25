@@ -437,3 +437,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_returned_error_drop_exit (35)
+
+Reason:
+RIPR-SPEC-0001: an assertion that holds the changed function's own value supplies the oracle identity again, as before the public history sync (#17712)
+
+Command:
+`cargo xtask goldens bless rust_returned_error_drop_exit --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

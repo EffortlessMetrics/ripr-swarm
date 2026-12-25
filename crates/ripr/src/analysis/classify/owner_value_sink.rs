@@ -59,6 +59,9 @@ pub(in crate::analysis) enum OwnerValueFlow {
 /// Let chains longer than this are not followed.
 const LET_DEPTH: usize = 4;
 
+/// The longest tuple the standard library compares.
+const TUPLE_EQUALITY_LIMIT: usize = 12;
+
 /// Methods that take a test-built container's payload out, so the result is
 /// the owner's value again.
 const UNWRAPPING_METHODS: &[&str] = &[
@@ -484,6 +487,7 @@ fn field_value_flow(
         assertion: (!credit).then_some(assertion),
         helper_ignores_argument,
         owner_aliases: OnceCell::new(),
+        carried: None,
     };
     let mut flow = OwnerValueFlow::Absent;
     for operand in &operands {
@@ -536,6 +540,7 @@ pub(in crate::analysis) fn owner_record_read_masked_anywhere(
         assertion: None,
         helper_ignores_argument: &|_| false,
         owner_aliases: OnceCell::new(),
+        carried: None,
     };
     // A sub-expression the operand's own reading never visits (a closure
     // argument, an `if` branch, a method argument of the owner's value:
@@ -640,6 +645,7 @@ pub(in crate::analysis) fn bool_field_assertion(
         assertion: None,
         helper_ignores_argument: &|_| false,
         owner_aliases: OnceCell::new(),
+        carried: None,
     };
     reader.inner(read.expr(), 0) == Sink::Record
 }
@@ -1044,6 +1050,350 @@ struct Reader<'a> {
     /// that never reads its argument ([`helper_ignores_its_argument`]).
     helper_ignores_argument: &'a dyn Fn(&str) -> bool,
     owner_aliases: OnceCell<BTreeSet<String>>,
+    /// #17712: the reading is a sink identity, so each owner call is resolved
+    /// on its own ([`CarriedValue`]).
+    carried: Option<&'a CarriedValue<'a>>,
+}
+
+/// #17712: one assertion read for sink identity (#12010): do the operands it
+/// compares hold the value of a call that is resolved to the changed owner?
+///
+/// The masking readings above may follow a name alone, because a relation
+/// already stands behind them. An identity cannot: a test that calls the owner
+/// beside an assertion on another function relates to the owner, and only the
+/// asserted operand says which call it reads. So every call of the owner's
+/// name goes through `resolves` in the scope it is written in, a name is
+/// followed to the `let` visible at its use, and anything this reader does
+/// not list carries nothing.
+pub(super) struct CarriedValue<'a> {
+    pub(super) test: &'a TestSummary,
+    pub(super) owner: &'a str,
+    /// The one field of the returned record the change sets, when known.
+    pub(super) kept_field: Option<&'a str>,
+    /// The assertion's macro call in the parsed test body, or the test's call
+    /// of the helper that asserts.
+    pub(super) anchor: &'a ra_ap_syntax::SyntaxNode,
+    /// Whether the owner's call resolves at a node: `(call, scope)`, where
+    /// `scope` anchors a call parsed out of macro tokens.
+    pub(super) resolves:
+        &'a dyn Fn(ra_ap_syntax::SyntaxNode, Option<&ra_ap_syntax::SyntaxNode>) -> bool,
+    /// Whether the test's file or the workspace may give a constructor or type
+    /// of this name another meaning (`fn Some(..)`, `use i16 as u8;`).
+    pub(super) rebinds: &'a dyn Fn(&str) -> bool,
+    /// Whether a bare one-argument call of this name runs a helper that hands
+    /// its argument on ([`helper_forwards_its_argument`]).
+    pub(super) helper_forwards: &'a dyn Fn(&str) -> bool,
+    /// Whether the edit changes an error the owner returns.
+    pub(super) changes_an_error: bool,
+    /// The method, `parse` or `into`, whose one call in the body runs the
+    /// owner without naming it.
+    pub(super) implicit: Option<&'static str>,
+    /// Where a name in the expression being read is looked up.
+    pub(super) scope: std::cell::RefCell<ra_ap_syntax::SyntaxNode>,
+    /// The expression being read, whose inner scopes are not followed.
+    pub(super) limit: std::cell::RefCell<Option<ra_ap_syntax::SyntaxNode>>,
+}
+
+/// How a test body binds a name at one use.
+enum VisibleBinding {
+    Let(ast::LetStmt),
+    /// `for name in [a, b]`.
+    LoopOver(ast::ForExpr, Vec<ast::Expr>),
+}
+
+impl CarriedValue<'_> {
+    /// Whether `operand`, one compared operand of the assertion, holds the
+    /// owner's value.
+    pub(super) fn reaches(&self, operand: &str) -> bool {
+        Reader {
+            test: self.test,
+            owner: self.owner,
+            kept_field: self.kept_field,
+            credit: true,
+            strict: false,
+            test_index: None,
+            assertion: None,
+            helper_ignores_argument: &|_| false,
+            owner_aliases: OnceCell::new(),
+            carried: Some(self),
+        }
+        .text_sink(operand, 0)
+        .reaches()
+    }
+
+    fn call_is_the_owner(&self, call: &ra_ap_syntax::SyntaxNode) -> bool {
+        if self.in_inner_scope(call) {
+            false
+        } else if self.in_body(call) {
+            (self.resolves)(call.clone(), None)
+        } else {
+            (self.resolves)(call.clone(), Some(&*self.scope.borrow()))
+        }
+    }
+
+    /// Whether `node` belongs to the parsed test body rather than to an
+    /// operand parsed on its own out of macro tokens.
+    fn in_body(&self, node: &ra_ap_syntax::SyntaxNode) -> bool {
+        node.ancestors().last() == self.anchor.ancestors().last()
+    }
+
+    /// Whether the expression being read opens a scope around `node`. A name
+    /// or a receiver there may be another value than at the assertion.
+    fn in_inner_scope(&self, node: &ra_ap_syntax::SyntaxNode) -> bool {
+        let (limit, scope) = (self.limit.borrow(), self.scope.borrow());
+        // The walk ends at the expression itself, or at the `let` or loop a
+        // followed name was bound by.
+        if limit.as_ref() == Some(node) {
+            return false;
+        }
+        for ancestor in node.ancestors().skip(1) {
+            if ancestor == *scope {
+                return false;
+            }
+            if opens_a_scope(&ancestor) {
+                return true;
+            }
+            if limit.as_ref() == Some(&ancestor) {
+                return false;
+            }
+        }
+        false
+    }
+
+    /// The binding a bare name reads, when it is plain, immutable, and
+    /// nothing in the body writes through it.
+    fn visible(&self, name: &str, use_site: &ra_ap_syntax::SyntaxNode) -> Option<VisibleBinding> {
+        if self.in_inner_scope(use_site) {
+            return None;
+        }
+        let anchor = if self.in_body(use_site) {
+            use_site.clone()
+        } else {
+            self.scope.borrow().clone()
+        };
+        let root = anchor.ancestors().last()?;
+        if assigns_through(&root, name) || borrows_mutably(&root, name) {
+            return None;
+        }
+        let binds = |node: &ra_ap_syntax::SyntaxNode| {
+            node.descendants()
+                .filter_map(ast::IdentPat::cast)
+                .any(|pattern| pattern.name().is_some_and(|bound| bound.text() == name))
+        };
+        let plain = |pattern: Option<ast::Pat>| {
+            matches!(pattern, Some(ast::Pat::IdentPat(pattern))
+                if pattern.mut_token().is_none()
+                    && pattern.ref_token().is_none()
+                    && pattern.pat().is_none())
+        };
+        for ancestor in anchor.ancestors().skip(1) {
+            if ast::Fn::can_cast(ancestor.kind()) || ast::ClosureExpr::can_cast(ancestor.kind()) {
+                return None;
+            }
+            if let Some(list) = ast::StmtList::cast(ancestor.clone()) {
+                let binding = list
+                    .statements()
+                    .filter_map(|statement| match statement {
+                        ast::Stmt::LetStmt(binding) => Some(binding),
+                        _ => None,
+                    })
+                    .filter(|binding| {
+                        binding.syntax().text_range().end() <= anchor.text_range().start()
+                            && binding.pat().is_some_and(|pattern| binds(pattern.syntax()))
+                    })
+                    .last();
+                if let Some(binding) = binding {
+                    let writes = binding.initializer().is_some_and(|value| {
+                        value
+                            .syntax()
+                            .descendants()
+                            .filter_map(ast::RefExpr::cast)
+                            .any(|borrow| borrow.mut_token().is_some())
+                    });
+                    return (plain(binding.pat()) && binding.let_else().is_none() && !writes)
+                        .then_some(VisibleBinding::Let(binding));
+                }
+                continue;
+            }
+            if let Some(repeated) = ast::ForExpr::cast(ancestor.clone()) {
+                if !repeated
+                    .pat()
+                    .is_some_and(|pattern| binds(pattern.syntax()))
+                {
+                    continue;
+                }
+                let mut sequence = repeated.iterable();
+                while let Some(ast::Expr::RefExpr(borrowed)) = sequence {
+                    sequence = borrowed.expr();
+                }
+                return match sequence {
+                    Some(ast::Expr::ArrayExpr(items))
+                        if plain(repeated.pat()) && items.semicolon_token().is_none() =>
+                    {
+                        Some(VisibleBinding::LoopOver(repeated, items.exprs().collect()))
+                    }
+                    _ => None,
+                };
+            }
+            let rebinds = match ast::Expr::cast(ancestor.clone()) {
+                Some(ast::Expr::IfExpr(branch)) => branch
+                    .condition()
+                    .is_some_and(|value| binds(value.syntax())),
+                Some(ast::Expr::WhileExpr(repeated)) => repeated
+                    .condition()
+                    .is_some_and(|value| binds(value.syntax())),
+                _ => ast::MatchArm::cast(ancestor)
+                    .and_then(|arm| arm.pat())
+                    .is_some_and(|pattern| binds(pattern.syntax())),
+            };
+            if rebinds {
+                return None;
+            }
+        }
+        None
+    }
+
+    /// Whether `expr` may read the same for two different owner values: a
+    /// branch on the value, a comparison (`owner(1) == 7` is false for both),
+    /// a denied pattern, a narrowing or renamed cast.
+    fn may_hide_the_value(&self, expr: &ast::Expr) -> bool {
+        match expr {
+            ast::Expr::IfExpr(_) | ast::Expr::MatchExpr(_) => true,
+            ast::Expr::BinExpr(binary) => matches!(binary.op_kind(), Some(ast::BinaryOp::CmpOp(_))),
+            ast::Expr::PrefixExpr(denied) => denied
+                .syntax()
+                .descendants()
+                .any(|node| ast::MacroExpr::can_cast(node.kind())),
+            ast::Expr::CastExpr(cast) => {
+                !cast_keeps_values_apart(cast)
+                    || cast
+                        .ty()
+                        .is_none_or(|ty| (self.rebinds)(ty.syntax().text().to_string().trim()))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether a call of another function hands its argument on: a tuple
+    /// constructor, a standard conversion, or the forwarding helper this
+    /// reader checks by itself. `Dummy::from(owner(1))` may ignore it.
+    fn call_keeps_its_argument(&self, callee: &ast::Path, name: &str) -> bool {
+        let qualifier = callee
+            .qualifier()
+            .map(|qualifier| qualifier.syntax().text().to_string());
+        let last = qualifier
+            .as_deref()
+            .and_then(|path| path.rsplit("::").next())
+            .map(str::trim);
+        if name.starts_with(|first: char| first.is_ascii_uppercase()) {
+            return !(self.rebinds)(name);
+        }
+        match (name, last) {
+            ("from", Some(target)) => {
+                VALUE_KEEPING_CONVERSIONS.contains(&target) && !(self.rebinds)(target)
+            }
+            ("new", Some(wrapper)) => {
+                WRAPPING_NEW_TYPES.contains(&wrapper) && !(self.rebinds)(wrapper)
+            }
+            ("black_box", Some("hint")) | ("identity", Some("convert")) => true,
+            (_, None) => (self.helper_forwards)(name),
+            _ => false,
+        }
+    }
+
+    /// Whether `call` is the implicit site, a method spelled `name`.
+    fn is_implicit_method(&self, name: &str, call: &ra_ap_syntax::SyntaxNode) -> bool {
+        self.implicit == Some(name) && !self.in_inner_scope(call)
+    }
+}
+
+/// Types whose `from` keeps two values of its argument apart.
+const VALUE_KEEPING_CONVERSIONS: &[&str] = &[
+    "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f32",
+    "f64", "String", "Some", "Box", "Rc", "Arc", "Vec", "PathBuf",
+];
+
+/// Methods whose result keeps two different owner values apart.
+const VALUE_KEEPING_METHODS: &[&str] = &[
+    "clone",
+    "cloned",
+    "copied",
+    "to_owned",
+    "to_string",
+    "to_vec",
+    "as_ref",
+    "as_str",
+    "as_slice",
+    "as_deref",
+    "as_bytes",
+    "into",
+    "borrow",
+    "deref",
+    "unwrap",
+    "expect",
+    "unwrap_err",
+    "expect_err",
+    "iter",
+    "into_iter",
+    "collect",
+];
+
+/// Whether a placeholder of the format string `text` has a precision or takes
+/// a number from another argument. Text that is no plain literal may.
+fn format_may_drop_an_argument(text: &str) -> bool {
+    let text = text.trim();
+    !(text.starts_with('"') && text.ends_with('"'))
+        || text
+            .split('{')
+            .skip(1)
+            .filter_map(|rest| rest.split('}').next())
+            .any(|placeholder| placeholder.contains(['.', '$', '*']))
+}
+
+/// Whether a `matches!` pattern takes one value: `true`, `false` and
+/// capitalized paths only, with no wildcard, binding, range, alternative or
+/// guard. A number is left to the reader that compares it with the owner's
+/// result at that call.
+fn names_one_value(pattern: &str) -> bool {
+    let masked = mask_comments_and_strings(pattern);
+    !masked.contains("..")
+        && !masked.contains(['|', '{'])
+        && masked
+            .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .filter(|word| !word.is_empty())
+            .all(|word| matches!(word, "true" | "false") || word.starts_with(char::is_uppercase))
+}
+
+/// Whether `node` is an expression in which a name may be bound again.
+fn opens_a_scope(node: &ra_ap_syntax::SyntaxNode) -> bool {
+    let binds = |pattern: Option<ast::Pat>| {
+        pattern.is_some_and(|pattern| {
+            pattern
+                .syntax()
+                .descendants()
+                .any(|node| ast::IdentPat::can_cast(node.kind()))
+        })
+    };
+    let tests_a_let = |condition: Option<ast::Expr>| {
+        condition.is_some_and(|condition| {
+            condition
+                .syntax()
+                .descendants()
+                .any(|node| ast::LetExpr::can_cast(node.kind()))
+        })
+    };
+    if let Some(arm) = ast::MatchArm::cast(node.clone()) {
+        return binds(arm.pat());
+    }
+    match ast::Expr::cast(node.clone()) {
+        Some(ast::Expr::ClosureExpr(_) | ast::Expr::ForExpr(_)) => true,
+        Some(ast::Expr::IfExpr(branch)) => tests_a_let(branch.condition()),
+        Some(ast::Expr::WhileExpr(repeated)) => tests_a_let(repeated.condition()),
+        Some(ast::Expr::BlockExpr(block)) => block
+            .stmt_list()
+            .is_some_and(|list| list.statements().next().is_some()),
+        _ => false,
+    }
 }
 
 impl Reader<'_> {
@@ -1191,6 +1541,12 @@ impl Reader<'_> {
 
     /// A container built from `parts`.
     fn container(&self, parts: impl IntoIterator<Item = Sink>) -> Sink {
+        let parts = parts.into_iter().collect::<Vec<_>>();
+        if self.carried.is_some()
+            && (parts.len() > TUPLE_EQUALITY_LIMIT || parts.contains(&Sink::Masked))
+        {
+            return Sink::Masked;
+        }
         match self.any_value(parts) {
             Sink::Value => Sink::Payload,
             other => other,
@@ -1204,6 +1560,11 @@ impl Reader<'_> {
     }
 
     fn sink(&self, expr: &ast::Expr, depth: usize) -> Sink {
+        if let Some(carried) = self.carried
+            && carried.may_hide_the_value(expr)
+        {
+            return Sink::Masked;
+        }
         match expr {
             ast::Expr::ParenExpr(inner) => self.inner(inner.expr(), depth),
             ast::Expr::PrefixExpr(inner) => self.inner(inner.expr(), depth),
@@ -1249,7 +1610,7 @@ impl Reader<'_> {
                 let position = self.inner(index.index(), depth);
                 if self.strict && (base == Sink::Masked || position == Sink::Masked) {
                     Sink::Masked
-                } else if base == Sink::Value || position.reaches() {
+                } else if base == Sink::Value || self.carried.is_none() && position.reaches() {
                     Sink::Value
                 } else {
                     // An element of a test-built array is not followed.
@@ -1303,7 +1664,15 @@ impl Reader<'_> {
     /// not followed.
     fn text_sink(&self, text: &str, depth: usize) -> Sink {
         match parse_expression(text) {
-            Some(parsed) => self.sink(&parsed, depth),
+            Some(parsed) => {
+                let Some(carried) = self.carried else {
+                    return self.sink(&parsed, depth);
+                };
+                let outer = carried.limit.replace(Some(parsed.syntax().clone()));
+                let sink = self.sink(&parsed, depth);
+                carried.limit.replace(outer);
+                sink
+            }
             None if self.mentions(text) => Sink::Masked,
             None => Sink::Absent,
         }
@@ -1338,6 +1707,26 @@ impl Reader<'_> {
             // Without a literal identity, either side of OR may decide it.
             if logic == LogicOp::Or {
                 return self.unfollowed(expr.syntax());
+            }
+        }
+        if self.carried.is_some() {
+            let reach = |side: &Option<ast::Expr>| self.inner(side.clone(), depth).reaches();
+            match op {
+                Some(BinaryOp::ArithOp(arith))
+                    if !(match arith {
+                        ast::ArithOp::Add | ast::ArithOp::Sub | ast::ArithOp::BitXor => {
+                            reach(&lhs) != reach(&rhs)
+                        }
+                        ast::ArithOp::Mul => {
+                            rhs.as_ref().is_some_and(nonzero_integer_literal)
+                                || lhs.as_ref().is_some_and(nonzero_integer_literal)
+                        }
+                        _ => false,
+                    }) =>
+                {
+                    return self.unfollowed(expr.syntax());
+                }
+                _ => {}
             }
         }
         match op {
@@ -1399,6 +1788,15 @@ impl Reader<'_> {
         else {
             return self.unfollowed(expr.syntax());
         };
+        if let Some(carried) = self.carried
+            && name.trim_start_matches("r#") == self.owner.trim_start_matches("r#")
+        {
+            return if carried.call_is_the_owner(expr.syntax()) {
+                self.owner_value()
+            } else {
+                Sink::Absent
+            };
+        }
         if name == self.owner {
             let qualified_or_generic = callee.qualifier().is_some()
                 || callee
@@ -1454,6 +1852,11 @@ impl Reader<'_> {
             // may return a mutable handle or ignore the owner argument.
             return Sink::Masked;
         }
+        if let Some(carried) = self.carried
+            && !carried.call_keeps_its_argument(&callee, &name)
+        {
+            return Sink::Masked;
+        }
         // `Some(x)`, `Ok(x)`, `Wrapper(x)`: a variant or tuple-struct payload.
         if name.starts_with(|first: char| first.is_ascii_uppercase()) {
             return self.container(parts);
@@ -1490,6 +1893,14 @@ impl Reader<'_> {
         {
             return Sink::Masked;
         }
+        if let Some(carried) = self.carried
+            && arguments.len() == 1
+            && callee.qualifier().is_none()
+            && !self.body_may_bind(bare)
+            && (carried.helper_forwards)(bare)
+        {
+            return self.any_value(parts);
+        }
         // A function may ignore an argument when it has another input to
         // answer from (`first(true, over(10))`). A one-argument call is read
         // as forwarding; so are the conversion spellings. A credit reading
@@ -1505,6 +1916,21 @@ impl Reader<'_> {
         let Some(name) = call.name_ref().map(|name| name.text().to_string()) else {
             return self.unfollowed(expr.syntax());
         };
+        if let Some(carried) = self.carried
+            && name.trim_start_matches("r#") == self.owner.trim_start_matches("r#")
+        {
+            return if carried.call_is_the_owner(expr.syntax()) {
+                self.owner_value()
+            } else {
+                Sink::Absent
+            };
+        }
+        if self
+            .carried
+            .is_some_and(|carried| carried.is_implicit_method(&name, expr.syntax()))
+        {
+            return self.owner_value();
+        }
         if name == self.owner {
             if self.credit {
                 return Sink::Absent;
@@ -1512,6 +1938,20 @@ impl Reader<'_> {
             return self.owner_value();
         }
         let receiver = self.inner(call.receiver(), depth);
+        if self.carried.is_some()
+            && !VALUE_KEEPING_METHODS.contains(&name.as_str())
+            && !(name == "unwrap_or" && receiver == Sink::Payload)
+        {
+            return Sink::Masked;
+        }
+        // `run(false).expect_err("..")` fails on both versions of
+        // `if cancelled { return Err(..) }`: the reader of changed errors
+        // asks whether the call enters the guard, and this one does not.
+        if self.carried.is_some_and(|carried| carried.changes_an_error)
+            && matches!(name.as_str(), "unwrap_err" | "expect_err")
+        {
+            return Sink::Masked;
+        }
         if self.follows_repo_initializer(depth) {
             let argument_names_owner = call.arg_list().is_some_and(|list| {
                 list.args()
@@ -1629,7 +2069,9 @@ impl Reader<'_> {
 
     fn macro_call(&self, invocation: &ast::MacroExpr, expr: &ast::Expr, depth: usize) -> Sink {
         let unfollowed = self.unfollowed(expr.syntax());
-        if unfollowed == Sink::Absent {
+        // A carried value may stand in the macro under a local's name, which
+        // only reading its arguments tells.
+        if unfollowed == Sink::Absent && self.carried.is_none() {
             return Sink::Absent;
         }
         let Some(call) = invocation.macro_call() else {
@@ -1643,9 +2085,27 @@ impl Reader<'_> {
         let Some(items) = macro_arguments(&call) else {
             return unfollowed;
         };
+        // The arguments are read on their own, so a scope around the macro
+        // would be lost.
+        if self
+            .carried
+            .is_some_and(|carried| carried.in_inner_scope(expr.syntax()))
+        {
+            return Sink::Masked;
+        }
         let read = |item: &String| self.text_sink(item, depth);
         let sink = match name.as_deref() {
             // `matches!(scrutinee, pattern)`.
+            // A pattern that takes many values may take both versions'.
+            Some("matches")
+                if self.carried.is_some()
+                    && (depth > 0
+                        || !items.get(1..).is_some_and(
+                            |pattern| matches!(pattern, [one] if names_one_value(one)),
+                        )) =>
+            {
+                Sink::Masked
+            }
             Some("matches") => match items.first().map(read) {
                 // #14562: a pattern over the record observes the changed
                 // field only when it names it.
@@ -1678,6 +2138,16 @@ impl Reader<'_> {
                 }
             }
             // Every argument is formatted into the result.
+            // A precision or width taken from an argument may drop it
+            // (`{:.*}`), and a fixed precision may drop digits.
+            Some("format")
+                if self.carried.is_some()
+                    && items
+                        .first()
+                        .is_none_or(|text| format_may_drop_an_argument(text)) =>
+            {
+                Sink::Masked
+            }
             Some("format") => self.any_value(items.iter().map(read)),
             Some("dbg") => match items.as_slice() {
                 [item] => read(item),
@@ -1913,6 +2383,33 @@ impl Reader<'_> {
         else {
             return Sink::Absent;
         };
+        if let Some(carried) = self.carried {
+            if depth >= LET_DEPTH {
+                return Sink::Absent;
+            }
+            let (scope, values) = match carried.visible(&name, path.syntax()) {
+                Some(VisibleBinding::Let(binding)) => (
+                    binding.syntax().clone(),
+                    binding.initializer().into_iter().collect(),
+                ),
+                // Every element is asserted, so one that holds the value is
+                // enough.
+                Some(VisibleBinding::LoopOver(repeated, items)) => {
+                    (repeated.syntax().clone(), items)
+                }
+                None => return Sink::Absent,
+            };
+            let outer = carried.scope.replace(scope);
+            let limit = carried.limit.replace(None);
+            let sink = values
+                .iter()
+                .map(|value| self.sink(value, depth + 1))
+                .find(|sink| sink.reaches())
+                .unwrap_or(Sink::Absent);
+            carried.scope.replace(outer);
+            carried.limit.replace(limit);
+            return sink;
+        }
         let lets = self
             .test
             .let_bindings
@@ -2060,6 +2557,120 @@ impl Reader<'_> {
             }
         }
         initial
+    }
+}
+
+/// Whether a function, an alias, a rename or a binding in the file takes `name`,
+/// or a type takes a lowercase or standard one.
+pub(super) fn file_rebinds(root: &ra_ap_syntax::SyntaxNode, name: &str) -> bool {
+    let standard = VALUE_KEEPING_CONVERSIONS.contains(&name) || matches!(name, "Ok" | "Err");
+    root.descendants()
+        .filter_map(ast::Name::cast)
+        .filter(|bound| bound.text().trim_start_matches("r#") == name)
+        .any(|bound| {
+            standard
+                || bound.syntax().parent().is_some_and(|parent| {
+                    ast::Fn::can_cast(parent.kind())
+                        || ast::Rename::can_cast(parent.kind())
+                        || ast::TypeAlias::can_cast(parent.kind())
+                        || ast::IdentPat::can_cast(parent.kind())
+                })
+        })
+}
+
+/// Whether a cast keeps the values of a small integer or `bool` apart: to an
+/// integer or float type, never to a pointer or an alias.
+fn cast_keeps_values_apart(cast: &ast::CastExpr) -> bool {
+    cast.ty().is_some_and(|ty| {
+        matches!(
+            ty.syntax().text().to_string().as_str(),
+            "u32" | "u64" | "u128" | "usize" | "i32" | "i64" | "i128" | "isize" | "f64"
+        )
+    })
+}
+
+fn nonzero_integer_literal(expr: &ast::Expr) -> bool {
+    matches!(expr, ast::Expr::Literal(literal)
+        if matches!(literal.kind(), ast::LiteralKind::IntNumber(number)
+            if number.value().is_ok_and(|value| value != 0)))
+}
+
+/// #17712: whether `source`, the test's file, declares exactly one `fn name`,
+/// beside `test` and with one plainly named parameter, whose whole body is that
+/// parameter, possibly behind `!`, `-`, a borrow, `.clone()` or parentheses.
+/// Such a helper returns a different value for a different argument, so an
+/// owner call passed to it still reaches the comparison.
+pub(super) fn helper_forwards_its_argument(source: &str, name: &str, test: &str) -> bool {
+    let Some(parse) = parse_clean_source_file_memoized(source) else {
+        return false;
+    };
+    let tree = parse.tree();
+    let mut declared = tree
+        .syntax()
+        .descendants()
+        .filter_map(ast::Name::cast)
+        .filter(|bound| bound.text().trim_start_matches("r#") == name)
+        .map(|bound| bound.syntax().parent().and_then(ast::Fn::cast));
+    let (Some(Some(function)), None) = (declared.next(), declared.next()) else {
+        return false;
+    };
+    // A module item beside the test: from any other module the bare name may
+    // be bound to something else.
+    let beside_the_test = function.syntax().parent().is_some_and(|items| {
+        (ast::ItemList::can_cast(items.kind()) || items.parent().is_none())
+            && items.children().filter_map(ast::Fn::cast).any(|other| {
+                other
+                    .name()
+                    .is_some_and(|name| name.text().trim_start_matches("r#") == test)
+            })
+    });
+    let compiled = function
+        .syntax()
+        .ancestors()
+        .filter_map(ast::AnyHasAttrs::cast)
+        .flat_map(|item| item.attrs().collect::<Vec<_>>())
+        .all(|attr| attr.syntax().text().to_string().replace(' ', "") == "#[cfg(test)]");
+    if !beside_the_test
+        || !compiled
+        || crate::analysis::syntax::use_rebinds_crate_name(tree.syntax(), name)
+    {
+        return false;
+    }
+    let Some(parameters) = function.param_list() else {
+        return false;
+    };
+    let mut parameters = parameters.params();
+    let (Some(parameter), None) = (parameters.next(), parameters.next()) else {
+        return false;
+    };
+    let Some(ast::Pat::IdentPat(pattern)) = parameter.pat() else {
+        return false;
+    };
+    let Some(parameter) = pattern.name().map(|name| name.text().to_string()) else {
+        return false;
+    };
+    let Some(body) = function.body().and_then(|body| body.stmt_list()) else {
+        return false;
+    };
+    if body.statements().next().is_some() {
+        return false;
+    }
+    let mut value = body.tail_expr();
+    loop {
+        value = match value {
+            Some(ast::Expr::ParenExpr(inner)) => inner.expr(),
+            Some(ast::Expr::PrefixExpr(inner)) => inner.expr(),
+            Some(ast::Expr::RefExpr(inner)) if inner.mut_token().is_none() => inner.expr(),
+            Some(ast::Expr::MethodCallExpr(call))
+                if call.name_ref().is_some_and(|name| name.text() == "clone") =>
+            {
+                call.receiver()
+            }
+            Some(ast::Expr::PathExpr(path)) => {
+                break path.syntax().text().to_string() == parameter;
+            }
+            _ => break false,
+        };
     }
 }
 

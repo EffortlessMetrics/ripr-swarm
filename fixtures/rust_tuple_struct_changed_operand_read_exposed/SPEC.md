@@ -24,13 +24,8 @@ The return-value finding keeps `exposed`. The assertion reads the operand the
 diff changed, so the unchanged-operand reading does not withhold its credit.
 
 ```expected-classes
-probe:src_lib.rs:return_value:78d07e6a -> weakly_exposed
+probe:src_lib.rs:return_value:78d07e6a -> exposed
 ```
-
-History-sync join (#17712): the joined tree carries the public
-observation rule, which leaves the positional read unconfirmed
-(`observation_unverified`). The block records the joined reading; the
-intended reading above is restored by #17712.
 
 ## Must Not
 

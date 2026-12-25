@@ -16,6 +16,11 @@
 //! does not list could define one, or when a standard library trait has a
 //! method of that name. Each of those keeps the name-only relation. Nothing here refuses a relation another rule grants.
 
+use ra_ap_syntax::{
+    AstNode,
+    ast::{self, HasAttrs, HasGenericArgs, HasGenericParams, HasName},
+};
+
 use super::{
     FunctionContainer, FunctionSummary, RustIndex, TestSummary, compact_impl_type_name,
     impl_trait_name_from_path, inherent_receiver_call_resolves_with,
@@ -31,6 +36,52 @@ pub(super) fn typed_receiver_runs_trait_impl(
     impl_type: &str,
     index: &RustIndex,
     trust_unplaced_standard_root: bool,
+) -> bool {
+    method_call_on_type_may_run_trait_impl(test, owner, impl_type, index)
+        && inherent_receiver_call_resolves_with(
+            test,
+            owner.name.as_str(),
+            impl_type,
+            Some(index),
+            Some(owner),
+            trust_unplaced_standard_root,
+            None,
+        )
+        && no_other_method_takes_the_call(owner, impl_type, index)
+}
+
+/// #17712: every check of [`typed_receiver_runs_trait_impl`] but the receiver:
+/// once a call's receiver is known to be an `impl_type`, the call runs
+/// `owner`.
+pub(super) fn method_call_on_type_runs_trait_impl(
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    impl_type: &str,
+    index: &RustIndex,
+) -> bool {
+    method_call_on_type_may_run_trait_impl(test, owner, impl_type, index)
+        && no_other_method_takes_the_call(owner, impl_type, index)
+}
+
+fn no_other_method_takes_the_call(
+    owner: &FunctionSummary,
+    impl_type: &str,
+    index: &RustIndex,
+) -> bool {
+    matches!(&owner.item.container, FunctionContainer::TraitImpl { trait_path, .. }
+    if !another_method_may_take_the_call(
+        owner,
+        impl_trait_name_from_path(trait_path),
+        impl_type,
+        index,
+    ))
+}
+
+fn method_call_on_type_may_run_trait_impl(
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    impl_type: &str,
+    index: &RustIndex,
 ) -> bool {
     let FunctionContainer::TraitImpl {
         trait_path,
@@ -78,15 +129,116 @@ pub(super) fn typed_receiver_runs_trait_impl(
     {
         return false;
     }
-    inherent_receiver_call_resolves_with(
-        test,
-        owner.name.as_str(),
-        impl_type,
-        Some(index),
-        Some(owner),
-        trust_unplaced_standard_root,
-        None,
-    ) && !another_method_may_take_the_call(owner, owner_trait, impl_type, index)
+    true
+}
+
+/// #17712: the types on which a method call of `owner`'s name runs `owner`, a
+/// trait default: each has one plain `impl Trait for Type` in the workspace
+/// that does not define the method, and nothing else of the name on it.
+///
+/// Empty when any part is unread for every type: a generic trait or a second
+/// trait of the name, a standard trait's method name, or an impl that a macro
+/// or a blanket header may add.
+pub(super) fn types_keeping_the_default(
+    owner: &FunctionSummary,
+    trait_name: &str,
+    index: &RustIndex,
+) -> Vec<String> {
+    let name = owner.name.strip_prefix("r#").unwrap_or(&owner.name);
+    let trait_name = impl_trait_name_from_path(trait_name);
+    if !owner.item.has_body
+        || a_standard_trait_names_the_method(name)
+        || super::super::implicit_call::workspace_trait_is_generic(trait_name, index)
+        || super::super::implicit_call::workspace_renames_type(trait_name, index)
+    {
+        return Vec::new();
+    }
+    let mut declared_traits = 0usize;
+    let mut kept: Vec<Option<String>> = Vec::new();
+    for (path, facts) in index.files().iter() {
+        if !facts.data().source.contains(trait_name) {
+            continue;
+        }
+        let Some(tree) = index
+            .source_syntax
+            .get(index, path)
+            .and_then(|snapshot| snapshot.tree())
+        else {
+            return Vec::new();
+        };
+        for node in tree.syntax().descendants() {
+            if let Some(declaration) = ast::Trait::cast(node.clone()) {
+                declared_traits += usize::from(
+                    declaration
+                        .name()
+                        .is_some_and(|declared| declared.text() == trait_name),
+                );
+            }
+            let Some(item) = ast::Impl::cast(node) else {
+                continue;
+            };
+            let Some(ast::Type::PathType(implemented)) = item.trait_() else {
+                continue;
+            };
+            let implemented = implemented.syntax().text().to_string();
+            if impl_trait_name_from_path(&implemented) != trait_name {
+                continue;
+            }
+            // `impl<T> Shape for T` may be the impl of any type.
+            if item.generic_param_list().is_some() {
+                return Vec::new();
+            }
+            let plain = item.attrs().next().is_none();
+            let overrides = item.assoc_item_list().is_some_and(|items| {
+                items.assoc_items().any(|item| match item {
+                    ast::AssocItem::Fn(function) => function
+                        .name()
+                        .is_some_and(|bound| bound.text().trim_start_matches("r#") == name),
+                    ast::AssocItem::MacroCall(_) => true,
+                    _ => false,
+                })
+            });
+            if !plain || overrides {
+                continue;
+            }
+            kept.push(match item.self_ty() {
+                Some(ast::Type::PathType(ty)) => ty
+                    .path()
+                    .filter(|path| {
+                        path.segment()
+                            .is_some_and(|last| last.generic_arg_list().is_none())
+                    })
+                    .and_then(|path| path.segment())
+                    .and_then(|last| last.name_ref())
+                    .map(|last| last.text().to_string()),
+                _ => None,
+            });
+        }
+    }
+    if declared_traits != 1 {
+        return Vec::new();
+    }
+    kept.into_iter()
+        .flatten()
+        .filter(|ty| {
+            super::super::owner_pin::workspace_type_name_count(ty, index) == 1
+                && !super::super::implicit_call::workspace_renames_type(ty, index)
+                && !the_type_derefs(ty, index)
+                && !index.functions().iter().any(|function| {
+                    function.id != owner.id
+                        && function.name.strip_prefix("r#").unwrap_or(&function.name) == name
+                        && match &function.item.container {
+                            FunctionContainer::Free | FunctionContainer::Local => false,
+                            FunctionContainer::Unknown => true,
+                            FunctionContainer::Inherent { self_ty }
+                            | FunctionContainer::TraitImpl { self_ty, .. } => {
+                                on_the_same_type(self_ty, ty, index)
+                            }
+                            FunctionContainer::Trait { .. } => function.item.has_body,
+                        }
+                })
+        })
+        .collect()
 }
 
 /// A self type written as a path (`Chain<T, U>`, `crate::Limit`). A
