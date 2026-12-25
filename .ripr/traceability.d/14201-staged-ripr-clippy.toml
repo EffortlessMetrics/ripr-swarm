@@ -18,6 +18,8 @@ tests = [
   "xtask/src/staged_clippy_tests.rs::the_pass_file_list_is_the_fresh_dependency_file_less_skipped_gates",
   "xtask/src/staged_clippy_tests.rs::a_finding_stays_when_the_other_pass_flags_an_enclosing_item",
   "xtask/src/staged_clippy_tests.rs::a_gate_is_read_in_one_form_only",
+  "xtask/src/staged_clippy_tests.rs::macro_made_code_counts_only_for_passes_that_hold_the_call",
+  "xtask/src/staged_clippy_tests.rs::a_file_has_one_name_however_its_path_is_spelled",
   "xtask/src/precommit_v2.rs::tests::staged_ripr_clippy_judges_lib_test_passes_together",
 ]
 code = [

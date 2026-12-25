@@ -382,9 +382,14 @@ declared inside a function or constant body. So a pass shows nothing about a
 place, and the finding stays, when the pass flags an item whose source extent
 (read from the file's syntax tree) encloses the place, an item the finding's
 own diagnostic marks beside it, or an item an `impl` header beside it names;
-an extent that cannot be read counts as enclosing. Each flagged place of a
-diagnostic is judged on its own, and the part of its range that no pass shows
-in use fails the run; an unused item is never dropped.
+an extent that cannot be read counts as enclosing. A finding on an item
+declared inside a function, constant or closure body always stays: such an
+item can be used only there, and rustc is silent about it under an unused
+owner. Code a macro made counts only for the passes that hold the files of
+the macro calls that made it. File names are compared with `.` and `..`
+resolved, because a `#[path]` keeps its spelling in diagnostics and
+dependency files. Each flagged place of a diagnostic is judged on its own,
+and the part of its range that no pass shows in use fails the run.
 
 Which files a pass held is the unit's dependency file, written after a mark
 file made when the pass started (in `debug/deps`, or
@@ -417,8 +422,13 @@ test, a binary or library without unit tests, no integration test, a target
 of two kinds), when fewer than two groups exist, for a plan that widens to
 workspace Clippy, and for every other package. Hosted lint is unchanged.
 
-Not covered: a lint that fires only when test files of two different groups
-are in one unit. Hosted qualification lints the whole unit.
+The set-aside rule rests on how rustc reports the three lints; three reviews
+each corrected it, so it is a local shift-left check and not the authority.
+Hosted qualification lints the whole unit and decides. Known not covered: a
+lint or error that fires only when test files of two different groups are in
+one unit, such as an `#[expect]` of a usage lint that every pass fulfils and
+the whole unit does not; and one ungated file mounted both below a gated
+module and elsewhere.
 
 ## Decisions
 

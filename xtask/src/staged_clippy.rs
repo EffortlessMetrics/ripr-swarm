@@ -21,13 +21,21 @@
 //! so such a finding is set aside only when another pass that compiled the
 //! file shows the place in use: it stays silent about it and flags nothing
 //! that holds it (rustc reports an unused item once and says nothing about
-//! its fields, variants, trait items or nested items). A truly unused item is therefore
-//! never dropped; a finding this rule cannot settle fails the run. Any other
-//! failure of any pass fails the run, as does anything this module cannot
-//! read with certainty, including a pass whose compiler was stopped early.
+//! its fields, variants, trait items or nested items). A finding on an item
+//! declared inside a body always stays, and code a macro made counts only
+//! for passes that hold the macro call. A finding this rule cannot settle
+//! fails the run. Any other failure of any pass fails the run, as does
+//! anything this module cannot read with certainty, including a pass whose
+//! compiler was stopped early.
 //!
-//! Not covered: a lint that needs test files of two groups in one unit to
-//! fire at all. Hosted qualification lints the whole unit and still owns it.
+//! The rule rests on how rustc reports the three lints, which three reviews
+//! each corrected. It is a local shift-left check, not the authority: hosted
+//! qualification lints the whole unit and decides. Known not covered:
+//!
+//! - a lint or error that needs test files of two groups in one unit to
+//!   fire at all, such as an `#[expect]` of a usage lint that each pass
+//!   fulfils and the whole unit does not;
+//! - one ungated file mounted both below a gated module and elsewhere.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -263,6 +271,9 @@ struct UsageFinding {
     /// struct of a flagged field, the enum of a variant, the `impl` header of
     /// a method. They name the item whose own finding would hide this one.
     context: Vec<(Range, String)>,
+    /// The files of the macro calls that made the flagged code, when it comes
+    /// from a macro. A pass that does not hold them never made the code.
+    call_sites: Vec<String>,
     rendered: String,
 }
 
@@ -281,9 +292,42 @@ impl PassFindings {
     }
 }
 
+/// A source file name with `.` and `..` resolved, so one file has one name
+/// however a `#[path]` spells it. rustc keeps the spelling in diagnostics
+/// and dependency files alike.
+fn normal_name(name: &str) -> String {
+    let name = name.replace('\\', "/");
+    let mut parts: Vec<&str> = Vec::new();
+    for part in name.split('/') {
+        match part {
+            "." => {}
+            ".." if parts
+                .last()
+                .is_some_and(|last| !last.is_empty() && *last != "..") =>
+            {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    parts.join("/")
+}
+
+/// The files of the macro calls a span was expanded from, outermost last.
+fn call_site_files(span: &Value) -> Option<Vec<String>> {
+    let mut files = Vec::new();
+    let mut expansion = &span["expansion"];
+    while !expansion.is_null() {
+        let call = &expansion["span"];
+        files.push(normal_name(call["file_name"].as_str()?));
+        expansion = &call["expansion"];
+    }
+    Some(files)
+}
+
 fn span_range(span: &Value) -> Option<Range> {
     Some(Range {
-        file: span["file_name"].as_str()?.replace('\\', "/"),
+        file: normal_name(span["file_name"].as_str()?),
         start: span["byte_start"].as_u64()?,
         end: span["byte_end"].as_u64()?,
     })
@@ -395,7 +439,7 @@ pub(crate) fn pass_findings(output: &str) -> Result<PassFindings, String> {
         let places = spans
             .iter()
             .filter(|span| span["is_primary"] == true)
-            .map(|span| span_range(span).map(|range| (range, span_text(span))))
+            .map(|span| Some((span_range(span)?, span_text(span), call_site_files(span)?)))
             .collect::<Option<Vec<_>>>()
             .unwrap_or_default();
         let context = spans
@@ -405,12 +449,13 @@ pub(crate) fn pass_findings(output: &str) -> Result<PassFindings, String> {
             .collect::<Vec<_>>();
         match lint {
             Some(lint) if USAGE_LINTS.contains(&lint) && !places.is_empty() => {
-                for (range, name) in places {
+                for (range, name, call_sites) in places {
                     findings.usage.push(UsageFinding {
                         lint: lint.to_string(),
                         range,
                         name,
                         context: context.clone(),
+                        call_sites,
                         rendered: rendered.clone(),
                     });
                 }
@@ -471,6 +516,22 @@ fn item_extent(tree: &ra_ap_syntax::SyntaxNode, start: u64) -> Option<(u64, u64)
     ))
 }
 
+/// Whether the item that owns the name at `start` is declared inside a
+/// function, constant or closure body. `None` when the place cannot be found.
+fn declared_in_body(tree: &ra_ap_syntax::SyntaxNode, start: u64) -> Option<bool> {
+    let offset = TextSize::from(u32::try_from(start).ok()?);
+    if offset > tree.text_range().end() {
+        return None;
+    }
+    let token = tree.token_at_offset(offset).right_biased()?;
+    Some(token.parent_ancestors().any(|node| {
+        matches!(
+            node.kind(),
+            SyntaxKind::BLOCK_EXPR | SyntaxKind::STMT_LIST | SyntaxKind::CLOSURE_EXPR
+        )
+    }))
+}
+
 /// Parsed source files, read once each through the caller's reader.
 struct Sources<'a> {
     read: &'a dyn Fn(&str) -> Option<String>,
@@ -478,13 +539,26 @@ struct Sources<'a> {
 }
 
 impl Sources<'_> {
+    fn tree(&mut self, file: &str) -> Option<&ra_ap_syntax::SyntaxNode> {
+        let read = self.read;
+        self.trees
+            .entry(file.to_string())
+            .or_insert_with(|| {
+                read(file).map(|text| SourceFile::parse(&text, Edition::CURRENT).syntax_node())
+            })
+            .as_ref()
+    }
+
     /// The extent of the item a finding names, `None` when unknown.
     fn extent(&mut self, range: &Range) -> Option<(u64, u64)> {
-        let read = self.read;
-        let tree = self.trees.entry(range.file.clone()).or_insert_with(|| {
-            read(&range.file).map(|text| SourceFile::parse(&text, Edition::CURRENT).syntax_node())
-        });
-        item_extent(tree.as_ref()?, range.start)
+        item_extent(self.tree(&range.file)?, range.start)
+    }
+
+    /// Whether a finding's item is declared inside a body; unknown counts.
+    fn in_body(&mut self, range: &Range) -> bool {
+        self.tree(&range.file)
+            .and_then(|tree| declared_in_body(tree, range.start))
+            .unwrap_or(true)
     }
 }
 
@@ -540,12 +614,20 @@ pub(crate) fn failing_findings(
         failing.extend(findings.hard.iter().cloned());
         for finding in &findings.usage {
             let file = &finding.range.file;
+            // A pass made the flagged code only when it holds the file and,
+            // for code a macro made, the files of the calls that made it.
             let compiles = |pass: &Pass| {
-                pass.compiled
-                    .as_ref()
-                    .is_some_and(|files| files.contains(file))
+                pass.compiled.as_ref().is_some_and(|files| {
+                    files.contains(file)
+                        && finding.call_sites.iter().all(|site| files.contains(site))
+                })
             };
-            if !lists_known || !compiles(pass) {
+            // An item declared inside a body can be named only there, and
+            // rustc stays silent about it wherever the body's owner is
+            // unused or is a trait method of an unused type. A pass that
+            // flags it has a live owner, so the whole unit flags it too.
+            let local = finding.lint == "dead_code" && sources.in_body(&finding.range);
+            if !lists_known || !compiles(pass) || local {
                 failing.insert(finding.rendered.clone());
                 continue;
             }
@@ -614,14 +696,14 @@ pub(crate) fn dep_info_sources(text: &str) -> BTreeSet<String> {
             }
             ' ' => {
                 if !current.is_empty() {
-                    files.insert(std::mem::take(&mut current).replace('\\', "/"));
+                    files.insert(normal_name(&std::mem::take(&mut current)));
                 }
             }
             other => current.push(other),
         }
     }
     if !current.is_empty() {
-        files.insert(current.replace('\\', "/"));
+        files.insert(normal_name(&current));
     }
     files
 }

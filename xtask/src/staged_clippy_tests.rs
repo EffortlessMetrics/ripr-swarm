@@ -383,12 +383,26 @@ fn a_finding_stays_when_the_other_pass_flags_an_enclosing_item() -> Result<(), S
         );
     }
     // An item beside it holds nothing: the place is in use in that pass.
-    for (flagged, beside) in [(inner(), later()), (later(), helper()), (second(), first())] {
+    for (flagged, beside) in [(later(), helper()), (second(), first())] {
         let passes = [
             pass(failed(&[flagged])?, &[SHARED]),
             pass(failed(&[beside])?, &[SHARED]),
         ];
         assert_eq!(failing_findings(&passes), Vec::<String>::new());
+    }
+    // An item declared inside a body stays whatever the other pass says:
+    // rustc is silent about it under an unused owner and under a trait
+    // method of an unused type, which marks nothing this rule could read.
+    for other in [Some(later()), None] {
+        let silent = match other {
+            Some(line) => failed(&[line])?,
+            None => None,
+        };
+        let passes = [pass(failed(&[inner()])?, &[SHARED]), pass(silent, &[SHARED])];
+        assert!(
+            failing_findings(&passes).contains(&"error: `inner` is never used".to_string()),
+            "{passes:?}"
+        );
     }
     // A file that cannot be read settles nothing: both findings stay.
     let passes = [
@@ -396,6 +410,60 @@ fn a_finding_stays_when_the_other_pass_flags_an_enclosing_item() -> Result<(), S
         pass(failed(&[helper()])?, &[SHARED]),
     ];
     assert_eq!(super::failing_findings(&passes, &|_| None).len(), 2);
+    Ok(())
+}
+
+/// Code a macro made exists only in the passes that hold the macro call.
+#[test]
+fn macro_made_code_counts_only_for_passes_that_hold_the_call() -> Result<(), String> {
+    let (start, end) = place("fn later", "later");
+    let made = |call_file: &str| {
+        serde_json::json!({
+            "reason": "compiler-message",
+            "message": {
+                "level": "error", "message": "function `later` is never used",
+                "code": { "code": "dead_code" }, "rendered": "error: made by a macro",
+                "spans": [{
+                    "file_name": SHARED, "byte_start": start, "byte_end": end, "is_primary": true,
+                    "expansion": { "span": {
+                        "file_name": call_file, "byte_start": 1, "byte_end": 2, "expansion": null,
+                    } },
+                }],
+            },
+        })
+        .to_string()
+    };
+    // The call is in a gated file only the first pass holds: the second
+    // pass never made the function, so its silence shows nothing.
+    let gated_call = [
+        pass(failed(&[made(GATED)])?, &[SHARED, GATED]),
+        pass(None, &[SHARED]),
+    ];
+    assert_eq!(failing_findings(&gated_call), ["error: made by a macro"]);
+    // Both passes hold the call: the silent one uses what the macro made.
+    let shared_call = [
+        pass(failed(&[made(SHARED)])?, &[SHARED]),
+        pass(None, &[SHARED]),
+    ];
+    assert_eq!(failing_findings(&shared_call), Vec::<String>::new());
+    Ok(())
+}
+
+/// A `#[path]` with `..` keeps its spelling in diagnostics and dependency
+/// files; the gate map names the file plainly.
+#[test]
+fn a_file_has_one_name_however_its_path_is_spelled() -> Result<(), String> {
+    let spelled = "crates/ripr/src/lsp/tests/sub/../open.rs";
+    assert_eq!(super::normal_name(spelled), GATED);
+    assert_eq!(super::normal_name("crates\\ripr/./src/lib.rs"), "crates/ripr/src/lib.rs");
+    assert_eq!(super::normal_name("../outside/x.rs"), "../outside/x.rs");
+    assert_eq!(super::normal_name("/abs/a/../b.rs"), "/abs/b.rs");
+    let sources = dep_info_sources(&format!("out.rmeta: crates/ripr/src/lib.rs {spelled}\n"));
+    assert!(sources.contains(GATED), "{sources:?}");
+    let read = failed(&[error_line(Some("unused_imports"), spelled, 5, 9, "unused")])?;
+    // Only the first pass holds the gated file: its finding stays.
+    let passes = [pass(read, &[SHARED, GATED]), pass(None, &[SHARED])];
+    assert_eq!(failing_findings(&passes).len(), 1);
     Ok(())
 }
 
