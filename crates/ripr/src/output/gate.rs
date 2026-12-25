@@ -398,6 +398,15 @@ pub(crate) fn build_gate_decision_report(
         // review's stop is deliberately not carried over.
         warnings.extend(budget_stopped_scope_warning(scope));
     }
+    // #20346: the guidance says outside `analysis_scope` that it left changed
+    // preview-language files out. Carried verbatim, so zero candidates from
+    // such a document never reads as `pass`. No candidate changes and nothing
+    // blocks because of it.
+    warnings.extend(
+        preview_unlisted_warnings(&pr_guidance)
+            .into_iter()
+            .map(str::to_string),
+    );
     let policy = GatePolicy {
         mode: input.mode,
         threshold: DEFAULT_THRESHOLD.to_string(),
@@ -1707,6 +1716,27 @@ fn budget_stopped_scope_warning(scope: &Value) -> Option<String> {
                  regenerate the gate input, then rerun"
             .to_string(),
     })
+}
+
+/// True for the review-comments warning that says changed preview-language
+/// files were not projected. The producer owns the token and opens its message
+/// with it, followed by `:`.
+pub(crate) fn is_preview_unlisted_warning(message: &str) -> bool {
+    message
+        .strip_prefix(crate::output::review_comments::digest::PREVIEW_NOT_PROJECTED)
+        .is_some_and(|rest| rest.starts_with(':'))
+}
+
+/// The guidance document's preview-language warnings, in producer order.
+fn preview_unlisted_warnings(pr_guidance: &Value) -> Vec<&str> {
+    pr_guidance
+        .get("warnings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|warning| warning["message"].as_str().or_else(|| warning.as_str()))
+        .filter(|message| is_preview_unlisted_warning(message))
+        .collect()
 }
 
 fn top_level_status(
