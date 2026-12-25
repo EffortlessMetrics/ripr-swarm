@@ -747,10 +747,13 @@ fn push_gap_verify_and_receipt(lines: &mut Vec<String>, data: &Value) {
         .and_then(Value::as_array)
         .map(|items| items.iter().take(5).collect::<Vec<_>>())
         .unwrap_or_default();
+    let regeneration_withheld =
+        value_at(data, &["regeneration_commands_withheld"]).and_then(Value::as_bool) == Some(true);
     let receipt = value_at(data, &["receipt"]);
     if verify_commands.is_empty()
         && regeneration_commands.is_empty()
         && regeneration_specs.is_empty()
+        && !regeneration_withheld
         && receipt.is_none()
     {
         return;
@@ -772,6 +775,12 @@ fn push_gap_verify_and_receipt(lines: &mut Vec<String>, data: &Value) {
     }
     for command in regeneration_commands {
         lines.push(format!("- regenerate: {}", code_span(command)));
+    }
+    if regeneration_withheld {
+        lines.push(
+            "- regenerate: not shown: the recorded command cannot be bound to this workspace root"
+                .to_string(),
+        );
     }
     if let Some(path) = receipt
         .and_then(|receipt| value_at(receipt, &["path"]))
