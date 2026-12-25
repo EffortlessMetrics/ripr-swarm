@@ -100,7 +100,7 @@ pub(super) fn read_json_surface(
     } else {
         format!("{label} artifact is not present.")
     };
-    let text = match std::fs::read_to_string(&full_path) {
+    let text = match crate::bounded_input::read_regular_input(&full_path) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return ArtifactRead {
