@@ -871,6 +871,11 @@ pub(super) struct PythonTestRebinding {
     /// module-scope `match`), so any imported name may have been replaced.
     #[serde(default)]
     pub(super) unenumerable_bindings: bool,
+    /// The module's own `NAME = TestClient(app)` clients that nothing in the
+    /// module replaces and no fixture that runs in this test can patch
+    /// (#20397). Empty until read, which identifies no application.
+    #[serde(default)]
+    pub(super) module_route_clients: Arc<Vec<super::route_client::ModuleRouteClient>>,
 }
 
 impl PythonTestRebinding {
@@ -956,6 +961,7 @@ pub(super) fn python_test_rebinding(
         helpers_wired: false,
         rewritten_names: Arc::default(),
         unenumerable_bindings: false,
+        module_route_clients: Arc::default(),
     }
 }
 

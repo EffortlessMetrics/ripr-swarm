@@ -1104,3 +1104,207 @@ fn a_client_fixture_another_decorator_or_fixture_can_change_is_unidentified() ->
     );
     Ok(())
 }
+
+const IDENTIFIED: Option<PythonRelationKind> = Some(PythonRelationKind::ApiClientRouteCall);
+
+const MODULE_HEAD: &str = "from fastapi.testclient import TestClient\nfrom app.a import app\n";
+
+/// A test module that runs `setup` at module level and then requests `/items`
+/// through `client`.
+fn module_client(setup: &str) -> String {
+    format!(
+        "{MODULE_HEAD}{setup}\n\ndef test_items():\n    response = client.get(\"/items\")\n    assert response.json() == []\n"
+    )
+}
+
+/// The relation of `tests/test_items.py`, with an optional conftest, to the
+/// `items` owner of `app/a.py`.
+fn module_relation(test: &str, conftest: &str) -> Result<Option<PythonRelationKind>, String> {
+    fixture_relation_for(conftest, test)
+}
+
+#[test]
+fn a_module_level_client_identifies_the_application() -> Result<(), String> {
+    for setup in [
+        "client = TestClient(app)",
+        "client = TestClient(app=app)",
+        "client = TestClient(app, base_url=\"http://x\")",
+        "client: TestClient = TestClient(app)",
+        "client = TestClient(app)\nadmin = TestClient(app)",
+        "app.dependency_overrides[len] = len\nclient = TestClient(app)",
+    ] {
+        assert_eq!(
+            module_relation(&module_client(setup), "")?,
+            IDENTIFIED,
+            "{setup}"
+        );
+    }
+    for test in [
+        module_client("api = TestClient(app)").replace("client.get", "api.get"),
+        module_client("client = TestClient(app)").replace("fastapi.", "starlette."),
+        module_client("client = TestClient(application)")
+            .replace("import app\n", "import app as application\n"),
+        module_client("client = AsyncClient(app=app, base_url=\"http://x\")").replace(
+            "from fastapi.testclient import TestClient",
+            "from httpx import AsyncClient",
+        ),
+    ] {
+        assert_eq!(module_relation(&test, "")?, IDENTIFIED, "{test}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_replaceable_module_level_client_stays_unidentified() -> Result<(), String> {
+    for setup in [
+        // Second binding, in every form.
+        "client = TestClient(app)\nclient = TestClient(app)",
+        "client = TestClient(app)\nclient = Fake()",
+        "client = TestClient(app)\nclient += other",
+        "client = TestClient(app)\nif (client := Fake()):\n    pass",
+        "client = TestClient(app)\ndel client",
+        "client = TestClient(app)\nif flag:\n    client = Fake()",
+        "if flag:\n    client = TestClient(app)",
+        "try:\n    client = TestClient(app)\nexcept Exception:\n    client = None",
+        "client = TestClient(app)\nfor client in fakes:\n    pass",
+        "client = TestClient(app)\nwith opened() as client:\n    pass",
+        "client = TestClient(app)\nfrom fakes import client",
+        "client = TestClient(app)\ndef client():\n    pass",
+        "client = TestClient(app)\ndef swap():\n    global client\n    client = Fake()",
+        "client = TestClient(app)\nclass Holder:\n    client = Fake()",
+        // Writes through the client, or handing it away.
+        "client = TestClient(app)\nclient.app = other",
+        "client = TestClient(app)\nclient.get = fake",
+        "client = TestClient(app)\npatch_it(client)",
+        "client = TestClient(app)\nalias = client\nalias.app = other",
+        "client = TestClient(app)\nholder.client = fake",
+        "client = TestClient(app)\nsetattr(client, \"app\", other)",
+        "from unittest import mock\nclient = TestClient(app)\nmock.patch(\"tests.test_items.client\").start()",
+        "client = TestClient(app)\nvars()[\"client\"] = Fake()",
+        "from fakes import *\nclient = TestClient(app)",
+        // Another application, or one the module replaces.
+        "from app.b import other_app\nclient = TestClient(other_app)",
+        "from app.b import other_app\napp = other_app\nclient = TestClient(app)",
+        "from app.b import other_app\nspare = 1,\napp = other_app\nclient = TestClient(app)",
+        "app = build()\nclient = TestClient(app)",
+        "client = TestClient(app)\nmonkeypatch_setup(\"tests.test_items.client\")\nexec(source)",
+        "from app.b import app\nclient = TestClient(app)",
+        "client = TestClient(app)\napp.router.routes.clear()",
+        "client = TestClient(app)\napp.mount(\"/\", other)",
+        "client = TestClient(app)\nrewire(app)",
+        "import app.a as main\nmain.app = other\nclient = TestClient(app)",
+        // A client class that is not the library's.
+        "class TestClient:\n    pass\nclient = TestClient(app)",
+        "TestClient = Fake\nclient = TestClient(app)",
+        "client = TestClient(app)\nTestClient.get = fake",
+        // The context-manager form is not read.
+        "with TestClient(app) as client:\n    pass",
+    ] {
+        assert_ne!(
+            module_relation(&module_client(setup), "")?,
+            IDENTIFIED,
+            "{setup}"
+        );
+    }
+    let local = module_client("client = TestClient(app)").replace(
+        "from fastapi.testclient import TestClient",
+        "from fakes import TestClient",
+    );
+    assert_ne!(module_relation(&local, "")?, IDENTIFIED, "foreign class");
+    Ok(())
+}
+
+#[test]
+fn a_test_that_shadows_the_module_client_stays_unidentified() -> Result<(), String> {
+    let base = module_client("client = TestClient(app)");
+    for test in [
+        base.replace("def test_items():\n", "def test_items():\n    client = Fake()\n"),
+        base.replace("def test_items():", "def test_items(client):"),
+        base.replace(
+            "def test_items():\n",
+            "def test_items(monkeypatch):\n    monkeypatch.setattr(\"tests.test_items.client\", Fake())\n",
+        ),
+        base.replace("def test_items():\n", "def test_items():\n    from fakes import client\n"),
+        // A client imported from another module is not read there.
+        base.replace("client = TestClient(app)", "from tests.helpers import client"),
+    ] {
+        assert_ne!(module_relation(&test, "")?, IDENTIFIED, "{test}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_fixture_that_can_patch_the_module_client_withholds_it() -> Result<(), String> {
+    let test = module_client("client = TestClient(app)");
+    for conftest in [
+        "import pytest\n\n@pytest.fixture(autouse=True)\ndef swap():\n    client.app = None\n",
+        "import pytest\nfrom app.a import app\n\n@pytest.fixture(autouse=True)\ndef override():\n    app.dependency_overrides[len] = len\n",
+        "pytest_plugins = [\"plugins\"]\n",
+    ] {
+        assert_ne!(module_relation(&test, conftest)?, IDENTIFIED, "{conftest}");
+    }
+    let requested = test.replace("def test_items():", "def test_items(patched):");
+    let conftest = "import pytest\nfrom app.a import app\n\n@pytest.fixture\ndef patched():\n    app.router.routes.clear()\n";
+    assert_ne!(module_relation(&requested, conftest)?, IDENTIFIED);
+    // A fixture that only sends requests changes neither.
+    let login = "import pytest\n\n@pytest.fixture(autouse=True)\ndef login():\n    client.post(\"/login\")\n";
+    assert_eq!(module_relation(&test, login)?, IDENTIFIED);
+    Ok(())
+}
+
+#[test]
+fn a_module_level_client_does_not_widen_the_path_or_verb() -> Result<(), String> {
+    let base = module_client("client = TestClient(app)");
+    for test in [
+        base.replace("/items", "/outside"),
+        base.replace(".get(", ".post("),
+    ] {
+        assert_eq!(module_relation(&test, "")?, None, "{test}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_fixture_body_does_not_borrow_the_test_modules_client() -> Result<(), String> {
+    // `client` in the conftest is not the test module's global.
+    let conftest = "import pytest\nfrom app.a import app\nfrom fakes import client\n\n@pytest.fixture\ndef payload():\n    return client.get(\"/items\").json()\n";
+    let test = format!(
+        "{MODULE_HEAD}client = TestClient(app)\n\ndef test_items(payload):\n    assert payload == []\n"
+    );
+    assert_ne!(
+        module_relation(&test, conftest)?,
+        Some(PythonRelationKind::FixtureOwnerCall)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_foreign_write_onto_the_test_module_withholds_its_client() -> Result<(), String> {
+    let test = module_client("client = TestClient(app)");
+    let (owners, mut tests) =
+        super::fixtures_tests::workspace(&[("app/a.py", OWN_APP), ("tests/test_items.py", &test)]);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.name == "items")
+        .ok_or_else(|| "expected items owner".to_string())?;
+    let relation = |tests: &[PythonTest]| {
+        related_test_candidates(owner, tests)
+            .first()
+            .map(|candidate| candidate.relation)
+    };
+    assert_eq!(relation(&tests), IDENTIFIED);
+    for written in ["client", "app"] {
+        let mut rewritten = tests.clone();
+        for test in &mut rewritten {
+            test.constant_rebinding.foreign_attributes =
+                std::sync::Arc::new(vec![written.to_string()]);
+        }
+        assert_ne!(relation(&rewritten), IDENTIFIED, "{written}");
+    }
+    // A test body with its own nested scope still reads the module client.
+    for test in &mut tests {
+        test.constant_rebinding.opaque = true;
+    }
+    assert_eq!(relation(&tests), IDENTIFIED);
+    Ok(())
+}

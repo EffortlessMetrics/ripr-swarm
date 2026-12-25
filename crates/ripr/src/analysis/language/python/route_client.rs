@@ -5,6 +5,8 @@
 //! its one-line form. A name counts as a client alias only when exactly one
 //! statement in the body binds it.
 
+use rustpython_parser::ast::{Expr, Ranged, Stmt};
+
 use super::related_tests::is_python_identifier_char;
 use super::{PythonFixtureDef, PythonTest};
 
@@ -679,7 +681,13 @@ pub(super) fn test_client_receivers(test: &PythonTest) -> Vec<String> {
     } else {
         &[]
     };
-    client_receivers(&test.body_text, defs)
+    let mut receivers = client_receivers(&test.body_text, defs);
+    for client in test.constant_rebinding.module_route_clients.iter() {
+        if !receivers.contains(&client.name) {
+            receivers.push(client.name.clone());
+        }
+    }
+    receivers
 }
 
 /// A request client's receiver names in a test body: the conventional
@@ -859,7 +867,7 @@ pub(super) fn client_root(body_text: &str, receiver: &str) -> String {
 /// workspace fact may tie to the module-level application the factory
 /// returns (#14144). Anything else (a dotted or subscripted application, a
 /// call with arguments, a chained call) is not read.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum ClientApplication {
     /// `TestClient(app)`.
     Name(String),
@@ -1030,6 +1038,215 @@ fn exit_statement(line: &str) -> &str {
         })
         .min()
         .map_or(line, |at| &line[at..])
+}
+
+/// A module-level `NAME = TestClient(APP)` that nothing in its module can
+/// replace (#20397).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(super) struct ModuleRouteClient {
+    pub(super) name: String,
+    pub(super) application: ClientApplication,
+}
+
+/// The module-level route clients of one test module. A client counts only
+/// when `TestClient` (or `httpx.AsyncClient`) and the application are each
+/// never rebound (the class is a `from` import), and the client
+/// name is bound by the one top-level construction. The client class may not
+/// be spelled with an attribute. Every other spelling of
+/// the client name in the file must be the receiver of a request call, so a
+/// reassignment, `global` write, `del`, attribute write, parameter, local
+/// shadow, argument or alias refuses it. Every other spelling of the
+/// application must be a client construction's argument or a
+/// `dependency_overrides` access, which cannot replace a route handler.
+/// Writers this does not see (`setattr`, `patch`, a star import) make the
+/// test's bindings opaque, which the reader in `related_tests.rs` refuses.
+pub(super) fn module_route_clients(source: &str, statements: &[Stmt]) -> Vec<ModuleRouteClient> {
+    if !source.contains("TestClient") && !source.contains("AsyncClient") {
+        return Vec::new();
+    }
+    let rebound = super::module_constants::module_rebound_names(source, statements);
+    if rebound.iter().any(|name| name == "*") {
+        return Vec::new();
+    }
+    let stable = |name: &str| !rebound.iter().any(|other| other == name);
+    let mut imported: Vec<(&str, &str, &str)> = Vec::new();
+    // Imports and constructions, blanked out of the text the spellings are
+    // read from.
+    let mut accounted: Vec<(usize, usize)> = Vec::new();
+    let mut found: Vec<ModuleRouteClient> = Vec::new();
+    let mut classes: Vec<String> = Vec::new();
+    for statement in statements {
+        let range = statement.range();
+        let span = (usize::from(range.start()), usize::from(range.end()));
+        match statement {
+            Stmt::ImportFrom(import) => {
+                let module = import.module.as_ref().map_or("", |module| module.as_str());
+                for alias in &import.names {
+                    let bound = alias.asname.as_ref().unwrap_or(&alias.name);
+                    imported.push((bound.as_str(), module, alias.name.as_str()));
+                }
+                accounted.push(span);
+            }
+            Stmt::Assign(_) | Stmt::AnnAssign(_) => {
+                let (target, value) = match statement {
+                    Stmt::Assign(assign) => match assign.targets.as_slice() {
+                        [target] => (target, assign.value.as_ref()),
+                        _ => continue,
+                    },
+                    Stmt::AnnAssign(assign) => match assign.value.as_deref() {
+                        Some(value) => (assign.target.as_ref(), value),
+                        None => continue,
+                    },
+                    _ => continue,
+                };
+                let (Expr::Name(target), Expr::Call(call)) = (target, value) else {
+                    continue;
+                };
+                let Expr::Name(class) = call.func.as_ref() else {
+                    continue;
+                };
+                let library = imported.iter().any(|&(bound, module, symbol)| {
+                    bound == class.id.as_str()
+                        && bound == symbol
+                        && match symbol {
+                            "TestClient" => {
+                                matches!(module, "fastapi.testclient" | "starlette.testclient")
+                            }
+                            "AsyncClient" => module == "httpx",
+                            _ => false,
+                        }
+                });
+                if !library || !stable(class.id.as_str()) || !stable(target.id.as_str()) {
+                    continue;
+                }
+                let call_range = call.range();
+                let Some(application) = source
+                    .get(usize::from(call_range.start())..usize::from(call_range.end()))
+                    .and_then(client_construction)
+                    .and_then(application_argument)
+                    .and_then(client_application)
+                else {
+                    continue;
+                };
+                accounted.push(span);
+                classes.push(class.id.to_string());
+                found.push(ModuleRouteClient {
+                    name: target.id.to_string(),
+                    application,
+                });
+            }
+            _ => {}
+        }
+    }
+    if found.is_empty() {
+        return found;
+    }
+    let rest: String = source
+        .char_indices()
+        .map(|(at, ch)| {
+            let blank = ch != '\n' && accounted.iter().any(|&(from, to)| from <= at && at < to);
+            if blank { ' ' } else { ch }
+        })
+        .collect();
+    let rest = blank_strings_and_comments(&rest);
+    // `TestClient.get = fake` would answer for every client of the class.
+    if classes.iter().any(|class| {
+        word_offsets(&rest, class).any(|at| {
+            rest.get(at + class.len()..)
+                .is_some_and(|after| after.trim_start().starts_with('.'))
+        })
+    }) {
+        return Vec::new();
+    }
+    found.retain(|client| {
+        // `only_hands_over` reads spellings; a rebinding that looks like a
+        // keyword (after a trailing comma) is refused by the binding count.
+        stable(client.application.spelled_name())
+            && only_requests_through(&rest, &client.name)
+            && only_hands_over(&rest, client.application.spelled_name())
+    });
+    found
+}
+
+/// The byte offsets where `text` (strings already blanked) spells `word` as a
+/// whole identifier.
+fn word_offsets<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {
+    text.match_indices(word)
+        .map(|(at, _)| at)
+        .filter(move |&at| {
+            !text
+                .get(..at)
+                .and_then(|before| before.chars().next_back())
+                .is_some_and(is_python_identifier_char)
+                && !text
+                    .get(at + word.len()..)
+                    .and_then(|after| after.chars().next())
+                    .is_some_and(is_python_identifier_char)
+        })
+}
+
+/// Whether every spelling of `name` is `name.<request method>(`.
+fn only_requests_through(text: &str, name: &str) -> bool {
+    word_offsets(text, name).all(|at| {
+        let attribute = text
+            .get(..at)
+            .is_some_and(|before| before.trim_end().ends_with('.'));
+        let request = text
+            .get(at + name.len()..)
+            .and_then(|after| after.trim_start().strip_prefix('.'))
+            .is_some_and(|after| {
+                let after = after.trim_start();
+                let method: String = after
+                    .chars()
+                    .take_while(|ch| is_python_identifier_char(*ch))
+                    .collect();
+                super::fixtures::CLIENT_REQUEST_METHODS.contains(&method.as_str())
+                    && after
+                        .get(method.len()..)
+                        .is_some_and(|call| call.trim_start().starts_with('('))
+            });
+        !attribute && request
+    })
+}
+
+/// Whether every spelling of the application (or its factory) is a client
+/// construction's argument or `name.dependency_overrides`.
+fn only_hands_over(text: &str, name: &str) -> bool {
+    const HANDED_TO: [&str; 5] = [
+        "TestClient(",
+        "TestClient(app=",
+        "AsyncClient(app=",
+        "ASGITransport(app=",
+        "ASGITransport(",
+    ];
+    word_offsets(text, name).all(|at| {
+        let after = text.get(at + name.len()..).unwrap_or_default().trim_start();
+        // A keyword spelled like the application (`app=other`) names no value.
+        let before: String = text
+            .get(..at)
+            .unwrap_or_default()
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .collect();
+        let keyword = after.starts_with('=')
+            && !after.starts_with("==")
+            && (before.ends_with('(') || before.ends_with(','));
+        if keyword {
+            return true;
+        }
+        if before.ends_with('.') {
+            return false;
+        }
+        if after
+            .strip_prefix('.')
+            .is_some_and(|rest| rest.trim_start().starts_with("dependency_overrides"))
+        {
+            return true;
+        }
+        let after = after.strip_prefix("()").map_or(after, str::trim_start);
+        (after.starts_with(',') || after.starts_with(')'))
+            && HANDED_TO.iter().any(|head| before.ends_with(head))
+    })
 }
 
 #[cfg(test)]

@@ -3506,6 +3506,52 @@ Tests: `route_apps/tests.rs::a_client_over_the_routes_own_factory_is_identified`
 `route_apps/tests.rs::a_router_from_an_unknown_constructor_or_factory_is_not_read_as_unprefixed` and
 `route_apps/tests.rs::the_alias_pass_records_each_kind_for_its_receiver`.
 
+## Module-Level Route-Client Amendment (#20397)
+
+A test module that builds its client at module level
+(`client = TestClient(app)`, the layout of FastAPI's documentation)
+identifies the application the same way a client built in the test or in a
+fixture does: the same pair of the client's application name and its import
+is read against the route's decorator receiver, the factory and router
+inclusion aliases included, so a client over another application stays a
+rival. The reading applies only when all of the following hold:
+
+- the statement is a top-level `NAME = TestClient(APP)` (or an annotated
+  assignment) whose class is `TestClient` imported under that name from
+  `fastapi.testclient` or `starlette.testclient`, or `AsyncClient` from
+  `httpx` over an application;
+- `NAME`, the class and `APP` (or its no-argument factory) are each bound
+  once in the module, the class by a top-level `from` import and `APP` by the
+  import the pair is read against;
+- every other spelling of `NAME` in the file is `NAME.<request method>(`, so
+  a second or conditional binding, `global` write, `del`, attribute write,
+  parameter, local shadow, alias or argument refuses it;
+- every other spelling of `APP` in the file is a client construction's
+  argument or `APP.dependency_overrides`;
+- the class is not spelled with an attribute (`TestClient.get = fake`);
+- the module's bindings are enumerable (no star import or dynamic namespace
+  writer such as `setattr` or `patch`) and no attribute named `NAME` or
+  `APP` is assigned by the file or onto it by another workspace file;
+- no fixture the test requests, and no autouse fixture in its module, its
+  conftest chain or a module they import, may patch the client or the
+  application (the route-client fixture rule of #19385), and every conftest
+  on the chain was read.
+
+The context-manager form (`with TestClient(app) as client:`) at module level
+is not read, and a client imported from another module is not followed. A
+write to the application made outside the test module and its fixtures (a
+statement of a conftest or another module) is not seen, as for a client built
+in the test body.
+
+Tests: `route_identity_tests.rs::a_module_level_client_identifies_the_application`,
+`route_identity_tests.rs::a_replaceable_module_level_client_stays_unidentified`,
+`route_identity_tests.rs::a_test_that_shadows_the_module_client_stays_unidentified`,
+`route_identity_tests.rs::a_fixture_that_can_patch_the_module_client_withholds_it`,
+`route_identity_tests.rs::a_module_level_client_does_not_widen_the_path_or_verb`,
+`route_identity_tests.rs::a_fixture_body_does_not_borrow_the_test_modules_client`
+and
+`route_identity_tests.rs::a_foreign_write_onto_the_test_module_withholds_its_client`.
+
 ## String Method Chain Amendment (#17798)
 
 A strong exact-value assertion on an owner does not establish that a changed

@@ -2817,6 +2817,8 @@ pub(super) fn fixture_owner_call(test: &PythonTest, owner: &PythonOwner) -> bool
         view.assertions.clear();
         view.fixtures.clear();
         view.fixture_defs.clear();
+        // The test module's clients are not the fixture module's names.
+        view.constant_rebinding.module_route_clients = Default::default();
         related_test_relation(&view, owner).is_some_and(PythonRelationKind::uses_oracle)
     })
 }
@@ -5049,6 +5051,26 @@ fn client_app_source(
             return None;
         }
         return Some((app, test.imports.clone(), test.file.clone()));
+    }
+    // A module-level client (#20397). The module read already refused every
+    // shadow and rebinding of its name and application, and every dynamic
+    // namespace writer.
+    let bindings = &test.constant_rebinding;
+    if let Some(client) = bindings
+        .module_route_clients
+        .iter()
+        .find(|client| client.name == receiver)
+    {
+        let app = client.application.spelled_name();
+        // Another workspace file can assign onto this test's module.
+        if bindings.assigns_attribute(&client.name) || bindings.assigns_attribute(app) {
+            return None;
+        }
+        return Some((
+            client.application.clone(),
+            test.imports.clone(),
+            test.file.clone(),
+        ));
     }
     // A fixture parameter: the client alias leads back to it, nothing in the
     // body rebinds it, and a class-level fixture override (which is not

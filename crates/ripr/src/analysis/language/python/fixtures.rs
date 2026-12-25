@@ -750,7 +750,7 @@ struct ClientPatchSubject {
 
 /// HTTP calls a fixture may make through the client without changing which
 /// application serves the test's request.
-const CLIENT_REQUEST_METHODS: &[&str] = &[
+pub(super) const CLIENT_REQUEST_METHODS: &[&str] = &[
     "get", "post", "put", "patch", "delete", "head", "options", "request",
 ];
 
@@ -964,6 +964,36 @@ pub(super) fn mark_isolated_fixture_defs(
                 )
             })
             .collect();
+        // A module-level client is patched the same ways (#20397).
+        if !test.constant_rebinding.module_route_clients.is_empty() {
+            let unreadable = conftest_chain(&test_file).any(|file| is_unreadable_conftest(&file));
+            let kept: Vec<_> = test
+                .constant_rebinding
+                .module_route_clients
+                .iter()
+                .filter(|client| {
+                    let subject = ClientPatchSubject {
+                        client: client.name.clone(),
+                        app_names: vec![client.application.spelled_name().to_string()],
+                        definitions: Vec::new(),
+                    };
+                    !unreadable
+                        && !test
+                            .fixture_defs
+                            .iter()
+                            .any(|other| subject.may_be_patched_by(other))
+                        && !autouse_may_patch_client(
+                            &test_file,
+                            &subject,
+                            defs_by_file,
+                            side_by_file,
+                            &module_files,
+                        )
+                })
+                .cloned()
+                .collect();
+            test.constant_rebinding.module_route_clients = std::sync::Arc::new(kept);
+        }
         for (def, patch) in test.fixture_defs.iter_mut().zip(client_patch) {
             if let Some(patch) = patch {
                 def.client_patch_possible = patch;
