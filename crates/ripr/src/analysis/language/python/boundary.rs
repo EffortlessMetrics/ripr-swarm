@@ -43,6 +43,7 @@
 //! either direction; the verdict stays with the existing oracle rules and the
 //! finding carries a named `boundary_activation: unresolved` limitation.
 
+pub(super) mod predicate_edit;
 pub(super) mod splat_length;
 
 use super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion};
@@ -527,6 +528,11 @@ fn boundary_evidence_from_test_calls(
             .as_ref()
             .filter(|_| negated)
             .map(|(old_left, old_right)| [(old_left, old_right), (old_right, old_left)]);
+        // `n == 1` -> `n <= 1` differs below the literal, not at it. A row
+        // that already splits the two versions there leaves nothing to name
+        // at equality, so the skipped rebinding must not place the operand.
+        let split_off_boundary =
+            !equality_gate && predicate_edit::splits_off_boundary(line_text, old_line_text, &rows);
         for (operand, other) in [(left, right), (right, left)]
             .into_iter()
             .chain(old_pairs.into_iter().flatten())
@@ -542,7 +548,8 @@ fn boundary_evidence_from_test_calls(
                 && name_rebound_in_owner(source, owner, operand)
                 && walk.is_none()
                 && !numeric_coercion_rebinding(source, owner, operand, &rows, small_bound)
-                && !guarded_rebinding::never_runs(source, owner, operand, &rows)
+                && (split_off_boundary
+                    || !guarded_rebinding::never_runs(source, owner, operand, &rows))
             {
                 // The owner rebinds the operand (a loop counter such as
                 // `start -= 1`), so the call argument does not stay the
@@ -2916,6 +2923,16 @@ fn bind_call_arguments(
             .and_then(|start| super::test_local_literal::test_loop_values(test, value, start))
         {
             loop_arguments.push((name, values));
+        } else if let Some(value) = call_start
+            .and_then(|start| super::computed_argument::computed_integer(test, value, start))
+        {
+            bindings.insert(
+                name,
+                Binding {
+                    value,
+                    from_default: false,
+                },
+            );
         } else if is_bare_name(value) {
             unread_name = true;
         }

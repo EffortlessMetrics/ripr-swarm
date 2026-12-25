@@ -1,9 +1,13 @@
 //! Repository configuration commands.
 
+use super::doctor::language_detection_partial_advisory;
 use crate::app::Mode;
 use crate::cli::help;
 use crate::cli::parse::reconcile_root;
 use crate::cli::suggest::{unknown_argument, unknown_value};
+use crate::config::language_detection::{
+    DEFAULT_LANGUAGE_DETECTION_MAX_ENTRIES, detect_languages_with_budget,
+};
 use crate::config::{
     LspDiagnosticProfile, RiprConfig, languages_enabled_is_explicit, load_for_root,
 };
@@ -94,6 +98,13 @@ fn parse_show_options(args: &[String]) -> Result<ConfigShowOptions, String> {
 }
 
 fn show_config(options: &ConfigShowOptions) -> Result<String, String> {
+    show_config_with_budget(options, DEFAULT_LANGUAGE_DETECTION_MAX_ENTRIES)
+}
+
+fn show_config_with_budget(
+    options: &ConfigShowOptions,
+    max_detection_entries: usize,
+) -> Result<String, String> {
     let mut root = options.root.clone();
     let _ = super::check::resolve_implicit_command_root(&mut root, options.root_explicit)?;
     if !root.is_dir() {
@@ -102,8 +113,15 @@ fn show_config(options: &ConfigShowOptions) -> Result<String, String> {
             root.display()
         ));
     }
-    let config = load_for_root(&root)?;
-    let detected: Vec<&'static str> = crate::config::language_detection::detect_languages(&root)
+    let mut config = load_for_root(&root)?;
+    let detection = detect_languages_with_budget(&root, max_detection_entries);
+    // A partial walk cannot prove a language absent (#16387), so the
+    // detected list is never shown without saying the scan stopped early.
+    config
+        .load_warnings
+        .extend(language_detection_partial_advisory(&detection));
+    let detected: Vec<&'static str> = detection
+        .languages
         .into_iter()
         .map(|lang| lang.as_str())
         .collect();

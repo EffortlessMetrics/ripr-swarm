@@ -915,6 +915,7 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         module_import_context,
         &mut snapshot.tests,
     );
+    super::owners_tests::apply_replaced_checks(source, &module.body, &mut snapshot.tests);
     // A sibling module's class may inherit this module's mixins (#17852).
     // Their tests take every module-level pass below with this module's own
     // tests, then move to `exported_mixin_tests` at the end.
@@ -957,6 +958,12 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         );
         snapshot.generated_machines =
             super::generated_machine::collect_generated_machines(source, &module.body, &imports);
+    }
+    // After the exported mixin tests join: their bodies read this module too.
+    let module_classes =
+        std::sync::Arc::new(super::local_receivers::plain_module_classes(&module.body));
+    for test in &mut snapshot.tests {
+        test.module_classes = std::sync::Arc::clone(&module_classes);
     }
     snapshot.fixtures = super::fixtures::collect_fixture_defs(file, source, &module.body, &imports);
     snapshot.fixture_side_effects =

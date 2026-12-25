@@ -27,6 +27,9 @@ pub(crate) struct TypeScriptPreviewCard {
     pub(crate) suggested_assertion_shape: String,
     pub(crate) static_limits: Vec<String>,
     pub(crate) verify_command: Option<String>,
+    /// Root-relative package directory the verify command runs from (#18019);
+    /// `None` for a root-level package.
+    pub(crate) verify_cwd: Option<String>,
     pub(crate) why_not_actionable: String,
     pub(crate) repair_route: String,
     pub(crate) repair_packet_ready: bool,
@@ -202,6 +205,9 @@ pub(crate) fn typescript_preview_card(finding: &Finding) -> Option<TypeScriptPre
         static_limits,
         verify_command: evidence_value(finding, "typescript_verify_command: ")
             .map(ToString::to_string),
+        // A cwd qualifies a command; it is never carried without one.
+        verify_cwd: evidence_value(finding, "typescript_verify_command: ")
+            .and_then(|_| typescript_nested_verify_cwd(finding)),
         why_not_actionable: actionability.why_not_actionable,
         repair_route: actionability.repair_route,
         repair_packet_ready: actionability.repair_packet_ready,
@@ -228,6 +234,12 @@ pub(crate) fn typescript_preview_card_json_value(card: &TypeScriptPreviewCard) -
         );
     }
 
+    let mut verify = serde_json::Map::new();
+    verify.insert("command".to_string(), json!(card.verify_command.as_deref()));
+    if let Some(cwd) = &card.verify_cwd {
+        verify.insert("cwd".to_string(), json!(cwd));
+    }
+
     json!({
         "card_version": card.card_version.as_str(),
         "source": card.source.as_str(),
@@ -249,9 +261,7 @@ pub(crate) fn typescript_preview_card_json_value(card: &TypeScriptPreviewCard) -
         "missing_discriminator": card.missing_discriminator.as_deref(),
         "suggested_assertion_shape": card.suggested_assertion_shape.as_str(),
         "static_limits": &card.static_limits,
-        "verify": {
-            "command": card.verify_command.as_deref(),
-        },
+        "verify": verify,
         "why_not_actionable": card.why_not_actionable.as_str(),
         "repair_route": card.repair_route.as_str(),
         "repair_packet_ready": card.repair_packet_ready,
@@ -420,6 +430,25 @@ fn suggested_assertion_shape(
     }
 }
 
+/// The root-relative directory a nested TypeScript package's verify command
+/// runs from (#18019): the package root the producer already resolved
+/// (`typescript_package_root`, #5439), reused as-is. `None` for a root-level
+/// package (`.`), so root-level output stays unchanged. A root that is not a
+/// plain relative path is never rooted: it yields `None`, not a `cd` outside
+/// the selected root. The rooted `(cd -- <dir> && ...)` form is POSIX shell
+/// syntax, so Windows keeps the root-relative route, as nested Python does.
+pub(crate) fn typescript_nested_verify_cwd(finding: &Finding) -> Option<String> {
+    if cfg!(windows) {
+        return None;
+    }
+    let dir = evidence_value(finding, "typescript_package_root: ")?;
+    let path = std::path::Path::new(dir);
+    let plain = path
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)));
+    (!dir.is_empty() && dir != "." && plain).then(|| dir.to_string())
+}
+
 fn evidence_value<'a>(finding: &'a Finding, prefix: &str) -> Option<&'a str> {
     finding
         .evidence
@@ -448,14 +477,52 @@ fn evidence_static_limit_names(finding: &Finding) -> Vec<&str> {
         .collect()
 }
 
+/// Grips read from registered cross-language edge evidence, or `None` when
+/// the finding carries no such row. A finding can arrive from JSON, so this
+/// reading is the same in every build.
+fn registered_edge_grips(
+    finding: &Finding,
+    actionability: &PreviewActionability,
+    placements: &[&str],
+) -> Option<Vec<TypeScriptBunCrossLanguageGrip>> {
+    let edges = crate::analysis::language::registered_edge_evidence_values(finding);
+    if edges.is_empty() {
+        return None;
+    }
+    let grips = edges
+        .iter()
+        .filter_map(|edge| {
+            let suggested_test_file =
+                super::bun_cross_language_registered_edge::suggested_test_file_for_registered_edge(
+                    edge,
+                );
+            let placement = suggested_test_file.as_deref().and_then(|suggested| {
+                placements.iter().copied().find(|candidate| {
+                    keyed_value(candidate, "suggested_test_file").as_deref() == Some(suggested)
+                })
+            });
+            super::bun_cross_language_registered_edge::bun_cross_language_grip_from_registered_edge(
+                edge,
+                actionability,
+                placement,
+            )
+        })
+        .collect();
+    Some(grips)
+}
+
 fn bun_cross_language_grips(
     finding: &Finding,
     actionability: &PreviewActionability,
 ) -> Vec<TypeScriptBunCrossLanguageGrip> {
+    let placements = evidence_values(finding, "typescript_bun_ub_test_placement: ");
+    if let Some(grips) = registered_edge_grips(finding, actionability, &placements) {
+        return grips;
+    }
+
     let hints = evidence_values(finding, "typescript_bun_ub_bridge_hint: ");
     let verdicts = evidence_values(finding, "typescript_bun_ub_bridge_verdict: ");
     let grips = evidence_values(finding, "typescript_bun_ub_cross_language_grip: ");
-    let placements = evidence_values(finding, "typescript_bun_ub_test_placement: ");
     if hints.len() != verdicts.len() || hints.len() != grips.len() {
         return Vec::new();
     }
@@ -844,6 +911,10 @@ fn raw_ref_json(raw_ref: &PreviewRawEvidenceRef) -> Value {
         "leg": raw_ref.leg.as_deref(),
         "sample": raw_ref.sample.as_deref(),
     })
+}
+
+pub(crate) fn bun_test_placement_from_evidence(input: &str) -> Option<TypeScriptBunTestPlacement> {
+    bun_test_placement(input)
 }
 
 fn bun_test_placement(input: &str) -> Option<TypeScriptBunTestPlacement> {
