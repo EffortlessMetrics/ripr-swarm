@@ -93,8 +93,6 @@ jobs:
           sampler=$!
           trap 'kill $sampler' EXIT
           set -x
-          cargo llvm-cov nextest --no-report --no-run --workspace --all-features
-          du -sm target/llvm-cov-target; date -u
           rc=0; cargo llvm-cov nextest --no-report --no-fail-fast --workspace --all-features --profile ci || rc=$?
           date -u; du -sm target/llvm-cov-target
           cargo llvm-cov report --lcov --output-path lcov.info
