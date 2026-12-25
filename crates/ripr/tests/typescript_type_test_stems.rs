@@ -188,19 +188,23 @@ fn test_d_directory_edit_is_a_changed_test_file_with_no_finding() -> Result<(), 
 
 #[test]
 fn check_dts_errors_edit_has_no_finding_and_plain_errors_edit_does() -> Result<(), String> {
-    for (label, line, expected) in [
+    let throws = "  // THROWS Type 'string' is not assignable\n";
+    for (label, line, importer, expected) in [
+        ("throws", throws, "", false),
+        ("plain", "  // throws when the limit is missing\n", "", true),
         (
-            "throws",
-            "  // THROWS Type 'string' is not assignable\n",
-            false,
+            "imported",
+            throws,
+            "import { build } from \"./errors\";\nexport const built = build();\n",
+            true,
         ),
-        ("plain", "  // throws when the limit is missing\n", true),
     ] {
         let root = unique_root(label)?;
         let _guard = FixtureGuard { root: root.clone() };
         let source = |limit: u8| {
             format!("export function build(): number {{\n{line}  return {limit};\n}}\n")
         };
+        write_file(&root, "map/app.ts", importer)?;
         write_js_workspace(&root, "map/errors.ts", &source(1), &source(2))?;
         let document = parse_check_json(&run_check(&root)?)?;
         if typescript_changed_files(&document)? == 0 {

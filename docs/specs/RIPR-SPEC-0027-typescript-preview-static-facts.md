@@ -302,7 +302,8 @@ Test discovery:
   `type-tests/`, `typetests/`, `__typetests__/`), and an `errors.ts` or
   `errors.tsx` that holds a line starting with `// THROWS `, the comment
   `check-dts` reads. Nothing runs them, so a change there gets no finding.
-  An `errors.ts` without that comment stays a production file.
+  An `errors.ts` without that comment, or one that another workspace file may
+  import, stays a production file.
 
 Assertions / oracles the adapter must recognise:
 

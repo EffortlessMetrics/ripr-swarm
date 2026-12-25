@@ -51,7 +51,8 @@
 //!   as date-fns' `test.tp.ts` does under a module mock (#17404).
 //!
 //! An `errors.ts` that holds a `// THROWS` comment counts without a config: the
-//! `check-dts` type checker reads it and nothing runs it (#21412).
+//! `check-dts` type checker reads it and nothing runs it (#21412). One that any
+//! other workspace file may import stays product code.
 //!
 //! A pattern only adds test files. It never removes a file the conventions
 //! already recognize.
@@ -60,6 +61,7 @@
 //! from its workspace source cache, repo mode reads the configs and the
 //! matched files it needs under the same per-file bound.
 
+use super::offpath_mocks::import_specifiers;
 use super::parse::parse_on_worker;
 use super::paths::normalized_path;
 use super::setup_file_mocks::{dir_contains, is_runner_config_source, join_normalized, parent_dir};
@@ -123,12 +125,78 @@ pub(crate) fn runner_included_test_files(
 }
 
 /// [`runner_included_test_files`] over a source reader. `source` is asked
-/// only for runner config files and for files a pattern matches, so repo
-/// mode reads those few files and nothing else.
+/// for runner config files and for files a pattern matches, so repo mode reads
+/// those few files. Only a workspace with a `check-dts` file reads the others,
+/// to see that none imports it.
 pub(crate) fn runner_included_test_files_with<'s>(
     workspace_files: &[PathBuf],
     mut source: impl FnMut(&Path) -> Option<Cow<'s, str>>,
     is_convention_test: impl Fn(&Path) -> bool,
+) -> BTreeSet<String> {
+    let mut out = pattern_test_files(workspace_files, &mut source, &is_convention_test);
+    out.extend(check_dts_files(
+        workspace_files,
+        &mut source,
+        &is_convention_test,
+    ));
+    out
+}
+
+/// Files with expected type errors that no other file imports (#21412).
+fn check_dts_files<'s>(
+    workspace_files: &[PathBuf],
+    source: &mut impl FnMut(&Path) -> Option<Cow<'s, str>>,
+    is_convention_test: &impl Fn(&Path) -> bool,
+) -> BTreeSet<String> {
+    let mut found: BTreeSet<String> = workspace_files
+        .iter()
+        .filter(|file| {
+            is_check_dts_name(file)
+                && !is_convention_test(file)
+                && source(file).is_some_and(|source| expects_type_error(&source))
+        })
+        .map(|file| normalized_path(file))
+        .collect();
+    for file in workspace_files {
+        if found.is_empty() {
+            break;
+        }
+        // A file that cannot be read may import any of them.
+        let Some(source) = source(file) else {
+            return BTreeSet::new();
+        };
+        if !source.contains("errors") {
+            continue;
+        }
+        let path = normalized_path(file);
+        for specifier in import_specifiers(&source) {
+            let last = specifier.rsplit('/').next().unwrap_or_default();
+            if last.split('.').next() != Some("errors") {
+                continue;
+            }
+            if specifier.starts_with('.') {
+                found.retain(|errors| {
+                    *errors == path
+                        || !resolves_to_known_test(
+                            parent_dir(&path),
+                            &specifier,
+                            &BTreeSet::from([errors.clone()]),
+                        )
+                });
+            } else if specifier.contains('/') {
+                // `@/errors` may name any of them.
+                return BTreeSet::new();
+            }
+        }
+    }
+    found
+}
+
+/// The files a runner config's include patterns name.
+fn pattern_test_files<'s>(
+    workspace_files: &[PathBuf],
+    source: &mut impl FnMut(&Path) -> Option<Cow<'s, str>>,
+    is_convention_test: &impl Fn(&Path) -> bool,
 ) -> BTreeSet<String> {
     let mut patterns: Vec<(String, String)> = Vec::new();
     let vitest_config_dirs: BTreeSet<String> = workspace_files
@@ -158,18 +226,10 @@ pub(crate) fn runner_included_test_files_with<'s>(
             patterns.push((config_dir.clone(), pattern));
         }
     }
-    let mut out: BTreeSet<String> = workspace_files
-        .iter()
-        .filter(|file| {
-            is_check_dts_name(file)
-                && !is_convention_test(file)
-                && source(file).is_some_and(|source| expects_type_error(&source))
-        })
-        .map(|file| normalized_path(file))
-        .collect();
     if patterns.is_empty() {
-        return out;
+        return BTreeSet::new();
     }
+    let mut out = BTreeSet::new();
     let mut matched_without_registration: Vec<(String, String)> = Vec::new();
     for file in workspace_files {
         if is_convention_test(file) || is_runner_config_source(file) {

@@ -484,4 +484,19 @@ fn an_errors_file_that_expects_type_errors_is_a_test_file() {
         ("src/thrown.ts", throws),
     ];
     assert_eq!(added(("package.json", "{}"), &files), ["map/errors.ts"]);
+    // Product code with such a comment is imported (review of #21419).
+    for (importer, kept) in [
+        ("import { a } from \"./errors\";\n", 0),
+        ("export * from './errors.js';\n", 0),
+        ("const e = await import(\"@/map/errors\");\n", 0),
+        ("import { a } from \"../other/errors\";\n", 1),
+        ("import { a } from \"errors\";\n", 1),
+    ] {
+        let files = [("map/errors.ts", throws), ("map/app.ts", importer)];
+        assert_eq!(
+            added(("package.json", "{}"), &files).len(),
+            kept,
+            "{importer}"
+        );
+    }
 }
