@@ -157,6 +157,27 @@ A single-field read of the changed field (`assert_eq!(c.retries, 4)`) keeps
 crediting as today. A read of a sibling field (`assert_eq!(c.name, "x")`)
 keeps the `FieldValue` missing discriminator.
 
+A repo-wide field seam (`ripr check --format repo-exposure-json`) has no diff,
+so the current owner is the one version it reads. Two assertions that name the
+field give it no strong grip (#7894):
+
+- the owner call is compared with a record whose field value the current owner
+  provably does not compute for the call's literal arguments
+  (`assert_eq!(build(3).expect("config"), e)` with `retries: 99` where the
+  owner computes 4). The call may stand in the assertion, bare or behind
+  `.unwrap()` / `.expect(..)`, or be bound first; the record may be bound or
+  inline. Such a test fails on the code as it stands. A value the closed
+  integer subset cannot compute keeps its reading.
+- the field is read on the result of another indexed function that has no call
+  path to the owner (`let _ = build(3); assert_eq!(alternative(3).retries, 4);`).
+  This applies only where the owner returns the record that holds the field: a
+  record the owner stores can be read back through another function, so it
+  keeps its reading.
+
+Limit: a wrong literal compared with the field itself
+(`assert_eq!(build(3).retries, 99)`) still reads strong. That test fails on
+the code as it stands too, so a passing suite does not contain it.
+
 ### Decisions
 
 Steven delegated these choices on 2026-10-04 ("make reasonable documented

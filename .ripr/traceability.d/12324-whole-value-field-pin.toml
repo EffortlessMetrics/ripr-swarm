@@ -7,6 +7,8 @@ tests = [
   "crates/ripr/src/analysis/test_grip_evidence/tests/whole_value_field_pin.rs::adjacent_expected_binding_strongly_grips_the_changed_field_seam",
   "crates/ripr/src/analysis/test_grip_evidence/tests/whole_value_field_pin.rs::self_derived_expected_binding_stays_weak_on_the_field_seam",
   "crates/ripr/tests/whole_value_expected_binding.rs::repo_field_seam_withholds_a_pinned_value_the_owner_does_not_compute",
+  "crates/ripr/tests/whole_value_expected_binding.rs::repo_field_seam_withholds_a_wrong_value_compared_with_the_call_directly",
+  "crates/ripr/tests/whole_value_expected_binding.rs::repo_field_seam_withholds_a_field_read_on_another_functions_result",
 ]
 code = [
   "crates/ripr/src/analysis/test_grip_evidence/whole_value_field_pin.rs",

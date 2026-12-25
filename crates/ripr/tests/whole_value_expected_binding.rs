@@ -551,3 +551,80 @@ fn repo_field_seam_withholds_a_polled_pinned_value_the_owner_does_not_compute() 
     }
     Ok(())
 }
+
+#[test]
+fn repo_field_seam_withholds_a_wrong_value_compared_with_the_call_directly() -> Result<(), String> {
+    // #7894: the owner call stands in the assertion itself, bare or behind
+    // its `.expect(..)` / `.unwrap()`, beside a bound or an inline record.
+    for (call, tag) in [
+        ("build(3)", "bare"),
+        ("build(3).expect(\"config\")", "expect"),
+        ("build(3).unwrap()", "unwrap"),
+        ("super::build(3).expect(\"config\")", "path"),
+    ] {
+        for bound in [true, false] {
+            let pinned = |value: u32| {
+                let record = format!("Config {{ retries: {value}, name: \"x\".into() }}");
+                let body = if bound {
+                    format!("let e = {record};\nassert_eq!({call}, e);")
+                } else {
+                    format!("assert_eq!({call}, {record});")
+                };
+                if tag == "bare" {
+                    source(&body)
+                } else {
+                    result_source(&body)
+                }
+            };
+            for value in [4, 99] {
+                let label = format!("repo_direct_{tag}_{bound}_{value}");
+                let subject = pinned(value)?;
+                runtime(&subject, value != 4, &label)?;
+                assert_eq!(
+                    repo_field_grip(&subject, &label)? == "strongly_gripped",
+                    value == 4,
+                    "{label}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn repo_field_seam_withholds_a_field_read_on_another_functions_result() -> Result<(), String> {
+    // #7894: the test runs `build` and drops its result, so the assertion on
+    // `alternative` holds whatever `build` computes for the field.
+    let alternative = "pub fn alternative(n: u32) -> Config {\n    Config {\n        retries: 1 + n,\n        name: \"x\".into(),\n    }\n}\n";
+    let through_owner = "pub fn alternative(n: u32) -> Config {\n    build(n)\n}\n";
+    let record = "Config { retries: 4, name: \"x\".into() }";
+    for (label, body) in [
+        (
+            "inline",
+            format!("let _ = build(3);\nassert_eq!(alternative(3), {record});"),
+        ),
+        (
+            "bound",
+            format!("let _ = build(3);\nlet c = alternative(3);\nassert_eq!(c, {record});"),
+        ),
+        (
+            "field",
+            "let _ = build(3);\nassert_eq!(alternative(3).retries, 4);".to_string(),
+        ),
+    ] {
+        for (other, observes) in [(alternative, false), (through_owner, true)] {
+            let label = format!("repo_sibling_{label}_{observes}");
+            let subject = source(&body)? + other;
+            runtime(&subject, false, &label)?;
+            let mutant = subject.replacen("retries: 1 + n,", "retries: n + 2,", 1);
+            assert_ne!(mutant, subject);
+            runtime(&mutant, observes, &label)?;
+            assert_eq!(
+                repo_field_grip(&subject, &label)? == "strongly_gripped",
+                observes,
+                "{label}"
+            );
+        }
+    }
+    Ok(())
+}
