@@ -8982,8 +8982,8 @@ fn lsp_recovery_from_availability_report(
         return language.unavailable_adapter_recovery();
     }
     let mut recovery = format!(
-        "add \"{}\" to [languages] enabled in ripr.toml and save it; the server then \
-         reads the enabled adapter",
+        "add \"{}\" to [languages] enabled in ripr.toml and save it; if this notice \
+         stays, restart the language server",
         language.as_str()
     );
     if let Some(prerequisite) = language.enable_prerequisite() {
