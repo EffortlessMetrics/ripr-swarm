@@ -64,7 +64,8 @@ const CASES: &[Case] = &[
         attributes: "#[cfg_attr(not(test), ignore)]",
         body: r#"assert!(matches!(parse("bad"), Err(Fault::Bad)));"#,
         matches: [Exposed, Exposed],
-        equality: [StaticUnknown, StaticUnknown],
+        // #17332: the attribute is not active in a test build, so the test runs.
+        equality: [Exposed, Exposed],
     },
     Case {
         name: "broad_panic",
