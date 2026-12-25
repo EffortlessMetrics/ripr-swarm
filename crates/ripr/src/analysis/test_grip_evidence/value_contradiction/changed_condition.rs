@@ -31,6 +31,7 @@ use ra_ap_syntax::{
     AstNode, TextRange, ast,
     ast::{HasGenericParams, HasName},
 };
+use std::ops::Range;
 
 /// One call at which the changed condition of `owner` gives the same answer as
 /// in `baseline`, its text on the base side, when it does at every call that
@@ -76,7 +77,9 @@ pub(in crate::analysis) fn condition_agrees_at_every_call(
 /// gives another answer for the `arguments` that `test` passes. A test on that
 /// call's result then sees the edit, whichever part of the condition moved:
 /// `f(1, 5)` separates `a > 0 && n > 5` from `a > 0 && n >= 5`, and `f(0, 5)`
-/// does not. `false` when anything is not read.
+/// does not. Nor does a call that an earlier `return` or an outer `if` keeps
+/// from the condition, or one that returns the same value on both versions.
+/// `false` when anything is not read.
 pub(in crate::analysis) fn condition_edit_separates_at(
     owner: &FunctionSummary,
     (before, after): (&str, &str),
@@ -89,9 +92,218 @@ pub(in crate::analysis) fn condition_edit_separates_at(
         return false;
     }
     let baseline = current.replacen(after, before, 1);
-    ChangedCondition::read(current, &baseline, constant)
-        .and_then(|change| change.agrees_at(test, arguments))
-        .is_some_and(|agrees| !agrees)
+    if result_agrees(current, &baseline, test, arguments) == Some(true) {
+        return false;
+    }
+    let separates = || {
+        let (new, old) = sole_changed_ranges(current, &baseline)?;
+        let reached = reaching_conditions(current, new.start)?;
+        let (new, old) = (current.get(new)?, baseline.get(old)?);
+        let whole = |condition: &str| {
+            let mut parts = reached.clone();
+            parts.push(format!("({condition})"));
+            parts.join(" && ")
+        };
+        let change = ChangedCondition::over(current, (&whole(new), &whole(old)), constant)?;
+        Some(!change.agrees_at(test, arguments)?)
+    };
+    separates() == Some(true)
+}
+
+/// What must hold for `function` to evaluate the `if` condition at `start`:
+/// the condition of each `if` around it, and that no earlier `if c { return }`
+/// is taken. `None` when something else decides it, as a loop, a match arm or
+/// a `?` does.
+fn reaching_conditions(function: &str, start: usize) -> Option<Vec<String>> {
+    let parse = parse_clean_source_file_memoized(function)?;
+    let owner = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    let changed = owner
+        .syntax()
+        .descendants()
+        .filter_map(ast::IfExpr::cast)
+        .find(|branch| {
+            branch
+                .condition()
+                .is_some_and(|own| usize::from(own.syntax().text_range().start()) == start)
+        })?;
+    let mut holds = Vec::new();
+    let mut inside = changed.syntax().clone();
+    while let Some(parent) = inside.parent() {
+        if parent == *owner.syntax() {
+            return Some(holds);
+        }
+        if let Some(branch) = ast::IfExpr::cast(parent.clone()) {
+            let outer = branch.condition()?;
+            if outer
+                .syntax()
+                .text_range()
+                .contains_range(inside.text_range())
+            {
+                return None;
+            }
+            let then = branch.then_branch()?;
+            let negation = if then.syntax().text_range() == inside.text_range() {
+                ""
+            } else {
+                "!"
+            };
+            holds.push(format!("{negation}({})", outer.syntax().text()));
+        } else if let Some(block) = ast::StmtList::cast(parent.clone()) {
+            for statement in block
+                .statements()
+                .take_while(|statement| *statement.syntax() != inside)
+                .filter(|statement| {
+                    statement.syntax().text_range().end() <= inside.text_range().start()
+                })
+            {
+                if let Some(exit) = conditional_exit(&statement) {
+                    holds.push(format!("!({exit})"));
+                } else if may_leave(&statement) {
+                    return None;
+                }
+            }
+        } else if !(ast::BlockExpr::can_cast(parent.kind())
+            || ast::ExprStmt::can_cast(parent.kind())
+            || ast::LetStmt::can_cast(parent.kind())
+            || ast::ReturnExpr::can_cast(parent.kind())
+            || ast::ParenExpr::can_cast(parent.kind()))
+        {
+            return None;
+        }
+        inside = parent;
+    }
+    None
+}
+
+/// The condition of `if c { ..; return x; }` without an `else`.
+fn conditional_exit(statement: &ast::Stmt) -> Option<String> {
+    let ast::Stmt::ExprStmt(statement) = statement else {
+        return None;
+    };
+    let ast::Expr::IfExpr(branch) = statement.expr()? else {
+        return None;
+    };
+    let block = branch.then_branch()?.stmt_list()?;
+    let last = block
+        .tail_expr()
+        .or_else(|| match block.statements().last()? {
+            ast::Stmt::ExprStmt(last) => last.expr(),
+            _ => None,
+        })?;
+    (branch.else_branch().is_none() && matches!(last, ast::Expr::ReturnExpr(_)))
+        .then(|| Some(branch.condition()?.syntax().text().to_string()))?
+}
+
+/// Whether `statement` may end the function: a `return`, a `?`, a `break`, or
+/// a macro that is not known to hold none (`bail!`).
+fn may_leave(statement: &ast::Stmt) -> bool {
+    const STAYS: [&str; 10] = [
+        "assert",
+        "assert_eq",
+        "assert_ne",
+        "debug_assert",
+        "debug_assert_eq",
+        "debug_assert_ne",
+        "eprintln",
+        "format",
+        "println",
+        "vec",
+    ];
+    statement.syntax().descendants().any(|node| {
+        ast::ReturnExpr::can_cast(node.kind())
+            || ast::TryExpr::can_cast(node.kind())
+            || ast::BreakExpr::can_cast(node.kind())
+            || ast::MacroCall::cast(node).is_some_and(|call| {
+                call.path()
+                    .is_none_or(|path| !STAYS.contains(&path.syntax().text().to_string().as_str()))
+            })
+    })
+}
+
+/// Whether the whole owner gives one result for `arguments` on both versions,
+/// in every row of a table. `None` when a result is not read.
+fn result_agrees(
+    current: &str,
+    baseline: &str,
+    test: &TestSummary,
+    arguments: &[String],
+) -> Option<bool> {
+    let read = |version: &str| {
+        let version = with_early_returns_joined(version);
+        OwnerFold::read(version.as_deref()?)
+    };
+    let (current, baseline) = (read(current)?, read(baseline)?);
+    let arguments =
+        let_bound_argument::with_let_bound_literals(test.body.as_str(), arguments.to_vec());
+    for run in table_runs(test, &arguments)? {
+        let result = |fold: &OwnerFold| fold.at(None, &fold.call_values(&run)?);
+        if result(&current)? != result(&baseline)? {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
+/// `function` with each leading `if c { return x; }` joined to the statements
+/// after it as `if c { x } else { .. }`, the form that the fold evaluates.
+fn with_early_returns_joined(function: &str) -> Option<String> {
+    let parse = parse_clean_source_file_memoized(function)?;
+    let owner = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    let body = owner.body()?.stmt_list()?;
+    let mut joined = String::new();
+    let mut closing = String::new();
+    let mut rest = usize::from(body.l_curly_token()?.text_range().end());
+    for statement in body.statements() {
+        let Some((condition, value)) = early_return(&statement) else {
+            break;
+        };
+        joined.push_str(&format!("if {condition} {{ {value} }} else {{ "));
+        closing.push_str(" }");
+        rest = usize::from(statement.syntax().text_range().end());
+    }
+    let start = usize::from(body.l_curly_token()?.text_range().end());
+    let end = usize::from(body.r_curly_token()?.text_range().start());
+    Some(format!(
+        "{}{joined}{}{closing}{}",
+        function.get(..start)?,
+        function.get(rest..end)?,
+        function.get(end..)?
+    ))
+}
+
+/// The condition and the value of `if c { return x; }` without an `else`.
+fn early_return(statement: &ast::Stmt) -> Option<(String, String)> {
+    let ast::Stmt::ExprStmt(statement) = statement else {
+        return None;
+    };
+    let ast::Expr::IfExpr(branch) = statement.expr()? else {
+        return None;
+    };
+    if branch.else_branch().is_some() {
+        return None;
+    }
+    let block = branch.then_branch()?.stmt_list()?;
+    let mut statements = block.statements();
+    let returned = match (statements.next(), statements.next(), block.tail_expr()) {
+        (Some(ast::Stmt::ExprStmt(only)), None, None) => only.expr()?,
+        (None, None, Some(tail)) => tail,
+        _ => return None,
+    };
+    let ast::Expr::ReturnExpr(returned) = returned else {
+        return None;
+    };
+    Some((
+        branch.condition()?.syntax().text().to_string(),
+        returned.expr()?.syntax().text().to_string(),
+    ))
 }
 
 struct ChangedCondition {
@@ -109,7 +321,20 @@ impl ChangedCondition {
         baseline: &str,
         constant: &dyn Fn(&str) -> Option<String>,
     ) -> Option<Self> {
-        let parse = parse_clean_source_file_memoized(current)?;
+        Self::over(
+            current,
+            sole_changed_condition(current, baseline)?,
+            constant,
+        )
+    }
+
+    /// The two versions of a condition over the parameters of `owner`.
+    fn over(
+        owner: &str,
+        (new, old): (&str, &str),
+        constant: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<Self> {
+        let parse = parse_clean_source_file_memoized(owner)?;
         let function = parse
             .tree()
             .syntax()
@@ -118,7 +343,6 @@ impl ChangedCondition {
         if function.generic_param_list().is_some() {
             return None;
         }
-        let (new, old) = sole_changed_condition(current, baseline)?;
         let bindings = function
             .syntax()
             .descendants()
@@ -219,6 +443,12 @@ impl ChangedCondition {
 /// The one `if`, `while` or match-guard condition in which `current` differs
 /// from `baseline`, as spelled in each. `None` when they differ elsewhere.
 fn sole_changed_condition<'a>(current: &'a str, baseline: &'a str) -> Option<(&'a str, &'a str)> {
+    let (new, old) = sole_changed_ranges(current, baseline)?;
+    Some((current.get(new)?, baseline.get(old)?))
+}
+
+/// Where [`sole_changed_condition`] stands in each version.
+fn sole_changed_ranges(current: &str, baseline: &str) -> Option<(Range<usize>, Range<usize>)> {
     let (new, old) = (conditions(current)?, conditions(baseline)?);
     if new.len() != old.len() {
         return None;
@@ -228,8 +458,8 @@ fn sole_changed_condition<'a>(current: &'a str, baseline: &'a str) -> Option<(&'
         let old = usize::from(old.start())..usize::from(old.end());
         let around = current.get(..new.start)? == baseline.get(..old.start)?
             && current.get(new.end..)? == baseline.get(old.end..)?;
-        let (new, old) = (current.get(new)?, baseline.get(old)?);
-        (around && new != old).then_some((new, old))
+        let differs = current.get(new.clone())? != baseline.get(old.clone())?;
+        (around && differs).then_some((new, old))
     })
 }
 

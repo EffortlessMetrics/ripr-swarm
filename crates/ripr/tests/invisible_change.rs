@@ -320,6 +320,103 @@ fn a_boundary_test_of_the_second_comparison_is_credited() -> Result<(), String> 
     Ok(())
 }
 
+/// A call at which the condition differs sees nothing when it does not reach
+/// the condition, or when both versions return one value.
+#[test]
+fn a_call_that_the_edit_does_not_change_is_not_credited() -> Result<(), String> {
+    const LEAVE: &str = "macro_rules! leave {\n    ($c:expr) => {\n        if $c {\n            return 2;\n        }\n    };\n}\n\n";
+    const EDIT: &str = "    if a > 0 && n >= 50 {";
+    const IF: &str = "    if a > 0 && n > 50 {\n        1\n    } else {\n        2\n    }\n";
+    for (before, after, body, exposed) in [
+        // An earlier `return` answers for the boundary input, or does not.
+        (
+            "    if n < 60 {\n        return 9;\n    }\n",
+            "",
+            "assert_eq!(f(1, 50), 9);",
+            false,
+        ),
+        (
+            "    if n < 40 {\n        return 9;\n    }\n",
+            "",
+            "assert_eq!(f(1, 50), 2);",
+            true,
+        ),
+        // The same, in a function whose value is not evaluated.
+        (
+            "    if n < 60 {\n        return side(9);\n    }\n",
+            "",
+            "assert_eq!(f(1, 50), 9);",
+            false,
+        ),
+        (
+            "    if n < 40 {\n        return side(9);\n    }\n",
+            "",
+            "assert_eq!(f(1, 50), 2);",
+            true,
+        ),
+        // An outer `if` that the input does not enter, or enters.
+        (
+            "    if n > 70 {\n",
+            "    } else {\n        2\n    }\n",
+            "assert_eq!(f(1, 50), 2);",
+            false,
+        ),
+        (
+            "    if n > 40 {\n",
+            "    } else {\n        2\n    }\n",
+            "assert_eq!(f(1, 50), 2);",
+            true,
+        ),
+        (
+            "    if n > 40 {\n        side(2)\n    } else {\n",
+            "    }\n",
+            "assert_eq!(f(1, 50), 2);",
+            false,
+        ),
+        // What stands before the condition may leave the function.
+        (
+            "    leave!(n < 60);\n",
+            "",
+            "assert_eq!(f(1, 50), 2);",
+            false,
+        ),
+        (
+            "    println!(\"{n}\");\n",
+            "",
+            "assert_eq!(f(1, 50), 2);",
+            true,
+        ),
+    ] {
+        let lib = format!(
+            "{LEAVE}pub fn f(a: i32, n: i32) -> i32 {{\n{before}{IF}{after}}}\n\npub fn side(n: i32) -> i32 {{\n    std::hint::black_box(n)\n}}\n"
+        );
+        let test = format!("use invisible::f;\n\n#[test]\nfn pinned() {{\n    {body}\n}}\n");
+        let line = LEAVE.lines().count() + 2 + before.lines().count();
+        let findings = findings_at(&lib, line, EDIT, &test)?;
+        let class = findings
+            .iter()
+            .find(|finding| finding.probe.family == ripr::domain::ProbeFamily::Predicate)
+            .map(|finding| finding.class.clone())
+            .ok_or_else(|| format!("premise: a predicate finding: {findings:?}"))?;
+        assert_eq!(
+            class == ExposureClass::Exposed,
+            exposed,
+            "{before}: {body}: {class:?}"
+        );
+    }
+    // Both branches give the same value at the boundary input.
+    let lib = "pub fn f(a: i32, n: i32) -> i32 {\n    if a > 9 || n > 50 {\n        2\n    } else {\n        n - 48\n    }\n}\n";
+    let test = "use invisible::f;\n\n#[test]\nfn pinned() {\n    assert_eq!(f(1, 50), 2);\n}\n";
+    let findings = findings(lib, "    if a > 9 || n >= 50 {", test)?;
+    assert!(
+        findings
+            .iter()
+            .all(|finding| finding.class != ExposureClass::Exposed),
+        "{findings:?}"
+    );
+    Ok(())
+}
+
 /// #21321: a condition over four parameters is compared too.
 #[test]
 fn a_condition_over_four_parameters_is_read() -> Result<(), String> {
