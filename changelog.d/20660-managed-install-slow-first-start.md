@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- VS Code: the first launch of a freshly downloaded server now gets the same time limit as a normal start (30 seconds on Windows, 10 elsewhere) instead of 5, so a malware scan of the new file no longer fails the install. On Windows the install also waits up to about a second when a scanner briefly holds the new files, instead of failing on the first refused rename (#20660).
