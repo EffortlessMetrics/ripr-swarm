@@ -2374,6 +2374,87 @@ fn outcome_receipt_treats_a_headless_pair_as_unconfirmed() -> Result<(), String>
     Ok(())
 }
 
+fn release_snapshot(format: &str, version: Option<&str>) -> String {
+    let mut snapshot = serde_json::json!({
+        "schema_version": format,
+        "seams": [{"seam_id": "seam-a", "kind": "predicate_boundary", "file": "src/pricing.rs", "line": 3, "grip_class": "weakly_gripped"}]
+    });
+    if let Some(version) = version {
+        snapshot["artifact"] =
+            serde_json::json!({"producer": {"tool": "ripr", "version": version}});
+    }
+    snapshot.to_string()
+}
+
+/// A pair that spans a ripr upgrade can move without any test change, so
+/// every surface of the receipt says so.
+#[test]
+fn outcome_names_snapshots_from_different_ripr_releases() -> Result<(), String> {
+    for (before, after, named) in [
+        // 0.10.0 recorded no producer; only the format number tells.
+        (
+            ("0.3", None),
+            ("0.5", Some("0.11.0")),
+            "(before: no ripr version, format 0.3; after: ripr 0.11.0, format 0.5)",
+        ),
+        (
+            ("0.5", Some("0.11.0")),
+            ("0.5", Some("0.11.1")),
+            "(before: ripr 0.11.0, format 0.5; after: ripr 0.11.1, format 0.5)",
+        ),
+    ] {
+        let report = targeted_test_outcome_report_from_json(
+            &release_snapshot(before.0, before.1),
+            &release_snapshot(after.0, after.1),
+            "before.json".to_string(),
+            "after.json".to_string(),
+        )?;
+        let json: Value = serde_json::from_str(&render_targeted_test_outcome_json(&report)?)
+            .map_err(|err| format!("outcome JSON should parse: {err}"))?;
+        assert!(
+            json["review_receipt"]["reviewer_may_believe"]
+                .as_array()
+                .is_some_and(|items| items
+                    .iter()
+                    .any(|item| item.as_str().is_some_and(|text| text.contains(named)))),
+            "{json}"
+        );
+        let markdown = render_targeted_test_outcome_md(&report);
+        assert!(
+            markdown.contains("- ripr releases: ") && markdown.contains(named),
+            "{markdown}"
+        );
+        assert!(report.head_provenance_disclosure().contains(named));
+    }
+    Ok(())
+}
+
+/// `ripr pilot` records no version, so a pilot snapshot beside a check
+/// snapshot of the same format is not evidence of an upgrade.
+#[test]
+fn outcome_stays_quiet_about_releases_it_cannot_tell_apart() -> Result<(), String> {
+    for (before, after) in [
+        (("0.5", None), ("0.5", Some("0.11.0"))),
+        (("0.5", None), ("0.5", None)),
+        (("0.5", Some("0.11.0")), ("0.5", Some("0.11.0"))),
+    ] {
+        let report = targeted_test_outcome_report_from_json(
+            &release_snapshot(before.0, before.1),
+            &release_snapshot(after.0, after.1),
+            "before.json".to_string(),
+            "after.json".to_string(),
+        )?;
+        assert!(!render_targeted_test_outcome_md(&report).contains("different ripr releases"));
+        assert!(!render_targeted_test_outcome_json(&report)?.contains("different ripr releases"));
+        assert!(
+            !report
+                .head_provenance_disclosure()
+                .contains("different ripr releases")
+        );
+    }
+    Ok(())
+}
+
 // --- #14139: seams withheld by an owner opt-out are excluded, not resolved ---
 
 fn owner_opt_out_snapshot(seam_ids: &[&str], withheld: Option<&str>) -> String {

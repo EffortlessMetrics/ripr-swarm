@@ -10752,6 +10752,12 @@ mismatch into the markdown receipt's Inputs head line and the review
 receipt's `reviewer_may_believe` section, so a JSON-consuming driver sees
 the mismatch in-band instead of only on stderr (#6031).
 
+When the two snapshots record different ripr versions, or are repo-exposure
+files with different format numbers (ripr 0.10 wrote `0.3` and no version), the
+markdown Inputs list, `reviewer_may_believe` and stderr say that the movement
+may come from the ripr change and not from a test change. The comparison still
+runs.
+
 For check-output snapshots, `seam_id` is the canonical gap ID. A Python or
 TypeScript preview gap that moves from `weakly_exposed` to `exposed` is rendered as
 `weakly_gripped -> strongly_gripped` with `gap_movement = "closed"`. This is
