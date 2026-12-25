@@ -5,9 +5,13 @@
 //! It tells the versions apart only if the old version returns something else
 //! there. This reader withholds the pin unless that is read: the old body is
 //! another constant, or both versions are evaluated at the call and differ.
+//! The same constant can also decide `assert!(owner(..).is_some())`: when it
+//! makes the assertion fail, the test notices the change (#21084).
 //! An expected value that is not read as the constant keeps today's reading.
 
-use crate::analysis::facts::FunctionSummary;
+use super::{is_plain_or_std_macro, outer_assertion_condition};
+use crate::analysis::facts::{FunctionContainer, FunctionSummary};
+use crate::analysis::rust_index::RustIndex;
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use crate::analysis::test_grip_evidence::PointerReturnChange;
 use crate::domain::{Probe, ProbeFamily};
@@ -77,6 +81,52 @@ impl ConstantBody {
         self.old.as_ref().is_some_and(|old| *old != self.new)
     }
 
+    /// Whether `!owner(..).method()` or `owner(..).method()` is false on the new
+    /// version, so an `assert!` of it fails. `None` when the constant does not
+    /// decide it. `returned` is the owner's declared return type: an
+    /// `"x".into()` may build a type with an `is_empty` of its own.
+    fn side_check_fails(&self, check: &SideCheck, returned: &str) -> Option<bool> {
+        let std_sequence = ["String", "&str", "&'static str", "Cow<", "Vec<", "&["]
+            .iter()
+            .any(|known| returned.starts_with(known));
+        let holds = match (check.method.as_str(), &self.new) {
+            ("is_some", Constant::Wrapped("Some", _)) | ("is_none", Constant::None) => true,
+            ("is_some", Constant::None) | ("is_none", Constant::Wrapped("Some", _)) => false,
+            ("is_ok", Constant::Wrapped(side @ ("Ok" | "Err"), _)) => *side == "Ok",
+            ("is_err", Constant::Wrapped(side @ ("Ok" | "Err"), _)) => *side == "Err",
+            ("is_empty", Constant::Text(text)) if std_sequence => text.is_empty(),
+            ("is_empty", Constant::EmptyList) if std_sequence => true,
+            _ => return None,
+        };
+        Some(holds == check.negated)
+    }
+
+    /// The owner call in `assert!(owner(..).is_some())` and its kind, when the
+    /// constant makes the assertion fail.
+    pub(super) fn failing_side_check(
+        &self,
+        assertion: &str,
+        definition_returns: Option<&str>,
+        index: &RustIndex,
+    ) -> Option<String> {
+        let check = SideCheck::read(assertion)?;
+        // A trait of the workspace, or a workspace type under a std name, may
+        // give the value a method of this name.
+        let rebound = index
+            .functions()
+            .iter()
+            .filter(|function| function.name == check.method)
+            .any(|function| match &function.item.container {
+                FunctionContainer::Free => false,
+                FunctionContainer::Inherent { self_ty } => {
+                    let name = self_ty.split('<').next().unwrap_or_default().trim();
+                    ["Option", "Result", "String", "Cow", "Vec"].contains(&name)
+                }
+                _ => true,
+            });
+        (!rebound && self.side_check_fails(&check, definition_returns?)?).then_some(check.receiver)
+    }
+
     /// Whether a comparison of the owner call `operand`, `unwrapped` or whole,
     /// with `expected` holds on the new version while nothing shows that
     /// it fails on the old one.
@@ -103,6 +153,36 @@ impl ConstantBody {
                     .zip(operand)
                     .is_some_and(|(change, call)| change.versions_differ_at_call(call)));
         !old_differs
+    }
+}
+
+/// `assert!(call(..).is_some())`, plain or negated.
+pub(in crate::analysis::classify) struct SideCheck {
+    receiver: String,
+    method: String,
+    negated: bool,
+}
+
+impl SideCheck {
+    pub(in crate::analysis::classify) fn read(assertion: &str) -> Option<Self> {
+        if !is_plain_or_std_macro(assertion, "assert") {
+            return None;
+        }
+        let condition = outer_assertion_condition(assertion)?;
+        let condition = condition.trim();
+        let (negated, condition) = match condition.strip_prefix('!') {
+            Some(rest) => (true, rest.trim_start()),
+            None => (false, condition),
+        };
+        let (receiver, method) = condition.strip_suffix("()")?.rsplit_once('.')?;
+        let (receiver, method) = (receiver.trim_end(), method.trim());
+        (receiver.ends_with(')')
+            && ["is_some", "is_none", "is_ok", "is_err", "is_empty"].contains(&method))
+        .then_some(Self {
+            receiver: receiver.to_string(),
+            method: method.to_string(),
+            negated,
+        })
     }
 }
 

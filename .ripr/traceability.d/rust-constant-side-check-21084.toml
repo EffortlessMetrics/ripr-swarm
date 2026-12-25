@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/constant_side_check.rs::a_side_check_the_constant_makes_fail_reads_exposed",
+  "crates/ripr/tests/constant_side_check.rs::a_side_check_the_constant_does_not_make_fail_is_not_credited",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin/constant_body.rs",
+]
