@@ -10,11 +10,11 @@
 //! resolution is attempted, so such a file that names the function withholds
 //! the claim whether or not some target mounts it.
 //!
-//! A file the index lacks for another reason is not read: one that no
-//! target compiles (an orphan, a module under `#[cfg(any())]`) is ordinary
-//! source that discovery found and the module walk left out, and the tests
-//! in it saying nothing is exactly what the reader should learn
-//! (RIPR-SPEC-0153, RIPR-SPEC-0197).
+//! A file the index lacks for another reason is not read unless a link
+//! leads to it: one that no target compiles (an orphan, a module under
+//! `#[cfg(any())]`) is ordinary source that discovery found and the module
+//! walk left out, and the tests in it saying nothing is exactly what the
+//! reader should learn (RIPR-SPEC-0153, RIPR-SPEC-0197).
 
 use super::model::RustIndex;
 use std::collections::BTreeSet;
@@ -41,15 +41,18 @@ const SKIPPED_TEXT_LIMIT: u64 = 16 * 1024 * 1024;
 /// link that only gives a second name to an indexed file adds nothing and is
 /// not read. The generated rules apply wherever the file lies, so a
 /// generated-named file in a vendored crate or a root-level corpus is read
-/// too; an ordinary-named file there is not.
+/// too; an ordinary-named file there is read only when a link leads to it.
 ///
 /// [`GeneratedRustSources::is_generated_source`]: crate::analysis::language::GeneratedRustSources::is_generated_source
 ///
-/// Not entered: `.git`, and any directory holding a `CACHEDIR.TAG` (Cargo
-/// writes one into every build directory, whatever its name). A symlinked
-/// directory or file is read when it resolves inside the workspace root and
-/// skipped otherwise, so nothing outside the repository is opened. Text that
-/// is not UTF-8 is read lossily, which keeps every ASCII name.
+/// Not entered: a directory named `.git`, and any directory that itself
+/// holds a `CACHEDIR.TAG` (Cargo writes one into every build directory,
+/// whatever its name). A link under another name that points below either
+/// is walked like any other. A symlinked directory or file is read when it
+/// resolves inside the workspace root and skipped otherwise, so nothing
+/// outside the repository is opened. A file reached by several names is
+/// read and counted once. Text that is not UTF-8 is read lossily, which
+/// keeps every ASCII name.
 pub(crate) fn skipped_rust_sources(
     index: &RustIndex,
     workspace_root: &Path,
@@ -65,6 +68,7 @@ pub(crate) fn skipped_rust_sources(
     let mut visited: BTreeSet<(PathBuf, bool)> = BTreeSet::new();
     let mut entries_seen = 0usize;
     let mut text_bytes = 0u64;
+    let mut read_files: BTreeSet<PathBuf> = BTreeSet::new();
     let mut sources = Vec::new();
     while let Some((relative_dir, through_link)) = pending.pop() {
         let dir = workspace_root.join(&relative_dir);
@@ -134,6 +138,10 @@ pub(crate) fn skipped_rust_sources(
             {
                 continue;
             }
+            // One file under several names is one text.
+            if !read_files.insert(std::fs::canonicalize(&path).ok()?) {
+                continue;
+            }
             text_bytes += metadata.len();
             if text_bytes > SKIPPED_TEXT_LIMIT {
                 return None;
@@ -172,105 +180,4 @@ fn in_mounted_ignored_dir(relative: &Path) -> bool {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
-    use super::skipped_rust_sources;
-    use crate::analysis::facts::model::RustIndex;
-    use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    const CALLER: &str = "pub fn label() { needle_fn(); }\n";
-
-    fn scratch(label: &str) -> Result<PathBuf, String> {
-        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!(
-            "ripr-skipped-sources-{label}-{}-{}",
-            std::process::id(),
-            SEQUENCE.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(root.join("src")).map_err(|e| e.to_string())?;
-        Ok(root)
-    }
-
-    fn write(root: &Path, name: &str, text: &str) -> Result<(), String> {
-        let path = root.join(name);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        std::fs::write(path, text).map_err(|e| e.to_string())
-    }
-
-    fn names_needle(root: &Path) -> Result<bool, String> {
-        let sources = skipped_rust_sources(&RustIndex::default(), root)
-            .ok_or_else(|| "the walk reported doubt".to_string())?;
-        Ok(sources.iter().any(|source| source.contains("needle_fn")))
-    }
-
-    /// A root-level `fixtures/` corpus is not read under its own name, and is
-    /// read once a directory link leads to it, whichever of the two names the
-    /// listing gives first and however deep below the link the file lies.
-    #[test]
-    fn linked_directory_is_read_under_the_name_a_mod_can_mount() -> Result<(), String> {
-        let root = scratch("dir-link")?;
-        write(&root, "fixtures/mod.rs", CALLER)?;
-        assert!(!names_needle(&root)?);
-        write(&root, "zzz/deep/fixtures/mod.rs", "")?;
-        for (link, target) in [
-            ("src/fixtures", "fixtures"),
-            ("tests/fixtures", "fixtures"),
-            ("a/src/fixtures", "fixtures"),
-            // The link's own name sorts on either side of its target's.
-            ("src/a", "aaa"),
-            ("src/z", "aaa"),
-            ("src/m", "zzz"),
-        ] {
-            write(&root, "aaa/deep/fixtures/mod.rs", CALLER)?;
-            write(&root, "zzz/deep/fixtures/mod.rs", CALLER)?;
-            if let Some(parent) = root.join(link).parent() {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            std::os::unix::fs::symlink(root.join(target), root.join(link))
-                .map_err(|e| e.to_string())?;
-            assert!(names_needle(&root)?, "{link}");
-            std::fs::remove_file(root.join(link)).map_err(|e| e.to_string())?;
-            std::fs::remove_dir_all(root.join("aaa")).map_err(|e| e.to_string())?;
-            std::fs::remove_dir_all(root.join("zzz")).map_err(|e| e.to_string())?;
-        }
-        // A link back to the root from inside a skipped directory ends.
-        std::fs::create_dir_all(root.join("src/fixtures")).map_err(|e| e.to_string())?;
-        std::os::unix::fs::symlink(&root, root.join("src/fixtures/up"))
-            .map_err(|e| e.to_string())?;
-        assert!(names_needle(&root)?);
-        std::fs::remove_dir_all(&root).map_err(|e| e.to_string())
-    }
-
-    /// Discovery takes neither a file link nor an upper-case extension, so
-    /// both are read; an ordinary unindexed file is not, and neither is a
-    /// link that only renames an indexed file.
-    #[test]
-    fn linked_and_oddly_spelled_sources_are_read() -> Result<(), String> {
-        let root = scratch("file-link")?;
-        write(&root, "src/orphan.rs", CALLER)?;
-        assert!(!names_needle(&root)?);
-        write(&root, "corpus/caller.rs", CALLER)?;
-        assert!(!names_needle(&root)?);
-        std::os::unix::fs::symlink(root.join("corpus/caller.rs"), root.join("src/linked.rs"))
-            .map_err(|e| e.to_string())?;
-        assert!(names_needle(&root)?);
-        std::fs::remove_file(root.join("src/linked.rs")).map_err(|e| e.to_string())?;
-        assert!(!names_needle(&root)?);
-        write(&root, "src/made.RS", CALLER)?;
-        assert!(names_needle(&root)?);
-        std::fs::remove_file(root.join("src/made.RS")).map_err(|e| e.to_string())?;
-
-        let mut index = RustIndex::default();
-        index.insert_file(PathBuf::from("src/orphan.rs"), Default::default(), false);
-        std::os::unix::fs::symlink(root.join("src/orphan.rs"), root.join("src/alias.rs"))
-            .map_err(|e| e.to_string())?;
-        std::os::unix::fs::symlink(root.join("src"), root.join("mirror"))
-            .map_err(|e| e.to_string())?;
-        let sources = skipped_rust_sources(&index, &root)
-            .ok_or_else(|| "the walk reported doubt".to_string())?;
-        assert!(sources.is_empty(), "{sources:?}");
-        std::fs::remove_dir_all(&root).map_err(|e| e.to_string())
-    }
-}
+mod tests;

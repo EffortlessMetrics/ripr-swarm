@@ -953,20 +953,23 @@ link that resolves inside the root (discovery follows neither), unless the
 link only gives a second name to an indexed file; or spelled with an
 upper-case `.RS` extension. The generated rules apply wherever the file
 lies, so a generated-named file in a vendored crate or a root-level corpus
-is read as well, while an ordinary-named file there is not. A directory is
-walked under its own name and once more when a directory link leads to it.
-An ordinary file that no
-target compiles (an orphan, a module under `#[cfg(any())]`) is not
+is read as well, while an ordinary-named file there is read only when a link
+leads to it. A directory is walked under its own name and once more when a
+directory link leads to it. An ordinary file that no target compiles (an
+orphan, a module under `#[cfg(any())]`) and that no link leads to is not
 discovery-skipped and keeps its reading under RIPR-SPEC-0153 and
 RIPR-SPEC-0197.
 
 No module resolution is attempted: a skipped file counts whether or not a
 target mounts it, which can withhold the label for a name that only dead text
-spells. `.git` and any directory holding a `CACHEDIR.TAG` (Cargo's build
-directories) are not entered. A linked directory or file is read only when it
-resolves inside the workspace root. A tree past 500,000 entries, more than
-16 MiB of skipped text, or an unreadable configuration, directory or file
-withholds the label. The few-file view of the route lookup defers to the finding's own
+spells. That includes text a link makes reachable: a package-manager store
+link, a link to a vendored tree or to the repository root. A directory named
+`.git` and any directory that itself holds a `CACHEDIR.TAG` (Cargo's build
+directories) are not entered; a link under another name that points below
+either is walked. A linked directory or file is read only when it resolves
+inside the workspace root. A file reached by several names is read and
+counted once. A tree past 500,000 entries, more than 16 MiB of skipped text,
+or an unreadable configuration, directory or file withholds the label. The few-file view of the route lookup defers to the finding's own
 reading, as in the #20755 amendment.
 
 Known limits, where a caller is still not seen: a file outside the workspace
