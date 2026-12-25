@@ -1,0 +1,122 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_sole_element_index_reads_same_value/input",
+  "config_path": "<cwd>/fixtures/python_sole_element_index_reads_same_value/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:08d3ff0065bcf71504c2416b136be843b633481265ae901bb5b59efcf73e52d8","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.py:python_preview:1d1706e0",
+      "canonical_gap_id": "gap:python:src/lib.py:join:return_value:return_value:names[-1]",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:src/lib.py:join:return_value:return_value:names[-1]",
+        "language": "python",
+        "file": "src/lib.py",
+        "owner": "join",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "names[-1]"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "observation_not_confirmed", "summary": "the assertion is not confirmed to observe the changed value"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_lib.py:python_preview:1d1706e0",
+        "family": "return_value",
+        "delta": "value",
+        "file": "src/lib.py",
+        "line": 4,
+        "expression": "        return names[-1]",
+        "owner": "python:src/lib.py::join"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `join`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python return expression can alter the owner return value: `return names[-1]`"},
+        "propagate": {"state":"yes","confidence":"low","summary":"Changed Python return value is already at the owner output boundary."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"yes","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `join`", "infection yes: Changed Python return expression can alter the owner return value: `return names[-1]`", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation weak: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches returned value: return names[-1] (line 4)", "related test tests/test_lib.py:4 test_join uses strong exact value oracle: assert join([7, 8]) == \"7, 8\""],
+      "flow_sinks": [
+        {"kind":"return_value","text":"return names[-1]","line":4}
+      ],
+      "evidence": ["owner: join", "owner_kind: function", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_lib.py", "suggested_test_name: test_join", "suggested_test_node_id: tests/test_lib.py::test_join", "suggested_verify_command: python -m pytest tests/test_lib.py::test_join", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_join)", "test_verify_command: python -m pytest tests/test_lib.py::test_join (test_join)", "related_test_relation: syntactic_call (test_join)", "test_oracle: exact_value strong (test_join)"],
+      "missing": ["A strong Python oracle reaches `join`, but `names[0]` and `names[-1]` read the same element where `len(names) == 1`, so the line reads the same value as before; static evidence does not credit an assertion for an edit with no value change."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_join",
+          "file": "tests/test_lib.py",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert join([7, 8]) == \"7, 8\""
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_lib.py",
+        "suggested_test_name": "test_join",
+        "suggested_test_node_id": "tests/test_lib.py::test_join",
+        "verify_command": "python -m pytest tests/test_lib.py::test_join",
+        "verify_command_confidence": "high"
+       },
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "changed_sink": "names",
+      "observed_sink": "assert join([7]) == \"7\"",
+      "oracle_alignment": "direct",
+      "alignment_reason": "strong_oracle_observes_owner_name",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["src/lib.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/lib.py","digest":"sha256:feb951bbdc598ffbe98d5e7a050ae8e997483efec0d2816026c1387a4a5b045c"}]}
+}
