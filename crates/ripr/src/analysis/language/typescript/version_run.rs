@@ -33,6 +33,7 @@ mod pattern;
 mod test_scope;
 #[cfg(test)]
 mod tests;
+pub(super) mod unrun;
 mod values;
 
 /// The owner before and after the change of one line.
@@ -100,14 +101,14 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
         let old = Version::read(
             path,
             &owner.old_source,
-            &owner.name,
+            (&owner.name, None),
             &owner.old_line,
             allocator,
         )?;
         let new = Version::read(
             path,
             &owner.new_source,
-            &owner.name,
+            (&owner.name, None),
             &owner.new_line,
             allocator,
         )?;
@@ -139,6 +140,8 @@ struct Version<'a> {
     run: Run<'a>,
     owner: Value<'a>,
     name: &'a str,
+    /// The export a test imports: the owner, or its class.
+    imported: &'a str,
     facts: facts::FileFacts,
     /// Literals on the changed line, for the probe inputs.
     literals: facts::LineLiterals,
@@ -148,20 +151,22 @@ impl<'a> Version<'a> {
     fn read(
         path: &Path,
         source: &str,
-        name: &str,
+        (name, class): (&str, Option<&str>),
         line: &Range<u32>,
         allocator: &'a Allocator,
     ) -> Option<Self> {
         let program = parsed(path, source, allocator)?;
         let name: &'a str = allocator.alloc_str(name);
+        let imported = class.map_or(name, |class| allocator.alloc_str(class));
         let facts = facts::FileFacts::read(program, &[]);
         let names = steady_names(&program.body, &facts);
-        let declared = names.iter().filter(|(known, _)| *known == name).count();
-        let (_, binding) = names.iter().find(|(known, _)| *known == name)?;
+        let declared = names.iter().filter(|(known, _)| *known == imported).count();
+        let (_, binding) = names.iter().find(|(known, _)| *known == imported)?;
         // The changed line must be the owner's own.
         let span = match binding {
             Binding::Function(function) => function.span,
             Binding::Pending(initializer) => unwrapped(initializer).span(),
+            Binding::Class(declared) if class.is_some() => declared.span,
             _ => return None,
         };
         // A one-line owner starts in the middle of its changed line.
@@ -170,11 +175,16 @@ impl<'a> Version<'a> {
         }
         let mut run = Run::new();
         let module = run.frame(None, true, names);
-        let owner = run.follow_owner(name, module)?;
+        let owner = match class {
+            Some(_) => run.follow_method(imported, name, module)?,
+            None => run.follow_owner(name, module)?,
+        };
+        run.watch_line(line.clone(), module)?;
         Some(Self {
             run,
             owner,
             name,
+            imported,
             literals: facts::LineLiterals::read(program, line),
             facts,
         })

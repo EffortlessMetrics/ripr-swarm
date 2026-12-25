@@ -7,8 +7,8 @@
 //! leave the built-ins the reading used alone.
 
 use super::{
-    OracleKind, OracleStrength, OwnerKind, Path, PathBuf, TsAliasMap, TypeScriptOwner,
-    TypeScriptRelatedCandidate,
+    OracleKind, OracleStrength, OwnerKind, Path, PathBuf, TsAliasMap, TypeScriptAssertion,
+    TypeScriptOwner, TypeScriptRelatedCandidate,
     owner_mentions::{
         another_test_may_run_owner, expected_moves_with_owner, other_names_of_owner,
         owner_call_left_unread,
@@ -67,6 +67,51 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
         return None;
     }
     let versions = owner_versions(line.number, line.text, line.old_text?, owner, root)?;
+    let files = observing_files(
+        owner,
+        candidates,
+        alias_map,
+        workspace_root,
+        // Any other strong kind (a mock call, an error) is not a returned
+        // value. A weaker assertion can still fail on one version alone, so
+        // it is read as well.
+        |assertion| {
+            assertion.oracle_strength.rank() < OracleStrength::Strong.rank()
+                || matches!(
+                    assertion.oracle_kind,
+                    OracleKind::ExactValue | OracleKind::WholeObjectEquality
+                )
+        },
+    )?;
+    let judged = JudgedFiles::of(&files);
+    let unseen = change_is_unseen(versions, files)?;
+    if !judged.settle(owner, &unseen.globals, sources) {
+        return None;
+    }
+    let example = match unseen.example {
+        Some(example) => format!(
+            " For example, `{}` gives `{}` before the change and `{}` after it.",
+            example.call, example.before, example.after
+        ),
+        None => String::new(),
+    };
+    Some(format!(
+        "Every related assertion calls `{}` with inputs on which the old and the changed code return the same value, so it passes on both versions. Add an input on which the two versions differ.{example}",
+        owner.name
+    ))
+}
+
+/// What every oracle-eligible related test observes. `None` when an assertion
+/// is not `readable`, expects something that can move with the edit, or when
+/// test code may run the owner unread.
+pub(super) fn observing_files(
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+    readable: impl Fn(&TypeScriptAssertion) -> bool,
+) -> Option<Vec<ObservingFile>> {
+    let root = workspace_root?;
     let mut files: Vec<ObservingFile> = Vec::new();
     let mut mentions: Vec<OwnerMentions<'_>> = Vec::new();
     for candidate in candidates {
@@ -75,15 +120,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
         }
         let test = candidate.test;
         for assertion in &test.assertions {
-            // Any other strong kind (a mock call, an error) is not a returned
-            // value. A weaker assertion can still fail on one version alone,
-            // so it is read as well.
-            if assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
-                && !matches!(
-                    assertion.oracle_kind,
-                    OracleKind::ExactValue | OracleKind::WholeObjectEquality
-                )
-            {
+            if !readable(assertion) {
                 return None;
             }
             // An expected side that is not written down can move with the
@@ -142,7 +179,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             }
         }
     }
-    let other_names = other_names_of_owner(owner, &versions.new_source);
+    let other_names = other_names_of_owner(owner, &analyzed_source(root, &owner.file)?);
     for (file, named) in files.iter().zip(&mut mentions) {
         named.names.extend(other_names.iter().map(String::as_str));
         let observed: Vec<&str> = file.observed.iter().map(|o| o.text.as_str()).collect();
@@ -155,35 +192,44 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             return None;
         }
     }
-    let test_sources: Vec<String> = files.iter().map(|file| file.source.clone()).collect();
-    let paths: Vec<PathBuf> = files.iter().map(|file| file.path.clone()).collect();
-    let unseen = change_is_unseen(versions, files)?;
-    let judged: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
-    if sources.is_some_and(|sources| another_test_may_run_owner(owner, &judged, sources)) {
-        return None;
+    Some(files)
+}
+
+/// The paths and texts of the test files a reading judged.
+pub(super) struct JudgedFiles(Vec<(PathBuf, String)>);
+
+impl JudgedFiles {
+    pub(super) fn of(files: &[ObservingFile]) -> Self {
+        Self(
+            files
+                .iter()
+                .map(|file| (file.path.clone(), file.source.clone()))
+                .collect(),
+        )
     }
-    if unseen.globals.iter().any(|global| {
-        test_sources
-            .iter()
-            .any(|source| !source_only_reads_global(source, global))
-    }) {
-        return None;
+
+    /// Whether the reading stands on these files alone: none replaces a
+    /// built-in it used, and no other test file may run the owner. Asked
+    /// last, since it reads the whole workspace.
+    pub(super) fn settle(
+        &self,
+        owner: &TypeScriptOwner,
+        globals: &std::collections::BTreeSet<&'static str>,
+        sources: Option<&HashMap<PathBuf, String>>,
+    ) -> bool {
+        let replaced = globals.iter().any(|global| {
+            self.0
+                .iter()
+                .any(|(_, source)| !source_only_reads_global(source, global))
+        });
+        let paths: Vec<&Path> = self.0.iter().map(|(path, _)| path.as_path()).collect();
+        !replaced
+            && !sources.is_some_and(|sources| another_test_may_run_owner(owner, &paths, sources))
     }
-    let example = match unseen.example {
-        Some(example) => format!(
-            " For example, `{}` gives `{}` before the change and `{}` after it.",
-            example.call, example.before, example.after
-        ),
-        None => String::new(),
-    };
-    Some(format!(
-        "Every related assertion calls `{}` with inputs on which the old and the changed code return the same value, so it passes on both versions. Add an input on which the two versions differ.{example}",
-        owner.name
-    ))
 }
 
 /// The text the analysis read `file` as.
-fn analyzed_source(root: &Path, file: &Path) -> Option<String> {
+pub(super) fn analyzed_source(root: &Path, file: &Path) -> Option<String> {
     crate::analysis::committed_source::read_source_bytes(root, file)
         .ok()
         .flatten()

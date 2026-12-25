@@ -110,7 +110,7 @@ impl<'a> TestFile<'a> {
                     names.push((owner, Binding::Value(version.owner.clone())));
                 }
                 for module in &self.modules {
-                    let member = (version.name.to_string(), version.owner.clone());
+                    let member = (version.imported.to_string(), version.owner.clone());
                     let whole = Value::Obj(std::rc::Rc::new(vec![member]));
                     names.push((module, Binding::Value(whole)));
                 }
@@ -118,6 +118,22 @@ impl<'a> TestFile<'a> {
             frame = Some(version.run.frame(frame, true, names));
         }
         version.run.value(&expression.expression, frame?)
+    }
+
+    /// Runs what the assertion observes, and the function it hands over for
+    /// the matcher to call. `Some` also when that ends in a `throw`.
+    pub(super) fn outcome(
+        &self,
+        observed: &Observed,
+        version: &mut Version<'a>,
+        allocator: &'a Allocator,
+    ) -> Option<()> {
+        version.run.threw = false;
+        let mut ended = self.value(observed, version, allocator);
+        if let Some(thunk @ Value::Func(_)) = &ended {
+            ended = version.run.call(thunk, Vec::new());
+        }
+        (ended.is_some() || version.run.threw).then_some(())
     }
 
     /// Whether the file only reads the arrays and objects a run took from it.

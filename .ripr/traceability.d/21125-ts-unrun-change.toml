@@ -1,0 +1,33 @@
+# Registers the reading of a changed line no assertion runs (#20873, #21125) and of a
+# result the test rewrites (#21124) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_unrun_change.rs::a_message_no_assertion_comes_to_earns_no_exact_credit",
+  "crates/ripr/tests/typescript_unrun_change.rs::a_message_an_assertion_comes_to_keeps_its_credit",
+  "crates/ripr/tests/typescript_unrun_change.rs::a_deleted_body_no_assertion_ran_earns_no_exact_credit",
+  "crates/ripr/tests/typescript_unrun_change.rs::a_result_the_test_overwrites_is_no_side_channel",
+  "crates/ripr/tests/typescript_unrun_change.rs::a_result_that_takes_in_the_effect_keeps_its_credit",
+]
+fixtures = [
+  "fixtures/typescript_deleted_guard_not_entered",
+  "fixtures/typescript_deleted_guard_entered_control",
+  "fixtures/typescript_method_guard_message_not_entered",
+  "fixtures/typescript_method_guard_message_entered_control",
+  "fixtures/typescript_result_overwritten_by_test",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier/unrun_change.rs",
+  "crates/ripr/src/analysis/language/typescript/effect_owner_result/rewritten.rs",
+  "crates/ripr/src/analysis/language/typescript/version_run/unrun.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_deleted_guard_not_entered",
+  "fixtures/typescript_deleted_guard_entered_control",
+  "fixtures/typescript_method_guard_message_not_entered",
+  "fixtures/typescript_method_guard_message_entered_control",
+  "fixtures/typescript_result_overwritten_by_test",
+]

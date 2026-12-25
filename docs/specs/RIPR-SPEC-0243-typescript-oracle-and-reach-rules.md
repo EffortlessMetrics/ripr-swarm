@@ -4217,6 +4217,41 @@ the step limit allows. The rule only withdraws credit. Owners:
 `typescript/version_run.rs`, `typescript/classifier/unseen_change.rs` and
 `typescript/classifier/owner_mentions.rs`.
 
+**A changed line no assertion runs earns no exact credit (#20873, #21125).**
+The same reader runs the function once more for a finding still `exposed`, now
+to see whether the changed line runs at all. A deleted line is judged in the
+base version, an added one in the edited version, and a replaced one in both,
+each rebuilt from the whole diff. The finding reads `reachable_unrevealed`
+with infection `no`, and lists the calls the tests make, when all of these
+hold:
+
+- every assertion of every oracle-eligible related test is read, error
+  assertions included: the reader calls the function that `toThrow` or
+  `assert.throws` is given;
+- at least one of them calls the owner, and none runs the changed line;
+- the line opens a statement that is not a `var`, function, class or type
+  declaration, so nothing else in the owner can depend on it;
+- the limits on test files in the rule above hold.
+
+A `throw` ends the call that comes to it, so of two guards with the same
+message only the one the input enters keeps its credit, and an error the test
+throws itself is no evidence for the owner's message. Beyond the rule above
+the reader follows a method of a class without a base class, constructor or
+fields, as long as no method that runs uses `this`. An `async` function that
+throws, a `case` label, and a condition that shares its line with the `throw`
+end the reading. The existing guard reader (#8569) is asked first and keeps
+its own text. Owners: `typescript/version_run/unrun.rs` and
+`typescript/classifier/unrun_change.rs`.
+
+**A result the test rewrites is still the owner's result (#21124).** For an
+effect change (`result.push(a)`), an assertion on a local that holds the
+owner's result is not a side channel. That stays true when the test then
+changes the local itself: `got[0] = "x"`, `got.length = 0`,
+`got.splice(0, 1, "x")`, `Object.assign(got, ["x"])`, or a call of a local
+function that names nothing but its own input. A rewrite that brings in
+another value (`got.push(...log)`) can carry the effect and keeps the reading
+it had. Owner: `typescript/effect_owner_result/rewritten.rs`.
+
 **Rule 25. A read of an unchanged child of a changed field is not witnessed
 (#14858).** When a changed field's new value is an object literal of simple
 `key: value` members whose values are plain literals (a number, a string,

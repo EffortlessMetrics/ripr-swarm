@@ -167,6 +167,11 @@ impl<'a> Visit<'a> for FileFacts {
         walk::walk_binary_expression(self, binary);
     }
 
+    fn visit_new_expression(&mut self, made: &NewExpression<'a>) {
+        self.reads(&made.callee);
+        walk::walk_new_expression(self, made);
+    }
+
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         if let Some(member) = call.callee.as_member_expression()
             && let Some(method) = member.static_property_name()

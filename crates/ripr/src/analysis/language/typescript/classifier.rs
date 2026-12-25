@@ -11,10 +11,12 @@ use super::*;
 use changed_constant::{
     TsChangedConstant, array_argument_pins_length, typescript_changed_constant,
 };
+pub(crate) use unrun_change::ChangedSides;
 
 mod nullish_param_guard;
 mod owner_mentions;
 mod projected_read;
+mod unrun_change;
 mod unseen_change;
 
 // ── Observation guard (RIPR-SPEC-0098) ───────────────────────────────────────
@@ -10966,6 +10968,9 @@ pub(crate) struct OwnerLineContext<'a> {
     /// content alignment can leave a moved or reshaped old throw unpaired,
     /// and another removed throw or call can carry a containing message.
     pub(crate) removed_throw_candidates: Vec<String>,
+    /// Where the line in hand stands on each side of the diff; set for each
+    /// line, unlike the rest.
+    pub(crate) sides: ChangedSides<'a>,
     /// More exports of other modules call the owner than
     /// `MAX_CROSS_MODULE_ENTRIES`, so none were followed (#13592); a
     /// `no_static_path` finding says so.
@@ -11045,6 +11050,7 @@ pub(crate) fn owner_line_context<'a>(
         single_line_replacement: false,
         single_owner_replacement: false,
         removed_throw_candidates: Vec::new(),
+        sides: ChangedSides::default(),
         cross_module_fan_in_limited: false,
         tested_callers,
         collection_member_scan: CollectionMemberScan::default(),
@@ -12982,6 +12988,24 @@ fn classify_resolved_owner_once(
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![unseen];
     }
+    let never_runs = matches!(verdict.class, ExposureClass::Exposed)
+        .then(|| {
+            unrun_change::ts_change_never_runs(
+                context.sides,
+                owner,
+                related_candidates,
+                sources,
+                alias_map,
+                workspace_root,
+            )
+        })
+        .flatten();
+    if let Some(never) = &never_runs {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.observe_state = StageState::Weak;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![never.missing(&owner.name)];
+    }
     // The rules above judge the tests that call the owner. A test of one of
     // its callers can notice the edit all the same (`g` returns `f(n) + 1`),
     // and that reach reads unknown, as it does when it is the only one.
@@ -13193,6 +13217,14 @@ fn classify_resolved_owner_once(
                         guard.condition, guard.observed
                     )
                 },
+            });
+        } else if weak && let Some(never) = &never_runs {
+            verdict.class = ExposureClass::ReachableUnrevealed;
+            verdict.discriminate_state = StageState::Unknown;
+            infection = Some(TsInfectionVerdict {
+                state: StageState::No,
+                shape: "branch_not_entered",
+                summary: never.infection(&owner.name),
             });
         } else if let Some(unused) = unused_default {
             verdict.class = ExposureClass::ReachableUnrevealed;

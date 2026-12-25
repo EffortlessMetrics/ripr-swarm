@@ -32,6 +32,10 @@ pub(super) enum Value<'a> {
     Func(Rc<Func<'a>>),
     /// A built-in named by its global path: `Math`, `Math.max`, `String`.
     Builtin(&'static str),
+    /// A class, and the frame it was written in.
+    Class(&'a oxc_ast::ast::Class<'a>, usize),
+    /// What `new Class()` made: its methods by name.
+    Instance(Rc<Vec<(String, Value<'a>)>>),
     /// What an `async` function returned; only `await` reads inside.
     Promise(Rc<Value<'a>>),
 }
@@ -112,7 +116,7 @@ impl<'a> Value<'a> {
             Value::Bool(_) => "boolean",
             Value::Num(_) => "number",
             Value::Str(_) => "string",
-            Value::Func(_) => "function",
+            Value::Func(_) | Value::Class(..) => "function",
             Value::Builtin(name) if *name != "Math" => "function",
             _ => "object",
         }

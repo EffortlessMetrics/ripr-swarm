@@ -2005,6 +2005,11 @@ impl TypeScriptAdapter {
                                 .collect();
                             context
                         });
+                        context.sides = ChangedSides {
+                            file: Some(changed),
+                            new_line: Some(added.line),
+                            old_line: counterparts.get(&added.line).map(|removed| removed.line),
+                        };
                         classify_resolved_owner(
                             &changed.path,
                             added.line,
@@ -2210,7 +2215,7 @@ impl TypeScriptAdapter {
                     .map(|source| source.as_str()),
                 &all_owners,
                 &findings,
-                |line, text, owner| {
+                |line, removed_line, text, owner| {
                     if inside_private_member_boundary(&private_boundaries, line) {
                         return None;
                     }
@@ -2255,6 +2260,11 @@ impl TypeScriptAdapter {
                             workspace_read_complete;
                         context
                     });
+                    context.sides = ChangedSides {
+                        file: Some(changed),
+                        new_line: None,
+                        old_line: Some(removed_line),
+                    };
                     classify_resolved_owner(
                         &changed.path,
                         line,
