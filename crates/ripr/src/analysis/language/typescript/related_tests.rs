@@ -3384,10 +3384,12 @@ pub(crate) fn related_test_candidates<'a>(
             | TypeScriptMethodKind::FieldShadowed
             | TypeScriptMethodKind::ReplacedInConstructor
             | TypeScriptMethodKind::ReplacedByAssignment
-            | TypeScriptMethodKind::PrototypeWritten
     ) {
         return Vec::new();
     }
+    // #20492: a prototype write in the owner's file may replace this body,
+    // so its related tests are kept and the classifier reads the finding
+    // `static_unknown` rather than `no_static_path`, which says none exist.
     let package_scope = workspace_root.map(|root| OwnerPackageScope::new(&owner.file, root));
     let in_owner_package = |test: &&TypeScriptTest| {
         package_scope

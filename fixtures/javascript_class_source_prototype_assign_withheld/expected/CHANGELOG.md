@@ -38,3 +38,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — javascript_class_source_prototype_assign_withheld (4)
+
+Reason:
+RIPR-SPEC-0243: a prototype write in the owner's file reads static_unknown with its related test listed, not no_static_path (#20492)
+
+Command:
+`cargo xtask goldens bless javascript_class_source_prototype_assign_withheld --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
