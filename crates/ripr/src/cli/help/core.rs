@@ -69,7 +69,9 @@ pub(super) const CONFIG_HELP: &str = r#"Validate the repository's ripr.toml with
 Usage: ripr config validate [--root PATH]
 
 Options:
-  --root PATH  Starting root for ancestor config discovery. Defaults to `.`.
+  --root PATH  Workspace root. Defaults to the current directory, then walks up
+               to the enclosing workspace or package, or the git top level,
+               as `ripr check` does; `--root .` pins this directory.
 
 The command uses the same ancestor-aware loader as analysis and fails with the
 path-qualified parser or policy error. Unknown keys and wrong-typed values
@@ -291,6 +293,9 @@ Options:
                            Use --diff - to read from stdin (e.g.
                            `git diff origin/main | ripr check --diff -`).
   --candidate-tree TREE    Analyze exactly this immutable Git tree object.
+                           TREE is a full object ID, or HEAD for the tree of
+                           the current commit, resolved when the check starts;
+                           outputs record the tree object ID.
                            Derives the diff from Git objects alone; the
                            worktree and index are never consulted. Mutually
                            exclusive with --diff and --base.

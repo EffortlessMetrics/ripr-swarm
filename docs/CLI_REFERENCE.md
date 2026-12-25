@@ -816,15 +816,17 @@ LSP/MCP surfaces.
 
 Refusal contract: a typed verify refusal — drifted analysis inputs
 (`analysis input identities differ`) or no repository movement between the
-artifacts — names the cause on stderr, exits `3`, and leaves stdout empty
-. Other rejections (unreadable or invalid artifacts, lineage
-or metadata mismatches) exit `2`.
+artifacts — names the cause on stderr, exits `3`, and leaves stdout empty.
+Other rejections (unreadable or invalid artifacts, lineage or metadata
+mismatches) exit `2`.
 
 Movement vocabulary: the JSON output uses two related fields:
   - `change` (per-item): improved | changed | regressed | unchanged | new | resolved
-  - `gap_movement` (per-item): closed | persisted | new
-Precedence: `change: improved` means the grip class moved up; `gap_movement: closed`
-means the gap disappeared entirely. A gap can persist even when grip improves.
+  - `gap_movement` (per-item): closed | opened | improved | regressed |
+    changed | unchanged
+Precedence: `change: improved` means the grip class moved up; `gap_movement:
+closed` means the item no longer needs attention. A gap can stay open
+(`gap_movement: improved`) even when grip improves.
 
 The stdout document is the artifact `ripr agent receipt --verify-json` reads;
 save it in the verify loop, for example:
@@ -1089,7 +1091,7 @@ Create options:
                  run evaluated nothing.
   --from-check PATH
                  Whole-repository `ripr check --format json` artifact, from
-                 `ripr check --candidate-tree $(git rev-parse HEAD^{tree})`. Baselines the gap
+                 `ripr check --candidate-tree HEAD`. Baselines the gap
                  classes weakly_exposed, reachable_unrevealed and no_static_path
                  of the entire tree. Refuses a diff-scoped or incomplete artifact.
                  Give exactly one of --from or --from-check.
@@ -1210,7 +1212,7 @@ Create options:
                  run evaluated nothing.
   --from-check PATH
                  Whole-repository `ripr check --format json` artifact, from
-                 `ripr check --candidate-tree $(git rev-parse HEAD^{tree})`. Baselines the gap
+                 `ripr check --candidate-tree HEAD`. Baselines the gap
                  classes weakly_exposed, reachable_unrevealed and no_static_path
                  of the entire tree. Refuses a diff-scoped or incomplete artifact.
                  Give exactly one of --from or --from-check.
@@ -1626,6 +1628,9 @@ Options:
                            Use --diff - to read from stdin (e.g.
                            `git diff origin/main | ripr check --diff -`).
   --candidate-tree TREE    Analyze exactly this immutable Git tree object.
+                           TREE is a full object ID, or HEAD for the tree of
+                           the current commit, resolved when the check starts;
+                           outputs record the tree object ID.
                            Derives the diff from Git objects alone; the
                            worktree and index are never consulted. Mutually
                            exclusive with --diff and --base.
@@ -2008,7 +2013,9 @@ Validate the repository's ripr.toml without running workspace probes.
 Usage: ripr config validate [--root PATH]
 
 Options:
-  --root PATH  Starting root for ancestor config discovery. Defaults to `.`.
+  --root PATH  Workspace root. Defaults to the current directory, then walks up
+               to the enclosing workspace or package, or the git top level,
+               as `ripr check` does; `--root .` pins this directory.
 
 The command uses the same ancestor-aware loader as analysis and fails with the
 path-qualified parser or policy error. Unknown keys and wrong-typed values
