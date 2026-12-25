@@ -178,10 +178,9 @@ fn check_findings_as_decisions(check: &Value) -> Result<Vec<Value>, String> {
         )
     {
         return Err(format!(
-            "check analysis outcome is `{}` (analysis_complete = {complete}), not a complete whole-repository run; a partial run would baseline only part of the repository; {}run `ripr check --candidate-tree $(git rev-parse HEAD^{{tree}}) --format json > check.json` (the candidate tree is compared with the empty tree) and pass that file",
-            kind.unwrap_or("unknown"),
-            limitation_recoveries(outcome)
-        ));
+            "check analysis outcome is `{}` (analysis_complete = {complete}), not a complete whole-repository run; a partial run would baseline only part of the repository; run `ripr check --candidate-tree $(git rev-parse HEAD^{{tree}}) --format json > check.json` (the candidate tree is compared with the empty tree) and pass that file",
+            kind.unwrap_or("unknown")
+        ) + &limitation_recoveries(outcome));
     }
     // A findings-budget-bounded document is a prefix, not the whole set (#5203,
     // #9010): the omitted lowest-priority gaps would later read as new debt.
@@ -250,7 +249,10 @@ fn limitation_recoveries(outcome: &Value) -> String {
             "{rest} more in analysis_outcome.outcome.limitations"
         ));
     }
-    format!("what limited it: {}; then ", named.join("; "))
+    format!(
+        "; before that rerun, fix what limited this one: {}",
+        named.join("; ")
+    )
 }
 
 fn check_finding_as_decision(finding: &Value) -> Value {

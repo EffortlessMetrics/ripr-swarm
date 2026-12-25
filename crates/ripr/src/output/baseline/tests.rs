@@ -276,8 +276,9 @@ fn whole_repo_check_names_what_limited_a_partial_run() -> Result<(), String> {
     ]);
     let error = from_check(&document.to_string()).err().unwrap_or_default();
     for needle in [
-        "what limited it: `language_scope_unsupported` in docs/conf.py: list the file; \
-         `diff_scope_oversized`: raise the budget; then run `ripr check --candidate-tree",
+        "run `ripr check --candidate-tree",
+        "; before that rerun, fix what limited this one: `language_scope_unsupported` in \
+         docs/conf.py: list the file; `diff_scope_oversized`: raise the budget",
         "partial_with_limitations",
     ] {
         assert!(error.contains(needle), "{error}");
@@ -303,7 +304,7 @@ fn whole_repo_check_names_what_limited_a_partial_run() -> Result<(), String> {
 
     document["analysis_outcome"]["outcome"]["limitations"] = json!([]);
     let error = from_check(&document.to_string()).err().unwrap_or_default();
-    assert!(!error.contains("what limited it"), "{error}");
+    assert!(!error.contains("what limited this one"), "{error}");
     Ok(())
 }
 

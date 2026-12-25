@@ -567,6 +567,57 @@ fn diff_first_limitations(disclosures: RepoSarifDisclosures<'_>) -> Vec<(Value, 
     entries
 }
 
+/// Notification id for a root whose language has no repo-wide seams (#20511).
+const SARIF_DIFF_FIRST_NOTIFICATION_ID: &str = "language_diff_first";
+
+/// `run` with one declared notification and one warning-level
+/// `toolExecutionNotifications` entry per diff-first language (#20511), added
+/// beside any another disclosure already wrote. A run without such a language
+/// comes back unchanged.
+fn with_diff_first_notifications(mut run: Value, disclosures: RepoSarifDisclosures<'_>) -> Value {
+    let notifications = diff_first_limitations(disclosures)
+        .into_iter()
+        .map(|(limitation, text)| {
+            json!({
+                "level": "warning",
+                "descriptor": { "id": SARIF_DIFF_FIRST_NOTIFICATION_ID },
+                "message": { "text": text },
+                "properties": limitation
+            })
+        })
+        .collect::<Vec<_>>();
+    if notifications.is_empty() {
+        return run;
+    }
+    let descriptor = json!({
+        "id": SARIF_DIFF_FIRST_NOTIFICATION_ID,
+        "shortDescription": {
+            "text": "The repository's source is analyzed only through a diff, so this repo-wide report has no results for it."
+        }
+    });
+    match run["tool"]["driver"]["notifications"].as_array_mut() {
+        Some(declared) => declared.push(descriptor),
+        None => run["tool"]["driver"]["notifications"] = json!([descriptor]),
+    }
+    let existing = run
+        .get_mut("invocations")
+        .and_then(|invocations| invocations.get_mut(0))
+        .and_then(|invocation| invocation.get_mut("toolExecutionNotifications"))
+        .and_then(Value::as_array_mut);
+    match existing {
+        Some(entries) => entries.extend(notifications),
+        None => {
+            run["invocations"] = json!([
+                {
+                    "executionSuccessful": true,
+                    "toolExecutionNotifications": notifications
+                }
+            ]);
+        }
+    }
+    run
+}
+
 fn sarif_document_repo_seam(
     rules: Vec<Value>,
     results: Vec<Value>,
@@ -642,18 +693,15 @@ fn sarif_document_repo_seam(
         "results": results,
         "properties": props
     });
-    insert_repo_seam_notifications(&mut run, disclosures);
+    insert_repo_seam_notifications(&mut run, limit_info, evidence_limitations);
     json_pretty(json!({
         "$schema": SARIF_SCHEMA,
         "version": SARIF_VERSION,
-        "runs": [run]
+        "runs": [with_diff_first_notifications(run, disclosures)]
     }))
 }
 
 const SARIF_SEAM_LIMIT_NOTIFICATION_ID: &str = "repo_seam_limit_applied";
-
-/// Notification id for a root whose language has no repo-wide seams (#20511).
-const SARIF_DIFF_FIRST_NOTIFICATION_ID: &str = "language_diff_first";
 
 /// #17411: a seam cut (`RIPR_REPO_EXPOSURE_SEAM_LIMIT`) was disclosed only
 /// in ripr's own run properties, so a SARIF consumer that reads standard
@@ -662,13 +710,12 @@ const SARIF_DIFF_FIRST_NOTIFICATION_ID: &str = "language_diff_first";
 /// notification and a warning-level `toolExecutionNotifications` entry: the
 /// run executed and its results are valid, so `executionSuccessful` stays
 /// true and no result or rule is added. A failed evidence warm adds its own
-/// entries beside it, as does a diff-first language. A run with none emits no `invocations`.
-fn insert_repo_seam_notifications(run: &mut Value, disclosures: RepoSarifDisclosures<'_>) {
-    let RepoSarifDisclosures {
-        limit_info,
-        evidence_limitations,
-        ..
-    } = disclosures;
+/// entries beside it. A run with neither emits no `invocations`.
+fn insert_repo_seam_notifications(
+    run: &mut Value,
+    limit_info: Option<&SeamLimitInfo>,
+    evidence_limitations: &[AnalysisLimitation],
+) {
     let mut descriptors = Vec::new();
     let mut notifications = Vec::new();
     if let Some(info) = limit_info {
@@ -699,23 +746,6 @@ fn insert_repo_seam_notifications(run: &mut Value, disclosures: RepoSarifDisclos
         let (descriptor, entries) = evidence_failed_notifications(evidence_limitations);
         descriptors.push(descriptor);
         notifications.extend(entries);
-    }
-    let diff_first = diff_first_limitations(disclosures);
-    if !diff_first.is_empty() {
-        descriptors.push(json!({
-            "id": SARIF_DIFF_FIRST_NOTIFICATION_ID,
-            "shortDescription": {
-                "text": "The repository's source is analyzed only through a diff, so this repo-wide report has no results for it."
-            }
-        }));
-        notifications.extend(diff_first.into_iter().map(|(limitation, text)| {
-            json!({
-                "level": "warning",
-                "descriptor": { "id": SARIF_DIFF_FIRST_NOTIFICATION_ID },
-                "message": { "text": text },
-                "properties": limitation
-            })
-        }));
     }
     if notifications.is_empty() {
         return;
