@@ -1881,6 +1881,43 @@ fn a_statement_deleted_with_its_undecided_branch_is_not_credited() -> Result<(),
     Ok(())
 }
 
+/// `label(80, [])` takes the deleted branch through its call of `scan`, so
+/// the deleted statements read unknown instead of weak.
+#[test]
+fn a_tested_caller_leaves_a_statement_deleted_with_its_branch_unknown() -> Result<(), String> {
+    let mut lines = scan_with(&["-  if (size > 50) {", "-    seen.push(\"wide\");", "-  }"]);
+    lines.extend([
+        " export function label(size: number, seen: string[]): string {",
+        "   scan(size, seen);",
+        "   return seen.length > 0 ? \"wide\" : \"narrow\";",
+        " }",
+    ]);
+    let caller = SCAN_TEST
+        .replace("{ scan }", "{ label, scan }")
+        .replace("    expect(scan(10, [])).to.equal(11);\n  });\n", "    expect(scan(10, [])).to.equal(11);\n  });\n  it(\"labels\", () => {\n    expect(label(80, [])).to.equal(\"wide\");\n  });\n");
+    assert!(caller.contains("label(80, [])"), "{caller}");
+    for (label, test, class) in [
+        (
+            "branch-untested-caller",
+            SCAN_TEST,
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "branch-tested-caller",
+            caller.as_str(),
+            ExposureClass::StaticUnknown,
+        ),
+    ] {
+        let findings = analyze_with_test(label, &lines, test)?;
+        let classes = deleted_classes(&findings);
+        assert!(
+            classes.contains(&("seen.push(\"wide\");".to_string(), class)),
+            "{label}: {classes:?}"
+        );
+    }
+    Ok(())
+}
+
 /// #20891: the reading stays when the branch is kept, when there is none,
 /// and when the branch's own row is credited.
 #[test]
