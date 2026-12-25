@@ -42,23 +42,25 @@ fn receipt(cwd: &Path, root: &Path, cache: &str, out: Option<&Path>) -> TestResu
 }
 
 #[test]
-fn default_receipt_checks_cwd_even_with_a_different_root() -> TestResult {
-    let base = unique_temp_workspace("receipt-default-cwd-containment");
+fn default_receipt_checks_the_selected_root_not_cwd() -> TestResult {
+    let base = unique_temp_workspace("receipt-default-root-containment");
     std::fs::create_dir_all(&base)?;
     let _cleanup = Cleanup(base.clone());
     for (index, link) in ["target", "target/ripr/receipts"].iter().enumerate() {
         for cache_set in [false, true] {
             let slot = base.join(format!("{index}-{cache_set}"));
-            let repo = slot.join("repo");
+            let cwd = slot.join("cwd");
             let outside = slot.join("outside");
             let selected = slot.join("selected");
-            for dir in [&repo, &outside, &selected] {
+            for dir in [&cwd, &outside, &selected] {
                 std::fs::create_dir_all(dir)?;
             }
-            init_git_fixture_repo(&repo)?;
+            init_git_fixture_repo(&selected)?;
             let sentinel = b"owned outside bytes must not change\n";
             std::fs::write(outside.join("g.json"), sentinel)?;
-            let target = repo.join(link);
+            // #17768: the default receipt tree is the selected root's, so a
+            // link there is the one that must be refused.
+            let target = selected.join(link);
             std::fs::create_dir_all(target.parent().ok_or("link has no parent")?)?;
             std::os::unix::fs::symlink(&outside, &target)?;
             let cache = slot.join("cache");
@@ -67,15 +69,13 @@ fn default_receipt_checks_cwd_even_with_a_different_root() -> TestResult {
             } else {
                 ""
             };
-            // Neither an existing foreign root nor a missing root may hide
-            // the link in the actual cwd-relative default output tree. An
-            // existing root reaches the link check; a missing root is refused
-            // earlier by the shared root refusal (#15249). Both write nothing.
+            // A missing root is refused earlier by the shared root refusal
+            // (#15249). Both write nothing.
             for (root, refusal) in [
                 (&selected, "resolves outside the workspace"),
                 (&slot.join("missing"), "is not a directory"),
             ] {
-                let output = receipt(&repo, root, cache, None)?;
+                let output = receipt(&cwd, root, cache, None)?;
                 assert!(
                     !output.status.success(),
                     "escaping default write succeeded: {output:?}"
@@ -87,6 +87,8 @@ fn default_receipt_checks_cwd_even_with_a_different_root() -> TestResult {
                 assert_eq!(std::fs::read(outside.join("g.json"))?, sentinel);
                 assert_eq!(std::fs::read_dir(&outside)?.count(), 1);
             }
+            // The invocation directory's own tree is never written.
+            assert_eq!(std::fs::read_dir(&cwd)?.count(), 0);
         }
     }
     std::fs::remove_dir_all(&base)?;
@@ -95,46 +97,51 @@ fn default_receipt_checks_cwd_even_with_a_different_root() -> TestResult {
 }
 
 #[test]
-fn receipt_cwd_guard_preserves_contained_and_explicit_outputs() -> TestResult {
-    let base = unique_temp_workspace("receipt-cwd-positive-controls");
+fn receipt_root_guard_preserves_contained_and_explicit_outputs() -> TestResult {
+    let base = unique_temp_workspace("receipt-root-positive-controls");
     std::fs::create_dir_all(&base)?;
     let _cleanup = Cleanup(base.clone());
-    let repo = base.join("repo");
+    let cwd = base.join("cwd");
     let selected = base.join("selected");
     let outside = base.join("outside");
-    for dir in [&repo, &selected, &outside] {
+    for dir in [&cwd, &selected, &outside] {
         std::fs::create_dir_all(dir)?;
     }
-    init_git_fixture_repo(&repo)?;
+    init_git_fixture_repo(&selected)?;
     let cache = base.join("cache");
     let cache = cache.to_str().ok_or("cache is not UTF-8")?;
-    let output = receipt(&repo, &selected, cache, None)?;
+    let output = receipt(&cwd, &selected, cache, None)?;
     assert_success(&output);
-    let default = repo.join("target/ripr/receipts/g.json");
+    let default = selected.join("target/ripr/receipts/g.json");
     let value: serde_json::Value = serde_json::from_slice(&std::fs::read(&default)?)?;
     assert_eq!(value["canonical_gap_id"], "g");
-    std::fs::remove_dir_all(repo.join("target/ripr/receipts"))?;
-    let contained = repo.join("contained-receipts");
+    std::fs::remove_dir_all(selected.join("target/ripr/receipts"))?;
+    let contained = selected.join("contained-receipts");
     std::fs::create_dir_all(&contained)?;
-    std::os::unix::fs::symlink(&contained, repo.join("target/ripr/receipts"))?;
-    assert_success(&receipt(&repo, &selected, cache, None)?);
+    std::os::unix::fs::symlink(&contained, selected.join("target/ripr/receipts"))?;
+    assert_success(&receipt(&cwd, &selected, cache, None)?);
     assert!(contained.join("g.json").is_file());
-    // Explicit paths keep their existing caller-selected semantics, even
-    // when cwd's unused default tree is redirected and --root is elsewhere.
-    std::fs::remove_file(repo.join("target/ripr/receipts"))?;
-    std::os::unix::fs::symlink(&outside, repo.join("target/ripr/receipts"))?;
+    // The invocation directory's own `target` tree is irrelevant now: a link
+    // there redirects neither the default nor a relative `--out` (#17768),
+    // which both resolve against the selected root.
+    std::fs::remove_file(selected.join("target/ripr/receipts"))?;
+    std::fs::create_dir_all(cwd.join("target/ripr"))?;
+    std::os::unix::fs::symlink(&outside, cwd.join("target/ripr/receipts"))?;
+    assert_success(&receipt(&cwd, &selected, cache, None)?);
+    assert!(selected.join("target/ripr/receipts/g.json").is_file());
     for out in [PathBuf::from("chosen.json"), outside.join("chosen.json")] {
-        let output = receipt(&repo, &selected, cache, Some(&out))?;
+        let output = receipt(&cwd, &selected, cache, Some(&out))?;
         assert_success(&output);
         let written = if out.is_absolute() {
             out
         } else {
-            repo.join(out)
+            selected.join(out)
         };
         let value: serde_json::Value = serde_json::from_slice(&std::fs::read(written)?)?;
         assert_eq!(value["canonical_gap_id"], "g");
     }
     assert!(!outside.join("g.json").exists());
+    assert!(!cwd.join("chosen.json").exists());
     std::fs::remove_dir_all(&base)?;
     assert!(!base.exists());
     Ok(())

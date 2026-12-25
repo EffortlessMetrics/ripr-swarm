@@ -1,0 +1,21 @@
+{
+  "id": "typescript_and_to_or_split_row",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_and_to_or_split_row",
+  "vector": "boolean_row_on_which_old_and_new_differ",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}
