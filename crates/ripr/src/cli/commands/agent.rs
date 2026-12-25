@@ -2221,15 +2221,17 @@ fn read_workflow_file(path: &Path) -> Result<Option<(Vec<u8>, WorkflowFileIdenti
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
             return Err(format!(
-                "open {} failed: {error}; check the path exists and you can read it, then rerun",
-                path.display()
+                "open {} failed: {detail}; check the path exists and you can read it, then rerun",
+                path.display(),
+                detail = crate::bounded_input::read_failure_detail(&error)
             ));
         }
     };
     let before = file.metadata().map_err(|error| {
         format!(
-            "inspect {} failed: {error}; check the path exists and you can read it, then rerun",
-            path.display()
+            "inspect {} failed: {detail}; check the path exists and you can read it, then rerun",
+            path.display(),
+            detail = crate::bounded_input::read_failure_detail(&error)
         )
     })?;
     if before.len() > crate::edit_cage::MAX_CAPTURE_FILE_BYTES {
@@ -2244,8 +2246,9 @@ fn read_workflow_file(path: &Path) -> Result<Option<(Vec<u8>, WorkflowFileIdenti
         .read_to_end(&mut bytes)
         .map_err(|error| {
             format!(
-                "read {} failed: {error}; check the path exists and you can read it, then rerun",
-                path.display()
+                "read {} failed: {detail}; check the path exists and you can read it, then rerun",
+                path.display(),
+                detail = crate::bounded_input::read_failure_detail(&error)
             )
         })?;
     if bytes.len() as u64 > crate::edit_cage::MAX_CAPTURE_FILE_BYTES {
@@ -2354,8 +2357,9 @@ impl SharedWorkflowArtifacts {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => {
                     return Err(format!(
-                        "inspect {} failed: {error}; check the path exists and you can read it, then rerun",
-                        path.display()
+                        "inspect {} failed: {detail}; check the path exists and you can read it, then rerun",
+                        path.display(),
+                        detail = crate::bounded_input::read_failure_detail(&error)
                     ));
                 }
             }
@@ -3122,8 +3126,9 @@ fn run_agent_repair_phase(
             let caller_root = root.clone();
             let root = root.canonicalize().map_err(|error| {
                 format!(
-                    "canonicalize agent repair root {} failed: {error}; pass an existing directory as --root",
-                    root.display()
+                    "agent repair root {} cannot be resolved ({detail}); pass an existing directory as --root",
+                    root.display(),
+                    detail = crate::bounded_input::read_failure_detail(&error)
                 )
             })?;
             if let Some(id) = attempt_id.as_deref() {

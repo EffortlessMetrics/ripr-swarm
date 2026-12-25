@@ -610,7 +610,8 @@ fn agent_verify_refuses_a_missing_root_before_reading_snapshots() {
         matches!(
             &result,
             Err(CommandError::Failure(message))
-                if message.contains("canonicalize agent verify root")
+                if message.contains("agent verify root")
+                    && message.contains("cannot be resolved (not found)")
                     && message.contains("target/ripr/missing-agent-refusal-root")
         ),
         "{result:?}"
