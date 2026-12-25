@@ -43,6 +43,7 @@
 
 mod beside_owner_type;
 mod call_term_fold;
+pub(super) mod constant_body;
 mod loop_range_bound;
 mod offset_core;
 pub(in crate::analysis) use offset_core::offset_core_is_primitive_integer;
@@ -156,6 +157,8 @@ pub(in crate::analysis) struct OwnerReturnPin {
     pointer_mask_gate: super::mask_pin::PointerMaskGate,
     /// A typed pointer must observe a value that differs from the baseline.
     pointer_return_change: Option<crate::analysis::test_grip_evidence::PointerReturnChange>,
+    /// #21004: the constant the owner's whole new body is, if it is one.
+    constant_body: Option<constant_body::ConstantBody>,
     /// The changed tail is the whole value `T(e)` / `Self(e)` of a tuple
     /// struct `T` built from one argument, so `owner(..).0` is exactly `e`
     /// (#12796). The test side still checks that `T` is a plain
@@ -6378,6 +6381,16 @@ impl OwnerReturnPin {
             .is_some_and(|change| change.refuses_call_in_test(call, test_body))
     }
 
+    /// #21004: whether the owner's whole new body is one constant and the old
+    /// body is not another one. A literal the body and an assertion share
+    /// (`"xyzzy"`) then says only that the new version passes, so just the
+    /// pin on the owner's own call can show that the test notices.
+    pub(in crate::analysis) fn constant_body_needs_the_pin(&self) -> bool {
+        self.constant_body
+            .as_ref()
+            .is_some_and(|body| !body.old_is_another_constant())
+    }
+
     /// #19662: a pin admitted only because the comparison reads module
     /// integer consts is kept for a direct, `let`-bound or `assert!` call
     /// just where that comparison evaluates the call and the two versions
@@ -7041,6 +7054,12 @@ impl OwnerReturnPin {
                 &owner.body,
                 index,
             ),
+            constant_body: constant_body::ConstantBody::read(
+                &owner.body,
+                probe.before.as_deref(),
+                owner.start_line..=owner.end_line,
+                owner_file_changed_lines,
+            ),
             pointer_return_change: collapse_change.or_else(|| {
                 crate::analysis::test_grip_evidence::PointerReturnChange::new(
                     owner,
@@ -7179,6 +7198,7 @@ impl OwnerReturnPin {
             returns_integer: false,
             pointer_mask_gate: super::mask_pin::PointerMaskGate::Refuse,
             pointer_return_change: None,
+            constant_body: None,
             tuple_projection: None,
             tuple_change: None,
             closed_owner: None,
@@ -7322,6 +7342,7 @@ impl OwnerReturnPin {
             returns_integer: false,
             pointer_mask_gate: super::mask_pin::PointerMaskGate::Refuse,
             pointer_return_change: None,
+            constant_body: None,
             tuple_projection: None,
             tuple_change: None,
             closed_owner: None,
@@ -7432,6 +7453,7 @@ impl OwnerReturnPin {
             returns_integer: false,
             pointer_mask_gate: super::mask_pin::PointerMaskGate::Refuse,
             pointer_return_change: None,
+            constant_body: None,
             tuple_projection: None,
             tuple_change: None,
             closed_owner: None,
@@ -8717,6 +8739,23 @@ impl OwnerReturnPin {
             return false;
         };
         if self.const_read_call_is_unconfirmed(call_text, expected) {
+            return false;
+        }
+        if self.constant_body.as_ref().is_some_and(|body| {
+            // `let expected = ""; assert_eq!(expected, owner(..))`.
+            let bound = receiver_let_bindings(test, expected).and_then(|bindings| {
+                match bindings.as_slice() {
+                    [binding] => binding.trim().strip_prefix('='),
+                    _ => None,
+                }
+            });
+            body.hides_change(
+                call_text,
+                unwrapped,
+                bound.unwrap_or(expected),
+                self.pointer_return_change.as_ref(),
+            )
+        }) {
             return false;
         }
         if !syntax.admits(test, assertion, index) {

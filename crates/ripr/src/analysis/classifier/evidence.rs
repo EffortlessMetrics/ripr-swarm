@@ -2065,7 +2065,16 @@ impl ClassifiedProbeEvidence {
                 owner_return_pin: &owner_return_pin_admits,
                 tolerance_pins: &tolerance_pins,
                 fixture_receiver_pin: &fixture_receiver_pin_admits,
-                owner_return_pin_required: map_callback_pin_required,
+                owner_return_pin_required: map_callback_pin_required
+                    || owner_return_pin
+                        .as_ref()
+                        .is_some_and(OwnerReturnPin::constant_body_needs_the_pin)
+                    || context.owner_fn.is_some_and(|owner| {
+                        crate::analysis::classify::returned_call_became_a_constant(
+                            context.probe,
+                            owner,
+                        )
+                    }),
                 wrapper_return_pin: &|test, assertion| {
                     wrapper_boundary_probe.is_some()
                         && context.related_tests.iter().any(|(related, reason)| {

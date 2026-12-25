@@ -5990,6 +5990,27 @@ field through a verified setter before reading it does not. Any other shape
 a non-literal) keeps today's reading. The rule only downgrades and is not a
 runtime claim.
 
+### A body that is one constant (#21004)
+
+`fn count(s: &str) -> usize { 0 }` returns 0 for every input, so
+`assert_eq!(count("b"), 0)` holds on the new version whatever the old one
+returned. When the whole new body is one constant and the test expects that
+constant, the pin is credited as `exposed` only if ripr reads that the old
+version returns something else there:
+
+- the old body is a different constant (`10` to `20`), or
+- one line changed, and both versions are evaluated at the test's literal
+  arguments and differ (`x + 1` to `0` at 4).
+
+A constant is an integer, `bool`, `char` or string literal, `None`, `()`, an
+empty `String` or list, or one of these inside `Some`, `Ok` or `Err`.
+`"x".into()`, `.to_string()`, `.to_owned()`, `String::from` and
+`Cow::Borrowed` keep the text they are given. An expected value ripr does not
+read as a constant keeps its earlier reading, except a local that the test
+binds once to one.
+
+The tests are `crates/ripr/tests/constant_body_pin.rs`.
+
 ### A returned bare comparison is read at its boundary (#9094)
 
 A `return_value` probe whose changed expression is one bare relational
