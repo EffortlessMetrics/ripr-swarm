@@ -6447,6 +6447,35 @@ evaluation reads but finds no value for, such as an owner that underflows.
 
 The tests are `crates/ripr/tests/masked_wrapper_operand.rs`.
 
+### The operand reads a string, vector, `Option` or `Result` (#20307)
+
+`if n >= 10 { vec!["bulk", "free-ship"] } else { vec!["std", "paid-ship"] }`
+returns two elements either way, so `assert_eq!(tiers(10).len(), 2)` passes
+whichever branch the changed comparison picks. The finding reads
+`weakly_exposed`. `tiers(10)[0]` and the whole vector differ between the
+branches and keep `exposed`.
+
+When the owner does not return one integer or `bool`, the evaluation above runs
+its body on the call's arguments, once per version. It reads immutable `let`s,
+`if` statements that return, and a tail expression. The parameters have to be
+integers, `bool`, `&str` or `String`. The values it holds are string and
+character literals, `vec![..]`, `Some`, `None`, `Ok`, `Err`, and a constant or
+unit variant spelled with a path.
+
+It reads `len`, `is_empty`, `chars`, `count`, `contains`, `starts_with`,
+`ends_with`, ASCII case mapping, `first`, `last`, an index, `is_some`,
+`is_none`, `is_ok`, `is_err`, `ok`, `or`, `unwrap`, `expect`, `unwrap_or`,
+`unwrap_or_default`, and `unwrap_or_else` with a closure that is one literal.
+A file that declares or imports its own `None`, `Ok`, `Err`, `String`, `Vec`
+or `vec!` gets no answer; an import from the standard library is not its own.
+
+A body or an operand that is not read keeps its credit. These still read
+`exposed` although the assertion passes on both versions: a comparison with a
+named constant (`n >= LIMIT`), a `match` or `format!` tail, a method owner,
+`map_or`, and `u8::try_from(..).is_ok()`.
+
+The tests are `crates/ripr/tests/equal_branch_projection_20307.rs`.
+
 ### An asserted operand that reads the owner's value through other code (#17872)
 
 For a changed comparison, an equality whose operand holds the owner call

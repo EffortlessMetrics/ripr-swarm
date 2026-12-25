@@ -2383,7 +2383,7 @@ impl ClassifiedProbeEvidence {
                         .map(|before| (before, context.probe.expression.as_str()));
                     // The test's file, the owner's and each wrapper's hold the
                     // text the reading evaluates.
-                    let rebind_a_read_name = || {
+                    let rebind_a_read_name = |returned_values: bool| {
                         context
                             .helper_chain
                             .iter()
@@ -2393,6 +2393,7 @@ impl ClassifiedProbeEvidence {
                                 context.index.files().get(file).is_none_or(|facts| {
                                     crate::analysis::test_grip_evidence::rebinds_a_read_name(
                                         facts.data().source.as_ref(),
+                                        returned_values,
                                     )
                                 })
                             })
