@@ -6268,7 +6268,10 @@ not read: the proof is about the owner alone.
    `extern crate`, item macro call or `macro_rules!`, and nothing in it defines, binds
    or imports `Ok`, `Err`, `Result`, `str` or an integer type name (a `fn`,
    `struct`, `enum`, `type`, generic parameter or `use` of that name counts).
-   Those names then mean what they usually mean.
+   No source file of the workspace holds an `include!`, which could place the
+   file inside a module that rebinds one. Those names then mean what they
+   usually mean. One limit is accepted: a derive or attribute macro on another
+   item that expands to such a definition is not seen.
 8. The parsed type is an integer read from a turbofish, or from the
    `Result<T, _>` return when the value reaches it unconverted: directly, or
    through a `match` whose every `Ok` arm is `Ok(name) => Ok(name)` with at

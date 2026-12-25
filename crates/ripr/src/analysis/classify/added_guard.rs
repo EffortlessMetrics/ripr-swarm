@@ -167,6 +167,12 @@ fn parse_already_gives(
     };
     parse_target(&guard.owner, Some(guard.position), &error, owner, index)
         .is_some_and(|target| certainly_fails(&input, &target))
+        // An `include!` may place the owner's file inside a module that
+        // rebinds a relied-on name; which file it names is not read.
+        && !index
+            .files()
+            .values()
+            .any(|file| file.source.contains("include!"))
 }
 
 fn has_attribute(node: &SyntaxNode) -> bool {
@@ -234,8 +240,10 @@ fn guard_is_the_only_change(guard: &Guard, changed: &ChangedFile, source: &str) 
         .items()
         .filter_map(|item| match item {
             ast::Item::Module(module) => {
+                // The line of the opening brace is not inside: a line
+                // removed just above the module is recorded on it.
                 let range = module.item_list()?.syntax().text_range();
-                Some(line_at(range.start().into())..=line_at(range.end().into()))
+                Some(line_at(range.start().into()) + 1..=line_at(range.end().into()))
             }
             _ => None,
         })
