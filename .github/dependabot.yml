@@ -22,16 +22,6 @@ updates:
       - dependency-name: "*"
         update-types:
           - version-update:semver-major
-      # rmcp is pinned at =3.12.0 in crates/ripr/Cargo.toml. From 3.13.0 the
-      # SDK answers a malformed `tools/call` itself, before the server's
-      # handler, so the refusal loses the text that names what to pass and
-      # three mcp_stdio tests fail (#20023). Hold it out of the weekly group
-      # until #20567 adopts 3.13 with that text kept; remove this ignore in
-      # the PR that moves rmcp. Check rmcp advisories by hand while it is held
-      # (none known for 3.12.0 on 2026-12-24).
-      - dependency-name: "rmcp"
-        versions:
-          - ">= 3.13.0"
       # unicode-ident and unicode-properties must carry the same Unicode
       # version: ra-ap-rustc_lexer (via ra_ap_syntax) const-asserts that the
       # pair match, so a bump of EITHER side alone fails `cargo check` with
