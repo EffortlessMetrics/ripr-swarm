@@ -1248,7 +1248,8 @@ fn named_by_another_function(name: &str, file: &SourceFile) -> bool {
 }
 
 /// A `#[test]`-style function (`#[test]`, `#[tokio::test]`, `#[rstest]`), or
-/// any function inside a `#[cfg(test)]` module: code the owner cannot call.
+/// any function inside a module the cfg owner reads as test-only: code the
+/// owner cannot call.
 fn is_test_code(function: &ast::Fn) -> bool {
     let test_attribute = |attr: ast::Attr| {
         attr.path().is_some_and(|path| {
@@ -1257,13 +1258,12 @@ fn is_test_code(function: &ast::Fn) -> bool {
             leaf == "test" || leaf == "rstest"
         })
     };
+    // The shared cfg owner decides the test gate (`#[cfg(test)]`, and any
+    // `cfg` that requires `test`), not a spelling compared here.
     let cfg_test = |attr: ast::Attr| {
-        attr.syntax()
-            .text()
-            .to_string()
-            .split_whitespace()
-            .collect::<String>()
-            == "#[cfg(test)]"
+        crate::analysis::facts::cfg_predicates::attribute_requires_test(
+            &attr.syntax().text().to_string(),
+        )
     };
     function.attrs().any(test_attribute)
         || function
