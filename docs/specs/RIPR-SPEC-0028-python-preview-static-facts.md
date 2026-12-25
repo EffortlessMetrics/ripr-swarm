@@ -3338,9 +3338,9 @@ Applicability uses the native For iterator's line span, so changed interior
 lines of multiline headers and wrapped iterators fail closed rather than
 bypassing the model. Only bare single-line range replacements are evaluated.
 
-In a multi-line production diff, a changed For/AsyncFor header also withholds
-credit from every other changed finding on that same qualified owner,
-including removed-only evidence. A sibling accumulator or return edit can
+In a multi-line production diff, a For/AsyncFor header that becomes a
+different header also withholds credit from every other changed finding on
+that same qualified owner, including removed-only evidence. A sibling accumulator or return edit can
 cancel the apparent range difference; the generic owner-name exact oracle
 cannot establish the combined old/new result. Header ownership comes from
 the narrowest native source owner before quiet-line filtering. Old headers
@@ -3348,6 +3348,18 @@ use reconstructed old-source coordinates and retained qualified symbols,
 never a deletion insertion point that may belong to the next function.
 Independent and enclosing owners do not inherit a nested helper's limit;
 ambiguous repeated qualified definitions conservatively share it.
+
+Headers that a multi-line diff only adds, removes or moves (the same header
+text on both sides, at any depth) change no iteration in place (#21212). The
+other changed lines of that owner are read as if no header had changed, and
+the reading is used only when it is `exposed`. Any other class stays
+`static_unknown`, because the added iteration leaves a claimed gap undecided.
+The header lines keep their own limit. A partly changed multi-line header, and
+a diff without the old source, count as a replaced header.
+
+A strong test that passes a local bound once to an empty list, tuple, dict or
+set, and used nowhere else, passes the empty display itself, so a line inside
+a loop over that parameter earns no credit from it.
 
 Without that witness, the change carries `unsupported_syntax`, unknown
 infection and a non-exposed classification. Missing old text, unreadable

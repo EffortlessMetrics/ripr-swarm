@@ -2925,6 +2925,11 @@ fn bind_call_arguments(
         }
         if let Some(literals) = literal_elements(value) {
             elements.insert(name, literals);
+        } else if call_start.is_some_and(|start| {
+            super::test_local_literal::test_local_is_empty_display(test, value, start)
+        }) {
+            lengths.insert(name.clone(), 0);
+            elements.insert(name, Vec::new());
         } else if let Some(value) = literal_value(value)
             .or_else(|| super::integer_expression::folded_integer(value))
             .or_else(|| imported_constant_value(owner, constants, test, value))
