@@ -94,6 +94,7 @@ fn scope_is_incomplete(context: PilotSummaryContext<'_>) -> bool {
 fn actionable_total_is_lower_bound(context: PilotSummaryContext<'_>) -> bool {
     context.seam_limit.is_some()
         || !declined_rust_files(context).is_empty()
+        || !unparsed_rust_files(context).is_empty()
         || scope_is_incomplete(context)
         || nothing_analyzed(context)
 }
@@ -284,6 +285,7 @@ fn render_pilot_summary_json_with_start(
         out.push_str("\n  ],\n");
     }
     push_declined_rust_files_json(&mut out, declined_rust_files(context));
+    push_unparsed_rust_files_json(&mut out, unparsed_rust_files(context));
     out.push_str(&format!(
         "  \"withheld_static_limitations_total\": {},\n",
         withheld_static_limitations(classified)
@@ -1106,6 +1108,7 @@ fn render_pilot_summary_md_with_target(
         push_python_first_use_md(&mut out, first_use);
     }
     push_declined_rust_files_md(&mut out, declined_rust_files(context));
+    push_unparsed_rust_files_md(&mut out, unparsed_rust_files(context));
     if let Some(excluded) = rust_excluded(context) {
         push_rust_exclusion_md(&mut out, excluded);
     }
@@ -1715,6 +1718,7 @@ fn render_pilot_terminal_unescaped(
         push_python_first_use_terminal(&mut out, first_use);
     }
     push_declined_rust_files_terminal(&mut out, declined_rust_files(context));
+    push_unparsed_rust_files_terminal(&mut out, unparsed_rust_files(context));
     if let Some(excluded) = rust_excluded(context) {
         push_rust_exclusion_terminal(&mut out, excluded);
     }
@@ -1904,6 +1908,9 @@ fn push_empty_ranking_follow_up(out: &mut String, context: PilotSummaryContext<'
         None if !declined_rust_files(context).is_empty() => out.push_str(
             "No gap was found in the files ripr could read, but the Rust files listed above were not checked and may hold gaps: split them as described, then rerun `ripr pilot`.\n",
         ),
+        None if !unparsed_rust_files(context).is_empty() => out.push_str(
+            "No gap was found in the files ripr could read, but the Rust files listed above do not parse and may hold gaps: fix them, then rerun `ripr pilot`.\n",
+        ),
         // #15278: no ranked gap is not "no test to add" while check
         // reports a gap on the change.
         None => match change_check_follow_up(context) {
@@ -1913,9 +1920,15 @@ fn push_empty_ranking_follow_up(out: &mut String, context: PilotSummaryContext<'
             Some((CheckFollowUp::Unconfirmed, check)) => out.push_str(&format!(
                 "Pilot ranked no gap, but ripr could not confirm what `ripr check` reads for your changed code: run `{check}` and follow its next step.\n"
             )),
-            None => out.push_str(
-                "No gap was found, so there is no test to add; rerun `ripr pilot` after the code or its tests change.\n",
-            ),
+            // #20773: code skipped only for its file name was never checked.
+            None => match naming_skip_recovery(context) {
+                Some(recovery) => out.push_str(&format!(
+                    "No gap was found in the files ripr checked, but it skipped others because their path looks generated. {recovery} Then rerun `ripr pilot`.\n"
+                )),
+                None => out.push_str(
+                    "No gap was found, so there is no test to add; rerun `ripr pilot` after the code or its tests change.\n",
+                ),
+            },
         },
     }
 }
@@ -2843,6 +2856,7 @@ fn can_follow_language_routes(
         && unreadable_skips(context) == 0
         && context.seam_limit.is_none()
         && declined_rust_files(context).is_empty()
+        && unparsed_rust_files(context).is_empty()
         && !scope_is_incomplete(context)
 }
 
@@ -3051,6 +3065,77 @@ fn push_declined_rust_files_terminal(
         out.push_str(&format!("  and {} more\n", declined.len() - 10));
     }
     out.push_str(&format!("  {DECLINED_RUST_GUIDANCE}\n\n"));
+}
+
+/// Production Rust files that do not parse (#20773); empty when all do.
+fn unparsed_rust_files(context: PilotSummaryContext<'_>) -> &[std::path::PathBuf] {
+    context
+        .language_routes
+        .map(|routes| routes.unparsed_rust_files.as_slice())
+        .unwrap_or(&[])
+}
+
+/// What to do about Rust files skipped only for their name (#20773).
+fn naming_skip_recovery(context: PilotSummaryContext<'_>) -> Option<&str> {
+    context
+        .language_routes
+        .and_then(|routes| routes.naming_skip_recovery.as_deref())
+}
+
+const UNPARSED_RUST_GUIDANCE: &str = "ripr could not parse these files, so it checked no code in them and this run is not a complete result. Run `cargo check` to see the syntax error, fix it, then rerun `ripr pilot`.";
+
+fn portable_path(path: &std::path::Path) -> String {
+    crate::terminal_text::terminal_safe(path.to_string_lossy().replace('\\', "/"))
+}
+
+fn push_unparsed_rust_files_json(out: &mut String, unparsed: &[std::path::PathBuf]) {
+    // Omitted when every file parsed, so ordinary pilot JSON is unchanged.
+    if unparsed.is_empty() {
+        return;
+    }
+    let files = unparsed
+        .iter()
+        .take(10)
+        .map(|path| format!("\"{}\"", json_escape(&portable_path(path))))
+        .collect::<Vec<_>>()
+        .join(", ");
+    out.push_str("  \"unparsed_rust_files\": {\n");
+    out.push_str(&format!("    \"file_count\": {},\n", unparsed.len()));
+    out.push_str(&format!("    \"files\": [{files}],\n"));
+    out.push_str(&format!(
+        "    \"files_omitted\": {},\n",
+        unparsed.len().saturating_sub(10)
+    ));
+    json_string_field(out, 4, "guidance", UNPARSED_RUST_GUIDANCE, false);
+    out.push_str("  },\n");
+}
+
+fn push_unparsed_rust_files_md(out: &mut String, unparsed: &[std::path::PathBuf]) {
+    if unparsed.is_empty() {
+        return;
+    }
+    out.push_str("## Rust Files That Do Not Parse\n\n");
+    for path in unparsed.iter().take(10) {
+        out.push_str(&format!("- {}\n", code_span(&portable_path(path))));
+    }
+    if unparsed.len() > 10 {
+        out.push_str(&format!("- and {} more\n", unparsed.len() - 10));
+    }
+    out.push_str(&format!("\n{UNPARSED_RUST_GUIDANCE}\n\n"));
+}
+
+fn push_unparsed_rust_files_terminal(out: &mut String, unparsed: &[std::path::PathBuf]) {
+    if unparsed.is_empty() {
+        return;
+    }
+    out.push_str("Rust files that do not parse:\n");
+    for path in unparsed.iter().take(10) {
+        out.push_str(&format!("  {}\n", portable_path(path)));
+    }
+    if unparsed.len() > 10 {
+        out.push_str(&format!("  and {} more\n", unparsed.len() - 10));
+    }
+    out.push_str(&format!("  {UNPARSED_RUST_GUIDANCE}\n\n"));
 }
 
 fn route_status_label(route: &PilotLanguageRoute) -> &'static str {

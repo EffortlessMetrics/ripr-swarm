@@ -348,6 +348,7 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
                 skipped_generated: Vec::new(),
                 naming_only_skips: Vec::new(),
                 declined_rust_files: Vec::new(),
+                lexical_fallback_files: Vec::new(),
                 evidence_limitations: Vec::new(),
             },
             change,
@@ -441,6 +442,18 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
     let mut inventory_limit_info = report.limit_info;
     let declined_rust_files = report.declined_rust_files.clone();
     let inventory_evidence_limitations = report.evidence_limitations;
+    // #20773: a production file that does not parse offers no seam, so its
+    // silence is not a clean result. The parse-limit files are named already.
+    let unparsed_rust_files = report
+        .lexical_fallback_files
+        .iter()
+        .filter(|path| analyzed_production_files.contains(path))
+        .filter(|path| declined_rust_files.iter().all(|file| file.path != **path))
+        .cloned()
+        .collect::<Vec<_>>();
+    let naming_skip_recovery = (!report.naming_only_skips.is_empty()).then(|| {
+        analysis::generated_rust_recovery(&report.skipped_generated, &report.naming_only_skips)
+    });
     let generated_skip = output::repo_exposure::GeneratedRustSkip::from_parts(
         report.skipped_generated,
         report.naming_only_skips,
@@ -755,6 +768,8 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
         .with_rust_not_analyzed(rust_not_analyzed)
         .with_declined_rust_files(declined_rust_files.clone());
     let language_routes = withhold_check_routes_without_work_tree(language_routes, &input.root);
+    let language_routes =
+        language_routes.with_unchecked_rust_files(unparsed_rust_files, naming_skip_recovery);
     timings.record("language_scan", scan_started, None);
     let context = output::pilot::PilotSummaryContext {
         root: &input.root,

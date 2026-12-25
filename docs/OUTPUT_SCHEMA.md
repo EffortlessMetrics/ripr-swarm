@@ -20552,7 +20552,8 @@ Field contract:
 - `actionable_seams_total_is_lower_bound` — complete summaries only. `true`
   when a seam limit cut the classified seams before ranking, so
   `actionable_seams_total` counts only the kept seams and seams past the cut
-  may hold more, when `declined_rust_files` is present (#9308), or when
+  may hold more, when `declined_rust_files` (#9308) or `unparsed_rust_files`
+  (#20773) is present, or when
   `analysis_status` is `incomplete` because package attribution is limited
   (#16556); `false` when no such limitation applies and the total is exact.
   Markdown and nonzero terminal totals say "at least N" in the same cases.
@@ -20699,6 +20700,9 @@ Field contract:
   carries `{file_count, files[] of {path, reason}, files_omitted, guidance}`.
   `status` stays `"complete"` (the run finished and ranked); the matching
   `repo-exposure.json` reports `run_status: "limited_declined_files"`.
+  `unparsed_rust_files` sits beside it, additive and present only when
+  production Rust files do not parse (#20773): `{file_count, files[],
+  files_omitted, guidance}`, where `files[]` holds paths.
 - `next` — advisory follow-up commands. Complete summaries include the public
   `ripr outcome` before/after receipt command, and `repair_command`: the
   `ripr agent repair --seam-id <id> --phase before` command for the top seam

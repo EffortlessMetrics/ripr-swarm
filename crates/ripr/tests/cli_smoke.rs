@@ -41269,6 +41269,79 @@ fn declined_rust_file_is_a_limitation_in_check_and_pilot_json() -> Result<(), St
     Ok(())
 }
 
+/// #20773: production source that does not parse, or was skipped only for its
+/// file name, was never checked, so pilot names it instead of closing with the
+/// all-clear, on a cold and a warm run. A file that parses keeps the all-clear.
+#[test]
+fn pilot_names_rust_source_it_did_not_check() -> Result<(), String> {
+    const ALL_CLEAR: &str = "No gap was found, so there is no test to add";
+    const HAND_WRITTEN: &str = "pub fn over(x: u32) -> bool { x > 3 }\n";
+    let cases: [(&str, &str, Option<&str>, Option<&str>); 3] = [
+        ("clean", "pub mod empty;\n", None, None),
+        ("unparsed", "pub fn a( {{{\n", None, Some("src/lib.rs")),
+        (
+            "skipped",
+            "pub mod generated;\n",
+            Some(HAND_WRITTEN),
+            Some("src/generated/mod.rs"),
+        ),
+    ];
+    for (name, lib, generated, named) in cases {
+        let root = unique_temp_workspace(&format!("pilot-unchecked-{name}"));
+        std::fs::create_dir_all(root.join("src/generated"))
+            .map_err(|err| format!("create src: {err}"))?;
+        for (path, contents) in [
+            (
+                "Cargo.toml",
+                "[package]\nname = \"unchecked\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+            ),
+            ("src/lib.rs", lib),
+            ("src/empty.rs", ""),
+        ]
+        .into_iter()
+        .chain(generated.map(|source| ("src/generated/mod.rs", source)))
+        {
+            std::fs::write(root.join(path), contents)
+                .map_err(|err| format!("write {path}: {err}"))?;
+        }
+        let root_str = root.to_string_lossy().into_owned();
+        for run in ["cold", "warm"] {
+            let output = run_ripr(&["pilot", "--root", &root_str]);
+            let screen = String::from_utf8_lossy(&output.stdout).into_owned();
+            let markdown = std::fs::read_to_string(root.join("target/ripr/pilot/pilot-summary.md"))
+                .map_err(|err| format!("{name} {run}: read summary: {err}"))?;
+            for text in [&screen, &markdown] {
+                assert_eq!(
+                    text.contains(ALL_CLEAR),
+                    named.is_none(),
+                    "{name} {run}: {text}"
+                );
+                if let Some(path) = named {
+                    assert!(text.contains(path), "{name} {run}: {text}");
+                    assert!(text.contains("rerun `ripr pilot`"), "{name} {run}: {text}");
+                }
+            }
+            let summary: serde_json::Value = serde_json::from_str(
+                &std::fs::read_to_string(root.join("target/ripr/pilot/pilot-summary.json"))
+                    .map_err(|err| format!("{name} {run}: read JSON: {err}"))?,
+            )
+            .map_err(|err| format!("{name} {run}: parse JSON: {err}"))?;
+            let unparsed = name == "unparsed";
+            assert_eq!(
+                summary["unparsed_rust_files"]["files"][0] == "src/lib.rs",
+                unparsed,
+                "{name} {run}: {summary}"
+            );
+            assert_eq!(
+                summary["actionable_seams_total_is_lower_bound"], unparsed,
+                "{name} {run}: {summary}"
+            );
+        }
+        ignore_remove_dir_all(&root);
+    }
+    Ok(())
+}
+
 /// #11477 item 3: `RIPR_CACHE_DIR` redirects only the cache, so `feedback`
 /// must still refuse a committed `target` link that escapes the workspace.
 #[cfg(unix)]
