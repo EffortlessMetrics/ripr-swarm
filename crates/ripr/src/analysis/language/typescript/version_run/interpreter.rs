@@ -34,7 +34,7 @@ pub(super) enum Binding<'a> {
 struct Frame<'a> {
     names: Vec<(&'a str, Binding<'a>)>,
     parent: Option<usize>,
-    /// Module or test-scope state, which outlives a call: never written.
+    /// Module or test-scope state, or a finished call's: never written.
     lasting: bool,
     exports: Vec<Export<'a>>,
 }
@@ -258,7 +258,13 @@ impl<'a> Run<'a> {
         }
         let outer = self.in_owner;
         self.in_owner |= is_owner;
+        let first = self.frames.len();
         let result = self.body(&function, args);
+        // What the call leaves to a closure outlives it: a later call that
+        // writes there (`get: () => i++`) depends on the calls before it.
+        for frame in self.frames.iter_mut().skip(first) {
+            frame.lasting = true;
+        }
         self.in_owner = outer;
         let value = result?;
         Some(

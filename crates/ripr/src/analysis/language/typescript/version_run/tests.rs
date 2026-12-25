@@ -555,3 +555,10 @@ fn a_helper_of_the_test_runs_with_the_version_under_test() {
         "h(f(1, 2), 3)"
     ));
 }
+
+#[test]
+fn state_that_a_returned_closure_keeps_ends_the_reading() {
+    let source = "export function f(n: number) {\n  let i = n;\n  return { get: () => (@@ ? 9 : i++), at: () => i };\n}\n";
+    let test = "import { f } from \"./m\";\nconst k = f(1);\nit(\"a\", () => { expect(k.get()).toBe(1); });\nit(\"b\", () => { expect(k.get()).toBe(2); });\n";
+    assert!(unseen(source, "i > 2", "i > 1", test, &["k.get()"]).is_none());
+}
