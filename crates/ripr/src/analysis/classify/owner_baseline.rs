@@ -24,6 +24,7 @@
 mod removed_constant;
 
 use self::removed_constant::Constant;
+use super::activation::{UnreadItems, unread_expansion_looked_past};
 use super::unary_tail::{
     SoleReplacedLine, another_definition_may_answer_the_name, base_item_is_the_restored_owner,
     sole_replaced_line,
@@ -115,8 +116,26 @@ pub(in crate::analysis) fn sole_line_owner_baseline(
             spelled: old.trim().to_string(),
         })
     };
-    base_item_is_the_restored_owner(owner, changed, index, modules, line, &current, &old)
-        .then_some(agreement)
+    base_item_is_the_restored_owner(
+        owner,
+        changed,
+        index,
+        modules,
+        line,
+        (&current, &old),
+        unread_items(index, tests),
+    )
+    .then_some(agreement)
+}
+
+/// #16197: an agreement only withholds credit, so it looks past the unread
+/// `include!` the owner-value pin looks past.
+fn unread_items(index: &RustIndex, tests: &[&TestSummary]) -> UnreadItems {
+    if unread_expansion_looked_past(index, tests) {
+        UnreadItems::LookPast
+    } else {
+        UnreadItems::Refuse
+    }
 }
 
 /// A custom count without the implicit prelude can select a different range
@@ -288,7 +307,7 @@ pub(in crate::analysis) fn agreeing_inputs_infection(
         }
     };
     // Last, since it scans the index: the bare call must name this owner.
-    if another_definition_may_answer_the_name(owner, index) {
+    if another_definition_may_answer_the_name(owner, index, unread_items(index, tests)) {
         return None;
     }
     Some(StageEvidence::new(

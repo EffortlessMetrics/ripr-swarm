@@ -49,6 +49,9 @@ fn a_removed_line_that_is_no_returned_constant_is_not_read() {
         ("f() -> u8", "work();", "let out = 0; 0"),
         ("f() -> Vec<u8>", "work();", "vec![1]"),
         ("f() -> Custom", "work();", "Default::default()"),
+        // The new line may write through a parameter.
+        ("f(&mut self) -> u8", "work();", "0"),
+        ("f(v: &mut Vec<u8>) -> u8", "work();", "0"),
         // The constant is another value's part, or leaves a closure.
         ("f() -> u8", "1 +", "0"),
         ("f() -> u8", "let g = || {", "return 0; }; g()"),
@@ -127,6 +130,29 @@ fn only_tests_that_all_expect_the_constant_agree_with_it() {
             false,
         ),
         ("assert_ne!(total(&[]), 0);".to_string(), &zero, false),
+        // Setup and a loop around the pin run nothing else.
+        (
+            format!("let c = Counter::new(vec![1]); let n = \"a\".to_string(); {pin};"),
+            &zero,
+            true,
+        ),
+        (
+            "for x in [1, 2] { assert_eq!(total(x), 0); }".to_string(),
+            &zero,
+            true,
+        ),
+        // Something beside the pin can notice the new line.
+        (format!("{pin}; assert_eq!(c.hits, 1);"), &zero, false),
+        (format!("{pin}; assert!(v.is_empty());"), &zero, false),
+        (format!("{pin}; check(&[4], 4);"), &zero, false),
+        (format!("{pin}; assert_eq!(top(&[4]), 5);"), &zero, false),
+        (
+            format!("{pin}; let h = alias; let r = h(&[4]);"),
+            &zero,
+            false,
+        ),
+        (format!("{pin}; let r = c.top();"), &zero, false),
+        (format!("{pin}; let r = vec![top(4)];"), &zero, false),
     ] {
         let source = format!("#[test]\nfn t() {{ {body} }}\n");
         assert_eq!(

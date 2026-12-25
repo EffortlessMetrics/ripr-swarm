@@ -11,7 +11,7 @@ use super::super::unary_tail::SoleReplacedLine;
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::TestFact as TestSummary;
 use crate::analysis::syntax::parse_clean_source_file;
-use ra_ap_syntax::{AstNode, ast, ast::HasArgList};
+use ra_ap_syntax::{AstNode, WalkEvent, ast, ast::HasArgList};
 
 /// A value a constant tail and a test's expectation can both spell.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,6 +39,14 @@ pub(super) fn removed_constant(line: &SoleReplacedLine) -> Option<Constant> {
     }
     let parse = parse_clean_source_file(&line.baseline)?;
     let function = parse.tree().syntax().children().find_map(ast::Fn::cast)?;
+    // The new line can change what the caller holds, which a test can see
+    // while the returned value stays the same.
+    if function
+        .param_list()
+        .is_some_and(|parameters| parameters.syntax().text().to_string().contains("&mut"))
+    {
+        return None;
+    }
     let returned_type = function.ret_type()?.ty()?.syntax().text().to_string();
     let body = function.body()?;
     let on_the_line = |node: &ra_ap_syntax::SyntaxNode| {
@@ -108,7 +116,8 @@ fn spells_a_constant(line: &str) -> bool {
 /// An example pin when each use of `owner` in `tests` is an assertion that
 /// its result is `expected`. `None` when some use is anything else, so a
 /// result bound first or an expected value read from a table keeps its
-/// present reading.
+/// present reading. So does a test that asserts something else or calls
+/// anything else, since either can notice what the pins do not.
 pub(super) fn every_use_pins(
     owner: &str,
     expected: &Constant,
@@ -134,12 +143,59 @@ pub(super) fn every_use_pins(
             .iter()
             .filter(|assertion| pins(&assertion.text, owner, expected))
             .collect();
-        if pins.len() != uses {
+        if pins.len() != uses || !runs_only_pins(&test.body, owner, expected) {
             return None;
         }
         example = example.or_else(|| pins.first().map(|pin| pin.text.trim().to_string()));
     }
     example
+}
+
+/// Whether `body`, a whole test function, asserts nothing but pins of `owner`
+/// and calls nothing else that could run it: only constructors and plain
+/// conversions may stand beside the pins.
+fn runs_only_pins(body: &str, owner: &str, expected: &Constant) -> bool {
+    let Some(parse) = parse_clean_source_file(body) else {
+        return false;
+    };
+    let mut walk = parse.tree().syntax().preorder();
+    while let Some(event) = walk.next() {
+        let WalkEvent::Enter(node) = event else {
+            continue;
+        };
+        if let Some(call) = ast::MacroCall::cast(node.clone()) {
+            let text = node.text().to_string();
+            let list = call
+                .path()
+                .is_some_and(|path| path.syntax().text() == "vec")
+                && !text.contains('(');
+            if !list && !pins(&text, owner, expected) {
+                return false;
+            }
+            walk.skip_subtree();
+        } else if let Some(call) = ast::CallExpr::cast(node.clone()) {
+            let named = call.expr().map(|callee| callee.syntax().text().to_string());
+            let constructs = named.as_deref().is_some_and(|callee| {
+                let name = callee.rsplit("::").next().unwrap_or(callee);
+                name.starts_with(char::is_uppercase)
+                    || callee != name && matches!(name, "new" | "default" | "from")
+            });
+            if !constructs {
+                return false;
+            }
+        } else if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
+            let converts = call.name_ref().is_some_and(|name| {
+                matches!(
+                    name.text(),
+                    "to_string" | "to_owned" | "to_vec" | "into" | "iter" | "into_iter"
+                )
+            });
+            if !converts {
+                return false;
+            }
+        }
+    }
+    true
 }
 
 fn word_count(code: &str, word: &str) -> usize {
