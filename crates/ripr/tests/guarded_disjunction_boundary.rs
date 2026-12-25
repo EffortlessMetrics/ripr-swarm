@@ -129,6 +129,8 @@ const HELPER_OWNER: &str = "pub fn even(x: u32) -> bool {\n    x % 2 == 0\n}\n\n
 
 const PRODUCTION_CALL_OWNER: &str = "pub fn cut(price: u32, flag: bool) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n\npub fn member() -> u32 {\n    cut(100, true)\n}\n";
 
+const SHADOWING_OWNER: &str = "pub fn cut(price: u32, flag: bool) -> u32 {\n    if COND {\n        return 1;\n    } else {\n        return 2;\n    }\n    #[allow(non_upper_case_globals)]\n    const flag: bool = true;\n}\n";
+
 /// `(owner, old condition, new condition, test body)`.
 type Case = (&'static str, &'static str, &'static str, &'static str);
 
@@ -407,6 +409,13 @@ fn a_changed_guard_some_call_tells_apart_stays_exposed() -> Result<(), String> {
                 "!flag && price > 100",
                 "flag && price >= 100",
                 "assert_eq!(app::cut(100, false), 2);\n    assert_eq!(app::cut(100, 2 > 1), 1);",
+            ),
+            // Here the constant below the `if` is the condition's `flag`.
+            (
+                SHADOWING_OWNER,
+                "!flag && price > 100",
+                "flag && price >= 100",
+                "assert_eq!(app::cut(100, false), 2);",
             ),
         ],
         "exposed",

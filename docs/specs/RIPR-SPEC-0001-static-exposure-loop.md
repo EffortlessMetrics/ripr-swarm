@@ -1168,7 +1168,8 @@ below. Then:
   one immutable `let` in the function holding the call binds to that literal
   (directly or through plain `let` copies). Apart from those copies the
   function may use the name only as arguments of that one call, and it may
-  hold no nested item such as a `fn` or a `const`, and no glob import.
+  hold no nested `fn`, `mod`, `impl`, `trait`, `const` or `static` and no
+  glob import.
   The rule runs only on a complete workspace index, and an
   indexed file that spells `include`, carries a `path` attribute, declares
   a `mod` whose file is not indexed beside it, or defines a macro beside a
@@ -1180,8 +1181,8 @@ below. Then:
   file the workspace walk leaves out (a generated file, a configured
   exclusion, an ignored directory such as `tests/fixtures/`, a symlink, a
   path outside the packages) is not seen, nor is a macro defined in another
-  file that rewrites the arguments of a call spelled inside its invocation,
-  and a second hunk that changes the same function is judged by its own
+  file that rewrites the arguments of a call spelled inside its invocation
+  or declares an item shadowing a `let`, and a second hunk that changes the same function is judged by its own
   finding;
 - an edit that changes a guard beside the comparison (`!flag && price > 100`
   to `flag && price >= 100`, #20206) is read by the same rule for operands
@@ -1191,7 +1192,8 @@ below. Then:
   boundary is unresolved (`infection unknown`) with both conditions named.
   The joiner and the compared operands must be the same on both versions, and
   the line must be the owner's only change, because another edit may have
-  moved what the guard means. A call that gets a different result, or that
+  moved what the guard means. The owner may hold no nested item or glob import,
+  because either may shadow the parameter. A call that gets a different result, or that
   the rule cannot read, leaves the reading as it was;
 - other compound shapes, such as `&&` mixed with `||`, two comparisons, and
   an edit that swaps `&&` for `||`, retain their existing reading.

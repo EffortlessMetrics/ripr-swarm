@@ -23,7 +23,8 @@
 //! walk leaves out (a configured exclusion, a generated marker, an ignored
 //! directory such as `fixtures`, a symlink) is outside every reading, this
 //! one included. A macro defined in another file that rewrites the arguments
-//! of a call spelled inside its invocation is not seen either.
+//! of a call spelled inside its invocation, or that declares an item
+//! shadowing a `let`, is not seen either.
 
 use super::super::rust_index::{FileFactsView, FunctionSummary, RustIndex};
 use crate::domain::{Probe, ProbeFamily};
@@ -259,6 +260,7 @@ fn changed_guard_no_call_tells_apart(context: &super::ProbeContext<'_>) -> Optio
         || old.guards == new.guards
         || old.left != new.left
         || old.right != new.right
+        || holds_other_names(&owner.body)
         || !no_call_tells_apart(
             &old,
             &new,
@@ -433,18 +435,25 @@ fn let_bound_arguments(
     else {
         return arguments;
     };
-    // An item nested in the body does not see the body's `let`s.
-    let masked = crate::analysis::extract::mask_comments_and_strings(body);
-    let words = || masked.split(|ch: char| !is_word(ch));
-    let nested_items = words()
-        .filter(|word| matches!(*word, "fn" | "mod" | "impl" | "trait" | "const" | "static"))
-        .count();
-    // A glob import can shadow a `let` without spelling its name.
-    let globs = masked.contains('*') && words().any(|word| word == "use");
-    if nested_items > 1 || globs {
+    if holds_other_names(body) {
         return arguments;
     }
     crate::analysis::test_grip_evidence::with_let_bound_values(body, arguments, &is_literal)
+}
+
+/// Whether a function's body holds an item or a glob import. An item has its
+/// own scope, and either can shadow a local or a parameter; a glob does so
+/// without spelling the name.
+fn holds_other_names(function: &str) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(function);
+    let Some((_signature, body)) = masked.split_once('{') else {
+        return true;
+    };
+    let mut words = body.split(|ch: char| !is_word(ch));
+    words.any(|word| {
+        matches!(word, "fn" | "mod" | "impl" | "trait" | "const" | "static")
+            || (word == "use" && body.contains('*'))
+    })
 }
 
 /// One whole `use` statement on its line (`use app::{cut, other};`), with
