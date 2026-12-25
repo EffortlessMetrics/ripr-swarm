@@ -1,0 +1,21 @@
+{
+  "id": "20422-rust-helper-expected-slice-view",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/helper_expected_slice_view",
+  "vector": "changed_owner_builds_both_sides_read_through_a_slice",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "side_effect",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

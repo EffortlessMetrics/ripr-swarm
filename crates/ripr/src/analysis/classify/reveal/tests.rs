@@ -9919,7 +9919,32 @@ fn wrapped_equality_unwrapping_reads_only_matching_wrappers() {
         ("assert_eq!(vec![1], vec![2]);", None),
         ("assert_eq!(a.len(), b);", None),
         (r#"assert_eq!(format!("{:?}", a), "[1]");"#, None),
-        ("assert_eq!(a.as_slice(), b);", None),
+        // #20422: a view of the whole collection on either side.
+        ("assert_eq!(a.as_slice(), b);", Some("assert_eq!(a, b)")),
+        (
+            "assert_eq!(a.to_vec(), b.to_vec());",
+            Some("assert_eq!(a, b)"),
+        ),
+        ("assert_eq!(&a[..], &b[..]);", Some("assert_eq!(a, b)")),
+        ("assert_eq!(&a[..], b);", Some("assert_eq!(a, b)")),
+        ("assert_eq!(&a, &b);", None),
+        ("assert_eq!(a.to_vec(), vec![1]);", None),
+        (
+            "assert_eq!(a.contains(&f(1)), b.contains(&f(1)));",
+            Some("assert_eq!(a, b)"),
+        ),
+        ("assert_eq!(a.contains(&1), b.contains(&2));", None),
+        ("assert_eq!(a.contains(&1), true);", None),
+        (
+            r#"assert_eq!(format!("{a:?}"), format!("{b:?}"));"#,
+            Some("assert_eq!(a, b)"),
+        ),
+        (
+            r#"assert_eq!(format!("{a:?}"), format!("{:?}", b));"#,
+            Some("assert_eq!(a, b)"),
+        ),
+        (r#"assert_eq!(format!("{a:?}"), format!("{b}"));"#, None),
+        (r#"assert_eq!(format!("{a:>4}"), format!("{b:>4}"));"#, None),
         (r#"assert_eq!(format!("{:?}", a), format!("{}", b));"#, None),
         (
             r#"assert_ne!(format!("{:?}", a), format!("{:?}", b));"#,

@@ -254,9 +254,16 @@ unless the other side holds only literals (`vec![21]`, numbers, strings)
 the helper in the test passes a literal-only argument at that position with
 the same argument count (`check(&c, &[21])`); a non-literal argument, a
 rebinding of the parameter in the helper, or a second body under the helper's
-name keeps the refusal (#20007). A
-wrapper on one side
-only, a different or unreadable format, an operand calling a function through
+name keeps the refusal (#20007). `X.contains(ARGS)` with the same argument
+text on both sides is one more lossy reader, and
+`format!("{got:?}")` prints the local `got` as `format!("{:?}", got)` does,
+with that local then read as its initializer (#20422). A view that hands out
+the whole collection (`X.to_vec()`, `X[..]`, `X.as_slice()`,
+`X.iter().collect::<Vec<_>>()`) comes off either side on its own, so
+`&c.items[..]` against `make_bag(20).items` is judged as the plain comparison;
+against a side of literals alone the view stays and its own reading applies
+(#20422). Any other
+wrapper on one side only, a different or unreadable format, an operand calling a function through
 a module path (`other::make_bag(20)`, which may not be the helper that runs
 the owner), and every other wrapper (`.first()`, a variable index) keep the plain
 verdict, so a literal such as `format!("{:?}", c.items)` against `"[20]"` is

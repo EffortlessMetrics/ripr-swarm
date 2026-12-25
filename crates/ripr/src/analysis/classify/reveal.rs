@@ -1065,10 +1065,13 @@ fn field_collection_wrapped_side_owner_dependent(
 ) -> bool {
     // #19658: an expected value bound to a local first
     // (`let exp = format!("{:?}", make_bag(20).items);`) is read in place.
-    let Some(text) = unwrap_identically_wrapped_equality(&assertion.text).or_else(|| {
-        bound_wrapped_operand::inline_bound_operand(&assertion.text, &test.body)
-            .and_then(|inlined| unwrap_identically_wrapped_equality(&inlined))
-    }) else {
+    let Some(text) = unwrap_identically_wrapped_equality(&assertion.text)
+        .map(|text| collection_view::formatted_locals_in_place(&assertion.text, text, &test.body))
+        .or_else(|| {
+            bound_wrapped_operand::inline_bound_operand(&assertion.text, &test.body)
+                .and_then(|inlined| unwrap_identically_wrapped_equality(&inlined))
+        })
+    else {
         return false;
     };
     // #19658: the wrapped operands may sit between the owner call and a later
@@ -1427,6 +1430,9 @@ enum OperandWrapper<'a> {
     IterCollect,
     /// `X[N]` with an integer literal `N`, the same on both sides (#19658).
     Index(&'a str),
+    /// `X.contains(ARGS)`: the argument text, the same on both sides (#20422).
+    /// Lossy, like `.len()`.
+    Contains(&'a str),
 }
 
 /// How many identical wrappers `unwrap_identically_wrapped_equality` removes
@@ -1456,8 +1462,16 @@ fn unwrap_operand(operand: &str) -> Option<(OperandWrapper<'_>, &str)> {
     {
         return Some((OperandWrapper::Index(index), inner));
     }
+    if let Some(found) = collection_view::contains_call(operand) {
+        return Some(found);
+    }
     let args = operand.strip_prefix("format!(")?.strip_suffix(')')?;
-    let [format, value] = split_top_level_arguments(args)?[..] else {
+    let arguments = split_top_level_arguments(args)?;
+    if let [format] = arguments[..] {
+        return collection_view::captured_format(format)
+            .map(|(format, name)| (OperandWrapper::Format(format), name));
+    }
+    let [format, value] = arguments[..] else {
         return None;
     };
     matches!(format, "\"{:?}\"" | "\"{:#?}\"" | "\"{}\"")
@@ -1466,7 +1480,9 @@ fn unwrap_operand(operand: &str) -> Option<(OperandWrapper<'_>, &str)> {
 
 /// `assert_eq!(left, right)` with the one wrapper both operands carry removed
 /// (repeatedly, up to [`MAX_WRAPPER_DEPTH`]), or `None` when the assertion is not a plain
-/// `assert_eq!` whose operands carry the same wrapper.
+/// `assert_eq!` whose operands carry the same wrapper. A view of the whole
+/// collection (`.to_vec()`, `[..]`) comes off either operand on its own
+/// ([`collection_view::strip_views`], #20422).
 fn unwrap_identically_wrapped_equality(text: &str) -> Option<String> {
     if !text.trim_start().starts_with("assert_eq!") {
         return None;
@@ -1483,6 +1499,9 @@ fn unwrap_identically_wrapped_equality(text: &str) -> Option<String> {
             break;
         }
         (left, right, unwrapped) = (left_inner, right_inner, true);
+    }
+    if let Some((left_viewed, right_viewed)) = collection_view::strip_views(left, right) {
+        (left, right, unwrapped) = (left_viewed, right_viewed, true);
     }
     unwrapped.then(|| format!("assert_eq!({left}, {right})"))
 }
@@ -7179,6 +7198,7 @@ fn called_paths(text: &str) -> Vec<(Option<String>, String)> {
 mod cap_contract;
 
 mod bound_wrapped_operand;
+mod collection_view;
 mod helper_literal_argument;
 mod twin_resolve;
 
