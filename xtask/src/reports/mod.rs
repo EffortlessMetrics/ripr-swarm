@@ -68,6 +68,7 @@ mod rust_repair_trust;
 mod sarif;
 mod scale_cliff;
 mod seam_inventory_scaling;
+mod semantic_inventory;
 mod slow_tests;
 mod source_promotion;
 mod spec_maintenance;

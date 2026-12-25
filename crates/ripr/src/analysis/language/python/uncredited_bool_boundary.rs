@@ -50,7 +50,7 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
     }
     // Each related test reduced to its uncredited truthiness assertions on the
     // owner, each re-read as the exact pin it would be for a `bool` owner.
-    let promoted: Vec<(PythonTest, PythonRelationKind)> = related_candidates
+    let promoted: Vec<(PythonTest, PythonRelationKind, Option<&str>)> = related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
         .filter_map(|candidate| {
@@ -72,14 +72,21 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
                     {
                         return None;
                     }
-                    let read = truthiness_call_on(&assertion.text, &owner.name, |callee| {
-                        !*patched && qualified_owner_call(test, callee, &names)
-                    })?;
+                    let (call, expected, unittest) =
+                        truthiness_read(&assertion.text, &owner.name, |callee| {
+                            !*patched && qualified_owner_call(test, callee, &names)
+                        })?;
+                    // A unittest form counts only when its class visibly
+                    // keeps unittest's own assert (#17880): a replaced
+                    // `assertTrue` may pass on any value.
+                    if unittest && !assertion.stock_unittest_receiver {
+                        return None;
+                    }
                     let start = calls.get(&assertion.line).copied().flatten()?;
                     test.body_text
                         .get(start..)?
-                        .starts_with(&read.0)
-                        .then_some(read)
+                        .starts_with(&call)
+                        .then_some((call, expected))
                 })
                 .collect();
             if reads.iter().all(Option::is_none) {
@@ -100,7 +107,7 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
                 assertion.oracle_shape = PythonOracleShape::ExactAssertion;
                 true
             });
-            Some((test, candidate.relation))
+            Some((test, candidate.relation, candidate.forwarder))
         })
         .collect();
     if promoted.is_empty() {
@@ -108,9 +115,10 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
     }
     let candidates: Vec<PythonRelatedCandidate<'_>> = promoted
         .iter()
-        .map(|(test, relation)| PythonRelatedCandidate {
+        .map(|(test, relation, forwarder)| PythonRelatedCandidate {
             test,
             relation: *relation,
+            forwarder: *forwarder,
         })
         .collect();
     let evidence = python_boundary_evidence(
@@ -126,7 +134,7 @@ pub(super) fn uncredited_bool_assertion_at_boundary(
     }
     // The witness must be the asserted call itself, not another owner call in
     // the same test body that the row reader also saw.
-    promoted.iter().find_map(|(test, _)| {
+    promoted.iter().find_map(|(test, _, _)| {
         test.assertions.iter().find_map(|assertion| {
             evidence
                 .observed_calls
@@ -176,11 +184,23 @@ fn qualified_owner_call(test: &PythonTest, callee: &str, names: &[String]) -> bo
 /// `is True` / `is False` identity (or `self.assertIs(owner(..), False)`)
 /// expects its literal. A module-qualified spelling must be resolved by
 /// the caller against this test's imports.
+#[cfg(test)]
 pub(super) fn truthiness_call_on(
     assertion_text: &str,
     owner_name: &str,
     qualified: impl FnOnce(&str) -> bool,
 ) -> Option<(String, bool)> {
+    truthiness_read(assertion_text, owner_name, qualified)
+        .map(|(call, expected, _)| (call, expected))
+}
+
+/// [`truthiness_call_on`], also saying whether the form is a unittest
+/// `self.assert*` call.
+fn truthiness_read(
+    assertion_text: &str,
+    owner_name: &str,
+    qualified: impl FnOnce(&str) -> bool,
+) -> Option<(String, bool, bool)> {
     let text = assertion_text.trim();
     let Ok(Mod::Module(module)) = parse(text, Mode::Module, "<assertion>") else {
         return None;
@@ -188,9 +208,15 @@ pub(super) fn truthiness_call_on(
     let [statement] = module.body.as_slice() else {
         return None;
     };
-    let (inner, expected) = match statement {
-        Stmt::Assert(assert) => assert_truthiness(assert.test.as_ref())?,
-        Stmt::Expr(expression) => unittest_truthiness(expression.value.as_ref())?,
+    let (inner, expected, unittest) = match statement {
+        Stmt::Assert(assert) => {
+            let (inner, expected) = assert_truthiness(assert.test.as_ref())?;
+            (inner, expected, false)
+        }
+        Stmt::Expr(expression) => {
+            let (inner, expected) = unittest_truthiness(expression.value.as_ref())?;
+            (inner, expected, true)
+        }
         _ => return None,
     };
     let Expr::Call(call) = inner else {
@@ -208,7 +234,7 @@ pub(super) fn truthiness_call_on(
     }
     let range = ast::Ranged::range(inner);
     let call_text = text.get(usize::from(range.start())..usize::from(range.end()))?;
-    Some((call_text.to_string(), expected))
+    Some((call_text.to_string(), expected, unittest))
 }
 
 fn assert_truthiness(test: &Expr) -> Option<(&Expr, bool)> {

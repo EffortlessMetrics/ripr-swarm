@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -371,6 +372,7 @@ fn segments_serialize_when_present_and_are_absent_when_empty() -> Result<(), Str
             cache_dir: "target/ripr/cache".to_string(),
             relocated_by_env: false,
             size_bytes: 0,
+            size_partial: false,
             size_display: "0 B".to_string(),
             artifact_ignore: DoctorArtifactIgnore::NoArtifacts,
             artifact_tracking: DoctorArtifactTracking::Untracked,
@@ -2405,7 +2407,7 @@ fn nested_cargo_toml_walk_under_the_cap_is_name_ordered() -> Result<(), String> 
     let mut workspaces = Vec::new();
     let mut packages = Vec::new();
     if built.is_ok() {
-        collect_nested_cargo_tomls(&root, &mut workspaces, &mut packages);
+        collect_nested_cargo_tomls(&root, &mut workspaces, &mut packages, &mut Vec::new());
     }
     let _ = std::fs::remove_dir_all(&root);
     built?;
@@ -2438,6 +2440,38 @@ fn unloadable_config_keeps_rust_toolchain_required() {
             RustToolchainScope::Required
         );
     }
+}
+
+#[test]
+fn partial_detection_without_rust_evidence_does_not_require_cargo() {
+    // #17168 review: a marker scan that stopped at its entry budget proves no
+    // language absent, so an empty or Rust-free detection must not turn into
+    // "run `cargo init`". Positive Rust evidence keeps the requirement, and a
+    // complete scan keeps the existing verdict.
+    let required = || RustToolchainScope::Required;
+    for detected in [vec![], vec![LanguageId::Perl]] {
+        assert!(matches!(
+            rust_scope_after_partial_detection(required(), true, &detected, false),
+            RustToolchainScope::NotInScope(reason) if reason.contains("entry budget")
+        ));
+        assert_eq!(
+            rust_scope_after_partial_detection(required(), false, &detected, false),
+            RustToolchainScope::Required
+        );
+    }
+    assert_eq!(
+        rust_scope_after_partial_detection(required(), true, &[LanguageId::Rust], false),
+        RustToolchainScope::Required
+    );
+    assert_eq!(
+        rust_scope_after_partial_detection(required(), true, &[], true),
+        RustToolchainScope::Required
+    );
+    let skipped = RustToolchainScope::NotInScope("Rust is not enabled".to_string());
+    assert_eq!(
+        rust_scope_after_partial_detection(skipped.clone(), true, &[], false),
+        skipped
+    );
 }
 
 #[test]
@@ -2572,6 +2606,7 @@ fn the_dead_sections_array_is_gone_from_the_serialized_report() -> Result<(), St
             cache_dir: "target/ripr/cache".to_string(),
             relocated_by_env: false,
             size_bytes: 0,
+            size_partial: false,
             size_display: "0 B".to_string(),
             artifact_ignore: DoctorArtifactIgnore::NoArtifacts,
             artifact_tracking: DoctorArtifactTracking::Untracked,
@@ -2635,6 +2670,7 @@ fn typed_environment_fields_serialize_the_human_values() -> Result<(), String> {
             cache_dir: "target/ripr/cache".to_string(),
             relocated_by_env: true,
             size_bytes: 1024,
+            size_partial: false,
             size_display: "1.00 KB".to_string(),
             artifact_ignore: DoctorArtifactIgnore::Ignored,
             artifact_tracking: DoctorArtifactTracking::Tracked {
@@ -3078,7 +3114,7 @@ fn doctor_cargo_toml_check_skips_for_an_unusable_root() -> Result<(), String> {
     Ok(())
 }
 
-/// `DOCTOR_FAILED_LINE` claims every `!` line names the check and its
+/// `DOCTOR_FAILED_LINE` claims every problem is on a `!` line with its
 /// fix (#5104). State-only evidence used to falsify that sentence.
 fn fail_evidence_names_its_fix(evidence: &str) -> bool {
     const ACTIONABLE: &[&str] = &[
@@ -3819,8 +3855,15 @@ fn shallow_checkout_without_a_base_branch_is_advised() -> Result<(), String> {
     ];
     let mut failure = None;
     for (dir, args) in steps {
-        let ran = crate::git::run_git_output_with_deadline(dir, args, Some(FIXTURE_GIT_DEADLINE));
-        if !ran.is_ok_and(|output| output.status.success()) {
+        // The local `fetch` goes through the trusted fixture runner, which
+        // allows the `file` transport ripr's own git calls refuse (#17489).
+        let ran = if args.first() == Some(&"fetch") {
+            crate::testing::fixture_git::fixture_git_ok(dir, args).is_ok()
+        } else {
+            crate::git::run_git_output_with_deadline(dir, args, Some(FIXTURE_GIT_DEADLINE))
+                .is_ok_and(|output| output.status.success())
+        };
+        if !ran {
             failure = Some(format!("fixture git {args:?} failed"));
             break;
         }
@@ -4558,4 +4601,12 @@ fn outside_work_tree_evidence_withholds_pilot_for_only_unanalyzed_source() {
     );
     let rust = outside_work_tree_evidence(root, false, false);
     assert!(rust.contains("ripr pilot --root"), "{rust}");
+}
+
+#[test]
+fn failed_line_constant_is_the_untimed_failed_line() {
+    assert_eq!(
+        format!("{}\n", super::doctor_failed_line("")),
+        DOCTOR_FAILED_LINE
+    );
 }

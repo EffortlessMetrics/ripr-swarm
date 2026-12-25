@@ -92,6 +92,26 @@ fn unittest_assert_false_off_the_boundary_keeps_the_repair() -> Result<(), Strin
 }
 
 #[test]
+fn a_class_whose_asserts_may_be_replaced_keeps_the_repair() -> Result<(), String> {
+    // #17880: handing the class on as a value lets a helper install a lenient
+    // `assertFalse`, so the on-boundary call is no evidence the suite catches
+    // the edit. The card must stay.
+    let finding = classify(
+        "tests/test_m.py",
+        &format!("{UNITTEST_AT_BOUNDARY}\n\nsoften(ExactlyNTests)\n"),
+    )?;
+
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert!(!has_evidence(&finding, "uncredited_boundary_assertion: "));
+    assert!(
+        has_evidence(&finding, "suggested_test_file: "),
+        "{:?}",
+        finding.evidence
+    );
+    Ok(())
+}
+
+#[test]
 fn pytest_assert_not_on_the_boundary_withholds_the_repair() -> Result<(), String> {
     let finding = classify(
         "tests/test_m.py",
@@ -144,6 +164,8 @@ fn unittest_assert_false_through_a_package_reexport_withholds_the_repair() -> Re
             _ => None,
         },
         &|_| None,
+        None,
+        &[PathBuf::from(OWNER), PathBuf::from(INIT)],
     );
     let source = "from unittest import TestCase\nimport pkg as mi\n\nclass ExactlyNTests(TestCase):\n    def test_false(self):\n        self.assertFalse(mi.exactly_n([], -1))\n        self.assertFalse(mi.exactly_n([], -10))\n\n    def test_empty(self):\n        self.assertFalse(mi.exactly_n([], 1))\n";
     let finding = classify_with_owners("tests/test_m.py", source, &owners)?;

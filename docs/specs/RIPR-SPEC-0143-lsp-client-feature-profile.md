@@ -80,24 +80,54 @@ profile fields.
 - workspace-folder support;
 - `workspace.codeLens.refreshSupport` (RIPR-SPEC-0138);
 - `workspace/didChangeWatchedFiles` dynamic registration (required for automatic `ripr.toml`/`Cargo.toml` reload; clients without it must use `ripr: Refresh Full Analysis` after config edits — #2629);
+- In a Python workspace, watcher-capable clients follow the root pytest
+  configuration, relevant `conftest.py` files and saved text files matching
+  the configured doctest globs. Creating, changing or deleting such an input
+  refreshes diagnostics on the Python owners that the examples exercise.
+  An editor opening a collected text file also refreshes from persisted
+  content. A configuration change updates the registered glob patterns
+  (#18140, RIPR-SPEC-0238 rule 26).
 - `workspace/didChangeWatchedFiles` `relativePatternSupport` (#4896): the
-  root gap ledger and `.git/HEAD` watchers, plus `.git/reftable/tables.list`
-  in a primary reftable checkout, register as a
+  root gap ledger and `.git/HEAD` watchers register as a
   `RelativePattern` anchored at the effective root when supported, otherwise
   as absolute string globs (skipped when the root path contains glob
-  metacharacters), and are re-registered on every root transition. If the
-  initial Git format probe is inconclusive, each ordinary analysis attempt
-  can retry it. The primary stack has its own registration ID. If the client
-  rejects that registration, the ordinary watchers stay installed and the next
-  analysis attempts the missing registration again. Root transitions release
-  the registrations the client accepted. A stack
+  metacharacters), and are re-registered on every root transition. The Git
+  ref stores are located through `git rev-parse --absolute-git-dir
+  --git-common-dir` and registered under their own ID, each anchored at its
+  own directory, because a linked worktree's common directory and the
+  repository of a subdirectory root lie outside the root (#18077): in a
+  reftable repository the common `reftable/tables.list` plus a linked
+  worktree's own stack (#16660); otherwise the worktree's `HEAD` (except the
+  root `.git/HEAD` the ordinary registration already watches), the common
+  `packed-refs`, and every path below the common `refs/`. A commit on the
+  current branch, a checkout in a linked worktree, and a fetch or rebase that
+  moves the base each write one of these. If the Git location probe is
+  inconclusive, each ordinary analysis attempt can retry it. If the client
+  rejects the ref registration, the ordinary watchers stay installed and the
+  next analysis attempts the missing registration again. Root transitions
+  release the registrations the client accepted. A ref-store
   event refreshes when the active HEAD name or commit or the effective analysis
-  base changes, or when that identity cannot be read. Other diagnostic inputs
+  base changes, or when that identity cannot be read; a fetch of an unrelated
+  ref or a `git pack-refs` does not refresh. Other diagnostic inputs
   in the same notification retain their own refresh rules. The same
-  registration carries a change watcher for analyzed source files and a
+  registration carries a create and change watcher for analyzed source files and a
   delete watcher for every path under the root (#14099): an event for a file that is not open and no longer holds
   the bytes the committed snapshot consumed (deleted, renamed away, or
-  rewritten outside the editor) schedules one diagnostics refresh. For a
+  rewritten outside the editor) schedules one diagnostics refresh. A source
+  file created outside the editor that the analysis would read schedules one
+  refresh too, because a new test can supply the discriminator a committed gap
+  reports missing (#18047); a creation over a consumed path is compared like a
+  change, and directories, links and files under dependency or build
+  directories schedule none. The pytest configuration files the Python
+  collection pass reads (`pytest.toml`, `.pytest.toml`, `pytest.ini`,
+  `.pytest.ini`, `pyproject.toml`, `tox.ini`, `setup.cfg`) are watched for
+  creation and change in the same registration. When Python is among the
+  session's enabled languages, any event for one outside dependency and
+  environment directories schedules one refresh, open in the editor or not:
+  its `testpaths` or `python_files` decide which tests count (#18067). A
+  Rust-only session, including a binary built without `lang-python`, refreshes
+  on none of them, so a `pyproject.toml` edited for other tooling costs no
+  workspace analysis. For a
   Rust source the snapshot recorded as consumed, an event for unchanged
   bytes schedules none. Python, TypeScript, JavaScript and Perl sources
   have no recorded bytes to compare, so a Changed event for one its
@@ -256,38 +286,38 @@ and never the raw capability document or the client name.
 
 ## Test Mapping
 
-- `crates/ripr/src/lsp/client_features.rs::tests::minimal_standard_client_gets_only_protocol_defaults`
+- `crates/ripr/src/lsp/client_features/tests.rs::minimal_standard_client_gets_only_protocol_defaults`
   — minimal standard client selects only protocol defaults.
-- `crates/ripr/src/lsp/client_features.rs::tests::full_modern_standard_client_enables_every_standard_feature`
+- `crates/ripr/src/lsp/client_features/tests.rs::full_modern_standard_client_enables_every_standard_feature`
   — full modern standard client enables every advertised standard feature.
-- `crates/ripr/src/lsp/client_features.rs::tests::vscode_enhanced_client_parses_editor_block_and_ignores_unknown_keys`
+- `crates/ripr/src/lsp/client_features/tests.rs::vscode_enhanced_client_parses_editor_block_and_ignores_unknown_keys`
   — VS Code enhanced client surfaces the riprEditor block; unknown keys are
   not captured.
-- `crates/ripr/src/lsp/client_features.rs::tests::headless_agent_client_parses_agent_preferences`
+- `crates/ripr/src/lsp/client_features/tests.rs::headless_agent_client_parses_agent_preferences`
   — headless agent client surfaces protocol, profile, and delivery
   preferences.
-- `crates/ripr/src/lsp/client_features.rs::tests::malformed_or_unknown_experimental_fields_fail_closed_without_breaking_the_session`
+- `crates/ripr/src/lsp/client_features/tests.rs::malformed_or_unknown_experimental_fields_fail_closed_without_breaking_the_session`
   — malformed and unknown experimental fields fail closed; the standard
   session is unaffected.
-- `crates/ripr/src/lsp/client_features.rs::tests::absent_and_explicitly_false_capabilities_are_indistinguishable`
+- `crates/ripr/src/lsp/client_features/tests.rs::absent_and_explicitly_false_capabilities_are_indistinguishable`
   — absence never implies support.
-- `crates/ripr/src/lsp/client_features.rs::tests::equivalent_capability_maps_with_different_key_order_select_equal_profiles`
+- `crates/ripr/src/lsp/client_features/tests.rs::equivalent_capability_maps_with_different_key_order_select_equal_profiles`
   — JSON key order is not semantic.
-- `crates/ripr/src/lsp/client_features.rs::tests::session_capability_identity_changes_only_when_selected_behavior_changes`
+- `crates/ripr/src/lsp/client_features/tests.rs::session_capability_identity_changes_only_when_selected_behavior_changes`
   — client name, PID, and initialization options are not semantic; a
   captured capability change is.
-- `crates/ripr/src/lsp/client_features.rs::tests::guarded_test_edit_requires_explicit_opt_in`
+- `crates/ripr/src/lsp/client_features/tests.rs::guarded_test_edit_requires_explicit_opt_in`
   — guarded test edits require an explicit boolean opt-in.
-- `crates/ripr/src/lsp/client_features.rs::tests::status_projection_is_bounded_and_never_includes_client_identity`
+- `crates/ripr/src/lsp/client_features/tests.rs::status_projection_is_bounded_and_never_includes_client_identity`
   — the projection caps client-advertised lists and never leaks client
   identity.
-- `crates/ripr/src/lsp/client_features.rs::tests::status_projection_caps_every_projected_list`
+- `crates/ripr/src/lsp/client_features/tests.rs::status_projection_caps_every_projected_list`
   — every projected list is capped with a disclosed omission count; short
   lists project unchanged.
-- `crates/ripr/src/lsp/client_features.rs::tests::ripr_agent_entries_fail_closed_beyond_the_string_byte_bound`
+- `crates/ripr/src/lsp/client_features/tests.rs::ripr_agent_entries_fail_closed_beyond_the_string_byte_bound`
   — over-bound agent profile/delivery strings fail closed; at-bound strings
   are accepted.
-- `crates/ripr/src/lsp/client_features.rs::tests::position_encoding_selection_matches_the_documented_preference`
+- `crates/ripr/src/lsp/client_features/tests.rs::position_encoding_selection_matches_the_documented_preference`
   — encoding preference order.
 - `crates/ripr/src/lsp/tests.rs::initialize_discloses_bounded_client_feature_profile_in_workspace_status`
   — initialize stores the profile; workspace status discloses the bounded
@@ -299,19 +329,21 @@ and never the raw capability document or the client name.
 - `crates/ripr/src/lsp/tests.rs::initialize_surfaces_poisoned_client_features_store_as_a_session_failure`
   — a poisoned profile store surfaces a `session_state_inconsistent`
   blocking failure instead of a silently torn session.
-- `crates/ripr/src/lsp/client_features.rs::tests::watched_files_relative_pattern_support_is_parsed_and_fails_closed`
+- `crates/ripr/src/lsp/client_features/tests.rs::watched_files_relative_pattern_support_is_parsed_and_fails_closed`
   — `relativePatternSupport` is captured only when advertised.
-- `crates/ripr/src/lsp/backend.rs::workspace_input_tests::dynamic_watchers_anchor_diagnostics_inputs_at_the_root`
+- `crates/ripr/src/lsp/backend/workspace_input_tests.rs::dynamic_watchers_anchor_diagnostics_inputs_at_the_root`
   — diagnostics-input watchers are root-anchored `RelativePattern`s or
   absolute string globs, never bare relative strings.
-- `crates/ripr/src/lsp/backend.rs::workspace_input_tests::dynamic_watchers_skip_absolute_diagnostics_globs_for_metacharacter_roots`
+- `crates/ripr/src/lsp/backend/workspace_input_tests.rs::dynamic_watchers_skip_absolute_diagnostics_globs_for_metacharacter_roots`
   — a root with glob metacharacters registers no string glob.
 - `crates/ripr/src/lsp/tests.rs::watched_diagnostics_inputs_register_root_anchored_and_refresh_over_the_wire`
   — the separate diagnostics-input registration is root-anchored and its
   events refresh diagnostics over the wire.
-- `crates/ripr/src/lsp/watched_source_drift.rs::tests`
+- `crates/ripr/src/lsp/watched_source_drift/tests.rs`
   — a rewritten or deleted committed source drifts, while unchanged bytes,
-  open documents, created files and paths outside the root do not; a related
+  open documents and paths outside the root do not; a created source the
+  analysis reads drifts, a created directory or build-output file does not
+  (#18047); a related
   test with no captured bytes and a deleted folder covering committed files
   drift too (#14099). A rewritten Python, TypeScript, JavaScript or Perl
   source drifts without carrying diagnostics, except under dependency and
@@ -320,10 +352,23 @@ and never the raw capability document or the client name.
   — the real server refreshes on the watched-file event alone for a clean
   Rust, Python and TypeScript source and then serves the findings a fresh
   server serves.
-- `crates/ripr/src/lsp/watched_source_drift.rs::tests::declared_handwritten_and_excluded_script_paths_follow_configuration`
+- `crates/ripr/src/lsp/watched_source_drift/tests.rs::declared_handwritten_and_excluded_script_paths_follow_configuration`
   — a declared-handwritten script source in an excluded directory drifts
   and one matched by a configured exclusion glob does not; undeclared
   neighbors keep the built-in answer.
+- `crates/ripr/src/lsp/watched_source_drift.rs::tests::pytest_config_files_drift_on_any_event_outside_excluded_directories`
+  — with Python enabled, every pytest configuration file drifts on change,
+  creation and a confirmed deletion, open or not; one under `.venv`,
+  `node_modules` or `target`, and an unread name, do not; in a Rust-only
+  session none of them drifts (#18067).
+- `crates/ripr/src/analysis/language/python/collection_config_tests.rs::editor_watcher_names_every_pytest_config_file_this_pass_reads`
+  — the watcher list and the collection pass name the same files.
+- `crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::external_pytest_config_edit_refreshes`
+  — the real server refreshes on a `pyproject.toml` `testpaths` edit alone
+  and then serves the findings a fresh server serves (#18067).
+- `crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::external_creation_of_a_discriminating_test_refreshes`
+  — the real server refreshes on a creation event alone for a new boundary
+  test and then serves the findings a fresh server serves (#18047).
 - `crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::external_rewrite_of_a_declared_handwritten_source_refreshes`
   — the real server refreshes a declared-handwritten TypeScript source
   under `dist/` on the watched-file event alone and then serves the
@@ -331,7 +376,7 @@ and never the raw capability document or the client name.
 - `crates/ripr/tests/lsp_lifecycle.rs::deleting_an_unopened_file_outside_the_editor_retracts_its_diagnostics`
   — the real server retracts a deleted file's diagnostics from the
   watched-file event alone.
-- `crates/ripr/src/lsp/backend.rs::watched_event_for_an_uncaptured_related_test_refreshes_from_the_committed_snapshot`
+- `crates/ripr/src/lsp/backend/list_actionable_items_tests.rs::watched_event_for_an_uncaptured_related_test_refreshes_from_the_committed_snapshot`
   — the related-test set that routes a watched-file event comes from the
   committed snapshot's findings: a listed test refreshes, an unlisted one does
   not.
@@ -342,7 +387,25 @@ and never the raw capability document or the client name.
 - `crates/ripr/src/lsp/tests.rs::workspace_folder_transitions_root_switch_reanchors_diagnostics_input_watchers`
   — a root switch unregisters the old-root watchers and registers the new
   root.
-- `crates/ripr/src/lsp/capabilities.rs::tests::generic_pull_client_gets_document_pull_without_workspace_pull`
+- `crates/ripr/src/lsp/backend/git_ref_watch_tests.rs`
+  — the Git ref watch (#18077): a commit with base `HEAD` refreshes through
+  the loose ref and `packed-refs` while `git pack-refs` and the index do not;
+  a linked worktree watches its own `HEAD` and the common refs outside the
+  root; a subdirectory root watches the repository's ref stores; a symlinked
+  root is not read as a linked worktree; a root Git refuses has nothing to
+  watch (an empty answer is kept until the next root transition, so a later
+  `git init` needs a root change or restart); an inconclusive probe is
+  retried by the next analysis; a real reftable linked worktree watches its
+  own and the common stack, and only a switch in the linked worktree
+  refreshes (#18031; required on hosted Linux, skipped where Git cannot
+  create reftable repositories).
+- `crates/ripr/src/lsp/tests/git_ref_registration_tests.rs::a_files_checkout_registers_its_loose_and_packed_refs`
+  — a files-format checkout registers `packed-refs` and `refs/**` anchored at
+  the Git directory, without repeating the root `.git/HEAD`.
+- `crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::a_commit_on_the_current_branch_refreshes_through_the_ref_watch`
+  — the real server, with base `HEAD`, refreshes on the loose-ref event of a
+  commit alone and then serves the findings a fresh server serves.
+- `crates/ripr/src/lsp/capabilities/tests.rs::generic_pull_client_gets_document_pull_without_workspace_pull`
   — a generic pull client is offered document pull only; the `riprEditor`
   client keeps workspace pull.
 - `crates/ripr/src/lsp/tests.rs::push_and_pull_delivery_yield_identical_code_action_availability`

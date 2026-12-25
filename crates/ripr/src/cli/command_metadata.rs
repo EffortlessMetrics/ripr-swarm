@@ -209,7 +209,7 @@ fn required_exit_contract(id: &str) -> Option<CommandExitContract> {
         "cmd:check" | "cmd:diff" => Some(EXIT_ADVISORY_FINDINGS),
         // `gate check` composes review-comments with the same evaluator and
         // exit mapping (RIPR-SPEC-0435): a producer failure is config_error.
-        "cmd:gate.evaluate" | "cmd:gate.check" => Some(EXIT_GATE_EVALUATE),
+        "cmd:gate" | "cmd:gate.evaluate" | "cmd:gate.check" => Some(EXIT_GATE_EVALUATE),
         // The CI packet runs the gate as a required step: a blocked gate is
         // its only exit 3, every other required failure is 2.
         "cmd:reports.ci-packet" => Some(EXIT_GATE_EVALUATE),
@@ -510,10 +510,35 @@ const METADATA: &[CommandMetadata] = &[
         accepts_json_flag: JsonFlag::None,
         writes_json_artifacts: false,
         example: "ripr config",
-        next_routes: &["config validate", "doctor"],
+        next_routes: &["config show", "config validate", "doctor"],
         stop_states: &[],
         exit: EXIT_COMPLETED_OR_FAILED,
-        limitations: "prints the config surface; validation lives in `ripr config validate`.",
+        limitations: "prints the config surface; inspection lives in `ripr config show` and validation in `ripr config validate`.",
+        not_applicable_reason: None,
+    },
+    CommandMetadata {
+        id: "cmd:config.show",
+        summary: "Show effective configuration and where language settings come from.",
+        task: "Check configuration",
+        workflows: &["setup"],
+        operation: CommandOperation::ReadOnly,
+        cost: CommandCost::Small,
+        // Without `--root` it resolves the implicit workspace root as
+        // `ripr check` does, which may start one bounded Git child process.
+        effects: TOOL_PROBES,
+        primary_inputs: &["ripr.toml (optional)"],
+        outputs: CommandOutputs {
+            default: None,
+            optional: &[],
+        },
+        state_target: None,
+        accepts_json_flag: JsonFlag::Json,
+        writes_json_artifacts: false,
+        example: "ripr config show --root PATH",
+        next_routes: &["config validate", "doctor", "check"],
+        stop_states: &["explicit refusal on invalid configuration"],
+        exit: EXIT_COMPLETED_OR_FAILED,
+        limitations: "inspects effective configuration only; it does not modify files, analyze, compile, or run tests.",
         not_applicable_reason: None,
     },
     CommandMetadata {
@@ -594,10 +619,10 @@ const METADATA: &[CommandMetadata] = &[
         task: "Inspect one change",
         workflows: &["inspect-change", "reports"],
         operation: CommandOperation::WritesArtifacts,
-        cost: CommandCost::Small,
-        effects: READS_ONLY,
+        cost: CommandCost::Workspace,
+        effects: ANALYSIS_RUNNER,
         primary_inputs: &[
-            "saved reports under target/ripr",
+            "the workspace sources under --root (fresh static analysis; reuses the seam cache)",
             "optional imported mutation-calibration JSON",
         ],
         outputs: CommandOutputs {
@@ -611,7 +636,7 @@ const METADATA: &[CommandMetadata] = &[
         next_routes: &["check", "reports index"],
         stop_states: &["explicit refusal on unreadable inputs"],
         exit: EXIT_COMPLETED_OR_FAILED,
-        limitations: "an advisory analyzer-health projection over saved artifacts; imported calibration availability is disclosed, not re-measured.",
+        limitations: "an advisory analyzer-health summary of a fresh static analysis; imported calibration availability is disclosed, not re-measured.",
         not_applicable_reason: None,
     },
     CommandMetadata {
@@ -642,25 +667,30 @@ const METADATA: &[CommandMetadata] = &[
     },
     CommandMetadata {
         id: "cmd:gate",
-        summary: "Show the gate command surface.",
+        summary: "Show gate help, or evaluate evidence when given evaluator flags.",
         task: "Adopt advisory CI",
         workflows: &["policy-gate"],
-        operation: CommandOperation::ReadOnly,
+        operation: CommandOperation::WritesArtifacts,
         cost: CommandCost::Small,
         effects: READS_ONLY,
-        primary_inputs: &[],
+        primary_inputs: &[
+            "PR guidance JSON (--pr-guidance) or gap ledger JSON (--gap-ledger) for evaluation",
+        ],
         outputs: CommandOutputs {
             default: None,
-            optional: &[],
+            optional: &[
+                "target/ripr/reports/gate-decision.json on evaluation (--out overrides)",
+                "target/ripr/reports/gate-decision.md on evaluation (follows --out unless --out-md overrides)",
+            ],
         },
         state_target: None,
         accepts_json_flag: JsonFlag::None,
-        writes_json_artifacts: false,
+        writes_json_artifacts: true,
         example: "ripr gate",
         next_routes: &["gate check", "gate evaluate", "baseline create"],
         stop_states: &[],
-        exit: EXIT_COMPLETED_OR_FAILED,
-        limitations: "prints the gate surface; evaluation lives in `ripr gate check` and `ripr gate evaluate`.",
+        exit: EXIT_GATE_EVALUATE,
+        limitations: "With no arguments, prints help without writing files. Evaluator flags run `ripr gate evaluate`, which defaults to visible-only mode and writes JSON and Markdown decision reports on a completed evaluation.",
         not_applicable_reason: None,
     },
     CommandMetadata {
@@ -682,7 +712,7 @@ const METADATA: &[CommandMetadata] = &[
         state_target: None,
         accepts_json_flag: JsonFlag::None,
         writes_json_artifacts: true,
-        example: "ripr gate evaluate --pr-guidance PATH",
+        example: "ripr gate evaluate --pr-guidance target/ripr/review/comments.json",
         next_routes: &["baseline create", "policy readiness", "zero status"],
         stop_states: &["no actionable gap"],
         exit: EXIT_GATE_EVALUATE,
@@ -1158,7 +1188,7 @@ const METADATA: &[CommandMetadata] = &[
     },
     CommandMetadata {
         id: "cmd:pr-comments.plan",
-        summary: "Plan create/update/keep/delete operations for PR comments.",
+        summary: "Plan create/update/keep/delete/resolve operations for PR comments.",
         task: "Compose PR evidence",
         workflows: &["review"],
         operation: CommandOperation::WritesArtifacts,
@@ -1766,7 +1796,7 @@ const METADATA: &[CommandMetadata] = &[
     },
     CommandMetadata {
         id: "cmd:receipt.check",
-        summary: "Validate a receipt JSON against structure and the live gap set.",
+        summary: "Check a canonical gap receipt, optionally against a gap ledger.",
         task: "Repair a selected Rust gap",
         workflows: &["repair-loop"],
         operation: CommandOperation::ReadOnly,
@@ -2198,7 +2228,7 @@ const METADATA: &[CommandMetadata] = &[
     },
     CommandMetadata {
         id: "cmd:agent.receipt",
-        summary: "Legacy alias for receipt write over an agent verify result.",
+        summary: "Write a workflow receipt for one seam from a saved agent verify result.",
         task: "Repair a selected Rust gap",
         workflows: &["repair-loop", "editor-agent"],
         operation: CommandOperation::WritesArtifacts,
@@ -2211,12 +2241,12 @@ const METADATA: &[CommandMetadata] = &[
         },
         state_target: None,
         accepts_json_flag: JsonFlag::Json,
-        writes_json_artifacts: false,
-        example: "ripr agent receipt --root . --verify-json agent-verify.json --seam-id ID --json",
-        next_routes: &["receipt write"],
+        writes_json_artifacts: true,
+        example: "ripr agent receipt --root . --verify-json agent-verify.json --seam-id ID --json --out target/ripr/reports/agent-receipt.json",
+        next_routes: &["agent review-summary"],
         stop_states: &[],
         exit: EXIT_COMPLETED_OR_FAILED,
-        limitations: "legacy alias during the receipt transition (#1123); new emitters use receipt write.",
+        limitations: "agent review-summary reads the workflow receipt at target/ripr/reports/agent-receipt.json. Use receipt write and receipt check for canonical gap receipts.",
         not_applicable_reason: None,
     },
     CommandMetadata {
@@ -2619,7 +2649,11 @@ const METADATA: &[CommandMetadata] = &[
         primary_inputs: &["--base and --head revisions"],
         outputs: CommandOutputs {
             default: Some("target/ripr/pr/repo-exposure.json"),
-            optional: &["target/ripr/pr/repo-exposure.md", "target/ripr/pr/pr.diff"],
+            optional: &[
+                "target/ripr/pr/repo-exposure.md",
+                "target/ripr/pr/pr.diff",
+                "target/ripr/pr/canonical-delta.json",
+            ],
         },
         state_target: None,
         accepts_json_flag: JsonFlag::None,
