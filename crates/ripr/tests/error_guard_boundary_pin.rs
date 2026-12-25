@@ -357,6 +357,37 @@ pub fn check(n: u32) -> Result<u32, E> {
         test: "assert_eq!(check(30), Err(E::SameH));",
     },
     Row {
+        name: "mapped_owner",
+        owner: "#[derive(Debug, PartialEq)] pub enum E { SameQ }
+pub fn check(n: u32) -> Result<u32, E> {
+    if n >= 30 {
+        return Err(E::SameQ);
+    }
+    if n < 25 {
+        return Ok(n);
+    }
+    (n + 1..n + 2).map(check).next().unwrap_or(Ok(5))
+}",
+        test: "assert_eq!(check(30), Err(E::SameQ));",
+    },
+    Row {
+        name: "handed_on_owner",
+        owner: "#[derive(Debug, PartialEq)] pub enum E { SameR }
+pub fn check(n: u32) -> Result<u32, E> {
+    if n >= 30 {
+        return Err(E::SameR);
+    }
+    if n < 25 {
+        return Ok(n);
+    }
+    run(check, n)
+}
+fn run(call: fn(u32) -> Result<u32, E>, n: u32) -> Result<u32, E> {
+    call(n + 1)
+}",
+        test: "assert_eq!(check(30), Err(E::SameR));",
+    },
+    Row {
         name: "mapped_value",
         owner: "#[derive(Debug, PartialEq)] pub enum E { SameI }
 pub fn check(n: u32) -> Result<u32, E> {
