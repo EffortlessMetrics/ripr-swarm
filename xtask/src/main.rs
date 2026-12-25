@@ -405,8 +405,8 @@ pub(crate) use reports::{
     GoldenDriftEntry, GoldenDriftProvenance, GoldenDriftSemantics, first_line_difference,
     fixture_cache_dir, fixture_contract_violations,
     golden_assistant_loop_health_contract_violations_at, golden_drift_semantics, golden_drift_type,
-    goldens_check_failure_message, json_string_values_for_key, next_pending_heading,
-    normalize_golden_text, parse_reason, run_fixture, run_fixture_outputs, validate_bless_reason,
+    goldens_check_failure_message, json_string_values_for_key, normalize_golden_text, parse_reason,
+    run_fixture, run_fixture_outputs, validate_bless_reason,
 };
 #[cfg(test)]
 pub(crate) use reports::{
@@ -21544,10 +21544,10 @@ fn critic_findings(
         findings.push(CriticFinding {
             id: "golden_changed_without_blessing_reason",
             severity: "warn",
-            message: "Fixture expected output changed without a matching blessing reason changelog.",
+            message: "Fixture expected output changed without a matching bless-log entry.",
             evidence: missing_blessings,
             recommended_action:
-                "Record the intentional output change in the fixture expected-output changelog.",
+                "Run `cargo xtask goldens bless <fixture> --reason \"RIPR-SPEC-NNNN: <reviewed change>\"`; it records the reason under the fixture's `expected/bless-log/`.",
         });
     }
 
@@ -21628,20 +21628,29 @@ fn format_report_status(reports: &[ReportIndexEntry], file: &str) -> String {
 }
 
 fn golden_changes_without_blessing(changes: &[ChangedPath]) -> Vec<String> {
-    let changed_paths = changes
-        .iter()
-        .map(|change| change.path.as_str())
-        .collect::<BTreeSet<_>>();
     let mut missing = Vec::new();
     for change in changes.iter().filter(|change| is_golden_path(&change.path)) {
         let Some(fixture) = fixture_name_from_expected_output(&change.path) else {
             continue;
         };
-        let changelog = format!("fixtures/{fixture}/expected/CHANGELOG.md");
-        if !changed_paths.contains(changelog.as_str()) {
+        // A bless records its reason in its own `expected/bless-log/` file
+        // (#20594); a change to the legacy `expected/CHANGELOG.md` still
+        // counts, for a branch blessed before that layout.
+        // A bless-log entry records a reason only when this change adds it:
+        // deleting or editing an older entry explains nothing.
+        let recorded = changes.iter().any(|record| {
+            reports::bless_record_fixture(&record.path) == Some(fixture.as_str())
+                && (record.path.ends_with("/expected/CHANGELOG.md")
+                    || record
+                        .statuses
+                        .iter()
+                        .any(|status| status.contains('A') || status.contains('?')))
+        });
+        if !recorded {
             missing.push(format!(
-                "{} changed without `{changelog}`",
-                format_changed_path(change)
+                "{} changed without a new `fixtures/{fixture}/expected/{}/` entry",
+                format_changed_path(change),
+                reports::BLESS_LOG_DIR
             ));
         }
     }
@@ -21653,7 +21662,7 @@ fn golden_changes_without_blessing(changes: &[ChangedPath]) -> Vec<String> {
 fn fixture_name_from_expected_output(path: &str) -> Option<String> {
     let rest = path.strip_prefix("fixtures/")?;
     let (fixture, after_fixture) = rest.split_once('/')?;
-    if after_fixture.starts_with("expected/") && after_fixture != "expected/CHANGELOG.md" {
+    if after_fixture.starts_with("expected/") && !reports::is_bless_record_path(path) {
         Some(fixture.to_string())
     } else {
         None
@@ -22533,10 +22542,13 @@ fn tracked_files() -> Result<Vec<String>, String> {
 }
 
 fn is_static_language_candidate(path: &str) -> bool {
-    // Skip fixture CHANGELOG files (#2338): these contain bless reasons that
+    // Skip fixture bless records (#2338): these contain bless reasons that
     // may legitimately reference banned words (e.g. "reword 'proven'"). They
     // are bookkeeping, not product output or source prose.
-    if path.contains("/expected/CHANGELOG.md") || path == "expected/CHANGELOG.md" {
+    if path.contains("/expected/CHANGELOG.md")
+        || path == "expected/CHANGELOG.md"
+        || reports::is_bless_record_path(path)
+    {
         return false;
     }
     let extensions = [

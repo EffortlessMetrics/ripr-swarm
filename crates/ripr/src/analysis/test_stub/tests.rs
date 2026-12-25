@@ -4887,11 +4887,19 @@ fn boundary_stub_copies_other_inputs_from_an_existing_test() -> Result<(), Strin
         )?;
         let stub =
             rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
-        assert!(
-            stub.text.contains("let rate: u32 = 10_000;"),
-            "{}",
-            stub.text
-        );
+        // #20286: a `mut` parameter reassigned before the comparison, a
+        // `let rate = ..` rebinding and a non-standard macro call naming
+        // `rate` (which could rebind it) leave no boundary value of the parameter's own,
+        // so `rate` stays a fill-in there.
+        let rate_line = if ["mut rate", "let rate", "zero!(rate"]
+            .iter()
+            .any(|form| source.contains(form))
+        {
+            "let rate: u32 = todo!("
+        } else {
+            "let rate: u32 = 10_000;"
+        };
+        assert!(stub.text.contains(rate_line), "{source}\n{}", stub.text);
         // The expected value always stays the developer's to write.
         assert!(
             stub.text.contains(if source.contains("-> Unit {") {
@@ -5115,5 +5123,66 @@ fn placed_file_edition_reads_the_owning_member_and_inherited_editions() -> Resul
         pointed.path(),
         Path::new("nested/plain/tests/new.rs")
     ));
+    Ok(())
+}
+
+/// #20286: a boundary input is written only where the compared name still
+/// holds the parameter's value, and a constant the owner declares in its
+/// own body stays a fill-in. The plain owner keeps its derived input.
+#[test]
+fn boundary_input_needs_the_parameter_itself_at_the_comparison() -> Result<(), String> {
+    let module = |body: &str| {
+        format!(
+            "pub fn over(amount: u32) -> u32 {{\n{body}}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn works() {{\n        assert!(over(1) < 2);\n    }}\n}}\n"
+        )
+    };
+    let derived = |source: &str, needle: &str| -> Result<Vec<String>, String> {
+        let seam = seam_at(
+            "src/lib.rs",
+            source,
+            needle,
+            SeamKind::PredicateBoundary,
+            boundary(&needle.replace(">=", "==")),
+        )?;
+        rust_test_stub(&seam, None, source, None)
+            .map(|stub| stub.derived_inputs)
+            .map_err(|refusal| refusal.reason().to_string())
+    };
+    let plain = module("    if amount >= 100 { 1 } else { 0 }\n");
+    assert_eq!(
+        derived(&plain, "amount >= 100")?,
+        vec!["amount = 100".to_string()],
+        "the plain parameter keeps its boundary input"
+    );
+    let checked = module("    debug_assert!(amount > 0);\n    if amount >= 100 { 1 } else { 0 }\n");
+    assert_eq!(
+        derived(&checked, "amount >= 100")?,
+        vec!["amount = 100".to_string()],
+        "a standard assertion that only reads the parameter keeps it"
+    );
+    for (label, body, needle) in [
+        (
+            "rebound",
+            "    let amount = amount * 2;\n    if amount >= 100 { 1 } else { 0 }\n",
+            "amount >= 100",
+        ),
+        (
+            "mutated",
+            "    let mut amount = amount;\n    amount += 7;\n    if amount >= 100 { 1 } else { 0 }\n",
+            "amount >= 100",
+        ),
+        (
+            "local constant",
+            "    const LIMIT: u32 = 100;\n    if amount >= LIMIT { 1 } else { 0 }\n",
+            "amount >= LIMIT",
+        ),
+    ] {
+        let source = module(body);
+        let inputs = derived(&source, needle)?;
+        assert!(
+            !inputs.iter().any(|input| input.starts_with("amount = ")),
+            "{label}: no boundary input for `amount`, got {inputs:?}"
+        );
+    }
     Ok(())
 }
