@@ -521,6 +521,9 @@ fn readiness_snapshot_fixture_receipt_matches_current_identity_or_skips() -> Res
 
 #[test]
 fn readiness_snapshot_adapters_saved_workspace_lifecycle() -> Result<(), String> {
+    // `git rev-parse HEAD` below runs in the process cwd, which cwd-moving
+    // tests (the rehearsal identity fixture) point at a temporary repository.
+    let _cwd_guard = crate::acquire_test_cwd_read_guard();
     let root = crate::tests::temp_dir("readiness-saved-workspace");
     let result = check_saved_workspace_lifecycle(&root);
     fs::remove_dir_all(&root).map_err(|err| err.to_string())?;

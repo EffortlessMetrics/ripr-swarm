@@ -83,8 +83,13 @@ TAIL_LITERALS = (
 )
 # Any line that speaks about disposition or readiness state. After the first line,
 # such a line is only allowed when it is itself an exact positive line.
+# #14755: the prefixed refusal family (``SOURCE_REVIEW_NOT_READY``,
+# ``REVIEW_WITHDRAWN``, ...) is a state token too. Without it a line opening with
+# one matched no alternative at its start, so the body read as neutral and a
+# description carrier admitted the head over that refusal.
 STATE_TOKEN = re.compile(
-    r"(?:SOURCE_)?REVIEW_(?:READY|INCOMPLETE|BLOCKED)|REPAIR_REQUIRED"
+    r"(?:SOURCE_)?REVIEW_(?:READY|INCOMPLETE|BLOCKED|NOT_READY|WITHDRAWN|SUPERSEDED"
+    r"|CHANGES_REQUESTED)|REPAIR_REQUIRED"
     r"|NOT_READY|WITHDRAWN|SUPERSEDED|CHANGES_REQUESTED",
     re.IGNORECASE,
 )
@@ -115,7 +120,8 @@ STATE_LINE_PREFIX = r"^(?:[ \t>*\-+_#~`]|\d{1,9}[.)]|\[[ \txX]?\])*"
 # arrow or an equals sign. A positive value (``- **Status:** REVIEW_READY``) is not
 # matched here, so it stays narration rather than voiding the body (#14653).
 NEGATIVE_STATE_TOKEN = (
-    r"(?:SOURCE_)?REVIEW_(?:INCOMPLETE|BLOCKED)|REPAIR_REQUIRED"
+    r"(?:SOURCE_)?REVIEW_(?:INCOMPLETE|BLOCKED|NOT_READY|WITHDRAWN|SUPERSEDED"
+    r"|CHANGES_REQUESTED)|REPAIR_REQUIRED"
     r"|NOT_READY|WITHDRAWN|SUPERSEDED|CHANGES_REQUESTED"
 )
 LABELLED_STATE_FIELD = (
