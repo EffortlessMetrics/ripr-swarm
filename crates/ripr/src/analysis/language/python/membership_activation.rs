@@ -69,7 +69,10 @@
 //! constant name) places no input, so every altered member is missing and
 //! credit is withheld, with a reason that ripr could not evaluate the operand.
 //! The parameter must be unrebound before the
-//! comparison: a normalization or any other rebinding places no input.
+//! comparison, or rebound only by integer arithmetic of itself in the owner's
+//! own statements (`number = abs(int(number))`; #20617), which the input is
+//! evaluated through first: a normalization or any other rebinding places no
+//! input.
 //!
 //! A subject that is a local bound once, before the comparison, to a read of
 //! the process environment (`os.environ.get(...)`, `os.getenv(...)`,
@@ -97,10 +100,12 @@ use super::boundary::{
 };
 use super::discriminators::python_string_literal_value;
 use super::guard_activation::{leading_whitespace, owner_binding_lines};
-use super::module_constants::{mentions_identifier, visit_exprs_in_statements, walk_expr};
+use super::module_constants::{
+    mentions_identifier, visit_exprs_in_statements, visit_statements, walk_expr,
+};
 use super::related_tests::PythonRelatedCandidate;
 use super::source_facts::parse_module_result;
-use super::source_utils::{SourceText, text_for_range};
+use super::source_utils::{SourceText, line_for_range_end, line_for_range_start, text_for_range};
 use super::truthiness_swap::strip_trailing_comment;
 use crate::{domain::ValueContext, value_origins::LocatedValueFact as ValueFact};
 use rustpython_parser::ast::{self, Expr, Mod, Ranged};
@@ -183,6 +188,8 @@ enum Arith {
     Literal(i128),
     Negate(Box<Arith>),
     Abs(Box<Arith>),
+    /// `int(<inner>)`: an integral value keeps its value.
+    Int(Box<Arith>),
     Binary(ArithOp, Box<Arith>, Box<Arith>),
 }
 
@@ -205,6 +212,7 @@ impl Arith {
             Arith::Literal(value) => Some(*value),
             Arith::Negate(inner) => inner.eval(parameter, input, bound)?.checked_neg(),
             Arith::Abs(inner) => inner.eval(parameter, input, bound)?.checked_abs(),
+            Arith::Int(inner) => inner.eval(parameter, input, bound),
             Arith::Binary(op, left, right) => {
                 let (left, right) = (
                     left.eval(parameter, input, bound)?,
@@ -246,7 +254,9 @@ impl Arith {
         match self {
             Arith::Name(name) => name == parameter,
             Arith::Literal(_) => true,
-            Arith::Negate(inner) | Arith::Abs(inner) => inner.reads_only(parameter),
+            Arith::Negate(inner) | Arith::Abs(inner) | Arith::Int(inner) => {
+                inner.reads_only(parameter)
+            }
             Arith::Binary(_, left, right) => {
                 left.reads_only(parameter) && right.reads_only(parameter)
             }
@@ -272,6 +282,9 @@ fn parse_arith(expr: &Expr) -> Option<Arith> {
         Expr::Call(call) => match (call.func.as_ref(), call.args.as_slice(), &call.keywords[..]) {
             (Expr::Name(function), [argument], []) if function.id.as_str() == "abs" => {
                 Some(Arith::Abs(Box::new(parse_arith(argument)?)))
+            }
+            (Expr::Name(function), [argument], []) if function.id.as_str() == "int" => {
+                Some(Arith::Int(Box::new(parse_arith(argument)?)))
             }
             _ => None,
         },
@@ -330,10 +343,13 @@ struct Normalization {
 }
 
 /// How the owner binds the parameter before the comparison.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Rebinding {
     Never,
     Normalized(Normalization),
+    /// Integer arithmetic of the parameter itself, in source order
+    /// (`number = abs(int(number))`; #20617).
+    Arithmetic(Vec<Arith>),
     /// Any other rebinding: no call input is placed on a member.
     Unmodelled,
 }
@@ -648,7 +664,7 @@ fn member_gap(
         .filter(|member| {
             !rows
                 .iter()
-                .any(|row| row_hits(row, member, old, new, rebinding))
+                .any(|row| row_hits(row, member, old, new, &rebinding))
         })
         .collect();
     let first = unhit.first()?;
@@ -689,6 +705,14 @@ fn member_gap(
         reason.push_str(&format!(
             ". Add a test case that passes a `{subject}` for which `{}` equals {}",
             subject_text(new),
+            first.text
+        ));
+        if rebinding == Rebinding::Unmodelled {
+            reason.push_str(UNCONFIRMED_BY_RIPR);
+        }
+    } else if rebinding == Rebinding::Unmodelled {
+        reason.push_str(&format!(
+            ". Add a test case for which `{subject}` equals {} at the comparison{UNCONFIRMED_BY_RIPR}",
             first.text
         ));
     } else {
@@ -873,6 +897,11 @@ fn computed_parameter(owner: &PythonOwner, site: &Site) -> ComputedParameter {
     }
 }
 
+/// Follows advice for a test no reading of this rule can place on the
+/// boundary: without it the same finding repeats after a correct test is
+/// written, and nothing says why (#20617).
+const UNCONFIRMED_BY_RIPR: &str = "; ripr will keep reporting this change after that test is added, so confirm it by running the test against the old and the new code";
+
 /// The gap for a computed operand the rule cannot evaluate: it names the
 /// altered member without claiming an input evaluates to it.
 fn unevaluable_gap(site: &Site, first: Option<&Member>) -> PythonBoundaryEvidence {
@@ -891,7 +920,7 @@ fn unevaluable_gap(site: &Site, first: Option<&Member>) -> PythonBoundaryEvidenc
             "The edit changes the members of a literal `{subject} {operator}` collection, and ripr cannot evaluate `{subject}` for the tested inputs, so it cannot tell whether any reaches {reach}{}",
             first
                 .map(|member| format!(
-                    ". Add a test case for which `{subject}` equals {}",
+                    ". Add a test case for which `{subject}` equals {}{UNCONFIRMED_BY_RIPR}",
                     member.text
                 ))
                 .unwrap_or_default()
@@ -1269,9 +1298,9 @@ fn altered_members(old: &[Member], new: &[Member]) -> Option<Vec<Member>> {
 
 /// How the owner binds the parameter before the comparison that starts at
 /// 0-based line `compare_index`: never, by one case normalization
-/// (`val = val.lower()`) outside any loop, or in a way this rule does not
-/// model (any other binding, or any binding inside a loop around the
-/// comparison).
+/// (`val = val.lower()`) outside any loop, by integer arithmetic of itself
+/// ([`arithmetic_rebinding`]), or in a way this rule does not model (any other
+/// binding, or any binding inside a loop around the comparison).
 fn subject_rebinding(
     owner: &PythonOwner,
     owner_source: &str,
@@ -1291,6 +1320,7 @@ fn subject_rebinding(
     // A `while` comparison re-reads the subject after its own body runs.
     let compare_is_loop = lines.get(compare_index)?.trim_start().starts_with("while ");
     let mut normalization: Option<Normalization> = None;
+    let mut arithmetic: Vec<Arith> = Vec::new();
     for (index, line) in owner_binding_lines(owner_source, owner, subject) {
         if loop_enclosed || (index == compare_index && (line.contains(":=") || line.contains(';')))
         {
@@ -1308,7 +1338,11 @@ fn subject_rebinding(
             continue;
         }
         let Some(case) = normalization_case(strip_trailing_comment(line), subject) else {
-            return Some(Rebinding::Unmodelled);
+            let Some(value) = arithmetic_rebinding(owner, owner_source, index, subject) else {
+                return Some(Rebinding::Unmodelled);
+            };
+            arithmetic.push(value);
+            continue;
         };
         let str_guarded = str_guarded(&lines, index, subject);
         match &mut normalization {
@@ -1317,7 +1351,53 @@ fn subject_rebinding(
             None => normalization = Some(Normalization { case, str_guarded }),
         }
     }
-    Some(normalization.map_or(Rebinding::Never, Rebinding::Normalized))
+    Some(match normalization {
+        // A string method and integer arithmetic of one name do not mix.
+        Some(_) if !arithmetic.is_empty() => Rebinding::Unmodelled,
+        Some(normalization) => Rebinding::Normalized(normalization),
+        None if arithmetic.is_empty() => Rebinding::Never,
+        None => Rebinding::Arithmetic(arithmetic),
+    })
+}
+
+/// The value `subject = <integer arithmetic of subject>` binds, when the one
+/// statement that starts on 0-based line `index` is that assignment and
+/// stands directly in the owner's body, so it runs on every call that gets
+/// past it. An assignment under an `if`, `try` or `with`, one that reads
+/// another name, and a docstring line that looks like one read as `None`.
+fn arithmetic_rebinding(
+    owner: &PythonOwner,
+    owner_source: &str,
+    index: usize,
+    subject: &str,
+) -> Option<Arith> {
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("owner.py"), owner_source) else {
+        return None;
+    };
+    let text = SourceText::new(owner_source);
+    let mut value = None;
+    visit_statements(&module.body, &mut |stmt| {
+        let (name, body) = match stmt {
+            ast::Stmt::FunctionDef(def) => (&def.name, &def.body),
+            ast::Stmt::AsyncFunctionDef(def) => (&def.name, &def.body),
+            _ => return,
+        };
+        // A same-named line in a nested function binds that function's local.
+        if name.as_str() != owner.name || line_for_range_end(&text, stmt.range()) != owner.end_line
+        {
+            return;
+        }
+        let mut on_line = body
+            .iter()
+            .filter(|inner| line_for_range_start(&text, inner.range()) == index + 1);
+        if let (Some(ast::Stmt::Assign(assign)), None) = (on_line.next(), on_line.next())
+            && let [Expr::Name(target)] = assign.targets.as_slice()
+            && target.id.as_str() == subject
+        {
+            value = parse_arith(&assign.value);
+        }
+    });
+    value.filter(|value| value.reads_only(subject))
 }
 
 /// Whether the nearest non-blank line above `index` is a less indented
@@ -1352,24 +1432,39 @@ fn normalization_case(line: &str, subject: &str) -> Option<Case> {
 
 /// Whether the row passes `member` and the old and new membership results
 /// for that input are both readable and differ.
-fn row_hits(row: &CallRow, member: &Member, old: &Site, new: &Site, rebinding: Rebinding) -> bool {
+fn row_hits(row: &CallRow, member: &Member, old: &Site, new: &Site, rebinding: &Rebinding) -> bool {
     let Some(binding) = row.bindings.get(&new.parameter) else {
         return false;
     };
     let Some(value) = scalar(&binding.value) else {
         return false;
     };
-    let value = if new.transform == Transform::Computed {
-        // The row input must reach the comparison unchanged, and evaluate
-        // through the expression to the value that is compared.
-        let (Rebinding::Never, Scalar::Number(text), Some(arith)) = (rebinding, &value, &new.arith)
+    let steps: &[Arith] = match rebinding {
+        Rebinding::Arithmetic(steps) => steps,
+        _ => &[],
+    };
+    let value = if new.transform == Transform::Computed || !steps.is_empty() {
+        // The row input must reach the comparison unchanged or through
+        // integer arithmetic of itself, and evaluate through the expression
+        // to the value that is compared.
+        let (Rebinding::Never | Rebinding::Arithmetic(_), Scalar::Number(text)) =
+            (rebinding, &value)
         else {
             return false;
+        };
+        let compared = match new.transform {
+            Transform::Identity => None,
+            Transform::Computed if new.arith.is_some() => new.arith.as_ref(),
+            _ => return false,
         };
         let Some((input, bound)) = exact_input(&binding.value, text) else {
             return false;
         };
-        let Some(computed) = arith.eval(&new.parameter, input, bound) else {
+        let computed = steps
+            .iter()
+            .chain(compared)
+            .try_fold(input, |value, step| step.eval(&new.parameter, value, bound));
+        let Some(computed) = computed else {
             return false;
         };
         Scalar::Number(computed.to_string())
@@ -1377,7 +1472,7 @@ fn row_hits(row: &CallRow, member: &Member, old: &Site, new: &Site, rebinding: R
         value
     };
     match rebinding {
-        Rebinding::Never => {}
+        Rebinding::Never | Rebinding::Arithmetic(_) => {}
         Rebinding::Unmodelled => return false,
         Rebinding::Normalized(normalization) => match &value {
             // A normalized string keeps its value only when the
