@@ -713,6 +713,68 @@ fn list_actionable_items_names_a_deletion_only_saved_diff() -> Result<(), String
     Ok(())
 }
 
+/// #20489: when only test evidence changed, the list response, the marker and
+/// the hover name the files and the reason the producer recorded, and drop the
+/// set-a-base route. The same outcome without that record keeps the route.
+#[test]
+fn list_actionable_items_names_a_test_only_saved_diff() -> Result<(), String> {
+    use crate::analysis::evidence_only::{EvidenceOnlyWording, evidence_only_limitation};
+    let wording = EvidenceOnlyWording {
+        language: "Rust",
+        every_file_is: "is test code",
+        files_are: "are test code",
+    };
+    let outcome = |evidence_only: bool| -> Result<_, String> {
+        let limitations = if evidence_only {
+            evidence_only_limitation(
+                &wording,
+                &["tests/t.rs".to_string()],
+                &["test: 1".to_string()],
+            )?
+        } else {
+            None
+        };
+        crate::analysis_outcome::AnalysisOutcome::new(
+            crate::analysis_outcome::AnalysisOutcomeKind::NoBehavioralCandidates,
+            crate::analysis_outcome::AnalysisIdentity::default(),
+            crate::analysis_outcome::AnalysisOutcomeCounts {
+                changed_file_count: 1,
+                changed_line_count: 1,
+                ..Default::default()
+            },
+            limitations.into_iter().collect(),
+        )
+    };
+    for evidence_only in [true, false] {
+        let mut snapshot = snapshot_with_selection(Some(zero_item_applied_selection()));
+        snapshot.analysis_outcome = Some(outcome(evidence_only)?);
+        let harness = handler_harness()?;
+        install_snapshot(&harness, snapshot.clone())?;
+        let response = call_handler(&harness)?;
+        let disclosure = response["scope_disclosure"]
+            .as_str()
+            .ok_or_else(|| format!("an empty scope must disclose: {response:#}"))?;
+        let marker = crate::lsp::diagnostics::empty_scope_diagnostic(&snapshot);
+        let recovery = marker
+            .data
+            .as_ref()
+            .and_then(|data| data["recovery"].as_str())
+            .unwrap_or_default();
+        for text in [disclosure, marker.message.as_str()] {
+            assert_eq!(text.contains("tests/t.rs"), evidence_only, "{text}");
+            assert_eq!(text.contains("are test code"), evidence_only, "{text}");
+            assert_eq!(text.contains("baseRef"), !evidence_only, "{text}");
+        }
+        assert!(disclosure.contains("not an all-clear") || !evidence_only);
+        assert_eq!(
+            recovery.contains("analysis base"),
+            !evidence_only,
+            "{recovery}"
+        );
+    }
+    Ok(())
+}
+
 /// #12416 anti-over-disclosure controls: a complete-clean or
 /// finding-bearing snapshot invents no scope sentence, and a
 /// no-changed-lines snapshot with a requested base names that base

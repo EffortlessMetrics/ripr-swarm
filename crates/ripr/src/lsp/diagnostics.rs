@@ -1014,14 +1014,16 @@ pub(super) fn empty_scope_diagnostic(snapshot: &AnalysisSnapshot) -> Diagnostic 
         false,
     )
     .unwrap_or_else(|| super::backend::EMPTY_SCOPE_LSP_RETRY_ROUTE.to_string());
-    // #16992: a deletion-only saved diff gets no base retry.
-    let recovery = if snapshot.analysis_outcome.as_ref().is_some_and(|outcome| {
-        super::backend::deletion_only_scope_disclosure(outcome, requested_base).is_some()
-    }) {
-        super::backend::EMPTY_SCOPE_LSP_DELETION_ROUTE
-    } else {
-        super::backend::EMPTY_SCOPE_LSP_RETRY_ROUTE
-    };
+    // #16992, #20489: a scope that no base widens gets no base retry.
+    let recovery = snapshot
+        .analysis_outcome
+        .as_ref()
+        .and_then(|outcome| {
+            super::backend::base_independent_scope_disclosure(outcome, requested_base)
+        })
+        .map_or(super::backend::EMPTY_SCOPE_LSP_RETRY_ROUTE, |(_, route)| {
+            route
+        });
     Diagnostic {
         range: Range::default(),
         severity: Some(DiagnosticSeverity::INFORMATION),

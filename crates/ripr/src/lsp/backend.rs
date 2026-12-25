@@ -3812,13 +3812,14 @@ impl Backend {
                 let requested_base = self
                     .analysis_config()
                     .and_then(|config| config.base_ref.clone());
-                let deletion_only = snapshot.analysis_outcome.as_ref().and_then(|outcome| {
-                    deletion_only_scope_disclosure(outcome, requested_base.as_deref())
+                let base_independent = snapshot.analysis_outcome.as_ref().and_then(|outcome| {
+                    base_independent_scope_disclosure(outcome, requested_base.as_deref())
+                        .map(|(disclosure, _)| disclosure)
                 });
                 return NoEvidenceState::AnalyzedNoScope {
                     kind,
                     requested_base,
-                    deletion_only,
+                    base_independent,
                 };
             }
             if kind == Some(crate::analysis_outcome::AnalysisOutcomeKind::NoChangedLines) {
@@ -5407,8 +5408,8 @@ pub(super) fn empty_scope_disclosure(
     if !kind.is_empty_scope() || has_items {
         return None;
     }
-    if let Some(deletion) = deletion_only_scope_disclosure(outcome, requested_base) {
-        return Some(deletion);
+    if let Some((disclosure, _)) = base_independent_scope_disclosure(outcome, requested_base) {
+        return Some(disclosure);
     }
     if let Some(empty_diff) = default_base_empty_diff_disclosure(outcome, requested_base) {
         return Some(empty_diff);
@@ -5449,12 +5450,58 @@ fn default_base_empty_diff_disclosure(
     ))
 }
 
+/// An empty scope whose cause is in the changed files themselves, so another
+/// base is no recovery: the sentence, and the route it ends with. Shared by
+/// the status, the marker and the hover.
+pub(super) fn base_independent_scope_disclosure(
+    outcome: &crate::analysis_outcome::AnalysisOutcome,
+    requested_base: Option<&str>,
+) -> Option<(String, &'static str)> {
+    if let Some(deletion) = deletion_only_scope_disclosure(outcome, requested_base) {
+        return Some((deletion, EMPTY_SCOPE_LSP_DELETION_ROUTE));
+    }
+    evidence_only_scope_disclosure(outcome)
+        .map(|disclosure| (disclosure, EMPTY_SCOPE_LSP_EVIDENCE_ONLY_ROUTE))
+}
+
+/// #20489: every changed source file is test code or sits outside a source
+/// layout. The producers keep `evidence_only_change` records only when that
+/// holds for the whole run, and each one names its files and the reason, so
+/// the sentence is theirs.
+fn evidence_only_scope_disclosure(
+    outcome: &crate::analysis_outcome::AnalysisOutcome,
+) -> Option<String> {
+    if !outcome.kind.is_no_behavioral_candidates() {
+        return None;
+    }
+    let details = outcome
+        .limitations
+        .iter()
+        .filter(|limitation| {
+            limitation.kind == crate::analysis_outcome::AnalysisLimitationKind::EvidenceOnlyChange
+        })
+        .filter_map(|limitation| limitation.bounded_detail.as_deref())
+        .collect::<Vec<_>>();
+    if details.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "{}. This is not an all-clear. {EMPTY_SCOPE_LSP_EVIDENCE_ONLY_ROUTE}",
+        details.join("; ")
+    ))
+}
+
+/// The recovery when only test evidence changed (#20489): production behavior
+/// is what ripr checks.
+pub(super) const EMPTY_SCOPE_LSP_EVIDENCE_ONLY_ROUTE: &str =
+    "Save a change to production code and run ripr.refresh to check it.";
+
 /// #16992: the saved diff only deleted files, so a base retry cannot help:
 /// deleted code has no new side to analyze. The deleted paths and the
 /// no-other-section fact are the producer's own record on the run-local
 /// changed-line index, under the same gate as MCP's `empty_scope_hint`
 /// deletion arm (`no_scope`, zero changed files, deletion-only index).
-pub(super) fn deletion_only_scope_disclosure(
+fn deletion_only_scope_disclosure(
     outcome: &crate::analysis_outcome::AnalysisOutcome,
     requested_base: Option<&str>,
 ) -> Option<String> {
