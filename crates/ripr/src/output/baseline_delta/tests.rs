@@ -2563,8 +2563,12 @@ fn an_unjudged_seam_elsewhere_releases_only_a_line_in_a_fully_judged_function() 
         assert!(reason(&listed, line).is_some(), "{line}");
     }
     assert!(
-        absence_not_evaluated_reason(&PreparedAnalysisScope::new(Some(&listed)), Some("src/a.rs"))
-            .is_some()
+        absence_not_evaluated_reason(
+            &PreparedAnalysisScope::new(Some(&listed)),
+            Some("src/a.rs"),
+            None
+        )
+        .is_some()
     );
     for functions in [
         json!([]),
