@@ -36,9 +36,11 @@ use std::collections::BTreeMap;
 
 mod agreement;
 mod body_owner;
+mod float;
 
 pub(in crate::analysis) use agreement::tests_agree_on_the_change;
 use body_owner::BodyOwner;
+use float::Float;
 
 /// Local bindings and wrapper calls nested deeper than this are not read.
 const MAX_DEPTH: usize = 8;
@@ -100,23 +102,27 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
         return false;
     };
     let current = owner.body.as_str();
-    if let Some(baseline) = baseline_text(current, change, files.old_owner) {
-        reading.owner = OwnerVersions::read(current, &baseline);
+    let baseline = baseline_text(current, change, files.old_owner);
+    if let Some(baseline) = &baseline {
+        reading.owner = OwnerVersions::read(current, baseline);
         if reading.owner.is_none() {
-            reading.body_owner = BodyOwner::read(current, &baseline);
+            reading.body_owner = BodyOwner::read(current, baseline);
         }
     }
     let collapses =
         || parse_operand(operand).and_then(|operand| reading.collapses(&operand, 0)) == Some(true);
-    // #20831: `assert_eq!(f(3), "0sec")` beside a changed `return "0sec"` that
-    // only `f(0)` takes: the call and the expected text are the same on both
-    // versions, so the shared text is no evidence of the changed exit.
-    let agrees = || {
-        files.returned_value_change
-            && reading.body_owner.is_some()
-            && reading.agree(&operands) == Some(true)
-    };
-    (collapses() || agrees()) && !(files.rebind_a_read_name)(reading.body_owner.is_some())
+    let mut hides = collapses();
+    if !hides && files.returned_value_change {
+        // #20831: `assert_eq!(f(3), "0sec")` beside a changed `return "0sec"`
+        // that only `f(0)` takes: the call and the expected text are the same
+        // on both versions, so the shared text is no evidence of the changed
+        // exit. #20956: the integer fold reads no `match` and no float, so an
+        // owner it holds is run as a body too.
+        reading.owner = None;
+        reading.body_owner = baseline.and_then(|baseline| BodyOwner::read(current, &baseline));
+        hides = reading.body_owner.is_some() && reading.agree(&operands) == Some(true);
+    }
+    hides && !(files.rebind_a_read_name)(reading.body_owner.is_some())
 }
 
 /// The owner's text before the change: `current` with the one place that
@@ -147,7 +153,11 @@ pub(in crate::analysis) fn rebinds_a_read_name(source: &str, returned_values: bo
         matches!(name, "bool" | "Some" | "std" | "core") || INTEGER_TYPES.contains(&name)
     };
     let read_in_value = |name: &str| {
-        returned_values && matches!(name, "None" | "Ok" | "Err" | "String" | "Vec" | "vec")
+        returned_values
+            && matches!(
+                name,
+                "None" | "Ok" | "Err" | "String" | "Vec" | "vec" | "format" | "f32" | "f64"
+            )
     };
     parse.tree().syntax().descendants().any(|node| {
         if let Some(leaf) = ast::UseTree::cast(node.clone()) {
@@ -326,6 +336,7 @@ enum Operand {
         ty: Option<&'static str>,
     },
     Bool(bool),
+    Float(Float),
     Text(String),
     Maybe(Option<Box<Operand>>),
     /// `None`, with the default of the payload type its function declares.
@@ -335,7 +346,8 @@ enum Operand {
     List(Vec<Operand>),
     /// A vector, or an iterator over one.
     Vector(Vec<Operand>),
-    /// A struct literal: the path that names it and each field it spells.
+    /// A struct literal or a tuple struct: the path that names it and each
+    /// field it spells, a tuple struct's by position.
     Record(String, BTreeMap<String, Operand>),
     /// A constant or a unit variant, by the path that names it.
     Path(String),
@@ -362,6 +374,7 @@ impl Operand {
                     ty: other,
                 },
             ) => value == right && shared_type(*ty, *other).is_some(),
+            (Self::Float(left), Self::Float(right)) => left.same(*right),
             (Self::Maybe(Some(left)), Self::Maybe(Some(right)))
             | (Self::Outcome(Ok(left)), Self::Outcome(Ok(right)))
             | (Self::Outcome(Err(left)), Self::Outcome(Err(right))) => left.same(right),
@@ -632,8 +645,9 @@ impl Reading<'_> {
             }
             ast::Expr::PrefixExpr(prefix) => negate(prefix.op_kind()?, eval(prefix.expr())?),
             ast::Expr::CastExpr(cast) => {
-                let to = Scalar::named(&cast.ty()?.syntax().text().to_string())?;
-                cast_value(eval(cast.expr())?, to)
+                let to = cast.ty()?.syntax().text().to_string();
+                let value = eval(cast.expr())?;
+                Float::cast(&value, &to).or_else(|| cast_value(value, Scalar::named(&to)?))
             }
             ast::Expr::BinExpr(binary) => {
                 let op = binary.op_kind()?;
@@ -706,10 +720,34 @@ impl Reading<'_> {
                 element(eval(index.base())?, usize::try_from(value).ok()?)
             }
             ast::Expr::MethodCallExpr(call) => {
-                if call.generic_arg_list().is_some() {
-                    return None;
-                }
+                let name = call.name_ref()?;
+                let total = match call.generic_arg_list() {
+                    None => None,
+                    // The value is held as the vector it came from, whatever
+                    // it is collected into.
+                    Some(_) if name.text() == "collect" => None,
+                    // `.sum::<u64>()`: any other method's type argument may
+                    // choose what it does.
+                    Some(list) if matches!(name.text(), "sum" | "product") => {
+                        let mut arguments = list.generic_args();
+                        let (Some(ast::GenericArg::TypeArg(of)), None) =
+                            (arguments.next(), arguments.next())
+                        else {
+                            return None;
+                        };
+                        Some(Scalar::named(&of.ty()?.syntax().text().to_string())?)
+                    }
+                    Some(_) => return None,
+                };
                 let receiver = eval(call.receiver())?;
+                if let Scope::Owner(names) = scope
+                    && let Some(ast::Expr::ClosureExpr(closure)) = call.arg_list()?.args().next()
+                    && let Some(run) = body_owner::OneArgument::read(&closure, names)
+                {
+                    return run.each(name.text(), &receiver, &|body, names| {
+                        self.eval(body, version, Scope::Owner(names), depth + 1)
+                    });
+                }
                 let arguments = call
                     .arg_list()?
                     .args()
@@ -717,9 +755,15 @@ impl Reading<'_> {
                         eval(body_owner::constant_closure(&argument).or(Some(argument)))
                     })
                     .collect::<Option<Vec<_>>>()?;
-                let name = call.name_ref()?;
-                body_owner::container_method(name.text(), &receiver, &arguments)
-                    .or_else(|| method_value(name.text(), receiver, &arguments))
+                let value = body_owner::container_method(name.text(), &receiver, &arguments)
+                    .or_else(|| method_value(name.text(), receiver, &arguments))?;
+                match (total, value) {
+                    (None, value) => Some(value),
+                    (Some(Scalar::Int(of)), Operand::Int { value, ty }) => {
+                        integer(value, shared_type(ty, Some(of))?)
+                    }
+                    (Some(_), _) => None,
+                }
             }
             ast::Expr::CallExpr(call) => {
                 let arguments = || {
@@ -758,7 +802,11 @@ impl Reading<'_> {
                     }
                     Scope::Owner(_) => {}
                 }
-                standard_call(call, &arguments()?)
+                let arguments = arguments()?;
+                standard_call(call, &arguments).or_else(|| {
+                    self.body_owner.as_ref()?;
+                    body_owner::tuple_struct(call, arguments)
+                })
             }
             _ => None,
         }
@@ -882,6 +930,10 @@ fn literal_value(literal: &ast::Literal) -> Option<Operand> {
             };
             integer(i128::try_from(number.value().ok()?).ok()?, ty)
         }
+        ast::LiteralKind::FloatNumber(number) => Some(Operand::Float(Float::literal(
+            number.value_string().parse().ok()?,
+            number.suffix(),
+        )?)),
         ast::LiteralKind::String(text) => Some(Operand::Text(text.value().ok()?.into_owned())),
         _ => None,
     }
@@ -890,7 +942,9 @@ fn literal_value(literal: &ast::Literal) -> Option<Operand> {
 /// The element at `position` of a tuple or an array.
 fn element(of: Operand, position: usize) -> Option<Operand> {
     match of {
-        Operand::List(mut elements) if position < elements.len() => {
+        Operand::List(mut elements) | Operand::Vector(mut elements)
+            if position < elements.len() =>
+        {
             Some(elements.swap_remove(position))
         }
         _ => None,
@@ -905,6 +959,9 @@ fn negate(op: ast::UnaryOp, value: Operand) -> Option<Operand> {
         {
             integer(value.checked_neg()?, ty)
         }
+        // A reference is held as the value behind it.
+        (ast::UnaryOp::Deref, value @ (Operand::Int { .. } | Operand::Bool(_))) => Some(value),
+        (ast::UnaryOp::Neg, Operand::Float(value)) => Some(Operand::Float(value.negated())),
         _ => None,
     }
 }
@@ -973,6 +1030,7 @@ fn binary_value(op: BinaryOp, left: Operand, right: Operand) -> Option<Operand> 
             };
             integer(value, ty)
         }
+        (op, Operand::Float(left), Operand::Float(right)) => Float::binary(op, left, right),
         _ => None,
     }
 }
@@ -1054,9 +1112,14 @@ fn standard_call(call: &ast::CallExpr, arguments: &[Operand]) -> Option<Operand>
 /// trait's, and a second `min`, `max`, `clamp` or `to_string` in scope would
 /// not compile, so the name settles the method.
 fn method_value(name: &str, receiver: Operand, arguments: &[Operand]) -> Option<Operand> {
+    if let Operand::Float(value) = receiver {
+        return value.method(name, arguments);
+    }
     if arguments.is_empty() {
         return match (name, &receiver) {
             ("clone", _) => Some(receiver),
+            // Standard conversions of an integer keep its value.
+            ("into", Operand::Int { value, .. }) => integer(*value, None),
             ("to_string", Operand::Int { value, .. }) => Some(Operand::Text(value.to_string())),
             ("to_string", Operand::Bool(value)) => Some(Operand::Text(value.to_string())),
             ("len", Operand::Text(text)) => {

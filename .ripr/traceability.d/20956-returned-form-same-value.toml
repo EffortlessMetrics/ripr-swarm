@@ -1,0 +1,17 @@
+# A returned form at an input where both versions agree (#20956).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/returned_form_same_value_20956.rs::a_returned_form_with_one_value_on_both_versions_is_not_credited",
+]
+fixtures = [
+  "fixtures/returned_text_agreeing_input",
+  "fixtures/returned_text_separating_input",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/returned_text_agreeing_input",
+  "fixtures/returned_text_separating_input",
+]

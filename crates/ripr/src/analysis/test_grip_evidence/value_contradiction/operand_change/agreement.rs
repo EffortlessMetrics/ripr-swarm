@@ -13,6 +13,7 @@
 //! a test that may run the owner without naming it.
 
 use super::Operand;
+use super::float::{Float, Width};
 use super::{
     BodyOwner, OperandFiles, Reading, baseline_text, invisibility_operands,
     mask_comments_and_strings, parse_clean_source_file_memoized,
@@ -205,6 +206,7 @@ fn is_called(token: &SyntaxToken) -> bool {
 pub(super) struct Seeds {
     pub(super) numbers: Vec<i128>,
     pub(super) texts: Vec<String>,
+    decimals: Vec<f64>,
 }
 
 impl Seeds {
@@ -212,6 +214,7 @@ impl Seeds {
         let mut seeds = Self {
             numbers: vec![0, 1, 2, 3, 7, -1],
             texts: ["", "a", "ab"].map(str::to_string).to_vec(),
+            decimals: Vec::new(),
         };
         for source in sources {
             if seeds.numbers.len() >= MAX_SEEDS && seeds.texts.len() >= MAX_SEEDS {
@@ -234,6 +237,10 @@ impl Seeds {
                             keep(&mut seeds.numbers, value);
                         }
                     }
+                } else if let Some(number) = ast::FloatNumber::cast(token.clone()) {
+                    if let Ok(value) = number.value_string().parse() {
+                        keep(&mut seeds.decimals, value);
+                    }
                 } else if let Some(text) = ast::String::cast(token)
                     && let Ok(text) = text.value()
                 {
@@ -242,6 +249,21 @@ impl Seeds {
             }
         }
         seeds
+    }
+
+    /// The decimals, and the whole numbers with a half after each.
+    pub(super) fn floats(&self, ty: Width) -> Vec<Operand> {
+        let whole = self.numbers.iter().filter_map(|value| {
+            let value = i32::try_from(*value).ok()?;
+            Some([f64::from(value), f64::from(value) + 0.5])
+        });
+        self.decimals
+            .iter()
+            .copied()
+            .chain(whole.flatten())
+            .filter_map(|value| Float::literal(value, None)?.held(ty))
+            .map(Operand::Float)
+            .collect()
     }
 }
 

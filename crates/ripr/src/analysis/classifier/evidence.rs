@@ -60,13 +60,27 @@ fn old_owner_text(context: &ProbeContext<'_>) -> Option<String> {
     Some(lines.join("\n"))
 }
 
+/// The changed text of the owner on both versions.
+fn probe_change<'a>(
+    context: &'a ProbeContext<'_>,
+    old_owner: Option<&'a str>,
+) -> Option<(&'a str, &'a str)> {
+    // #20956: an arm's probe holds part of the changed line, so the whole
+    // owner stands for both versions of it.
+    if matches!(context.probe.family, ProbeFamily::MatchArm) {
+        return old_owner.zip(context.owner_fn.map(|owner| owner.body.as_str()));
+    }
+    let before = context.probe.before.as_deref()?;
+    Some((before, context.probe.expression.as_str()))
+}
+
 /// #20831: whether the related tests have one value on both versions of a
 /// change that another input tells apart, so that none of them observes it.
 pub(in crate::analysis) fn related_tests_agree(context: &ProbeContext<'_>) -> bool {
     let Some(owner) = context.owner_fn.filter(|_| {
         matches!(
             context.probe.family,
-            ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
+            ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction | ProbeFamily::MatchArm
         )
     }) else {
         return false;
@@ -95,11 +109,7 @@ pub(in crate::analysis) fn related_tests_agree(context: &ProbeContext<'_>) -> bo
     crate::analysis::test_grip_evidence::tests_agree_on_the_change(
         owner,
         &forwarders,
-        context
-            .probe
-            .before
-            .as_deref()
-            .map(|before| (before, context.probe.expression.as_str())),
+        probe_change(context, old_owner.as_deref()),
         &tests,
         &sources,
         crate::analysis::test_grip_evidence::OperandFiles {
@@ -2284,11 +2294,7 @@ impl ClassifiedProbeEvidence {
                     if !context.tests_agree && context.probe.family != ProbeFamily::Predicate {
                         return false;
                     }
-                    let change = context
-                        .probe
-                        .before
-                        .as_deref()
-                        .map(|before| (before, context.probe.expression.as_str()));
+                    let change = probe_change(context, old_owner.as_deref());
                     // The test's file, the owner's and each wrapper's hold the
                     // text the reading evaluates.
                     let rebind_a_read_name = |returned_values: bool| {

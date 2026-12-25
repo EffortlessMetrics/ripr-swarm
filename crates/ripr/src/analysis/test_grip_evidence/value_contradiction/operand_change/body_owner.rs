@@ -13,6 +13,7 @@
 //! owner's value unread.
 
 use super::agreement::{Seeds, combinations};
+use super::float::Width;
 use super::{
     BTreeMap, Operand, Reading, Scalar, Scope, Version, integer, literal_value,
     parse_clean_source_file_memoized, parse_operand, shared_type,
@@ -36,6 +37,7 @@ struct Body {
 #[derive(Clone, Debug)]
 enum Declared {
     Scalar(Scalar),
+    Float(Width),
     Text,
     Maybe(Box<Declared>),
     Outcome(Box<Declared>),
@@ -75,9 +77,15 @@ impl BodyOwner {
         }
         let mut names = BTreeMap::new();
         for ((name, declared), argument) in body.parameters.iter().zip(arguments) {
-            // Only a scalar or a text parameter is certain to hold the
-            // argument's value as the call spells it.
-            if !matches!(declared, Declared::Scalar(_) | Declared::Text) {
+            // Only these are certain to hold the argument's value as the call
+            // spells it.
+            let plain = |of: &Declared| {
+                matches!(
+                    of,
+                    Declared::Scalar(_) | Declared::Float(_) | Declared::Text
+                )
+            };
+            if !(plain(declared) || matches!(declared, Declared::List(of) if plain(of))) {
                 return None;
             }
             names.insert(name.clone(), declared.hold(argument)?);
@@ -158,10 +166,17 @@ impl Declared {
         if let Some(scalar) = Scalar::named(&text) {
             return Self::Scalar(scalar);
         }
+        if let Some(width) = Width::named(&text) {
+            return Self::Float(width);
+        }
         match ty {
             ast::Type::RefType(reference) if reference.mut_token().is_none() => {
                 match reference.ty() {
                     Some(inner) if inner.syntax().text() == "str" => Self::Text,
+                    Some(ast::Type::SliceType(slice)) => match slice.ty() {
+                        Some(element) => Self::List(Box::new(Self::read(&element))),
+                        None => Self::Other,
+                    },
                     _ => Self::Other,
                 }
             }
@@ -197,7 +212,8 @@ impl Declared {
             }
             (Self::Scalar(Scalar::Bool), value @ Operand::Bool(_))
             | (Self::Text, value @ Operand::Text(_)) => value,
-            (Self::Scalar(_) | Self::Text, _) => return None,
+            (Self::Float(width), Operand::Float(value)) => Operand::Float(value.held(*width)?),
+            (Self::Scalar(_) | Self::Float(_) | Self::Text, _) => return None,
             (Self::Maybe(payload), Operand::Maybe(None)) => match payload.default_value() {
                 Some(default) => Operand::Empty(Box::new(default)),
                 None => Operand::Maybe(None),
@@ -208,12 +224,14 @@ impl Declared {
             (Self::Outcome(payload), Operand::Outcome(Ok(value))) => {
                 Operand::Outcome(Ok(Box::new(payload.hold(*value)?)))
             }
-            (Self::List(element), Operand::Vector(values)) => Operand::Vector(
-                values
-                    .into_iter()
-                    .map(|value| element.hold(value))
-                    .collect::<Option<_>>()?,
-            ),
+            (Self::List(element), Operand::Vector(values) | Operand::List(values)) => {
+                Operand::Vector(
+                    values
+                        .into_iter()
+                        .map(|value| element.hold(value))
+                        .collect::<Option<_>>()?,
+                )
+            }
             (_, value) => value,
         })
     }
@@ -227,8 +245,17 @@ impl Declared {
                 .filter_map(|value| self.hold(integer(*value, None)?))
                 .collect(),
             Self::Scalar(Scalar::Bool) => vec![Operand::Bool(false), Operand::Bool(true)],
+            Self::Float(width) => seeds.floats(*width),
             Self::Text => seeds.texts.iter().cloned().map(Operand::Text).collect(),
-            Self::Maybe(_) | Self::Outcome(_) | Self::List(_) | Self::Other => Vec::new(),
+            Self::List(element) => {
+                let elements = element.samples(seeds);
+                let runs = (1..=3).flat_map(|length| elements.windows(length));
+                std::iter::once(Vec::new())
+                    .chain(runs.map(<[Operand]>::to_vec))
+                    .map(Operand::Vector)
+                    .collect()
+            }
+            Self::Maybe(_) | Self::Outcome(_) | Self::Other => Vec::new(),
         }
     }
 
@@ -238,7 +265,7 @@ impl Declared {
             Self::Scalar(Scalar::Bool) => Some(Operand::Bool(false)),
             Self::Text => Some(Operand::Text(String::new())),
             Self::List(_) => Some(Operand::Vector(Vec::new())),
-            Self::Maybe(_) | Self::Outcome(_) | Self::Other => None,
+            Self::Float(_) | Self::Maybe(_) | Self::Outcome(_) | Self::Other => None,
         }
     }
 }
@@ -397,6 +424,10 @@ pub(super) fn standard_value(
         }
         ast::Expr::MacroExpr(invocation) => {
             let call = invocation.macro_call()?;
+            if call.path()?.syntax().text() == "format" {
+                let arguments = call.token_tree()?.syntax().text().to_string();
+                return Some(formatted(&arguments, eval));
+            }
             if call.path()?.syntax().text() != "vec" {
                 return None;
             }
@@ -409,6 +440,190 @@ pub(super) fn standard_value(
         }
         _ => None,
     }
+}
+
+/// The text of `format!("v{} {name}", n + 2)`. Only `{}` and `{name}` are read:
+/// a width, a precision and `{:?}` leave the text unread.
+fn formatted(tokens: &str, eval: &dyn Fn(Option<ast::Expr>) -> Option<Operand>) -> Option<Operand> {
+    let ast::Expr::ArrayExpr(array) = parse_operand(&bracketed(tokens)?)? else {
+        return None;
+    };
+    let ast::ArrayExprKind::ElementList(mut arguments) = array.kind() else {
+        return None;
+    };
+    let Some(ast::Expr::Literal(template)) = arguments.next() else {
+        return None;
+    };
+    let ast::LiteralKind::String(template) = template.kind() else {
+        return None;
+    };
+    let template = template.value().ok()?.into_owned();
+    let mut text = String::new();
+    let mut rest = template.as_str();
+    while let Some(at) = rest.find(['{', '}']) {
+        text.push_str(rest.get(..at)?);
+        rest = rest.get(at..)?;
+        if let Some(after) = rest.strip_prefix("{{") {
+            text.push('{');
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("}}") {
+            text.push('}');
+            rest = after;
+        } else {
+            let (name, after) = rest.strip_prefix('{')?.split_once('}')?;
+            let value = if name.is_empty() {
+                arguments.next()
+            } else {
+                parse_operand(name).filter(|name| super::plain_name(name).is_some())
+            };
+            text.push_str(&displayed(&eval(value)?)?);
+            rest = after;
+        }
+    }
+    text.push_str(rest);
+    arguments.next().is_none().then_some(Operand::Text(text))
+}
+
+/// What `{}` prints for a value.
+fn displayed(value: &Operand) -> Option<String> {
+    match value {
+        Operand::Int { value, .. } => Some(value.to_string()),
+        Operand::Bool(value) => Some(value.to_string()),
+        Operand::Float(value) => value.display(),
+        Operand::Text(text) => Some(text.clone()),
+        _ => None,
+    }
+}
+
+/// `Meters(4)` or `Shape::Circle(4)`: a call of a name spelled as a type or a
+/// variant builds a value of its arguments.
+pub(super) fn tuple_struct(call: &ast::CallExpr, arguments: Vec<Operand>) -> Option<Operand> {
+    let ast::Expr::PathExpr(callee) = call.expr()? else {
+        return None;
+    };
+    let path = callee.syntax().text().to_string();
+    let name = path.rsplit("::").next()?;
+    if arguments.is_empty()
+        || path.contains('<')
+        || name == "Self"
+        || !name.starts_with(|first: char| first.is_ascii_uppercase())
+    {
+        return None;
+    }
+    let fields = arguments
+        .into_iter()
+        .enumerate()
+        .map(|(position, value)| (position.to_string(), value))
+        .collect();
+    Some(Operand::Record(path, fields))
+}
+
+/// A closure of one named argument, `|n| n + 2`, in the scope it is written in.
+pub(super) struct OneArgument<'a> {
+    name: String,
+    body: ast::Expr,
+    names: &'a BTreeMap<String, Operand>,
+}
+
+impl<'a> OneArgument<'a> {
+    pub(super) fn read(
+        closure: &ast::ClosureExpr,
+        names: &'a BTreeMap<String, Operand>,
+    ) -> Option<Self> {
+        let mut parameters = closure.param_list()?.params();
+        let (Some(parameter), None) = (parameters.next(), parameters.next()) else {
+            return None;
+        };
+        if closure.async_token().is_some() {
+            return None;
+        }
+        let mut pattern = parameter.pat()?;
+        // `|&n|` names the value behind the reference.
+        if let ast::Pat::RefPat(reference) = &pattern {
+            pattern = reference.pat()?;
+        }
+        let ast::Pat::IdentPat(pattern) = pattern else {
+            return None;
+        };
+        Some(Self {
+            name: plain_binding(&pattern)?,
+            body: closure.body()?,
+            names,
+        })
+    }
+
+    /// `receiver.map(..)`, `.filter(..)`, `.any(..)` or `.all(..)`.
+    pub(super) fn each(
+        &self,
+        method: &str,
+        receiver: &Operand,
+        eval: &dyn Fn(&ast::Expr, &BTreeMap<String, Operand>) -> Option<Operand>,
+    ) -> Option<Operand> {
+        let at = |value: &Operand| {
+            let mut names = self.names.clone();
+            names.insert(self.name.clone(), value.clone());
+            eval(&self.body, &names)
+        };
+        let holds = |value: &Operand| match at(value)? {
+            Operand::Bool(holds) => Some(holds),
+            _ => None,
+        };
+        match (method, receiver) {
+            ("map", Operand::Maybe(Some(value))) => {
+                Some(Operand::Maybe(Some(Box::new(at(value)?))))
+            }
+            ("map", Operand::Maybe(None) | Operand::Empty(_)) => Some(Operand::Maybe(None)),
+            ("map", Operand::Vector(values)) => values
+                .iter()
+                .map(at)
+                .collect::<Option<_>>()
+                .map(Operand::Vector),
+            ("filter" | "any" | "all", Operand::Vector(values)) => {
+                let kept = values.iter().map(holds).collect::<Option<Vec<_>>>()?;
+                Some(match method {
+                    "any" => Operand::Bool(kept.contains(&true)),
+                    "all" => Operand::Bool(!kept.contains(&false)),
+                    _ => Operand::Vector(
+                        values
+                            .iter()
+                            .zip(kept)
+                            .filter(|(_, kept)| *kept)
+                            .map(|(value, _)| value.clone())
+                            .collect(),
+                    ),
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The sum or the product of integers. A total out of range, on the way or at
+/// the end, panics or wraps, so it is not read.
+fn total(name: &str, values: &[Operand]) -> Option<Operand> {
+    let mut value: i128 = if name == "sum" { 0 } else { 1 };
+    let mut ty = None;
+    for element in values {
+        let Operand::Int {
+            value: next,
+            ty: of,
+        } = element
+        else {
+            return None;
+        };
+        // Without a type, only values that never shrink the total are certain
+        // to stay in range when the total does.
+        if *next < 0 || *next == 0 && name == "product" {
+            return None;
+        }
+        ty = shared_type(ty, *of)?;
+        value = if name == "sum" {
+            value.checked_add(*next)?
+        } else {
+            value.checked_mul(*next)?
+        };
+    }
+    integer(value, ty)
 }
 
 /// `(a, b)`, `{a, b}` and `[a, b]` as an array expression.
@@ -460,6 +675,13 @@ pub(super) fn container_method(
         ("to_uppercase" | "to_ascii_uppercase", Operand::Text(text), []) if text.is_ascii() => {
             Some(Operand::Text(text.to_ascii_uppercase()))
         }
+        ("trim" | "trim_start" | "trim_end", Operand::Text(text), []) if text.is_ascii() => {
+            Some(Operand::Text(String::from(match name {
+                "trim" => text.trim(),
+                "trim_start" => text.trim_start(),
+                _ => text.trim_end(),
+            })))
+        }
         ("chars", Operand::Text(text), []) => Some(Operand::Vector(
             text.chars()
                 .map(|letter| Operand::Text(letter.into()))
@@ -474,6 +696,22 @@ pub(super) fn container_method(
         ("ends_with", Operand::Text(text), [Operand::Text(part)]) => {
             Some(Operand::Bool(text.ends_with(part.as_str())))
         }
+        ("sum" | "product", Operand::Vector(values), []) => total(name, values),
+        // A tuple has no such method, so the list is an array.
+        ("iter" | "into_iter" | "to_vec", Operand::List(values), []) => {
+            Some(Operand::Vector(values.clone()))
+        }
+        ("rev", Operand::Vector(values), []) => {
+            Some(Operand::Vector(values.iter().rev().cloned().collect()))
+        }
+        ("skip" | "take", Operand::Vector(values), [Operand::Int { value, .. }]) => {
+            let at = usize::try_from(*value).ok()?.min(values.len());
+            let (taken, skipped) = values.split_at_checked(at)?;
+            let kept = if name == "take" { taken } else { skipped };
+            Some(Operand::Vector(kept.to_vec()))
+        }
+        ("copied" | "cloned", Operand::Maybe(_) | Operand::Empty(_), [])
+        | ("copied" | "cloned" | "collect", Operand::Vector(_), []) => Some(receiver.clone()),
         ("len" | "count", Operand::Vector(values), []) => count(values.len()),
         ("is_empty", Operand::Vector(values), []) => Some(Operand::Bool(values.is_empty())),
         ("iter" | "into_iter" | "to_vec" | "as_slice", Operand::Vector(_), []) => {

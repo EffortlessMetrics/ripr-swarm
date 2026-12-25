@@ -6379,6 +6379,27 @@ method on the struct keep their credit.
 
 The tests are `crates/ripr/tests/struct_field_same_value_20934.rs`.
 
+### Other forms of a returned value both versions agree on (#20956)
+
+`format!("v{}", n * 2)` changed to `format!("v{}", n + 2)` returns `"v4"` for 2
+on both versions, so `assert_eq!(label(2), "v4")` reads `weakly_exposed`. The
+evaluation above also reads:
+
+- `format!` with `{}` and `{name}` placeholders;
+- a tuple struct or a variant with fields, by its path and its fields;
+- a changed `match` arm, and an owner that returns a plain number;
+- `f64` and `f32` values: casts, `+ - * /`, comparisons and exact rounding;
+- `sum()` and `product()` of integers that are not negative, and `map`,
+  `filter`, `any`, `all` and `collect` over a slice, an array or a vector, with
+  a closure of one name;
+- `rev`, `skip`, `take`, `first` and `last` of those, and the `trim` methods of
+  ASCII text.
+
+A width, a precision or `{:?}` in `format!`, and arithmetic between two float
+literals without a type, are not read, so the finding keeps its credit.
+
+The tests are `crates/ripr/tests/returned_form_same_value_20956.rs`.
+
 ### An asserted operand that reads the owner's value through other code (#17872)
 
 For a changed comparison, an equality whose operand holds the owner call
