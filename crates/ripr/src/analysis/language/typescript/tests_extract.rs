@@ -2668,6 +2668,7 @@ fn default_member_only_locals(imports: &[TypeScriptImport], code: &str) -> Vec<(
         .filter(|import| !import.namespace && import.imported.as_deref() == Some("default"))
     {
         let mut members: Vec<String> = Vec::new();
+        let mut reads: Vec<String> = Vec::new();
         let mut clean = true;
         for at in word_occurrences(code, &import.local) {
             let before = code[..at].trim_end();
@@ -2687,6 +2688,13 @@ fn default_member_only_locals(imports: &[TypeScriptImport], code: &str) -> Vec<(
             let called = after.zip(name.as_ref()).is_some_and(|(after, name)| {
                 !name.is_empty() && after[name.len()..].starts_with('(')
             });
+            if !before.ends_with('.')
+                && !called
+                && let Some(read) = member_value_read(after, name.as_deref())
+            {
+                reads.push(read);
+                continue;
+            }
             if before.ends_with('.') || !called {
                 clean = false;
                 break;
@@ -2700,7 +2708,11 @@ fn default_member_only_locals(imports: &[TypeScriptImport], code: &str) -> Vec<(
                 }
             }
         }
-        if clean {
+        // A member passed as a value (`.map(utils.toJSONObject)`, #21212)
+        // hands over the function, never the object, so it is allowed when
+        // the file also calls that member: the call keeps the pair and its
+        // sibling check, and the read names no member the pairs leave out.
+        if clean && reads.iter().all(|read| members.contains(read)) {
             pairs.extend(
                 members
                     .into_iter()
@@ -2709,6 +2721,53 @@ fn default_member_only_locals(imports: &[TypeScriptImport], code: &str) -> Vec<(
         }
     }
     pairs
+}
+
+/// The member `local.name` reads as a whole value: an argument, element,
+/// property value or statement end follows it (`,` `)` `]` `}` `;`), so
+/// nothing writes, indexes or calls through it. An element or property of a
+/// destructuring target (`[u.merge] = [fake]`, `({ a: u.merge } = ..)`) is a
+/// write and reads as none.
+fn member_value_read(after: Option<&str>, name: Option<&str>) -> Option<String> {
+    let (after, name) = after.zip(name)?;
+    if name.is_empty() {
+        return None;
+    }
+    let tail = after[name.len()..].trim_start();
+    if !tail.starts_with([',', ')', ']', '}', ';']) {
+        return None;
+    }
+    let written = !tail.starts_with([')', ';']) && destructured_target(tail);
+    (!written).then(|| name.to_string())
+}
+
+/// Whether a `]` or `}` that closes a group around this point, before an
+/// unmatched `)` or a `;`, is followed by `=` (not `==` or `=>`), `of` or
+/// `in`: the group is then an assignment or loop target.
+fn destructured_target(tail: &str) -> bool {
+    let ident = |ch: char| ch == '_' || ch == '$' || ch.is_alphanumeric();
+    let mut depth = 0_usize;
+    for (at, ch) in tail.char_indices() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' if depth > 0 => depth -= 1,
+            ']' | '}' => {
+                let next = tail[at + ch.len_utf8()..].trim_start();
+                let assigned =
+                    next.starts_with('=') && !next.starts_with("==") && !next.starts_with("=>");
+                let looped = ["of", "in"].iter().any(|keyword| {
+                    next.strip_prefix(keyword)
+                        .is_some_and(|rest| !rest.starts_with(ident))
+                });
+                if assigned || looped {
+                    return true;
+                }
+            }
+            ')' | ';' => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// `(local, member)` for each member the file directly calls
