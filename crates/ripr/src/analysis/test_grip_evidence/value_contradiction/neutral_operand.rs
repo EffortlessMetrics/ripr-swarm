@@ -4,41 +4,275 @@
 //! `idx * 64` and `idx / 64` agree at `idx == 0`. The same-value fold answers
 //! that for an operand it can read at the test's inputs. A local the owner
 //! binds from `self` is not one of them, so a pin on the result does not show
-//! that the two versions differ there. Withhold only: every unread shape is
-//! `false` and keeps today's reading.
+//! that the two versions differ there. The pin keeps its credit when the test
+//! shows that the local is not zero: the expected value cannot come from a zero
+//! (`idx * 64` pinned to 192), or the test builds the receiver with a non-zero
+//! number in that field. Withhold only: an owner of any other shape keeps
+//! today's reading.
 
 use crate::analysis::facts::FunctionSummary;
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{
     AstNode, SyntaxNode,
-    ast::{self, HasName},
+    ast::{self, HasArgList, HasName},
 };
 
-/// Whether the one difference between `before` and `after` is an operator
-/// that is neutral at a zero operand, and that operand is a local `owner`
-/// binds from `self`.
-pub(in crate::analysis) fn a_state_local_may_hide_the_operator(
-    owner: &FunctionSummary,
-    before: &str,
-    after: &str,
-) -> bool {
-    if before == after || !owner.body.contains("self") {
-        return false;
+/// The owner's locals, read from its receiver's state, whose zero makes both
+/// versions agree.
+#[derive(Clone, Debug)]
+pub(in crate::analysis) struct NeutralStateOperand {
+    /// Each such local, and the receiver field it is a plain copy of when the
+    /// local is the operand itself. `idx / 64` is zero at `idx == 3` too.
+    locals: Vec<(String, Option<String>)>,
+    /// The changed expression, when it is the value every call returns.
+    whole_value: Option<String>,
+}
+
+impl NeutralStateOperand {
+    /// `None` unless the one difference between `before` and `after` is an
+    /// operator that is neutral at a zero operand, and that operand is a local
+    /// `owner` binds from `self`.
+    pub(in crate::analysis) fn read(
+        owner: &FunctionSummary,
+        before: &str,
+        after: &str,
+    ) -> Option<Self> {
+        if before == after || !owner.body.contains("self") {
+            return None;
+        }
+        let operands = swapped_operator_operands(before, after)?;
+        let parse = parse_clean_source_file_memoized(owner.body.as_str())?;
+        let tree = parse.tree();
+        let root = tree.syntax();
+        let locals: Vec<_> = operands
+            .into_iter()
+            .filter(|(name, _)| local_is_read_from_self(root, name))
+            .map(|(name, is_operand)| {
+                let field = is_operand.then(|| copied_field(root, &name)).flatten();
+                (name, field)
+            })
+            .collect();
+        if locals.is_empty() {
+            return None;
+        }
+        let after = after.trim().trim_end_matches(';').trim();
+        Some(Self {
+            locals,
+            whole_value: returns_only(root, after).then(|| after.to_string()),
+        })
     }
-    let Some(operands) = swapped_operator_operands(before, after) else {
+
+    /// Whether a call that returns `expected` shows that no such local is
+    /// zero: `idx * 64` pinned to 192. `unwrapped` when the assertion compares
+    /// the payload of the returned `Some` or `Ok`.
+    pub(in crate::analysis) fn pin_excludes_zero(&self, expected: &str, unwrapped: bool) -> bool {
+        let Some(returned) = self.whole_value.as_deref().and_then(single_expression) else {
+            return false;
+        };
+        let Some(expected) = single_expression(expected) else {
+            return false;
+        };
+        let (returned, expected) = match (payload(&returned), payload(&expected)) {
+            (Some((_, returned)), None) if unwrapped => (returned, expected),
+            (Some((wrapper, returned)), Some((other, expected)))
+                if !unwrapped && wrapper == other =>
+            {
+                (returned, expected)
+            }
+            (None, None) if !unwrapped => (returned, expected),
+            _ => return false,
+        };
+        let Some(expected) = value(&expected, None) else {
+            return false;
+        };
+        self.locals
+            .iter()
+            .all(|(name, _)| value(&returned, Some(name)).is_some_and(|zero| zero != expected))
+    }
+
+    /// Whether the receiver of `call` is a struct literal that spells a
+    /// non-zero number for the field each such local copies. `binding` reads
+    /// the initializer of the test's one immutable `let` of a name.
+    pub(in crate::analysis) fn receiver_excludes_zero(
+        &self,
+        call: Option<&str>,
+        binding: &dyn Fn(&str) -> Option<String>,
+    ) -> bool {
+        let Some(ast::Expr::MethodCallExpr(call)) = call.and_then(single_expression) else {
+            return false;
+        };
+        let literal = match call.receiver().map(without_parentheses) {
+            Some(ast::Expr::RecordExpr(literal)) => literal,
+            Some(ast::Expr::PathExpr(path)) => {
+                match binding(&path.syntax().text().to_string())
+                    .as_deref()
+                    .and_then(single_expression)
+                {
+                    Some(ast::Expr::RecordExpr(literal)) => literal,
+                    _ => return false,
+                }
+            }
+            _ => return false,
+        };
+        self.locals.iter().all(|(_, field)| {
+            field.as_deref().is_some_and(|field| {
+                literal
+                    .record_expr_field_list()
+                    .into_iter()
+                    .flat_map(|fields| fields.fields())
+                    .find(|spelled| {
+                        spelled
+                            .field_name()
+                            .is_some_and(|name| name.text() == field)
+                    })
+                    .and_then(|spelled| value(&spelled.expr()?, None))
+                    .is_some_and(|number| number != 0)
+            })
+        })
+    }
+}
+
+/// The receiver field that `name` is a plain copy of, in an owner that binds
+/// it once and never changes it: `let idx = self.idx;` or
+/// `let St { idx, .. } = self;`.
+fn copied_field(owner: &SyntaxNode, name: &str) -> Option<String> {
+    let borrows_mutably = owner
+        .descendants()
+        .find_map(ast::SelfParam::cast)
+        .is_none_or(|receiver| receiver.mut_token().is_some());
+    if borrows_mutably {
+        return None;
+    }
+    let mut bindings = owner
+        .descendants()
+        .filter_map(ast::IdentPat::cast)
+        .filter(|bound| bound.name().is_some_and(|bound| bound.text() == name));
+    let (Some(binding), None) = (bindings.next(), bindings.next()) else {
+        return None;
+    };
+    if binding.mut_token().is_some() || binding.pat().is_some() {
+        return None;
+    }
+    let statement = binding.syntax().ancestors().find_map(ast::LetStmt::cast)?;
+    let initializer = without_parentheses(statement.initializer()?);
+    match statement.pat()? {
+        ast::Pat::IdentPat(_) => {
+            let ast::Expr::FieldExpr(read) = initializer else {
+                return None;
+            };
+            (read.expr()?.syntax().text() == "self").then(|| read.name_ref())??;
+            Some(read.name_ref()?.text().to_string())
+        }
+        ast::Pat::RecordPat(pattern) => {
+            let whole_receiver = ["self", "*self", "&self"]
+                .iter()
+                .any(|receiver| initializer.syntax().text() == *receiver);
+            pattern
+                .record_pat_field_list()
+                .filter(|_| whole_receiver)?
+                .fields()
+                .find(|field| {
+                    matches!(field.pat(), Some(ast::Pat::IdentPat(inner)) if inner == binding)
+                })?
+                .field_name()
+                .map(|field| field.text().to_string())
+        }
+        _ => None,
+    }
+}
+
+/// Whether `expression` is the tail of the function in `owner` and no `return`
+/// leaves it earlier. A `?` leaves with `None` or `Err`, which a pin on a
+/// payload tells apart.
+fn returns_only(owner: &SyntaxNode, expression: &str) -> bool {
+    let Some(tail) = owner
+        .descendants()
+        .find_map(ast::Fn::cast)
+        .and_then(|function| function.body()?.tail_expr())
+    else {
         return false;
     };
-    let Some(parse) = parse_clean_source_file_memoized(owner.body.as_str()) else {
-        return false;
+    tail.syntax().text() == expression
+        && !owner.descendants().any(|node| {
+            ast::ReturnExpr::can_cast(node.kind()) || ast::MacroCall::can_cast(node.kind())
+        })
+}
+
+fn without_parentheses(expression: ast::Expr) -> ast::Expr {
+    match &expression {
+        ast::Expr::ParenExpr(inner) => match inner.expr() {
+            Some(inner) => without_parentheses(inner),
+            None => expression,
+        },
+        _ => expression,
+    }
+}
+
+/// The one expression `text` spells.
+fn single_expression(text: &str) -> Option<ast::Expr> {
+    let block = ast::BlockExpr::cast(expression(text)?)?;
+    if block.statements().next().is_some() {
+        return None;
+    }
+    block.tail_expr().map(without_parentheses)
+}
+
+/// `Some(x)` or `Ok(x)`: its name and `x`.
+fn payload(expression: &ast::Expr) -> Option<(&'static str, ast::Expr)> {
+    let ast::Expr::CallExpr(call) = expression else {
+        return None;
     };
-    operands
-        .iter()
-        .any(|name| local_is_read_from_self(parse.tree().syntax(), name))
+    let name = call.expr()?.syntax().text().to_string();
+    let wrapper = ["Some", "Ok"].into_iter().find(|known| *known == name)?;
+    let mut arguments = call.arg_list()?.args();
+    let (Some(inner), None) = (arguments.next(), arguments.next()) else {
+        return None;
+    };
+    Some((wrapper, without_parentheses(inner)))
+}
+
+/// The number `expression` is, with the local `zero` read as 0. An operand
+/// that is not read is no obstacle where a zero decides the result.
+fn value(expression: &ast::Expr, zero: Option<&str>) -> Option<i128> {
+    match expression {
+        ast::Expr::ParenExpr(inner) => value(&inner.expr()?, zero),
+        // Every cast keeps a number this small.
+        ast::Expr::CastExpr(cast) => {
+            value(&cast.expr()?, zero).filter(|number| (0..=127).contains(number))
+        }
+        ast::Expr::PrefixExpr(negated) if negated.op_kind() == Some(ast::UnaryOp::Neg) => {
+            value(&negated.expr()?, zero)?.checked_neg()
+        }
+        ast::Expr::Literal(literal) => match literal.kind() {
+            ast::LiteralKind::IntNumber(number) => i128::try_from(number.value().ok()?).ok(),
+            _ => None,
+        },
+        ast::Expr::PathExpr(path) => zero
+            .is_some_and(|zero| path.syntax().text() == zero)
+            .then_some(0),
+        ast::Expr::BinExpr(operation) => {
+            let left = value(&operation.lhs()?, zero);
+            let right = value(&operation.rhs()?, zero);
+            match (operation.op_token()?.text(), left, right) {
+                ("*", Some(0), _) | ("*", _, Some(0)) => Some(0),
+                ("/" | "%" | "<<" | ">>", Some(0), _) => Some(0),
+                ("+", Some(left), Some(right)) => left.checked_add(right),
+                ("-", Some(left), Some(right)) => left.checked_sub(right),
+                ("*", Some(left), Some(right)) => left.checked_mul(right),
+                ("/", Some(left), Some(right)) => left.checked_div(right),
+                ("%", Some(left), Some(right)) => left.checked_rem(right),
+                ("<<" | ">>", Some(left), Some(0)) => Some(left),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
 }
 
 /// The plain names whose zero makes the two versions agree, when they are one
-/// expression apart from one binary operator.
-fn swapped_operator_operands(before: &str, after: &str) -> Option<Vec<String>> {
+/// expression apart from one binary operator, and whether each is the whole
+/// operand.
+fn swapped_operator_operands(before: &str, after: &str) -> Option<Vec<(String, bool)>> {
     let (old, new) = (expression(before)?, expression(after)?);
     let operators = |root: &SyntaxNode| -> Vec<ast::BinExpr> {
         root.descendants().filter_map(ast::BinExpr::cast).collect()
@@ -89,7 +323,16 @@ fn swapped_operator_operands(before: &str, after: &str) -> Option<Vec<String>> {
     let right = (neutral != Neutral::Left).then_some(right);
     let mut names = Vec::new();
     for operand in [left, right].into_iter().flatten() {
-        names_that_zero(&operand, &mut names);
+        let whole = without_parentheses(operand.clone())
+            .syntax()
+            .text()
+            .to_string();
+        let mut of_operand = Vec::new();
+        names_that_zero(&operand, &mut of_operand);
+        names.extend(of_operand.into_iter().map(|name| {
+            let is_operand = name == whole;
+            (name, is_operand)
+        }));
     }
     (!names.is_empty()).then_some(names)
 }

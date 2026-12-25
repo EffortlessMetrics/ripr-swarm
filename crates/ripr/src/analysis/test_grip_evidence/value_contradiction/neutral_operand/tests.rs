@@ -3,8 +3,13 @@ use super::swapped_operator_operands;
 
 #[test]
 fn only_an_operator_neutral_at_zero_names_its_operand() {
-    let names =
-        |before: &str, after: &str| swapped_operator_operands(before, after).unwrap_or_default();
+    let names = |before: &str, after: &str| -> Vec<String> {
+        swapped_operator_operands(before, after)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect()
+    };
     assert_eq!(names("idx * 64 + low", "idx / 64 + low"), ["idx"]);
     assert_eq!(names("Some(max - idx)", "Some(max + idx)"), ["idx"]);
     assert_eq!(names("one << idx", "one >> idx"), ["one", "idx"]);
