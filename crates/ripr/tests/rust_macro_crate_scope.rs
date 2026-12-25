@@ -682,21 +682,55 @@ fn declared_integration_test_wrapper_keeps_library_unit_test_credit() -> Result<
     let unit = format!(
         "{LIB}#[cfg(test)]\nmod tests {{\n    #[test]\n    fn pins() {{ assert_eq!(super::answer(), 7); }}\n}}\n"
     );
-    let package = "[package]\nname = 'demo'\nversion = '0.0.0'\nedition = '2024'\n";
+    let package = "[package]\nname = 'demo'\nversion = '0.0.0'\nedition = '2024'\n".to_string();
     let declared = format!(
         "{package}autotests = false\n[[test]]\nname = 'integration'\npath = 'tests/tests.rs'\n"
     );
     let bridged = format!("{declared}[workspace]\nmembers = ['bridge']\n");
-    for (label, manifest, bridge, exposed) in [
-        ("declared [[test]] path", declared.as_str(), false, true),
-        ("autodiscovered test", package, false, true),
-        // Control: a sibling package mounts the test crate as its library,
-        // which can export what the wrapper expands to.
-        ("sibling library mounts it", bridged.as_str(), true, false),
+    let own_file = format!("{unit}{FEATURE}");
+    for (label, manifest, bridge, lib, class, site) in [
+        (
+            "declared [[test]] path",
+            &declared,
+            false,
+            &unit,
+            "exposed",
+            None,
+        ),
+        (
+            "autodiscovered test",
+            &package,
+            false,
+            &unit,
+            "exposed",
+            None,
+        ),
+        // #16197: a sibling package mounts the test crate as its library,
+        // which can export what the wrapper expands to. The unit test is
+        // compiled outside that expansion, where rustc refuses a rebound
+        // `assert_eq!` as ambiguous (E0659), so the wrapper is not named. The
+        // sibling itself withholds the credit, with or without a wrapper.
+        (
+            "sibling library mounts it",
+            &bridged,
+            true,
+            &unit,
+            "weakly_exposed",
+            None,
+        ),
+        // Control: the wrapper in the unit test's own file may hold the test.
+        (
+            "wrapper in the unit test's file",
+            &package,
+            false,
+            &own_file,
+            "static_unknown",
+            Some("`rgtest!` at src/lib.rs:"),
+        ),
     ] {
         let mut files = vec![
-            ("Cargo.toml", manifest),
-            ("src/lib.rs", unit.as_str()),
+            ("Cargo.toml", manifest.as_str()),
+            ("src/lib.rs", lib.as_str()),
             ("tests/pin.rs", ""),
             (
                 "tests/tests.rs",
@@ -712,15 +746,11 @@ fn declared_integration_test_wrapper_keeps_library_unit_test_credit() -> Result<
             ));
         }
         let finding = Subject::new(&files)?.finding()?;
-        let refused = finding
-            .to_string()
-            .contains("`rgtest!` at tests/feature.rs:1");
-        if exposed {
-            assert_eq!(finding["classification"], "exposed", "{label}: {finding}");
-            assert!(!refused, "{label}: {finding}");
-        } else {
-            assert_ne!(finding["classification"], "exposed", "{label}: {finding}");
-            assert!(refused, "{label}: {finding}");
+        let text = finding.to_string();
+        assert_eq!(finding["classification"], class, "{label}: {finding}");
+        match site {
+            Some(site) => assert!(text.contains(site), "{label}: {finding}"),
+            None => assert!(!text.contains("`rgtest!` at"), "{label}: {finding}"),
         }
     }
     Ok(())
