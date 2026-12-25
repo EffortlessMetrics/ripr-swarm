@@ -945,10 +945,11 @@ fn paired_implicit_dispatch_matrix_binds_both_effect_families() -> Result<(), St
                         .any(|r| r["name"] == "implicit_observer" && r["miss"].is_null()),
                     "{row}"
                 );
+                // Its `format!` renders the parser's own input, so it shares
+                // no text with the change and calls nothing that reaches it.
                 assert!(
                     rows.iter()
-                        .any(|r| r["name"] == "parser_only"
-                            && r["miss"] == "observation_unconfirmed"),
+                        .any(|r| r["name"] == "parser_only" && r["miss"] == "no_call_path"),
                     "{row}"
                 );
             }
