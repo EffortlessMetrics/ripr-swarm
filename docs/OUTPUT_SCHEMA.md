@@ -126,7 +126,7 @@ map is:
 | `ripr agent packet` and `ripr check --format agent-seam-packets-json` | `schema_version` | `0.5` |
 | `ripr agent brief` | `schema_version` | `0.2` |
 | `ripr agent receipt` (published as `schemas/ripr/agent-receipt.schema.json`) | `schema_version` | `0.5` |
-| `ripr agent verify` | `schema_version` | `0.3` |
+| `ripr agent verify` (published as `schemas/ripr/agent-verify.schema.json`) | `schema_version` | `0.3` |
 | `ripr agent repair --seam-id <id> --phase before --json` and `ripr repair --json` (#11584) start stdout (`agent-packet.schema.json#/$defs/repair_start`) | `schema_version` | `0.5` |
 | `ripr agent repair --gap-id <id> --phase before --json` gap-bound start stdout (`agent-gap-packet.schema.json#/$defs/gap_repair_start`; #17044) | `schema_version` | `0.5` |
 | `ripr agent repair --phase after --json` and `ripr continue --json` (#11584) success stdout | `schema_version` | `0.1` |
@@ -175,6 +175,7 @@ records that distinction.
 
 | Published schema | Current version | Version owner and rationale |
 | --- | --- | --- |
+| `schemas/ripr/agent-verify.schema.json` | `0.3` | `crates/ripr/src/output/outcome/mod.rs` (`AGENT_VERIFY_SCHEMA_VERSION`); the `ripr agent verify --json` stdout document, also written to `target/ripr/workflow/agent-verify.json` by the after phase of `ripr agent repair`. A verify refusal writes no stdout, so it has no schema |
 | `schemas/ripr/agent-receipt.schema.json` | `0.5` | `crates/ripr/src/output/agent_receipt.rs` (`AGENT_RECEIPT_SCHEMA_VERSION`); agent receipt (`ripr agent receipt --json` and the `target/ripr/reports/agent-receipt.json` the after phase of `ripr agent repair` writes), including the seam and gap-bound repair-attempt members
 | `schemas/ripr/agent-status.schema.json` | `0.1` | `crates/ripr/src/app/agent_status.rs`; agent status inventory (`ripr agent status --json`; the `--attempt` document is separate) |
 | `schemas/ripr/repo-exposure-summary.schema.json` | `0.1` | `crates/ripr/src/output/repo_exposure.rs` (`REPO_EXPOSURE_SUMMARY_SCHEMA_VERSION`); bounded repository summary (`ripr check --format repo-exposure-summary-json`) and its refusal form |
@@ -334,7 +335,7 @@ terse document rewrites repeated content. Exactly what differs:
 | `related_tests[].oracle` and `related_tests[].why` (#13673) | each related-test row's assertion line and miss sentence, repeated across findings that list the same test | coded the same way; an oracle line shares the code of the identical `assertion_texts` value; every other row field stays verbatim |
 | Related-test row cores (#13673) | every finding's `related_tests` rows repeat the same test's `name`, `file`, `line`, `oracle`, `oracle_kind` and `oracle_strength` | a core that appears in two or more rows is emitted once in the document-level `related_test_table`; each row that used it omits those fields and carries `table_row`, the zero-based table index, next to its per-finding `relation_reason`, `relation_confidence`, `miss` and `why`. A core seen once stays verbatim. `table_row` is a reference only when `related_test_table` is present: if any producer row already has a `table_row` key, nothing is hoisted |
 | `evidence_legend` | absent | code → full template, emitted only when useful, in first-appearance order; codes avoid literal values on coded surfaces |
-| `finding_routes` | present when the CLI has navigation, the subject is not a candidate tree (#11976) and at least one finding is emitted (each finding's `explain_command`, `stub_command` and `repair` route) | not emitted; the profile keeps per-finding commands out of the token budget. Run `ripr explain <id>` or read the routes from `json` when an agent needs them. This is the one top-level member terse does not carry, and it is not listed in `dropped_aliases` because it is not an alias of another field |
+| `finding_routes` | present when the CLI has navigation, the subject is not a candidate tree (#11976) and at least one finding is emitted (each finding's `explain_command`, `stub_command` and `repair` route) | not emitted; the profile keeps per-finding commands out of the token budget. Run `ripr explain <id>` or read the routes from `json` when an agent needs them. This is the one top-level member terse does not carry, and it is not listed in `dropped_aliases` because it is not an alias of another field. `canonical_next_action.stop.repair_route` is likewise absent from terse |
 | Next-action alias | both keys emitted | `suggested_next_action` is omitted only when its value equals `recommended_next_step` and is at least 24 UTF-8 bytes; the alias is listed once in `dropped_aliases` |
 | Activation aliases (#13673) | finding-level `observed_values` and `missing_discriminators` repeat `activation` | each is omitted only when it is non-empty and equal to the same-named array in that finding's `activation`; each dropped alias is listed once in `dropped_aliases` |
 | Gap id and stage-row aliases (#13673) | `canonical_gap_id` repeats `canonical_gap.id`; `evidence_stages` rows repeat the `ripr` stage states | `canonical_gap_id` is omitted when equal to `canonical_gap.id`. `evidence_stages` is omitted only when it is exactly the five `{stage, state, confidence}` rows (no `basis`) that `ripr` yields in order `reach, infect, propagate, observe, discriminate`; restore each row from `ripr.<stage>.state` and `.confidence`. Each dropped alias is listed once in `dropped_aliases` |
@@ -1699,7 +1700,7 @@ identity agree and the analysis-outcome validator accepts the artifact.
     "subject": {
       "root": "/abs/path/to/workspace",
       "diff_source": { "working_tree": { "head": null } },
-      "item": "probe:src_lib.rs:1:predicate"
+      "item": "probe:src_lib.rs:predicate:bbaa2c25"
     },
     "currentness": {
       "head_expected": null,
@@ -1711,7 +1712,7 @@ identity agree and the analysis-outcome validator accepts the artifact.
     "stop": {
       "kind": "check_triage",
       "case": "top_gap",
-      "detail_route": "ripr explain --root /abs/path/to/workspace --worktree probe:src_lib.rs:1:predicate"
+      "detail_route": "ripr explain --root /abs/path/to/workspace --worktree probe:src_lib.rs:predicate:bbaa2c25"
     },
     "non_claim": "Advisory selection from producer-bound state; it does not execute, complete, or prove the repair, and the display string is never execution authority."
   }
@@ -1823,6 +1824,11 @@ omits it, because the last commit cannot reach that file. When the run was a
 committed read that left uncommitted source unanalyzed (`--committed` on a
 dirty working tree), the route ends with `--committed` (#17001), because
 `--base HEAD~1` alone reads the dirty working tree.
+The object may also carry `expected_transition` (`from_state`, `to_state`), as
+on `scope_missing` (`missing_scope` to `scope_provided`). On the
+`canonical_next_action` of attempt status (`ripr repair`, `ripr continue` and
+`ripr agent status --attempt`), a `terminal_complete` stop carries `receipt_ref`, the path of the attempt record
+that holds the terminal details.
 Classification
 fixture goldens strip the member so analyzer contracts stay finding-shaped.
 
@@ -2721,7 +2727,7 @@ bytes the real command writes for both documents.
   ],
   "changed_seams": [
     {
-      "seam_id": "probe:src/lib.rs:2:predicate",
+      "seam_id": "probe:src_lib.rs:predicate:bbaa2c25",
       "file": "src/lib.rs",
       "line": 2,
       "classification": "weakly_exposed",
@@ -2745,7 +2751,8 @@ Field contract:
   `unsupported_input` or `partial_with_limitations`). Mirrors
   `runtime_status.state`.
 - `root`, `base`, `head`, `mode` — workspace root (slash-stable display path),
-  resolved base revision, head revision, and analysis mode (`draft` or `strict`).
+  resolved base revision, head revision, and analysis mode (`instant`, `draft`, `fast`,
+  `deep` or `ready`; default `draft`).
 - `analysis_outcome` — optional typed outcome block (same shape as check JSON).
   Omitted when absent, not `null`. When present and incomplete, zero
   `changed_seams` is explicitly not a clean result.
@@ -3444,6 +3451,11 @@ The evidence-first fields are additive in schema `0.2`:
   `private_member_reach_unknown` names unmodeled reach through public callers
   into a TypeScript private method. It infers neither a related test nor a
   missing assertion; its preview card retains the reach investigation route.
+  `unrecognized_test_runner` marks a `static_unknown` finding whose package
+  declares a test runner ripr does not model (`qunit`, `zora`,
+  `@playwright/experimental-ct-*`) and no recognised one; no test was read, so
+  it infers neither a related test nor a missing assertion, and its preview
+  card keeps the inspect-the-suite route (#16962).
   When flipped, the actionability fields are rewritten to read as actionable
   (RIPR-SPEC-0088 §PR8) so they do not contradict the complete packet:
   `repair_route` names the actual repair action (the suggested assertion shape
@@ -6240,7 +6252,7 @@ additive top-level `artifact` envelope before it is suitable for
   "kind": "repo_exposure",
   "schema_version": "1",
   "canonicalization": "raw_json_placeholder_v1",
-  "producer": {"tool": "ripr", "version": "0.10.0"},
+  "producer": {"tool": "ripr", "version": "0.11.0"},
   "repository": {"root": "<workspace-root>", "head": "<40-hex-sha>"},
   "analysis": {
     "format": "repo-exposure-json",
@@ -6309,6 +6321,14 @@ not prove that no seam named a file. `content_sha256` covers it
 like any other member. The gap ledger and `actionable-gaps.json` derived from
 this snapshot copy their stamps from it.
 
+A producer-generated snapshot may also carry an optional top-level
+`portable_workspace_identity` string (#10166): a checkout-path independent
+identity of the in-tree analysis inputs. It is absent when the tree cannot be
+described without machine-bound inputs, for example a root without a
+`Cargo.toml`, or one without its own `Cargo.lock` below a directory that has
+one; the [gap artifact source subject](#gap-artifact-source-subject) section
+lists the cases.
+
 The gap decision ledger built from a snapshot of this kind
 (`ripr reports gap-ledger --repo-exposure`) additionally carries an optional
 top-level `analysis_coverage` (#9599) only when the snapshot is a complete
@@ -6353,7 +6373,8 @@ target. Line endings are compared as bytes (a CRLF checkout refuses). It is
 absent (route closed) for a workspace member outside the root, an in-root
 manifest or Cargo configuration naming a path outside the root or Cargo
 configuration using `include` (#19616), a link leaving
-the root, a root nested under a parent `[workspace]` or parent `Cargo.lock` or naming
+the root, a root without its own `Cargo.lock` below a directory that has one or
+without its own `[workspace]` below a manifest that declares one, a root naming
 another workspace through `package.workspace`, an unreadable in-root Cargo
 configuration, and for older ledgers. Admission through it adds
 `workspace_inputs_compared: "in_tree_only"` and `workspace_inputs_note` to the
@@ -6390,7 +6411,7 @@ An example document:
   "schema_version": "0.1",
   "format": "repo-exposure-summary-json",
   "tool": "ripr",
-  "ripr_version": "0.8.0",
+  "ripr_version": "0.11.0",
   "scope": "repo",
   "basis": "canonical_actionable_gap",
   "metadata": {
@@ -10901,6 +10922,9 @@ root-mismatched, revision-invalid, or content-tampered artifacts fail before
 movement is calculated. This is static artifact integrity/currentness
 validation; it does not execute tests or runtime mutation testing.
 
+The document is published as
+[`schemas/ripr/agent-verify.schema.json`](../schemas/ripr/agent-verify.schema.json).
+
 JSON shape:
 
 ```json
@@ -11049,6 +11073,12 @@ Field contract:
   movement, related-test count movement, `gap_movement`,
   `no_movement_reason`, `after_missing_discriminators`,
   `after_discriminate_state`, and `after_open_legs`.
+- `changed_seams[].gap_movement` / `unchanged_seams[].gap_movement` - whether
+  the seam needs review attention before and after: `closed` (it no longer
+  does), `opened` (it now does), `improved` or `regressed` (it still does, with
+  a better or worse class), `changed`, or `unchanged`. A `closed` movement
+  reads `improved` while the after evidence still has a statically
+  contradicted related test.
 - `new_gaps[]` / `resolved_gaps[]` - seam identity and static class for seam IDs
   present in only one snapshot.
 
@@ -11346,7 +11376,7 @@ JSON shape:
     "after": "target/ripr/workflow/after.repo-exposure.json"
   },
   "provenance": {
-    "ripr_version": "0.8.0",
+    "ripr_version": "0.11.0",
     "repo_root": ".",
     "config_fingerprint": "fnv1a64:4c94a2f6cfaa5c21",
     "command_template_version": "0.1",
@@ -11541,6 +11571,61 @@ Field contract:
   no violations.
   A gap-bound attempt adds `gap_binding` (`base`, `base_commit`; see
   "Gap-Bound Repair Start"); seam-bound receipts omit it.
+
+## Gap Receipt
+
+`ripr receipt write` and `ripr receipt check` handle the canonical gap receipt
+([RIPR-SPEC-0079](specs/RIPR-SPEC-0079-canonical-receipt-command-contract.md)).
+It is a different file from the workflow [Agent Receipt](#agent-receipt). A
+receipt records what was run; it does not certify semantic correctness.
+
+`receipt write --json` prints the receipt it also writes to `--out`:
+
+```json
+{
+  "schema_version": "0.1",
+  "kind": "receipt",
+  "tool": "ripr",
+  "canonical_gap_id": "gap:rust:src/lib.rs:discounted_total:predicate_boundary:predicate:subtotal==discount_threshold",
+  "packet_id": null,
+  "packet_id_available": false,
+  "current_head": "<40-hex-sha>",
+  "verify_command": "cargo test",
+  "verify_status": "not_run",
+  "written_at": "2026-01-01T00:00:00Z",
+  "limits_note": "Static evidence only. Receipt records what was run; does not certify semantic correctness."
+}
+```
+
+- `packet_id` is the `--packet` value, or `null` with
+  `packet_id_available: false` when none was given.
+- `current_head` is the Git `HEAD` at the resolved root when the receipt was
+  written.
+- `verify_status` is the `--status` value: `passed`, `failed`, `not_run` or
+  `unknown`. It is what the caller reported; `receipt write` does not run
+  `verify_command`.
+
+`receipt check --json` prints:
+
+```json
+{
+  "schema_version": "0.1",
+  "ok": true,
+  "cross_reference": {
+    "kind": "not_available",
+    "detail": "<message>"
+  }
+}
+```
+
+`cross_reference.kind` is `receipt_ok`, `orphan_receipt`,
+`receipt_gap_mismatch` or `not_available` (no `--ledger` was given). `ok` is
+`false`, with a non-zero exit, for `orphan_receipt` and
+`receipt_gap_mismatch`. `ok: true` with `not_available` means no
+cross-reference ran. A missing or malformed receipt, an unreadable `--ledger`,
+or a `--gap` that differs from the receipt prints the
+[`cli_refusal` document](#cli_refusal-schema-01-11584) instead of this
+document.
 
 ## Assurance axes (design contract)
 
@@ -19874,14 +19959,16 @@ Field contract:
   non-empty. While a changed line reaches every named seam (each
   `why_now.reason` is `changed_line_intersects_seam`), it says `expression`
   and `arm_result` are read from the changed code, so a new test asserts what
-  that code does now (an input whose behavior did not change keeps its
+  the change is meant to do and reports code that does otherwise instead of
+  asserting it (#20247; an input whose behavior did not change keeps its
   value), and that `candidate_values` are inputs or values to assert, not
   all of one kind (#15361). For any other named seam (a seam asked for by
   its ID, a repository fallback after a comment-only or an unrelated change,
   a seam chosen for its owner, its test or its file), it says the values are
   the current source's behavior, that a seam counts as changed code there
-  only where its `why_now.reason` is `changed_line_intersects_seam`, and the
-  same about `candidate_values` (#15361 review). The published
+  only where its `why_now.reason` is `changed_line_intersects_seam`, that a
+  test asserts what the code is meant to do and reports code that does
+  otherwise (#20247), and the same about `candidate_values` (#15361 review). The published
   schema does not declare this property: its
   root object accepts extra properties, and a newly declared property with a
   constraint counts as a breaking change under the schema-compatibility
@@ -22211,8 +22298,9 @@ top-level `source_subject`:
   when the tree can be described without machine-bound inputs; it is absent for
   a workspace member outside the root, an in-root manifest or Cargo configuration
   naming a path outside the root or using `include` (#19616), a link leaving the
-  root, a root nested
-  under a parent `[workspace]` or `Cargo.lock`, a root `Cargo.toml` that is
+  root, a root without
+  its own `Cargo.lock` below a directory that has one or without its own
+  `[workspace]` below a manifest that declares one, a root `Cargo.toml` that is
   missing, unparseable or sets `package.workspace` elsewhere, and an unreadable
   in-root Cargo configuration. A gate recomputes them to admit baseline
   coverage. The seven hash fields use
@@ -22833,8 +22921,8 @@ generated CI does not infer a complete result from the derived
 ## PR Evidence Summary
 
 `ripr pr-summary` (repository wrapper: `cargo xtask ripr-pr-summary`) writes
-two sibling files after the legacy
-`pr-summary.md`:
+two sibling files after
+`target/ripr/pr/summary.md`:
 
 ```text
 target/ripr/reports/pr-evidence-summary.json

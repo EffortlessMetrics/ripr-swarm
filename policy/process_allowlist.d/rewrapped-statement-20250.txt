@@ -1,0 +1,2 @@
+crates/ripr/tests/rewrapped_statement.rs|Command::new|1|rewrapped-statement-20250|#20250: integration test spawns git to build an isolated temp repository (init, add, two commits with a fixed fixture identity) so check_workspace reads a real base and head; temp fixtures only, no shell, network, or user-repository mutation.
+crates/ripr/tests/rewrapped_statement.rs|use std::process::Command|1|rewrapped-statement-20250|#20250: the import for the git fixture commands above.
