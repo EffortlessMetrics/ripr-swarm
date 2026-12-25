@@ -327,6 +327,25 @@ per row (RIPR-SPEC-0243) and do not emit it. The finding may still carry useful
 preview evidence; the limitation stays advisory and emits no repair packet by
 itself.
 
+#### An unread check is not a gap
+
+A related test can check the changed value with a call the adapter does not
+read: a matcher outside the recognized set (`toHaveTextContent`,
+`toBeInTheDocument`, a custom matcher), or a truthiness or size check on a
+Testing Library query (`expect(getByText("Paid")).toBeTruthy()`), where the
+query itself fails when the page does not show the text (#17571). For a
+component whose related tests read nothing it returns, a call check on a
+callback the test passes in (`expect(onPick).toHaveBeenCalledWith(4)`) counts
+too. When the best
+related oracle is `unknown`, `smoke_only` or `relational_check` and a related
+test holds such a check, the finding reads `static_unknown`, not
+`weakly_exposed`. Its missing line names the test, its line, and the matcher or
+query, and its next step asks for a check by hand, not for a new assertion.
+
+The gap stands when no related call passes the boundary input of a changed
+comparison, or when no test input enters the changed branch: those readings do
+not depend on the matcher. This rule never adds credit.
+
 ### Source-to-test ownership and the cross-language boundary
 
 Ownership prefers same-package, direct-import, nearby-naming, runner-path

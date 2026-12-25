@@ -1,0 +1,195 @@
+//! #17571: a related test that checks the result with a matcher or a page
+//! query ripr does not read leaves the finding unknown and is named, instead
+//! of a gap. Every row is driven through the built binary.
+
+#![cfg(feature = "lang-typescript")]
+
+use serde_json::Value;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Workspace(PathBuf);
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String> {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
+    }
+    fs::write(&path, contents).map_err(|error| format!("write {}: {error}", path.display()))
+}
+
+/// The JSON report for `owner`, which reads `source` after `hunk`.
+fn check(files: &[(&str, &str)], owner: &str, source: &str, hunk: &str) -> Result<Value, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-ts-unread-check-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir(&root).map_err(|error| format!("mkdir {}: {error}", root.display()))?;
+    let workspace = Workspace(root);
+    let root = &workspace.0;
+    write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
+    write_file(
+        root,
+        "package.json",
+        r#"{"type":"module","devDependencies":{"vitest":"*","react":"*"}}"#,
+    )?;
+    for (path, contents) in files {
+        write_file(root, path, contents)?;
+    }
+    write_file(root, owner, source)?;
+    write_file(
+        root,
+        "change.diff",
+        &format!("diff --git a/{owner} b/{owner}\n--- a/{owner}\n+++ b/{owner}\n{hunk}"),
+    )?;
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args(["check", "--quiet", "--format", "json", "--root"])
+        .arg(root)
+        .arg("--diff")
+        .arg(root.join("change.diff"))
+        .output()
+        .map_err(|error| format!("spawn ripr check: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "ripr check exited {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())
+}
+
+/// The only finding for `cents / 100` becoming `cents / 1000` in a component,
+/// with `body` as its one test.
+fn finding(body: &str) -> Result<Value, String> {
+    let test = format!(
+        "import {{ render, screen }} from '@testing-library/react';\nimport {{ expect, it }} from 'vitest';\nimport {{ Price }} from './Price';\nimport './setup';\nit('shows the price', () => {{\n  const view = render(<Price cents={{250}} />);\n{body}\n}});\n"
+    );
+    edit(
+        "src/Price.tsx",
+        "export function Price({ cents }: { cents: number }) {\n  const shown = (cents / 1000).toFixed(2);\n  return <b role=\"note\">{shown}</b>;\n}\n",
+        "@@ -2 +2 @@\n-  const shown = (cents / 100).toFixed(2);\n+  const shown = (cents / 1000).toFixed(2);\n",
+        ("src/Price.test.tsx", &test),
+    )
+}
+
+fn edit(owner: &str, source: &str, hunk: &str, test: (&str, &str)) -> Result<Value, String> {
+    let report = check(&[test], owner, source, hunk)?;
+    match report["findings"].as_array().map(Vec::as_slice) {
+        Some([finding]) => Ok(finding.clone()),
+        _ => Err(format!("expected one finding: {report}")),
+    }
+}
+
+#[test]
+fn an_unread_check_is_named_and_leaves_the_finding_unknown() -> Result<(), String> {
+    for (body, called) in [
+        (
+            "  expect(screen.getByRole('note')).toHaveTextContent('2.50');",
+            "toHaveTextContent",
+        ),
+        (
+            "  expect(screen.queryByText('0.25')).not.toBeInTheDocument();",
+            "toBeInTheDocument",
+        ),
+        (
+            "  expect(screen.getByText('2.50')).toBeTruthy();",
+            "getByText",
+        ),
+        (
+            "  const note = view.getByText('2.50');\n  expect(note).toBeDefined();",
+            "getByText",
+        ),
+        (
+            "  expect(screen.getAllByText('2.50')).toHaveLength(1);",
+            "getAllByText",
+        ),
+    ] {
+        let finding = finding(body)?;
+        assert_eq!(finding["classification"], "static_unknown", "{body}");
+        let missing = finding["missing"][0].as_str().unwrap_or_default();
+        assert!(
+            missing.contains("`shows the price` (src/Price.test.tsx:")
+                && missing.contains(&format!("with `{called}`. ripr does not read")),
+            "{body}: {missing}"
+        );
+        let next = finding["recommended_next_step"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            next.contains(&format!("`{called}` at src/Price.test.tsx:")),
+            "{next}"
+        );
+        assert_eq!(finding["missing_discriminators"], serde_json::json!([]));
+    }
+    Ok(())
+}
+
+/// The page calls the callback that the test passes in.
+#[test]
+fn a_callback_the_component_calls_is_an_unread_check() -> Result<(), String> {
+    let finding = edit(
+        "src/Pick.tsx",
+        "export function Pick({ id, onPick }: { id: number; onPick: (id: number) => void }) {\n  return <button onClick={() => onPick(id + 1)}>Pick</button>;\n}\n",
+        "@@ -2 +2 @@\n-  return <button onClick={() => onPick(id)}>Pick</button>;\n+  return <button onClick={() => onPick(id + 1)}>Pick</button>;\n",
+        (
+            "src/Pick.test.tsx",
+            "import { fireEvent, render, screen } from '@testing-library/react';\nimport { expect, it, vi } from 'vitest';\nimport { Pick } from './Pick';\nit('picks', () => {\n  const onPick = vi.fn();\n  render(<Pick id={4} onPick={onPick} />);\n  fireEvent.click(screen.getByRole('button'));\n  expect(onPick).toHaveBeenCalledWith(4);\n});\n",
+        ),
+    )?;
+    assert_eq!(finding["classification"], "static_unknown");
+    let missing = finding["missing"][0].as_str().unwrap_or_default();
+    assert!(
+        missing.starts_with("The related test `picks` (src/Pick.test.tsx:8) checks `Pick` with `toHaveBeenCalledWith`."),
+        "{missing}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_check_that_ripr_reads_keeps_its_verdict() -> Result<(), String> {
+    for (body, class) in [
+        ("  expect(view).toBeTruthy();", "weakly_exposed"),
+        (
+            "  expect(view.container.innerHTML).toContain('b');",
+            "weakly_exposed",
+        ),
+        (
+            "  const forgetBy = view.container;\n  expect(forgetBy).toBeDefined();",
+            "weakly_exposed",
+        ),
+    ] {
+        assert_eq!(finding(body)?["classification"], class, "{body}");
+    }
+    Ok(())
+}
+
+/// No related call passes the changed boundary, so the gap stands whatever the
+/// matcher reads.
+#[test]
+fn a_missed_boundary_stays_a_gap() -> Result<(), String> {
+    for (input, class) in [("5", "weakly_exposed"), ("10", "static_unknown")] {
+        let test = format!(
+            "import {{ expect, it }} from 'vitest';\nimport {{ fee }} from './fee';\nit('charges', () => {{\n  expect(fee({input})).toBeCloseToFee(1);\n}});\n"
+        );
+        let finding = edit(
+            "src/fee.ts",
+            "export function fee(total: number): number {\n  if (total >= 10) {\n    return 0;\n  }\n  return 1;\n}\n",
+            "@@ -2 +2 @@\n-  if (total > 10) {\n+  if (total >= 10) {\n",
+            ("src/fee.test.ts", &test),
+        )?;
+        assert_eq!(finding["classification"], class, "fee({input})");
+    }
+    Ok(())
+}

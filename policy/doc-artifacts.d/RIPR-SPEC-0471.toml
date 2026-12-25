@@ -1,0 +1,7 @@
+[[artifact]]
+id = "RIPR-SPEC-0471"
+kind = "spec"
+path = "docs/specs/RIPR-SPEC-0471-typescript-bounded-render-run.md"
+status = "proposed"
+owner = "product-analysis"
+standalone_reason = "Works out what a small React component renders for a test's own props on both versions of a changed line, so an exact assertion on an unchanged page is not credited."

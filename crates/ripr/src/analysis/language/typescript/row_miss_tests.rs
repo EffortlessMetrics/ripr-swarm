@@ -158,6 +158,11 @@ fn weakly(finding: &Finding) {
     assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
 }
 
+/// ripr does not read what `toBeEven` checks (#17571), so it claims no gap.
+fn cannot_tell(finding: &Finding) {
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+}
+
 /// A heuristic name-only row never gets `no_call_path`: no literal `owner(`
 /// text does not prove the owner is unreached. Each shape below reaches the
 /// owner at runtime through an alias, callback or table.
@@ -220,7 +225,7 @@ fn custom_matcher_row_is_not_no_assertion() -> Result<(), String> {
         "{IMPORT}test('custom', () => {{\n  expect(applyDiscount(100)).toBeEven();\n}});\n"
     );
     let finding = classify(&RETURN_CHANGE, &source)?;
-    weakly(&finding);
+    cannot_tell(&finding);
     assert_eq!(miss_of(&finding, "custom")?, None);
     Ok(())
 }
@@ -280,7 +285,7 @@ fn medium_mock_expectation_row_is_not_weak_assertion() -> Result<(), String> {
 #[test]
 fn mixed_rows_keep_their_own_miss() -> Result<(), String> {
     let source = format!(
-        "{IMPORT}test('truthy', () => {{\n  expect(applyDiscount(100)).toBeTruthy();\n}});\ntest('bare', () => {{\n  applyDiscount(100);\n}});\ntest('custom', () => {{\n  expect(applyDiscount(3)).toBeEven();\n}});\n"
+        "{IMPORT}function check(v: number) {{ if (v !== 3) throw new Error('bad'); }}\ntest('truthy', () => {{\n  expect(applyDiscount(100)).toBeTruthy();\n}});\ntest('bare', () => {{\n  applyDiscount(100);\n}});\ntest('helper', () => {{\n  check(applyDiscount(3));\n}});\n"
     );
     let finding = classify(&RETURN_CHANGE, &source)?;
     weakly(&finding);
@@ -289,7 +294,7 @@ fn mixed_rows_keep_their_own_miss() -> Result<(), String> {
         Some(RelatedTestMiss::WeakAssertion)
     );
     assert_eq!(miss_of(&finding, "bare")?, None);
-    assert_eq!(miss_of(&finding, "custom")?, None);
+    assert_eq!(miss_of(&finding, "helper")?, None);
     Ok(())
 }
 
@@ -623,7 +628,7 @@ fn module_entry_row_is_static_unknown_with_no_miss() -> Result<(), String> {
 fn module_entry_row_with_unresolved_assertion_has_no_miss() -> Result<(), String> {
     let source = "import { price } from '../src/pricing';\ntest('via entry', () => {\n  expect(price(2)).toBeEven();\n});\n";
     let finding = classify(&CALC_CHANGE, source)?;
-    weakly(&finding);
+    cannot_tell(&finding);
     assert_eq!(
         relation_of(&CALC_CHANGE, source, "via entry")?,
         TypeScriptRelationKind::ModuleEntryCall
