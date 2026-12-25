@@ -22,7 +22,7 @@ use crate::analysis::language::python::admission::nested_blocks;
 use crate::analysis::language::python::expr_full_name;
 use crate::analysis::language::python::source_facts::parse_module_result;
 use crate::analysis::language::python::source_utils::{
-    SourceText, line_for_range_end, line_for_range_start,
+    SourceText, line_for_range_end, line_for_range_start, text_for_range,
 };
 use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use rustpython_parser::text_size::TextRange;
@@ -480,6 +480,13 @@ impl ClassFields {
                         return None;
                     };
                     if !entry.value.as_deref().is_none_or(names_a_value) && record {
+                        return None;
+                    }
+                    // A `ClassVar` takes no place among the arguments.
+                    let annotation = text_for_range(source, entry.annotation.range());
+                    if record
+                        && (annotation.contains("ClassVar") || source.contains("ClassVar as "))
+                    {
                         return None;
                     }
                     entries.push(name.id.to_string());

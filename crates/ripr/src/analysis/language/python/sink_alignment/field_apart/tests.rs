@@ -57,6 +57,22 @@ fn a_field_set_later_or_from_another_argument_is_apart() {
         apart(record, "    return Point(2)", "    return Point(1)"),
         Some(vec!["y".into()])
     );
+    // The first argument of `Point(2)` is `x`, not `KIND`.
+    for (import, name) in [
+        ("import ClassVar", "ClassVar[str]"),
+        ("import ClassVar as Shared", "Shared[str]"),
+        ("import ClassVar", "\"ClassVar[str]\""),
+    ] {
+        let shared = format!("from typing {import}\n{record}").replace(
+            "    x: int\n",
+            &format!("    KIND: {name} = \"k\"\n    x: int\n"),
+        );
+        assert_eq!(
+            apart(&shared, "    return Point(2)", "    return Point(1)"),
+            None,
+            "{shared}"
+        );
+    }
 }
 
 #[test]
