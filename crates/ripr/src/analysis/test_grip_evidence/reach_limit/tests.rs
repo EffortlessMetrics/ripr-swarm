@@ -388,3 +388,98 @@ fn every_producer_summary_carries_a_token_summary_limit_kind_reads() {
         None
     );
 }
+
+const VERSION_DISPLAY: &str = "src/lib.rs::impl fmt::Display for Version::fmt";
+const OP_DISPLAY: &str = "src/lib.rs::impl fmt::Display for Op::fmt";
+
+fn record(index: &mut TypeMentionIndex, site: &str, line: usize, types: Option<&[&str]>) {
+    index.add_trait_uses_for(
+        &[(GatedTrait::Display, "{}")],
+        site,
+        std::path::Path::new("src/lib.rs"),
+        line,
+        types.map(|types| types.iter().copied()),
+    );
+}
+
+fn use_site(index: &TypeMentionIndex, owner_id: &str) -> Option<(String, usize)> {
+    match index.trait_use(owner_id) {
+        Ok(Some((gated, found))) => {
+            assert_eq!(gated, GatedTrait::Display);
+            Some((found.site.clone(), found.line))
+        }
+        Ok(None) | Err(()) => None,
+    }
+}
+
+#[test]
+fn a_per_type_use_lets_only_the_types_it_names_dispatch() {
+    let mut index = TypeMentionIndex::default();
+    assert_eq!(
+        GatedTrait::of_owner(VERSION_DISPLAY),
+        Some(GatedTrait::Display)
+    );
+    assert!(!index.may_dispatch(VERSION_DISPLAY));
+    record(&mut index, "render", 3, Some(&["Version", "u32"]));
+    assert_eq!(
+        use_site(&index, VERSION_DISPLAY),
+        Some(("render".to_string(), 3))
+    );
+    assert_eq!(use_site(&index, OP_DISPLAY), None);
+    // The first use recorded for a type stands.
+    record(&mut index, "later", 9, Some(&["Version", "Op"]));
+    assert_eq!(
+        use_site(&index, VERSION_DISPLAY),
+        Some(("render".to_string(), 3))
+    );
+    assert_eq!(use_site(&index, OP_DISPLAY), Some(("later".to_string(), 9)));
+}
+
+#[test]
+fn an_any_type_use_answers_every_type_before_and_after_per_type_uses() {
+    let mut index = TypeMentionIndex::default();
+    record(&mut index, "render", 3, Some(&["Version"]));
+    record(&mut index, "a_test", 7, None);
+    // The any-type use is read first, also for a type recorded earlier.
+    assert_eq!(
+        use_site(&index, VERSION_DISPLAY),
+        Some(("a_test".to_string(), 7))
+    );
+    assert_eq!(
+        use_site(&index, OP_DISPLAY),
+        Some(("a_test".to_string(), 7))
+    );
+    // Later uses change no answer: the first any-type use stands and a
+    // per-type use is not needed.
+    record(&mut index, "other_test", 8, None);
+    record(&mut index, "late", 9, Some(&["Op"]));
+    assert_eq!(
+        use_site(&index, VERSION_DISPLAY),
+        Some(("a_test".to_string(), 7))
+    );
+    assert_eq!(
+        use_site(&index, OP_DISPLAY),
+        Some(("a_test".to_string(), 7))
+    );
+}
+
+#[test]
+fn held_types_walk_the_fields_once_per_self_type() {
+    let mut index = TypeMentionIndex::default();
+    let fields = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+    index
+        .field_types
+        .insert("Outer".to_string(), fields(&["Inner", "u32"]));
+    index
+        .field_types
+        .insert("Inner".to_string(), fields(&["Leaf", "Outer"]));
+    let before = HELD_TYPE_WALKS.with(std::cell::Cell::get);
+    let first = index.held_types("Outer");
+    let again = index.held_types("Outer");
+    let expected: BTreeSet<String> = fields(&["Inner", "Leaf", "Outer", "u32"]);
+    assert_eq!(*first, expected);
+    assert_eq!(*again, expected);
+    assert_eq!(HELD_TYPE_WALKS.with(std::cell::Cell::get) - before, 1);
+    let unknown: BTreeSet<String> = fields(&["Missing"]);
+    assert_eq!(*index.held_types("Missing"), unknown);
+}
