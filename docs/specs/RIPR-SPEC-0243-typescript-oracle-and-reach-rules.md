@@ -1253,35 +1253,75 @@ before this rule is reached. The demotion runs before the `.not` cap and
 the `rejects` exact-error override, so neither re-raises it. Owner:
 `expect_assertion_from_expression` in `typescript/oracle.rs`.
 
-**Rule 9b. A boolean projection compared with `true` or `false` is not an
-exact check on the owner value (#18871).** An equality assertion that reads
-`exact_value` / strong (`toBe`, `toEqual`, `toStrictEqual`, `node:assert`
-`strictEqual`, chai `equal`, AVA `t.is`) and whose expected argument is the
-literal `true` or `false` is re-read when its actual side, after masking
-string, template, regex and comment text and stripping wrapping parentheses,
-is one of these at nesting depth zero: `Boolean(..)`, `!..`,
-`Number.isInteger(..)`, `Number.isFinite(..)`, `Number.isNaN(..)`,
-`Array.isArray(..)`, `isNaN(..)` or `isFinite(..)` read `smoke_only` / smoke
-like `toBeTruthy()`; a `<`, `<=`, `>`, `>=`, `in` or `instanceof` comparison
-reads `relational_check` / weak like `toBeGreaterThan(..)`. Any value the
-owner can change to while staying truthy or positive satisfies such an
-assertion, so it does not pin the changed value. A depth-zero `==`, `===`,
-`!=`, `!==`, `&&`, `||`, `??`, `?:`, comma, assignment, arrow or bitwise
-operator keeps the grade (`strictEqual(get(x) === 1, true)` compares exactly),
-as does a `!` or `Boolean(..)` whose whole operand is such an equality
-(`!(get(x) === 2)`, `Boolean(get(x) === 2)`), a bare owner call, any other actual side, and any expected argument
-other than `true` / `false`. The check is shape-only: it does not test
-whether the actual side names the changed owner, and it also demotes a
-projection of a boolean-typed owner (`Boolean(isReady())`), the deliberate
-fail-closed direction. Not covered: collapses to a non-boolean expected
-(`Math.sign(x) === 1`, `String(x).length === 1`; #17980). Owner:
-`demote_boolean_projection` in `typescript/boolean_projection_guard.rs`,
-called from the Jest/Vitest, `node:assert`, chai and AVA assertion builders in
-`typescript/oracle.rs`. The `assert(<actual> === <literal>)` reading (#17786,
-`typescript/assert_strict_equality.rs`) asks the same owner: when `<actual>`
-is such a projection and the literal is `true` or `false`
-(`assert(Boolean(get(x)) === true)`, `assert((get(x) > 0) === true)`), the
-call keeps its plain truthiness reading, `smoke_only` / smoke.
+**Rule 9b. Equality on a boolean projection (#18871, #19028).** A test
+that expects `get(x) > 0` to equal `true` passes for both 1 and 2. It
+checks the sign and leaves the value open. The Jest/Vitest, Node, chai
+and AVA equality readers apply this rule only to an `exact_value`
+assertion. They keep the original operands and source offsets for the
+rest of the analysis.
+
+Read the parsed operands through parentheses and TypeScript wrappers.
+On either side a bare identifier may name one earlier, direct `const`
+initializer in the same test callback. Do not follow reassignable
+bindings, another alias, or an outer binding inside a nested scope.
+A fixed boolean may be written as `true`, `false`, a boolean matcher
+such as `toBeTrue()`, or a series of `!` and `Boolean` conversions on a
+literal with known truthiness. Thus `!0`, `!!1`, `Boolean(true)`,
+`!false` and `true as boolean` all mean true here. A number or a string
+alone remains a different expected value.
+
+For a fixed boolean expectation, regrade these actual expressions.
+
+- `Boolean(x)`, `!x`, `Number.isInteger`, `Number.isSafeInteger`,
+  `Number.isFinite`, `Number.isNaN`, `Array.isArray`, `Object.hasOwn`,
+  `isNaN` and `isFinite` read `smoke_only` / smoke. Recognize static
+  member keys, optional calls and `window` or `globalThis` qualification.
+  This is a shape rule. It assumes the named builtins and can also
+  weaken a conversion of a boolean owner. A bare boolean owner call
+  still keeps its grade.
+- `String(x).startsWith(...)`, `String(x).includes(...)` and a regex
+  literal's `test(...)` read smoke. A hit on an anchored plain literal
+  regex such as `/^2$/` pins the complete string and keeps its grade; a
+  miss rules out one string and reads `relational_check` / weak.
+- `<`, `<=`, `>`, `>=`, `in` and `instanceof` read
+  `relational_check` / weak. An expected true for `!=` or `!==` also
+  reads weak, including presence checks against null or undefined.
+  An expected false can pin the value, as in `(get(x) !== 2) === false`.
+  Similarly, a miss on `new Set([get(x)]).has(2)` excludes one value
+  and reads weak. A hit in a set built from a one-element array pins
+  that value and keeps its grade; a hit among several elements, as in
+  `new Set([get(x), 2]).has(2)` or `new Set([1, 2]).has(get(x))`, reads
+  weak.
+- An array literal's `some` or `every` inherits the grade of a direct,
+  synchronous expression arrow checking a projection. An exact element
+  comparison keeps its grade, except that `some` over several elements
+  can hold through another one and reads weak. `some(Boolean)` and the
+  other builtin predicates passed by name read smoke. A conditional with
+  opposite fixed boolean arms checks its condition. An equality under
+  negation, `Boolean` or this conditional keeps what the comparison says,
+  with the required outcome turned around where the wrapper negates it:
+  `!(get(x) === 2)` can discriminate 2, while `!(get(x) !== 4)` against
+  `false` only rules 4 out.
+- Follow an already projected value through `&& true`, `|| false` and
+  a comparison to another fixed boolean, accounting for polarity.
+  In particular, `(get(x) === 2) !== false` still pins 2. Stop after
+  eight nested projection steps. A second dynamic operand
+  could carry independent exact evidence and keeps the current grade.
+- A structural assertion on two singleton arrays or two single-property
+  objects with the same static key compares the elements or values.
+  Additional properties, spreads, computed keys and prototype setters
+  can change what is checked, so preserve the grade. An admitted
+  `.resolves` equality can read the argument of a direct
+  `Promise.resolve(...)`. An unknown promise helper can change its value.
+
+The `assert(<actual> === <literal>)` reader (#17786) applies the same
+test and retains its smoke grade for a projection. Other comparisons,
+including `get(x) === 2` and the non-boolean expected values in #17980,
+keep their grade. `get(x) === 4` compared with `false` also keeps it:
+whether that rules out one value or pins the old one depends on the
+changed values, which rule 24 reads when both returns are literals. The shared reader is `demote_boolean_projection` in
+`typescript/boolean_projection_guard.rs`, called by `typescript/oracle.rs`
+and `typescript/assert_strict_equality.rs`.
 
 ### Other assertion tables
 
@@ -3210,7 +3250,10 @@ Every other expression keeps the reading it had before this rule. A lossless
 projection still discriminates: `String(score(1))`, a character of it
 (`String(score(1))[0]`, `.charAt(0)`), `Number(score(1))`,
 `score(1) === 3`, `score(1) * 10`, `score(1) + 0`, `.toString()`, unary minus,
-member and index reads, and `??` / `||` fallbacks. Value-preserving wrappers
+member and index reads, and `??` / `||` fallbacks. A holding inequality is not
+one of them: `assert.strictEqual(score(1) !== 2, true)` rules out one value and
+rule 9b reads it weak (#19028), also when 2 is the old result and the test
+would catch that one edit. Value-preserving wrappers
 (`await`, parentheses, non-null `!`, `as T`, `satisfies T`, a receiver chain,
 type arguments, one-argument `Array.from` / `JSON.stringify`) are read through
 before the context is judged. When the owner appears more than once, one
@@ -4054,7 +4097,16 @@ in the owner's body, and that line is the only line the diff changes in the
 file (a second changed line, such as an earlier `return` the same edit
 removes, can be what the test read), a strong assertion whose subject is exactly one owner
 call under `.length`, `[n]`, `.at(n)` or `.includes(<literal>)` is computed
-for both literals. A `<`, `<=`, `>`, `>=` comparison compared with `true` or
+for both literals. So is an `===`, `!==`, `==` or `!=` comparison of one
+owner call with such a literal, in either order, also inside parentheses,
+`!(..)`, `Boolean(..)`, a one-element array, `Promise.resolve(..)` or a
+further comparison with `true` / `false` (#19028): for `return 10;` to
+`return 12;`, `expect(ten() === 5).toBe(false)` answers alike and does not
+witness, while `expect(ten() === 10).toBe(false)` answers differently and
+stays `exposed`. `==` / `!=` are computed only between values of one type.
+A local bound to the comparison and a returned expression that is not a
+literal keep the existing credit, so those shapes can still read `exposed`.
+A `<`, `<=`, `>`, `>=` comparison compared with `true` or
 `false` is not a strong assertion at all (rule 9b) and is not read here.
 Equal results (`role("bo").length` for `"user"` and `"mate"`,
 `tags("x")[0]` for `["a", "b"]` and `["a", "c"]`) mean the assertion reads a
