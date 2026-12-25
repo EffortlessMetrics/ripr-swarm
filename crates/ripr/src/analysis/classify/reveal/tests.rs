@@ -9706,11 +9706,11 @@ fn identically_wrapped_operands_are_judged_unwrapped() -> Result<(), String> {
             r#"assert_eq!(format!("{:?}", c.items), format!("{:#?}", make_bag(20).items));"#,
             false,
         ),
-        // An inline format argument cannot be read.
+        // #20422: an inline format argument is the local it names.
         (
             "",
             r#"assert_eq!(format!("{c:?}"), format!("{:?}", make_bag(20)));"#,
-            false,
+            true,
         ),
         // A module-qualified helper may be another function.
         (
