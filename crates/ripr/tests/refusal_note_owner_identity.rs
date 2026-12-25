@@ -155,3 +155,134 @@ fn a_spaced_or_module_qualified_owner_call_still_counts_as_the_owner() -> Result
     }
     Ok(())
 }
+
+/// The second half of #6929: the only refused assertion calls a namesake.
+/// `smoke` reaches the changed `parse` without asserting; `other` asserts on
+/// `{other_call}` inside `if false`.
+fn namesake_only_source(other_call: &str) -> String {
+    format!(
+        "pub fn parse(input: &str) -> i32 {{
+    if input.len() > 2 {{ 1 }} else {{ 0 }}
+}}
+
+pub struct Other;
+
+impl Other {{
+    pub fn parse(input: &str) -> i32 {{
+        input.len() as i32
+    }}
+}}
+
+#[cfg(test)]
+mod tests {{
+    use super::*;
+
+    #[test]
+    fn smoke() {{
+        let _ = parse(\"abcd\");
+    }}
+
+    #[test]
+    fn other() {{
+        let input = \"abcd\";
+        if false {{
+            assert_eq!({other_call}, 4);
+        }}
+    }}
+}}
+"
+    )
+}
+
+/// The observe summary and the rendered human digest for the one finding on
+/// changed line 2 of [`namesake_only_source`].
+fn namesake_only_reading(other_call: &str) -> Result<(String, String), String> {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-refusal-namesake-only-{}-{}",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let scratch = Scratch(root.clone());
+    std::fs::create_dir_all(root.join("src"))
+        .map_err(|error| format!("create source directory failed: {error}"))?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"owner-identity\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    )
+    .map_err(|error| format!("write Cargo.toml failed: {error}"))?;
+    std::fs::write(root.join("src/lib.rs"), namesake_only_source(other_call))
+        .map_err(|error| format!("write source failed: {error}"))?;
+    std::fs::write(root.join("diff.patch"), DIFF)
+        .map_err(|error| format!("write diff failed: {error}"))?;
+    let output = check_workspace(CheckInput {
+        root: root.clone(),
+        base: None,
+        diff_file: Some(root.join("diff.patch")),
+        mode: Mode::Ready,
+        format: OutputFormat::Human,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    let finding = output
+        .findings
+        .iter()
+        .find(|finding| finding.probe.location.line == 2)
+        .ok_or("premise: a finding on changed line 2")?;
+    if finding.class == ExposureClass::Exposed {
+        return Err("premise: the gap stays open, got exposed".to_string());
+    }
+    if !finding
+        .related_tests
+        .iter()
+        .any(|related| related.name == "other")
+    {
+        return Err("premise: `other` is a related test".to_string());
+    }
+    let observe = finding.ripr.reveal.observe.summary.clone();
+    let text = render_check(&output, &OutputFormat::Human)?;
+    drop(scratch);
+    Ok((observe, text))
+}
+
+const UNESTABLISHED: &str = "rust_assertion_context_unestablished";
+
+#[test]
+fn a_namesake_only_refusal_supplies_neither_the_reason_nor_the_note() -> Result<(), String> {
+    for call in ["Other::parse(input)", "helper.parse(input)"] {
+        let (observe, text) = namesake_only_reading(call)?;
+        assert!(!observe.contains(UNESTABLISHED), "{call}: {observe}");
+        assert!(
+            !text.contains("could not establish that the assertion runs"),
+            "{call}: {text}"
+        );
+        assert!(
+            !text
+                .lines()
+                .any(|line| line.trim_start().starts_with("Not credited:")),
+            "{call}: {text}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_conditional_owner_call_still_supplies_the_refused_context() -> Result<(), String> {
+    // Discriminating control: the same test calling the free `parse` keeps
+    // the refused-context reading and its note.
+    for call in [
+        "parse(input)",
+        "self::parse(input)",
+        "Other::parse(input) + parse(input)",
+    ] {
+        let (observe, text) = namesake_only_reading(call)?;
+        assert!(observe.contains(UNESTABLISHED), "{call}: {observe}");
+        assert!(
+            text.lines()
+                .any(|line| line.trim_start().starts_with("Not credited:")
+                    && line.contains(" in other ")),
+            "{call}: {text}"
+        );
+    }
+    Ok(())
+}
