@@ -40,12 +40,6 @@ const CHANGED: Factor = Factor {
 
 /// The classes of the value findings (`return_value` and `error_path`).
 fn value_classes(factor: &Factor, body: &str) -> Result<Vec<ExposureClass>, String> {
-    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-    let repo = TempRepo(std::env::temp_dir().join(format!(
-        "ripr-match-arm-value-{}-{}",
-        std::process::id(),
-        SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    )));
     let head = format!(
         "/// A unit's factor.\npub fn factor(unit: {}) -> {} {{\n    match unit {{\n",
         factor.ty, factor.ret
@@ -61,15 +55,32 @@ fn value_classes(factor: &Factor, body: &str) -> Result<Vec<ExposureClass>, Stri
     }
     lib.push_str("    }\n}\n");
     hunk.push_str("     }\n }\n");
+    lib.push_str(&tests_module(body));
+    classes_of(&lib, &hunk)
+}
+
+/// A test module whose one test runs `body`.
+fn tests_module(body: &str) -> String {
+    format!(
+        "\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn factors() {{\n        {body}\n    }}\n}}\n"
+    )
+}
+
+/// The value findings' classes for the crate `lib` under a one-hunk diff that
+/// starts at its first line.
+fn classes_of(lib: &str, hunk: &str) -> Result<Vec<ExposureClass>, String> {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let repo = TempRepo(std::env::temp_dir().join(format!(
+        "ripr-match-arm-value-{}-{}",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    )));
     let side = |other: char| hunk.lines().filter(|line| !line.starts_with(other)).count();
     let patch = format!(
         "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{} +1,{} @@\n{hunk}",
         side('+'),
         side('-')
     );
-    lib.push_str(&format!(
-        "\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn factors() {{\n        {body}\n    }}\n}}\n"
-    ));
     let write = |path: &str, text: &str| {
         let path = repo.0.join(path);
         std::fs::create_dir_all(path.parent().unwrap_or(&repo.0))
@@ -80,7 +91,7 @@ fn value_classes(factor: &Factor, body: &str) -> Result<Vec<ExposureClass>, Stri
         "Cargo.toml",
         "[package]\nname = \"arm-value\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
     )?;
-    write("src/lib.rs", &lib)?;
+    write("src/lib.rs", lib)?;
     write("diff.patch", &patch)?;
     let output = check_workspace(CheckInput {
         root: repo.0.clone(),
@@ -313,6 +324,59 @@ fn a_value_the_whole_old_function_returned_is_not_noticed() -> Result<(), String
     )
 }
 
+/// The diff writes the function's signature, so the lines it removes there may
+/// be another function's, and the function may have stood elsewhere.
+#[test]
+fn a_function_the_diff_adds_or_moves_is_not_read() -> Result<(), String> {
+    let test = tests_module("assert_eq!(factor(\"m\"), Some(2));");
+    for (name, hunk) in [
+        (
+            "two functions swapped",
+            "-pub fn factor(unit: &str) -> Option<u64> {
++pub fn cost(unit: &str) -> Option<u64> {
+     match unit {
+-        \"m\" => Some(2),
++        \"m\" => Some(9),
+         _ => None,
+     }
+ }
+-pub fn cost(unit: &str) -> Option<u64> {
++pub fn factor(unit: &str) -> Option<u64> {
+     match unit {
+-        \"m\" => Some(9),
++        \"m\" => Some(2),
+         _ => None,
+     }
+ }
+",
+        ),
+        (
+            "moved here from another file",
+            "-pub use table::*;
++pub fn factor(unit: &str) -> Option<u64> {
++    match unit {
++        \"m\" => Some(2),
++        _ => None,
++    }
++}
+",
+        ),
+    ] {
+        let mut lib: String = hunk
+            .lines()
+            .filter(|line| !line.starts_with('-'))
+            .map(|line| format!("{}\n", &line[1..]))
+            .collect();
+        lib.push_str(&test);
+        let classes = classes_of(&lib, hunk)?;
+        assert!(
+            !classes.is_empty() && classes.iter().all(|class| *class != ExposureClass::Exposed),
+            "{name}: {classes:?}"
+        );
+    }
+    Ok(())
+}
+
 /// `into()` may make equal values of two texts, and `<<` drops the bits past
 /// the type's width.
 #[test]
@@ -373,6 +437,11 @@ fn a_rebound_std_name_is_not_read() -> Result<(), String> {
         "import of the std variant",
         &ADDED,
         &nested("use std::option::Option::{None, Some};"),
+    )?;
+    assert_not_noticed(
+        "import of another name beside std's",
+        &ADDED,
+        &nested("use {causes::None, std::fmt::Result}; mod causes { crate::declare!(None); }"),
     )?;
     assert_noticed("method", &ADDED, &nested("fn format() {}"))
 }

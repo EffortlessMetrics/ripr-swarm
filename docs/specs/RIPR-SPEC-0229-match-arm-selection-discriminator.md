@@ -1118,11 +1118,13 @@ with only the finding's line put back (the line it replaced, or no line). The
 value reads `exposed` when an exact `assert_eq!` on that call takes the changed
 arm, expects the new result, and the old result is known to differ.
 
-When the diff changes other lines of the function too, the function as it was
-before the whole diff must also be in the closed form and be known to return
-something else for that input. With two arms swapped, putting one line back
-drops an arm that was there all along. A function the diff adds has no such
-version.
+The function as it was before the whole diff must also be in the closed form
+and be known to return something else for that input. With two arms swapped,
+putting one line back drops an arm that was there all along. ripr reads that
+old function from the diff, so the line that names the function must be one the
+diff keeps, and the diff must not remove a `cfg` or `mod` line of the file.
+Otherwise the removed lines may be another function's, and an added function may
+have stood elsewhere. A function the diff adds or moves gives no answer.
 
 Closed form. Outside it the value keeps its ordinary reading:
 
@@ -1141,8 +1143,8 @@ Closed form. Outside it the value keeps its ordinary reading:
 - The old value may be unread inside a different variant (`Err(format!(..))`
   against `Ok(2)`), unless evaluating it may leave the function.
 - No indexed file spells a function, constant or `use .. as` with the name
-  `Some`, `None`, `Ok` or `Err`, imports one of them on a path without `Option`
-  or `Result`, or spells a `macro_rules!` or `use .. as` with the name `format`.
+  `Some`, `None`, `Ok` or `Err`, imports one of them with any other name than those
+  on std's path to it, or spells a `macro_rules!` or `use .. as` with the name `format`.
 - The call names the function directly and reaches it under the RIPR-SPEC-0197
   free-call rule, and the assertion surely runs.
 - No readable assertion of the function in the same test fails with the new

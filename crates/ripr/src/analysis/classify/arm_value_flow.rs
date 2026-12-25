@@ -131,10 +131,10 @@ pub(in crate::analysis) fn evaluate_arm_value_flow(
     let declared = declared_return_type(&owner.body)?;
     let reader = Reader::returning(&declared);
     let new = reader.match_body(&owner.body)?;
-    let mut olds = vec![reader.match_body(&base)?];
-    if let Some(before) = before_the_diff(owner, changed)? {
-        olds.push(reader.match_body(&before)?);
-    }
+    let olds = [
+        reader.match_body(&base)?,
+        reader.match_body(&before_the_diff(owner, changed)?)?,
+    ];
     if olds.iter().any(|old| {
         (new.position, new.parameters, &new.scrutinee)
             != (old.position, old.parameters, &old.scrutinee)
@@ -177,7 +177,7 @@ pub(in crate::analysis) fn evaluate_arm_value_flow(
 /// Whether the workspace gives a std variant's name, or `format!`, another
 /// meaning: `fn Some(..)`, `const None: ..`, `use wrap as Ok`,
 /// `macro_rules! format`, or a `use` of a variant's name from anywhere but
-/// `Option` and `Result`.
+/// std's `Option` and `Result`.
 fn std_names_are_rebound(index: &RustIndex) -> bool {
     index.files().values().any(|facts| {
         let masked = mask_comments_and_strings(&facts.source);
@@ -201,21 +201,36 @@ fn std_names_are_rebound(index: &RustIndex) -> bool {
     })
 }
 
-/// Whether the text before a `;` ends in a `use` that names a variant and
-/// neither `Option` nor `Result`: `use shadow::None`. The item behind it may
+/// Whether the text before a `;` ends in a `use` that names a variant beside
+/// anything but std's path to it: `use shadow::None`. The item behind it may
 /// come from a macro or from a file ripr does not index.
 fn imports_another_variant(statement: &str) -> bool {
     statement.match_indices("use").any(|(at, keyword)| {
         let tree = &statement[at + keyword.len()..];
-        let names = |wanted: &[&str]| {
-            tree.split(|character: char| !is_word(character))
-                .any(|word| wanted.contains(&word))
-        };
+        let mut words = tree
+            .split(|character: char| !is_word(character))
+            .filter(|word| !word.is_empty());
         !statement[..at].ends_with(is_word)
-            && tree.starts_with(char::is_whitespace)
-            && !tree.contains(['(', '='])
-            && names(&["Some", "None", "Ok", "Err"])
-            && !names(&["Option", "Result"])
+            && !tree.contains(['(', '=', '<'])
+            && words
+                .clone()
+                .any(|word| matches!(word, "Some" | "None" | "Ok" | "Err"))
+            && !words.all(|word| {
+                matches!(
+                    word,
+                    "std"
+                        | "core"
+                        | "option"
+                        | "result"
+                        | "Option"
+                        | "Result"
+                        | "self"
+                        | "Some"
+                        | "None"
+                        | "Ok"
+                        | "Err"
+                )
+            })
     })
 }
 
@@ -223,22 +238,36 @@ fn is_word(character: char) -> bool {
     character.is_alphanumeric() || character == '_'
 }
 
-/// The owner's text before the whole diff. The inner `None` is a function the
-/// diff adds. No answer for one whose old lines are not all in reach here.
-fn before_the_diff(owner: &FunctionSummary, changed: &ChangedFile) -> Option<Option<String>> {
-    let span = owner.start_line..=owner.end_line;
+/// The owner's text before the whole diff, from its signature on. The line
+/// that names the function must be one the diff keeps: the old lines after it
+/// are then this function's, and the caller refuses text that is not one whole
+/// function. When the diff writes the signature too, the lines it removes here
+/// may be another function's, and this function may have stood elsewhere. A
+/// removed `cfg` or `mod` line may have made another function the one compiled
+/// or named.
+fn before_the_diff(owner: &FunctionSummary, changed: &ChangedFile) -> Option<String> {
+    let renames_scope = changed.removed_lines.iter().any(|removed| {
+        mask_comments_and_strings(&removed.text)
+            .split(|character: char| !is_word(character))
+            .any(|word| matches!(word, "cfg" | "cfg_attr" | "cfg_if" | "mod"))
+    });
+    let signature = format!("fn {}", owner.name);
+    let named = owner.start_line
+        + mask_comments_and_strings(&owner.body)
+            .lines()
+            .position(|line| {
+                line.split_once(&signature)
+                    .is_some_and(|(_, after)| !after.starts_with(is_word))
+            })?;
     let added: BTreeSet<usize> = changed
         .added_lines
         .iter()
         .map(|added| added.new_side_line)
-        .filter(|line| span.contains(line))
+        .filter(|line| (owner.start_line..=owner.end_line).contains(line))
         .collect();
-    let is_added = |line: usize| added.contains(&line);
-    let (starts_new, ends_new) = (is_added(owner.start_line), is_added(owner.end_line));
-    // A line removed at the edge of an unchanged first or last line stood
-    // outside the function.
-    let first = owner.start_line + usize::from(!starts_new);
-    let last = owner.end_line + usize::from(ends_new);
+    if renames_scope || added.contains(&named) {
+        return None;
+    }
     let removed_at = |line: usize| {
         changed
             .removed_lines
@@ -246,28 +275,23 @@ fn before_the_diff(owner: &FunctionSummary, changed: &ChangedFile) -> Option<Opt
             .filter(move |removed| removed.new_side_line == line)
             .map(|removed| removed.text.as_str())
     };
-    if starts_new && (first..=last).all(|line| removed_at(line).next().is_none()) {
-        let signature = format!("fn {}", owner.name);
-        let moved = changed
-            .removed_lines
-            .iter()
-            .any(|removed| removed.text.contains(&signature));
-        let whole = owner.body.lines().next()?.contains(&signature);
-        return (whole && !moved).then_some(None);
-    }
     let mut lines = Vec::new();
     for (line, text) in (owner.start_line..).zip(owner.body.lines()) {
-        if line >= first {
+        if line < named {
+            continue;
+        }
+        // Lines removed just above the signature stood outside the function.
+        if line > named {
             lines.extend(removed_at(line));
         }
-        if !is_added(line) {
+        if !added.contains(&line) {
             lines.push(text);
         }
     }
-    if ends_new {
-        lines.extend(removed_at(last));
+    if added.contains(&owner.end_line) {
+        lines.extend(removed_at(owner.end_line + 1));
     }
-    Some(Some(lines.join("\n")))
+    Some(lines.join("\n"))
 }
 
 /// The owner's text with only the finding's line as it was: the line it
