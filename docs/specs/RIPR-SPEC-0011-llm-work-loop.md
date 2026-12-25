@@ -54,7 +54,8 @@ spelling, while any genuinely different directory is refused with exit 2 and
 silently ignored (#10542). Lexical equivalence is not trusted when a `..`
 follows a symlink: the filesystem resolves `..` after the symlink target, so
 such a spelling is refused even when lexical cleaning would make it match
-(#10624 review).
+(#10624 review). With a relative `--root`, status also accepts the absolute
+path to that root's default workflow directory, even before it exists (#16354).
 
 General inventory continuation and missing-artifact commands bind the selected
 root from its native filesystem spelling. UTF-8 Unix directory names containing
@@ -130,9 +131,9 @@ Receipt provenance records:
 
 - `ripr_version`;
 - `repo_root`;
-- `config_fingerprint` when `ripr.toml` exists and can be read without running
-  analysis; a present but unreadable `ripr.toml` (including a dangling
-  symlink) is an error, not a missing fingerprint;
+- `config_fingerprint` over the original UTF-8 bytes of the root `ripr.toml`,
+  or `null` if absent. The file must be regular, readable and at most 2 MiB.
+  A dangling link, a named pipe or an oversized file prevents issuance (#19238).
 - `command_template_version`;
 - `generated_at`;
 - before, after, and verify artifact paths plus SHA-256 hashes;
@@ -541,6 +542,11 @@ interprets it through the receipt owner (`output::agent_receipt`):
   be reconstructed, and the warning names the new-attempt command for the seam
   in case its gap is still open.
 
+When an advisory receipt reports unchanged movement after a focused test edit,
+the human after-phase summary uses the restart admitted for that attempt by
+status. It tells the caller to set aside the uncommitted test edit, start the
+same gap again, and restore and strengthen the test in the fresh attempt.
+
 One `agent status` call takes at most one successful worktree observation per
 (root, whole edit-cage policy) and reuses it for every finished attempt it
 reevaluates, so equal-policy attempts do not each rescan the worktree (#9823).
@@ -829,6 +835,27 @@ leaves the change open (and keeps the outside counts), and one that check reads
 as noticed ends on the nothing-to-do outcome with the gripped spots named
 directly and, as in the shortcut, no spot outside the change listed.
 
+## Amendment (#17045): a scoped repair start examines only the changed files
+
+When the diff changes Rust production lines, a bare `ripr repair` classifies
+only the seams in the files the diff touches, plus every seam in each file that
+holds a reader of a changed constant (whole files, so same-file sibling rules
+see everything they read). Discovery and indexing still walk the whole Rust
+corpus and count every seam, so the seam-limit refusal and the total are those
+of the whole-repository walk; only evidence and classification, the dominant
+cost on large repositories, follow the diff. Spots in other files are not classified; the
+refusal says so ("N other spots outside your changed lines, in files your change does not
+touch, were not examined (`ripr pilot` explores the whole repository)") instead of counting them as
+repairable, blocked or already noticed. Spots outside the changed lines but
+inside a changed file are still classified and counted as before. Each seam's
+evidence is independent of the others, so the verdict and start for changed
+seams are unchanged. An explicit `ripr repair <seam-id>`, the agent gate state
+and the selector keep the whole-repository inventory, and so does a diff with
+no Rust production change or a scoped discovery that fails for a reason other
+than cancellation or expiry. A cancelled or expired run stops with its error
+instead of starting a second, whole-repository pass. The headline reads
+"ripr found N spots" (the whole-repository total), not "looked at".
+
 ## Amendment (#15926): check's open gaps lead, and no-path reads as no-path
 
 Among the rows about the change, the spots `ripr check` itself leaves open
@@ -994,6 +1021,14 @@ retained record: `not_recorded` when the caller reported no run,
 `caller_reported` with the counts and next step when the finish retained one.
 It is absent for session transactions and for attempts without an issued
 receipt. It never changes the document's `status`; ripr ran nothing either way.
+
+## Aggregate status for gap-bound repairs (#10984)
+
+The human and JSON reports can ignore missing legacy workflow artifacts when
+the inventory contains at least one attempt and every attempt is a current,
+finished, non-legacy gap repair with its own retained receipt showing closure.
+If one member is stale, the missing artifacts count toward `incomplete` in
+either inventory order. The receipt's test-run disclosure remains independent.
 
 ## Amendment (#14146): the aggregate test-run reading names its attempt
 
@@ -1430,6 +1465,7 @@ is not decided here.
 - `crates/ripr/src/app/focused_run.rs::tests::a_retained_record_reads_back_only_for_its_own_attempt_and_kind` (#14079)
 - `crates/ripr/src/cli/commands/agent.rs::repair_summary_tests::repair_summary_reports_a_recorded_caller_run_instead_of_none_recorded` (#14079)
 - `crates/ripr/src/app/agent_status/test_run.rs::tests::a_reported_run_is_read_back_with_its_counts_and_a_failure_is_named` (#14079)
+- `crates/ripr/src/app/agent_status.rs::tests::finished_gap_attempt_is_not_incomplete_for_absent_legacy_artifacts` (#10984)
 - `crates/ripr/src/app/agent_status.rs::tests::aggregate_test_run_names_each_attempt_and_never_hides_a_reported_failure` (#14146)
 - `crates/ripr/tests/proposal_only_repair_start.rs::integration_proposal_only_seam_starts_with_the_proposed_file_as_its_cage` (#13203)
 - `crates/ripr/tests/proposal_only_repair_start.rs::inline_proposal_only_seam_starts_confined_to_its_governed_module` (#13203)
@@ -1588,11 +1624,11 @@ is not decided here.
 - `crates/ripr/src/cli/agent.rs::tests::agent_review_summary_requires_values_and_rejects_unknown_arguments`
 - `crates/ripr/src/cli/commands.rs::tests::agent_review_summary_rejects_missing_root_before_reading_artifacts`
 - `crates/ripr/tests/cli_smoke.rs::agent_receipt_writes_one_seam_handoff_json`
+- `crates/ripr/tests/cli_smoke/implicit_inputs.rs::agent_receipt_fingerprints_only_readable_regular_config`
 - `crates/ripr/tests/cli_smoke.rs::agent_start_writes_source_edit_free_workflow_packet`
 - `crates/ripr/tests/cli_smoke.rs::agent_start_unknown_seam_id_exits_3_while_other_failures_exit_2`
 - `crates/ripr/tests/cli_smoke.rs::agent_start_config_hidden_known_seam_is_a_policy_refusal`
 - `crates/ripr/tests/cli_smoke.rs::agent_packet_rejects_configured_off_seam`
-- `crates/ripr/src/lsp/tests.rs::agent_loop_command_payloads_stay_workspace_relative_for_platform_roots`
 - `xtask/src/reports/operator.rs::tests::operator_cockpit_matches_editor_agent_loop_fixture`
 - `crates/ripr/tests/task_first_facade.rs::repair_json_prints_the_packet_with_the_attempt_id` (#11584)
 - `crates/ripr/tests/task_first_facade.rs::continue_json_prints_its_after_phase_document` (#11584)

@@ -1,5 +1,6 @@
 use crate::app::agent_brief::AgentBriefResolvedWorkingSet;
 use crate::output::gap_decision_ledger::GapRecord;
+use ripr_contract::analysis::language_outcome::LanguageCompletenessRow;
 use std::path::Path;
 
 use super::{display_paths, normalize_path_text};
@@ -17,6 +18,7 @@ pub(crate) struct ReviewCommentsAnalysisScope {
     pub(crate) run_status: &'static str,
     pub(crate) basis: &'static str,
     pub(crate) changed_files: Vec<String>,
+    pub(crate) excluded_languages: Vec<LanguageCompletenessRow>,
     pub(crate) changed_lines: usize,
     pub(crate) changed_owner_functions: usize,
     pub(crate) changed_production_files: Vec<String>,
@@ -32,6 +34,9 @@ pub(crate) struct ReviewCommentsAnalysisScope {
     /// Scoped seams skipped because changed-line seams filled every
     /// review slot; zero when the whole scope was classified.
     pub(crate) unevaluated_seams: usize,
+    /// Related-test and same-file seams left unevaluated when the review
+    /// budget stopped the second stage (#12940); zero when it finished.
+    pub(crate) budget_stopped_seams: usize,
     /// Changed source files named by the diff that are not on disk (#4586).
     pub(crate) absent_changed_files: Vec<String>,
     pub(crate) downstream_consumable: bool,
@@ -49,6 +54,7 @@ impl ReviewCommentsAnalysisScope {
             run_status: "limited_diff_scope",
             basis: "changed_production_files_plus_immediate_callers",
             changed_files: display_paths(&working_set.files),
+            excluded_languages: Vec::new(),
             changed_lines: working_set.changed_lines.len(),
             changed_owner_functions: working_set.changed_owners.len(),
             changed_production_files: display_paths(&inventory.changed_production_files),
@@ -60,6 +66,7 @@ impl ReviewCommentsAnalysisScope {
             production_files_considered: inventory.scoped_production_files.len(),
             classified_seams_considered: inventory.classified_seams_considered,
             unevaluated_seams: inventory.unevaluated_seams,
+            budget_stopped_seams: 0,
             absent_changed_files: display_paths(&inventory.absent_changed_files),
             downstream_consumable: true,
             limitation: "review_comments_diff_scope_only",
@@ -77,6 +84,7 @@ impl ReviewCommentsAnalysisScope {
             run_status: "scoped",
             basis: working_set.source.as_str(),
             changed_files: display_paths(&working_set.files),
+            excluded_languages: Vec::new(),
             changed_lines: working_set.changed_lines.len(),
             changed_owner_functions: working_set.changed_owners.len(),
             changed_production_files: Vec::new(),
@@ -88,6 +96,7 @@ impl ReviewCommentsAnalysisScope {
             production_files_considered: working_set.files.len(),
             classified_seams_considered,
             unevaluated_seams: 0,
+            budget_stopped_seams: 0,
             absent_changed_files: Vec::new(),
             downstream_consumable: true,
             limitation: "review_comments_working_set_scope_only",
@@ -124,6 +133,7 @@ impl ReviewCommentsAnalysisScope {
             run_status: "artifact_scope",
             basis: "supplied_gap_decision_ledger",
             changed_files: anchor_files.clone(),
+            excluded_languages: Vec::new(),
             changed_lines: anchored_lines,
             changed_owner_functions: 0,
             changed_production_files: anchor_files.clone(),
@@ -135,6 +145,7 @@ impl ReviewCommentsAnalysisScope {
             production_files_considered: anchor_files.len(),
             classified_seams_considered: records.len(),
             unevaluated_seams: 0,
+            budget_stopped_seams: 0,
             absent_changed_files: Vec::new(),
             downstream_consumable: true,
             limitation: "review_comments_gap_ledger_artifact_scope_only",

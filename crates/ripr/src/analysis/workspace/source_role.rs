@@ -121,6 +121,9 @@ pub(crate) struct SourceRoleContext {
     /// compiles them wherever they sit, so a changed one seeds probes even
     /// outside a `src` layout.
     pub(crate) declared_production_sources: BTreeSet<PathBuf>,
+    /// Anchored library roots beside their manifests and the requested files
+    /// each package owns. Kept deferred for manifest-only consumers.
+    pub(crate) manifest_side_files: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
     /// Relative paths the owning package's complete module-tree walk does
     /// not reach (#4435): no `mod`, `#[path]` or `include!` from any Cargo
     /// target root names them, so rustc never compiles them. They seed no

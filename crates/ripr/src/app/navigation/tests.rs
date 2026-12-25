@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 use super::super::task_first::RefusalKind;
 use super::*;
 use std::path::PathBuf;
@@ -449,15 +450,124 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
     // A TypeScript/JavaScript preview finding names its packet state, not
     // a Rust seam it can never have.
     let preview = RepairRouteRefusal::PreviewPacketNotComplete {
+        missed_input: false,
         language: "TypeScript".to_string(),
         reason: "its repair packet is not complete".to_string(),
+        production_side_limit: false,
+        exposure_not_established: false,
+        inspect_first: false,
     }
     .advisory(gate);
     assert!(
         preview.starts_with("no repair start offered: ripr has no complete repair packet")
             && preview.contains("TypeScript finding")
+            && preview.contains("Next step above")
             && !preview.contains("no seam"),
         "preview refusal must name the packet, not a seam: {preview}"
+    );
+    // #17693: a production-side TypeScript limit is not cleared by a test, so
+    // the line must not send the reader to add one.
+    let production = RepairRouteRefusal::PreviewPacketNotComplete {
+        missed_input: false,
+        language: "TypeScript".to_string(),
+        reason: "static limit `dynamic_dispatch`".to_string(),
+        production_side_limit: true,
+        exposure_not_established: false,
+        inspect_first: false,
+    }
+    .advisory(gate);
+    assert!(
+        production.contains("a test change cannot clear that limit")
+            && !production.contains("add or strengthen the test"),
+        "production-side limit must not ask for a test: {production}"
+    );
+    // #19440: when the finding reads `static_unknown`, the Next step asks for
+    // a hand check, so the line must not ask for a new or stronger assertion.
+    let unknown = RepairRouteRefusal::PreviewPacketNotComplete {
+        missed_input: false,
+        language: "TypeScript".to_string(),
+        reason: "its repair packet is not complete".to_string(),
+        production_side_limit: false,
+        exposure_not_established: true,
+        inspect_first: false,
+    }
+    .advisory(gate);
+    assert_eq!(
+        unknown,
+        "no repair start offered: ripr has no complete repair packet for this TypeScript \
+         finding (its repair packet is not complete); whether a test notices this change is \
+         not established, so check it by hand as the Next step above says before adding or \
+         strengthening a test, then rerun `ripr check`"
+    );
+    // A named missing input is the more specific recovery, so it wins.
+    let unknown_missed_input = RepairRouteRefusal::PreviewPacketNotComplete {
+        missed_input: true,
+        language: "TypeScript".to_string(),
+        reason: "its repair packet is not complete".to_string(),
+        production_side_limit: false,
+        exposure_not_established: true,
+        inspect_first: false,
+    }
+    .advisory(gate);
+    assert!(
+        unknown_missed_input.contains("add the missing input described in the Next step above"),
+        "{unknown_missed_input}"
+    );
+    // Control: the same refusal for an established gap keeps the test advice.
+    assert!(
+        preview.contains("add or strengthen the test by hand as the Next step above says"),
+        "an established gap keeps the test advice: {preview}"
+    );
+    // A production-side limit wins over the unknown class: no test clears it.
+    let production_unknown = RepairRouteRefusal::PreviewPacketNotComplete {
+        missed_input: false,
+        language: "TypeScript".to_string(),
+        reason: "static limit `dynamic_dispatch`".to_string(),
+        production_side_limit: true,
+        exposure_not_established: true,
+        inspect_first: false,
+    }
+    .advisory(gate);
+    assert_eq!(production_unknown, production);
+    // #18347: when the finding's Next step asks for inspection of existing
+    // test calls first and a new test only when none observes the change, the
+    // tail must not summarise it as "add or strengthen the test".
+    let inspect_first = RepairRouteRefusal::PreviewPacketNotComplete {
+        missed_input: false,
+        language: "TypeScript".to_string(),
+        reason:
+            "no trusted related test or observer is available for a bounded TypeScript repair route"
+                .to_string(),
+        production_side_limit: false,
+        exposure_not_established: false,
+        inspect_first: true,
+    }
+    .advisory(gate);
+    assert!(
+        inspect_first.contains("inspect existing test calls as the Next step above says")
+            && inspect_first.contains("add a test only if none observes this change")
+            && !inspect_first.contains("add or strengthen the test"),
+        "no-path tail must name inspection first, not a test edit: {inspect_first}"
+    );
+    // A Python preview finding with no canonical gap names its packet state
+    // and points at Safe next action (what Python check prints), not Next step
+    // or "no gap ID" (#17046).
+    let py_preview = RepairRouteRefusal::PreviewPacketNotComplete {
+        missed_input: false,
+        language: "Python".to_string(),
+        reason: "analysis limit: code generated at run time".to_string(),
+        production_side_limit: false,
+        exposure_not_established: false,
+        inspect_first: false,
+    }
+    .advisory(gate);
+    assert!(
+        py_preview.starts_with("no repair start offered: ripr has no complete repair packet")
+            && py_preview.contains("Python finding")
+            && py_preview.contains("Safe next action above")
+            && !py_preview.contains("Next step")
+            && !py_preview.contains("no gap ID"),
+        "Python preview refusal must name the packet and Safe next action: {py_preview}"
     );
     // #9244: a finding with no canonical gap would get the same refusal
     // from the full gate, so the advisory names its own recovery.
@@ -585,14 +695,14 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
     // would repeat the refusal; the advisory names the language, file
     // and manual route instead of routing back to it.
     let terminal = RepairRouteRefusal::NoSeamInventory {
-        language: "Python".to_string(),
-        file: "pricing/core.py".to_string(),
+        language: "Perl".to_string(),
+        file: "lib/Pricing.pm".to_string(),
     }
     .advisory(gate);
     assert!(
         terminal.starts_with("no repair start offered: ")
             && terminal.contains("covers Rust files only")
-            && terminal.contains("Python finding in `pricing/core.py`")
+            && terminal.contains("Perl finding in `lib/Pricing.pm`")
             && terminal.contains("manual route")
             && terminal.contains("no spot to start a repair from")
             && terminal.contains("add the missing check to that test")
@@ -600,6 +710,41 @@ fn repair_route_refusal_advisory_names_state_and_recovery() {
             && !terminal.contains("discriminator")
             && !terminal.contains("ripr repair probe:one"),
         "terminal reason must name language, file and manual route: {terminal}"
+    );
+    // #17401: TypeScript, JavaScript and Python start from a gap, so the check screen
+    // never tells them the Rust-only spot list is why there is no start. A
+    // patch-only run that would otherwise start gets `PatchNeedsBase` (#17363).
+    for language in ["Python", "TypeScript", "JavaScript"] {
+        let preview = RepairRouteRefusal::NoSeamInventory {
+            language: language.to_string(),
+            file: "pricing/core.py".to_string(),
+        }
+        .advisory(gate);
+        assert!(
+            preview.starts_with("no repair start offered: ")
+                && !preview.contains("Rust")
+                && !preview.contains("terminal state")
+                && preview.contains(&format!(
+                    "no startable repair packet for this {language} finding"
+                ))
+                && preview.contains("add the missing check by hand"),
+            "{language} reason must not claim a Rust-only route: {preview}"
+        );
+    }
+    // #17363: a patch-only Python/TypeScript run names the missing base,
+    // not the Rust-only seam inventory, and routes to the Git-selected check.
+    let patch = RepairRouteRefusal::PatchNeedsBase {
+        language: "Python".to_string(),
+    }
+    .advisory(gate);
+    assert!(
+        patch.starts_with("no repair start offered: ")
+            && patch.contains("read a patch (`--diff`) without a base")
+            && patch.contains("this Python finding")
+            && patch.contains("rerun `ripr check --base <base>` without `--diff`")
+            && !patch.contains("covers Rust files only")
+            && !patch.contains("ripr repair probe:one"),
+        "patch-only refusal must name the missing base and its recovery: {patch}"
     );
     let budget = RepairRouteRefusal::SeamLimit.advisory(gate);
     assert!(
@@ -753,4 +898,84 @@ fn worktree_flag_alone_misattributes_a_dirty_default_run() {
         CheckDiffProvenance::from_effective_source(true, false),
         CheckDiffProvenance::Worktree
     );
+}
+
+#[test]
+fn unreadable_premise_on_unborn_head_names_commit_first_not_a_rerun() -> Result<(), String> {
+    use crate::testing::fixture_git::fixture_git_ok as run_git;
+    // #16959: pilot's "rerun `ripr check`" refuses on an unborn HEAD (circular).
+    // A repair start needs a committed base, so the refusal says to commit once
+    // first; the first-commit `ripr check` it names cannot start one, so
+    // it is not offered as the way to a repair start.
+    let root = std::env::temp_dir().join(format!("ripr-16959-unborn-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    run_git(&root, &["init", "-q"])?;
+    let fallback = || RepairRouteRefusal::SeamRouteUnavailable {
+        reason: "could not validate the prerequisites for the repair start",
+    };
+    let advisory = RepairRouteRefusal::unreadable_premise(&root, fallback()).advisory("");
+    let check = crate::domain::unborn_first_commit_check_command(&shell_arg(&bound_root(
+        &root.to_string_lossy(),
+    )));
+    assert!(
+        advisory.contains("a repair start needs a committed base; commit once first"),
+        "{advisory}"
+    );
+    assert!(
+        advisory.contains(&format!("`{check}` analyzes your `git add`-ed files")),
+        "{advisory}"
+    );
+    assert!(!advisory.contains("rerun `ripr check`"), "{advisory}");
+    // A repository with a commit keeps the fallback advisory.
+    run_git(&root, &["config", "user.name", "RIPR Test"])?;
+    run_git(&root, &["config", "user.email", "ripr@example.invalid"])?;
+    run_git(
+        &root,
+        &["commit", "--no-gpg-sign", "-q", "--allow-empty", "-m", "x"],
+    )?;
+    let committed = RepairRouteRefusal::unreadable_premise(&root, fallback()).advisory("");
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(committed.contains("rerun `ripr check`"), "{committed}");
+    Ok(())
+}
+
+/// #17728: outside any Git repository the refusal names the missing
+/// repository. "Rerun `ripr check`" cannot help there, and the two fallback
+/// refusals keep that advice for a repository whose premise is unreadable.
+#[test]
+fn no_git_repository_refusal_names_the_repository_not_a_rerun() {
+    let advisory = RepairRouteRefusal::NoGitRepository.advisory("");
+    assert!(
+        advisory.starts_with(
+            "no repair start offered: this root is not inside a Git repository, and a repair \
+             start needs a committed base"
+        ),
+        "{advisory}"
+    );
+    // Committing the already-changed project leaves nothing to check, so the
+    // route puts the commit before the change.
+    assert!(
+        advisory.contains(
+            "commit the project without the change first (`git init`, then commit), make the \
+             change, then run `ripr check` there without `--diff`"
+        ),
+        "{advisory}"
+    );
+    assert!(!advisory.contains("rerun `ripr check`"), "{advisory}");
+    for fallback in [
+        RepairRouteRefusal::SeamRouteUnavailable {
+            reason: "could not validate the prerequisites for the repair start",
+        },
+        RepairRouteRefusal::GapRouteUnavailable {
+            reason: "could not validate the prerequisites for the repair start",
+        },
+    ] {
+        let advisory = fallback.advisory("");
+        assert!(advisory.contains("rerun `ripr check`"), "{advisory}");
+        assert!(
+            !advisory.contains("not inside a Git repository"),
+            "{advisory}"
+        );
+    }
 }

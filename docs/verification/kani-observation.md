@@ -161,6 +161,10 @@ complete bounded execution programme or close #14472 on that basis.
 
 ## Maintenance and validation
 
+On native Windows, run `cargo xtask precommit` from the repository root. It
+checks formatting in bounded rustfmt batches before running other gates. On
+Unix, `cargo fmt --check` runs the formatting check alone.
+
 Use the repository-pinned toolchain. First exercise the new pure observation
 controls, the unchanged parser/native-fixture controls and the actual synthetic
 process tests:
@@ -169,7 +173,6 @@ process tests:
 cargo test --locked -p xtask --bin xtask kani_lane::
 cargo test --locked -p xtask --test kani_lane_process --test kani_machine_report
 cargo clippy --locked -p xtask --bin xtask -- -D warnings
-cargo fmt --check
 cargo xtask check-traceability
 cargo xtask check-process-policy
 cargo xtask check-workflows

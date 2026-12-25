@@ -162,6 +162,9 @@ pub(crate) struct CleanupResult {
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(crate) struct ExpectedIdentity {
+    pub(crate) version: Option<String>,
+    pub(crate) target: Option<String>,
+    pub(crate) package_name: Option<String>,
     pub(crate) commit: Option<String>,
     pub(crate) tree: Option<String>,
     pub(crate) package_hash: Option<String>,

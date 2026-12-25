@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 use tower_lsp_server::ls_types::{Position, Range};
 
@@ -109,6 +110,7 @@ fn quarantine_ledger_owns_digests_and_disclosure_once() -> Result<(), String> {
     state.quarantine = Some(DocumentQuarantine {
         reason: DocumentStalenessReason::InvalidIncrementalChange,
         withdrawal_disclosed: false,
+        episode: Arc::new(()),
     });
     ledger
         .documents
@@ -313,6 +315,114 @@ fn adopting_the_committed_digest_lifts_never_analyzed_quarantine_only_for_matchi
     Ok(())
 }
 
+/// #18070: an unchanged Python or TypeScript file opened after the first
+/// analysis adopts its persisted saved bytes as its analyzed basis (the
+/// basis a refresh records for an open non-Rust document), so it is not
+/// paused as never analyzed. A diverging buffer, an unreadable saved
+/// identity, unknown buffer authority, a Rust path, and a file written after
+/// the analysis started still keep the quarantine.
+#[test]
+fn non_rust_clean_open_adopts_persisted_saved_bytes_only() -> Result<(), String> {
+    let stamp = SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let dir = std::env::temp_dir().join(format!(
+        "ripr-state-non-rust-adopt-{}-{stamp}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).map_err(|err| format!("create temp dir failed: {err}"))?;
+    let result = non_rust_clean_open_cases(&dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+fn non_rust_clean_open_cases(dir: &Path) -> Result<(), String> {
+    let never_analyzed = |name: &str, text: &str| -> Result<(Uri, DocumentState), String> {
+        let path = dir.join(name);
+        std::fs::write(&path, text).map_err(|err| format!("write {name} failed: {err}"))?;
+        let uri = crate::lsp::uri::file_uri_for_path(&path)
+            .map_err(|err| format!("file URI failed: {err}"))?;
+        let mut state = clean_document_state(&uri, text);
+        state.path = path;
+        state.analyzed_saved_digest = None;
+        state.analyzed_input_identity = None;
+        if state.refresh_quarantine() != QuarantineTransition::Entered {
+            return Err(format!("{name} must start quarantined as never analyzed"));
+        }
+        Ok((uri, state))
+    };
+    let is_quarantined = |store: &DocumentStore, uri: &Uri| {
+        store
+            .state_for_uri(uri)
+            .is_some_and(DocumentState::is_quarantined)
+    };
+    // Files written just now predate an analysis that starts well after them,
+    // and postdate one that started well before them.
+    let later_start = SystemTime::now() + Duration::from_secs(60);
+    let earlier_start = SystemTime::now() - Duration::from_secs(60);
+
+    let mut store = DocumentStore::default();
+    let (fresh, state) = never_analyzed("fresh.py", "def fresh(): pass\n")?;
+    store.documents.insert(fresh.clone(), state);
+    if store.adopt_persisted_non_rust_identity(&fresh, None, earlier_start)
+        || !is_quarantined(&store, &fresh)
+    {
+        return Err("a file written after the analysis started must stay quarantined".to_string());
+    }
+
+    let (python, state) = never_analyzed("test_utils.py", "def test(): pass\n")?;
+    store.documents.insert(python.clone(), state);
+    if !store.adopt_persisted_non_rust_identity(&python, Some("input:7".to_string()), later_start) {
+        return Err("a clean Python open must adopt its persisted bytes".to_string());
+    }
+    let Some(state) = store.state_for_uri(&python) else {
+        return Err("expected the Python document state".to_string());
+    };
+    if state.is_quarantined()
+        || state.analyzed_saved_digest.as_deref() != Some(digest_of("def test(): pass\n").as_str())
+        || state.analyzed_input_identity.as_deref() != Some("input:7")
+    {
+        return Err("adoption must clear quarantine and record the saved basis".to_string());
+    }
+
+    let (typescript, mut state) = never_analyzed("util.ts", "export const a = 1;\n")?;
+    state.text = "export const a = 2;\n".to_string();
+    store.documents.insert(typescript.clone(), state);
+    if store.adopt_persisted_non_rust_identity(&typescript, None, later_start)
+        || !is_quarantined(&store, &typescript)
+    {
+        return Err("a buffer that differs from the saved bytes must stay quarantined".to_string());
+    }
+
+    let (unreadable, mut state) = never_analyzed("gone.ts", "x\n")?;
+    state.saved_digest = None;
+    store.documents.insert(unreadable.clone(), state);
+    if store.adopt_persisted_non_rust_identity(&unreadable, None, later_start)
+        || !is_quarantined(&store, &unreadable)
+    {
+        return Err("an unreadable saved identity must stay quarantined".to_string());
+    }
+
+    let (unknown, mut state) = never_analyzed("unknown.ts", "y\n")?;
+    state.buffer_authority_unknown = true;
+    store.documents.insert(unknown.clone(), state);
+    if store.adopt_persisted_non_rust_identity(&unknown, None, later_start)
+        || !is_quarantined(&store, &unknown)
+    {
+        return Err("unknown buffer authority must stay quarantined".to_string());
+    }
+
+    let (rust, state) = never_analyzed("lib.rs", "fn saved() {}")?;
+    store.documents.insert(rust.clone(), state);
+    if store.adopt_persisted_non_rust_identity(&rust, None, later_start)
+        || !is_quarantined(&store, &rust)
+    {
+        return Err("a Rust path keeps the producer-captured digest route".to_string());
+    }
+    Ok(())
+}
+
 #[test]
 fn save_lifts_quarantine_when_buffer_matches_analyzed_saved_content() -> Result<(), String> {
     let uri = test_uri("file:///workspace/src/lib.rs")?;
@@ -360,6 +470,7 @@ fn note_refresh_analyzed_records_identities_and_edges() -> Result<(), String> {
     lifted.quarantine = Some(DocumentQuarantine {
         reason: DocumentStalenessReason::BufferDivergesFromAnalyzedSavedContent,
         withdrawal_disclosed: true,
+        episode: Arc::new(()),
     });
     store.documents.insert(clean_uri.clone(), clean);
     store.documents.insert(dirty_uri.clone(), dirty);
@@ -1392,6 +1503,7 @@ fn invalid_incremental_state_requires_full_replacement_to_recover() -> Result<()
     state.quarantine = Some(DocumentQuarantine {
         reason: DocumentStalenessReason::InvalidIncrementalChange,
         withdrawal_disclosed: true,
+        episode: Arc::new(()),
     });
     store.documents.insert(uri.clone(), state);
 
@@ -1503,6 +1615,7 @@ fn save_without_client_text_during_unknown_buffer_authority_refuses_identity() -
     state.quarantine = Some(DocumentQuarantine {
         reason: DocumentStalenessReason::InvalidIncrementalChange,
         withdrawal_disclosed: true,
+        episode: Arc::new(()),
     });
     state.buffer_authority_unknown = true;
     store.documents.insert(uri.clone(), state);
@@ -1554,6 +1667,7 @@ fn refresh_commit_cannot_lift_unknown_buffer_authority_quarantine() -> Result<()
     state.quarantine = Some(DocumentQuarantine {
         reason: DocumentStalenessReason::InvalidIncrementalChange,
         withdrawal_disclosed: true,
+        episode: Arc::new(()),
     });
     state.buffer_authority_unknown = true;
     store.documents.insert(uri.clone(), state);
@@ -2437,6 +2551,7 @@ fn unavailable_adapter_named_path_matches_producer_literal_percent() -> Result<(
             language: "python".to_string(),
             file_count: 1,
             sample_paths: vec!["zpy/pricing_%.py".to_string()],
+            changed_paths: Vec::new(),
             javascript_file_count: 0,
             enabled: false,
             nested_packages: Vec::new(),
@@ -2481,12 +2596,36 @@ fn unavailable_adapter_incomplete_listing_fail_closes_by_language() -> Result<()
 }
 
 #[test]
+fn unavailable_adapter_nested_python_disclosure_uses_session_root() -> Result<(), String> {
+    let coverage =
+        UnavailableAdapterCoverage::from_preview_advisories(&[PreviewLanguageAdvisory {
+            language: "python".to_string(),
+            file_count: 1,
+            sample_paths: vec!["libs/b/x.py".to_string()],
+            changed_paths: Vec::new(),
+            javascript_file_count: 0,
+            enabled: false,
+            nested_packages: vec!["libs/a".to_string(), "libs/b".to_string()],
+        }]);
+    let disclosure = coverage
+        .nested_python_disclosure(Path::new("/work/mono"))
+        .ok_or_else(|| "expected nested python disclosure".to_string())?;
+    assert_eq!(
+        disclosure.suggested_check_root.as_deref(),
+        Some("/work/mono/libs/b")
+    );
+    assert!(disclosure.lsp_notice_suffix().contains("libs/b"));
+    Ok(())
+}
+
+#[test]
 fn unavailable_adapter_from_preview_advisories_skips_enabled_runs() {
     let coverage = UnavailableAdapterCoverage::from_preview_advisories(&[
         PreviewLanguageAdvisory {
             language: "python".to_string(),
             file_count: 1,
             sample_paths: vec!["zpy/pricing.py".to_string()],
+            changed_paths: Vec::new(),
             javascript_file_count: 0,
             enabled: false,
             nested_packages: Vec::new(),
@@ -2495,6 +2634,7 @@ fn unavailable_adapter_from_preview_advisories_skips_enabled_runs() {
             language: "typescript".to_string(),
             file_count: 1,
             sample_paths: vec!["web/discount.ts".to_string()],
+            changed_paths: Vec::new(),
             javascript_file_count: 0,
             enabled: true,
             nested_packages: Vec::new(),
@@ -2507,6 +2647,7 @@ fn unavailable_adapter_from_preview_advisories_skips_enabled_runs() {
             language: "python".to_string(),
             file_count: 4,
             sample_paths: vec!["a.py".to_string(), "b.py".to_string(), "c.py".to_string()],
+            changed_paths: Vec::new(),
             javascript_file_count: 0,
             enabled: false,
             nested_packages: Vec::new(),
@@ -2919,5 +3060,122 @@ fn incremental_line_past_end_clamps_to_document_end() -> Result<(), String> {
         mid_surrogate.is_err(),
         "mid-surrogate start applied: {mid_surrogate:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn batch_document_lookup_preserves_exact_alias_and_overflow_authority() -> Result<(), String> {
+    let parse = |text: &str| text.parse::<Uri>().map_err(|e| e.to_string());
+    let mut store = DocumentStore::default();
+    let mut queries = Vec::new();
+    for i in 0..192 {
+        let uri = parse(&format!("file:///src/open-{i}.rs"))?;
+        store
+            .documents
+            .insert(uri.clone(), clean_document_state(&uri, ""));
+        queries.push(uri);
+        queries.push(parse(&format!("file://localhost/src/open-{i}.rs"))?);
+    }
+    for i in 0..512 {
+        queries.push(parse(&format!("file:///src/closed-{i}.rs"))?);
+    }
+    // Exact spelling beats the first alias; a third spelling uses the same
+    // ordered winner as a single lookup. Unsupported authorities stay separate.
+    let alias = parse("file://localhost/src/open-0.rs")?;
+    let mut differently_versioned = clean_document_state(&alias, "");
+    differently_versioned.version = Some(42);
+    store.documents.insert(alias.clone(), differently_versioned);
+    queries.extend([
+        parse("file:///src/%6Fpen-0.rs")?,
+        parse("file://server/src/open-0.rs")?,
+    ]);
+    #[cfg(unix)]
+    {
+        let bytes = parse("file:///src/%FF.rs")?;
+        store
+            .documents
+            .insert(bytes.clone(), clean_document_state(&bytes, ""));
+        queries.extend([
+            parse("file://localhost/src/%ff.rs")?,
+            parse("file:///src/%FE.rs")?,
+        ]);
+    }
+    for overflow in [false, true] {
+        store.untracked_overflow = overflow;
+        let project = |state: std::borrow::Cow<'_, DocumentState>| {
+            (
+                state.uri.clone(),
+                state.version,
+                state.quarantine.as_ref().map(|q| q.reason),
+            )
+        };
+        let start = std::time::Instant::now();
+        let expected: Vec<_> = queries
+            .iter()
+            .map(|uri| store.state_or_untracked(uri).map(project))
+            .collect();
+        let single_elapsed = start.elapsed();
+        let start = std::time::Instant::now();
+        let mut lookup = store.batch_state_lookup();
+        let indexed: Vec<_> = queries.iter().map(|uri| lookup(uri).map(project)).collect();
+        eprintln!(
+            "{} queries, {} stored, overflow={overflow}: per-URI scan {single_elapsed:?}, batch index {:?}",
+            queries.len(),
+            store.documents.len(),
+            start.elapsed()
+        );
+        assert_eq!(indexed, expected);
+        assert_eq!(lookup(&alias).and_then(|state| state.version), Some(42));
+        let absent = parse("file:///src/absent.rs")?;
+        assert_eq!(
+            lookup(&absent).and_then(|state| state.quarantine.as_ref().map(|q| q.reason)),
+            overflow.then_some(DocumentStalenessReason::DocumentStoreLimitReached)
+        );
+    }
+    Ok(())
+}
+
+/// #18070 review: a write time alone can be preserved by a copy made after
+/// the analysis started (Windows has no change time in std), so adoption
+/// also needs a change or creation time, and every reported one must
+/// predate the analysis start.
+#[test]
+fn persisted_timestamps_need_change_or_creation_evidence() -> Result<(), String> {
+    let started = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    let old = Some(started - Duration::from_secs(600));
+    let new = Some(started + Duration::from_secs(5));
+    let within_slack = Some(started - Duration::from_secs(1));
+    let decide = |modified, changed, created| {
+        persisted_timestamps_predate(
+            started,
+            PersistedTimestamps {
+                modified,
+                changed,
+                created,
+            },
+        )
+    };
+    let cases = [
+        ("old write, change and creation", old, old, old, true),
+        ("old write and change, no creation", old, old, None, true),
+        ("old write and creation, no change", old, None, old, true),
+        ("copy: old write, new creation", old, None, new, false),
+        ("copy: old write, new change", old, new, old, false),
+        (
+            "old write with no change or creation",
+            old,
+            None,
+            None,
+            false,
+        ),
+        ("new write", new, old, old, false),
+        ("missing write", None, old, old, false),
+        ("creation within the slack", old, None, within_slack, false),
+    ];
+    for (name, modified, changed, created, expected) in cases {
+        if decide(modified, changed, created) != expected {
+            return Err(format!("{name}: expected adoption {expected}"));
+        }
+    }
     Ok(())
 }

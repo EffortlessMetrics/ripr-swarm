@@ -183,7 +183,13 @@ official SDK transport:
   `completed`, `failed`), last completed snapshot identity,
   last-known-good, freshness relative to the last completed refresh
   (`current_at_last_refresh`, or `stale_after_failed_attempt` once a later
-  attempt fails, leaving the retained snapshot unverified for that attempt),
+  attempt fails, leaving the retained snapshot unverified for that attempt;
+  the retained `snapshot`, `last_completed_snapshot` and `scope` then
+  additively carry `stale: true`, `freshness_state:
+  "stale_after_failed_attempt"`, `retained_from: "last_good"` and
+  `failed_request_base` (the base the failed request named, or `"default"`),
+  recorded on the failure so a newer request cannot relabel it; the next
+  successful refresh clears all four, #17007),
   the committed
   snapshot's typed `AnalysisOutcome`, and profile/support facts. No
   evidence detail is returned.
@@ -241,8 +247,10 @@ official SDK transport:
   makes without `--worktree` or `--committed`) and runs `worktree` when the
   tree holds a staged or unstaged tracked edit, `committed` otherwise
   (a clean or untracked-only tree, an unborn `HEAD`, or a probe that could
-  not run). The selected attempt is exactly the explicit request of that
-  source: same producer, custody, scope and identity. A value
+  not run). The refresh claims the session before this probe, so status can
+  report it in flight and a repeated refresh cannot overtake it. The selected
+  attempt uses the same producer, custody, scope and identity as an explicit
+  request for that source. A value
   outside the closed set, including an empty string, a different case, a
   non-string or an explicit null, is Invalid Params (`-32602`); nothing is
   coerced. `worktree` routes the same attempt through the shared
@@ -272,6 +280,20 @@ official SDK transport:
     and a failed committed request never relabels a retained worktree one.
     Callers that pass no `source` on a clean tree see the unchanged v1
     shapes.
+  - `since_previous` (#18063) is added to a successful refresh result that
+    replaces an earlier snapshot in the same session; the first refresh and
+    a failed one omit it. The server keeps only a per-item digest of the
+    replaced snapshot (canonical id, class, related-test count, static
+    limitation), never its evidence. The block names the previous snapshot
+    id, base and source, `comparable` (false when the previous snapshot
+    analyzed another base; a committed-then-worktree pair over one base is
+    comparable, since the worktree capture adds saved edits to the same base
+    diff; the base is compared as requested, so an omitted base and the same
+    branch named explicitly read as not comparable), `identical`, the ids added and removed, each class change and
+    related-test count change, the count of items that kept their class
+    (`unchanged`) and those that still carry a static limitation, each list capped at 20 beside an
+    exact total, and a `note`. It compares static readings only and never
+    states that a test fails or kills the change.
   - A zero-item empty-scope snapshot (`no_scope`,
     `no_changed_lines`, `no_behavioral_candidates`) examined no behavior, so
     its `last_completed_snapshot` summary adds `analysis_status:
@@ -303,13 +325,28 @@ official SDK transport:
     kind is `no_scope` or `no_changed_lines`, where the default base most
     often resolved to the analyzed commit. It is omitted for
     `no_behavioral_candidates` (the diff was non-empty, so a different base is
-    not the likely cause), for a snapshot analyzed against an explicit base
+    not the likely cause), for a deletion-only `no_scope` diff (#16977, below),
+    for a snapshot analyzed against an explicit base
     (including a retained one after a later failed request), and for a
     worktree-source snapshot, which carries no `empty_scope_hint` at all. The
     field is a named suggestion, not an inference: the server does not detect
     whether the change under review is the last commit, does not run or
     resolve `HEAD~1`, and never widens the base on its own. A `HEAD~1` that
     does not exist fails closed with the typed base failure. It changes no
+    outcome kind, verdict or identity.
+  - A committed zero-item `no_scope` snapshot whose diff deleted at least
+    one file and held no other file section (#16977) gets a deletion-only
+    `empty_scope_hint`: `why` says the diff only deleted files and names
+    them through the same wording owner as the CLI stderr deletion note
+    (`diff deleted N file(s) (...); deletion-only diffs produce no probes`),
+    `deleted_file_count` counts them, and `pass_source` stays. `pass_base`
+    and `pass_base_last_commit` are omitted, because a different base does
+    not make deleted code analyzable. The deleted paths come from the
+    producer's run-local changed-line index, never from a re-read of Git. A
+    deletion beside any other file section keeps the ordinary hint, including
+    a section that registers no changed file: an added empty file (git
+    renders it with no `---`/`+++` header), a rename, a mode change, a
+    submodule bump or a symlink. It changes no
     outcome kind, verdict or identity.
   - The source kind is part of a worktree snapshot's identity (the committed
     identity payload is unchanged, so existing committed identities do not
@@ -666,6 +703,13 @@ official SDK transport:
   `#[mutants::skip]` is not a canonical item. Snapshot binding filters on the
   shared `CheckOutput::withheld_finding_ids()` owner; no attribute is read
   under `mcp/`, and the adapter stays read-only (ADR 0022).
+- After a failed refresh the retained summaries and scope disclosure carry
+  the additive stale marker (`stale`, `freshness_state`, `retained_from`,
+  `failed_request_base`) described under freshness; a successful refresh
+  clears it (#17007). Every other document served from that retained
+  snapshot (gap list, gap, top limitation, snapshot resource, repair card and
+  prepare repair) carries the same marker at its document root, from the same
+  helper, so no read of the snapshot looks fresher than status (#18296).
 - The gap list and the snapshot resource carry the additive
   `owner_opt_outs: {"withheld": N, "reason": "owner_mutants_skip"}`; the
   refresh `snapshot` summary and the status `last_completed_snapshot` carry
@@ -986,6 +1030,9 @@ strings and are not URI-decoded. RIPR-SPEC-0283 owns the decoding contract.
 - `crates/ripr/tests/mcp_stdio.rs::optional_tool_arguments_reject_null_and_recover_over_stdio`
   — the #7314 schema/dispatch contract for all six optional argument
   positions, with omission, valid-type, wrong-type and recovery controls.
+- `crates/ripr/tests/mcp_stdio.rs::omitted_source_claims_refresh_before_its_probe`
+  (Unix) holds the default-source Git status probe, checks the refusal of a
+  later explicit refresh, and follows the first caller’s worktree snapshot.
 - `crates/ripr/tests/mcp_stdio.rs::running_refresh_answers_status_and_orders_snapshot_reads`
   (Unix) — #15983 over real stdio with the refresh held inside its own
   `git diff`: status (tool and resource) and `tools/list` answer during the

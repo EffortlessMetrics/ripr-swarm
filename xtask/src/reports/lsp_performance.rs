@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::time::Duration;
 
-const SCHEMA_VERSION: &str = "ripr-lsp-saved-edit-sequence-v1";
+pub(crate) const SCHEMA_VERSION: &str = "ripr-lsp-saved-edit-sequence-v1";
 const MEASUREMENT_SCHEMA: &str = "ripr-lsp-saved-edit-measurement-v1";
 const REPORT_ENV: &str = "RIPR_LSP_PERFORMANCE_REPORT";
 const HARNESS_FILTER: &str = "saved_edit_sequence";
@@ -24,8 +24,33 @@ const PROPOSED_ENVELOPE_NAMES: [&str; 3] = [
     "warm_pr_sized_ms",
 ];
 
+/// Environment for the harness child. A partial lib-test build (#17707) that
+/// leaves out the `lsp` area would compile the harness away and exit 0 with no
+/// test run, so the report clears `RIPR_LIB_TEST_AREAS` whatever the caller
+/// exported.
+const HARNESS_ENVS: [(&str, &str); 2] = [(REPORT_ENV, "1"), ("RIPR_LIB_TEST_AREAS", "")];
+
+/// Removes a receipt or measurement an earlier run left, so only a file the
+/// harness writes in this run can be read back and stamped with the current
+/// identity.
+fn remove_stale_receipt(path: &std::path::Path) -> Result<(), String> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!(
+            "lsp-performance-report: remove stale {}: {err}",
+            path.display()
+        )),
+    }
+}
+
 pub(crate) fn lsp_performance_report() -> Result<(), String> {
     let timeout = timeout_from_env();
+    let reports = crate::reports_dir();
+    let json_path = reports.join("lsp-performance.json");
+    let measurement_path = reports.join("lsp-performance-measurement.json");
+    remove_stale_receipt(&json_path)?;
+    remove_stale_receipt(&measurement_path)?;
     let output = capture_output_with_timeout(
         "cargo",
         &[
@@ -38,7 +63,7 @@ pub(crate) fn lsp_performance_report() -> Result<(), String> {
             "--test-threads".to_string(),
             "1".to_string(),
         ],
-        &[(REPORT_ENV, "1")],
+        &HARNESS_ENVS,
         timeout,
         "lsp saved-edit sequence harness",
     )?;
@@ -56,8 +81,6 @@ pub(crate) fn lsp_performance_report() -> Result<(), String> {
         ));
     }
 
-    let reports = crate::reports_dir();
-    let json_path = reports.join("lsp-performance.json");
     if !json_path.is_file() {
         return Err(format!(
             "lsp-performance-report: harness did not write {}",
@@ -71,8 +94,6 @@ pub(crate) fn lsp_performance_report() -> Result<(), String> {
     overlay_identity(&mut receipt)?;
     reject_promoted_proposals(&receipt)?;
 
-    let reports = crate::reports_dir();
-    let measurement_path = reports.join("lsp-performance-measurement.json");
     if measurement_path.is_file() {
         let measurement_raw = fs::read_to_string(&measurement_path)
             .map_err(|err| format!("read {}: {err}", measurement_path.display()))?;
@@ -501,5 +522,37 @@ mod tests {
             Err(err) if err.contains(SCHEMA_VERSION) => Ok(()),
             other => Err(format!("expected schema rejection, got {other:?}")),
         }
+    }
+
+    #[test]
+    fn harness_runs_the_full_lib_test_build_whatever_the_caller_exported() -> Result<(), String> {
+        // A caller's RIPR_LIB_TEST_AREAS=cli would compile the lsp harness away
+        // and exit 0 with no test run (#17707); the child must clear it.
+        if !HARNESS_ENVS.contains(&("RIPR_LIB_TEST_AREAS", "")) {
+            return Err(format!(
+                "harness envs must clear the area selector: {HARNESS_ENVS:?}"
+            ));
+        }
+        if !HARNESS_ENVS.contains(&(REPORT_ENV, "1")) {
+            return Err(format!(
+                "harness envs must request the report: {HARNESS_ENVS:?}"
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stale_receipt_is_removed_before_the_harness_runs() -> Result<(), String> {
+        let dir = crate::tests::temp_dir("lsp-performance-stale");
+        let stale = dir.join("lsp-performance.json");
+        fs::write(&stale, "{}").map_err(|err| err.to_string())?;
+        remove_stale_receipt(&stale)?;
+        if stale.exists() {
+            return Err("an earlier run's receipt must not survive to be restamped".to_string());
+        }
+        // A missing receipt is the ordinary first run, not an error.
+        remove_stale_receipt(&stale)?;
+        fs::remove_dir_all(&dir).map_err(|err| err.to_string())?;
+        Ok(())
     }
 }

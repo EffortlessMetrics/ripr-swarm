@@ -59,20 +59,22 @@ fn static_limit_kinds_all_is_a_gap_free_ordinal_sequence() {
             StaticLimitKind::ActivationBoundaryInputUnresolved => 36,
             StaticLimitKind::RustGatedDoctestUnread => 37,
             StaticLimitKind::RustUnownedLiteralReaderUnresolved => 38,
-            StaticLimitKind::GoBuildContextUnresolved => 39,
-            StaticLimitKind::GoModuleGraphUnresolved => 40,
-            StaticLimitKind::GoInterfaceDispatch => 41,
-            StaticLimitKind::GoFunctionValue => 42,
-            StaticLimitKind::GoCgoBoundary => 43,
-            StaticLimitKind::GoAssemblyOrLinkname => 44,
-            StaticLimitKind::GoConcurrencyObserver => 45,
-            StaticLimitKind::GoDynamicTableOrSubtest => 46,
-            StaticLimitKind::GoTestmainGate => 47,
-            StaticLimitKind::GoExcludedByContext => 48,
-            StaticLimitKind::GoTransitiveHelperUnresolved => 49,
+            StaticLimitKind::TestActivationUnresolved => 39,
+            StaticLimitKind::RustComputedArmInput => 40,
+            StaticLimitKind::GoBuildContextUnresolved => 41,
+            StaticLimitKind::GoModuleGraphUnresolved => 42,
+            StaticLimitKind::GoInterfaceDispatch => 43,
+            StaticLimitKind::GoFunctionValue => 44,
+            StaticLimitKind::GoCgoBoundary => 45,
+            StaticLimitKind::GoAssemblyOrLinkname => 46,
+            StaticLimitKind::GoConcurrencyObserver => 47,
+            StaticLimitKind::GoDynamicTableOrSubtest => 48,
+            StaticLimitKind::GoTestmainGate => 49,
+            StaticLimitKind::GoExcludedByContext => 50,
+            StaticLimitKind::GoTransitiveHelperUnresolved => 51,
         }
     }
-    const COUNT: usize = 50;
+    const COUNT: usize = 52;
     assert_eq!(StaticLimitKind::ALL.len(), COUNT);
     let ordinals: Vec<usize> = StaticLimitKind::ALL.iter().copied().map(ordinal).collect();
     assert_eq!(
@@ -114,10 +116,12 @@ fn stop_reasons_all_is_a_gap_free_ordinal_sequence() {
 #[test]
 fn every_static_limit_names_an_actionable_next_step() {
     for kind in StaticLimitKind::ALL {
-        let step = kind.next_step();
-        assert!(is_actionable(step), "{}: {step}", kind.as_str());
-        assert!(!step.contains("  "), "{}: {step}", kind.as_str());
-        assert_ne!(step, kind.describe(), "{}", kind.as_str());
+        let ts = kind.next_step_for_language(Some(LanguageId::TypeScript));
+        for step in [kind.next_step(), ts] {
+            assert!(is_actionable(step), "{}: {step}", kind.as_str());
+            assert!(!step.contains("  "), "{}: {step}", kind.as_str());
+            assert_ne!(step, kind.describe(), "{}", kind.as_str());
+        }
     }
 }
 
@@ -246,11 +250,47 @@ fn next_steps_make_no_runtime_or_coverage_claim() {
     let stops = StopReason::all();
     let steps = StaticLimitKind::ALL
         .iter()
-        .map(StaticLimitKind::next_step)
+        .flat_map(|kind| {
+            [
+                kind.next_step(),
+                kind.next_step_for_language(Some(LanguageId::TypeScript)),
+            ]
+        })
         .chain(stops.iter().map(StopReason::next_step));
     for step in steps {
         for word in banned {
             assert!(!step.contains(word), "{step}");
+        }
+    }
+}
+
+/// The four kinds the TypeScript adapter raises from production code never
+/// tell the reader to add or change a test as the way to clear them (#17693);
+/// the pinned text covers one kind exactly, the loop covers the rest.
+#[test]
+fn typescript_production_side_limits_say_a_test_cannot_clear_them() {
+    assert_eq!(
+        StaticLimitKind::DynamicDispatch.next_step_for_language(Some(LanguageId::TypeScript)),
+        "Check by hand that a test pins the dispatched result for the key this change selects, \
+         or confirm it with real mutation testing; a test cannot clear this limit, because it \
+         comes from the changed line's computed call."
+    );
+    for kind in StaticLimitKind::ALL {
+        for language in [LanguageId::TypeScript, LanguageId::JavaScript] {
+            let step = kind.next_step_for_language(Some(language));
+            if kind.is_production_side_in_typescript() {
+                assert!(step.contains("a test cannot clear this limit"), "{step}");
+                assert!(is_actionable(step), "{step}");
+                assert!(!step.contains("Add a test"), "{step}");
+                assert!(!step.contains("macro"), "{step}");
+                assert!(!step.contains("Import the owner in the test"), "{step}");
+            } else {
+                assert_eq!(step, kind.next_step(), "{}", kind.as_str());
+            }
+        }
+        // Other languages and an unknown language keep the shared wording.
+        for language in [None, Some(LanguageId::Python), Some(LanguageId::Perl)] {
+            assert_eq!(kind.next_step_for_language(language), kind.next_step());
         }
     }
 }

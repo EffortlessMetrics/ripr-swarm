@@ -851,8 +851,11 @@ fn build_index_with_adapters(
     Ok(index)
 }
 
-/// The crate names of the analyzed root manifest: the `[package] name`
-/// plus the `[lib] name` target when the manifest declares one. Root
+/// The crate names of the analyzed root manifest: the `[lib] name` target
+/// when the manifest declares one, else the `[package] name`. Cargo resolves
+/// an import root by extern crate name, so with `[lib] name = "svlib"` a
+/// test's `use sv::...` names a dependency keyed `sv`, never this package
+/// (#20017): the package name joins only when it is the library's name. Root
 /// manifest only: a member crate's import of another member's owner is
 /// admitted per test and owner by `MemberCrates`, which reads the member
 /// manifests (RIPR-SPEC-0197 rule 5). Each name is stored in BOTH spellings —
@@ -877,19 +880,23 @@ fn manifest_package_names(root: &Path) -> std::collections::BTreeSet<String> {
         names.insert(name.to_string());
         names.insert(name.replace('-', "_"));
     };
-    if let Some(name) = value
+    let package = value
         .get("package")
         .and_then(|package| package.get("name"))
-        .and_then(toml::Value::as_str)
-    {
-        insert(name);
-    }
-    if let Some(name) = value
+        .and_then(toml::Value::as_str);
+    let lib = value
         .get("lib")
         .and_then(|lib| lib.get("name"))
-        .and_then(toml::Value::as_str)
-    {
-        insert(name);
+        .and_then(toml::Value::as_str);
+    match (package, lib) {
+        (Some(package), Some(lib)) => {
+            insert(lib);
+            if package.replace('-', "_") == lib.replace('-', "_") {
+                insert(package);
+            }
+        }
+        (Some(name), None) | (None, Some(name)) => insert(name),
+        (None, None) => {}
     }
     names
 }
@@ -1054,6 +1061,15 @@ fn workspace_member_directories(root: &Path) -> Vec<PathBuf> {
 /// so one stray fixture used to fail every `ripr check` in the workspace. The
 /// text is decoded lossily and `not_utf8` is set so the caller keeps it on
 /// lexical fallback and discloses `rust_source_not_utf8`.
+///
+/// rustc also reads each `\r\n` as `\n` (#14230). A Windows checkout with
+/// `core.autocrlf` holds CRLF on disk while `git diff` hands ripr LF lines,
+/// so the index reads the file as rustc and the diff do: otherwise a
+/// multi-line oracle or value carried `\r` into every output, and the base
+/// side rebuilt from the LF diff never matched the CRLF current item, which
+/// silently dropped baseline-agreement withholding and read `exposed` where
+/// Linux reads `weakly_exposed`. A lone `\r` is left as it is. Line numbers
+/// are unchanged.
 pub(crate) struct RustSourceText<'a> {
     pub(crate) text: std::borrow::Cow<'a, str>,
     pub(crate) not_utf8: bool,
@@ -1063,7 +1079,21 @@ pub(crate) fn rust_source_text(bytes: &[u8]) -> RustSourceText<'_> {
     let bytes = bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes);
     let text = String::from_utf8_lossy(bytes);
     let not_utf8 = matches!(text, std::borrow::Cow::Owned(_));
+    let text = crate::analysis::source_text::lf_cow(text);
     RustSourceText { text, not_utf8 }
+}
+
+/// Byte offset in a Rust file's on-disk `bytes` of `offset` in its
+/// [`rust_source_text`] reading: the dropped byte-order mark and each `\r`
+/// of a `\r\n` are added back. A writer splicing at a seam offset into the
+/// file itself needs this, since the seam offset is in the reading (#14230).
+pub(crate) fn rust_source_raw_offset(bytes: &[u8], offset: usize) -> usize {
+    let skipped = if bytes.starts_with(UTF8_BOM) {
+        UTF8_BOM.len()
+    } else {
+        0
+    };
+    crate::analysis::source_text::raw_offset(bytes, skipped, offset)
 }
 
 const UTF8_BOM: &[u8] = b"\xEF\xBB\xBF";

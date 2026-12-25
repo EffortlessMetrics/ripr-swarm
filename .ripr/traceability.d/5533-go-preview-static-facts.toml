@@ -7,8 +7,9 @@ tests = [
   "crates/ripr-contract/src/static_limit_wire_tests.rs::static_limit_serde_preserves_the_wire_bytes",
   "crates/ripr/src/lsp/gap_artifacts/tests.rs::static_limit_validation_accepts_go_wire_values_and_rejects_aliases",
   "crates/ripr/src/lsp/hover/top_limitation_parity_tests.rs::one_limitation_reads_the_same_on_mcp_hover_and_cli",
+  "xtask/src/fixture_contracts/go_judged.rs",
 ]
-fixtures = []
+fixtures = ["fixtures/go-judged-corpus/manifest.json", "fixtures/go-judged-corpus/SPEC.md"]
 code = ["crates/ripr-contract/src/domain/language.rs"]
 outputs = [
   "docs/specs/RIPR-SPEC-0414-go-preview-static-facts.md",

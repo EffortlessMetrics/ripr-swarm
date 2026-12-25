@@ -47,8 +47,15 @@ pub(in crate::cli) fn gate(args: &[String]) -> Result<(), CommandError> {
             return Ok(());
         }
     };
+    // The implicit form keeps its own spelling in refusals, so a script that
+    // typed `ripr gate --bad` is not told about `gate evaluate` and vice versa.
+    let evaluate_label = if args.first().is_some_and(|first| first == "evaluate") {
+        "gate evaluate"
+    } else {
+        "gate"
+    };
     match subcommand {
-        "evaluate" => gate_evaluate(rest),
+        "evaluate" => gate_evaluate(rest, evaluate_label),
         "check" => gate_check(rest),
         _ => Err(CommandError::from(unknown_value(
             "gate subcommand",
@@ -60,8 +67,8 @@ pub(in crate::cli) fn gate(args: &[String]) -> Result<(), CommandError> {
 
 const GATE_SUBCOMMANDS: &[&str] = &["evaluate", "check"];
 
-fn gate_evaluate(args: &[String]) -> Result<(), CommandError> {
-    let options = parse_gate_options(args)?;
+fn gate_evaluate(args: &[String], command: &str) -> Result<(), CommandError> {
+    let options = parse_gate_options_for(args, command)?;
     evaluate_and_write(&options)
 }
 
@@ -79,13 +86,9 @@ fn evaluate_and_write(options: &GateOptions) -> Result<(), CommandError> {
     // config_error after writing reports (#7741). Refuse both up front and
     // name the inputs that actually feed candidates.
     if options.input.pr_guidance.is_none() && options.input.gap_ledger.is_none() {
-        return Err(CommandError::from(
-            missing_candidate_input_message(
-                options.input.baseline.is_some(),
-                options.input.repo_exposure.is_some(),
-            )
-            .to_string(),
-        ));
+        return Err(CommandError::from(missing_candidate_input_message(
+            &options.input,
+        )));
     }
     let report = output::gate::build_gate_decision_report(&options.input)?;
     // Mode disclosure is only meaningful after a completed evaluation (#7447).
@@ -133,6 +136,7 @@ fn evaluate_and_write(options: &GateOptions) -> Result<(), CommandError> {
     Ok(())
 }
 
+#[cfg(test)]
 fn parse_gate_options(args: &[String]) -> Result<GateOptions, String> {
     parse_gate_options_for(args, "gate evaluate")
 }
@@ -166,42 +170,42 @@ fn parse_gate_options_for(args: &[String], command: &str) -> Result<GateOptions,
         match args[i].as_str() {
             "--root" => {
                 i += 1;
-                let value = non_empty_string_arg(args, i, "--root", "gate")?;
-                let reconciled = reconcile_root(&root, root_explicit, &value, "gate")?;
+                let value = non_empty_string_arg(args, i, "--root", command)?;
+                let reconciled = reconcile_root(&root, root_explicit, &value, command)?;
                 root = reconciled;
                 root_explicit = true;
             }
             "--repo-exposure" => {
                 i += 1;
-                repo_exposure = Some(non_empty_path_arg(args, i, "--repo-exposure", "gate")?);
+                repo_exposure = Some(non_empty_path_arg(args, i, "--repo-exposure", command)?);
             }
             "--pr-guidance" => {
                 i += 1;
-                pr_guidance = Some(non_empty_path_arg(args, i, "--pr-guidance", "gate")?);
+                pr_guidance = Some(non_empty_path_arg(args, i, "--pr-guidance", command)?);
             }
             "--gap-ledger" => {
                 i += 1;
-                gap_ledger = Some(non_empty_path_arg(args, i, "--gap-ledger", "gate")?);
+                gap_ledger = Some(non_empty_path_arg(args, i, "--gap-ledger", command)?);
             }
             "--sarif-policy" => {
                 i += 1;
-                sarif_policy = Some(non_empty_path_arg(args, i, "--sarif-policy", "gate")?);
+                sarif_policy = Some(non_empty_path_arg(args, i, "--sarif-policy", command)?);
             }
             "--labels-json" => {
                 i += 1;
-                labels_json = Some(non_empty_path_arg(args, i, "--labels-json", "gate")?);
+                labels_json = Some(non_empty_path_arg(args, i, "--labels-json", command)?);
             }
             "--label" => {
                 i += 1;
-                labels.push(non_empty_string_arg(args, i, "--label", "gate")?);
+                labels.push(non_empty_string_arg(args, i, "--label", command)?);
             }
             "--agent-verify" => {
                 i += 1;
-                agent_verify = Some(non_empty_path_arg(args, i, "--agent-verify", "gate")?);
+                agent_verify = Some(non_empty_path_arg(args, i, "--agent-verify", command)?);
             }
             "--agent-receipt" => {
                 i += 1;
-                agent_receipt = Some(non_empty_path_arg(args, i, "--agent-receipt", "gate")?);
+                agent_receipt = Some(non_empty_path_arg(args, i, "--agent-receipt", command)?);
             }
             "--recommendation-calibration" => {
                 i += 1;
@@ -209,7 +213,7 @@ fn parse_gate_options_for(args: &[String], command: &str) -> Result<GateOptions,
                     args,
                     i,
                     "--recommendation-calibration",
-                    "gate",
+                    command,
                 )?);
             }
             "--mutation-calibration" => {
@@ -218,20 +222,22 @@ fn parse_gate_options_for(args: &[String], command: &str) -> Result<GateOptions,
                     args,
                     i,
                     "--mutation-calibration",
-                    "gate",
+                    command,
                 )?);
             }
             "--baseline" => {
                 i += 1;
-                baseline = Some(non_empty_path_arg(args, i, "--baseline", "gate")?);
+                baseline = Some(non_empty_path_arg(args, i, "--baseline", command)?);
             }
             "--exception-policy" => {
                 i += 1;
-                exception_policy = Some(non_empty_path_arg(args, i, "--exception-policy", "gate")?);
+                exception_policy =
+                    Some(non_empty_path_arg(args, i, "--exception-policy", command)?);
             }
             "--acknowledgements" => {
                 i += 1;
-                acknowledgements = Some(non_empty_path_arg(args, i, "--acknowledgements", "gate")?);
+                acknowledgements =
+                    Some(non_empty_path_arg(args, i, "--acknowledgements", command)?);
             }
             "--mode" => {
                 i += 1;
@@ -244,18 +250,18 @@ fn parse_gate_options_for(args: &[String], command: &str) -> Result<GateOptions,
                     args,
                     i,
                     "--acknowledgement-label",
-                    "gate",
+                    command,
                 )?);
             }
             "--out" => {
                 i += 1;
-                out = Some(non_empty_path_arg(args, i, "--out", "gate")?);
+                out = Some(non_empty_path_arg(args, i, "--out", command)?);
             }
             "--out-md" => {
                 i += 1;
-                out_md = Some(non_empty_path_arg(args, i, "--out-md", "gate")?);
+                out_md = Some(non_empty_path_arg(args, i, "--out-md", command)?);
             }
-            other => return Err(unknown_argument("gate", other)),
+            other => return Err(unknown_argument(command, other)),
         }
         i += 1;
     }
@@ -598,28 +604,25 @@ fn parse_gate_check_plan(args: &[String]) -> Result<GateCheckPlan, String> {
     })
 }
 
-fn missing_candidate_input_message(
-    baseline_present: bool,
-    repo_exposure_present: bool,
-) -> &'static str {
-    // The named requirement mirrors the producer's candidate-feed check
-    // (`output::gate`: only `--pr-guidance` and `--gap-ledger` feed
-    // candidates). `--repo-exposure` is advisory context, never a candidate
-    // source, so it is acknowledged like `--baseline` instead of satisfying
-    // the requirement (#7654, #7741).
-    match (baseline_present, repo_exposure_present) {
+fn missing_candidate_input_message(input: &output::gate::GateEvaluateInput) -> String {
+    let received = match (input.baseline.is_some(), input.repo_exposure.is_some()) {
         (true, true) => {
-            "gate evaluate received --baseline and --repo-exposure but neither is a candidate source; gate evaluate requires at least one of --pr-guidance <path> or --gap-ledger <path>; see `ripr gate --help` for all options"
+            "gate evaluate received --baseline and --repo-exposure but neither is a candidate source; "
         }
-        (true, false) => {
-            "gate evaluate received --baseline but it is not a candidate source; gate evaluate requires at least one of --pr-guidance <path> or --gap-ledger <path>; see `ripr gate --help` for all options"
-        }
+        (true, false) => "gate evaluate received --baseline but it is not a candidate source; ",
         (false, true) => {
-            "gate evaluate received --repo-exposure but it is not a candidate source; gate evaluate requires at least one of --pr-guidance <path> or --gap-ledger <path>; see `ripr gate --help` for all options"
+            "gate evaluate received --repo-exposure but it is not a candidate source; "
         }
-        (false, false) => {
-            "gate evaluate requires at least one of --pr-guidance <path> or --gap-ledger <path>; see `ripr gate --help` for all options"
-        }
+        (false, false) => "",
+    };
+    let requirement =
+        "gate evaluate requires at least one of --pr-guidance <path> or --gap-ledger <path>";
+    if input.agent_receipt.is_some() || input.agent_verify.is_some() {
+        format!(
+            "{received}{requirement}. The --agent-receipt and --agent-verify inputs only attach evidence to existing candidates. From the repository root, run `ripr gate check --base <rev>` with your review base to write guidance for the committed diff. Then add `--pr-guidance {DEFAULT_GATE_CHECK_GUIDANCE}` to your `gate evaluate` command, even if `gate check` reports a blocking gap (exit 3)."
+        )
+    } else {
+        format!("{received}{requirement}; see `ripr gate --help` for all options")
     }
 }
 

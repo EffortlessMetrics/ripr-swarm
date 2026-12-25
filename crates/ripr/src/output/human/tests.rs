@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::{push_after_paragraph, render_full_with_config};
 use super::{render, render_finding, render_header_summary, render_with_config, terminal_safe};
 use crate::analysis::PreviewLanguageAdvisory;
@@ -55,6 +56,7 @@ fn render_includes_summary_counts_and_empty_findings_message() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -112,6 +114,7 @@ fn empty_range_output(
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: Some(outcome),
@@ -210,6 +213,13 @@ fn a_base_that_already_contains_head_names_that_cause_in_the_headline() -> Resul
             render_full_with_config(output, &config),
         ] {
             assert!(rendered.contains(headline), "{label}: {rendered}");
+            if (headline == CONTAINED || headline == EMPTY_DIFF)
+                && rendered.contains("submodule pointer changes")
+            {
+                return Err(format!(
+                    "{label}: skipped-file caveat on an empty range: {rendered}"
+                ));
+            }
             for other in [CONTAINED, EMPTY_DIFF, NO_LANGUAGE] {
                 if other != headline {
                     assert!(!rendered.contains(other), "{label}: {rendered}");
@@ -250,14 +260,16 @@ fn explicit_base_with_an_empty_range_explains_the_empty_result() -> Result<(), S
             // #13036: a Git range whose base commit is HEAD is empty by
             // construction, so the headline names the empty diff.
             "Nothing to check: the diff against the comparison base is empty",
+            false,
         ),
         (
             &worktree,
             "Note: the working tree has no analyzable changed files against `HEAD`, so there was nothing to analyze.",
             "Nothing to check: no changed source file in a language ripr analyzes was available",
+            true,
         ),
     ];
-    for (output, expected, headline) in cases {
+    for (output, expected, headline, needs_caveat) in cases {
         for rendered in [
             render_with_config(output, &config),
             render_full_with_config(output, &config),
@@ -267,10 +279,9 @@ fn explicit_base_with_an_empty_range_explains_the_empty_result() -> Result<(), S
             // not open with an all-clear style "No findings".
             assert!(rendered.contains(headline), "{rendered}");
             assert!(!rendered.contains("No findings:"), "{rendered}");
-            assert!(
-                rendered.contains("does NOT mean no behavior changed"),
-                "{rendered}"
-            );
+            if rendered.contains("submodule pointer changes") != needs_caveat {
+                return Err(format!("unexpected skipped-file caveat: {rendered}"));
+            }
             assert!(
                 !rendered.contains("contains no changed files"),
                 "{rendered}"
@@ -367,6 +378,7 @@ fn empty_range_note_is_suppressed_when_it_would_be_untrue_or_redundant() -> Resu
         language: "typescript".to_string(),
         file_count: 1,
         sample_paths: vec!["src/a.ts".to_string()],
+        changed_paths: Vec::new(),
         javascript_file_count: 0,
         enabled: true,
         nested_packages: Vec::new(),
@@ -415,6 +427,7 @@ fn header_names_the_loaded_config_path() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -464,6 +477,7 @@ fn header_root_line_uses_human_path_not_raw_display() {
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            outside_root_changes: None,
             owner_opt_outs: Vec::new(),
             suppression: None,
             analysis_outcome: None,
@@ -503,6 +517,7 @@ fn untracked_only_note_names_the_staging_repair() {
         no_scope_provided: false,
         unanalyzed_working_tree: true,
         file_fact_cache: None,
+        outside_root_changes: None,
 
         analyzed_revisions: None,
         untracked_working_tree_source_paths: vec![
@@ -559,6 +574,7 @@ fn untracked_note_escapes_control_bytes_in_named_paths() {
         no_scope_provided: false,
         unanalyzed_working_tree: true,
         file_fact_cache: None,
+        outside_root_changes: None,
 
         analyzed_revisions: None,
         untracked_working_tree_source_paths: vec!["src/\u{1b}[31mevil.rs".to_string()],
@@ -601,6 +617,7 @@ fn tracked_only_note_qualifies_the_worktree_remedy() {
         no_scope_provided: false,
         unanalyzed_working_tree: true,
         file_fact_cache: None,
+        outside_root_changes: None,
 
         analyzed_revisions: None,
         untracked_working_tree_source_paths: Vec::new(),
@@ -644,6 +661,7 @@ fn ignored_only_committed_read_names_force_intent_to_add() {
         no_scope_provided: false,
         unanalyzed_working_tree: false,
         file_fact_cache: None,
+        outside_root_changes: None,
 
         analyzed_revisions: None,
         untracked_working_tree_source_paths: Vec::new(),
@@ -696,6 +714,7 @@ fn combined_untracked_and_ignored_note_names_both_repairs() {
         no_scope_provided: false,
         unanalyzed_working_tree: true,
         file_fact_cache: None,
+        outside_root_changes: None,
 
         analyzed_revisions: None,
         untracked_working_tree_source_paths: vec!["src/new.rs".to_string()],
@@ -753,6 +772,7 @@ fn summary_header_keeps_the_unknown_classes_separate() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -816,6 +836,7 @@ fn summary_header_unsuppressed_total_denominator_reflects_suppression() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: Some(CheckSuppressionOutcome {
             policy_path: "policy/ripr-suppressions.toml".to_string(),
@@ -876,6 +897,7 @@ fn summary_header_names_every_class_with_its_canonical_token() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -978,6 +1000,7 @@ fn partial_outcome_output(findings: Vec<Finding>) -> Result<CheckOutput, String>
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: Some(outcome),
@@ -1069,6 +1092,7 @@ fn a_failed_enabled_adapter_keeps_its_own_line_beside_the_named_one() -> Result<
         language: "python".to_string(),
         file_count: 1,
         sample_paths: vec!["over.py".to_string()],
+        changed_paths: Vec::new(),
         javascript_file_count: 0,
         enabled: false,
         nested_packages: Vec::new(),
@@ -1364,6 +1388,7 @@ fn eol_only_outcome_output(findings: Vec<Finding>) -> Result<CheckOutput, String
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: Some(outcome),
@@ -1442,6 +1467,7 @@ fn gap_bound_start_names_the_commit_first_on_a_dirty_tree() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -1605,6 +1631,7 @@ fn bounded_human_output_suggests_explain_and_context_for_top_finding() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -1656,6 +1683,7 @@ fn bounded_human_output_prints_repair_only_for_the_routed_top_finding() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -1830,6 +1858,107 @@ fn python_preview_finding(line: usize, carded: bool) -> Finding {
         finding.activation.missing_discriminators.clear();
     }
     finding
+}
+
+#[test]
+fn python_missing_input_drives_why_and_card_without_losing_the_exception_matcher()
+-> Result<(), String> {
+    let mut finding = python_preview_finding(1, true);
+    finding.probe.family = ProbeFamily::ErrorPath;
+    finding.ripr.reveal.discriminate.state = StageState::Weak;
+    finding.ripr.infect.summary = "No related test input enters the branch `b == 0`.".into();
+    let input = "an input where `b == 0`";
+    let action = "Add a test case with an input where `b == 0` and check the exception message.";
+    finding.recommended_next_step = Some(action.into());
+    let exception = MissingDiscriminatorFact::equality_spelled(
+        "raises ValueError matching \"nope\"".into(),
+        "The changed raise has a different message.".into(),
+        None,
+    );
+    finding.activation.missing_discriminators = vec![exception];
+    let card = crate::output::python_repair_card::python_repair_card;
+    let why = super::sections::why_class_line;
+    let unmarked = card(&finding).ok_or("expected an ordinary exception card")?;
+    assert!(
+        unmarked
+            .recommended_test_shape
+            .contains("exception assertion")
+    );
+    assert_eq!(
+        why(&finding),
+        Some(format!(
+            "Why weak: {}",
+            crate::output::gap_vocabulary::MISSING_DISCRIMINATOR_SENTENCE
+        ))
+    );
+
+    finding
+        .evidence
+        .push(format!("missing_activation_input: {input}"));
+    finding.activation.missing_discriminators.insert(
+        0,
+        MissingDiscriminatorFact::equality_spelled(
+            input.into(),
+            "The observed call passes b=2.".into(),
+            None,
+        ),
+    );
+    let marked = card(&finding).ok_or("expected a card for the unentered raise")?;
+    assert_eq!(marked.missing_discriminator, input);
+    assert_eq!(marked.recommended_test_shape, action);
+    assert_eq!(
+        marked.suggested_assertion,
+        "with pytest.raises(ValueError, match=\"nope\"): ..."
+    );
+    assert_eq!(
+        why(&finding).as_deref(),
+        Some("Why weak: No related test input enters the branch `b == 0`")
+    );
+    Ok(())
+}
+
+#[test]
+fn nested_windows_pytest_adds_a_project_route_and_retains_the_generic_command() -> Result<(), String>
+{
+    use crate::output::python_repair_card::{ProjectPytestRoute, python_repair_card_json_value};
+    let mut finding = python_preview_finding(1, true);
+    let cwd = "Team's service";
+    let file = format!("{cwd}/tests/test_pricing.py");
+    let name = finding.related_tests[0].name.clone();
+    let node = format!("{file}::{name}");
+    let raw = crate::domain::python_pytest_verify_display_for("python", &file, &name, true)
+        .ok_or("no root command")?;
+    finding.related_tests[0].file = PathBuf::from(&file);
+    finding.evidence.retain(|line| {
+        !(line.starts_with("suggested_test_file: ")
+            || line.starts_with("suggested_verify_command: "))
+    });
+    finding.evidence.extend([
+        format!("suggested_test_file: {file}"),
+        format!("suggested_test_node_id: {node}"),
+        format!("suggested_verify_command: {raw}"),
+        format!("{}{cwd}", crate::domain::WINDOWS_PYTEST_PROJECT_CWD),
+    ]);
+    let card = crate::output::python_repair_card::python_repair_card(&finding).ok_or("no card")?;
+    let json = python_repair_card_json_value(&card);
+    assert_eq!(json["verify"]["command"], raw);
+    assert!(json["verify"].get("cwd").is_none());
+    let project = &json["verify"]["project"];
+    assert_eq!(project["cwd"], cwd);
+    assert_eq!(project["program"], "python");
+    assert_eq!(
+        project["args"],
+        serde_json::json!(["-m", "pytest", format!("tests/test_pricing.py::{name}")])
+    );
+    assert!(project["shells"]["powershell"].as_str().is_some());
+    assert!(project["shells"]["bash"].as_str().is_some());
+
+    // Duplicate evidence cannot replace the canonical selector by matching a prefix.
+    finding
+        .evidence
+        .push("suggested_verify_command: python -m pytest tests/test_other.py::test_other".into());
+    assert!(ProjectPytestRoute::from_finding(&finding).is_none());
+    Ok(())
 }
 
 #[test]
@@ -2152,6 +2281,47 @@ fn unconfirmed_reach_finding_renders_at_note_severity() {
     ));
 }
 
+/// #19531: a weak finding the TypeScript producer marked strong-but-untied
+/// renders `note`, not a configured `warning`; the same marker on any other
+/// class is ignored, an unmarked weak finding keeps `warning`, and a
+/// configured `off` passes through.
+#[test]
+fn untied_strong_oracle_finding_renders_at_note_severity() {
+    use crate::config::ConfigSeverity;
+    let default = RiprConfig::default();
+    let digest = |finding: &Finding, config: &RiprConfig| {
+        super::sections::render_finding_digest_with_config(finding, config, Path::new("."))
+    };
+    let mut plain = sample_finding();
+    plain.class = ExposureClass::WeaklyExposed;
+    assert_eq!(plain.ripr.reach.state, StageState::Yes, "fixture subject");
+    assert!(digest(&plain, &default).contains("severity: warning,"));
+
+    for reason in ["line_shape_unrecognised", "boundary_unwitnessed"] {
+        let mut untied = plain.clone();
+        untied.evidence.push(format!(
+            "{}{reason}",
+            crate::domain::UNTIED_STRONG_ORACLE_PREFIX
+        ));
+        let rendered = digest(&untied, &default);
+        assert!(rendered.contains("severity: note,"), "{reason}: {rendered}");
+        assert!(render_finding(&untied).starts_with("NOTE "), "{reason}");
+        let mut config = RiprConfig::default();
+        config.severity.findings.weakly_exposed = ConfigSeverity::Off;
+        assert!(
+            digest(&untied, &config).contains("severity: off,"),
+            "{reason}"
+        );
+        // The marker only demotes a weak finding.
+        let mut other = untied.clone();
+        other.class = ExposureClass::ReachableUnrevealed;
+        assert!(
+            digest(&other, &default).contains("severity: warning,"),
+            "{reason}"
+        );
+    }
+}
+
 /// #15336: the `State:` words follow the selected finding's reach, and
 /// the first-run legend (the same render `--legend` forces), the repeat
 /// pointer and the `human-full` `Terms:` line never say these buckets
@@ -2206,6 +2376,7 @@ fn unconfirmed_reach_state_and_glossaries_do_not_claim_reach() -> Result<(), Str
             );
         }
         assert!(first.contains(super::HUMAN_EVIDENCE_LEGEND), "{first}");
+        assert!(!first.contains("rerun with `--legend`"), "{first}");
         assert!(!repeat.contains("Summary terms:"), "{repeat}");
         assert_eq!(
             repeat.matches("    Terms: rerun with `--legend`").count(),
@@ -2259,6 +2430,7 @@ fn start_here_prefers_a_python_finding_with_a_repair_card() {
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            outside_root_changes: None,
             owner_opt_outs: Vec::new(),
             suppression: None,
             analysis_outcome: None,
@@ -2310,6 +2482,7 @@ fn render_replaces_hidden_block_with_more_when_nothing_is_omitted() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -2361,6 +2534,7 @@ fn render_keeps_hidden_block_when_findings_are_omitted() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -2431,7 +2605,7 @@ fn hidden_block_all_base_side_run_names_base_side_evidence() {
     // #15335: a removal-only run names why nothing is selected.
     assert!(
         rendered.contains(
-            "  State: every finding left is on removed code, which is never an edit target\n"
+            "  State: every finding left is on removed code, so ripr suggests no new test\n"
         ),
         "{rendered}"
     );
@@ -2441,7 +2615,7 @@ fn hidden_block_all_base_side_run_names_base_side_evidence() {
     );
     assert!(
         rendered.contains(
-            "  Safe next action: the diff removes code, and removed code is never an edit target, so nothing is selected for repair; static evidence on the removed code: 2 partly noticed. Rerun with --format human-full for the evidence on each removed line\n"
+            "  Safe next action: the diff removes code, so ripr suggests no new test; still check the removal: a test that appears to check removed behavior may need updating, and removed behavior no test checks deserves a manual look. Static evidence on the removed code: 2 partly noticed. Rerun with --format human-full for the evidence on each removed line\n"
         ),
         "{rendered}"
     );
@@ -2754,7 +2928,7 @@ fn hidden_block_selected_all_lower_priority_omitted_keeps_legacy_line() {
 /// `HIDDEN_FINDINGS_LISTED` row cap it discloses the remainder instead of
 /// printing every identity, keeping the default surface bounded.
 #[test]
-fn hidden_block_list_discloses_remainder_beyond_its_window() {
+fn hidden_block_list_discloses_remainder_beyond_its_window() -> Result<(), &'static str> {
     let findings = (0..26)
         .map(|index| {
             let mut finding = sample_finding();
@@ -2780,14 +2954,21 @@ fn hidden_block_list_discloses_remainder_beyond_its_window() {
     );
     assert!(
         rendered.contains(
-            "    - … and 5 more omitted finding(s): 5 weak; every identity is in --format json with RIPR_CHECK_FINDINGS_BYTES=0.\n"
+            "    - … and 5 more omitted finding(s): 5 weak. For all JSON IDs, set RIPR_CHECK_FINDINGS_BYTES=0.\n"
         ),
         "{rendered}"
     );
+    let start = rendered
+        .find("    - … and ")
+        .ok_or("missing hidden remainder")?;
+    let footer = &rendered[start..];
+    assert_eq!(footer.matches("--format json").count(), 1, "{footer}");
+    assert!(footer.len() <= 190, "hidden recovery footer grew: {footer}");
     assert!(
         rendered.lines().count() < 150,
         "the default surface stays bounded with many findings"
     );
+    Ok(())
 }
 
 /// On a diff with more omitted findings than the `Hidden:` window, the
@@ -2840,7 +3021,7 @@ fn hidden_block_window_names_gap_findings_before_already_noticed_ones() {
     let exposed_label = ExposureClass::Exposed.plain_label_with_stage();
     assert!(
         rendered.contains(&format!(
-            "    - … and 7 more omitted finding(s): 7 {exposed_label}; every identity is in --format json with RIPR_CHECK_FINDINGS_BYTES=0.\n"
+            "    - … and 7 more omitted finding(s): 7 {exposed_label}. For all JSON IDs, set RIPR_CHECK_FINDINGS_BYTES=0.\n"
         )),
         "{rendered}"
     );
@@ -2990,7 +3171,7 @@ fn hidden_block_window_counts_grouped_rows_and_remainder_findings() {
     let exposed = ExposureClass::Exposed.plain_label_with_stage();
     assert!(
         rendered.contains(&format!(
-            "    - … and 6 more omitted finding(s): 6 {exposed}; "
+            "    - … and 6 more omitted finding(s): 6 {exposed}. "
         )),
         "{rendered}"
     );
@@ -3383,6 +3564,7 @@ fn render_omits_language_breakdown_for_rust_only_run() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -3434,6 +3616,7 @@ fn render_emits_language_breakdown_when_non_rust_files_counted() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -3510,6 +3693,7 @@ fn bounded_human_output_caps_many_findings_and_reports_omitted_count() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -3567,6 +3751,7 @@ fn bounded_human_output_does_not_select_exposed_over_non_exposed_repair() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -3603,6 +3788,7 @@ fn bounded_human_output_reports_missing_scope_as_start_here_state() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -3663,6 +3849,7 @@ fn bounded_human_output_puts_one_blank_line_before_a_trailing_note() {
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            outside_root_changes: None,
             owner_opt_outs: Vec::new(),
             suppression: None,
             analysis_outcome: None,
@@ -3706,6 +3893,7 @@ fn human_full_puts_one_blank_line_between_the_last_finding_and_a_trailing_note()
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -3892,6 +4080,7 @@ fn empty_live_output(no_scope_provided: bool) -> CheckOutput {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -3910,8 +4099,8 @@ fn empty_live_output(no_scope_provided: bool) -> CheckOutput {
 }
 
 /// #5358: a committed-history run that left untracked files out names
-/// their count and the exact repair in the header, beside `head:`. The
-/// line is absent when nothing was left out, and on a working-tree read.
+/// their count and the exact repair beside `head:`. A working-tree read
+/// gives a rerun that keeps its existing working-tree mode.
 #[test]
 fn header_names_untracked_files_left_out_of_a_committed_history_run() {
     let mut output = empty_live_output(false);
@@ -3924,7 +4113,7 @@ fn header_names_untracked_files_left_out_of_a_committed_history_run() {
     let rendered = render(&output);
     assert!(
         rendered.contains(
-            "head: HEAD 1a2b3c4\nuntracked: 2 files not analyzed (tests/new.rs, src/new.rs); run `git add -N <paths>` then `ripr check --worktree`, or pass `--diff PATH`\n"
+            "head: HEAD 1a2b3c4\nuntracked: 2 files not analyzed (tests/new.rs, src/new.rs); run `git add -N <paths>` for the new files, then `ripr check --worktree`"
         ),
         "{rendered}"
     );
@@ -3949,10 +4138,8 @@ fn header_names_untracked_files_left_out_of_a_committed_history_run() {
     let mut worktree = empty_live_output(false);
     worktree.untracked_working_tree_source_paths = vec!["tests/new.rs".to_string()];
     assert!(
-        !render(&worktree)
-            .lines()
-            .any(|line| line.starts_with("untracked:")),
-        "a working-tree read carries its own disclosure"
+        render(&worktree).contains("untracked: 1 file not analyzed (tests/new.rs); run `git add -N <paths>` for the new files, then re-run `ripr check`"),
+        "an explicit working-tree read needs the staging remedy"
     );
 }
 
@@ -3967,7 +4154,7 @@ fn empty_working_tree_read_describes_the_working_tree_and_names_untracked_files(
     output.untracked_working_tree_source_paths = vec!["src/new.rs".to_string()];
     let rendered = render(&output);
     assert!(
-        rendered.contains("head: working tree (uncommitted changes on HEAD 1a2b3c4)\n"),
+        rendered.contains("head: working tree (HEAD 1a2b3c4 plus any uncommitted changes)\n"),
         "{rendered}"
     );
     assert!(
@@ -3982,14 +4169,12 @@ fn empty_working_tree_read_describes_the_working_tree_and_names_untracked_files(
     );
     assert!(
         rendered.contains(
-            "Safe next action: the working tree has no changed tracked files against `main`; make a change, or `git add -N <path>` a new file, and re-run"
+            "Safe next action: run `git add -N <paths>` for the new files, then re-run `ripr check`"
         ),
         "{rendered}"
     );
     assert!(
-        rendered.contains(
-            "Note: Untracked files (src/new.rs) are not in the working-tree diff, which covers tracked files only"
-        ),
+        rendered.contains("untracked: 1 file not analyzed (src/new.rs)"),
         "{rendered}"
     );
     assert!(!rendered.contains("main...HEAD"), "{rendered}");
@@ -4089,6 +4274,7 @@ fn bounded_human_output_keeps_preview_language_in_preview_limited_state() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -4919,10 +5105,28 @@ fn preview_limited_safe_action_names_limitation_block_when_no_fields_missing() {
 
     assert!(rendered.contains("State: preview language, advisory only"));
     assert!(rendered.contains(
-        "  Safe next action: preview-language evidence is advisory; the repair packet is blocked by the named static limitation, not by missing fields; resolve the limitation and rerun preview evidence before acting\n"
+        "  Safe next action: preview-language evidence is advisory; a named analysis limit, not a missing field, keeps this finding from a repair packet; follow the Next step below by hand, then rerun `ripr check`\n"
     ));
     assert!(!rendered.contains("complete the missing repair-packet fields before acting"));
     assert!(!rendered.contains("the repair packet is complete but remains advisory"));
+}
+
+// #17693: a TypeScript limit raised from the changed production code is not
+// cleared by a test change, so the triage line must not say "rerun". A
+// test-side kind (MockedModule above) keeps the rerun wording.
+#[test]
+fn preview_limited_safe_action_says_test_cannot_clear_production_side_limit() {
+    let mut finding = typescript_preview_finding(false);
+    finding
+        .evidence
+        .retain(|line| !line.starts_with("missing_actionability_fields: "));
+    finding.static_limit_kind = Some(crate::domain::StaticLimitKind::DynamicDispatch);
+    let rendered = render(&single_finding_output(finding));
+
+    assert!(rendered.contains(
+        "  Safe next action: preview-language evidence is advisory; the repair packet is blocked by a named static limitation that comes from the changed production code, so a test change will not clear it; check the changed behavior by hand\n"
+    ), "{rendered}");
+    assert!(!rendered.contains("resolve the limitation and rerun preview evidence"));
 }
 
 // Guard against over-crediting the limitation arm: the same blocked
@@ -4946,7 +5150,7 @@ fn preview_limited_safe_action_uses_closed_packet_line_without_static_limit_kind
         ),
         "{rendered}"
     );
-    assert!(!rendered.contains("blocked by the named static limitation"));
+    assert!(!rendered.contains("a named analysis limit, not a missing field"));
     assert!(!rendered.contains("complete the missing repair-packet fields"));
 }
 
@@ -4969,7 +5173,7 @@ fn preview_limited_python_no_static_path_names_untested_code() {
         "{rendered}"
     );
     assert!(rendered.contains(
-        "  Safe next action: this Python preview finding has no repair card (no Python test reaches this code), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add a test that calls it by hand, then rerun `ripr check`\n"
+        "  Safe next action: this Python preview finding has no repair card (ripr found no Python test that reaches this code), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check whether an existing test already runs it, and add one that calls it only if none does, then rerun `ripr check`\n"
     ), "{rendered}");
     assert!(!rendered.contains("complete the missing repair-packet fields"));
 }
@@ -5047,7 +5251,7 @@ fn repo_scoped_python_no_static_path_keeps_test_gap_reason() {
     finding.mark_repo_scoped();
     let rendered = render(&single_finding_output(finding));
     assert!(
-        rendered.contains("no Python test reaches this code"),
+        rendered.contains("ripr found no Python test that reaches this code"),
         "{rendered}"
     );
     assert!(!rendered.contains("repo-mode findings have no repair routing"));
@@ -5266,6 +5470,7 @@ fn single_finding_output(finding: Finding) -> CheckOutput {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -5376,6 +5581,7 @@ fn bounded_human_output_prefers_stable_gap_over_preview_with_route() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -5428,6 +5634,7 @@ fn human_full_preserves_legacy_all_findings_output() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -5548,6 +5755,7 @@ fn human_full_prints_each_finding_id_exactly_once() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -5622,6 +5830,7 @@ fn worktree_digest_prints_worktree_drill_in_commands() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -5682,6 +5891,7 @@ fn worktree_human_full_prints_worktree_drill_in_per_finding() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -5750,6 +5960,7 @@ fn worktree_full_with_suppressed_and_drill_in(
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: Some(CheckSuppressionOutcome {
             policy_path: "policy/ripr-suppressions.toml".to_string(),
@@ -5867,6 +6078,7 @@ fn render_lists_policy_suppressed_findings_compactly_with_warnings() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: Some(CheckSuppressionOutcome {
             policy_path: "policy/ripr-suppressions.toml".to_string(),
@@ -5924,6 +6136,7 @@ fn bounded_human_output_reports_no_actionable_gap_when_all_findings_suppressed()
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: Some(CheckSuppressionOutcome {
             policy_path: "policy/ripr-suppressions.toml".to_string(),
@@ -5967,6 +6180,7 @@ fn human_output_discloses_limited_partial_scope_run_state() -> Result<(), String
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -6064,6 +6278,7 @@ fn partial_scope_output(
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -6210,6 +6425,7 @@ fn human_output_escapes_control_bytes_in_selected_paths() -> Result<(), String> 
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -6781,8 +6997,7 @@ fn explain_evidence_window_names_check_json_not_an_explain_flag() {
         "{explained}"
     );
     assert!(
-        explained
-            .contains("related tests (showing 5 of 9; more via ripr check, using its JSON format)"),
+        explained.contains("related tests (showing 5 of 9; the rest are under Why this verdict)"),
         "{explained}"
     );
     assert!(
@@ -6800,6 +7015,23 @@ fn explain_evidence_window_names_check_json_not_an_explain_flag() {
     assert!(
         checked.contains("related tests (showing 5 of 9; more in --format json)"),
         "{checked}"
+    );
+
+    // #18348: when ripr kept fewer rows than it matched, Why this verdict
+    // lists only the kept ones, so the pointer says so without a row count.
+    let mut capped = finding.clone();
+    capped.related_tests_matched_total = Some(14);
+    let capped_explained = super::render_finding_with_context_command(
+        &capped,
+        &crate::config::RiprConfig::default(),
+        "ripr context --at probe:x",
+        Path::new("."),
+    );
+    assert!(
+        capped_explained.contains(
+            "related tests (showing 5 of 14; the rest ripr kept are under Why this verdict)"
+        ),
+        "{capped_explained}"
     );
 
     for index in 0..28 {
@@ -7811,7 +8043,12 @@ fn bounded_evidence_legend_collapses_to_one_pointer_line() {
             .any(|line| Some(line) == evidence.as_deref()),
         "{pointer}"
     );
-    assert_eq!(full.lines().count() - 10, pointer.lines().count());
+    // Full prints the `Evidence terms:` header and the eleven legend lines
+    // above `Start here:` (12 lines) and drops the pointer line, which would
+    // tell the reader to rerun for the legend it already shows; pointer
+    // keeps only the pointer line. Net: 12 - 1 = 11.
+    assert_eq!(full.lines().count() - 11, pointer.lines().count());
+    assert_eq!(full.matches("rerun with `--legend`").count(), 0, "{full}");
 }
 
 /// #9373 item 1: stage names and conservative state words are explained
@@ -7846,7 +8083,19 @@ fn bounded_evidence_legend_explains_stages_and_states_once() {
 
     assert_eq!(rendered.matches("  Evidence: reach ").count(), 1);
     assert_eq!(rendered.matches("    Stages (static evidence):").count(), 1);
-    assert!(rendered.contains("· assertion no\n    Stages (static evidence):"));
+    // The glossary no longer sits between the evidence line and the finding's
+    // next step: the full legend prints once under its own header above
+    // `Start here:`, so the report ends on the finding's routes (#17835), and
+    // this run prints no `--legend` pointer beside the legend it already
+    // shows.
+    assert!(!rendered.contains("rerun with `--legend`"), "{rendered}");
+    assert!(rendered.contains("  Evidence terms:\n    Stages (static evidence):"));
+    let legend_at = rendered.find("  Evidence terms:\n");
+    let start_at = rendered.find("Start here:\n");
+    assert!(
+        legend_at.is_some() && legend_at < start_at,
+        "the legend closes the header, above `Start here:`\n{rendered}"
+    );
     for meaning in [
         "reach = test path to changed owner",
         "infection = inputs can activate change",
@@ -7964,8 +8213,22 @@ fn bounded_evidence_legend_observation_does_not_claim_changed_arm_execution() ->
     assert!(digest.contains(
         "  Evidence: reach yes · infection weak · propagation yes · observation yes · assertion weak\n"
     ));
-    assert!(digest.contains("observation = related test/assertion evidence"));
-    assert!(!digest.contains("observation = assertion observes changed effect"));
+    // The definition lives in the once-per-report legend block, not the digest.
+    let legend = super::sections::evidence_legend_block(&RiprConfig::default())
+        .ok_or("first-run legend block must render")?;
+    assert!(legend.contains("observation = related test/assertion evidence"));
+    assert!(!legend.contains("observation = assertion observes changed effect"));
+    // That first-run block is the definition, so the digest points at
+    // `--legend` only on later runs, which print no block.
+    assert!(!digest.contains("Terms: rerun with `--legend`"), "{digest}");
+    let mut pointer_config = RiprConfig::default();
+    pointer_config.reports.human_legend = crate::config::HumanLegend::Pointer;
+    let repeat = super::sections::render_finding_digest_with_config(
+        &finding,
+        &pointer_config,
+        Path::new("."),
+    );
+    assert!(repeat.contains("Terms: rerun with `--legend`"), "{repeat}");
     Ok(())
 }
 
@@ -8001,8 +8264,10 @@ fn bounded_evidence_legend_observation_allows_relation_only_preview() -> Result<
         Path::new("."),
     );
     assert!(digest.contains("observation yes"));
-    assert!(digest.contains("observation = related test/assertion evidence"));
-    assert!(!digest.contains("observation = assertion observes changed effect"));
+    let legend = super::sections::evidence_legend_block(&RiprConfig::default())
+        .ok_or("first-run legend block must render")?;
+    assert!(legend.contains("observation = related test/assertion evidence"));
+    assert!(!legend.contains("observation = assertion observes changed effect"));
     Ok(())
 }
 
@@ -8057,7 +8322,7 @@ fn bounded_evidence_legend_keeps_empty_full_and_json_surfaces() -> Result<(), St
 /// compact token keeps the full evidence line's semantic and must not
 /// read `discriminator yes` in that case.
 #[test]
-fn digest_compact_discriminator_token_mirrors_the_full_evidence_line() {
+fn digest_compact_discriminator_token_mirrors_the_full_evidence_line() -> Result<(), String> {
     let mut finding = sample_finding();
     finding.ripr.reveal.discriminate =
         stage(StageState::Yes, Confidence::High, "strong oracle grade");
@@ -8086,13 +8351,15 @@ fn digest_compact_discriminator_token_mirrors_the_full_evidence_line() {
         "the compact line must not contradict the missing-discriminator wording; got:\n{digest}"
     );
 
+    let legend = super::sections::evidence_legend_block(&crate::config::RiprConfig::default())
+        .ok_or("the default config is a first run, so the legend block must render")?;
     assert!(
-        digest.contains("missing = a needed test input or assertion is absent"),
-        "{digest}"
+        legend.contains("missing = a needed test input or assertion is absent"),
+        "{legend}"
     );
     assert!(
-        !digest.contains("missing = no matching assertion in tests"),
-        "{digest}"
+        !legend.contains("missing = no matching assertion in tests"),
+        "{legend}"
     );
 
     // Missing facts also come from assertion gaps, even when the test
@@ -8111,10 +8378,10 @@ fn digest_compact_discriminator_token_mirrors_the_full_evidence_line() {
     );
     assert!(digest.contains("· assertion missing\n"), "{digest}");
     assert!(
-        digest.contains("missing = a needed test input or assertion is absent"),
-        "{digest}"
+        legend.contains("missing = a needed test input or assertion is absent"),
+        "{legend}"
     );
-    assert!(!digest.contains("missing = no matching assertion in tests"));
+    assert!(!legend.contains("missing = no matching assertion in tests"));
 
     let missing = finding.activation.missing_discriminators.clone();
     finding.activation.missing_discriminators = Vec::new();
@@ -8145,6 +8412,7 @@ fn digest_compact_discriminator_token_mirrors_the_full_evidence_line() {
         Path::new("."),
     );
     assert!(digest.contains("· assertion weak\n"), "{digest}");
+    Ok(())
 }
 
 // RIPR-SPEC-0115: a transitive-reach witness line in `evidence` (recognized
@@ -8621,6 +8889,7 @@ pub(super) fn bounded_output_with_findings(findings: Vec<Finding>) -> CheckOutpu
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -8708,6 +8977,7 @@ pub(super) fn sample_finding() -> Finding {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }
@@ -8759,6 +9029,7 @@ fn unknown_finding() -> Finding {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }
@@ -8789,6 +9060,7 @@ fn render_emits_preview_disclosure_when_typescript_files_in_scope() {
             language: "typescript".to_string(),
             file_count: 2,
             sample_paths: vec!["src/discount.ts".to_string(), "src/pricing.ts".to_string()],
+            changed_paths: Vec::new(),
             javascript_file_count: 0,
             enabled: true,
             nested_packages: Vec::new(),
@@ -8799,6 +9071,7 @@ fn render_emits_preview_disclosure_when_typescript_files_in_scope() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -8848,6 +9121,7 @@ fn render_python_not_enabled_note_uses_typed_nested_packages() {
                 language: "python".to_string(),
                 file_count: 1,
                 sample_paths: vec![sample.to_string()],
+                changed_paths: Vec::new(),
                 javascript_file_count: 0,
                 enabled: false,
                 nested_packages: packages.iter().map(|p| p.to_string()).collect(),
@@ -8858,6 +9132,7 @@ fn render_python_not_enabled_note_uses_typed_nested_packages() {
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            outside_root_changes: None,
             owner_opt_outs: Vec::new(),
             file_fact_cache: None,
             suppression: None,
@@ -8908,6 +9183,69 @@ fn render_python_not_enabled_note_uses_typed_nested_packages() {
     );
     let none = render_with(".", &[], "services/a/x.py");
     assert!(!none.contains("--root"), "got:\n{none}");
+    // #17537: the one-package hint says the other packages' tests go unread.
+    assert!(
+        picked.contains("`; tests in the other packages are then not read."),
+        "got:\n{picked}"
+    );
+}
+
+/// #17537: changes in two nested packages name both and point back at
+/// enabling Python at this root; no single `--root <package>` is offered.
+#[test]
+fn render_python_not_enabled_note_names_every_changed_package() {
+    if !cfg!(feature = "lang-python") {
+        return;
+    }
+    let mut output = CheckOutput {
+        value_origins: Default::default(),
+        harness_projections: Vec::new(),
+        schema_version: "0.1".to_string(),
+        tool: "ripr".to_string(),
+        mode: Mode::Draft,
+        root: PathBuf::from("."),
+        base: None,
+        summary: Summary::default(),
+        findings: vec![],
+        preview_language_advisories: vec![PreviewLanguageAdvisory {
+            language: "python".to_string(),
+            file_count: 2,
+            sample_paths: vec![
+                "services/a/src/x.py".to_string(),
+                "services/b/src/y.py".to_string(),
+            ],
+            changed_paths: vec![
+                "services/a/src/x.py".to_string(),
+                "services/b/src/y.py".to_string(),
+            ],
+            javascript_file_count: 0,
+            enabled: false,
+            nested_packages: vec!["services/a".to_string(), "services/b".to_string()],
+        }],
+        language_runs: Vec::new(),
+        no_scope_provided: false,
+        unanalyzed_working_tree: false,
+        untracked_working_tree_source_paths: Vec::new(),
+        ignored_working_tree_source_paths: Vec::new(),
+        unlinked_python_tests: None,
+        outside_root_changes: None,
+        owner_opt_outs: Vec::new(),
+        file_fact_cache: None,
+        suppression: None,
+        analysis_outcome: None,
+        partial_scope: None,
+        analyzed_revisions: None,
+    };
+    let rendered = render(&output);
+    assert!(
+        rendered.contains("Your changes are in `services/a`, `services/b`;"),
+        "got:\n{rendered}"
+    );
+    assert!(!rendered.contains("ripr check --root "), "got:\n{rendered}");
+    output.preview_language_advisories[0].sample_paths = vec!["services/b/src/y.py".to_string()];
+    output.preview_language_advisories[0].changed_paths = vec!["services/b/src/y.py".to_string()];
+    let one = render(&output);
+    assert!(!one.contains("Your changes are in"), "got:\n{one}");
 }
 
 #[test]
@@ -8926,6 +9264,7 @@ fn render_emits_preview_disclosure_when_python_files_in_scope() {
             language: "python".to_string(),
             file_count: 3,
             sample_paths: vec!["app/main.py".to_string()],
+            changed_paths: Vec::new(),
             javascript_file_count: 0,
             enabled: true,
             nested_packages: Vec::new(),
@@ -8936,6 +9275,7 @@ fn render_emits_preview_disclosure_when_python_files_in_scope() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -8990,6 +9330,7 @@ fn render_omits_preview_disclosure_for_pure_rust_scope() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -9028,6 +9369,7 @@ fn render_preview_disclosure_count_matches_advisory_file_count() {
             language: "typescript".to_string(),
             file_count: 7,
             sample_paths: vec!["src/lib.ts".to_string()],
+            changed_paths: Vec::new(),
             javascript_file_count: 0,
             enabled: true,
             nested_packages: Vec::new(),
@@ -9038,6 +9380,7 @@ fn render_preview_disclosure_count_matches_advisory_file_count() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -9074,6 +9417,7 @@ fn render_emits_singular_perl_disclosure_when_adapter_disabled() {
             language: "perl".to_string(),
             file_count: 1,
             sample_paths: vec!["lib/Pricing.pm".to_string()],
+            changed_paths: Vec::new(),
             javascript_file_count: 0,
             enabled: false,
             nested_packages: Vec::new(),
@@ -9084,6 +9428,7 @@ fn render_emits_singular_perl_disclosure_when_adapter_disabled() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -9173,6 +9518,7 @@ fn render_not_enabled_disclosure_includes_language_specific_toml_block() {
             language: "python".to_string(),
             file_count: 3,
             sample_paths: vec!["app/models.py".to_string()],
+            changed_paths: Vec::new(),
             javascript_file_count: 0,
             enabled: false,
             nested_packages: Vec::new(),
@@ -9183,6 +9529,7 @@ fn render_not_enabled_disclosure_includes_language_specific_toml_block() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -9254,6 +9601,7 @@ fn render_not_enabled_disclosure_keeps_rust_when_root_has_rust_markers() -> Resu
             language: "python".to_string(),
             file_count: 1,
             sample_paths: vec!["app/models.py".to_string()],
+            changed_paths: Vec::new(),
             javascript_file_count: 0,
             enabled: false,
             nested_packages: Vec::new(),
@@ -9264,6 +9612,7 @@ fn render_not_enabled_disclosure_keeps_rust_when_root_has_rust_markers() -> Resu
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -9354,6 +9703,7 @@ fn render_emits_no_scope_guidance_when_no_scope_provided_and_empty() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -9413,6 +9763,7 @@ fn render_omits_no_scope_guidance_when_scope_provided_and_empty() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -9457,6 +9808,7 @@ fn render_no_scope_guidance_uses_conservative_static_language() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -9503,6 +9855,7 @@ fn guidance_recommends_pilot_not_mode_fast() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -9552,6 +9905,7 @@ fn render_emits_all_no_path_disclosure_when_all_findings_are_no_path() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -9605,6 +9959,7 @@ fn python_note_output(
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: python,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -9762,6 +10117,7 @@ fn all_no_path_disclosure_for_bindings_does_not_presume_external_tests_exist() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -9831,6 +10187,7 @@ fn render_emits_all_no_path_disclosure_for_infection_unknown_findings() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -9892,6 +10249,7 @@ fn render_all_no_path_disclosure_counts_linked_related_tests() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -9939,6 +10297,7 @@ fn all_no_path_disclosure_counts_related_tests_before_packing() {
         value_origins: Default::default(),
         harness_projections: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
@@ -10054,6 +10413,7 @@ fn render_omits_all_no_path_disclosure_when_a_finding_reaches() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -10104,6 +10464,7 @@ fn render_keeps_all_no_path_disclosure_for_callee_only_reach() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -10148,6 +10509,7 @@ fn render_omits_all_no_path_disclosure_when_exposed_finding_exists() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -10189,6 +10551,7 @@ fn render_omits_all_no_path_disclosure_when_weakly_exposed_finding_exists() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -10227,6 +10590,7 @@ fn render_omits_all_no_path_disclosure_when_zero_findings() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -10270,6 +10634,7 @@ fn render_all_no_path_disclosure_uses_finding_count_not_probe_count() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -10312,6 +10677,7 @@ fn render_all_no_path_disclosure_uses_conservative_static_language() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -10340,6 +10706,7 @@ fn preview_disclosure_counts_files_with_language_display_names() {
         language: language.to_string(),
         file_count,
         sample_paths: Vec::new(),
+        changed_paths: Vec::new(),
         javascript_file_count: 0,
         enabled,
         nested_packages: Vec::new(),
@@ -10366,6 +10733,7 @@ fn preview_disclosure_counts_files_with_language_display_names() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -10414,6 +10782,7 @@ fn typescript_advisory_names_javascript_and_mixed_files() {
             language: "typescript".to_string(),
             file_count,
             sample_paths: Vec::new(),
+            changed_paths: Vec::new(),
             javascript_file_count,
             enabled,
             nested_packages: Vec::new(),
@@ -10436,6 +10805,7 @@ fn typescript_advisory_names_javascript_and_mixed_files() {
             untracked_working_tree_source_paths: Vec::new(),
             ignored_working_tree_source_paths: Vec::new(),
             unlinked_python_tests: None,
+            outside_root_changes: None,
             owner_opt_outs: Vec::new(),
             suppression: None,
             analysis_outcome: None,
@@ -10496,9 +10866,10 @@ fn typescript_advisory_names_javascript_and_mixed_files() {
     }
 }
 
-/// #5510: the human digest names the first related test with the shared
-/// sentence when that row owns a miss, and with no reason when the first
-/// row is the packet-backed finding's advisory row.
+/// #5510, #15347: the human digest names the selected related test with its
+/// shared sentence. A Perl miss is evidence only, so the unconfirmed direct row
+/// stays selected over the oracle-free advisory row in either order, and the
+/// advisory row never borrows its reason.
 #[cfg(feature = "lang-perl")]
 #[test]
 fn perl_packet_backed_digest_reason_follows_the_named_row() -> Result<(), String> {
@@ -10528,16 +10899,18 @@ fn perl_packet_backed_digest_reason_follows_the_named_row() -> Result<(), String
         Path::new("."),
     );
     assert!(
-        digest.contains(&format!(" {}\n", advisory.name)),
+        digest.contains(&format!(" {} ({why})\n", direct.name)),
         "{digest}"
     );
-    assert!(!digest.contains(&why), "{digest}");
+    assert!(
+        !digest.contains(&format!(" {}\n", advisory.name)),
+        "{digest}"
+    );
     Ok(())
 }
 
-/// #5496: the human digest names a related test with the shared sentence
-/// when that row owns a miss, and with no reason when the first row is the
-/// withheld mock-oracle row.
+/// #5496, #15347: the digest uses only the selected row's miss. Reordering
+/// the weak sibling must not transfer its explanation to the mock row.
 #[cfg(feature = "lang-python")]
 #[test]
 fn python_production_digest_reason_follows_the_named_row() -> Result<(), String> {
@@ -10567,19 +10940,172 @@ fn python_production_digest_reason_follows_the_named_row() -> Result<(), String>
         "{digest}"
     );
     assert!(!digest.contains(&why), "{digest}");
-    let mut explained_first = finding.clone();
-    explained_first
+    let mut reordered = finding.clone();
+    reordered
         .related_tests
-        .retain(|row| row.name != explained.name);
-    explained_first.related_tests.insert(0, explained.clone());
-    let digest = super::sections::render_finding_digest_with_config(
-        &explained_first,
-        &config,
-        Path::new("."),
-    );
+        .sort_by_key(|row| row.name != explained.name);
+    let reordered_digest =
+        super::sections::render_finding_digest_with_config(&reordered, &config, Path::new("."));
     assert!(
-        digest.contains(&format!(" {} ({why})\n", explained.name)),
-        "{digest}"
+        reordered_digest.contains(&format!(" {}\n", withheld.name)),
+        "{reordered_digest}"
+    );
+    assert!(!reordered_digest.contains(&why), "{reordered_digest}");
+
+    // When the weak row alone is selected, its actual reason must survive.
+    reordered
+        .related_tests
+        .retain(|row| row.name == explained.name);
+    let single_digest =
+        super::sections::render_finding_digest_with_config(&reordered, &config, Path::new("."));
+    assert!(
+        single_digest.contains(&format!(" {} ({why})\n", explained.name)),
+        "{single_digest}"
     );
     Ok(())
+}
+
+// Replay 2026-12-05: a `no_static_path` finding whose producer names a test
+// entry it could not trace to the change (RIPR-SPEC-0114) must not say that
+// no test reaches the change, in its Why line or in the Summary count. The
+// same class without the reach stop reason keeps both plain readings.
+#[test]
+fn untraced_reach_no_path_finding_does_not_claim_no_test_reaches_it() {
+    let render_with = |finding: &Finding| {
+        let output = CheckOutput {
+            value_origins: Default::default(),
+            harness_projections: Vec::new(),
+            schema_version: "0.1".to_string(),
+            tool: "ripr".to_string(),
+            mode: Mode::Draft,
+            root: PathBuf::from("repo"),
+            base: None,
+            summary: Summary {
+                probes: 1,
+                findings: 1,
+                no_static_path: 1,
+                ..Summary::default()
+            },
+            findings: vec![finding.clone()],
+            preview_language_advisories: Vec::new(),
+            language_runs: Vec::new(),
+            no_scope_provided: false,
+            unanalyzed_working_tree: false,
+            untracked_working_tree_source_paths: Vec::new(),
+            ignored_working_tree_source_paths: Vec::new(),
+            unlinked_python_tests: None,
+            outside_root_changes: None,
+            owner_opt_outs: Vec::new(),
+            suppression: None,
+            analysis_outcome: None,
+            partial_scope: None,
+            file_fact_cache: None,
+
+            analyzed_revisions: None,
+        };
+        render(&output)
+    };
+    let mut finding = sample_finding();
+    finding.class = ExposureClass::NoStaticPath;
+    finding.ripr.reach = stage(
+        StageState::No,
+        Confidence::Medium,
+        "No static test path found for the changed owner",
+    );
+    finding.stop_reasons = vec![crate::domain::StopReason::TransitiveReachUnresolved];
+    finding.static_limit_kind =
+        Some(crate::domain::StaticLimitKind::RustIntegrationPublicApiPathUnresolved);
+    let untraced = render_with(&finding);
+    assert!(
+        untraced.contains("1 no test path (1 through a call path ripr could not trace)"),
+        "{untraced}"
+    );
+    assert!(
+        untraced.contains(&format!(
+            "Why no path: {}",
+            super::sections::UNTRACED_REACH_NO_PATH_HINT
+        )),
+        "{untraced}"
+    );
+    assert!(
+        !untraced.contains("no related test was found that reaches this change"),
+        "{untraced}"
+    );
+    // Control: without the producer's reach stop reason the plain reading
+    // stands.
+    finding.stop_reasons.clear();
+    finding.static_limit_kind = None;
+    let plain = render_with(&finding);
+    assert!(plain.contains(", 1 no test path. "), "{plain}");
+    assert!(!plain.contains("could not trace"), "{plain}");
+    assert!(
+        plain.contains("Why no path: no related test was found that reaches this change"),
+        "{plain}"
+    );
+}
+
+/// #17440: an explicit `--base` whose range is empty puts the untracked
+/// repair under Start here, once, and leaves the header line as a plain
+/// disclosure (the `no_scope_provided` case is covered above).
+#[test]
+fn explicit_empty_range_puts_the_untracked_repair_under_start_here_once() -> Result<(), String> {
+    let mut output = empty_range_output(
+        Some("main"),
+        crate::analysis_outcome::AnalysisOutcomeKind::NoScope,
+        0,
+    )?;
+    output.unanalyzed_working_tree = true;
+    output.untracked_working_tree_source_paths = vec!["src/new.rs".to_string()];
+    let rendered = render(&output);
+    assert!(
+        rendered.contains("untracked: 1 file not analyzed (src/new.rs)\n"),
+        "the header must not carry the repair here:\n{rendered}"
+    );
+    assert!(
+        rendered.contains(
+            "Safe next action: run `git add -N <paths>` for the new files, then `ripr check --worktree`"
+        ),
+        "{rendered}"
+    );
+    assert_eq!(
+        rendered.matches("git add -N <paths>").count(),
+        1,
+        "{rendered}"
+    );
+    Ok(())
+}
+
+/// #18905: a reach-family static limitation carries the route-specific
+/// `Next:`, so the generic `transitive_reach_unresolved` line is not printed
+/// above it. A limitation of another family, and no limitation at all, keep
+/// the generic line.
+#[test]
+fn reach_limitation_replaces_the_generic_reach_next_step() {
+    use crate::domain::{StaticLimitKind, StopReason};
+    let generic = format!(
+        "    Next: {}\n",
+        StopReason::TransitiveReachUnresolved.next_step()
+    );
+    let mut finding = sample_finding();
+    finding.class = ExposureClass::NoStaticPath;
+    finding.stop_reasons = vec![StopReason::TransitiveReachUnresolved];
+    for kind in [
+        StaticLimitKind::PythonTransitiveReachUnresolved,
+        StaticLimitKind::RustTransitiveReachUnresolved,
+        StaticLimitKind::RustIntegrationPublicApiPathUnresolved,
+    ] {
+        finding.static_limit_kind = Some(kind);
+        let rendered = render_finding(&finding);
+        assert!(
+            rendered.contains("(transitive_reach_unresolved)\n"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains(&generic), "{kind:?}: {rendered}");
+    }
+    finding.static_limit_kind = Some(StaticLimitKind::MissingImportGraph);
+    let other = render_finding(&finding);
+    assert!(other.contains(&generic), "{other}");
+    finding.static_limit_kind = None;
+    let plain = render_finding(&finding);
+    assert!(plain.contains(&generic), "{plain}");
 }

@@ -201,6 +201,22 @@ pub(crate) fn render_gate_decision_markdown(report: &GateDecisionReport) -> Stri
         }
         out.push('\n');
     }
+    // #10166: coverage accepted on in-tree inputs only says so in plain words.
+    if let Some(note) = report
+        .analysis_scope
+        .as_ref()
+        .filter(|scope| {
+            scope
+                .get("workspace_inputs_compared")
+                .and_then(Value::as_str)
+                == Some("in_tree_only")
+        })
+        .and_then(|scope| scope.get("workspace_inputs_note").and_then(Value::as_str))
+    {
+        out.push_str("## Workspace inputs compared\n\n");
+        out.push_str(&inline_prose(note));
+        out.push_str("\n\n");
+    }
     out.push_str("## Limits\n\n");
     out.push_str(LIMITS_NOTE);
     out.push('\n');
@@ -344,6 +360,22 @@ pub(crate) fn gate_decision_inline_detail(report: &GateDecisionReport) -> String
                 .unwrap_or("");
             return format!(
                 ": a changed file was not parsed, so nothing was judged for it; {files}"
+            );
+        }
+        // #17231: the same block for a changed file absent from the working tree.
+        if report
+            .warnings
+            .iter()
+            .any(|warning| warning == super::ABSENT_BLOCK_WARNING)
+        {
+            let files = report
+                .warnings
+                .iter()
+                .find(|warning| warning.contains("absent_changed_files"))
+                .map(String::as_str)
+                .unwrap_or("");
+            return format!(
+                ": a changed file is absent from the working tree, so nothing was judged for it; {files}"
             );
         }
     }

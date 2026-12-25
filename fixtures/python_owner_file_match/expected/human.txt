@@ -25,6 +25,17 @@ Start here:
   Related test: tests/test_checkout.py:4 test_checkout_total_includes_fee
   Next step — Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
+    Terms: rerun with `--legend` for the stage, state and summary definitions
+    - reach yes: 1 related Python test(s) found for owner `calculate_total`
+    - infection yes: Changed Python return expression can alter the owner return value: `return amount + 7`
+    - 5 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_owner_file_match/input --diff <cwd>/fixtures/python_owner_file_match/diff.patch --mode fast probe:src_catalog.py:python_preview:b6dc0fa5
+  ripr context --root <cwd>/fixtures/python_owner_file_match/input --diff <cwd>/fixtures/python_owner_file_match/diff.patch --mode fast --at probe:src_catalog.py:python_preview:b6dc0fa5
+  no repair start offered: nothing to repair here; the related tests already notice this change (exposed)
+  Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
       assertion = a test assertion tells intended from wrong behavior
@@ -36,15 +47,6 @@ Start here:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
-    - reach yes: 1 related Python test(s) found for owner `calculate_total`
-    - infection yes: Changed Python return expression can alter the owner return value: `return amount + 7`
-    - 5 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/python_owner_file_match/input --diff <cwd>/fixtures/python_owner_file_match/diff.patch --mode fast probe:src_catalog.py:python_preview:b6dc0fa5
-  ripr context --root <cwd>/fixtures/python_owner_file_match/input --diff <cwd>/fixtures/python_owner_file_match/diff.patch --mode fast --at probe:src_catalog.py:python_preview:b6dc0fa5
-  no repair start offered: nothing to repair here; the related tests already notice this change (exposed)
 
 More:
   Full evidence: rerun with --format human-full
