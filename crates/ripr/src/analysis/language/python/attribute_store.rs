@@ -137,7 +137,6 @@ const LIBRARY_MODULES: &[&str] = &[
     "socket",
     "sqlite3",
     "ssl",
-    "urllib.request",
     "uuid",
     "webbrowser",
 ];

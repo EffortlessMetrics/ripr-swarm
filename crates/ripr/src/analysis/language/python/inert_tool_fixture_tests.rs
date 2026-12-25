@@ -266,7 +266,7 @@ fn indirect_class_patching_keeps_the_limit() -> Result<(), String> {
         (
             "dotted base",
             format!("{CONFTEST}\nimport click.testing\n\nclick.testing.CliRunner.invoke = None\n"),
-            StaticLimitKind::UnresolvedPytestFixture,
+            StaticLimitKind::MockedModule,
         ),
         (
             "alias",
