@@ -69,7 +69,7 @@ fn four_parameters_take_the_values_that_the_versions_spell() -> Result<(), Strin
     let baseline = owner("a > b && c > 0 && n >= 50")?;
     assert_eq!(
         separation_grid(4, &current, &baseline),
-        [0, 1, 50, 2, 51, -1, 49]
+        [0, 1, 50, 2, 51, 3, -1, 49]
     );
     assert!(versions_differ_on_small_inputs(&current, &baseline));
     assert!(!versions_differ_on_small_inputs(
