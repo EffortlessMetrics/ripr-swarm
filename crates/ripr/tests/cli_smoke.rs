@@ -2014,8 +2014,85 @@ fn expected_version_line() -> String {
     let Some(status) = git_stdout(&inputs) else {
         return format!("ripr {version}\n");
     };
-    let suffix = if status.is_empty() { "" } else { "-dirty" };
-    format!("ripr {version} ({head}{suffix})\n")
+    // Whether the working tree's inputs, and the toolchain pin, equal those
+    // of `built`. With `to`, compares two commits instead.
+    let same_inputs = |built: &str, to: Option<&str>| {
+        let mut diff = vec!["diff", "--quiet", built];
+        diff.extend(to);
+        diff.extend(&inputs[4..]);
+        diff.push(":(top)rust-toolchain.toml");
+        run_command("git", Some(crate_dir), &diff).is_ok_and(|output| output.status.success())
+    };
+    let stamped = String::from_utf8_lossy(&run_ripr(&["--version"]).stdout).to_string();
+    if !status.is_empty() {
+        // A ref moved without touching the files (`git reset --soft`, an
+        // amend) leaves a clean build of an earlier commit in a tree Git now
+        // calls modified. The binary is right to keep naming that commit when
+        // the tracked inputs on disk still equal it and nothing is untracked.
+        let untracked = status.lines().any(|line| line.starts_with("??"));
+        let commit = built_at_commit(&stamped, &head, cfg!(debug_assertions), |built| {
+            !untracked && same_inputs(built, None)
+        });
+        return if commit == head {
+            format!("ripr {version} ({head}-dirty)\n")
+        } else {
+            format!("ripr {version} ({commit})\n")
+        };
+    }
+    // A clean dev or test build keeps the commit it was built at until an
+    // input changes (#19433), so an earlier commit is right exactly when Git
+    // itself says the inputs there and at HEAD are the same. A release build
+    // follows HEAD and must name it.
+    let commit = built_at_commit(&stamped, &head, cfg!(debug_assertions), |built| {
+        same_inputs(built, Some(head.as_str()))
+    });
+    format!("ripr {version} ({commit})\n")
+}
+
+/// The commit a clean build may name: `head`, or, for a build that does not
+/// follow HEAD, the commit in `stamped` when it is a full commit id and
+/// `same_inputs` confirms its inputs equal HEAD's.
+fn built_at_commit(
+    stamped: &str,
+    head: &str,
+    keeps_build_commit: bool,
+    same_inputs: impl Fn(&str) -> bool,
+) -> String {
+    let built = stamped
+        .trim_end()
+        .rsplit_once(" (")
+        .and_then(|(_, rest)| rest.strip_suffix(')'));
+    match built {
+        Some(built)
+            if keeps_build_commit
+                && built != head
+                && built.len() == head.len()
+                && built.bytes().all(|byte| byte.is_ascii_hexdigit())
+                && same_inputs(built) =>
+        {
+            built.to_string()
+        }
+        _ => head.to_string(),
+    }
+}
+
+#[test]
+fn a_clean_build_may_name_an_earlier_commit_only_with_identical_inputs() {
+    let head = "b".repeat(40);
+    let earlier = "a".repeat(40);
+    let line = format!("ripr 0.0.0 ({earlier})\n");
+    // Same inputs: the earlier commit is the truthful origin of the bytes.
+    assert_eq!(built_at_commit(&line, &head, true, |_| true), earlier);
+    // Inputs differ, a release build, a dirty or malformed stamp: HEAD only.
+    assert_eq!(built_at_commit(&line, &head, true, |_| false), head);
+    assert_eq!(built_at_commit(&line, &head, false, |_| true), head);
+    let dirty = format!("ripr 0.0.0 ({earlier}-dirty)\n");
+    assert_eq!(built_at_commit(&dirty, &head, true, |_| true), head);
+    assert_eq!(built_at_commit("ripr 0.0.0\n", &head, true, |_| true), head);
+    assert_eq!(
+        built_at_commit("ripr 0.0.0 (HEAD)\n", &head, true, |_| true),
+        head
+    );
 }
 
 #[test]
