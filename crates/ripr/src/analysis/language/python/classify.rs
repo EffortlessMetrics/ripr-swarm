@@ -63,15 +63,16 @@ use super::sink_alignment::{
 };
 use super::static_limits::{
     IMPORTED_NAME_LIMIT_EVIDENCE, LAMBDA_LIMIT_EVIDENCE, PythonStaticLimit, caller_chain_cut_limit,
-    contains_lambda_keyword, cross_module_reach_limit, example_rows_leave_generated_inputs_open,
-    heuristic_only_relation_limit, implicit_dunder_dispatch_limit, integer_literal_swap,
+    caller_reach_limit, contains_lambda_keyword, cross_module_reach_limit,
+    example_rows_leave_generated_inputs_open, heuristic_only_relation_limit,
+    implicit_dunder_dispatch_limit, integer_literal_swap,
     module_helper_dunder_caller_dispatch_limit, module_object_rebind_limit,
     opaque_decorated_caller_limit, removed_decorator_limit, static_limit_for_focused_change,
     unpinned_equality_dunder_limit, unresolved_pytest_fixture_names,
 };
 use super::table_rows::python_unvaried_table_operand;
 use super::term_activation::python_inactive_term_evidence;
-use super::transitive_reach::apply_python_no_static_path_limit;
+use super::transitive_reach::{apply_python_no_static_path_limit, has_named_reach_witness};
 use super::type_guard::removed_type_guard_credit;
 use super::{
     PythonOracleShape, PythonOwner, PythonTest, fingerprint_probe_id, normalize_python_expression,
@@ -787,6 +788,16 @@ fn classify_change_for_owner_inner<'a>(
             Some(memo) => memo.caller_chain_cut(owner, owners),
             None => helper_caller_chain_cut(owner, owners),
         };
+    // #21456: likewise, whether code that ripr does not follow leads from a test
+    // to the owner. A witness the bounded routes name keeps its own limitation.
+    let caller_reach = (related_candidates.is_empty() && helper_callers.is_empty())
+        .then(|| {
+            related
+                .as_deref_mut()
+                .and_then(|memo| memo.caller_reach(owner))
+        })
+        .flatten()
+        .filter(|_| !has_named_reach_witness(owner, owners, all_tests));
     related_candidates.extend(helper_callers.iter().map(|helper| helper.candidate));
     // #16975: an edit inside a module-level data table is reached through the
     // same-file functions that read the table, as reach only.
@@ -1460,6 +1471,12 @@ fn classify_change_for_owner_inner<'a>(
                 .then(|| unfollowed_method_caller(owner, owners))
                 .flatten();
             caller_chain_cut_limit(owner, &related_candidates, caller_chain_cut, method_caller)
+        })
+        .or_else(|| {
+            caller_reach
+                .as_ref()
+                .filter(|_| related_candidates.is_empty())
+                .map(|reach| caller_reach_limit(owner, reach))
         })
         .or_else(|| {
             module_object_rebind_limit(

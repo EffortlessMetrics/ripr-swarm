@@ -240,6 +240,10 @@ pub(super) struct RelatedCandidateMemo<'a> {
     /// [`test_mention_text`] of every test, built on the first owner scan
     /// and shared by the rest (#12515).
     mention_texts: Option<Vec<String>>,
+    /// The reading of code that leads from a test to an owner no test relates
+    /// to (#21456), and its answer per owner. `None` outside a diff run.
+    caller_reach_index: Option<super::caller_reach::CallerReachIndex<'a>>,
+    caller_reach: HashMap<OwnerKey, Option<super::caller_reach::CallerReach>>,
 }
 
 type OwnerKey = (PathBuf, usize, usize, String);
@@ -311,6 +315,22 @@ impl<'a> RelatedCandidateMemo<'a> {
             .cross_module_over_cap
             .entry(owner_key(owner))
             .or_insert_with(|| cross_module_callers_exceed_cap(owner, owners))
+    }
+
+    pub(super) fn read_caller_reach(&mut self, index: super::caller_reach::CallerReachIndex<'a>) {
+        self.caller_reach_index = Some(index);
+    }
+
+    /// A test file whose code leads to the owner, once per run (#21456).
+    pub(super) fn caller_reach(
+        &mut self,
+        owner: &PythonOwner,
+    ) -> Option<super::caller_reach::CallerReach> {
+        let index = self.caller_reach_index.as_ref()?;
+        self.caller_reach
+            .entry(owner_key(owner))
+            .or_insert_with(|| index.reach(owner))
+            .clone()
     }
 
     /// [`helper_caller_chain_cut`] for the owner, once per run (#18927).
