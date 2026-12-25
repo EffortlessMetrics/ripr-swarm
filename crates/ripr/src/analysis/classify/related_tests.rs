@@ -114,6 +114,9 @@ pub(in crate::analysis) struct DependencyEdgeContext<'a> {
         std::sync::OnceLock<std::collections::HashMap<&'a str, Vec<&'a FunctionSummary>>>,
     /// The scan root, for reading a manifest's package and library name.
     pub(in crate::analysis) root: &'a std::path::Path,
+    /// Admitted SCIP reference bindings when the caller supplied a matching
+    /// index and manifest (#8116).
+    pub(in crate::analysis) scip_bindings: Option<&'a crate::analysis::scip::ScipReferenceBindings>,
 }
 
 /// #6617: the nearest-manifest identity of every package that has an
@@ -1889,6 +1892,7 @@ fn find_related_tests_with_candidates<'a>(
             test.calls.iter().any(|call| {
                 chain.hops.iter().any(|hop| {
                     hop.caller.name == call.name
+                        && entry_result_is_read(index, &hop.caller, owner_fn, probe)
                         && ((is_spaced_direct_call_site(
                             &masked_call_line_for(candidates, index, test, call.line, &call.text),
                             &hop.caller.name,
@@ -1897,13 +1901,12 @@ fn find_related_tests_with_candidates<'a>(
                             test,
                             &hop.caller,
                             call.line,
-                        )) || (member_entry_shares_the_owners_package(&hop.caller, owner_fn)
-                            && own_crate_qualified_entry_call(
-                                index,
-                                test,
-                                &hop.caller,
-                                call.line,
-                            )))
+                        )) || own_crate_qualified_entry_call(
+                            index,
+                            test,
+                            &hop.caller,
+                            call.line,
+                        ))
                         // #6780 Devin review: a test-local closure or nested
                         // fn named like the hop caller shadows it, so the
                         // call never reaches the helper.
@@ -2016,6 +2019,10 @@ fn find_related_tests_with_candidates<'a>(
                             workspace_complete,
                         )
                     })
+                }))
+            && !(calls_owner
+                && owner_fn.is_some_and(|owner| {
+                    scip_reference_admits_owner_call(dependency_edges, owner, test, &owner.name)
                 }))
             && !typed_receiver_crosses_edge()
         {
@@ -2487,6 +2494,66 @@ struct SameNameDefinitions<'s> {
     unattributed: bool,
     /// The definitions themselves, owner included.
     definitions: &'s [&'s FunctionSummary],
+}
+
+fn same_line_same_name_call_count(test: &TestSummary, callee: &str, line: usize) -> usize {
+    test.calls
+        .iter()
+        .filter(|call| call.name == callee && call.line == line)
+        .count()
+}
+
+fn scip_reference_admits_owner_call(
+    dependency_edges: Option<&DependencyEdgeContext<'_>>,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    callee: &str,
+) -> bool {
+    let Some(context) = dependency_edges else {
+        return false;
+    };
+    let Some(bindings) = context.scip_bindings else {
+        return false;
+    };
+    let Some(owner_range) = context
+        .index
+        .files()
+        .get(&owner.file)
+        .and_then(|facts| owner.body.range_in(&facts.data().source))
+    else {
+        return false;
+    };
+    // #8116: a test is related through SCIP only when every call it makes to
+    // this name resolves to the owner. One call that binds a local function
+    // (beside a discarded owner call) leaves the assertion's own callee
+    // unestablished, so the whole test keeps the conservative relation.
+    if !test.calls.iter().any(|call| call.name == callee) {
+        return false;
+    }
+    test.calls
+        .iter()
+        .filter(|call| call.name == callee)
+        .all(|call| {
+            // CallFact.text is trimmed or synthesized deny-only text, not a source span.
+            let Some(source_line) = context.index.files().get(&test.file).and_then(|facts| {
+                call.line
+                    .checked_sub(1)
+                    .and_then(|line| facts.data().source.lines().nth(line))
+            }) else {
+                return false;
+            };
+            bindings.call_resolves_to_owner(
+                context.root,
+                &test.file,
+                call.line,
+                source_line,
+                callee,
+                &owner.file,
+                &owner.name,
+                owner_range.clone(),
+                same_line_same_name_call_count(test, callee, call.line),
+            )
+        })
 }
 
 /// #2972: whether one captured, callable path-dependency declaration lets
@@ -3396,17 +3463,23 @@ fn own_crate_qualified_entry_call(
     own_crate_qualified_entry_path(index, test, caller, call_line).is_some()
 }
 
-/// #20001: whether a workspace member's entry `caller` may relate its own
-/// tests to `owner`: only when both are items of one package. A chain that
-/// crosses into another member forwards no result this analysis reads, so
-/// relating the test would replace the named reach limit with a gap the test
-/// may already close. The root package's entries keep their existing reading.
-fn member_entry_shares_the_owners_package(
+/// #20001/#20139: whether a helper chain's entry `caller` may relate its tests
+/// to `owner`. Inside one package it may. Across packages the only result this
+/// analysis reads is a comparison's boundary input, through a hop that spells
+/// the crate (RIPR-SPEC-0407) or a bare call of the imported owner. For any
+/// other change, relating the test would replace the named reach limit with a
+/// gap the test may already close.
+fn entry_result_is_read(
+    index: &RustIndex,
     caller: &FunctionSummary,
     owner: Option<&FunctionSummary>,
+    probe: &Probe,
 ) -> bool {
-    let package = package_prefix(&caller.file);
-    package.is_none() || owner.is_some_and(|owner| package_prefix(&owner.file) == package)
+    let same_package = owner.is_some_and(|owner| {
+        super::call_identity::package_key_in(index, &caller.file)
+            == super::call_identity::package_key_in(index, &owner.file)
+    });
+    same_package || super::infection::probes_a_comparison(probe)
 }
 
 /// [`own_crate_qualified_entry_call`] with the established spelling: the

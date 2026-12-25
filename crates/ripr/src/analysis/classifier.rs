@@ -93,6 +93,10 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins(
         transitive_reach,
         propagation_origin,
         value_origins,
+        dependency_edges.and_then(|edges| edges.scip_bindings),
+        dependency_edges
+            .map(|edges| edges.root)
+            .unwrap_or_else(|| std::path::Path::new(".")),
         None,
         None,
     )
@@ -112,6 +116,8 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
     transitive_reach: &TransitiveReachIndex<'_>,
     propagation_origin: Option<&crate::analysis::diff::ChangedLine>,
     value_origins: Option<&std::sync::Mutex<crate::value_origins::ValueOrigins>>,
+    scip_bindings: Option<&crate::analysis::scip::ScipReferenceBindings>,
+    workspace_root: &std::path::Path,
     whole_function_arm: Option<super::probes::WholeFunctionArm>,
     changed_file: Option<&crate::analysis::diff::ChangedFile>,
 ) -> (Finding, Option<bool>) {
@@ -136,6 +142,8 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
             transitive_reach,
             propagation_origin,
             value_origins,
+            scip_bindings,
+            workspace_root,
             // The generated probe is synthesized from the invocation edit, not
             // a parser-paired arm of a whole-function line.
             None,
@@ -155,6 +163,8 @@ pub(in crate::analysis) fn classify_probe_with_candidate_index_and_origins_with_
         transitive_reach,
         propagation_origin,
         value_origins,
+        scip_bindings,
+        workspace_root,
         whole_function_arm,
         changed_file,
     )
@@ -221,6 +231,8 @@ fn classify_with_owner(
     transitive_reach: &TransitiveReachIndex<'_>,
     propagation_origin: Option<&crate::analysis::diff::ChangedLine>,
     value_origins: Option<&std::sync::Mutex<crate::value_origins::ValueOrigins>>,
+    scip_bindings: Option<&crate::analysis::scip::ScipReferenceBindings>,
+    workspace_root: &std::path::Path,
     whole_function_arm: Option<super::probes::WholeFunctionArm>,
     changed_file: Option<&crate::analysis::diff::ChangedFile>,
 ) -> (Finding, Option<bool>) {
@@ -491,6 +503,7 @@ fn classify_with_owner(
         index,
         workspace_complete,
     )
+    .with_scip_authority(workspace_root, scip_bindings)
     .with_helper_chain(helper_chain)
     .with_file_use_statements(candidate_index.file_use_statements())
     .with_owner_pin_syntax(candidate_index.owner_pin_syntax())
