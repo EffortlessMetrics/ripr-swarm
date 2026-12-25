@@ -937,26 +937,25 @@ pub enum AnalysisMode {
     Ready,
 }
 
-/// Whether a worktree analysis runs the post-analysis disclosure probes
-/// (#7716): the untracked-routed-files naming (RIPR-SPEC-0116) and the
-/// analyzed-revisions naming (#5997).
+/// Which disclosure probes a worktree analysis runs (#7716): the
+/// excluded-source naming (untracked and gitignored routed files,
+/// RIPR-SPEC-0116) and the analyzed-revisions naming (#5997).
 ///
-/// The probes spawn a handful of git child processes whose result only the
-/// check OUTPUT renders (GitHub annotations, JSON envelope, MCP workspace
-/// status). Consumers that never render those fields — the LSP diagnostics
-/// refresh, whose `publishDiagnostics` latency is the product — skip them:
-/// on a loaded host the probe worker loses the #7292 overlap race against
-/// the analysis thread pool and the join extends every refresh by the full
-/// probe wall time. The CLI and MCP check output keep [`DisclosureProbes::Run`],
-/// so no rendered surface loses a disclosure. Crate-internal: no library
-/// consumer selects a disclosure policy, so this is not a public contract.
+/// The probes spawn git child processes beside the analysis. A consumer that
+/// never renders the analyzed revisions, such as the LSP diagnostics refresh
+/// whose `publishDiagnostics` latency is the product, asks for the excluded
+/// sources alone: on a loaded host the probe worker loses the #7292 overlap
+/// race against the analysis thread pool and the join extends every refresh
+/// by the probes' wall time. The CLI and MCP check output keep
+/// [`DisclosureProbes::Run`]. Crate-internal: no library consumer selects a
+/// disclosure policy, so this is not a public contract.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DisclosureProbes {
-    /// Run the probes and populate the disclosure fields (CLI, MCP, tests).
+    /// Run every probe (CLI, MCP, tests).
     Run,
-    /// Skip the probes; the disclosure fields stay empty. Only honest for
-    /// consumers that render neither field.
-    Skip,
+    /// Name the excluded sources only; `analyzed_revisions` stays absent.
+    /// Only honest for consumers that render no revisions.
+    ExcludedSources,
 }
 
 #[derive(Clone, Debug)]

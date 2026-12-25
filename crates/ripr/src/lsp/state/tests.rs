@@ -1812,7 +1812,8 @@ fn parent_directory_uri_does_not_seed_saved_digest_from_traversed_bytes() -> Res
                 state.saved_digest
             ));
         }
-        let (pending, _) = store.pending_analyzed_digests(&PathBuf::new(), &Default::default());
+        let (pending, _) =
+            store.pending_analyzed_digests(&PathBuf::new(), &Default::default(), &[]);
         if matches!(pending.get(&traversal_uri), Some(Some(_))) {
             return Err(
                 "pending analyzed digest must not read through a parent segment".to_string(),
@@ -1877,7 +1878,8 @@ fn refused_parent_uri_is_not_read_from_a_file_scheme_cwd_directory() -> Result<(
                 state.saved_digest
             ));
         }
-        let (pending, _) = store.pending_analyzed_digests(&PathBuf::new(), &Default::default());
+        let (pending, _) =
+            store.pending_analyzed_digests(&PathBuf::new(), &Default::default(), &[]);
         if matches!(pending.get(&uri), Some(Some(_))) {
             return Err("pending digest must not read the cwd traversal target".to_string());
         }
@@ -1979,6 +1981,7 @@ fn snapshot_consistency_counts_gap_record_diagnostics() -> Result<(), String> {
         seam_inventory_on_full_refresh: false,
         partial_scope: None,
         component_outcomes: Vec::new(),
+        untracked_source_paths: Vec::new(),
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: UnavailableAdapterCoverage::default(),
@@ -2019,6 +2022,7 @@ fn snapshot_consistency_rejects_unknown_extra_diagnostic() -> Result<(), String>
         seam_inventory_on_full_refresh: false,
         partial_scope: None,
         component_outcomes: Vec::new(),
+        untracked_source_paths: Vec::new(),
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: UnavailableAdapterCoverage::default(),
@@ -2067,6 +2071,7 @@ fn snapshot_consistency_counts_scope_guard_disclosures() -> Result<(), String> {
         seam_inventory_on_full_refresh: false,
         partial_scope: None,
         component_outcomes: Vec::new(),
+        untracked_source_paths: Vec::new(),
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: UnavailableAdapterCoverage::default(),
@@ -2125,6 +2130,7 @@ fn preview_withheld_snapshot(code: &str) -> Result<AnalysisSnapshot, String> {
         seam_inventory_on_full_refresh: false,
         partial_scope: None,
         component_outcomes: Vec::new(),
+        untracked_source_paths: Vec::new(),
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: UnavailableAdapterCoverage::default(),

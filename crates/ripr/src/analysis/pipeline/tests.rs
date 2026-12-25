@@ -6245,32 +6245,28 @@ fn worktree_pipeline_probes_overlap_the_analysis() -> Result<(), String> {
     result
 }
 
-/// #7716 discriminating test: a consumer that renders neither disclosure
-/// field (the LSP diagnostics refresh) runs no probe worker at all.
-/// Before the skip existed, the #7292 worker spawned even for such
-/// consumers and its four git children could lose the overlap race on a
-/// loaded host, extending every refresh by the probes' full wall time.
-/// With the skip THIS invocation's observer stays unsignaled while the
-/// analysis completes, and the unrendered fields stay empty. The
-/// observer is invocation-scoped (#7799), so an ordinary parallel `Run`
-/// test starting its own worker cannot flip it.
+/// #7716/#20388: the LSP diagnostics refresh asks for the excluded sources
+/// alone. The worker runs beside the analysis and names the untracked file,
+/// and no analyzed-revisions naming (which the refresh never renders) is
+/// resolved. The observer is invocation-scoped (#7799), so an ordinary
+/// parallel `Run` test starting its own worker cannot flip it.
 #[test]
-fn worktree_pipeline_skip_disclosure_probes_spawns_no_probe_worker() -> Result<(), String> {
+fn worktree_pipeline_excluded_sources_probe_names_untracked_without_revisions() -> Result<(), String>
+{
     use crate::config::RustLanguageConfig;
     use std::sync::Arc;
 
-    // This observer would flip if, and only if, THIS invocation's
-    // pipeline started a probe worker (a regression of the Skip branch
-    // to the Run path), regardless of what sibling tests run.
+    // This observer flips if, and only if, THIS invocation's pipeline
+    // started a probe worker, regardless of what sibling tests run.
     let observer = ProbeWorkerObserver::observe_only();
     let _seam_guard = ProbeWorkerObserverGuard::install(Arc::clone(&observer));
 
-    let root = temp_root("probe-skip")?;
+    let root = temp_root("probe-excluded")?;
     let result = (|| -> Result<(), String> {
         fs::create_dir_all(root.join("src")).map_err(|err| format!("create src: {err}"))?;
         write(
             &root.join("Cargo.toml"),
-            "[package]\nname = \"probe-skip-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lib]\npath = \"src/lib.rs\"\n",
+            "[package]\nname = \"probe-excluded-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[lib]\npath = \"src/lib.rs\"\n",
         )?;
         write(
             &root.join("src/lib.rs"),
@@ -6293,6 +6289,7 @@ fn worktree_pipeline_skip_disclosure_probes_spawns_no_probe_worker() -> Result<(
             &root.join("src/lib.rs"),
             "pub fn price(a: i32) -> i32 {\n    a - 3\n}\n",
         )?;
+        write(&root.join("src/fresh.rs"), "pub fn fresh() {}\n")?;
 
         let mut options = draft_diff_options(root.clone());
         options.base = Some("HEAD~1".to_string());
@@ -6306,36 +6303,29 @@ fn worktree_pipeline_skip_disclosure_probes_spawns_no_probe_worker() -> Result<(
                 perl_cache_dir: None,
                 scope: &DiffScopeFilter::default(),
             },
-            crate::analysis::DisclosureProbes::Skip,
+            crate::analysis::DisclosureProbes::ExcludedSources,
         )
         .map_err(|err| format!("worktree pipeline failed: {err}"))?;
 
-        if observer.worker_started() {
-            return Err(
-                "the disclosure-probe worker started under Skip: a consumer that renders \
-                     neither disclosure field must run no probe worker"
-                    .to_string(),
-            );
+        if !observer.worker_started() {
+            return Err("the excluded-sources probe worker did not start".to_string());
         }
         if analysis.analyzed_revisions.is_some() {
             return Err(
-                "Skip must leave the analyzed-revisions naming absent; the consumer renders \
-                     it never"
-                    .to_string(),
+                "ExcludedSources must leave the analyzed-revisions naming absent".to_string(),
             );
         }
-        if !analysis.untracked_source_paths.is_empty() {
-            return Err(
-                "Skip must leave the untracked-routed-files naming empty; the consumer \
-                     renders it never"
-                    .to_string(),
-            );
+        if analysis.untracked_source_paths != ["src/fresh.rs"] {
+            return Err(format!(
+                "the untracked routed file must be named, got {:?}",
+                analysis.untracked_source_paths
+            ));
         }
         // The analysis itself is unchanged: the live diff is still read
         // and analyzed to a complete outcome.
         let outcome = analysis
             .analysis_outcome
-            .ok_or("the skipped-probe run must still carry its typed outcome")?;
+            .ok_or("the excluded-sources run must still carry its typed outcome")?;
         if !matches!(
             outcome.kind,
             crate::analysis_outcome::AnalysisOutcomeKind::CompleteWithFindings
@@ -6343,7 +6333,7 @@ fn worktree_pipeline_skip_disclosure_probes_spawns_no_probe_worker() -> Result<(
                 | crate::analysis_outcome::AnalysisOutcomeKind::NoBehavioralCandidates
         ) {
             return Err(format!(
-                "the skipped-probe run must stay a complete analysis, got {:?}",
+                "the excluded-sources run must stay a complete analysis, got {:?}",
                 outcome.kind
             ));
         }

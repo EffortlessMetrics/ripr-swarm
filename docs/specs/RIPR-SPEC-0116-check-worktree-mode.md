@@ -298,6 +298,17 @@ therefore include staged and unstaged tracked edits without requiring a commit.
 The refresh scope still controls only the seam inventory: interactive refreshes
 defer it and disclose `seams_deferred`, while explicit refreshes run it.
 
+The refresh also runs the excluded-source probe `check` uses (it resolves no
+analyzed revisions, which the editor does not render) and keeps the untracked
+routed files on the snapshot (#20388). A document that is one of them serves an
+Information marker (`ripr-diagnostic-untracked-file`) and a hover that say it
+is untracked and was not analyzed, with the `git add -N -- <path>` step and a
+refresh. An empty scope beside untracked files names them with the shared
+untracked wording and offers no base route. An untracked document holds no
+line-local row, so opening it does not pause it as never analyzed. Untracked files are still never
+read as analyzed input, and intent-to-add done outside the editor is picked up
+by the next refresh: the server does not watch the Git index.
+
 Document lifecycle and diff scope remain separate authorities. Unsaved buffers
 stay quarantined and never enter analysis. Untracked files remain outside the
 worktree diff until staged or supplied through an explicit diff, and the LSP
@@ -380,6 +391,8 @@ that untracked source was analyzed.
 - CLI smoke tests cover dirty worktree, clean worktree, and doctor guidance.
 - LSP interactive and explicit refreshes share the worktree diff producer;
   refresh scope continues to decide only whether seam inventory is deferred.
+- An open untracked file says it was not analyzed, and an empty scope beside
+  untracked files names them instead of advising a different base.
 - LSP workspace status names the untracked-file boundary, while document
   quarantine continues to exclude unsaved buffers from current evidence.
 
@@ -453,6 +466,10 @@ that untracked source was analyzed.
     and staged tracked edits without passing through full seam inventory, and
     proves a separate untracked-only workspace emits no findings or diagnostic
     batch for that source.
+- `crates/ripr/src/lsp/tests/untracked_file_tests.rs`
+  - only-untracked, untracked-beside-tracked and no-untracked trees at the
+    served-diagnostic layer, and a push client that opens an untracked file,
+    hovers it, adds it and loses the marker.
 - `crates/ripr/src/lsp/tests.rs::framed_lsp_saved_workspace_session_serves_saved_state_across_dirty_save`
   - proves the real framed `didSave` path publishes the RIPR diagnostic on the
     changed saved source line before the later explicit full refresh, while the

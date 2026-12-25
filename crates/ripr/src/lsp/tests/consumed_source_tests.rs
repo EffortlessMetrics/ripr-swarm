@@ -126,7 +126,7 @@ fn clean_open_rust_file_is_indexed_without_seeding_findings() -> Result<(), Stri
         &tower_lsp_server::ls_types::PositionEncodingKind::UTF16,
     );
     let (pending, _) =
-        documents.pending_analyzed_digests(root.path(), &warm.snapshot.rust_consumed_sources);
+        documents.pending_analyzed_digests(root.path(), &warm.snapshot.rust_consumed_sources, &[]);
     if pending.get(&uri).and_then(Option::as_ref) != Some(&expected) {
         return Err("clean open producer A was relabeled as later disk or buffer B".into());
     }
@@ -158,7 +158,7 @@ fn rust_prepare_refuses_missing_conflicting_and_unloaded_paths_but_preserves_non
     fs::write(&python_path, python_b).map_err(|error| format!("write Python B: {error}"))?;
     let mut captured = crate::analysis::consumed_source::ConsumedRustSources::default();
     captured.record(std::path::Path::new("lib.rs"), Some(SOURCE_A.as_bytes()));
-    let (pending, _) = documents.pending_analyzed_digests(root.path(), &captured);
+    let (pending, _) = documents.pending_analyzed_digests(root.path(), &captured, &[]);
     if pending.get(&rust_uri).and_then(Option::as_ref) != Some(&content_digest(SOURCE_A.as_bytes()))
         || pending.get(&python_uri).and_then(Option::as_ref)
             != Some(&content_digest(python_b.as_bytes()))
@@ -171,7 +171,7 @@ fn rust_prepare_refuses_missing_conflicting_and_unloaded_paths_but_preserves_non
     let mut conflicting = captured.clone();
     conflicting.record(std::path::Path::new("lib.rs"), Some(SOURCE_B.as_bytes()));
     for refused in [Default::default(), missing, conflicting] {
-        let (pending, _) = documents.pending_analyzed_digests(root.path(), &refused);
+        let (pending, _) = documents.pending_analyzed_digests(root.path(), &refused, &[]);
         if !matches!(pending.get(&rust_uri), Some(None)) {
             return Err("missing, unloaded or conflicting Rust input borrowed a digest".into());
         }
@@ -183,7 +183,7 @@ fn rust_prepare_refuses_missing_conflicting_and_unloaded_paths_but_preserves_non
             return Err("unavailable Rust commitment did not quarantine".into());
         }
     }
-    let (pending, _) = documents.pending_analyzed_digests(root.path(), &captured);
+    let (pending, _) = documents.pending_analyzed_digests(root.path(), &captured, &[]);
     documents.note_refresh_analyzed(None, &pending, &[]);
     if documents
         .state_for_uri(&rust_uri)
@@ -612,7 +612,7 @@ fn admitted_root_aliases_resolve_captured_identity_and_preserve_refusals() -> Re
         }
         let mut documents = DocumentStore::default();
         documents.open(quarantine_open_params(uri, SOURCE_A));
-        let (pending, _) = documents.pending_analyzed_digests(root, &captured);
+        let (pending, _) = documents.pending_analyzed_digests(root, &captured, &[]);
         if pending.get(uri).and_then(Option::as_ref) != Some(&expected) {
             return Err(format!(
                 "BEHAVIORAL: admitted {label} lost its consumed identity: {:?}",
@@ -631,7 +631,7 @@ fn admitted_root_aliases_resolve_captured_identity_and_preserve_refusals() -> Re
         let mut conflicting = captured.clone();
         conflicting.record(Path::new("src/lib.rs"), Some(SOURCE_B.as_bytes()));
         for unavailable in [Default::default(), missing, conflicting] {
-            let (pending, _) = documents.pending_analyzed_digests(root, &unavailable);
+            let (pending, _) = documents.pending_analyzed_digests(root, &unavailable, &[]);
             if !matches!(pending.get(uri), Some(None)) {
                 return Err(format!("{label} borrowed an unavailable source commitment"));
             }
@@ -670,7 +670,7 @@ fn consumed_identity_rejects_outside_and_symlink_escaped_documents() -> Result<(
             }
             let mut documents = DocumentStore::default();
             documents.open(quarantine_open_params(&uri, SOURCE_A));
-            let (pending, _) = documents.pending_analyzed_digests(root, &captured);
+            let (pending, _) = documents.pending_analyzed_digests(root, &captured, &[]);
             if !matches!(pending.get(&uri), Some(None)) {
                 return Err(format!(
                     "BEHAVIORAL: refused outside path borrowed a captured key: {}",
@@ -939,7 +939,7 @@ fn consumed_projection_uses_physical_parent_resolution() -> Result<(), String> {
     captured.record(Path::new("src/lib.rs"), Some(SOURCE_A.as_bytes()));
     let mut documents = DocumentStore::default();
     documents.open(quarantine_open_params(&uri, SOURCE_A));
-    let (pending, _) = documents.pending_analyzed_digests(&root_with_parent, &captured);
+    let (pending, _) = documents.pending_analyzed_digests(&root_with_parent, &captured, &[]);
     if pending.get(&uri).and_then(Option::as_ref) != Some(&content_digest(SOURCE_A.as_bytes())) {
         return Err("physical root projection did not retain its captured identity".into());
     }

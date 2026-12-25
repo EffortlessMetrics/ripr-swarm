@@ -104,6 +104,11 @@ constructor that is the single source of truth for that family:
   producer-owned recovery text, at most three limitations named and the rest
   counted), a static advisory and not runtime evidence; it never stacks on
   the empty-scope marker or on a stored per-file marker;
+  `ripr-diagnostic-untracked-file` (#20388) marks a document that is an
+  untracked source file a language adapter routes: the working-tree diff covers
+  tracked files only, so the file was not analyzed (`data.kind`
+  `untracked_file`, `data.path`). It has the same serve-time lifecycle as the
+  scope markers, and a document that carries it serves no empty-scope marker;
   `ripr-diagnostic-preview-withheld` (#11296) is the Hint on a file whose
   preview-language findings the actionable profile withheld, or (#11798) any
   other gap-class finding it withheld, outside the
@@ -214,6 +219,7 @@ Named fixture families earn the following defaults:
 | wrong-root | same pending code | `inspect_only` | `select_workspace_root` is allowed, not invented |
 | unsupported | `ripr-diagnostic-language-not-analyzed` | `inspect_only` | typed `no_bounded_action` |
 | empty scope | `ripr-diagnostic-empty-scope` | `inspect_only` | `repair_configuration`, `refresh_analysis` |
+| untracked file | `ripr-diagnostic-untracked-file` | `inspect_only` | `refresh_analysis` |
 | overflowed | `ripr-scope-diff-oversized`, `ripr-diagnostic-budget-omitted` | `inspect_only` | `retrieve_overflow` |
 
 The emitted diagnostic wire `code` strings stay byte-identical. This slice

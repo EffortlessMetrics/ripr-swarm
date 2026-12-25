@@ -547,29 +547,6 @@ pub(crate) fn run_worktree_pipeline_with_oracle_policy_and_rust_config(
     // merge-base origin; publish them for a possible deadline refusal.
     super::publish_loaded_input_facts(super::InputSource::WorkingTree, &loaded);
     cancellation::checkpoint()?;
-    // #7716: consumers that render neither the untracked-routed-files
-    // naming (RIPR-SPEC-0116) nor the analyzed-revisions naming (#5997) —
-    // the LSP diagnostics refresh — run no probe worker at all. The
-    // #7292 overlap hides the probes behind the analysis only while the
-    // analysis keeps the cores; on a loaded host the worker loses that
-    // race and the join extends every refresh by the probes' full wall
-    // time (measured: four git children, ~2.2s of the didOpen →
-    // first-publish window). The disclosure fields stay empty here, which
-    // is honest because this consumer renders neither field; the check
-    // output surfaces (CLI, MCP) keep `Run` and their disclosures.
-    if disclosure_probes == super::DisclosureProbes::Skip {
-        let mut result = run_pipeline_for_diff_text_with_language_config(
-            options,
-            oracle_policy,
-            languages,
-            rust_config,
-            language_config,
-            intake,
-            &loaded.text,
-        )?;
-        bind_effective_base(&mut result, loaded.effective_base)?;
-        return Ok(result);
-    }
     // #7292: the untracked-routed-files probe and the analyzed-revisions
     // resolution read the repository without depending on the analysis
     // result. Run them on a worker thread DURING the analysis instead of
@@ -610,7 +587,13 @@ pub(crate) fn run_worktree_pipeline_with_oracle_policy_and_rust_config(
                     &options.root,
                     options.git_timeout,
                 );
-                let analyzed = probe_base.as_deref().map(|base| {
+                // #7716: the LSP diagnostics refresh names the excluded files
+                // but renders no revisions, so it pays for the first probe
+                // only; `analyzed_revisions` stays absent there.
+                let named_base = probe_base
+                    .as_deref()
+                    .filter(|_| disclosure_probes == super::DisclosureProbes::Run);
+                let analyzed = named_base.map(|base| {
                     // The loader already resolved the base commit and this
                     // diff's merge-base origin; reuse both instead of
                     // spawning the identical probes again (#7716).

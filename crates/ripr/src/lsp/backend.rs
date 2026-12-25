@@ -21,7 +21,7 @@ use super::diagnostics::{
     WorkspaceDiagnostics, analysis_pending_diagnostics, analysis_pending_withdrawal_diagnostics,
     delivered_diagnostics_for_uri, delivery_omission_diagnostic, empty_scope_marker_payload,
     is_empty_scope_marker, snapshot_serves_empty_scope_marker, take_all_uris,
-    withdrawn_quarantine_diagnostics,
+    untracked_file_sentence, untracked_source_path_for_uri, withdrawn_quarantine_diagnostics,
 };
 use super::hover::{
     NoEvidenceState, UnanalyzedFileCause, classify_unanalyzed_file, unanalyzed_file_hover_route,
@@ -768,7 +768,12 @@ impl Backend {
                 .latest_analysis
                 .lock()
                 .ok()
-                .and_then(|latest| latest.as_deref().map(snapshot_serves_empty_scope_marker))
+                .and_then(|latest| {
+                    latest.as_deref().map(|snapshot| {
+                        snapshot_serves_empty_scope_marker(snapshot)
+                            || !snapshot.untracked_source_paths.is_empty()
+                    })
+                })
                 .unwrap_or(false);
         if let Ok(mut latest_analysis) = self.latest_analysis.lock() {
             *latest_analysis = None;
@@ -3493,7 +3498,9 @@ impl Backend {
         let committed = self.latest_analysis.lock().ok().and_then(|latest| {
             let snapshot = latest.as_ref()?;
             let relative = super::uri::file_uri_relative_to_root(&snapshot.root, uri)?;
-            let basis = if relative
+            let basis = if untracked_source_path_for_uri(snapshot, uri).is_some() {
+                CommittedOpenBasis::Untracked
+            } else if relative
                 .extension()
                 .is_some_and(|extension| extension == "rs")
             {
@@ -3532,6 +3539,9 @@ impl Backend {
                 .lock()
                 .ok()
                 .is_some_and(|mut documents| match basis {
+                    CommittedOpenBasis::Untracked => {
+                        documents.adopt_untracked_identity(uri, input_identity)
+                    }
                     CommittedOpenBasis::RustConsumed(digest) => {
                         documents.adopt_committed_identity(uri, &digest, input_identity)
                     }
@@ -3732,6 +3742,18 @@ impl Backend {
                 reason.description()
             ));
         }
+        // #20388: an untracked file was not analyzed; say so at any position.
+        let untracked = self
+            .latest_analysis
+            .lock()
+            .ok()
+            .and_then(|value| value.clone())
+            .and_then(|snapshot| {
+                untracked_source_path_for_uri(&snapshot, uri).map(untracked_file_sentence)
+            });
+        if let Some(sentence) = untracked {
+            return markdown_hover(format!("**ripr** {sentence}"));
+        }
         // #9604 finding 32: the generic fallback is state- and
         // language-aware — before the first analysis the recovery is the
         // `ripr.refresh` editor command, and the language list comes from
@@ -3796,6 +3818,18 @@ impl Backend {
             // #12416: a session that analyzed nothing must not collapse into
             // the generic analyzed-advice arm; `no_changed_lines` keeps its
             // own clean-workspace arm.
+            // #20388: untracked files are the unread input of an empty scope,
+            // so the hover names them instead of a base route.
+            if let Some(kind) = kind.filter(|kind| kind.is_empty_scope())
+                && let Some(disclosure) =
+                    untracked_scope_disclosure(&snapshot.untracked_source_paths)
+            {
+                return NoEvidenceState::AnalyzedNoScope {
+                    kind,
+                    requested_base: None,
+                    disclosure: Some(disclosure),
+                };
+            }
             if let Some(
                 kind @ (crate::analysis_outcome::AnalysisOutcomeKind::NoScope
                 | crate::analysis_outcome::AnalysisOutcomeKind::NoBehavioralCandidates),
@@ -3810,7 +3844,7 @@ impl Backend {
                 return NoEvidenceState::AnalyzedNoScope {
                     kind,
                     requested_base,
-                    deletion_only,
+                    disclosure: deletion_only,
                 };
             }
             if kind == Some(crate::analysis_outcome::AnalysisOutcomeKind::NoChangedLines) {
@@ -3986,7 +4020,10 @@ impl Backend {
             .lock()
             .ok()
             .and_then(|value| value.clone())
-            .is_some_and(|snapshot| snapshot_serves_empty_scope_marker(&snapshot));
+            .is_some_and(|snapshot| {
+                snapshot_serves_empty_scope_marker(&snapshot)
+                    || untracked_source_path_for_uri(&snapshot, uri).is_some()
+            });
         if !marker_snapshot {
             return;
         }
@@ -5094,6 +5131,7 @@ impl RefreshLogSummary {
                 snapshot.diagnostic_count() != 0
                     || !snapshot.findings.is_empty()
                     || !snapshot.gap_artifacts.is_empty(),
+                &snapshot.untracked_source_paths,
             ),
         }
     }
@@ -5393,11 +5431,15 @@ pub(super) fn empty_scope_disclosure(
     outcome: Option<&crate::analysis_outcome::AnalysisOutcome>,
     requested_base: Option<&str>,
     has_items: bool,
+    untracked_source_paths: &[String],
 ) -> Option<String> {
     let outcome = outcome?;
     let kind = outcome.kind;
     if !kind.is_empty_scope() || has_items {
         return None;
+    }
+    if let Some(untracked) = untracked_scope_disclosure(untracked_source_paths) {
+        return Some(untracked);
     }
     if let Some(deletion) = deletion_only_scope_disclosure(outcome, requested_base) {
         return Some(deletion);
@@ -5413,6 +5455,21 @@ pub(super) fn empty_scope_disclosure(
     sentence.push_str(EMPTY_SCOPE_LSP_RETRY_ROUTE);
     Some(sentence)
 }
+
+/// #20388: an empty scope beside untracked source files. Those files are not
+/// in the working-tree diff, so the sentence names them with the shared
+/// untracked wording and sends no one to change the base.
+pub(super) fn untracked_scope_disclosure(untracked_source_paths: &[String]) -> Option<String> {
+    let message = crate::output::analyzed_revisions::editor_untracked_message(
+        untracked_source_paths,
+        |path| crate::terminal_text::terminal_safe(path.to_string()),
+    )?;
+    Some(format!("{message} This is not an all-clear."))
+}
+
+/// The recovery for [`untracked_scope_disclosure`].
+pub(super) const EMPTY_SCOPE_LSP_UNTRACKED_ROUTE: &str =
+    "Run `git add -N <path>` for the new files and then run ripr.refresh to analyze them.";
 
 /// #17338: no base was requested and the saved diff against the default base
 /// changed no file ripr reads (`no_scope`, zero changed files). The run
@@ -5986,6 +6043,7 @@ impl Backend {
                 .as_ref()
                 .and_then(|config| config.base_ref.as_deref()),
             result.total_canonical_items != 0,
+            &snapshot.untracked_source_paths,
         );
         Ok(Some(serde_json::json!({
             "kind": "actionable_items",
@@ -10065,6 +10123,8 @@ enum CleanOpenAdoption {
 /// its persisted saved bytes, the basis a refresh records for an open
 /// non-Rust document, when those bytes predate the analysis start.
 enum CommittedOpenBasis {
+    /// An untracked file (#20388) holds no line-local row to protect.
+    Untracked,
     RustConsumed(String),
     PersistedNonRust {
         analysis_started: std::time::SystemTime,

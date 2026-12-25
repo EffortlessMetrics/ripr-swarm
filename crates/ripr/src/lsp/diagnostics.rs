@@ -887,6 +887,7 @@ pub(super) fn delivered_diagnostics_for_uri(
         diagnostics.push(delivery_omission_diagnostic(omission));
     }
     push_unlisted_language_not_analyzed(snapshot, uri, &mut diagnostics);
+    diagnostics.extend(untracked_file_marker_payload(snapshot, uri));
     push_empty_scope_marker(snapshot, uri, &mut diagnostics);
     diagnostics
 }
@@ -915,6 +916,84 @@ fn push_empty_scope_marker(
     }
 }
 
+/// The snapshot's untracked entry for `uri`, root-relative, when the shared
+/// probe named this document as an untracked source file.
+pub(super) fn untracked_source_path_for_uri<'a>(
+    snapshot: &'a AnalysisSnapshot,
+    uri: &Uri,
+) -> Option<&'a str> {
+    if snapshot.untracked_source_paths.is_empty() {
+        return None;
+    }
+    let relative = super::uri::file_uri_relative_to_root(&snapshot.root, uri)?
+        .to_string_lossy()
+        .replace('\\', "/");
+    snapshot
+        .untracked_source_paths
+        .iter()
+        .find(|path| **path == relative)
+        .map(String::as_str)
+}
+
+/// The marker on an untracked source file (#20388): the working-tree diff
+/// covers tracked files only, so ripr did not analyze this one and an empty
+/// list for it is not a clean result. Served like the scope markers, never
+/// stored: it follows the snapshot's untracked list, so it goes away once a
+/// refresh reads the file.
+pub(super) fn untracked_file_marker_payload(
+    snapshot: &AnalysisSnapshot,
+    uri: &Uri,
+) -> Option<Diagnostic> {
+    let path = untracked_source_path_for_uri(snapshot, uri)?;
+    Some(Diagnostic {
+        range: Range::default(),
+        severity: Some(DiagnosticSeverity::INFORMATION),
+        code: Some(NumberOrString::String(
+            super::diagnostic_catalog::DIAGNOSTIC_UNTRACKED_FILE_CODE.to_string(),
+        )),
+        source: Some("ripr".to_string()),
+        message: format!(
+            "ripr: {} This is a static advisory, not runtime evidence.",
+            untracked_file_sentence(path)
+        ),
+        data: Some(serde_json::json!({
+            "delivery_eligible": true,
+            "kind": "untracked_file",
+            "not_analyzed_reason": "untracked_file",
+            "path": path,
+            "recovery": untracked_file_recovery(path),
+        })),
+        ..Default::default()
+    })
+}
+
+/// What the editor says about one untracked file, in its marker and hover.
+pub(super) fn untracked_file_sentence(path: &str) -> String {
+    format!(
+        "this file is untracked by Git, so ripr did not analyze it: the working-tree diff covers \
+         tracked files only. {}",
+        untracked_file_recovery(path)
+    )
+}
+
+/// The staging step for one file. A name a shell would split or expand is
+/// single-quoted, so the command can be pasted.
+fn untracked_file_recovery(path: &str) -> String {
+    let shown = crate::terminal_text::terminal_safe(path.to_string());
+    let plain = shown
+        .chars()
+        .all(|ch| ch.is_alphanumeric() || matches!(ch, '/' | '.' | '_' | '-'));
+    let argument = if plain && !shown.starts_with('-') {
+        shown
+    } else {
+        format!("'{}'", shown.replace('\'', "'\\''"))
+    };
+    format!(
+        "Run `git add -N -- {argument}` (intent-to-add) in the analyzed folder, then run \
+         ripr.refresh."
+    )
+}
+
 /// True when the snapshot's outcome is an empty scope (#13441) or incomplete
 /// (#13562) and the snapshot holds no row of any kind, the one state in which
 /// its documents carry a scope marker. A complete outcome, a snapshot with a
@@ -930,8 +1009,9 @@ pub(super) fn snapshot_serves_empty_scope_marker(snapshot: &AnalysisSnapshot) ->
             .is_some_and(|outcome| outcome.kind.is_empty_scope() || !outcome.kind.is_complete())
 }
 
-/// True for a served-not-stored scope marker: the empty-scope marker (#13441)
-/// or the incomplete-analysis marker (#13562, `data.kind` `incomplete_analysis`).
+/// True for a served-not-stored scope marker: the empty-scope marker (#13441),
+/// the incomplete-analysis marker (#13562, `data.kind` `incomplete_analysis`)
+/// or the untracked-file marker (#20388, `data.kind` `untracked_file`).
 /// It is never line-local evidence and never part of the committed baseline.
 pub(super) fn is_empty_scope_marker(diagnostic: &Diagnostic) -> bool {
     let Some(kind) = diagnostic.data.as_ref().map(|data| &data["kind"]) else {
@@ -941,6 +1021,8 @@ pub(super) fn is_empty_scope_marker(diagnostic: &Diagnostic) -> bool {
         super::diagnostic_catalog::DIAGNOSTIC_EMPTY_SCOPE_CODE
     } else if kind == "incomplete_analysis" {
         super::diagnostic_catalog::DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE
+    } else if kind == "untracked_file" {
+        super::diagnostic_catalog::DIAGNOSTIC_UNTRACKED_FILE_CODE
     } else {
         return false;
     };
@@ -1012,10 +1094,14 @@ pub(super) fn empty_scope_diagnostic(snapshot: &AnalysisSnapshot) -> Diagnostic 
         snapshot.analysis_outcome.as_ref(),
         requested_base,
         false,
+        &snapshot.untracked_source_paths,
     )
     .unwrap_or_else(|| super::backend::EMPTY_SCOPE_LSP_RETRY_ROUTE.to_string());
-    // #16992: a deletion-only saved diff gets no base retry.
-    let recovery = if snapshot.analysis_outcome.as_ref().is_some_and(|outcome| {
+    // #16992: a deletion-only saved diff gets no base retry. #20388: neither
+    // does a scope whose unread input is an untracked file.
+    let recovery = if !snapshot.untracked_source_paths.is_empty() {
+        super::backend::EMPTY_SCOPE_LSP_UNTRACKED_ROUTE
+    } else if snapshot.analysis_outcome.as_ref().is_some_and(|outcome| {
         super::backend::deletion_only_scope_disclosure(outcome, requested_base).is_some()
     }) {
         super::backend::EMPTY_SCOPE_LSP_DELETION_ROUTE
@@ -1443,6 +1529,12 @@ pub(super) fn workspace_diagnostic_result_id(snapshot: &AnalysisSnapshot) -> Str
             std::slice::from_ref(&marker),
         ));
     }
+    // #20388: untracked-file markers are served, not stored, so the list
+    // joins the workspace identity like the scope marker above.
+    for path in &snapshot.untracked_source_paths {
+        parts.push("untracked-file-marker".to_string());
+        parts.push(path.clone());
+    }
     for uri in snapshot.diagnostics_by_uri.keys() {
         parts.push(normalized_document_uri(&snapshot.root, uri));
         parts.push(document_diagnostic_result_id_with_omissions(
@@ -1790,6 +1882,7 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
     let root = output.root;
     let base = output.base;
     let analysis_outcome = output.analysis_outcome;
+    let untracked_source_paths = output.untracked_working_tree_source_paths;
     // Harness facts on the snapshot distinguish three states: no
     // registrations (repositories keep byte-identical output), facts
     // established by this run, and limited runs that disclose the run-status
@@ -2124,6 +2217,7 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
         seam_inventory_on_full_refresh: seam_inventory_enabled,
         partial_scope,
         component_outcomes,
+        untracked_source_paths,
         out_of_scope_test_file_findings,
         owner_opt_out_findings,
         unavailable_adapter,
@@ -3064,6 +3158,7 @@ fn git_timeout_limited_diagnostics(
         seam_inventory_on_full_refresh: seam_inventory_enabled(config),
         partial_scope: None,
         component_outcomes,
+        untracked_source_paths: Vec::new(),
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
@@ -3173,6 +3268,7 @@ pub(super) fn oversized_diff_limited_diagnostics(
         seam_inventory_on_full_refresh: seam_inventory_enabled(config),
         partial_scope: None,
         component_outcomes,
+        untracked_source_paths: Vec::new(),
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),

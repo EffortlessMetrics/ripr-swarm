@@ -484,6 +484,17 @@ const DELIVERY_EMPTY_SCOPE: CatalogMeta = CatalogMeta {
     non_claims: NON_CLAIMS_DELIVERY,
 };
 
+const DELIVERY_UNTRACKED_FILE: CatalogMeta = CatalogMeta {
+    actionability: FixInstructionState::InspectOnly,
+    recovery_kinds: RECOVERY_QUARANTINE,
+    unavailable_reason: None,
+    default_visibility: CatalogProfileVisibility::Always,
+    severity_source: CatalogSeveritySource::DeliveryLimitation,
+    default_severity: CatalogDefaultSeverity::Information,
+    preconditions: PRECOND_COMPLETED,
+    non_claims: NON_CLAIMS_DELIVERY,
+};
+
 const DELIVERY_WITHHELD: CatalogMeta = CatalogMeta {
     actionability: FixInstructionState::InspectOnly,
     recovery_kinds: RECOVERY_WITHHELD,
@@ -569,6 +580,7 @@ const CATALOG: &[CatalogEntry] = &[
         DELIVERY_UNSUPPORTED,
     ),
     entry("ripr-diagnostic-empty-scope", DELIVERY_EMPTY_SCOPE),
+    entry("ripr-diagnostic-untracked-file", DELIVERY_UNTRACKED_FILE),
     entry("ripr-diagnostic-preview-withheld", DELIVERY_WITHHELD),
 ];
 
@@ -603,6 +615,11 @@ pub(crate) const DIAGNOSTIC_LANGUAGE_NOT_ANALYZED_CODE: &str =
 /// which named the wrong cause (#17338). Its recovery is a different base or a
 /// saved change, then a refresh.
 pub(crate) const DIAGNOSTIC_EMPTY_SCOPE_CODE: &str = "ripr-diagnostic-empty-scope";
+
+/// The Information marker on a document that is an untracked source file
+/// (#20388): the working-tree diff covers tracked files only, so it was not
+/// analyzed. Its recovery is intent-to-add, then a refresh.
+pub(crate) const DIAGNOSTIC_UNTRACKED_FILE_CODE: &str = "ripr-diagnostic-untracked-file";
 
 /// The Hint marker on a changed file whose preview-language findings the
 /// actionable profile withheld (#11296): an empty list for that file would

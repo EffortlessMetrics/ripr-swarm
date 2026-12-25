@@ -63,8 +63,11 @@ impl RefreshExecution<'_> {
         let Ok(documents) = backend.quarantine.documents.lock() else {
             return None;
         };
-        let (pending_analyzed, pending_entered) =
-            documents.pending_analyzed_digests(&snapshot.root, &snapshot.rust_consumed_sources);
+        let (pending_analyzed, pending_entered) = documents.pending_analyzed_digests(
+            &snapshot.root,
+            &snapshot.rust_consumed_sources,
+            &snapshot.untracked_source_paths,
+        );
         drop(documents);
         debug_assert!(snapshot.is_consistent());
         Some(RefreshTransaction {

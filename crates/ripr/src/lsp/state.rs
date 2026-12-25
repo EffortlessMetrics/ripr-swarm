@@ -1211,6 +1211,11 @@ pub(super) struct AnalysisSnapshot {
     /// and status counts agree; this count is the disclosure that the
     /// suppression happened — it is never silent.
     pub(super) out_of_scope_test_file_findings: usize,
+    /// Root-relative, `/`-separated untracked files a language adapter routes
+    /// (RIPR-SPEC-0116), as the shared probe `ripr check` uses named them.
+    /// The working-tree diff cannot contain them, so the editor says so on
+    /// the open file and in empty-scope advice (#20388).
+    pub(super) untracked_source_paths: Vec<String>,
     /// Count of findings the projection dropped because their changed owner
     /// opted out with `#[mutants::skip]` (#14136). The ids come from
     /// `CheckOutput::withheld_finding_ids`, the one set the CLI renderers
@@ -2848,6 +2853,32 @@ impl DocumentStore {
         state.quarantine.is_none()
     }
 
+    /// Give a just-opened untracked document (#20388) its saved content as
+    /// identity. The committed snapshot analyzed nothing in it and holds no
+    /// line-local row for it, so there is nothing to pause; the untracked
+    /// marker says it was not analyzed. Returns `false`, leaving the state
+    /// untouched, unless the buffer matches the saved bytes.
+    pub(super) fn adopt_untracked_identity(
+        &mut self,
+        uri: &Uri,
+        input_identity: Option<String>,
+    ) -> bool {
+        let Some(mut state) = self.documents.get_mut(uri) else {
+            return false;
+        };
+        let Some(saved) = state.saved_digest.clone() else {
+            return false;
+        };
+        if state.buffer_authority_unknown || state.buffer_digest() != saved {
+            return false;
+        }
+        state.analyzed_saved_digest = Some(saved);
+        state.saved_after_analysis = false;
+        state.analyzed_input_identity = input_identity;
+        state.refresh_quarantine();
+        state.quarantine.is_none()
+    }
+
     /// Adopt the persisted saved digest as the analyzed identity of a
     /// just-opened non-Rust document whose buffer equals those saved bytes
     /// (#18070). This is the basis `pending_analyzed_digests` records for an
@@ -3094,11 +3125,16 @@ impl DocumentStore {
     /// Other extensions retain their existing saved-content behavior; this
     /// carrier does not establish their consumed-input provenance, including
     /// non-`.rs` Rust-language buffers and uncaptured include inputs.
+    /// An `untracked` path (#20388) was not analyzed and holds no line-local
+    /// row, so it has no consumed input to be measured against and uses its
+    /// saved content like other non-consumed documents, rather than pausing
+    /// as never analyzed with a refresh route that cannot help.
     /// Also return clean URIs that would enter quarantine under that identity.
     pub(super) fn pending_analyzed_digests(
         &self,
         root: &Path,
         consumed: &crate::analysis::consumed_source::ConsumedRustSources,
+        untracked: &[String],
     ) -> (BTreeMap<Uri, Option<String>>, Vec<Uri>) {
         let mut digests = BTreeMap::new();
         let mut entered = Vec::new();
@@ -3106,14 +3142,17 @@ impl DocumentStore {
         // canonicalized once, not once per open document (#11763).
         let mut projector = super::uri::RelativeKeyProjector::new(root);
         for (uri, state) in &self.documents {
-            let analyzed = if state
+            let rust = state
                 .path
                 .extension()
-                .is_some_and(|extension| extension == "rs")
-            {
-                projector
-                    .relative(uri)
-                    .and_then(|relative| consumed.digest(&relative))
+                .is_some_and(|extension| extension == "rs");
+            let relative = rust.then(|| projector.relative(uri)).flatten();
+            let listed = relative.as_ref().is_some_and(|relative| {
+                let relative = relative.to_string_lossy().replace('\\', "/");
+                untracked.contains(&relative)
+            });
+            let analyzed = if rust && !listed {
+                relative.and_then(|relative| consumed.digest(&relative))
             } else {
                 read_saved_digest(uri).or_else(|| state.saved_digest.clone())
             };

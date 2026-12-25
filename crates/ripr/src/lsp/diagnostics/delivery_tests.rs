@@ -83,6 +83,7 @@ fn snapshot_for_identity(
         seam_inventory_on_full_refresh: false,
         partial_scope: None,
         component_outcomes: Vec::new(),
+        untracked_source_paths: Vec::new(),
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: crate::lsp::state::UnavailableAdapterCoverage::default(),

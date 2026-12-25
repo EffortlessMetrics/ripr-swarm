@@ -101,6 +101,7 @@ mod progress_completion_tests;
 mod progress_create_liveness_tests;
 mod progress_notification_isolation_tests;
 mod shutdown_clear_tests;
+mod untracked_file_tests;
 
 /// Render a fixture path the way the LSP surface renders paths.
 ///
@@ -1226,6 +1227,7 @@ fn backend_code_lens_handler_delegates_to_lens_helper() -> Result<(), String> {
         seam_inventory_on_full_refresh: false,
         partial_scope: None,
         component_outcomes: Vec::new(),
+        untracked_source_paths: Vec::new(),
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
@@ -12141,6 +12143,7 @@ async fn did_open_matching_disk_bytes_with_stale_committed_snapshot_keeps_refres
         seam_inventory_on_full_refresh: false,
         partial_scope: None,
         component_outcomes: Vec::new(),
+        untracked_source_paths: Vec::new(),
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
@@ -18098,6 +18101,7 @@ fn sample_analysis_snapshot(
         seam_inventory_on_full_refresh: false,
         partial_scope: None,
         component_outcomes: Vec::new(),
+        untracked_source_paths: Vec::new(),
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
@@ -26138,6 +26142,7 @@ fn quarantine_workspace_diagnostics(
         seam_inventory_on_full_refresh: false,
         partial_scope: None,
         component_outcomes: Vec::new(),
+        untracked_source_paths: Vec::new(),
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
@@ -27181,6 +27186,7 @@ fn partition_workspace_diagnostics(
         seam_inventory_on_full_refresh: false,
         partial_scope,
         component_outcomes: Vec::new(),
+        untracked_source_paths: Vec::new(),
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
@@ -27547,6 +27553,7 @@ fn disabled_language_workspace_diagnostics(
         seam_inventory_on_full_refresh: false,
         partial_scope,
         component_outcomes: Vec::new(),
+        untracked_source_paths: Vec::new(),
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter,
@@ -27950,6 +27957,7 @@ async fn workspace_status_uncompiled_perl_recovery_does_not_claim_enablement() -
         seam_inventory_on_full_refresh: false,
         partial_scope: None,
         component_outcomes: Vec::new(),
+        untracked_source_paths: Vec::new(),
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: UnavailableAdapterCoverage::from_preview_advisories(&[
@@ -37835,7 +37843,7 @@ fn empty_scope_disclosure_names_the_default_base_for_an_empty_diff() -> Result<(
         )
     };
     let disclose = |outcome: &AnalysisOutcome, requested: Option<&str>| {
-        super::backend::empty_scope_disclosure(Some(outcome), requested, false)
+        super::backend::empty_scope_disclosure(Some(outcome), requested, false, &[])
             .ok_or_else(|| format!("disclosure expected for {outcome:?}"))
     };
 
@@ -37976,6 +37984,7 @@ fn clean_tree_serves_a_passive_empty_scope_marker_and_a_tree_with_rows_does_not(
         clean.snapshot.analysis_outcome.as_ref(),
         clean.snapshot.base.as_deref(),
         false,
+        &[],
     )
     .ok_or("empty-scope disclosure expected")?;
     if marker.source.as_deref() != Some("ripr")

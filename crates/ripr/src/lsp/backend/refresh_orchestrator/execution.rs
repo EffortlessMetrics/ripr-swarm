@@ -8,7 +8,7 @@ use super::super::{
     push_budget_omission_disclosure, push_budget_unavailable_log_message,
     push_budget_zero_selection_log_message, quarantine_for_pending_from_state,
     quarantine_from_state, quarantine_restored_log_message, quarantine_withdrawal_log_message,
-    snapshot_id_for_generation, withdrawn_quarantine_diagnostics,
+    snapshot_id_for_generation, untracked_source_path_for_uri, withdrawn_quarantine_diagnostics,
     workspace_diagnostics_are_root_contained, workspace_status_run_status,
 };
 use super::{RefreshExecution, RefreshTransaction};
@@ -465,10 +465,17 @@ impl RefreshExecution<'_> {
         // #13441: the empty-scope marker payload of the snapshot being
         // replaced, compared with the new one after commit. A payload change
         // (different base or empty-scope cause) is a marker-state change too.
-        let previous_marker = backend
-            .latest_pull_snapshot()
-            .and_then(|(previous, _)| empty_scope_marker_payload(&previous));
+        let previous = backend.latest_pull_snapshot().map(|(previous, _)| previous);
+        let previous_marker = previous
+            .as_ref()
+            .and_then(|previous| empty_scope_marker_payload(previous));
         let previous_marked = previous_marker.is_some();
+        // #20388: untracked-file markers are served the same way, one per
+        // listed file.
+        let previous_untracked = previous
+            .map(|previous| previous.untracked_source_paths.clone())
+            .unwrap_or_default();
+        let untracked_changed = previous_untracked != snapshot.untracked_source_paths;
         let new_marker = empty_scope_marker_payload(&snapshot);
         let marker_state_changed = previous_marker != new_marker;
         let Some(quarantine_edges) =
@@ -552,7 +559,7 @@ impl RefreshExecution<'_> {
         // first, then the marker): the marker appears on a clean tree and is
         // withdrawn when real rows appear. An unchanged state publishes
         // nothing, so refreshes stay de-duplicated.
-        if marker_state_changed
+        if (marker_state_changed || untracked_changed)
             && !backend.pull_diagnostics_enabled()
             && let Some(committed) = backend.latest_analysis.lock().ok().and_then(|g| g.clone())
         {
@@ -576,6 +583,19 @@ impl RefreshExecution<'_> {
                 {
                     continue;
                 }
+                let untracked_before =
+                    crate::lsp::uri::file_uri_relative_to_root(&committed.root, &uri).is_some_and(
+                        |relative| {
+                            let relative = relative.to_string_lossy().replace('\\', "/");
+                            previous_untracked.contains(&relative)
+                        },
+                    );
+                if !marker_state_changed
+                    && !untracked_before
+                    && untracked_source_path_for_uri(&committed, &uri).is_none()
+                {
+                    continue;
+                }
                 // One projection of the document state, as in the retraction
                 // loop above: the quarantine decision and the bound version
                 // come from the same lock hold.
@@ -594,7 +614,7 @@ impl RefreshExecution<'_> {
                     // still show the earlier snapshot's marker: clear it when
                     // the marker is withdrawn so it is not a stale all-clear,
                     // and refresh its text when the marker payload changed.
-                    if previous_marked {
+                    if previous_marked || untracked_before {
                         let items = delivered_diagnostics_for_uri(&committed, &uri, &omissions);
                         let version = if items.is_empty() {
                             Backend::clear_version()

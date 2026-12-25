@@ -110,6 +110,21 @@ pub(crate) fn working_tree_untracked_message(
     paths: &[String],
     display: impl Fn(&str) -> String,
 ) -> Option<String> {
+    let lead = untracked_message_lead(paths, display)?;
+    Some(format!("{lead}re-run `ripr check`."))
+}
+
+/// [`working_tree_untracked_message`] for the editor: the same fact and
+/// staging remedy, with the refresh command an editor session runs.
+pub(crate) fn editor_untracked_message(
+    paths: &[String],
+    display: impl Fn(&str) -> String,
+) -> Option<String> {
+    let lead = untracked_message_lead(paths, display)?;
+    Some(format!("{lead}run ripr.refresh to analyze them."))
+}
+
+fn untracked_message_lead(paths: &[String], display: impl Fn(&str) -> String) -> Option<String> {
     if paths.is_empty() {
         return None;
     }
@@ -117,7 +132,7 @@ pub(crate) fn working_tree_untracked_message(
     Some(format!(
         "Untracked files ({listing}) are not in the working-tree diff, which covers tracked \
          files only, so their behavior was not analyzed; run `git add -N <path>` (intent-to-add) \
-         or stage them, then re-run `ripr check`."
+         or stage them, then "
     ))
 }
 
