@@ -102,6 +102,13 @@ human report, GitHub annotations and SARIF use (`output::finding_severity`,
 RIPR-SPEC-0008), so the editor does not show a Warning for a finding CI
 reports as a `notice` (#17756). Established reach keeps the configured level.
 
+Base-side evidence is then published as HINT, whatever level is configured
+(#21212). Its own text says it recommends no test change, and editors sort the
+Problems list by severity and line, so at INFORMATION a removed line stood above
+the live finding next to it. Only the `full` profile publishes these rows.
+`off` still publishes nothing, and the JSON, GitHub and SARIF levels are
+unchanged. A canonical group that mixes classes stays INFORMATION.
+
 **Gap-record diagnostics** (`gap_record_diagnostic_severity`):
 
 A gap record has a complete repair packet when:

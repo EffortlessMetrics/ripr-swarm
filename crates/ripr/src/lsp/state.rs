@@ -1238,6 +1238,10 @@ pub(super) struct AnalysisSnapshot {
     /// finding without a record (non-Rust, or a producer without origins)
     /// takes the conservative analyzer-row fallback.
     pub(super) rust_diagnostic_origins: crate::analysis::diagnostic_origin::RustDiagnosticOrigins,
+    /// The finding `ripr check` would lead with (#21212), chosen once per
+    /// snapshot; the status names its place so a developer knows which change
+    /// to look at first.
+    pub(super) start_here: Option<super::start_here::StartHere>,
 }
 
 /// Changed-file coverage for languages the run did not analyze because the

@@ -471,6 +471,22 @@ fn handshake_with_profile(
     capabilities: serde_json::Value,
     diagnostic_profile: &str,
 ) -> Result<(), String> {
+    handshake_with_profile_and_mode(
+        session,
+        root_uri,
+        capabilities,
+        diagnostic_profile,
+        "instant",
+    )
+}
+
+fn handshake_with_profile_and_mode(
+    session: &mut SpawnSession,
+    root_uri: &str,
+    capabilities: serde_json::Value,
+    diagnostic_profile: &str,
+    check_mode: &str,
+) -> Result<(), String> {
     let initialize = session.request(
         "initialize",
         serde_json::json!({
@@ -478,7 +494,7 @@ fn handshake_with_profile(
             "rootUri": root_uri,
             "initializationOptions": {
                 "baseRef": "HEAD",
-                "checkMode": "instant",
+                "checkMode": check_mode,
                 "diagnosticProfile": diagnostic_profile
             },
             "capabilities": capabilities,
@@ -1327,10 +1343,24 @@ fn refresh_unknown_boundary(
     fixture: &FixtureRoot,
     profile: &str,
 ) -> Result<(serde_json::Value, Vec<serde_json::Value>), String> {
+    refresh_lib_in_mode(fixture, profile, "instant")
+}
+
+fn refresh_lib_in_mode(
+    fixture: &FixtureRoot,
+    profile: &str,
+    check_mode: &str,
+) -> Result<(serde_json::Value, Vec<serde_json::Value>), String> {
     let root_uri = file_uri_for_fixture(&fixture.path)?;
     let lib_uri = file_uri_for_fixture(&fixture.path.join("src").join("lib.rs"))?;
     let mut session = SpawnSession::spawn(None)?;
-    handshake_with_profile(&mut session, &root_uri, serde_json::json!({}), profile)?;
+    handshake_with_profile_and_mode(
+        &mut session,
+        &root_uri,
+        serde_json::json!({}),
+        profile,
+        check_mode,
+    )?;
     let (notifications, refresh) = collect_refresh(&mut session)?;
     expect_result(&refresh, "ripr.refresh")?;
     let status = analysis_status_params(&notifications)
@@ -1425,6 +1455,117 @@ fn withheld_unknown_finding_gets_a_passive_file_marker_under_the_actionable_prof
         return Err(format!(
             "the full profile must publish the unknown finding: {full:?}"
         ));
+    }
+    Ok(())
+}
+
+/// A committed crate whose edit adds a `let mut` line ripr cannot classify
+/// above a changed comparison, and deletes a guard from another function. The
+/// topmost row is neither the finding to look at first nor, for the deleted
+/// guard, one that asks for a change (the axum #3926 shape, #21212).
+fn lead_below_topmost_fixture_root(name: &str) -> Result<FixtureRoot, String> {
+    let fixture = unknown_boundary_fixture_root(name)?;
+    let lib = "pub fn fee(points: u32) -> u32 {\n    if points > 7 {\n        return 1;\n    }\n    0\n}\n\npub fn bonus(points: u32) -> u32 {\n    points * 3\n}\n";
+    fs::write(fixture.path.join("src/lib.rs"), lib).map_err(|err| format!("write lib: {err}"))?;
+    fixture_git_ok(
+        &fixture.path,
+        &[
+            "-c",
+            "user.email=ripr-test@example.com",
+            "-c",
+            "user.name=ripr-test",
+            "-c",
+            "commit.gpgSign=false",
+            "commit",
+            "--amend",
+            "-qam",
+            "lead baseline",
+        ],
+    )?;
+    let changed = lib
+        .replace("    if points > 7 {\n        return 1;\n    }\n", "")
+        .replace(
+            "    points * 3\n",
+            "    let mut scaled = points * 3;\n    if scaled > 30 {\n        scaled -= 5;\n    }\n    scaled\n",
+        );
+    fs::write(fixture.path.join("src/lib.rs"), changed)
+        .map_err(|err| format!("write changed lib: {err}"))?;
+    Ok(fixture)
+}
+
+/// #21212: the editor points at the finding `ripr check` leads with. Under the
+/// actionable profile the withheld marker sits on that line and says so, in
+/// both profiles the status names its place, and under the full profile the
+/// rows about removed code are Hints, so none stands above a live finding.
+#[test]
+fn editor_points_at_the_finding_ripr_check_leads_with() -> Result<(), String> {
+    let fixture = lead_below_topmost_fixture_root("lead-line")?;
+    let check = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .args(["check", "--base", "HEAD"])
+        .current_dir(&fixture.path)
+        .output()
+        .map_err(|err| format!("run ripr check: {err}"))?;
+    let human = String::from_utf8_lossy(&check.stdout).into_owned();
+    let lead = human
+        .split_once("Start here:")
+        .and_then(|(_, rest)| {
+            rest.lines()
+                .find_map(|line| line.trim().strip_prefix("File: "))
+        })
+        .and_then(|place| place.rsplit_once(':'))
+        .and_then(|(_, line)| line.trim().parse::<u64>().ok())
+        .ok_or_else(|| format!("ripr check named no first finding: {human}"))?;
+
+    let (status, diagnostics) = refresh_lib_in_mode(&fixture, "actionable", "draft")?;
+    let (full_status, full) = refresh_lib_in_mode(&fixture, "full", "draft")?;
+    let line_of = |diagnostic: &serde_json::Value| {
+        diagnostic["range"]["start"]["line"]
+            .as_u64()
+            .map(|line| line + 1)
+    };
+    let severity_of = |diagnostic: &serde_json::Value| diagnostic["severity"].as_u64();
+    let removed = |diagnostic: &&serde_json::Value| {
+        diagnostic["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with("Not a candidate edit target"))
+    };
+
+    // The fixture must discriminate: a live row above the lead, and a row
+    // about removed code.
+    if !full
+        .iter()
+        .any(|row| !removed(&row) && line_of(row).is_some_and(|line| line < lead))
+        || !full.iter().any(|row| removed(&row))
+    {
+        return Err(format!(
+            "the fixture needs a live row above line {lead} and a removed-code row: {full:?}"
+        ));
+    }
+
+    let [marker] = diagnostics.as_slice() else {
+        return Err(format!(
+            "expected only the withheld marker: {diagnostics:?}"
+        ));
+    };
+    if line_of(marker) != Some(lead)
+        || !marker["message"]
+            .as_str()
+            .is_some_and(|message| message.ends_with("Of these, look at this line first"))
+    {
+        return Err(format!("the marker must sit on line {lead}: {marker}"));
+    }
+    for status in [&status, &full_status] {
+        let place = &status["start_here"];
+        if place["file"].as_str() != Some("src/lib.rs") || place["line"].as_u64() != Some(lead) {
+            return Err(format!("the status must name line {lead}: {place}"));
+        }
+    }
+    for row in &full {
+        if removed(&row) != (severity_of(row) == Some(4)) {
+            return Err(format!(
+                "only rows about removed code are Hints in the full profile: {row}"
+            ));
+        }
     }
     Ok(())
 }

@@ -2102,6 +2102,7 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
         .iter()
         .map(|batch| (batch.uri.clone(), batch.diagnostics.clone()))
         .collect();
+    let start_here = super::start_here::StartHere::select(&root, &findings, config.repo_config());
     let snapshot = AnalysisSnapshot {
         root,
         rust_consumed_sources: consumed_sources,
@@ -2129,6 +2130,7 @@ pub(super) fn workspace_diagnostics_with_config_and_open_rust_paths_and_progress
         unavailable_adapter,
         language_view,
         rust_diagnostic_origins: origins,
+        start_here,
     };
     Ok(WorkspaceDiagnostics { snapshot, batches })
 }
@@ -2236,14 +2238,19 @@ pub(super) const WITHHELD_FINDINGS_RECOVERY: &str = "to show them, set diagnosti
      (VS Code setting `ripr.diagnosticProfile`, or `[lsp] diagnostic_profile = \"full\"` in \
      ripr.toml) or run `ripr check`";
 
+/// Ends a withheld-findings marker that stands for findings on several lines
+/// (#21212): the marker sits on the one to read first.
+pub(super) const WITHHELD_LEAD_LINE_NOTE: &str = ". Of these, look at this line first";
+
 /// Most withheld-gap markers one analysis snapshot publishes (files in
 /// path order). The budget exempts the marker, so the producer bounds it; the
 /// status `withheld_findings` counts still disclose every withheld finding.
 pub(super) const MAX_WITHHELD_PREVIEW_MARKERS: usize = 50;
 
 /// One Hint on each file whose gap findings the actionable profile withheld
-/// (#11296, #11798), anchored on the first withheld finding, so an empty
-/// list never reads as a clean file. A preview-language file gets the
+/// (#11296, #11798), so an empty list never reads as a clean file. It is
+/// anchored on the withheld finding `ripr check` would lead with (#21212),
+/// not on the topmost line, which is often one ripr could not classify. A preview-language file gets the
 /// preview wording; every other file gets the static-gap wording under the
 /// same governed code. It carries no finding identity, repair data, or
 /// actionability, and the delivery budget exempts it.
@@ -2293,28 +2300,30 @@ fn append_withheld_preview_diagnostics(
                 &b.id,
             ))
         });
-        let Some(first) = members.first() else {
+        let Some(lead) = crate::output::human::lead_finding(&members, root, config.repo_config())
+            .or_else(|| members.first().copied())
+        else {
             continue;
         };
-        let Ok(uri) = file_uri_for_path(&absolute_finding_path(root, first)) else {
+        let Ok(uri) = file_uri_for_path(&absolute_finding_path(root, lead)) else {
             continue;
         };
         let anchor = diagnostic_for_finding_with_causal(
             root,
-            first,
+            lead,
             config.repo_config().severity(),
             None,
             &config.position_encoding,
             origins,
         );
-        let language = first.language.map(|language| language.as_str());
+        let language = lead.language.map(|language| language.as_str());
         let count = members.len();
         // #18817: name the setting each client actually has, in the words
         // the analysis-complete log already uses; `diagnosticProfile: full`
         // read as a VS Code setting that does not exist.
         let recovery = WITHHELD_FINDINGS_RECOVERY;
         let path = display_repo_path(root, &file).to_string();
-        let marker = if finding_is_withheld_preview_profile_finding(first) {
+        let mut marker = if finding_is_withheld_preview_profile_finding(lead) {
             withheld_preview_diagnostic(anchor.range, language, count, recovery, &path)
         } else {
             let mut classes = members
@@ -2325,6 +2334,12 @@ fn append_withheld_preview_diagnostics(
             classes.dedup();
             withheld_static_gap_diagnostic(anchor.range, count, &classes, recovery, &path)
         };
+        if members
+            .iter()
+            .any(|member| member.probe.location.line != lead.probe.location.line)
+        {
+            marker.message.push_str(WITHHELD_LEAD_LINE_NOTE);
+        }
         let marker = marker_with_anchor_line_level(marker, &anchor);
         let marker_range = marker.range;
         let entry = grouped.entry(uri).or_default();
@@ -2357,8 +2372,8 @@ fn append_withheld_preview_diagnostics(
             )
             .range;
             let row = withheld_preview_row_diagnostic(range, &line_members, &path);
-            // One hint per range (#15315): the marker is anchored on the
-            // first withheld finding, so that line's row would stack a second
+            // One hint per range (#15315): the marker is anchored on one
+            // withheld finding, so that line's row would stack a second
             // hint on the same range. Fold the row into the marker instead;
             // it spends no row slot because it adds no diagnostic.
             if range == marker_range
@@ -3069,6 +3084,7 @@ fn git_timeout_limited_diagnostics(
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
     WorkspaceDiagnostics {
         snapshot,
@@ -3178,6 +3194,7 @@ pub(super) fn oversized_diff_limited_diagnostics(
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
     WorkspaceDiagnostics { snapshot, batches }
 }
@@ -4793,7 +4810,17 @@ fn diagnostic_for_finding_with_causal(
         severity: lsp_severity(crate::output::finding_severity::lower_unsupported_warning(
             config.for_exposure_in(&finding.class, &finding.probe.location.file),
             finding,
-        )),
+        ))
+        // Editors sort the Problems list by severity, then line. Evidence from
+        // removed code asks for no change, so it is a Hint: it stays readable
+        // in the file without standing above a live finding (#21212).
+        .map(|severity| {
+            if finding.source_currentness.is_base_side() {
+                DiagnosticSeverity::HINT
+            } else {
+                severity
+            }
+        }),
         code: Some(NumberOrString::String(
             super::diagnostic_catalog::finding_code(&finding.class),
         )),

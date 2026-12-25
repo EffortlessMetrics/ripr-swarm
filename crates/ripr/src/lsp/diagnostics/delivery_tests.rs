@@ -88,6 +88,7 @@ fn snapshot_for_identity(
         unavailable_adapter: crate::lsp::state::UnavailableAdapterCoverage::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     })
 }
 
