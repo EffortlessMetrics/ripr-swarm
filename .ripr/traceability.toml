@@ -20475,6 +20475,7 @@ name = "Rust mock call-count side flip"
 spec = "docs/specs/RIPR-SPEC-0305-rust-mock-call-count-side-flip.md"
 tests = [
   "crates/ripr/src/analysis/classifier/evidence/side_flip/mock_count/tests.rs::the_corpus_shape_reads_and_counts",
+  "crates/ripr/tests/verdict_binding_controls.rs::a_mock_count_exposes_a_guard_only_when_called_on_both_sides_of_its_edge",
   "crates/ripr/src/analysis/classifier/evidence/side_flip/mock_count/tests.rs::other_owner_shapes_the_rule_reads",
   "crates/ripr/src/analysis/classifier/evidence/side_flip/mock_count/tests.rs::other_test_shapes_the_rule_counts",
   "crates/ripr/src/analysis/classifier/evidence/side_flip/mock_count/tests.rs::tests_the_count_cannot_vouch_for_are_not_counted",

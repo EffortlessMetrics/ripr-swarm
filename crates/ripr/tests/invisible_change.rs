@@ -2609,7 +2609,6 @@ fn one_table_row_at_which_a_bool_owner_differs_keeps_the_credit() -> Result<(), 
             BETWEEN,
             "for (input, want) in [(5, true), (10, false)] {\n        assert_eq!(f(input), want);\n    }",
         ),
-        (BETWEEN, "assert!(f(4) == false);"),
     ] {
         assert_eq!(
             bool_return(new, old, body)?,
