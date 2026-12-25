@@ -263,7 +263,7 @@ fn a_name_and_a_test_gate_are_read_whole() {
         "#[cfg(unix)]",
         "#[cfg(all(test, feature = \"slow\"))]",
         "#[cfg(any(test, unix))]",
-        "#[allow(dead_code)]",
+        "#[inline]",
     ] {
         assert!(!is_test_build_gate(gate), "{gate}");
     }
