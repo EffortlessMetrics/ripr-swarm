@@ -202,6 +202,17 @@ pub(super) fn digest_prints_missing_check(finding: &Finding) -> bool {
     digest_missing_entry(finding).is_some_and(|(label, _)| label.starts_with("Missing check"))
 }
 
+/// Whether the digest calls this finding's missing entry an analyzer limit.
+/// #20248: a `Hidden:` row for such a finding is not written as a test gap.
+pub(super) fn digest_names_analyzer_limit(finding: &Finding) -> bool {
+    digest_missing_entry(finding).is_some_and(|(label, _)| label == "Analyzer limit")
+}
+
+/// The test file the producer suggests for this finding's repair, if any.
+pub(super) fn suggested_test_file(finding: &Finding) -> Option<&str> {
+    repair_placement_from_evidence(finding).map(|placement| placement.test_file)
+}
+
 /// The digest's one missing-evidence line as `(label, value)`.
 fn digest_missing_entry(finding: &Finding) -> Option<(String, String)> {
     // #9033: the digest names the first entry the full form's Weakness list

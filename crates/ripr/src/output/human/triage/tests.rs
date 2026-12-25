@@ -600,7 +600,7 @@ fn limited_journey_hidden_stub_candidates_preserve_currentness_and_window() {
     // #14233: the one candidate-current row sorts last in report order,
     // and the display window keeps it ahead of the non-candidate rows.
     assert!(
-        hidden_window(&rows.iter().collect::<Vec<_>>())
+        hidden_window(&rows.iter().collect::<Vec<_>>(), None)
             .iter()
             .any(|finding| finding.id == "hidden:20"),
         "the displayed Hidden: window keeps the candidate-current row"
