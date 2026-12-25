@@ -345,31 +345,6 @@ fn expression_code(raw: &str) -> String {
     format!("`{}`", clean_for(raw, true))
 }
 
-/// Source text as a code span that reads as written and stays inert in a
-/// table cell (#20338): GFM turns `\|` back into `|` even inside a code span,
-/// and a span holding backticks takes a longer fence. Every other character
-/// goes through `clean_for`, as in `expression_code`.
-fn verbatim_code(raw: &str) -> String {
-    let text = raw
-        .split('|')
-        .map(|cell| {
-            cell.split('`')
-                .map(|part| clean_for(part, true))
-                .collect::<Vec<_>>()
-                .join("`")
-        })
-        .collect::<Vec<_>>()
-        .join("\\|");
-    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
-    let fence = "`".repeat(longest + 1);
-    let pad = if text.starts_with('`') || text.ends_with('`') {
-        " "
-    } else {
-        ""
-    };
-    format!("{fence}{pad}{text}{pad}{fence}")
-}
-
 /// Cleaned plain text for a table cell outside a code span: the emphasis,
 /// link and entity markup `clean` leaves alone is escaped as well.
 fn prose(raw: &str) -> String {
@@ -393,6 +368,31 @@ fn safe_url(url: &str) -> Option<&str> {
     let ok = url.starts_with("https://")
         && !url.contains(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | '<' | '>' | '`'));
     ok.then_some(url)
+}
+
+/// Source text as a code span that reads as written and stays inert in a
+/// table cell (#20338): GFM turns `\|` back into `|` even inside a code span,
+/// and a span holding backticks takes a longer fence. Every other character
+/// goes through `clean_for`, as in `expression_code`.
+fn verbatim_code(raw: &str) -> String {
+    let text = raw
+        .split('|')
+        .map(|cell| {
+            cell.split('`')
+                .map(|part| clean_for(part, true))
+                .collect::<Vec<_>>()
+                .join("`")
+        })
+        .collect::<Vec<_>>()
+        .join("\\|");
+    let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest + 1);
+    let pad = if text.starts_with('`') || text.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    format!("{fence}{pad}{text}{pad}{fence}")
 }
 
 #[cfg(test)]

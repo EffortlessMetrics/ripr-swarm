@@ -2770,6 +2770,9 @@ fn embedded_preview_record_is_redacted(record: &GapRecord) -> bool {
         && policy_state == "not_policy_targeted"
         && static_limit_kind.as_deref() == Some("perl_preview")
         && seam_id.is_none()
+        && anchor
+            .as_ref()
+            .is_none_or(|anchor| anchor.changed_expression.is_none())
         && source_currentness.is_none()
         && command_specs.is_none()
         && receipt_command.is_none()
@@ -2779,9 +2782,6 @@ fn embedded_preview_record_is_redacted(record: &GapRecord) -> bool {
         && typescript_package_root.is_none()
         && verify_cwd.is_none()
         && project_verify.is_none()
-        && anchor
-            .as_ref()
-            .is_none_or(|anchor| anchor.changed_expression.is_none())
         && inspection_command.is_none()
         && proposed_target.is_none()
         && verification_commands.len() == 1
