@@ -103,6 +103,10 @@ pub(super) struct EditShape {
     /// Only the container type of the returned value changed (see
     /// [`container_type_only_change`]).
     pub(super) container_type_only: bool,
+    /// The changed line is a condition that only chooses between same-length
+    /// returned list literals (#20316). Read from the owner's source, so
+    /// [`EditShape::of`] leaves it `None`.
+    pub(super) chosen_lists: Option<super::chosen_return_lists::ChosenLists>,
 }
 
 impl EditShape {
@@ -133,6 +137,7 @@ impl EditShape {
             leading_whitespace_only,
             trailing_whitespace_only,
             container_type_only: container_type_only_change(old, new),
+            chosen_lists: None,
         }
     }
 }
@@ -1089,6 +1094,15 @@ impl Walk<'_> {
                 self.visit(attribute.value.as_ref(), coarse);
             }
             Expr::Subscript(subscript) => {
+                // `f(5)[1]` reads an element every list the changed condition
+                // chooses between holds alike (#20316).
+                let shared_element = self.is_bare_owner_call(subscript.value.as_ref())
+                    && literal_index(subscript.slice.as_ref()).is_some_and(|index| {
+                        self.edit
+                            .chosen_lists
+                            .is_some_and(|lists| lists.shares_index(index))
+                    });
+                let coarse = coarse || shared_element;
                 self.visit(subscript.value.as_ref(), coarse);
                 self.visit(subscript.slice.as_ref(), coarse);
             }
@@ -1155,8 +1169,28 @@ impl Walk<'_> {
                 _ => break,
             }
         }
-        self.edit.element_only && matches!(inner, Expr::Call(call) if self.is_owner_call(call))
+        // The lists a changed condition chooses between have one length
+        // (#20316).
+        (self.edit.element_only || self.edit.chosen_lists.is_some())
+            && matches!(inner, Expr::Call(call) if self.is_owner_call(call))
     }
+}
+
+/// The value of an integer-literal subscript, `[2]` or `[-1]`.
+fn literal_index(slice: &Expr) -> Option<i64> {
+    let (negative, digits) = match slice {
+        Expr::UnaryOp(unary) if unary.op == ast::UnaryOp::USub => (true, unary.operand.as_ref()),
+        other => (false, other),
+    };
+    let Expr::Constant(ast::ExprConstant {
+        value: ast::Constant::Int(value),
+        ..
+    }) = digits
+    else {
+        return None;
+    };
+    let value: i64 = value.to_string().parse().ok()?;
+    Some(if negative { -value } else { value })
 }
 
 #[cfg(test)]
