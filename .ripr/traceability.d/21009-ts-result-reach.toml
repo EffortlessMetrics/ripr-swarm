@@ -1,0 +1,26 @@
+# Registers the tests and fixtures for an assertion only one version can satisfy (#21009, #21141) under RIPR-SPEC-0243 and the honesty corpus (RIPR-SPEC-0108).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/result_reach_tests.rs::a_line_that_writes_new_text_is_credited_by_the_test_that_expects_it",
+  "crates/ripr/src/analysis/language/typescript/tests/result_reach_tests.rs::the_added_condition_keeps_its_own_reading",
+  "crates/ripr/src/analysis/language/typescript/tests/result_reach_tests.rs::text_that_can_come_from_elsewhere_is_not_credited",
+  "crates/ripr/src/analysis/language/typescript/tests/result_reach_tests.rs::text_the_call_can_get_elsewhere_is_not_credited",
+  "crates/ripr/src/analysis/language/typescript/tests/result_reach_tests.rs::text_only_the_changed_literal_can_give_is_credited",
+  "crates/ripr/src/analysis/language/typescript/tests/result_reach_tests.rs::a_condition_turned_off_is_credited_by_the_text_of_its_arm",
+]
+fixtures = [
+  "fixtures/typescript_added_text_expected",
+  "fixtures/typescript_added_text_inlined",
+  "fixtures/typescript_written_text_expected",
+  "fixtures/typescript_written_text_handed_in",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_added_text_expected",
+  "fixtures/typescript_added_text_inlined",
+  "fixtures/typescript_written_text_expected",
+  "fixtures/typescript_written_text_handed_in",
+]

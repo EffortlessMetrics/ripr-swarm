@@ -22790,7 +22790,6 @@ mod nullish_chain_tests;
 mod object_key_change_tests;
 mod object_row_callback_comment_tests;
 mod object_row_tests;
-mod one_side_text_tests;
 mod oracle_disclosure_tests;
 mod out_dir_specifier_tests;
 mod overloaded_method_factory_tests;
@@ -22813,6 +22812,7 @@ mod returned_closure_count_tests;
 mod returned_dataflow_tests;
 mod returned_expression_tests;
 mod returned_literal_pin_tests;
+mod result_reach_tests;
 mod returned_value_witness_tests;
 mod rounding_mode_tests;
 mod runner_test_exclude_tests;
@@ -22824,7 +22824,6 @@ mod spy_module_object_tests;
 mod string_length_boundary_tests;
 mod string_write_scan_tests;
 mod suite_factory_tests;
-mod switched_exit_witness_tests;
 mod table_case_tests;
 mod table_loop_tests;
 mod throws_payload_form_tests;
@@ -22836,7 +22835,6 @@ mod unused_default_tests;
 mod value_hiding_tests;
 mod var_runner_binding_tests;
 mod vitest_for_tests;
-mod written_text_witness_tests;
 
 /// #4769: an unresolved import of a workspace package by name is a package
 /// manifest question. The limitation names that manifest instead of telling

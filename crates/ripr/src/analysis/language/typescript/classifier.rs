@@ -10954,12 +10954,11 @@ pub(crate) struct OwnerLineContext<'a> {
     /// Whole-file one-for-one replacement established by the diff-owning driver.
     /// A per-line old counterpart alone cannot rule out other removed calls.
     pub(crate) single_line_replacement: bool,
-    /// Every changed line of the diff, so text the edit only moved is known.
-    pub(crate) changed_text:
-        Option<std::sync::Arc<super::written_text_witness::one_side::ChangedText>>,
-    /// The line under classification is this deleted one. Set per line by the
-    /// diff-owning driver.
-    pub(crate) deleted_line: Option<super::written_text_witness::one_side::DeletedLine>,
+    /// The owner's module before and after the edit, when both can be read.
+    pub(crate) versions: Option<super::result_reach::Versions>,
+    /// The line under classification is this deleted one, by its number in
+    /// the old module. Set per line by the diff-owning driver.
+    pub(crate) deleted_line: Option<usize>,
     /// One aligned replacement in the owner. Other owners can have their
     /// own aligned edits. Only a proof confined to this owner can use it.
     pub(crate) single_owner_replacement: bool,
@@ -11034,7 +11033,7 @@ pub(crate) fn owner_line_context<'a>(
         named_limitations_from_ownership,
         named_limitations_from_spy,
         single_line_replacement: false,
-        changed_text: None,
+        versions: None,
         deleted_line: None,
         single_owner_replacement: false,
         removed_throw_candidates: Vec::new(),
@@ -11550,48 +11549,24 @@ fn classify_resolved_owner_once(
                 workspace_root,
             )
         });
-    // #21009: an exact assertion expects text only the changed line writes, or
-    // (#21101) a value only one version of a switched guard can give.
+    // #21009, #21141: an exact assertion expects a text that only one version
+    // of the changed line can give.
     let separating_observer = (!probe_shape.specific
         || probe_shape.family == ProbeFamily::Predicate)
         .then(|| {
-            let source = sources?.get(&owner.file)?;
-            if !context.single_line_replacement {
-                // #21141: an added or deleted line, or one row of a larger edit.
-                let changed_text = context.changed_text.as_deref()?;
-                let (line, source, other_side) = match &context.deleted_line {
-                    Some(deleted) => (deleted.line, &*deleted.source, changed_text.added()),
-                    None => (line, source.as_str(), changed_text.removed()),
-                };
-                return super::written_text_witness::one_side::observer(
-                    owner,
-                    (line, line_text),
-                    source,
-                    other_side,
-                    related_candidates,
-                    alias_map,
-                    workspace_root,
-                );
-            }
-            let edit = (line, old_line_text?, line_text);
-            super::written_text_witness::observer(
+            let row = match context.deleted_line {
+                Some(deleted) => super::result_reach::Row::Deleted(deleted),
+                None if context.single_line_replacement => super::result_reach::Row::Replaced,
+                None => super::result_reach::Row::Added(line),
+            };
+            super::result_reach::observer(
                 owner,
-                edit,
+                context.versions.as_ref()?,
+                row,
                 related_candidates,
-                source,
                 alias_map,
                 workspace_root,
             )
-            .or_else(|| {
-                super::switched_exit_witness::observer(
-                    owner,
-                    edit,
-                    related_candidates,
-                    source,
-                    alias_map,
-                    workspace_root,
-                )
-            })
         })
         .flatten();
     let probe_shape = if lookup_change.is_some()

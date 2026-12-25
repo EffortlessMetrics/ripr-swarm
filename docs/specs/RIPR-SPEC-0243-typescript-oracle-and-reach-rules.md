@@ -2896,66 +2896,30 @@ prove its condition costs an abstention or a gap, never a credit.
    a conditional `yield` and a non-generator owner keep the old reading:
    an extra iteration of a search or accumulation need not change the
    result.
-5. **Changed text seen in the expected value (#21009).** One string
-   literal, or one text chunk of a template literal, changes and the rest of
-   the line stays. It is a piece of a value the line assigns (`=`, `+=`),
-   declares or returns: reached through `+`, a conditional's arms, `||`,
-   `&&`, `??`, parentheses or a template, never as a comparison operand, a
-   call argument or a key. The credit needs a strict equality assertion
-   (`toBe`, `toEqual`, `toStrictEqual` or an identity assertion) on the
-   owner's whole result whose expected literal holds the old text, or the
-   new text when the test was updated with the code. That text has at least
-   three characters, stands in no other literal of the module in any letter
-   case, is not held by the literal's other version in any letter case, and
-   stands in the test body only inside expected values. One version of the
-   result then holds text that only the changed line writes, so the line ran
-   and the other version's result differs, wherever the line sits. Text that a function
-   of another module also writes is outside this reading.
-6. **Text of a switched arm seen in the expected value (#21009).** The whole
-   condition of an `if`, or one string `case` label, changes, and the
-   expected value holds text that item 5 would accept from a literal of an
-   arm (same assertion, same uniqueness in the module and the test). Two
-   readings credit it. Replaced by `false` (or `false` replaced), the
-   `if` arm never runs in one version; with `true`, the `else` arm never
-   runs, so the text also shows that a tested input tells the versions apart,
-   and the rule for a condition replaced by a constant (#13726) steps aside.
-   Negated (`x` and `!x`, `!(..)`, `===` and `!==`, `==` and `!=`), the
-   two versions choose opposite arms; a replaced `case` label that no other
-   case runs on into decides the same way. The negated reading holds only
-   when no earlier decision can change what the condition reads. It is
-   refused in a loop or a nested function, when the condition calls an
-   imported function, when the module calls the owner, and when the module
-   keeps or changes state: a module-level `let` or `var`, a write to a
-   member, `delete`, a method that changes its receiver (`push`, `set`,
-   `next`, ...), or a module-level pattern with the `g` or `y` flag.
-7. **Switched guard that ends the function (#21101).** The condition of an
-   `if` is switched as in item 6, and a strict equality assertion on the
-   owner's whole result can pass on one version only. Two readings show it.
-   *Past the guard:* the `if` stands at the top level of the function body and
-   its arm always ends in `throw`, in `return` of a scalar literal, or in
-   `return` of a plain parameter that is never written. With `true`, or
-   negated, one version gives that exit to every call that gets there, so an
-   expected literal that differs from it, and from every earlier `return`,
-   separates the versions. An earlier `return` of anything but a scalar
-   literal refuses it, and a returned parameter is read from the call's
-   scalar literal argument. *Into the arm:* the expected scalar is returned
-   in an arm that item 6 reads as switched, and every other `return` of the
-   function is another scalar literal. The limits of item 6 on kept state,
-   loops and imported calls hold for a negated condition. A callback inside
-   the owner, a generator and a `.rejects` assertion are refused.
-8. **Text only one version writes (#21141).** A line that was added or
-   deleted, or replaced in an edit that items 5 to 7 do not read, writes a
-   literal piece of text on every run of the line (`text += "; HttpOnly";`).
-   A strict equality assertion on the owner's whole result whose expected
-   literal holds that text credits the line, under the conditions item 5 puts
-   on the text and on the test. An added line is read in the new module and a
-   deleted line in the old one. The changed lines of the other version, in
-   every changed file that is not a test, must not hold the text, quote a word
-   of it of three letters or more, load a module, or use a name the module
-   imports: each may mean that the edit only moved the text. A row that also
-   starts an `if`, a loop, a `switch`, a `case` or a function is refused, and
-   so is a piece inside `?:`, `&&`, `||` or `??`, because one test shows only
-   one way. An added condition keeps its own reading.
+5. **Text only one version can return (#21009, #21141).** A strict equality
+   assertion (`toBe`, `toEqual`, `toStrictEqual` or an identity assertion) on
+   the owner's whole result expects a string literal, and exactly one version
+   of the owner can return it for the arguments of that call. The assertion
+   passes on that version, so it fails on the other. What a version can return
+   is an over-estimate. It is any sequence of the texts that reach a `return`
+   through `+`, templates, names, properties, `join`, `concat` and the
+   functions of the same module, whatever the conditions and the order. A text
+   that may be cut or recased on the way (`slice`, `replace`, an index)
+   counts as its characters in any letter case. So do the texts of the
+   arguments, property names where they are listed or serialised, patterns, and
+   the digits of numbers. `undefined`, `null`, `true`, `NaN` and the `typeof`
+   words count where such a value can appear. Code under a literal `if (false)`
+   does not run.
+   The reading is refused, and nothing is credited, when a value that reaches
+   the result comes from an import, a class instance, or a function, method or
+   syntax form the reader does not list. It is also refused for a method
+   owner, a generator, an argument that is not a literal in the assertion, an
+   object or array that an imported function may change, a test that replaces
+   anything (`mock`, `spyOn`, `stubGlobal`), and an assertion that is not a
+   plain statement of a test body without branches, early exits or
+   assignments. An added or deleted line of a larger edit also needs the same
+   difference between its module with and without the line, and a line that
+   decides something (`if`, a loop, `case`, `?:`, `&&`) keeps its own reading.
 
 **Rule 16. Playwright Test specs of pure functions (#9434, #9651, #9652).** A spec
 that imports `expect` and `test` from `@playwright/test` reads like its
