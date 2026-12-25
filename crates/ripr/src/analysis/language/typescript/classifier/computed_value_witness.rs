@@ -13,7 +13,7 @@ use super::unseen_change::{
 };
 use super::*;
 use crate::analysis::language::typescript::version_run::{
-    Observed, ObservingFile, Pin, PinnedFile, Witness, change_is_witnessed,
+    Observed, ObservingFile, OwnerVersions, Pin, PinnedFile, Witness, change_is_witnessed,
 };
 
 /// The sentence for a change that a related assertion tells apart. The changed
@@ -27,18 +27,32 @@ pub(super) fn ts_computed_value_witness(
     workspace_root: Option<&Path>,
 ) -> Option<String> {
     let root = workspace_root?;
-    if !matches!(
-        owner.owner_kind,
-        OwnerKind::Function | OwnerKind::ArrowFunction
-    ) {
+    // A method runs on an object the test makes from its class.
+    let class = owner
+        .class_name
+        .as_deref()
+        .filter(|_| owner.owner_kind == OwnerKind::Method);
+    if class.is_none()
+        && !matches!(
+            owner.owner_kind,
+            OwnerKind::Function | OwnerKind::ArrowFunction
+        )
+    {
         return None;
     }
     let mut files: Vec<PinnedFile> = Vec::new();
     for candidate in candidates {
-        if !calls_the_owner_itself(candidate, owner, alias_map, workspace_root) {
+        let test = candidate.test;
+        let is_the_owners = match class {
+            Some(class) => {
+                candidate.relation.uses_oracle()
+                    && imports_only_from_the_owner(test, class, owner, alias_map, workspace_root)
+            }
+            None => calls_the_owner_itself(candidate, owner, alias_map, workspace_root),
+        };
+        if !is_the_owners {
             continue;
         }
-        let test = candidate.test;
         let pins: Vec<Pin> = test.assertions.iter().filter_map(pin).collect();
         if pins.is_empty() {
             continue;
@@ -72,7 +86,10 @@ pub(super) fn ts_computed_value_witness(
         .iter()
         .map(|file| (file.file.path.clone(), file.file.source.clone()))
         .collect();
-    let versions = owner_versions(line, line_text, old_line_text?, owner, root)?;
+    let versions = OwnerVersions {
+        name: class.unwrap_or(&owner.name).to_string(),
+        ..owner_versions(line, line_text, old_line_text?, owner, root)?
+    };
     let Witness {
         path,
         line: asserted,
@@ -136,6 +153,26 @@ fn calls_the_owner_itself(
     })
 }
 
+/// Whether every import of `name` is the one of the owner's file. A default
+/// import under the name is something else.
+fn imports_only_from_the_owner(
+    test: &TypeScriptTest,
+    name: &str,
+    owner: &TypeScriptOwner,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    test.imports_in_file.iter().all(|import| {
+        let named = import.imported.as_deref();
+        if named == Some("default") && import.local == name {
+            return false;
+        }
+        named != Some(name)
+            || import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
+    })
+}
+
+/// Whether the assertion is that a callback throws. The reader looks at the
 /// Whether the assertion is that a callback throws. The reader looks at the
 /// written call again, so this only picks the candidates.
 pub(super) fn asserts_a_throw(assertion: &TypeScriptAssertion) -> bool {

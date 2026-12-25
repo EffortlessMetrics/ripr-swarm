@@ -15589,8 +15589,7 @@ fn classify_resolved_owner_once(
                     .assertions
                     .iter()
                     .any(computed_value_witness::asserts_a_throw)
-            }))
-    {
+            })) {
         computed_value_witness::ts_computed_value_witness(
             (line, line_text, old_line_text),
             context.math_patched_elsewhere,

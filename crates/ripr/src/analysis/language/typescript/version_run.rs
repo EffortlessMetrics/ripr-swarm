@@ -15,7 +15,7 @@
 //! them must call the owner. The two versions must also differ on some input
 //! near a tested one, so a rewrite that changes nothing is not called unseen.
 //! Anything the reader does not model ends the reading with no result:
-//! an import, `this`, `new`, `throw`, module state, a clock, a name the test
+//! an import, a caught error, module state, a clock, a name the test
 //! rebinds. This part never grants credit; `witness` asks the converse
 //! question and can.
 //!
@@ -33,10 +33,12 @@ use values::{Value, text};
 mod assigned;
 mod budget;
 mod builtins;
+mod classes;
 mod facts;
 mod held;
 mod interpreter;
 mod pattern;
+mod replay;
 mod test_scope;
 #[cfg(test)]
 mod tests;
@@ -48,6 +50,7 @@ pub(super) use witness::{Pin, PinnedFile, Witness, change_is_witnessed};
 /// The owner before and after the change of one line.
 pub(super) struct OwnerVersions {
     pub(super) file: PathBuf,
+    /// The function, or the class of a method.
     pub(super) name: String,
     pub(super) old_source: String,
     pub(super) new_source: String,
@@ -211,7 +214,7 @@ impl PrimitiveMatch {
 
 /// The one thenable the reader can settle: `then: done => done("text")`.
 /// No block, second parameter, computed argument or other call is read.
-fn supplies_expected(function: &values::Func<'_>, expected: &Value<'_>) -> Option<bool> {
+fn supplies_expected<'a>(function: &values::Func<'a>, expected: &Value<'a>) -> Option<bool> {
     let [parameter] = function.params.items.as_slice() else {
         return None;
     };
@@ -244,7 +247,11 @@ struct VersionMatch {
 }
 
 impl VersionMatch {
-    fn read(value: &Value<'_>, expected: &Value<'_>) -> Option<Self> {
+    fn read<'a>(value: &Value<'a>, expected: &Value<'a>) -> Option<Self> {
+        if matches!(value, Value::Instance(_)) {
+            // Its class may have a `then`.
+            return None;
+        }
         if let Value::Promise(settled) = value {
             return Some(Self {
                 raw: Some(false),
@@ -319,7 +326,7 @@ fn judged_results<T: Send + 'static>(
     owner: OwnerVersions,
     arguments: &[String],
     expected: Option<&str>,
-    judge: fn(&Value<'_>, &Value<'_>, Option<&Value<'_>>) -> Option<T>,
+    judge: for<'a> fn(&Value<'a>, &Value<'a>, Option<&Value<'a>>) -> Option<T>,
 ) -> Option<T> {
     if owner.new_source.len() > MAX_SOURCE {
         return None;
@@ -450,9 +457,13 @@ impl<'a> Version<'a> {
         }
         let declared = names.iter().filter(|(known, _)| *known == known_as).count();
         let (_, binding) = names.iter().find(|(known, _)| *known == known_as)?;
+        if matches!(binding, Binding::Class(_)) && !facts::exports_under_its_name(program, name) {
+            return None;
+        }
         // The changed line must be the owner's own.
         let span = match binding {
             Binding::Function(function) => function.span,
+            Binding::Class(class) => class.span,
             Binding::Pending(initializer) => unwrapped(initializer).span(),
             _ => return None,
         };

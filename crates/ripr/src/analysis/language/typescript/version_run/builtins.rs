@@ -616,7 +616,8 @@ pub(super) fn call_builtin<'a>(path: &str, args: &[Value<'a>]) -> Option<Value<'
             }
             Value::array(listed)
         }
-        "Object.freeze" => Some(first),
+        // A frozen object refuses the writes its methods make.
+        "Object.freeze" => (!first.holds_an_instance()).then_some(first),
         _ => None,
     }
 }
