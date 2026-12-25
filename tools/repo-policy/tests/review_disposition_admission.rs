@@ -319,11 +319,15 @@ fn issue_14578_positive_carriers_cannot_bypass_unresolved_negatives() -> Result<
     )
 }
 
+fn isolated_python(path: &std::path::Path) -> Command {
+    let mut command = Command::new("python3");
+    command.arg("-I").arg(path);
+    command
+}
+
 #[test]
 fn review_disposition_self_test_passes() -> Result<(), String> {
-    let output = Command::new("python3")
-        .arg("-I")
-        .arg(script()?)
+    let output = isolated_python(&script()?)
         .arg("--self-test")
         .output()
         .map_err(|e| format!("python3 must be available for admission policy tests: {e}"))?;
@@ -2962,5 +2966,20 @@ fn issue_14929_refusal_names_the_refusing_review_and_line() -> Result<(), String
             "review fields reached the log as commands: {stderr}"
         ));
     }
+    Ok(())
+}
+
+#[test]
+fn native_qualification_requires_current_attempt_and_each_planned_step() -> Result<(), String> {
+    let test = script()?.with_file_name("test_qualification_result.py");
+    let output = isolated_python(&test)
+        .output()
+        .map_err(|e| format!("spawn native plan controls: {e}"))?;
+    assert!(
+        output.status.success(),
+        "native plan controls failed: {}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
     Ok(())
 }
