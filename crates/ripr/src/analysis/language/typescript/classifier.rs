@@ -1,5 +1,6 @@
 //! Change classifier for the TypeScript preview adapter.
 
+mod blanked_bodies;
 #[cfg(test)]
 mod boundary_numeric_kind_tests;
 mod changed_constant;
@@ -3020,7 +3021,7 @@ fn test_file_names_owner_outside_test_bodies(
 ) -> Option<bool> {
     // The test bodies come from the analyzed snapshot, so the file text is
     // read from the same one (a committed-history diff reads HEAD).
-    let mut source = super::bounded_read::normalize_crlf(super::decode_source_bytes(
+    let file_text = super::bounded_read::normalize_crlf(super::decode_source_bytes(
         crate::analysis::committed_source::read_source_bytes(root, &test.file).ok()??,
     )?);
     let bodies: Vec<&str> = sibling_tests
@@ -3030,14 +3031,11 @@ fn test_file_names_owner_outside_test_bodies(
         .collect();
     // Blanking a body that occurs twice would also blank its copy outside
     // the tests, hiding a call there; refuse instead.
-    if source.matches(test.body_text.as_str()).count() != 1
-        || bodies.iter().any(|body| source.matches(body).count() != 1)
-    {
+    if file_text.matches(test.body_text.as_str()).count() != 1 {
         return None;
     }
-    for body in bodies {
-        source = source.replace(body, "");
-    }
+    // #20787: blanked once per file and body set, not once per test.
+    let source = blanked_bodies::blanked_test_file(&test.file, &file_text, &bodies, false)?;
     Some(word_occurrences(&source, name) > 0)
 }
 
@@ -6360,17 +6358,15 @@ fn test_file_names_owner_only_outside(
     };
     // Blanking a body that occurs twice would also blank its copy outside
     // the tests, hiding an owner reference there; refuse instead.
-    if file_text.matches(test.body_text.as_str()).count() != 1
-        || bodies
-            .iter()
-            .any(|body| file_text.matches(body).count() != 1)
-    {
+    if file_text.matches(test.body_text.as_str()).count() != 1 {
         return false;
     }
-    let mut source = super::static_require_binding::after_strict_directive(&file_text).to_owned();
-    for body in bodies {
-        source = source.replace(body, "");
-    }
+    // #20787: blanked once per file and body set, not once per test.
+    let Some(blanked) = blanked_bodies::blanked_test_file(&test.file, &file_text, &bodies, true)
+    else {
+        return false;
+    };
+    let mut source = blanked.to_string();
     for text in inert_text {
         if source.matches(text.as_str()).count() != 1 {
             return false;
