@@ -191,14 +191,17 @@ jobs:
           git -c core.quotePath=false diff --no-renames --name-only "$base" HEAD | cargo run --locked --quiet -p repo-policy -- focused-selection | tee -a "$GITHUB_OUTPUT"
 
       # One nextest invocation per selected package group. Every invocation
-      # runs even when an earlier one failed, and one that finds no test fails.
+      # runs even when an earlier one failed. One that finds no test only
+      # warns: some integration test files are empty under the default
+      # features (`#[cfg(feature = "lang-perl")]`), and a branch that edits
+      # only such a file has no fault.
       - name: Run the tests the branch touches
         if: inputs.filter == 'touched'
         timeout-minutes: 70
         env:
           CARGO_BUILD_JOBS: "3"
           RUSTUP_AUTO_INSTALL: "0"
-          NEXTEST_NO_TESTS: fail
+          NEXTEST_NO_TESTS: warn
           LEG: ${{ matrix.leg }}
           # Each leg reads its own list only; an empty `lib` list must not fall
           # through to the `other` list.

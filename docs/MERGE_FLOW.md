@@ -314,7 +314,8 @@ its time limit (#19693). When a filter can match on one side only, add
 the `lib` job skips a named package that has no library target, such as
 `xtask`, and with `legs=lib` fails when none is left (#19774). A filter that matches no test
 in any job fails the `Focused tests result` job rather than passing (`touched`
-may select no test, for a prose-only branch), and that job is the one verdict to
+may select no test, for a prose-only branch, and only warns when a selected
+binary holds no test under the default features), and that job is the one verdict to
 cite: it also fails when the checks job failed. Record the run link and its
 `head_sha` in the pull request. Read the run with
 `actions/workflows/focused-tests.yml/runs?branch=<branch>` and check that its

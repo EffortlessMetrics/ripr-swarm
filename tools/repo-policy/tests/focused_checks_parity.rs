@@ -127,14 +127,16 @@ fn result_job_requires_the_checks_job_and_touched_is_the_default() -> Result<(),
 }
 
 #[test]
-fn touched_legs_read_only_their_own_selection_and_fail_on_an_empty_run() -> Result<(), String> {
+fn touched_legs_read_only_their_own_selection_and_run_every_invocation() -> Result<(), String> {
     let focused = workflow("focused-tests.yml")?;
     let legs = job_block(&focused, "focused-tests")?;
     // An empty `lib` list must not fall through to the `other` list.
     assert!(legs.contains(
         "          RUNS: ${{ matrix.leg == 'lib' && steps.touched.outputs.lib || matrix.leg == 'other' && steps.touched.outputs.other || '' }}\n"
     ));
-    assert!(legs.contains("          NEXTEST_NO_TESTS: fail\n"));
+    // A feature-gated test file is empty under the default features; a branch
+    // that edits only such a file must not get a red result.
+    assert!(legs.contains("          NEXTEST_NO_TESTS: warn\n          LEG: ${{ matrix.leg }}\n"));
     assert!(legs.contains(
         "            cargo nextest run --locked --profile ci --no-fail-fast \"${args[@]}\" || failed=1\n"
     ));
