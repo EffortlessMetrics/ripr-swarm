@@ -93,6 +93,11 @@ fn diff(old: &str, new: &str) -> String {
 
 /// `(line, expression)` of every finding when `BASE` becomes `new`.
 fn findings(new: &str) -> Result<Vec<(usize, String)>, String> {
+    findings_with(new, &[])
+}
+
+/// [`findings`] with `extra` unchanged files beside `src/lib.rs`.
+fn findings_with(new: &str, extra: &[(&str, &str)]) -> Result<Vec<(usize, String)>, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let scratch = Scratch(std::env::temp_dir().join(format!(
         "ripr-declaration-only-{}-{}",
@@ -106,7 +111,10 @@ fn findings(new: &str) -> Result<Vec<(usize, String)>, String> {
         ("src/lib.rs", new),
         ("tests/it.rs", test),
         ("diff.patch", patch.as_str()),
-    ] {
+    ]
+    .into_iter()
+    .chain(extra.iter().copied())
+    {
         let path = scratch.0.join(relative);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
@@ -230,6 +238,25 @@ fn default_methods_constants_dispatch_impls_and_bounds_keep_their_finding() -> R
         if found.is_empty() {
             return Err(format!("{label}: line {line} lost its finding"));
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_visibility_change_keeps_its_finding_when_another_file_spells_the_name() -> Result<(), String> {
+    // A glob import in another file sees `helper` only once it is visible,
+    // so the call there may switch items (#21375 review).
+    let new = BASE
+        .replace("fn helper(n: u32)", "pub(crate) fn helper(n: u32)")
+        .replace(
+            "pub struct X(pub u32);",
+            "mod other;\n\npub struct X(pub u32);",
+        );
+    let other = "use super::*;\npub fn twice(n: u32) -> u32 {\n    helper(n) * 2\n}\n";
+    let line = line_of(&new, "pub(crate) fn helper(n: u32) -> u32 {")?;
+    let found = findings_with(&new, &[("src/other.rs", other)])?;
+    if !found.iter().any(|(at, _)| *at == line) {
+        return Err(format!("line {line} lost its finding: {found:?}"));
     }
     Ok(())
 }

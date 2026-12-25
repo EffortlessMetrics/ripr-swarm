@@ -122,22 +122,61 @@ fn removed_lines_that_only_embed_fn_as_a_token_are_not_moved_headers() {
 }
 
 #[test]
-fn a_header_changed_only_in_visibility_or_lifetimes_is_signature_only() {
+fn a_header_changed_only_in_lifetimes_or_a_trailing_comma_is_signature_only() {
     let base = "fn first(x: &str, y: &str) -> &str {\n    x\n}\n";
     for changed in [
-        "pub(crate) fn first(x: &str, y: &str) -> &str {\n    x\n}\n",
-        "pub fn first<'a>(x: &'a str, y: &str) -> &'a str {\n    x\n}\n",
+        "fn first<'a>(x: &'a str, y: &str) -> &'a str {\n    x\n}\n",
         "fn first<'a, 'b: 'a>(x: &'a str, y: &'b str) -> &'a str {\n    x\n}\n",
         "fn first(x: &str, y: &str,) -> &str {\n    x\n}\n",
     ] {
         let headers = FunctionHeaders::of(Some(changed), Some(base));
         assert!(headers.is_signature_only_header_line(1), "{changed}");
+        assert!(
+            headers.visibility_only_header_name(1).is_none(),
+            "{changed}"
+        );
         assert!(!headers.is_unchanged_header_line(1), "{changed}");
         assert!(!headers.is_signature_only_header_line(2), "{changed}");
         assert!(
-            headers.removed_line_is_signature_only_header("fn first(x: &str, y: &str) -> &str {")
+            headers.removed_line_is_signature_only_header(
+                "fn first(x: &str, y: &str) -> &str {",
+                |_| true
+            )
         );
     }
+}
+
+#[test]
+fn a_visibility_change_is_set_aside_only_when_no_other_file_spells_the_name() {
+    let base = "fn first(x: &str, y: &str) -> &str {\n    x\n}\n";
+    for changed in [
+        "pub(crate) fn first(x: &str, y: &str) -> &str {\n    x\n}\n",
+        "pub fn first<'a>(x: &'a str, y: &str) -> &'a str {\n    x\n}\n",
+    ] {
+        let headers = FunctionHeaders::of(Some(changed), Some(base));
+        assert!(!headers.is_signature_only_header_line(1), "{changed}");
+        assert_eq!(
+            headers.visibility_only_header_name(1),
+            Some("first"),
+            "{changed}"
+        );
+        let removed = "fn first(x: &str, y: &str) -> &str {";
+        assert!(headers.removed_line_is_signature_only_header(removed, |_| false));
+        assert!(!headers.removed_line_is_signature_only_header(removed, |_| true));
+    }
+    // In an inline module a sibling module of the same file can glob-import
+    // it, so the change keeps its probe.
+    let base = "mod a {\n    fn drop<T>(_x: T) -> u8 {\n        1\n    }\n}\n";
+    let changed = "mod a {\n    pub(crate) fn drop<T>(_x: T) -> u8 {\n        1\n    }\n}\n";
+    let headers = FunctionHeaders::of(Some(changed), Some(base));
+    assert!(headers.visibility_only_header_name(2).is_none());
+    assert!(!headers.is_signature_only_header_line(2));
+}
+
+#[test]
+fn spells_word_matches_whole_words_only() {
+    assert!(super::spells_word("use a::*;\nlet x = drop(1);", "drop"));
+    assert!(!super::spells_word("let x = dropped(1); undrop();", "drop"));
 }
 
 #[test]
@@ -157,7 +196,14 @@ fn bounds_types_qualifiers_and_parameters_are_not_signature_only() {
             assert!(!headers.is_signature_only_header_line(line), "{changed}");
         }
         assert!(!headers.removed_line_is_signature_only_header(
-            "pub fn show<T: std::fmt::Display>(x: T) -> String {"
+            "pub fn show<T: std::fmt::Display>(x: T) -> String {",
+            |_| false
         ));
+        for line in 1..=4 {
+            assert!(
+                headers.visibility_only_header_name(line).is_none(),
+                "{changed}"
+            );
+        }
     }
 }

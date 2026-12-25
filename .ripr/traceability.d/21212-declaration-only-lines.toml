@@ -2,10 +2,12 @@
 [[extend]]
 id = "RIPR-SPEC-0300"
 tests = [
-  "crates/ripr/src/analysis/probes/function_header/tests.rs::a_header_changed_only_in_visibility_or_lifetimes_is_signature_only",
+  "crates/ripr/src/analysis/probes/function_header/tests.rs::a_header_changed_only_in_lifetimes_or_a_trailing_comma_is_signature_only",
   "crates/ripr/src/analysis/probes/function_header/tests.rs::bounds_types_qualifiers_and_parameters_are_not_signature_only",
   "crates/ripr/src/analysis/probes/declaration_only/tests.rs::bodiless_trait_methods_empty_traits_and_marker_impls_are_declaration_only",
   "crates/ripr/src/analysis/probes/declaration_only/tests.rs::default_methods_constants_and_impls_that_change_calls_keep_their_lines",
   "crates/ripr/tests/declaration_only_lines.rs::declaration_only_lines_and_signature_only_headers_have_no_finding",
   "crates/ripr/tests/declaration_only_lines.rs::default_methods_constants_dispatch_impls_and_bounds_keep_their_finding",
+  "crates/ripr/tests/declaration_only_lines.rs::a_visibility_change_keeps_its_finding_when_another_file_spells_the_name",
+  "crates/ripr/src/analysis/probes/function_header/tests.rs::a_visibility_change_is_set_aside_only_when_no_other_file_spells_the_name",
 ]

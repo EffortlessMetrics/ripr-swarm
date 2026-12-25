@@ -81,9 +81,13 @@ Comment and string text is masked before this reading.
    parses of base and current source, differs from base only in visibility,
    lifetimes (parameters, arguments and `+ 'a` bounds) or a trailing comma,
    its header lines seed no probe, and neither does the lone removed base
-   `fn` line of that function. Lifetimes are erased before code runs and
-   visibility only decides who may call, so no running test can tell the two
-   headers apart. A changed type bound, `where` clause, parameter, type,
+   `fn` line of that function. Lifetimes are erased before code runs, so no
+   running test can tell the two headers apart. Visibility can change which
+   item a glob import in another module sees (a private `fn drop` leaves the
+   prelude's `drop` in place for `use super::a::*;`), so a header whose
+   visibility changed is set aside only when the function sits in no inline
+   module of its file and no other indexed file spells its name (#21375
+   review). A changed type bound, `where` clause, parameter, type,
    `async`/`const`/`unsafe`/`extern`, or an ambiguous or unreadable side
    keeps every probe: a changed bound can pick another trait's method for the
    same call.
@@ -125,10 +129,12 @@ Comment and string text is masked before this reading.
 4. `pub fn f(a: u8) -> u8 { a + 1 }` keeps its per-line probes (no claimed
    extent). A trait `fn f(\n a: u8,\n) -> u8;` claims no extent either; since
    #21212 its lines are a declaration without a body and seed none (rule 6).
-5. `fn helper(n: u32)` becoming `pub(crate) fn helper(n: u32)`, or
+5. `fn helper(n: u32)` becoming `pub(crate) fn helper(n: u32)` when no other
+   file spells `helper`, or
    `fn first(x: &str) -> &str` becoming `fn first<'a>(x: &'a str) -> &'a str`,
    with an unchanged body: no finding. `<T: Display>` becoming
-   `<T: Display + Clone>` keeps its finding.
+   `<T: Display + Clone>` keeps its finding, and so does the visibility edit
+   when another file (`use super::*; helper(n)`) spells the name.
 6. Added `fn name(&self) -> &'static str;` in a trait, `pub trait Tag {}` and
    `unsafe impl Send for X {}`: no finding. An added default method body,
    `impl Deref for X { type Target = u32; ... }` and `impl Named for X {}`

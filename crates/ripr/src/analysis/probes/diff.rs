@@ -509,6 +509,15 @@ pub(crate) fn probes_for_file_with_relations(
             facts.as_ref().map(|facts| facts.source.as_ref()),
         )
     };
+    // #21375 review: another file that spells a function's name may see a
+    // different item once that function's visibility changes (a glob import
+    // shadows the prelude only with the items it can see).
+    let spelled_elsewhere = |name: &str| {
+        index.files().iter().any(|(path, facts)| {
+            path.as_path() != changed.path.as_path()
+                && super::function_header::spells_word(&facts.source, name)
+        })
+    };
     let function_headers_for = |line: usize| {
         let function = find_owner_function(index, &changed.path, line)?;
         let open_line = signature_open_line(index, &changed.path, function, line, &signature_cx)?;
@@ -585,8 +594,12 @@ pub(crate) fn probes_for_file_with_relations(
         }
         // #21212: a header that changed only in visibility or lifetimes, or a
         // line of a declaration-only item, gives a test nothing to observe.
-        if headers.is_some_and(|headers| headers.is_signature_only_header_line(added.new_side_line))
-            || declaration_only_lines.contains(added.new_side_line)
+        if headers.is_some_and(|headers| {
+            headers.is_signature_only_header_line(added.new_side_line)
+                || headers
+                    .visibility_only_header_name(added.new_side_line)
+                    .is_some_and(|name| !spelled_elsewhere(name))
+        }) || declaration_only_lines.contains(added.new_side_line)
         {
             continue;
         }
@@ -1287,7 +1300,7 @@ pub(crate) fn probes_for_file_with_relations(
         ) {
             continue;
         }
-        if file_function_headers.removed_line_is_signature_only_header(text) {
+        if file_function_headers.removed_line_is_signature_only_header(text, spelled_elsewhere) {
             continue;
         }
         if removed_line_is_preserved_function_closer(
