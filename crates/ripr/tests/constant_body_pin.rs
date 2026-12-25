@@ -140,6 +140,20 @@ fn a_pin_on_the_constant_itself_is_not_credited() -> Result<(), String> {
             "String::new()",
             "let expected = \"\";\n        assert_eq!(expected, up(\"\"));",
         ),
+        case(
+            "old_length_is_the_constant",
+            "fn n(s: &str) -> Option<usize>",
+            "Some(s.len())",
+            "Some(4)",
+            "assert_eq!(n(\"abcd\"), Some(4));",
+        ),
+        case(
+            "old_argument_is_the_constant",
+            "fn n(x: u32, _y: u32) -> Option<u32>",
+            "Some(x)",
+            "Some(4)",
+            "assert_eq!(n(4, 3), Some(4));",
+        ),
         // `?` returned `None` for this input before the change too.
         case(
             "an_inner_exit_gave_it_too",
@@ -200,14 +214,14 @@ fn a_pin_that_separates_the_constant_reads_exposed() -> Result<(), String> {
         case(
             "spelled",
             TEXT,
-            LOOP,
+            "s.chars().collect()",
             "String::new()",
             "assert_eq!(up(\"ab\"), \"ab\");",
         ),
         case(
             "spelled_let",
             TEXT,
-            LOOP,
+            "s.chars().collect()",
             "String::new()",
             "let expected = \"ab\";\n        assert_eq!(expected, up(\"ab\"));",
         ),
@@ -218,6 +232,21 @@ fn a_pin_that_separates_the_constant_reads_exposed() -> Result<(), String> {
             "10",
             "20",
             "assert_eq!(n(), 20);",
+        ),
+        // The old length of this input is 3.
+        case(
+            "old_length",
+            "fn n(s: &str) -> Option<usize>",
+            "Some(s.len())",
+            "Some(4)",
+            "assert_eq!(n(\"abc\"), Some(4));",
+        ),
+        case(
+            "old_argument",
+            "fn n(x: u32, _y: u32) -> Option<u32>",
+            "Some(x)",
+            "Some(4)",
+            "assert_eq!(n(3, 4), Some(4));",
         ),
         // The old body builds the other side whatever its payload is.
         case(

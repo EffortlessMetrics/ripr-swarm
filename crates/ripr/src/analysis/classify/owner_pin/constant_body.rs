@@ -9,6 +9,9 @@
 //! makes the assertion fail, the test notices the change (#21084).
 //! An expected value that is not read as the constant keeps today's reading.
 
+mod old_at_call;
+
+use self::old_at_call::OldBody;
 use super::{is_plain_or_std_macro, outer_assertion_condition};
 use crate::analysis::facts::{FunctionContainer, FunctionSummary};
 use crate::analysis::rust_index::RustIndex;
@@ -48,6 +51,8 @@ pub(super) struct ConstantBody {
     /// The old body always built another side: `Err(..)` where `Ok(())` is
     /// returned now.
     old_is_another_side: bool,
+    /// The old body as one expression over the parameters.
+    old_body: Option<OldBody>,
 }
 
 impl ConstantBody {
@@ -76,11 +81,15 @@ impl ConstantBody {
             .and_then(built_side)
             .zip(side(&new))
             .is_some_and(|(old, new)| old != new);
+        let old_body = before
+            .filter(|_| old_is_known)
+            .and_then(|before| OldBody::read(definition, before));
         Some(Self {
             new,
             old_is_known,
             old,
             old_is_another_side,
+            old_body,
         })
     }
 
@@ -160,7 +169,13 @@ impl ConstantBody {
             || (self.old_is_known
                 && change
                     .zip(operand)
-                    .is_some_and(|(change, call)| change.versions_differ_at_call(call)));
+                    .is_some_and(|(change, call)| change.versions_differ_at_call(call)))
+            || self
+                .old_body
+                .as_ref()
+                .zip(operand)
+                .and_then(|(old, call)| old.at(call))
+                .is_some_and(|old| old != self.new);
         !old_differs
     }
 }
@@ -232,9 +247,13 @@ fn body_constant(definition: &str) -> Option<Constant> {
     constant(&tail_expression(definition)?)
 }
 
-fn expression_constant(text: &str) -> Option<Constant> {
+fn expression(text: &str) -> Option<ast::Expr> {
     let text = text.trim().trim_end_matches(';');
-    body_constant(&format!("fn probe() {{ {text}\n }}"))
+    tail_expression(&format!("fn probe() {{ {text}\n }}"))
+}
+
+fn expression_constant(text: &str) -> Option<Constant> {
+    constant(&expression(text)?)
 }
 
 fn side(constant: &Constant) -> Option<&'static str> {
