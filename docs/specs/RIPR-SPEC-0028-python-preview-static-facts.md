@@ -1908,12 +1908,16 @@ itself are read this way: a call nested in a `with pytest.raises(...)`, a
 loop or another block, and any other statement shape, keeps the call.
 A bound name whose every other line only repeats what all results of the owner
 have in common is not read either (#20311). `assert r is not None` (or
-`!= None`) says nothing once every `return` holds a literal, an f-string, a
-display or a comprehension; `assert r` once each of those is also true
+`!= None`) says nothing once every `return` holds a literal, an f-string or a
+display; `assert r` once each of those is also true
 whatever its operands hold; `assert isinstance(r, T)` once all of them have one
 builtin type; and the `assertIsNotNone`, `assertTrue` and `assertIsInstance`
-forms likewise. The owner must return or raise at its end, carry no decorator
-other than `staticmethod` or `classmethod`, and hold no `yield`. A `return` of
+forms likewise. The owner must return at its end, carry no decorator other
+than `staticmethod` or `classmethod`, and hold no `yield`. From its first `if`
+on it may hold only `if`, `pass` and `return` over names, constants, displays,
+comparisons and plain f-strings: a branch that may raise (a `raise`, an
+`assert`, a call, a subscript, an attribute or arithmetic) is noticed by every
+one of these reads, and by a `print`, so it keeps them. A `return` of
 a name, a call or `None` keeps the read, since the check may then tell the two
 branches apart. `print(...)` of the result is not a read unless the test takes
 a fixture or names a capture of the output. An assertion with a failure

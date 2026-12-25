@@ -187,3 +187,57 @@ fn a_read_that_may_tell_two_results_apart_keeps_the_credit() -> Result<(), Strin
     }
     Ok(())
 }
+
+#[test]
+fn a_branch_that_may_raise_keeps_the_credit_of_every_read() -> Result<(), String> {
+    // On the edited code `f(5)` takes the other branch, and the test does not
+    // get past the call.
+    for branch in [
+        "raise ValueError(n)",
+        "assert n < 5",
+        "check(n)",
+        "return f\"{TABLE[n]}\"",
+        "return f\"{n:d}\"",
+        "return \"big\" + n",
+        "return \"%d\" % n",
+        "return [look(n)]",
+        "return [item for item in n]",
+        "return {n: 1}",
+        "return n.name",
+        "n = 1 / (n - 5)",
+        "del n",
+    ] {
+        let owner = format!("def f(n):\n    if n >= 5:\n        {branch}\n    return \"small\"\n");
+        for read in [
+            "        r = f(5)\n        assert r is not None\n",
+            "        r = f(5)\n        assert r\n",
+            "        r = f(5)\n        assert isinstance(r, str)\n",
+            "        print(f(5))\n",
+            "        r = f(5)\n        print(r)\n",
+        ] {
+            assert_eq!(
+                classify_f(&owner, read)?,
+                ExposureClass::Exposed,
+                "{owner}{read}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn branches_that_only_choose_a_value_stay_unread() -> Result<(), String> {
+    let owner = "def f(n):\n    if n >= 5:\n        return f\"big {n}\"\n    elif n == 0 or not n:\n        return f\"none {n}\"\n    return f\"small {n}\"\n";
+    for read in [
+        "        r = f(5)\n        assert r is not None\n",
+        "        r = f(5)\n        assert r\n",
+        "        print(f(5))\n",
+    ] {
+        assert_eq!(
+            classify_f(owner, read)?,
+            ExposureClass::WeaklyExposed,
+            "{read}"
+        );
+    }
+    Ok(())
+}

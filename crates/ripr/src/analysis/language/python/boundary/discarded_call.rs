@@ -164,7 +164,7 @@ fn statement_discards_result(
             Expr::Call(call) => {
                 !passes_a_call(statement, call)
                     || is_unittest_assertion(&call.func)
-                    || weak_read::only_prints(call, test)
+                    || weak_read::only_prints(call, test, returns)
             }
             _ => false,
         },

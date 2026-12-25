@@ -1,13 +1,16 @@
 //! Reads of a bound owner result that say the same for everything the owner
 //! returns (#20311): `assert r is not None`, `assert r` and
 //! `assert isinstance(r, str)` pass on every branch of an owner that returns
-//! only non-empty strings, so they do not observe which branch ran.
+//! only non-empty strings, so they do not observe which branch ran. They do
+//! observe a branch that raises, as any call does, so an owner that may raise
+//! past its first `if` keeps every read.
 
+use super::super::super::module_constants::visit_exprs_in_statements;
 use super::super::super::owner_method_result::{own_scope_returns, with_owner_body};
 use super::super::super::related_tests::builtin_is_shadowed;
 use super::super::super::source_facts::parse_module_result;
 use super::super::super::{PythonOwner, PythonTest};
-use rustpython_parser::ast::{CmpOp, Constant, Expr, ExprCall, Mod, Operator, Stmt};
+use rustpython_parser::ast::{CmpOp, Constant, Expr, ExprCall, Mod, Stmt, UnaryOp};
 use std::path::Path;
 
 /// What every value the owner returns has in common. A property is `true`
@@ -15,6 +18,7 @@ use std::path::Path;
 /// shows none, so a check that may tell such results apart stays a read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in super::super) struct ReturnShape {
+    never_raises: bool,
     never_none: bool,
     always_true: bool,
     one_type: bool,
@@ -22,7 +26,8 @@ pub(in super::super) struct ReturnShape {
 
 impl ReturnShape {
     /// The shape of `owner`'s results, or no shared property when the owner
-    /// is wrapped, may yield, may fall off its end, or cannot be found.
+    /// is wrapped, may yield, may raise on one branch only, may fall off its
+    /// end, or cannot be found.
     pub(in super::super) fn of(owner: &PythonOwner, source: Option<&str>) -> Self {
         let plain = owner
             .decorators
@@ -34,7 +39,7 @@ impl ReturnShape {
         source
             .and_then(|source| {
                 with_owner_body(source, owner, |body| {
-                    if !always_leaves(body) {
+                    if !branches_never_raise(body) || !always_leaves(body) {
                         return None;
                     }
                     let mut kinds = Vec::new();
@@ -45,6 +50,7 @@ impl ReturnShape {
             .flatten()
             .filter(|kinds| !kinds.is_empty())
             .map(|kinds| Self {
+                never_raises: true,
                 never_none: true,
                 always_true: kinds.iter().all(|kind| kind.truthy),
                 one_type: kinds
@@ -90,28 +96,79 @@ impl Kind {
             Expr::Tuple(tuple) => kind("tuple", holds_element(&tuple.elts)),
             Expr::Set(set) => kind("set", holds_element(&set.elts)),
             Expr::Dict(dict) => kind("dict", dict.keys.iter().any(Option::is_some)),
-            Expr::ListComp(_) => kind("list", false),
-            Expr::SetComp(_) => kind("set", false),
-            Expr::DictComp(_) => kind("dict", false),
-            // `"..." % x` formats and `"..." + x` joins, or raises.
-            Expr::BinOp(operation) => {
-                let left = Self::of(&operation.left).filter(|left| left.type_name == "str")?;
-                match operation.op {
-                    Operator::Mod => kind("str", false),
-                    Operator::Add => kind("str", left.truthy),
-                    _ => None,
-                }
-            }
             _ => None,
         }
     }
 }
 
-/// Whether a run of `body` ends in a `return` or `raise` on every path this
-/// reader follows, so the function never hands back the implicit `None`.
+/// Whether everything from the first `if` of `body` on only chooses between
+/// returned values that evaluate without raising. A plain statement above that
+/// `if` decides nothing, so it runs the same way whichever branch follows.
+fn branches_never_raise(body: &[Stmt]) -> bool {
+    let first = body
+        .iter()
+        .position(|stmt| matches!(stmt, Stmt::If(_)))
+        .unwrap_or(0);
+    let (above, rest) = body.split_at(first);
+    let decides = |stmt: &Stmt| {
+        let mut found = !matches!(stmt, Stmt::Assign(_) | Stmt::AnnAssign(_) | Stmt::Expr(_));
+        visit_exprs_in_statements(std::slice::from_ref(stmt), &mut |expr| {
+            found |= matches!(expr, Expr::Compare(_) | Expr::BoolOp(_) | Expr::IfExp(_));
+        });
+        found
+    };
+    !above.iter().any(decides) && rest.iter().all(never_raises)
+}
+
+fn never_raises(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Pass(_) => true,
+        Stmt::Return(returned) => returned.value.as_deref().is_none_or(is_inert),
+        Stmt::If(branch) => {
+            is_inert(&branch.test) && branch.body.iter().chain(&branch.orelse).all(never_raises)
+        }
+        _ => false,
+    }
+}
+
+/// Whether evaluating `expr` runs none of the program's own code and cannot
+/// raise for ordinary values: names, constants and displays, comparisons and
+/// `and`/`or`/`not` of them, and f-strings that insert them unformatted.
+fn is_inert(expr: &Expr) -> bool {
+    match expr {
+        Expr::Constant(_) | Expr::Name(_) => true,
+        Expr::UnaryOp(operation) => match operation.op {
+            UnaryOp::Not => is_inert(&operation.operand),
+            _ => matches!(operation.operand.as_ref(), Expr::Constant(_)),
+        },
+        Expr::BoolOp(joined) => joined.values.iter().all(is_inert),
+        Expr::Compare(compare) => {
+            is_inert(&compare.left) && compare.comparators.iter().all(is_inert)
+        }
+        Expr::JoinedStr(joined) => joined.values.iter().all(is_inert),
+        Expr::FormattedValue(value) => value.format_spec.is_none() && is_inert(&value.value),
+        Expr::List(list) => list.elts.iter().all(is_inert),
+        Expr::Tuple(tuple) => tuple.elts.iter().all(is_inert),
+        // A list as an element or a key raises.
+        Expr::Set(set) => set
+            .elts
+            .iter()
+            .all(|item| matches!(item, Expr::Constant(_))),
+        Expr::Dict(dict) => {
+            dict.keys
+                .iter()
+                .all(|key| matches!(key, Some(Expr::Constant(_))))
+                && dict.values.iter().all(is_inert)
+        }
+        _ => false,
+    }
+}
+
+/// Whether a run of `body` ends in a `return` on every path this reader
+/// follows, so the function never hands back the implicit `None`.
 fn always_leaves(body: &[Stmt]) -> bool {
     body.iter().any(|stmt| match stmt {
-        Stmt::Return(_) | Stmt::Raise(_) => true,
+        Stmt::Return(_) => true,
         Stmt::If(branch) => always_leaves(&branch.body) && always_leaves(&branch.orelse),
         _ => false,
     })
@@ -171,7 +228,7 @@ pub(super) fn says_the_same_for_every_result(
                         _ => false,
                     }
             }
-            Expr::Call(call) => only_prints(call, test),
+            Expr::Call(call) => only_prints(call, test, returns),
             _ => false,
         },
         _ => false,
@@ -179,9 +236,10 @@ pub(super) fn says_the_same_for_every_result(
 }
 
 /// Whether `call` is the builtin `print` in a test that shows no way to read
-/// what was printed.
-pub(super) fn only_prints(call: &ExprCall, test: &PythonTest) -> bool {
-    matches!(call.func.as_ref(), Expr::Name(callee) if callee.id.as_str() == "print")
+/// what was printed, of a result that every branch of the owner gives.
+pub(super) fn only_prints(call: &ExprCall, test: &PythonTest, returns: ReturnShape) -> bool {
+    returns.never_raises
+        && matches!(call.func.as_ref(), Expr::Name(callee) if callee.id.as_str() == "print")
         && call.keywords.is_empty()
         && !builtin_is_shadowed(test, "print")
         && test
