@@ -291,6 +291,9 @@ bucket:
 - `resolved` - the baseline identity is absent from current evidence, no
   replacement identity was matched, and the two sides' producing analyzer
   builds do not disclose an identity discontinuity.
+  A gap-ledger row with `gap_state: "already_observed"` counts as absent: the
+  ledger lists every seam, and that state says the tests already catch this one
+  (issue #20367). The entry still needs a scope that covers its file.
 - `new_policy_eligible` - a current policy-eligible decision is not in the
   baseline.
 - `acknowledged` - a current decision is visible and acknowledged by label or

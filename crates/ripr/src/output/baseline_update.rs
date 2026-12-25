@@ -87,6 +87,7 @@ impl Identity {
 struct CurrentRecord {
     identity: Identity,
     check_gap_id: Option<String>,
+    already_observed: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -624,6 +625,7 @@ fn current_record_from_value(value: &Value) -> Option<CurrentRecord> {
     Some(CurrentRecord {
         identity,
         check_gap_id: super::baseline_delta::check_gap_id_from_value(value),
+        already_observed: super::baseline_delta::is_already_observed(value),
     })
 }
 
@@ -668,6 +670,9 @@ fn build_current_indexes(records: &[CurrentRecord]) -> CurrentIndexes {
         fallback: BTreeMap::new(),
     };
     for (index, record) in records.iter().enumerate() {
+        if record.already_observed {
+            continue;
+        }
         push_index(
             &mut indexes.canonical_gap_id,
             record.identity.canonical_gap_id.as_ref(),

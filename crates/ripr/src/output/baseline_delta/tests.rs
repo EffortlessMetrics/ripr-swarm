@@ -2505,6 +2505,70 @@ fn baseline_update_reports_preserved_not_evaluated_entries() -> Result<(), Strin
     Ok(())
 }
 
+/// #20367: the whole-workspace ledger lists every seam, so a closed gap leaves
+/// an `already_observed` row on the same seam. That row must not keep the entry
+/// alive; any other state on the seam must.
+#[test]
+fn an_already_observed_row_resolves_its_entry_only_inside_the_scope() -> Result<(), String> {
+    let baseline = r#"{
+          "schema_version": "0.1",
+          "kind": "gate_baseline",
+          "entries": [
+            {"identity": {"canonical_gap_id": "gap:debt", "seam_id": "seam-1"}, "path": "src/fixed.rs", "line": 3, "static_class": "weakly_gripped", "decision": "advisory"}
+          ]
+        }"#;
+    for (gap_state, scope_file, resolved) in [
+        ("already_observed", "src/fixed.rs", 1),
+        ("already_observed", "src/elsewhere.rs", 0),
+        ("static_limitation", "src/fixed.rs", 0),
+        ("actionable", "src/fixed.rs", 0),
+    ] {
+        let mut current: Value = serde_json::from_str(&scoped_gate_decision(&[scope_file]))
+            .map_err(|err| err.to_string())?;
+        current["decisions"] = serde_json::json!([{
+            "decision": "not_applicable",
+            "canonical_gap_id": "gap:rust:seam-1",
+            "seam_id": "seam-1",
+            "gap_state": gap_state,
+            "placement": {"path": "src/fixed.rs", "line": 3},
+        }]);
+        let current = current.to_string();
+        let report = build_baseline_delta_report(BaselineDeltaInput {
+            root: ".".to_string(),
+            baseline_path: "baseline.json".to_string(),
+            current_gate_decision_path: "current.json".to_string(),
+            baseline_json: Ok(baseline.to_string()),
+            current_gate_decision_json: Ok(current.clone()),
+        });
+        let delta: Value = serde_json::from_str(&render_baseline_delta_json(&report)?)
+            .map_err(|err| err.to_string())?;
+        assert_eq!(
+            delta["delta"]["resolved"], resolved,
+            "{gap_state} {scope_file}: {delta}"
+        );
+        let update = crate::output::baseline_update::build_baseline_update_remove_resolved(
+            crate::output::baseline_update::BaselineUpdateInput {
+                baseline_path: "baseline.json".to_string(),
+                current_gate_decision_path: "current.json".to_string(),
+                baseline_json: baseline.to_string(),
+                current_gate_decision_json: current,
+                remove_resolved: true,
+                migrate_legacy_identities: false,
+            },
+        )?;
+        let updated: Value = serde_json::from_str(
+            &crate::output::baseline_update::render_baseline_update_json(&update)?,
+        )
+        .map_err(|err| err.to_string())?;
+        assert_eq!(
+            updated["entries"].as_array().map(Vec::len),
+            Some(1 - resolved),
+            "{gap_state} {scope_file}: {updated}"
+        );
+    }
+    Ok(())
+}
+
 fn repo_root() -> Result<PathBuf, String> {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()

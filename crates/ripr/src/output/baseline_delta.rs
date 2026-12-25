@@ -268,6 +268,9 @@ struct CurrentDecision {
     /// The id `ripr check` prints for the same gap. An entry written by
     /// `ripr baseline create --from-check` names the gap by it (#20363).
     check_gap_id: Option<String>,
+    /// The row records a seam the tests already catch, so it is not a gap an
+    /// entry can still name (#20367).
+    already_observed: bool,
     path: Option<String>,
     line: Option<u64>,
     static_class: Option<String>,
@@ -1251,6 +1254,7 @@ fn current_decision_from_value(value: &Value) -> Option<CurrentDecision> {
     Some(CurrentDecision {
         identity,
         check_gap_id: check_gap_id_from_value(value),
+        already_observed: is_already_observed(value),
         path,
         line,
         static_class,
@@ -1290,6 +1294,9 @@ fn build_current_indexes(decisions: &[CurrentDecision]) -> CurrentIndexes {
         fallback: BTreeMap::new(),
     };
     for (index, decision) in decisions.iter().enumerate() {
+        if decision.already_observed {
+            continue;
+        }
         push_index(
             &mut indexes.canonical_gap_id,
             decision.identity.canonical_gap_id.as_ref(),
@@ -2628,6 +2635,15 @@ fn item_headline(item: &DeltaItem) -> String {
         (Some(path), None, None) => path.to_string(),
         _ => item.identity.sort_key(),
     }
+}
+
+/// Whether a current gate decision is a gap ledger's record of a seam that is
+/// already observed. The whole-workspace ledger lists every seam, so a closed
+/// gap leaves this row behind instead of disappearing (#20367). It joins no
+/// baseline entry; the analysis scope then decides whether the entry's absence
+/// counts as resolved.
+pub(super) fn is_already_observed(value: &Value) -> bool {
+    string_field(value.get("gap_state")).as_deref() == Some("already_observed")
 }
 
 /// The current side's `check_gap_id` (#20363).
