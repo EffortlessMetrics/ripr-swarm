@@ -5,11 +5,12 @@ const fs = require("node:fs");
 const path = require("node:path");
 const os = require("node:os");
 const crypto = require("node:crypto");
-const { spawnSync } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 const test = require("node:test");
 
 const PROTOCOL_VERSION = "2025-11-25";
 const MAX_RESPONSE_BYTES = 128 * 1024;
+const EXPECTED_REPLIES = 4;
 const FIXTURE_GAP = "gap:rust:src/lib.rs:discounted_total:predicate_boundary:predicate:amount==threshold";
 
 function digest(file, algorithm = "sha256", encoding = "hex") {
@@ -20,7 +21,7 @@ function mcpReplies(stdout) {
   const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(stdout);
   const lines = text.split("\n");
   assert.equal(lines.pop(), "", "stdout must end at a protocol frame boundary");
-  assert.equal(lines.length, 4, "expected only initialize, tools/list, refresh and gap list responses");
+  assert.equal(lines.length, EXPECTED_REPLIES, "expected only initialize, tools/list, refresh and gap list responses");
   return lines.map((line, index) => {
     assert.ok(line.startsWith("{") && line.endsWith("}") && !line.includes("\r"),
       "stdout must contain only LF-delimited JSON objects");
@@ -31,6 +32,60 @@ function mcpReplies(stdout) {
     assert.equal(reply.error, undefined, line);
     assert.ok(reply.result, line);
     return reply;
+  });
+}
+
+// EOF cancels ripr_refresh. Keep stdin open until all four replies arrive,
+// then collect through exit so mcpReplies still checks trailing bytes.
+function mcpExchange(command, args, { cwd, input, timeout, maxBuffer }) {
+  return new Promise((resolve, reject) => {
+    // This installed test is Linux-only. Own the launcher and native process
+    // together so a hung session cannot leave a child holding the pipes.
+    const child = spawn(command, args, { cwd, detached: true });
+    let failure;
+    function stop(error) {
+      if (failure) return;
+      failure = error;
+      child.stdin.destroy();
+      if (!child.pid) return;
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch (killError) {
+        if (killError.code !== "ESRCH") failure = killError;
+      }
+    }
+    const deadline = setTimeout(() => stop(new Error("MCP exchange timed out")), timeout);
+    child.once("error", stop);
+    child.stdin.on("error", stop);
+    const stdout = [];
+    const stderr = [];
+    let replies = 0;
+    for (const [stream, chunks] of [[child.stdout, stdout], [child.stderr, stderr]]) {
+      let size = 0;
+      stream.on("error", stop);
+      stream.on("data", (chunk) => {
+        if (failure) return;
+        size += chunk.length;
+        if (size > maxBuffer) return stop(new Error("MCP output exceeded the byte limit"));
+        chunks.push(chunk);
+        if (stream !== child.stdout) return;
+        for (const byte of chunk) {
+          if (byte !== 0x0a || ++replies !== EXPECTED_REPLIES) continue;
+          try {
+            mcpReplies(Buffer.concat(stdout));
+          } catch (error) {
+            return stop(error);
+          }
+          child.stdin.end();
+        }
+      });
+    }
+    child.once("close", (status, signal) => {
+      clearTimeout(deadline);
+      if (failure) reject(failure);
+      else resolve({ status, signal, stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr) });
+    });
+    child.stdin.write(input);
   });
 }
 
@@ -98,7 +153,7 @@ function createAnalysisFixture(workspace) {
 
 // Opt in with an absolute path to a built RIPR binary. This stages a local
 // test payload; it does not qualify the release producer or a published package.
-test("installed npm launcher preserves a real MCP exchange and EOF", (t) => {
+test("installed npm launcher preserves a real MCP exchange and EOF", async (t) => {
   const binary = process.env.RIPR_PACKAGE_TEST_BINARY;
   if (!binary || process.platform !== "linux" || process.arch !== "x64") {
     t.skip("requires RIPR_PACKAGE_TEST_BINARY and Linux x64 glibc");
@@ -163,8 +218,6 @@ test("installed npm launcher preserves a real MCP exchange and EOF", (t) => {
       { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "ripr_refresh", arguments: { source: "committed", base: "main" } } },
       { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "ripr_list_gaps", arguments: { limit: 10 } } },
     ].map((value) => JSON.stringify(value)).join("\n") + "\n";
-    // The transport flushes each admitted reply before reading the next frame,
-    // so the piped requests reach analysis and the final EOF in order.
     const args = ["mcp", "--stdio", "--root", workspace];
     const options = { cwd: foreign, input: request, timeout: 15000, maxBuffer: 1024 * 1024 };
     const launcherPackage = path.join(project, "node_modules", "@effortlessmetrics", "ripr");
@@ -173,10 +226,9 @@ test("installed npm launcher preserves a real MCP exchange and EOF", (t) => {
     }
     const launcher = path.join(project, "node_modules", ".bin", "ripr");
     assert.equal(fs.realpathSync(launcher), fs.realpathSync(path.join(launcherPackage, "bin", "ripr.cjs")));
-    const wrapped = spawnSync(process.execPath, [launcher, ...args], options);
-    const direct = spawnSync(installed, args, options);
+    const wrapped = await mcpExchange(process.execPath, [launcher, ...args], options);
+    const direct = await mcpExchange(installed, args, options);
     for (const run of [wrapped, direct]) {
-      assert.ifError(run.error);
       assert.equal(run.status, 0, run.stderr.toString());
       assert.equal(run.signal, null);
     }
@@ -184,6 +236,7 @@ test("installed npm launcher preserves a real MCP exchange and EOF", (t) => {
     const results = wrappedReplies.map((reply) => reply.result);
     const list = analysisResult(results, version);
     assert.deepEqual(wrappedReplies, mcpReplies(direct.stdout));
+    assert.deepEqual(wrapped.stdout, direct.stdout, "installed and direct MCP frames must match byte for byte");
     assert.throws(() => mcpReplies(Buffer.concat([Buffer.from("banner\n"), wrapped.stdout])));
     assert.throws(() => mcpReplies(Buffer.concat([wrapped.stdout, Buffer.from("\n")])));
     const emptyList = { ...results[3], structuredContent: { ...list, items: [] } };
