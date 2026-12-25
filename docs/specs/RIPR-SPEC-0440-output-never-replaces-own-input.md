@@ -68,11 +68,13 @@ not refused.
 ## Explicitly Named Input That Cannot Be Used
 
 The same commands treat an input file the caller named explicitly as part of
-the request (#15254). When it is missing, unreadable or (for `baseline diff`
-and `zero status --baseline|--delta` JSON, and an explicit
-`policy suppression-health --manifest` with `config_error` findings) not
-usable, the command exits `2` and stderr names the flag, the path and what
-to pass:
+the request (#15254). When it is missing, unreadable or not usable, the
+command exits `2` and stderr names the flag, the path and what to pass. Not
+usable means readable text that is not valid JSON for a JSON flag (`baseline
+diff`, `zero status --baseline|--delta`, the `policy operations|promote|
+preview-promote|waiver-aging|history` inputs and the three `assistant-loop
+proof` inputs below), or an explicit `policy suppression-health --manifest`
+with `config_error` findings:
 
 ```text
 ripr: <command> <flag> <path> <why>. Pass an existing file ...
