@@ -36,6 +36,7 @@ import { repairUnavailableMessage } from './repairUnavailableMessage';
 import {
   REPAIR_COCKPIT_DETAILS_HEADER,
   missingRepairQueueLeadLine,
+  noSnapshotWorkspaceStatusLine,
   repairCockpitLeadsStatus,
   topLimitationHeadline,
   topLimitationNextStep,
@@ -2626,7 +2627,10 @@ export class RiprClientController {
           const s = wsStatus as Record<string, unknown>;
           const runStatus = typeof s['run_status'] === 'string' ? s['run_status'] : undefined;
           if (runStatus === 'no_snapshot') {
-            liveLines.push('ripr workspace status: No analysis snapshot yet — save a Rust file to trigger analysis.');
+            const inProgress = this.status.kind === 'analysisRunning'
+              || this.status.kind === 'analysisQueued'
+              || this.status.kind === 'starting';
+            liveLines.push(noSnapshotWorkspaceStatusLine(inProgress, REFRESH_DIAGNOSTICS_COMMAND_TITLE));
           } else if (runStatus) {
             liveLines.push(`ripr workspace status: ${runStatus}`);
           }

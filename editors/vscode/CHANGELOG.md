@@ -82,6 +82,12 @@ shows through its diagnostics and commands, are in the
   changes, they ask for a save
   ([#19689](https://github.com/EffortlessMetrics/ripr-swarm/issues/19689)).
 
+- `ripr: Show Status` no longer says "save a Rust file to trigger analysis"
+  while the first analysis is already running. It says the analysis is
+  running, and when nothing is running it names opening or saving a Rust or
+  enabled preview-language file, or `ripr: Refresh Full Analysis`
+  ([#18817](https://github.com/EffortlessMetrics/ripr-swarm/issues/18817)).
+
 - After a save, the `ripr: spots deferred` tooltip and Show Status say how
   many findings the actionable profile hides, and name the
   `ripr.diagnosticProfile` setting. Before this, the count appeared only after
