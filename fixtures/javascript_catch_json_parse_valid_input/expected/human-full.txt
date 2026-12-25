@@ -96,7 +96,7 @@ JavaScript repair packet (advisory)
   authority: preview_advisory_only
 
 Next step
-  JavaScript preview advisory: add or strengthen a focused assertion for the missing check `result == null`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only)
+  JavaScript preview advisory: add or strengthen a focused assertion for the missing check `result == null`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; when `ripr check` prints a `ripr agent repair` start, that start runs it; `ripr repair` covers Rust files only)
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/javascript_catch_json_parse_valid_input/input --diff <cwd>/fixtures/javascript_catch_json_parse_valid_input/diff.patch --mode fast probe:src_safe.js:typescript_preview:5e30c851

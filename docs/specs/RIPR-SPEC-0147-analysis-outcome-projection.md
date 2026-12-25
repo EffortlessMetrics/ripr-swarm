@@ -241,8 +241,8 @@ When every changed Rust file in scope is test, bench or example code, or a
 loose file outside any `src` layout, the Rust adapter attaches one advisory
 `evidence_only_change` limitation to the complete `no_behavioral_candidates`
 outcome. It names the file count, the count per source role and a bounded file
-list, and its recovery says to rerun against a base before the production
-change. Any other changed Rust file in scope (a production file, even
+list, and its recovery (kind `verify_separately`, since nothing failed; #20835)
+says to rerun against a base before the production change. Any other changed Rust file in scope (a production file, even
 comment-only; an orphan module; an absent file; a non-UTF-8 name; a skipped
 generated file) or a bounded partition suppresses it, so an ordinary source-plus-test diff is unchanged. Like
 `verification_only_change` it does not make the analysis incomplete.

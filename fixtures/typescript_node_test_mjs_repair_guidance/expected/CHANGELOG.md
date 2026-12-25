@@ -34,3 +34,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — typescript_node_test_mjs_repair_guidance (4)
+
+Reason:
+RIPR-SPEC-0088: a complete TypeScript/JavaScript packet names the ripr agent repair start (#20835)
+
+Command:
+`cargo xtask goldens bless typescript_node_test_mjs_repair_guidance --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

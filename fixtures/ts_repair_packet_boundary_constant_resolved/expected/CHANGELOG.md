@@ -574,3 +574,15 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — ts_repair_packet_boundary_constant_resolved (49)
+
+Reason:
+RIPR-SPEC-0088: a complete TypeScript/JavaScript packet names the ripr agent repair start (#20835)
+
+Command:
+`cargo xtask goldens bless ts_repair_packet_boundary_constant_resolved --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

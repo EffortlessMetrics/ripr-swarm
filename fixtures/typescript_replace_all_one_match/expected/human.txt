@@ -39,7 +39,8 @@ Start here:
   Related test: test/m.test.ts:4 t
   Next step — TypeScript preview advisory: add or strengthen a focused assertion for the missing
     check `return value == s.replace("-", "_")`; the repair packet is complete (advisory: `ripr
-    context --at <finding-id>` prints it; `ripr repair` covers Rust files only)
+    context --at <finding-id>` prints it; when `ripr check` prints a `ripr agent repair` start, that
+    start runs it; `ripr repair` covers Rust files only)
   Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
     - reach yes: 1 related test(s) found for owner `slug`
     - infection unknown: TypeScript preview adapter does not yet model infection

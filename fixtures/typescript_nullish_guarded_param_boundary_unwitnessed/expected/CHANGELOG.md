@@ -46,3 +46,15 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — typescript_nullish_guarded_param_boundary_unwitnessed (4)
+
+Reason:
+RIPR-SPEC-0088: a complete TypeScript/JavaScript packet names the ripr agent repair start (#20835)
+
+Command:
+`cargo xtask goldens bless typescript_nullish_guarded_param_boundary_unwitnessed --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

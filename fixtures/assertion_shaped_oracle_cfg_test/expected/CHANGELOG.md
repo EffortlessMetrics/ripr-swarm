@@ -215,3 +215,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — assertion_shaped_oracle_cfg_test (10)
+
+Reason:
+RIPR-SPEC-0147: a test-only change names a verify-separately recovery, not a failure (#20835)
+
+Command:
+`cargo xtask goldens bless assertion_shaped_oracle_cfg_test --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
