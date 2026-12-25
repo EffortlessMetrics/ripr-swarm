@@ -1627,8 +1627,6 @@ fn push_editor_commands(
         );
         return;
     };
-    let mode = snapshot.mode.as_str();
-    let base = snapshot.base.as_deref();
     let root = loop_commands::bound_root(&snapshot.root.to_string_lossy());
     // Only a seam `agent repair` would accept (the fail-closed repair-packet
     // flip, RIPR-SPEC-0087 §8, plus a test-surface target) names the repair
@@ -1664,14 +1662,8 @@ fn push_editor_commands(
             }
         }
     }
-    lines.push(format!(
-        "- packet: {}",
-        code_span(&loop_commands::agent_packet_command(
-            &root,
-            seam_id,
-            loop_commands::EDITOR_AGENT_PACKET_ARTIFACT,
-        ))
-    ));
+    let commands = loop_commands::editor_agent_commands(&root, seam_id, snapshot.mode.as_str());
+    lines.push(format!("- packet: {}", code_span(&commands.packet)));
     // Gate the brief handoff rather than reroute or annotate it: `ripr
     // agent brief --seam-id` already refuses static-limitation classes
     // (opaque and `*_unknown`) with an empty brief and a named omission
@@ -1679,42 +1671,14 @@ fn push_editor_commands(
     // handoff the brief itself will not populate. The packet line stays:
     // packets still render `inspect_static_limitation` for those seams.
     if !entry.class.is_static_limitation() {
-        lines.push(format!(
-            "- brief: {}",
-            code_span(&loop_commands::agent_brief_command(
-                &root,
-                seam_id,
-                loop_commands::EDITOR_AGENT_BRIEF_ARTIFACT,
-            ))
-        ));
+        lines.push(format!("- brief: {}", code_span(&commands.brief)));
     }
     lines.push(format!(
         "- after snapshot: {}",
-        code_span(&loop_commands::check_repo_exposure_command_with_base(
-            &root,
-            base,
-            mode,
-            loop_commands::PILOT_AFTER_SNAPSHOT_ARTIFACT,
-        ))
+        code_span(&commands.after_snapshot)
     ));
-    lines.push(format!(
-        "- verify: {}",
-        code_span(&loop_commands::agent_verify_command(
-            &root,
-            loop_commands::PILOT_BEFORE_SNAPSHOT_ARTIFACT,
-            loop_commands::PILOT_AFTER_SNAPSHOT_ARTIFACT,
-            Some(loop_commands::EDITOR_AGENT_VERIFY_ARTIFACT),
-        ))
-    ));
-    lines.push(format!(
-        "- receipt: {}",
-        code_span(&loop_commands::agent_receipt_command(
-            &root,
-            loop_commands::EDITOR_AGENT_VERIFY_ARTIFACT,
-            seam_id,
-            Some(loop_commands::EDITOR_AGENT_RECEIPT_ARTIFACT),
-        ))
-    ));
+    lines.push(format!("- verify: {}", code_span(&commands.verify)));
+    lines.push(format!("- receipt: {}", code_span(&commands.receipt)));
 }
 
 fn push_static_limits(lines: &mut Vec<String>) {

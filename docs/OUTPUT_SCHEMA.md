@@ -21016,10 +21016,10 @@ JSON shape:
     "candidate_value": "discount_threshold (equality boundary)",
     "assertion_shape": "Assert the exact returned value."
   },
-  "agent_packet_command": "ripr agent packet --root . --seam-id 67fc764ba37d77bd --json > target/ripr/agent/agent-packet.json",
-  "agent_brief_command": "ripr agent brief --root . --seam-id 67fc764ba37d77bd --json > target/ripr/agent/agent-brief.json",
+  "agent_packet_command": "ripr agent packet --root . --seam-id 67fc764ba37d77bd --json --out target/ripr/agent/agent-packet.json",
+  "agent_brief_command": "ripr agent brief --root . --seam-id 67fc764ba37d77bd --json --out target/ripr/agent/agent-brief.json",
   "after_snapshot_command": "ripr check --root . --mode draft --format repo-exposure-json > target/ripr/pilot/after.repo-exposure.json",
-  "verify_command": "ripr agent verify --root . --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json > target/ripr/agent/agent-verify.json",
+  "verify_command": "ripr agent verify --root . --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json --out target/ripr/agent/agent-verify.json",
   "receipt_command": "ripr agent receipt --root . --verify-json target/ripr/agent/agent-verify.json --seam-id 67fc764ba37d77bd --json --out target/ripr/agent/agent-receipt.json",
   "limits_note": "Static evidence only; no runtime mutation execution."
 }

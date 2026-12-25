@@ -234,6 +234,7 @@ fn keep_shared_loop_templates_reachable() {
             loop_commands::WORKFLOW_AGENT_BRIEF_ARTIFACT,
         ),
         loop_commands::agent_start_command(".", "seam-id", "target/ripr/workflow"),
+        loop_commands::editor_agent_commands(".", "seam-id", "draft").packet,
         loop_commands::portable_agent_brief_command(
             ".",
             "seam-id",

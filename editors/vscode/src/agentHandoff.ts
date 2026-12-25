@@ -13,7 +13,6 @@ import {
 } from './cockpitRequest';
 import {
   hasUnsafeShellMetacharacter,
-  redirectTargetMatches,
   serverShellArg,
   isWindowsHost,
   rootedTestRunnerVerifyCommandIsSafe
@@ -302,10 +301,13 @@ interface AgentLoopCommandContract {
   // spelling (#4001).
   rootedPrefix?: string;
   includes?: string[];
-  // The command ends in `> <targetArtifact>`. Since #3938 the server anchors
-  // that redirect at the resolved `--root`, so the tail is checked by
-  // the exact selected-root tail for fixed LSP actions.
-  redirectsToTargetArtifact?: boolean;
+  // The body an older server renders, where it differs from `expectedBody`.
+  legacyBody?: (target: RiprAgentLoopCommandTarget, commandRoot: string) => string | undefined;
+  // How the command reaches `targetArtifact`. `redirect`: it ends in
+  // `> <targetArtifact>`, anchored at the resolved `--root` since #3938.
+  // `out`: it ends in `--out <targetArtifact>`, relative to `--root`, so the
+  // directory is created (#20525); an older server's redirect is accepted too.
+  delivery?: 'redirect' | 'out';
 }
 
 const AGENT_LOOP_COMMAND_CONTRACTS: Record<string, AgentLoopCommandContract> = {
@@ -320,22 +322,23 @@ const AGENT_LOOP_COMMAND_CONTRACTS: Record<string, AgentLoopCommandContract> = {
   agent_packet: {
     targetArtifact: 'target/ripr/agent/agent-packet.json',
     expectedBody: withSeamId((seamId, commandRoot) => `ripr agent packet --root ${commandRoot} --seam-id ${seamId} --json`),
-    redirectsToTargetArtifact: true
+    delivery: 'out'
   },
   agent_brief: {
     targetArtifact: 'target/ripr/agent/agent-brief.json',
     expectedBody: withSeamId((seamId, commandRoot) => `ripr agent brief --root ${commandRoot} --seam-id ${seamId} --json`),
-    redirectsToTargetArtifact: true
+    delivery: 'out'
   },
   after_snapshot: {
     targetArtifact: 'target/ripr/pilot/after.repo-exposure.json',
     expectedBody: afterSnapshotBody,
-    redirectsToTargetArtifact: true
+    legacyBody: legacyAfterSnapshotBody,
+    delivery: 'redirect'
   },
   agent_verify: {
     targetArtifact: 'target/ripr/agent/agent-verify.json',
     expectedBody: (_target, commandRoot) => `ripr agent verify --root ${commandRoot} --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json`,
-    redirectsToTargetArtifact: true
+    delivery: 'out'
   },
   agent_receipt: {
     targetArtifact: 'target/ripr/agent/agent-receipt.json',
@@ -360,19 +363,28 @@ function withSeamId(
     boundedPayloadString(target.seam_id) ? render(serverShellArg(target.seam_id), commandRoot) : undefined;
 }
 
-// `check_repo_exposure_command_with_base`: `--base` appears exactly when the
-// payload names one.
+// `editor_agent_commands`: the snapshot names no `--base`, because the before
+// snapshot it is compared with records none (#20524).
 function afterSnapshotBody(target: RiprAgentLoopCommandTarget, commandRoot: string): string | undefined {
+  return afterSnapshotBodyWithBase(target, commandRoot, '');
+}
+
+// A server older than #20524 adds `--base` when the payload names one.
+function legacyAfterSnapshotBody(target: RiprAgentLoopCommandTarget, commandRoot: string): string | undefined {
+  if (!boundedPayloadString(target.base)) {
+    return undefined;
+  }
+  return afterSnapshotBodyWithBase(target, commandRoot, ` --base ${serverShellArg(target.base)}`);
+}
+
+function afterSnapshotBodyWithBase(
+  target: RiprAgentLoopCommandTarget,
+  commandRoot: string,
+  base: string
+): string | undefined {
   const mode = target.mode;
   if (typeof mode !== 'string' || !['instant', 'draft', 'fast', 'deep', 'ready'].includes(mode)) {
     return undefined;
-  }
-  let base = '';
-  if (target.base !== undefined && target.base !== null) {
-    if (!boundedPayloadString(target.base)) {
-      return undefined;
-    }
-    base = ` --base ${serverShellArg(target.base)}`;
   }
   return `ripr check --root ${commandRoot}${base} --mode ${mode} --format repo-exposure-json`;
 }
@@ -403,22 +415,28 @@ export function validatedAgentLoopCommand(
   if (contract.expectedBody) {
     // LSP copy actions bind the selected absolute root in the command, even
     // though the payload keeps its portable root role (`"."`). Compare the
-    // entire server-rendered body and, when present, its redirect against the
-    // SAME selected spelling. An absolute command with a relative or other-root
-    // redirect is never equivalent (#4396).
+    // entire server-rendered body and, when present, its `--out` or redirect
+    // against the SAME selected spelling. An absolute command with a relative
+    // or other-root redirect is never equivalent (#4396).
     for (const { displayRoot, commandRoot } of selectedCommandRoots(redirectRoots)) {
       let body = command;
-      if (contract.redirectsToTargetArtifact && contract.targetArtifact !== undefined) {
-        const expectedTail = serverShellArg(
+      if (contract.delivery !== undefined && contract.targetArtifact !== undefined) {
+        const outTail = ` --out ${contract.targetArtifact}`;
+        const redirectTail = ` > ${serverShellArg(
           `${displayRoot.replace(/\/$/, '')}/${contract.targetArtifact}`
-        );
-        if (!command.endsWith(` > ${expectedTail}`)) {
+        )}`;
+        const tail = contract.delivery === 'out' && command.endsWith(outTail) ? outTail : redirectTail;
+        if (!command.endsWith(tail)) {
           continue;
         }
-        body = command.slice(0, -` > ${expectedTail}`.length);
+        body = command.slice(0, -tail.length);
       }
+      const bodies = [
+        contract.expectedBody(target, commandRoot),
+        contract.legacyBody?.(target, commandRoot)
+      ];
       if (
-        body === contract.expectedBody(target, commandRoot) &&
+        bodies.includes(body) &&
         !hasUnsafeShellMetacharacter(body.replace(`--root ${commandRoot}`, '--root .'), isWindowsHost())
       ) {
         return command;
@@ -427,22 +445,6 @@ export function validatedAgentLoopCommand(
     return undefined;
   }
   // Gap commands retain their separate, legacy prefix contract.
-  let body = command;
-  if (contract.redirectsToTargetArtifact && contract.targetArtifact !== undefined) {
-    const redirectAt = command.lastIndexOf(' > ');
-    if (
-      redirectAt < 0 ||
-      !redirectTargetMatches(
-        command.slice(redirectAt + ' > '.length),
-        contract.targetArtifact,
-        redirectRoots,
-        isWindowsHost()
-      )
-    ) {
-      return undefined;
-    }
-    body = command.slice(0, redirectAt);
-  }
   // Since #4001 the server binds the gap route's `--root .` to the selected
   // workspace; the legacy portable form is still accepted. The root token is
   // replaced by `.` before the metacharacter check, as for exact bodies, so a
@@ -450,7 +452,7 @@ export function validatedAgentLoopCommand(
   const rootArgs = ['.', ...selectedCommandRoots(redirectRoots).map(({ commandRoot }) => commandRoot)];
   const rootArg = rootArgs.find((candidate) => {
     const prefix = `${contract.rootedPrefix ?? ''} --root ${candidate}`;
-    return body === prefix || body.startsWith(`${prefix} `);
+    return command === prefix || command.startsWith(`${prefix} `);
   });
   if (rootArg === undefined) {
     if (label === 'gap_verify' && rootedTestRunnerVerifyCommandIsSafe(command, redirectRoots)) {
@@ -458,7 +460,7 @@ export function validatedAgentLoopCommand(
     }
     return undefined;
   }
-  const portableBody = body.replace(`--root ${rootArg}`, '--root .');
+  const portableBody = command.replace(`--root ${rootArg}`, '--root .');
   if (hasUnsafeShellMetacharacter(portableBody, isWindowsHost())) {
     return undefined;
   }

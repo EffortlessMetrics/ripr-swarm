@@ -59,7 +59,7 @@ rewrite the active manifest explicitly.
 | Write targeted test: copy suggested assertion | `ripr.copySuggestedAssertion` | Copies assertion text when the packet has a concrete assertion shape |
 | Refresh Analysis - Saved Workspace Check | `ripr.refresh` | Refreshes saved-workspace diagnostics and latency status |
 | After snapshot | `ripr check --root . --mode ready --format repo-exposure-json > target/ripr/pilot/after.repo-exposure.json` | Captures the post-test static exposure state |
-| Agent verify | `ripr agent verify --root . --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json > target/ripr/agent/agent-verify.json` | Compares before and after repo-exposure snapshots |
+| Agent verify | `ripr agent verify --root . --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json --out target/ripr/agent/agent-verify.json` | Compares before and after repo-exposure snapshots |
 | Agent receipt | `ripr agent receipt --root . --verify-json target/ripr/agent/agent-verify.json --seam-id <id> --json --out target/ripr/agent/agent-receipt.json` | Narrows verify output to one seam for review handoff |
 | Operator cockpit | `cargo xtask operator-cockpit` | Joins existing repo-local reports into `target/ripr/reports/operator-cockpit.{json,md}` |
 | CI artifacts | Generated GitHub workflow | Uploads advisory repo artifacts and optional SARIF or badge outputs |

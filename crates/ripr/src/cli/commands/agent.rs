@@ -547,10 +547,11 @@ fn write_agent_start_with_report(
 fn run_agent_brief(options: AgentBriefOptions) -> Result<(), String> {
     let json = options.json;
     match render_agent_brief(&options) {
-        Ok(rendered) => {
-            println!("{rendered}");
-            Ok(())
-        }
+        Ok(rendered) => write_agent_document(
+            &options.root,
+            options.out.as_deref(),
+            &format!("{rendered}\n"),
+        ),
         // #7331: a `--json` brief that fails after argv parsing writes the
         // shared refusal envelope (keyed with the agent brief schema
         // version) before the prose error reaches stderr.
@@ -796,10 +797,8 @@ fn run_agent_packet(options: AgentPacketOptions) -> Result<(), CommandError> {
         return Err(CommandError::Failure(message));
     }
     match render_agent_packet(&options) {
-        Ok(rendered) => {
-            print!("{rendered}");
-            Ok(())
-        }
+        Ok(rendered) => write_agent_document(&options.root, options.out.as_deref(), &rendered)
+            .map_err(CommandError::Failure),
         // #7331: a `--json` packet that fails after argv parsing writes the
         // shared refusal envelope (keyed with the packet schema version)
         // before the prose error reaches stderr. This is the exact step
@@ -1232,8 +1231,20 @@ fn render_agent_packet_for_seam_with_report(
 }
 
 fn run_agent_verify(options: AgentVerifyOptions) -> Result<(), AgentVerifyError> {
+    if let Some(out) = &options.out {
+        // `--out` can now replace a file, so it must not replace the evidence
+        // it compares. Both sides are anchored the way they are read.
+        let out = resolve_agent_document_out_path(&options.root, out)?;
+        let before = resolve_agent_document_out_path(&options.root, &options.before)?;
+        let after = resolve_agent_document_out_path(&options.root, &options.after)?;
+        super::refuse_output_naming_input(
+            "agent verify",
+            &[("--out", &out)],
+            &[("--before", Some(&before)), ("--after", Some(&after))],
+        )?;
+    }
     let rendered = render_agent_verify(&options)?;
-    print!("{rendered}");
+    write_agent_document(&options.root, options.out.as_deref(), &rendered)?;
     Ok(())
 }
 
@@ -1622,14 +1633,21 @@ fn run_agent_receipt_for_attempt(
             custody,
         )?;
     }
-    match options.out {
+    write_agent_document(&options.root, options.out.as_deref(), &rendered)?;
+    Ok(())
+}
+
+/// Deliver one agent-loop document: to `--out`, creating its directory, or to
+/// stdout. A shell redirect cannot create the directory, so a command that is
+/// printed to be pasted names `--out` instead (#20525).
+fn write_agent_document(root: &Path, out: Option<&Path>, document: &str) -> Result<(), String> {
+    match out {
         Some(path) => {
-            let path = resolve_agent_receipt_out_path(&options.root, &path)?;
-            super::write_text_file(&path, &rendered)?;
-            Ok(())
+            let path = resolve_agent_document_out_path(root, path)?;
+            super::write_text_file(&path, document)
         }
         None => {
-            print!("{rendered}");
+            print!("{document}");
             Ok(())
         }
     }
@@ -1675,15 +1693,15 @@ fn parent_dir_follows_symlink(path: &Path) -> bool {
     false
 }
 
-/// Anchor a relative `agent receipt --out` at the resolved `--root` (issue
-/// #3967): the product renders `--out` relative next to an absolute
+/// Anchor a relative `--out` of an agent-loop document at the resolved
+/// `--root` (issue #3967): the product renders `--out` relative next to an absolute
 /// `--root`, so resolving it at the paste-site process CWD wrote genuine
 /// receipts outside the selected root. An absolute `--out` passes through;
 /// a relative one joins `--root`, resolved against the process working
 /// directory exactly as `--root` itself resolves (mirrors the input-side
 /// `validate_agent_receipt_artifact_path` root join and the #3872 redirect
 /// anchor rule). Sibling `--out` surfaces keep their own contracts.
-fn resolve_agent_receipt_out_path(root: &Path, out: &Path) -> Result<PathBuf, String> {
+fn resolve_agent_document_out_path(root: &Path, out: &Path) -> Result<PathBuf, String> {
     if out.is_absolute() {
         return Ok(out.to_path_buf());
     }
@@ -1691,7 +1709,11 @@ fn resolve_agent_receipt_out_path(root: &Path, out: &Path) -> Result<PathBuf, St
         root.to_path_buf()
     } else {
         std::env::current_dir()
-            .map_err(|err| format!("resolve agent receipt --out root failed: {err}; pass an --out path whose directory exists"))?
+            .map_err(|err| {
+                format!(
+                    "resolve --out root failed: {err}; pass an --out path whose directory exists"
+                )
+            })?
             .join(root)
     };
     Ok(base.join(out))
@@ -4078,6 +4100,7 @@ fn run_agent_repair_phase(
                 // requires this gap open before and `exposed` after.
                 gap_id: gap_bound.then(|| attempt.seam_id.clone()),
                 json: true,
+                out: None,
             };
 
             let verify_json = root.join("target/ripr/workflow/agent-verify.json");

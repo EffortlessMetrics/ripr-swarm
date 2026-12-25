@@ -536,7 +536,8 @@ fn command_args_quote_spaces_without_touching_plain_tokens() {
         )
     );
     assert_eq!(
-        check_repo_exposure_command_with_base(
+        check_repo_exposure_command_with_program_and_base(
+            "ripr",
             "repo root",
             Some("origin/main with space"),
             "draft",
@@ -983,4 +984,48 @@ fn bash_for_round_trip(dir: &RoundTripDir) -> Option<std::path::PathBuf> {
 fn lexical_cleaners_keep_a_leading_parent_chain() {
     assert_eq!(lexically_clean(Path::new("../..")), PathBuf::from("../.."));
     assert_eq!(clean_bound_path(Path::new("../..")), PathBuf::from("../.."));
+}
+
+/// #20524/#20525: the editor's commands name no `--base` on the after
+/// snapshot, and every document under `target/ripr/agent/` goes through
+/// `--out`. The rooted snapshot redirect is the only `>`. The command journey
+/// `editor_commands_run_without_an_agent_directory` runs these same strings.
+#[test]
+fn editor_agent_commands_write_through_out_and_compare_with_the_pilot_snapshot() {
+    let root = shell_arg("repo root");
+    let seam = shell_arg("seam a");
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let after = shell_arg(&display_path(
+        &cwd.join("repo root")
+            .join("target/ripr/pilot/after.repo-exposure.json"),
+    ));
+    let commands = editor_agent_commands("repo root", "seam a", "ready");
+    assert_eq!(
+        commands.packet,
+        format!(
+            "ripr agent packet --root {root} --seam-id {seam} --json --out target/ripr/agent/agent-packet.json"
+        )
+    );
+    assert_eq!(
+        commands.brief,
+        format!(
+            "ripr agent brief --root {root} --seam-id {seam} --json --out target/ripr/agent/agent-brief.json"
+        )
+    );
+    assert_eq!(
+        commands.after_snapshot,
+        format!("ripr check --root {root} --mode ready --format repo-exposure-json > {after}")
+    );
+    assert_eq!(
+        commands.verify,
+        format!(
+            "ripr agent verify --root {root} --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json --out target/ripr/agent/agent-verify.json"
+        )
+    );
+    assert_eq!(
+        commands.receipt,
+        format!(
+            "ripr agent receipt --root {root} --verify-json target/ripr/agent/agent-verify.json --seam-id {seam} --json --out target/ripr/agent/agent-receipt.json"
+        )
+    );
 }

@@ -237,22 +237,13 @@ pub(crate) fn lexically_clean(path: &Path) -> PathBuf {
 }
 
 pub(crate) fn check_repo_exposure_command(root: &str, mode: &str, out_path: &str) -> String {
-    check_repo_exposure_command_with_base(root, None, mode, out_path)
-}
-
-pub(crate) fn check_repo_exposure_command_with_base(
-    root: &str,
-    base: Option<&str>,
-    mode: &str,
-    out_path: &str,
-) -> String {
-    check_repo_exposure_command_with_program_and_base("ripr", root, base, mode, out_path)
+    check_repo_exposure_command_with_program_and_base("ripr", root, None, mode, out_path)
 }
 
 /// The repo-exposure producer command bound to an explicit `program`
 /// (#9500): a recovery that tells the user to rerun `ripr` from `PATH` loops
 /// when a stale binary wins `PATH` resolution, so a refusal names the
-/// running executable instead. Shared with the PATH-form builders above.
+/// running executable instead. Shared with the PATH-form builder above.
 pub(crate) fn check_repo_exposure_command_with_program_and_base(
     program: &str,
     root: &str,
@@ -383,6 +374,55 @@ pub(crate) fn portable_agent_verify_command(
             shell_arg(&portable_redirect_target(root, path))
         ),
         None => command,
+    }
+}
+
+/// The editor's agent-loop commands for one seam, shared by the seam hover,
+/// the copy actions and the repair-packet payload.
+pub(crate) struct EditorAgentCommands {
+    pub(crate) packet: String,
+    pub(crate) brief: String,
+    pub(crate) after_snapshot: String,
+    pub(crate) verify: String,
+    pub(crate) receipt: String,
+}
+
+/// Render [`EditorAgentCommands`] so that each one runs as pasted and the
+/// verify step can compare what the earlier steps wrote:
+///
+/// - The packet, brief and verify documents go through `--out`, which creates
+///   `target/ripr/agent/`. A shell redirect fails before ripr starts when that
+///   directory is missing (#20525).
+/// - The after snapshot names no `--base`. `ripr pilot` writes the before
+///   snapshot without one, the format is repo-scoped, and `agent verify`
+///   refuses a pair whose recorded bases differ (#20524).
+pub(crate) fn editor_agent_commands(root: &str, seam_id: &str, mode: &str) -> EditorAgentCommands {
+    let with_out = |command: String, path: &str| format!("{command} --out {}", shell_arg(path));
+    let seam_document = |document: &str| {
+        format!(
+            "ripr agent {document} --root {} --seam-id {} --json",
+            shell_arg(&root_display(root)),
+            shell_arg(seam_id)
+        )
+    };
+    EditorAgentCommands {
+        packet: with_out(seam_document("packet"), EDITOR_AGENT_PACKET_ARTIFACT),
+        brief: with_out(seam_document("brief"), EDITOR_AGENT_BRIEF_ARTIFACT),
+        after_snapshot: check_repo_exposure_command(root, mode, PILOT_AFTER_SNAPSHOT_ARTIFACT),
+        verify: with_out(
+            verify_command_head(
+                root,
+                PILOT_BEFORE_SNAPSHOT_ARTIFACT,
+                PILOT_AFTER_SNAPSHOT_ARTIFACT,
+            ),
+            EDITOR_AGENT_VERIFY_ARTIFACT,
+        ),
+        receipt: agent_receipt_command(
+            root,
+            EDITOR_AGENT_VERIFY_ARTIFACT,
+            seam_id,
+            Some(EDITOR_AGENT_RECEIPT_ARTIFACT),
+        ),
     }
 }
 

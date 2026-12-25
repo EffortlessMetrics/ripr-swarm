@@ -1032,6 +1032,7 @@ fn agent_args_parse_brief_request() {
             working_set: AgentBriefWorkingSet::Diff(PathBuf::from("change.diff")),
             json: true,
             max_seams: DEFAULT_AGENT_BRIEF_MAX_SEAMS,
+            out: None,
         }))
     );
 }
@@ -1055,6 +1056,7 @@ fn agent_brief_parses_diff_scope() {
             working_set: AgentBriefWorkingSet::Diff(PathBuf::from("change.diff")),
             json: true,
             max_seams: 2,
+            out: None,
         })
     );
 }
@@ -1070,6 +1072,7 @@ fn agent_brief_parses_base_scope() {
             working_set: AgentBriefWorkingSet::Base("main".to_string()),
             json: true,
             max_seams: DEFAULT_AGENT_BRIEF_MAX_SEAMS,
+            out: None,
         })
     );
 }
@@ -1092,6 +1095,7 @@ fn agent_brief_parses_file_scope() {
             ]),
             json: true,
             max_seams: DEFAULT_AGENT_BRIEF_MAX_SEAMS,
+            out: None,
         })
     );
 }
@@ -1107,6 +1111,7 @@ fn agent_brief_parses_seam_id_scope() {
             working_set: AgentBriefWorkingSet::SeamId("f3c9e4d21a0b7c88".to_string()),
             json: true,
             max_seams: DEFAULT_AGENT_BRIEF_MAX_SEAMS,
+            out: None,
         })
     );
 }
@@ -1241,6 +1246,7 @@ fn agent_packet_parses_seam_id_request() {
             gap_ledger: None,
             gap_id: None,
             json: true,
+            out: None,
         })
     );
 }
@@ -1352,6 +1358,7 @@ fn agent_packet_parses_gap_ledger_request() {
             )),
             gap_id: Some("gap:pr:pricing".to_string()),
             json: true,
+            out: None,
         })
     );
 }
@@ -1425,6 +1432,7 @@ fn agent_verify_parses_before_after_request() {
             after: PathBuf::from("target/ripr/workflow/after.repo-exposure.json"),
             gap_id: None,
             json: true,
+            out: None,
         })
     );
 }
@@ -1481,6 +1489,46 @@ fn agent_verify_requires_json_before_and_after() {
         parse_agent_verify_options(&args(&["--before", "before.json", "--json"])),
         Err("agent verify requires --after <path>; pass the snapshot saved after the edit (`ripr agent verify --help` shows the loop)".to_string())
     );
+}
+
+/// #20525: `--out` names the file each document is written to; a repeated or
+/// empty path is refused instead of picking one or writing to the root.
+#[test]
+fn agent_documents_accept_one_non_empty_out_path() -> Result<(), String> {
+    type ParseOut = fn(&[String]) -> Result<Option<PathBuf>, String>;
+    let cases: [(&str, &[&str], ParseOut); 3] = [
+        ("agent brief", &["--seam-id", "s1", "--json"], |args| {
+            parse_agent_brief_options(args).map(|options| options.out)
+        }),
+        ("agent packet", &["--seam-id", "s1", "--json"], |args| {
+            parse_agent_packet_options(args).map(|options| options.out)
+        }),
+        (
+            "agent verify",
+            &["--before", "b.json", "--after", "a.json", "--json"],
+            |args| parse_agent_verify_options(args).map(|options| options.out),
+        ),
+    ];
+    for (command, base, parse) in cases {
+        let parse_with = |extra: &[&str]| parse(&args(&[base, extra].concat()));
+        assert_eq!(parse_with(&[])?, None, "{command}");
+        assert_eq!(
+            parse_with(&["--out", "target/x.json"])?,
+            Some(PathBuf::from("target/x.json")),
+            "{command}"
+        );
+        for refused in [
+            &["--out", "a.json", "--out", "b.json"][..],
+            &["--out", " "],
+            &["--out"],
+        ] {
+            let error = parse_with(refused)
+                .err()
+                .ok_or_else(|| format!("{command} accepted {refused:?}"))?;
+            assert!(error.contains("--out"), "{command} {refused:?}: {error}");
+        }
+    }
+    Ok(())
 }
 
 #[test]
