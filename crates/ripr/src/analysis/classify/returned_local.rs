@@ -264,7 +264,7 @@ fn builds_list_or_string(value: &ast::Expr) -> bool {
         }),
         ast::Expr::MethodCallExpr(call) => call
             .name_ref()
-            .is_some_and(|name| ["to_string", "to_vec"].contains(&name.text().as_str())),
+            .is_some_and(|name| matches!(name.text().to_string().as_str(), "to_string" | "to_vec")),
         _ => false,
     }
 }
