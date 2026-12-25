@@ -1,0 +1,5 @@
+[[extend]]
+id = "RIPR-SPEC-0139"
+code = [
+  "crates/ripr/src/lsp/backend/root_transition.rs",
+]
