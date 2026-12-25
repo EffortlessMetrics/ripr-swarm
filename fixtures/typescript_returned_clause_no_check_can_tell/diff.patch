@@ -1,0 +1,11 @@
+diff --git a/src/full.ts b/src/full.ts
+index 74a7622..4193732 100644
+--- a/src/full.ts
++++ b/src/full.ts
+@@ -1,5 +1,5 @@
+ import { isPlain } from "./plain";
+ 
+ export function isFull(payload: any): boolean {
+-  return isPlain(payload) && Object.keys(payload).length > 0;
++  return isPlain(payload) || Object.keys(payload).length > 0;
+ }

@@ -378,6 +378,9 @@ pub(crate) const TERNARY_COMPARISON_NEXT_STEP: &str = "Check whether the two com
 /// The same sharing for a return replaced by a literal every related exact
 /// assertion already expects (#18936).
 pub(crate) const RETURNED_LITERAL_NEXT_STEP: &str = "Add a case where the replaced expression gives a result other than the new literal, and expect that result; every related exact assertion already expects the literal.";
+/// The same for a returned condition whose edit keeps the one result every
+/// related exact assertion expects (#18936).
+pub(crate) const RETURNED_CLAUSE_NEXT_STEP: &str = "Add a case where the replaced and the changed condition give different results, and expect the replaced one's result; every related exact assertion already expects a result both conditions give.";
 pub(crate) const TYPESCRIPT_DEFAULT_CONTEXT_PREFIX: &str = "typescript_default_context: ";
 
 /// Evidence-line prefix the TypeScript preview classifier writes on a
