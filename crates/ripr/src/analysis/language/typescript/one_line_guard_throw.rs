@@ -13,7 +13,8 @@
 //! the diff replaces that one line of the file, the guard-entry rule can read
 //! the guard, both sides are one `if` without `else` whose arm is a `throw` (bare or in a
 //! one-statement block), the text before the `throw` is byte-identical, and
-//! the `if` is alone on its line in a statement list of the owner.
+//! the `if` is alone on its line in a statement list of the owner. An
+//! `exposed` reading of the view is kept only with [`entry_is_witnessed`].
 
 use super::*;
 use oxc_allocator::Allocator;
@@ -92,6 +93,119 @@ pub(crate) fn braced_guard_throw(
         statement: new.statement.to_string(),
         old_statement: old.statement.to_string(),
     })
+}
+
+/// Whether some related error assertion calls the owner with literals that
+/// provably reach the changed `throw`: every guard holds and no earlier exit
+/// is taken. The guard-entry rule only withdraws credit it can disprove, so
+/// the braced view may read `exposed` only with this proof.
+pub(crate) fn entry_is_witnessed(
+    view: &BracedGuardThrow,
+    original: &TypeScriptOwner,
+    line: usize,
+    line_text: &str,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    use super::guard_entry_guard::{
+        CallInputs, call_enters_arm, call_excludes_arm, early_exits_before, enclosing_conditions,
+        parameter_defaults, parameter_shapes,
+    };
+    let owner = &view.owner;
+    let Some(source) = owner.source_text.as_deref() else {
+        return false;
+    };
+    let Some(conditions) = enclosing_conditions(source, owner.start_line, line, &view.statement)
+    else {
+        return false;
+    };
+    // Earlier exits are read from the owner as written: the view puts the
+    // guard's head on the line above, which the exit reader would refuse.
+    let Some(exits) = original
+        .source_text
+        .as_deref()
+        .and_then(|source| early_exits_before(source, original.start_line, line, line_text))
+    else {
+        return false;
+    };
+    let shapes = if owner.params.is_empty() {
+        parameter_shapes(source).map(|shapes| (shapes.names, shapes.defaults, shapes.options))
+    } else {
+        parameter_defaults(source, &owner.params)
+            .map(|defaults| (owner.params.clone(), defaults, Vec::new()))
+    };
+    let Some((params, defaults, options)) = shapes else {
+        return false;
+    };
+    candidates.iter().any(|candidate| {
+        if !matches!(
+            candidate.relation,
+            TypeScriptRelationKind::DirectOwnerCall
+                | TypeScriptRelationKind::ImportAliasOwnerCall
+                | TypeScriptRelationKind::ImportedOwnerCall
+        ) {
+            return false;
+        }
+        let test = candidate.test;
+        let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
+        let receivers =
+            unshadowed_owner_namespace_receivers(test, owner, alias_map, workspace_root);
+        test.assertions
+            .iter()
+            .filter(|assertion| {
+                assertion.oracle_kind == OracleKind::ExactErrorVariant
+                    && assertion.oracle_strength == OracleStrength::Strong
+            })
+            .filter_map(|assertion| assertion.observed_expression.as_deref())
+            .any(|observed| {
+                names.iter().any(|name| {
+                    !local_identifier_declared_in_test_body(&test.body_text, name)
+                        && sole_owner_call(observed, name, &receivers).is_some_and(|arguments| {
+                            let inputs = CallInputs {
+                                owner_source: source,
+                                params: &params,
+                                defaults: &defaults,
+                                options: &options,
+                                arguments: &arguments,
+                            };
+                            call_enters_arm(&inputs, &conditions)
+                                && exits.iter().all(|exit| call_excludes_arm(&inputs, exit))
+                        })
+                })
+            })
+    })
+}
+
+/// The arguments of `observed` when it is nothing but one call of the owner,
+/// bare or as the body of a parameterless arrow (`() => price(1)`).
+fn sole_owner_call(observed: &str, name: &str, receivers: &[String]) -> Option<Vec<String>> {
+    let mut call = observed.trim();
+    call = call.strip_prefix("async ").unwrap_or(call).trim_start();
+    if let Some(body) = call.strip_prefix("()") {
+        call = body.trim_start().strip_prefix("=>")?.trim();
+        if let Some(block) = call.strip_prefix('{') {
+            call = block
+                .strip_suffix('}')?
+                .trim()
+                .trim_end_matches(';')
+                .trim_end();
+        }
+    }
+    call = call.strip_prefix("await ").unwrap_or(call).trim_start();
+    let starts_with_owner = std::iter::once(String::new())
+        .chain(receivers.iter().map(|receiver| format!("{receiver}.")))
+        .any(|head| {
+            call.strip_prefix(head.as_str())
+                .and_then(|rest| rest.strip_prefix(name))
+                .is_some_and(|rest| rest.trim_start().starts_with('('))
+        });
+    if !starts_with_owner || !call.ends_with(')') || call.contains(';') {
+        return None;
+    }
+    // A second call of the owner, in an argument or chained on, is refused.
+    let mut calls = owner_call_arguments(call, name, receivers);
+    (calls.len() == 1).then(|| calls.remove(0))
 }
 
 /// The `throw` statement of a one-line guard, for matching a removed line

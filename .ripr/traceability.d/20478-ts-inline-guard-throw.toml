@@ -5,6 +5,12 @@ tests = [
   "crates/ripr/tests/typescript_inline_guard_throw.rs::inline_guarded_throw_reads_as_the_braced_throw",
   "crates/ripr/tests/typescript_inline_guard_throw.rs::inline_guarded_throw_gives_no_credit_the_braced_throw_does_not",
   "crates/ripr/tests/typescript_inline_guard_throw.rs::inline_guarded_throw_keeps_unread_shapes_as_before",
+  "crates/ripr/tests/typescript_inline_guard_throw.rs::inline_guarded_throw_reads_exposed_only_with_a_proven_entry",
+  "crates/ripr/tests/typescript_inline_guard_throw.rs::a_comment_naming_the_owner_does_not_hide_an_unentered_guard",
+]
+fixtures = [
+  "fixtures/typescript_unentered_guard_owner_named_in_comment",
+  "fixtures/typescript_one_line_guard_throw_unproven_method_entry",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/one_line_guard_throw.rs",

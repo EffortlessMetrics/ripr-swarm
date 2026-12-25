@@ -1,0 +1,12 @@
+diff --git a/src/m.ts b/src/m.ts
+--- a/src/m.ts
++++ b/src/m.ts
+@@ -1,7 +1,7 @@
+ // guard rejects the reserved id.
+ export function guard(id: string): string {
+   if (id === "constructor") {
+-    throw new Error("no");
++    throw new Error("nope");
+   }
+   return id;
+ }

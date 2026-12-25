@@ -2008,6 +2008,18 @@ pub(crate) fn call_excludes_arm(inputs: &CallInputs<'_>, conditions: &[GuardCond
         .any(|condition| inputs.evaluate(condition) == Some(!condition.want))
 }
 
+/// Whether `inputs` provably enter the arm: every needed condition is
+/// provably what the arm needs. The proof is [`call_excludes_arm`] failing the
+/// opposite of each condition, so an unreadable one proves nothing (#20478).
+pub(crate) fn call_enters_arm(inputs: &CallInputs<'_>, conditions: &[GuardCondition]) -> bool {
+    !conditions.is_empty()
+        && conditions.iter().all(|condition| {
+            let mut opposite = condition.clone();
+            opposite.want = !condition.want;
+            call_excludes_arm(inputs, std::slice::from_ref(&opposite))
+        })
+}
+
 /// #18186: the conditions under which each `return` / `throw` before the
 /// changed line leaves the owner, one condition list per exit (all must hold
 /// for the exit to be taken). `Some(vec![])` means no exit precedes the line;

@@ -29017,6 +29017,60 @@
         {"type": "must_not_promote"},
         {"type": "expected_class", "class": "no_static_path"}
       ]
+    },
+    {
+      "id": "typescript_unentered_guard_owner_named_in_comment",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_unentered_guard_owner_named_in_comment",
+      "vector": "a_comment_naming_the_owner_does_not_hide_that_no_call_enters_the_guard",
+      "probe_family": "error_path",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "reachable_unrevealed"
+        },
+        {
+          "type": "must_not_emit_repair_packet"
+        }
+      ]
+    },
+    {
+      "id": "typescript_one_line_guard_throw_unproven_method_entry",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_one_line_guard_throw_unproven_method_entry",
+      "vector": "a_one_line_guarded_throw_with_no_proven_entry_is_never_exposed",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "must_not_emit_repair_packet"
+        }
+      ]
     }
   ]
 }

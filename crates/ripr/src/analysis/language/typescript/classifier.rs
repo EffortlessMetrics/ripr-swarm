@@ -6138,6 +6138,28 @@ pub(crate) fn owner_module_names_owner_once(owner: &TypeScriptOwner, root: &Path
     word_occurrences(&source, &owner.name) == 1 + exported
 }
 
+/// [`owner_module_names_owner_once`] with comments left out of the count
+/// (#20478), read from the parsed module so comment markers inside strings,
+/// templates and regexes stay counted. An unparsed module counts as before.
+fn owner_module_names_owner_once_outside_comments(owner: &TypeScriptOwner, root: &Path) -> bool {
+    if owner_module_names_owner_once(owner, root) {
+        return true;
+    }
+    let Some(source) = crate::analysis::committed_source::read_source_bytes(root, &owner.file)
+        .ok()
+        .flatten()
+        .and_then(super::decode_source_bytes)
+        .map(super::bounded_read::normalize_crlf)
+    else {
+        return false;
+    };
+    let Some(code) = super::comment_whitespace_only::without_comments(&owner.file, &source) else {
+        return false;
+    };
+    let exported = super::owner_export_line::owner_export_line_mentions(&code, &owner.name);
+    word_occurrences(&code, &owner.name) == 1 + exported
+}
+
 /// #17978: [`owner_module_names_owner_once`] for an owner that shares its
 /// name with a property: `price(item)` that reads `item.price`, typed
 /// `item: { price: number }`. A property key in an object literal or object
@@ -11282,40 +11304,63 @@ pub(crate) fn classify_resolved_owner(
             super::one_line_guard_throw::braced_guard_throw(owner, line, line_text, old_line_text)
         })
         .flatten();
-    let finding = super::mock_scope::classify_with_file_scoped_mocks(context, |context| {
-        classify_resolved_owner_once(
-            file,
+    let classify = |line_text: &str,
+                    old_line_text: Option<&str>,
+                    owner: &TypeScriptOwner,
+                    ast_shape: Option<TypeScriptProbeShape>| {
+        super::mock_scope::classify_with_file_scoped_mocks(context, |context| {
+            classify_resolved_owner_once(
+                file,
+                line,
+                line_text,
+                old_line_text,
+                owner,
+                owners,
+                context,
+                all_tests,
+                sources,
+                workspace_root,
+                reexport_index,
+                alias_map,
+                alias_unavailable,
+                ast_shape.clone(),
+            )
+        })
+    };
+    let Some(view) = braced else {
+        return classify(line_text, old_line_text, owner, ast_shape);
+    };
+    // The AST shape of the one line is the guard's; the statement's own text
+    // names its shape.
+    let finding = classify(
+        &view.statement,
+        Some(&view.old_statement),
+        &view.owner,
+        None,
+    );
+    let unproven_credit = finding
+        .as_ref()
+        .is_some_and(|finding| finding.class == ExposureClass::Exposed)
+        && !super::one_line_guard_throw::entry_is_witnessed(
+            &view,
+            owner,
             line,
-            braced
-                .as_ref()
-                .map_or(line_text, |view| view.statement.as_str()),
-            braced
-                .as_ref()
-                .map_or(old_line_text, |view| Some(view.old_statement.as_str())),
-            braced.as_ref().map_or(owner, |view| &view.owner),
-            owners,
-            context,
-            all_tests,
-            sources,
-            workspace_root,
-            reexport_index,
+            line_text,
+            &context.related_candidates,
             alias_map,
-            alias_unavailable,
-            // The AST shape of the one line is the guard's; the statement's
-            // own text names its shape.
-            braced.as_ref().map_or_else(|| ast_shape.clone(), |_| None),
-        )
-    });
+            workspace_root,
+        );
+    if unproven_credit {
+        return classify(line_text, old_line_text, owner, ast_shape);
+    }
     // #11034: the condition shares the changed line and does run, so an
     // unentered one-line guard is reported for its `throw`, not its line.
     finding.map(|mut finding| {
-        if braced.is_some() {
-            for note in &mut finding.missing {
-                *note = note.replace(
-                    "The changed line never runs",
-                    "The changed throw never runs",
-                );
-            }
+        for note in &mut finding.missing {
+            *note = note.replace(
+                "The changed line never runs",
+                "The changed throw never runs",
+            );
         }
         finding
     })
@@ -15046,8 +15091,9 @@ fn ts_excluded_guard_inputs(
         (owner.params.clone(), defaults, Vec::new())
     };
     // A recursive or re-exported owner can be re-entered with another input.
+    // A comment cannot re-enter it, so comments do not count here.
     if let Some(root) = context.workspace_root
-        && !owner_module_names_owner_once(owner, root)
+        && !owner_module_names_owner_once_outside_comments(owner, root)
         && !owner_module_names_owner_once_beside_properties(owner, root, &params)
     {
         return None;

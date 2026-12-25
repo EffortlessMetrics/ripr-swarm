@@ -806,6 +806,13 @@ boundary without changing the guards (#4104 E):
   changed condition and a one-line `Promise.reject` arm keep their previous
   reading. `crates/ripr/tests/typescript_inline_guard_throw.rs` compares both
   spellings.
+  The braced reading keeps `exposed` only when a related test's exact error
+  assertion calls the owner, and nothing else, with literals that provably make
+  every needed condition hold and take no earlier exit. A receiver call, a
+  variable argument, a condition that calls a function and a defaulted
+  parameter the condition needs are not read; the line then keeps its previous
+  reading. A comment naming the owner does not count as a second use in the
+  guard-entry rule, for either spelling.
 - **Unreadable changed `if` withholds** (#10776): the dead-expectation check
   folds the two branch returns of the changed `if` and withholds a boundary
   witness whose numeric expectation equals neither. When the changed line is a

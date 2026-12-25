@@ -26,6 +26,16 @@ fn findings(
     new: &str,
     assertion: &str,
 ) -> Result<Vec<Value>, Box<dyn Error>> {
+    findings_importing("guard", template, old, new, assertion)
+}
+
+fn findings_importing(
+    imported: &str,
+    template: &str,
+    old: &str,
+    new: &str,
+    assertion: &str,
+) -> Result<Vec<Value>, Box<dyn Error>> {
     let workspace = tempfile::tempdir()?;
     let root = workspace.path();
     fs::create_dir(root.join("src"))?;
@@ -40,7 +50,7 @@ fn findings(
     fs::write(
         root.join("src/m.test.ts"),
         format!(
-            "import {{ test, expect }} from 'vitest';\nimport * as assert from 'node:assert/strict';\nimport {{ guard }} from './m';\ntest('t', () => {{ {assertion} }});\n"
+            "import {{ test, expect }} from 'vitest';\nimport * as assert from 'node:assert/strict';\nimport {{ {imported} }} from './m';\ntest('t', () => {{ {assertion} }});\n"
         ),
     )?;
     let count = after.lines().count();
@@ -253,5 +263,74 @@ fn inline_guarded_throw_keeps_unread_shapes_as_before() -> Result<(), Box<dyn Er
         r#"expect(() => guard("constructor")).toThrow("x");"#,
     )?;
     assert_ne!(row["classification"], "exposed");
+    Ok(())
+}
+
+#[test]
+fn inline_guarded_throw_reads_exposed_only_with_a_proven_entry() -> Result<(), Box<dyn Error>> {
+    let exit = "export function guard(id: string): string {\n  if (id === \"q\") return \"q\";\n  @G\n  return id;\n}\n";
+    for template in [FUNCTION, exit] {
+        let row = single(
+            template,
+            &inline(CONDITION, OLD),
+            &inline(CONDITION, NEW),
+            PIN,
+        )?;
+        assert_eq!(row["classification"], "exposed", "{template}");
+    }
+    // The braced rule cannot disprove these entries; the one-line form also
+    // needs to prove them.
+    for assertion in [
+        r#"assert.throws(() => guard(guard("constructor")), { message: "no" });"#,
+        r#"assert.throws(() => { guard("a"); throw new Error("no"); }, { message: "no" });"#,
+        r#"const v = "constructor"; assert.throws(() => guard(v), { message: "no" });"#,
+    ] {
+        let row = single(
+            FUNCTION,
+            &inline(CONDITION, OLD),
+            &inline(CONDITION, NEW),
+            assertion,
+        )?;
+        assert_ne!(row["classification"], "exposed", "{assertion}");
+    }
+    // A condition that cannot be evaluated, and a method reached through a
+    // receiver.
+    let call = r#"id.startsWith("zz")"#;
+    let row = single(FUNCTION, &inline(call, OLD), &inline(call, NEW), PIN)?;
+    assert_ne!(row["classification"], "exposed");
+    let method =
+        "export class Gate {\n  run(id: string): string {\n    @G\n    return id;\n  }\n}\n";
+    for input in ["x", "constructor"] {
+        let assertion =
+            format!("assert.throws(() => new Gate().run(\"{input}\"), {{ message: \"no\" }});");
+        let rows = findings_importing(
+            "Gate",
+            method,
+            &inline(CONDITION, OLD),
+            &inline(CONDITION, NEW),
+            &assertion,
+        )?;
+        assert_eq!(rows.len(), 1, "{input}");
+        for row in rows {
+            assert_ne!(row["classification"], "exposed", "{input}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_comment_naming_the_owner_does_not_hide_an_unentered_guard() -> Result<(), Box<dyn Error>> {
+    let template = "// guard rejects the reserved id.\nexport function guard(id: string): string {\n  // guard it\n  @G\n  return id;\n}\n";
+    let [one, block] = both(
+        template,
+        CONDITION,
+        (OLD, NEW),
+        r#"assert.throws(() => guard("x"), { message: "no" });"#,
+    )?;
+    assert_eq!(one.0, "reachable_unrevealed");
+    assert_eq!(block.0, "reachable_unrevealed");
+    let [one, block] = both(template, CONDITION, (OLD, NEW), PIN)?;
+    assert_eq!(one.0, "exposed");
+    assert_eq!(block.0, "exposed");
     Ok(())
 }
