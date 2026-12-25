@@ -23,14 +23,6 @@ mod generated_rust_corpus;
 mod generator_header;
 // Raw `go list` record decoding. Crate-internal: no command reaches it yet,
 // and it is not part of the published library surface.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        unused_imports,
-        reason = "staged internal contract; #6540 connects the owned go list process producer"
-    )
-)]
 pub(crate) mod go_list;
 pub(crate) use generated_rust_corpus::{
     absent_changed_rust_file_limitations, generated_rust_recovery,

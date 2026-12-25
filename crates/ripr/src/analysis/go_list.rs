@@ -2,6 +2,15 @@
 //! A record can name files in the toolchain or cache. Paths and errors here
 //! are concrete process output and have no repository or semantic authority.
 
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        unused_imports,
+        reason = "staged internal contract; #6540 connects the owned go list process producer"
+    )
+)]
+
 use std::io::{self, Read};
 
 mod records;
