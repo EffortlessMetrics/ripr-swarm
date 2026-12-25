@@ -1481,6 +1481,30 @@ fn check_inner(
             ),
             None => crate::domain::GitCandidateBase::EmptyTree,
         };
+        // #20658: `HEAD` is resolved here, so the subject only ever holds an
+        // object ID. Every other spelling still has to be a full object ID.
+        let resolved_head =
+            if tree == crate::analysis::git_candidate_execution::HEAD_CANDIDATE_SPELLING {
+                let id = crate::analysis::git_candidate_execution::resolve_head_tree(
+                    &input.root,
+                    input.git_timeout,
+                )
+                .map_err(|error| {
+                    super::check_fanout::refuse(
+                        super::check_fanout::refusal_destination(
+                            fanout_custody.as_ref(),
+                            output_dir.as_deref(),
+                        ),
+                        &envelope_input,
+                        effective_format,
+                        error,
+                    )
+                })?;
+                Some(id)
+            } else {
+                None
+            };
+        let tree = resolved_head.as_deref().unwrap_or(tree);
         let candidate = crate::domain::GitObjectId::parse(tree).map_err(|error| {
             super::check_fanout::refuse(
                 super::check_fanout::refusal_destination(
