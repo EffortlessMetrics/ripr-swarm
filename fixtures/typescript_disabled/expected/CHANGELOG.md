@@ -273,3 +273,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_disabled (18)
+
+Reason:
+RIPR-SPEC-0082: preview note says not an all-clear and advisory, without a Rust baseline (#17751)
+
+Command:
+`cargo xtask goldens bless typescript_disabled --reason "..."`
+
+Updated:
+- `expected/human.txt`
