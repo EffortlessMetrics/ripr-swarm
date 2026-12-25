@@ -2534,7 +2534,13 @@ mutant calibrates the rule; ripr reports only the static shape.
     parse-everything-or-refuse: a collection form the adapter cannot
     evaluate (a computed `collect_ignore`, a collection hook, a character
     class, an unparsable or unreadable file, `-o`, `-c` or `--rootdir` in
-    `addopts`) withholds credit for its scope. The detailed report directs the
+    `addopts`) withholds credit for its scope. One hook is read: a plain
+    undecorated `def pytest_collect_file(...)` whose body names no other
+    collection switch is inert (#20293), because pytest calls every
+    implementation of that hook and keeps every collector returned, so it can
+    add items for another file type and cannot stop a test module from being
+    collected. A decorated one (a hook wrapper may replace the combined
+    result), an assigned one or one held by a class still withholds credit. The detailed report directs the
     reader to check collection with `python -m pytest --collect-only -q`.
     With no `python_files` option, the module's own name decides (#20122):
     pytest selects `test_*.py` and `*_test.py`, and unittest also selects a
