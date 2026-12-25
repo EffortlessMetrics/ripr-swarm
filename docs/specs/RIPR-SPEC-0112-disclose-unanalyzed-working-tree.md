@@ -267,7 +267,7 @@ required per the additive field policy in [`docs/OUTPUT_SCHEMA.md`](../OUTPUT_SC
 | Component | Location |
 |---|---|
 | `CheckOutput::unanalyzed_working_tree` field | `crates/ripr/src/app.rs` |
-| `working_tree_has_tracked_changes` fn | `crates/ripr/src/analysis/diff/load.rs` |
+| `probe_working_tree_tracked_changes_within` and `working_tree_has_tracked_changes_within` fns (caller git deadline, #20785) | `crates/ripr/src/analysis/diff/load.rs` |
 | SPEC-0112 disclosure block | `crates/ripr/src/cli/commands/check.rs` |
 | Human rendering | `crates/ripr/src/output/human.rs` |
 | Agent rendering | `crates/ripr/src/output/human/agent.rs` |

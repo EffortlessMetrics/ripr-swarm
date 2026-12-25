@@ -3047,8 +3047,20 @@ pub(crate) fn load_ci_packet_diff_bytes(root: &Path, range: &str) -> Result<Vec<
 ///
 /// RIPR-SPEC-0112: used to disclose when `--base` analyzed committed history
 /// while uncommitted working-tree changes were silently excluded.
-pub fn working_tree_has_tracked_changes(root: &Path) -> bool {
-    match working_tree_probe(root) {
+#[cfg(test)]
+pub(crate) fn working_tree_has_tracked_changes(root: &Path) -> bool {
+    working_tree_has_tracked_changes_within(root, Some(WORKING_TREE_PROBE_DEADLINE))
+}
+
+/// [`working_tree_has_tracked_changes`] under the caller's git deadline
+/// (`None` disables it), so a command that honors `RIPR_GIT_TIMEOUT`
+/// (`doctor`, `explain`) bounds the probe by it rather than by the fixed
+/// one-minute default (#20785).
+pub(crate) fn working_tree_has_tracked_changes_within(
+    root: &Path,
+    deadline: Option<Duration>,
+) -> bool {
+    match working_tree_probe_within(root, deadline) {
         WorkingTreeProbe::Dirty => true,
         WorkingTreeProbe::Clean => false,
         // Fail-closed on disclosure (unchanged): a probe error never
@@ -3343,8 +3355,9 @@ enum WorkingTreeProbe {
 /// bounded git consumers. It applies to [`working_tree_has_tracked_changes`],
 /// which carries no caller-supplied `git_timeout`; callers that hold one
 /// (pilot) pass it to [`probe_working_tree_tracked_changes_within`].
-const WORKING_TREE_PROBE_DEADLINE: Duration = Duration::from_mins(1);
+pub(crate) const WORKING_TREE_PROBE_DEADLINE: Duration = Duration::from_mins(1);
 
+#[cfg(test)]
 fn working_tree_probe(root: &Path) -> WorkingTreeProbe {
     working_tree_probe_within(root, Some(WORKING_TREE_PROBE_DEADLINE))
 }

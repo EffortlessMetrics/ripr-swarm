@@ -146,9 +146,9 @@ pub(crate) use diff::{
     no_merge_base_diagnosis, origin_lacks_head_pointer, parse_unified_diff, probe_head_ref_state,
     probe_working_tree_tracked_changes_within, resolve_base_commit, resolve_effective_base,
     resolve_effective_base_core, ripr_artifact_roots, untrack_artifacts_command,
-    working_tree_has_tracked_changes, working_tree_has_uncommitted_changes,
-    worktree_tracked_content_matches_commit,
+    working_tree_has_uncommitted_changes, worktree_tracked_content_matches_commit,
 };
+pub(crate) use diff::{WORKING_TREE_PROBE_DEADLINE, working_tree_has_tracked_changes_within};
 /// Shared RIPR-SPEC-0084 default-base authority and pinned analysis-range
 /// diff assembly (#4003): the one named owner for badge input base/diff,
 /// consumed by the analysis route and the xtask badge route alike. Neither

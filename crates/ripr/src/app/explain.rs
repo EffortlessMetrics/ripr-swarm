@@ -407,7 +407,10 @@ pub(crate) fn no_finding_matched_fresh_run(
         if !worktree
             && committed_history
             && selector.contains(':')
-            && crate::analysis::working_tree_has_tracked_changes(root)
+            && crate::analysis::working_tree_has_tracked_changes_within(
+                root,
+                crate::app::working_tree_probe_deadline(std::env::var("RIPR_GIT_TIMEOUT")),
+            )
         {
             message.push_str(&format!(
                 ". Uncommitted tracked edits exist in this repository and are not analyzed without `--worktree`; if the finding came from uncommitted edits, retry `{retry_command}` (or list worktree finding ids with `{worktree_list_command}`)"

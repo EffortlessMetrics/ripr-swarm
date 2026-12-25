@@ -1244,7 +1244,10 @@ Point RIPR_CACHE_DIR at a writable directory.",
             ));
         } else {
             let first = output::doctor::DoctorFirstCommand::resolve_for_report(report, || {
-                analysis::working_tree_has_tracked_changes(root)
+                analysis::working_tree_has_tracked_changes_within(
+                    root,
+                    crate::app::working_tree_probe_deadline(std::env::var("RIPR_GIT_TIMEOUT")),
+                )
             });
             // A present packet is the user's next artifact, but Recovery /
             // Proof / Refresh-scope stay behind `-v` so the default screen
@@ -1472,7 +1475,10 @@ fn doctor_start_here_lines(
     // changes, and a git binary that cannot run still wins over the
     // repository state (#4735).
     let first = output::doctor::DoctorFirstCommand::resolve_for_report(report, || {
-        analysis::working_tree_has_tracked_changes(root)
+        analysis::working_tree_has_tracked_changes_within(
+            root,
+            crate::app::working_tree_probe_deadline(std::env::var("RIPR_GIT_TIMEOUT")),
+        )
     });
     let recommendation = first.command_line_for_root(root);
     // The safe next action follows the packet's freshness, because `first-pr`

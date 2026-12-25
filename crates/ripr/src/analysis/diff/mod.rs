@@ -33,6 +33,7 @@ pub(crate) use load::{
     resolve_analyzed_revisions, working_tree_has_uncommitted_changes,
     worktree_tracked_content_matches_commit,
 };
+pub(crate) use load::{WORKING_TREE_PROBE_DEADLINE, working_tree_has_tracked_changes_within};
 pub(crate) use load::{
     another_base_candidate, base_is_checked_out_head, base_is_checked_out_head_with_parent,
     is_shallow_repository, load_diff_core, load_diff_range_with_deadline_and_git_stdout_limit_core,
@@ -42,7 +43,7 @@ pub(crate) use load::{
 pub use load::{
     load_diff, load_diff_range, load_pr_evidence_diff_range, load_worktree_diff,
     probe_working_tree_tracked_changes_within, resolve_base_commit, resolve_default_base_commit,
-    resolve_effective_base, working_tree_has_tracked_changes,
+    resolve_effective_base,
 };
 pub(crate) use parse::parse_unified_diff_with_metadata;
 
