@@ -1,0 +1,13 @@
+# RIPR-SPEC-0028: a changed comparison operator that every test input answers alike (#20411).
+[[extend]]
+id = "RIPR-SPEC-0028"
+code = ["crates/ripr/src/analysis/language/python/boundary/predicate_edit/same_order.rs"]
+tests = [
+  "crates/ripr/src/analysis/language/python/boundary/predicate_edit/same_order/tests.rs::inputs_that_give_both_operators_the_same_answer_earn_no_credit",
+  "crates/ripr/src/analysis/language/python/boundary/predicate_edit/same_order/tests.rs::an_input_that_tells_the_operators_apart_keeps_its_reading",
+  "crates/ripr/src/analysis/language/python/boundary/predicate_edit/same_order/tests.rs::only_a_changed_operator_between_equal_operands_is_read",
+]
+fixtures = [
+  "fixtures/python_order_operator_same_answer",
+  "fixtures/python_order_operator_told_apart_control",
+]
