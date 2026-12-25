@@ -1098,7 +1098,10 @@ matching boundary-observed Next step, the missing boundary-value item is
 replaced by a sentence saying a related test already reaches the changed
 boundary input but ripr grades its assertion as a weak check (true for a loose
 check and for an exact comparison written in a form ripr grades relational); a pairing, refused or unverified-observation
-limitation keeps the generic wording, #10622), and sends the reader
+limitation keeps the generic wording, #10622; that Next step is emitted only
+when one related test both supplied an observed boundary value and holds a
+weak oracle, so a boundary input and a weak check that sit in different tests
+keep the generic wording, #10671), and sends the reader
 to the Next step above and the `ripr check` rerun, carrying the refusal kind
 and missing list as typed fields rather than parsing the reason text (the
 shared `repair route not ready` label that `ripr repair`, `ripr continue` and
