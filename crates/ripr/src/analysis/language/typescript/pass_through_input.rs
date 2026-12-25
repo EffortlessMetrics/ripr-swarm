@@ -6,14 +6,11 @@
 //! instance established to inherit the changed member. Everything else is
 //! judged from the node, never from a lexical prefix. A small immutable-value
 //! environment covers the usual test shapes: direct constants, loops over a
-//! literal array, and `forEach` callbacks. Unresolved inputs stay creditable
-//! only when the test file has no visible way to make an overriding object.
+//! literal array, and `forEach` callbacks. An opaque call or unresolved value
+//! can yield any object, so it does not receive pass-through credit.
 
 use super::parse::parse_on_worker;
-use super::{
-    TypeScriptOwner, TypeScriptTest, bounded_read, read_source_text, source_type_for,
-    ts_mask_literals_and_comments,
-};
+use super::{TypeScriptOwner, TypeScriptTest, bounded_read, read_source_text, source_type_for};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     Argument, ArrayExpression, BindingPattern, Expression, ForStatementLeft, Statement,
@@ -23,7 +20,7 @@ use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType};
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 
 /// How an input expression relates to the factory's pass-through guard.
@@ -32,7 +29,7 @@ enum InputSafety {
     /// Either the guard rejects it, or the passed instance is established not
     /// to override the owner's member.
     Safe,
-    /// The value is unresolved. The file-capability rule decides it.
+    /// The value is unresolved, so the fail-closed caller refuses it.
     Unknown,
     /// The value can be an overriding instance.
     Unsafe,
@@ -64,17 +61,37 @@ struct Candidate {
     initializer: InputInitializer,
 }
 
-/// Immutable input facts visible in one test file, plus the object writes
+/// Immutable input facts visible in one scan scope, plus the object writes
 /// that can make a resolved constant override the owner's member.
 #[derive(Clone, Debug, Default)]
-struct InputEnvironment {
+pub(super) struct EnvironmentLayer {
     initializers: HashMap<String, InputInitializer>,
-    mutation_intrinsics: bool,
     member_writes: HashMap<String, HashSet<Option<String>>>,
     intrinsic_mutations: HashSet<String>,
+    identity_aliases: HashMap<String, HashSet<String>>,
+}
+
+/// One test's input facts: the expensive file-level scan shared for the run,
+/// plus the small serialized body scan owned by this test. The layers stay
+/// separate so a file with many tests is neither reparsed nor copied per test.
+struct InputEnvironment {
+    file: Option<Rc<EnvironmentLayer>>,
+    body: EnvironmentLayer,
 }
 
 impl InputEnvironment {
+    fn any_layer(&self, mut predicate: impl FnMut(&EnvironmentLayer) -> bool) -> bool {
+        predicate(&self.body) || self.file.as_deref().is_some_and(predicate)
+    }
+
+    fn initializer(&self, name: &str) -> Option<&InputInitializer> {
+        self.body.initializers.get(name).or_else(|| {
+            self.file
+                .as_deref()
+                .and_then(|layer| layer.initializers.get(name))
+        })
+    }
+
     fn writes_can_override(writes: &HashSet<Option<String>>, member_name: &str) -> bool {
         writes.iter().any(|write| {
             write
@@ -83,34 +100,48 @@ impl InputEnvironment {
         })
     }
 
+    fn bindings_may_alias(&self, left: &str, right: &str) -> bool {
+        if left == right {
+            return true;
+        }
+        let mut seen = HashSet::from([left.to_string()]);
+        let mut frontier = vec![left.to_string()];
+        while let Some(current) = frontier.pop() {
+            for targets in [
+                Some(&self.body.identity_aliases),
+                self.file.as_deref().map(|layer| &layer.identity_aliases),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let Some(targets) = targets.get(&current) else {
+                    continue;
+                };
+                for target in targets {
+                    if target == right {
+                        return true;
+                    }
+                    if seen.insert(target.clone()) {
+                        frontier.push(target.clone());
+                    }
+                }
+            }
+        }
+        false
+    }
+
     fn binding_mutation_can_override(&self, name: &str, member_name: &str) -> bool {
-        self.intrinsic_mutations.contains(name)
-            || self
-                .member_writes
-                .get(name)
-                .is_some_and(|writes| Self::writes_can_override(writes, member_name))
+        self.any_layer(|layer| {
+            layer
+                .intrinsic_mutations
+                .iter()
+                .any(|root| self.bindings_may_alias(name, root))
+                || layer.member_writes.iter().any(|(root, writes)| {
+                    self.bindings_may_alias(name, root)
+                        && Self::writes_can_override(writes, member_name)
+                })
+        })
     }
-
-    fn mutation_can_override(&self, member_name: &str) -> bool {
-        !self.intrinsic_mutations.is_empty()
-            || self
-                .member_writes
-                .values()
-                .any(|writes| Self::writes_can_override(writes, member_name))
-    }
-}
-
-struct CachedEnvironment {
-    root: Option<PathBuf>,
-    file: PathBuf,
-    file_source: Option<String>,
-    body: String,
-    environment: Rc<InputEnvironment>,
-}
-
-thread_local! {
-    static ENVIRONMENTS: std::cell::RefCell<HashMap<u64, CachedEnvironment>> =
-        std::cell::RefCell::new(HashMap::new());
 }
 
 #[derive(Clone, Copy)]
@@ -129,13 +160,10 @@ pub(super) fn input_is_safe(
     owner: &TypeScriptOwner,
     workspace_root: Option<&Path>,
     safe_constructors: &[String],
-    constructor_names: &[String],
     factories: &[(String, Option<usize>)],
     argument: &str,
 ) -> bool {
     let environment = input_environment(test, workspace_root);
-    let can_override =
-        file_can_make_overriding_object(test, owner, constructor_names, factories, &environment);
     let allocator = Allocator::default();
     let Ok(expression) =
         Parser::new(&allocator, argument.trim(), SourceType::ts()).parse_expression()
@@ -148,82 +176,43 @@ pub(super) fn input_is_safe(
         safe_constructors,
         factories,
     };
+    // An opaque call, unresolved identifier or otherwise unknown expression
+    // can yield any object. The file-local presence or absence of subclass
+    // syntax does not bound that value, so only a resolved safe input keeps
+    // credit.
     match expression_safety(&expression, context, 0) {
         InputSafety::Safe => true,
-        InputSafety::Unknown => !can_override,
-        InputSafety::Unsafe => false,
+        InputSafety::Unknown | InputSafety::Unsafe => false,
     }
 }
 
-fn input_environment(test: &TypeScriptTest, workspace_root: Option<&Path>) -> Rc<InputEnvironment> {
-    let file_source = workspace_root
-        .and_then(|root| {
-            crate::analysis::committed_source::read_source_bytes(root, &test.file)
-                .ok()
-                .flatten()
-        })
-        .and_then(super::decode_source_bytes)
-        .map(bounded_read::normalize_crlf)
-        .or_else(|| read_source_text(&test.file));
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (workspace_root, &test.file, &file_source, &test.body_text).hash(&mut hasher);
-    let key = hasher.finish();
-    if let Some(environment) = ENVIRONMENTS.with(|cache| {
-        let cache = cache.borrow();
-        let cached = cache.get(&key)?;
-        (cached.root.as_deref() == workspace_root
-            && cached.file == test.file
-            && cached.file_source == file_source
-            && cached.body == test.body_text)
-            .then(|| cached.environment.clone())
-    }) {
-        return environment;
-    }
-    let mut environment = file_source
-        .as_deref()
-        .and_then(|source| scan_file_environment(&test.file, source))
-        .unwrap_or_default();
-    if let Some(body) = scan_body_environment(&test.file, &test.body_text) {
-        merge_environment(&mut environment, body);
-    } else {
-        // A body that does not parse cannot establish any input facts. Keep
-        // only the file-level facts and let unknown inputs use the capability
-        // rule; this can only withhold credit through resolution failure.
-    }
-    let environment = Rc::new(environment);
-    if test.body_text.len() <= 256 * 1024 {
-        ENVIRONMENTS.with(|cache| {
-            let mut cache = cache.borrow_mut();
-            if cache.len() >= 16 {
-                cache.clear();
-            }
-            cache.insert(
-                key,
-                CachedEnvironment {
-                    root: workspace_root.map(Path::to_path_buf),
-                    file: test.file.clone(),
-                    file_source,
-                    body: test.body_text.clone(),
-                    environment: environment.clone(),
-                },
-            );
-        });
-    }
-    environment
+fn input_environment(test: &TypeScriptTest, workspace_root: Option<&Path>) -> InputEnvironment {
+    // The file scan includes every byte of the test file, so it is memoized
+    // for the analysis run. The body scan is intentionally per test: it is the
+    // part whose answer differs between registrations in that file.
+    let file = super::related_tests::memoized_pass_through_file_environment(
+        workspace_root,
+        &test.file,
+        || {
+            let source = workspace_root
+                .and_then(|root| {
+                    crate::analysis::committed_source::read_source_bytes(root, &test.file)
+                        .ok()
+                        .flatten()
+                })
+                .and_then(super::decode_source_bytes)
+                .map(bounded_read::normalize_crlf)
+                .or_else(|| read_source_text(&test.file));
+            source
+                .as_deref()
+                .and_then(|source| scan_file_environment(&test.file, source))
+        },
+    );
+    let body = scan_body_environment(&test.file, &test.body_text).unwrap_or_default();
+    InputEnvironment { file, body }
 }
 
-fn merge_environment(into: &mut InputEnvironment, from: InputEnvironment) {
-    // A test-body binding shadows a file-level binding of the same name.
-    into.initializers.extend(from.initializers);
-    into.mutation_intrinsics |= from.mutation_intrinsics;
-    for (name, writes) in from.member_writes {
-        into.member_writes.entry(name).or_default().extend(writes);
-    }
-    into.intrinsic_mutations.extend(from.intrinsic_mutations);
-}
-
-fn scan_file_environment(file: &Path, source: &str) -> Option<InputEnvironment> {
+fn scan_file_environment(file: &Path, source: &str) -> Option<EnvironmentLayer> {
     let source_owned = source.to_string();
     parse_on_worker(file, source, move |file, source, allocator| {
         let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
@@ -242,7 +231,7 @@ fn scan_file_environment(file: &Path, source: &str) -> Option<InputEnvironment> 
     .flatten()
 }
 
-fn scan_body_environment(file: &Path, source: &str) -> Option<InputEnvironment> {
+fn scan_body_environment(file: &Path, source: &str) -> Option<EnvironmentLayer> {
     let source_owned = source.to_string();
     parse_on_worker(file, source, move |file, source, allocator| {
         let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
@@ -414,29 +403,61 @@ struct BindingScan {
     writes: HashSet<String>,
     member_writes: HashMap<String, HashSet<Option<String>>>,
     intrinsic_mutations: HashSet<String>,
+    potential_intrinsic_mutations: Vec<(String, String)>,
+    identity_aliases: HashMap<String, HashSet<String>>,
+    binding_expression_spans: HashMap<String, Vec<(u32, u32)>>,
 }
 
 impl BindingScan {
-    fn finish(self, source: String, candidates: Vec<Candidate>) -> InputEnvironment {
-        let mutation_intrinsics = mutation_intrinsics_in(&source);
+    fn finish(self, source: String, candidates: Vec<Candidate>) -> EnvironmentLayer {
+        let BindingScan {
+            bindings,
+            writes,
+            member_writes,
+            intrinsic_mutations,
+            potential_intrinsic_mutations,
+            identity_aliases,
+            binding_expression_spans,
+        } = self;
         let mut initializers = HashMap::new();
         for candidate in candidates {
-            if self.bindings.get(&candidate.name).copied() == Some(1)
-                && !self.writes.contains(&candidate.name)
+            if bindings.get(&candidate.name).copied() == Some(1)
+                && !writes.contains(&candidate.name)
             {
                 initializers.insert(candidate.name, candidate.initializer);
             }
         }
-        InputEnvironment {
+        let binding_expressions: HashMap<String, Vec<String>> = binding_expression_spans
+            .into_iter()
+            .map(|(name, spans)| {
+                (
+                    name,
+                    spans
+                        .into_iter()
+                        .map(|(start, end)| {
+                            source
+                                .get(start as usize..end as usize)
+                                .unwrap_or_default()
+                                .to_string()
+                        })
+                        .collect(),
+                )
+            })
+            .collect();
+        let mut intrinsic_mutations = intrinsic_mutations;
+        for (callee, root) in potential_intrinsic_mutations {
+            if binding_can_be_mutation_intrinsic(&binding_expressions, &callee, 0) {
+                intrinsic_mutations.insert(root);
+            }
+        }
+        EnvironmentLayer {
             initializers,
-            mutation_intrinsics,
-            member_writes: self.member_writes,
-            intrinsic_mutations: self.intrinsic_mutations,
+            member_writes,
+            intrinsic_mutations,
+            identity_aliases,
         }
     }
-}
 
-impl BindingScan {
     fn record_member_write(&mut self, object: &Expression<'_>, key: Option<String>) {
         if let Some(root) = super::owners::member_root_name(object) {
             self.member_writes
@@ -449,6 +470,28 @@ impl BindingScan {
     fn record_unknown_member_write(&mut self, expression: &Expression<'_>) {
         self.record_member_write(expression, None);
     }
+
+    /// Remember every value a binding may hold. Stable constant resolution is
+    /// deliberately narrower; these broad facts exist so a mutation through a
+    /// local alias cannot escape the object-identity check merely because the
+    /// alias is mutable or assigned after its declaration.
+    fn record_binding_expression(&mut self, name: &str, expression: &Expression<'_>) {
+        let span = expression.span();
+        self.binding_expression_spans
+            .entry(name.to_string())
+            .or_default()
+            .push((span.start, span.end));
+        if let Expression::Identifier(target) = transparent_expression(expression) {
+            self.identity_aliases
+                .entry(name.to_string())
+                .or_default()
+                .insert(target.name.to_string());
+            self.identity_aliases
+                .entry(target.name.to_string())
+                .or_default()
+                .insert(name.to_string());
+        }
+    }
 }
 
 impl<'a> Visit<'a> for BindingScan {
@@ -459,26 +502,39 @@ impl<'a> Visit<'a> for BindingScan {
             .or_insert(0) += 1;
     }
 
+    fn visit_variable_declarator(&mut self, declarator: &oxc_ast::ast::VariableDeclarator<'a>) {
+        if let BindingPattern::BindingIdentifier(identifier) = &declarator.id
+            && let Some(init) = &declarator.init
+        {
+            self.record_binding_expression(identifier.name.as_str(), init);
+        }
+        walk::walk_variable_declarator(self, declarator);
+    }
+
+    fn visit_assignment_expression(&mut self, assignment: &oxc_ast::ast::AssignmentExpression<'a>) {
+        if assignment.operator == oxc_ast::ast::AssignmentOperator::Assign
+            && let oxc_ast::ast::AssignmentTarget::AssignmentTargetIdentifier(identifier) =
+                &assignment.left
+        {
+            self.record_binding_expression(identifier.name.as_str(), &assignment.right);
+        }
+        walk::walk_assignment_expression(self, assignment);
+    }
+
     fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
         let callee = call.callee.get_inner_expression();
-        if [
-            ("Object", "assign"),
-            ("Object", "defineProperty"),
-            ("Object", "defineProperties"),
-            ("Object", "setPrototypeOf"),
-            ("Reflect", "set"),
-            ("Reflect", "defineProperty"),
-            ("Reflect", "setPrototypeOf"),
-        ]
-        .iter()
-        .any(|(object, method)| callee.is_specific_member_access(object, method))
-            && let Some(target) = call
-                .arguments
-                .first()
-                .and_then(|argument| argument.as_expression())
+        if let Some(target) = call
+            .arguments
+            .first()
+            .and_then(|argument| argument.as_expression())
             && let Some(root) = super::owners::member_root_name(target)
         {
-            self.intrinsic_mutations.insert(root.to_string());
+            if is_mutation_intrinsic_expression(callee) {
+                self.intrinsic_mutations.insert(root.to_string());
+            } else if let Expression::Identifier(identifier) = callee {
+                self.potential_intrinsic_mutations
+                    .push((identifier.name.to_string(), root.to_string()));
+            }
         }
         walk::walk_call_expression(self, call);
     }
@@ -532,21 +588,54 @@ impl<'a> Visit<'a> for BindingScan {
     }
 }
 
-fn mutation_intrinsics_in(source: &str) -> bool {
-    let masked = ts_mask_literals_and_comments(source);
-    [
-        "Object.create",
-        "Object.assign",
-        "Object.defineProperty",
-        "Object.defineProperties",
-        "Object.setPrototypeOf",
-        "Reflect.set",
-        "Reflect.defineProperty",
-        "Reflect.setPrototypeOf",
-        "__proto__",
-    ]
-    .iter()
-    .any(|intrinsic| masked.contains(intrinsic))
+const MUTATION_INTRINSICS: [(&str, &str); 7] = [
+    ("Object", "assign"),
+    ("Object", "defineProperty"),
+    ("Object", "defineProperties"),
+    ("Object", "setPrototypeOf"),
+    ("Reflect", "set"),
+    ("Reflect", "defineProperty"),
+    ("Reflect", "setPrototypeOf"),
+];
+
+fn is_mutation_intrinsic_expression(expression: &Expression<'_>) -> bool {
+    MUTATION_INTRINSICS
+        .iter()
+        .any(|(object, method)| expression.is_specific_member_access(object, method))
+}
+
+/// Whether any value ever assigned to `name` can be one of the object-mutation
+/// intrinsics. Assignments are treated may-alias rather than ordered: a
+/// mutation call through the binding then fails closed even when a later
+/// reassignment could hold another function.
+fn binding_can_be_mutation_intrinsic(
+    binding_expressions: &HashMap<String, Vec<String>>,
+    name: &str,
+    depth: usize,
+) -> bool {
+    if depth >= 8 {
+        return true;
+    }
+    let Some(expressions) = binding_expressions.get(name) else {
+        return false;
+    };
+    expressions.iter().any(|text| {
+        let allocator = Allocator::default();
+        let Ok(expression) =
+            Parser::new(&allocator, text.trim(), SourceType::ts()).parse_expression()
+        else {
+            return false;
+        };
+        match transparent_expression(&expression) {
+            expression if is_mutation_intrinsic_expression(expression) => true,
+            Expression::Identifier(identifier) => binding_can_be_mutation_intrinsic(
+                binding_expressions,
+                identifier.name.as_str(),
+                depth + 1,
+            ),
+            _ => false,
+        }
+    })
 }
 
 fn expression_safety(
@@ -635,7 +724,7 @@ fn initializer_safety(name: &str, context: InputContext<'_>, depth: usize) -> In
     {
         return InputSafety::Unsafe;
     }
-    let Some(initializer) = context.environment.initializers.get(name) else {
+    let Some(initializer) = context.environment.initializer(name) else {
         return InputSafety::Unknown;
     };
     if depth >= 8 {
@@ -752,92 +841,4 @@ fn span_text(source: &str, span: oxc_span::Span) -> String {
         .get(span.start as usize..span.end as usize)
         .unwrap_or_default()
         .to_string()
-}
-
-/// `true` when the test file shows a way to make an overriding object: an
-/// owner subclass spelling, a reflective/prototype mutation intrinsic, or an
-/// imported class-like binding the subclass proof did not establish as safe.
-fn file_can_make_overriding_object(
-    test: &TypeScriptTest,
-    owner: &TypeScriptOwner,
-    constructor_names: &[String],
-    factories: &[(String, Option<usize>)],
-    environment: &InputEnvironment,
-) -> bool {
-    if environment.mutation_intrinsics || environment.mutation_can_override(owner.name.as_str()) {
-        return true;
-    }
-    if test.scope_bindings.iter().any(|binding| {
-        binding
-            .class_heritage
-            .as_ref()
-            .is_some_and(|fact| class_chain_reaches_owner(test, constructor_names, &fact.name, 4))
-    }) {
-        return true;
-    }
-    let masked = ts_mask_literals_and_comments(&test.body_text);
-    if constructor_names.iter().any(|constructor| {
-        text_extends_constructor(&masked, constructor)
-            || constructor.rsplit('.').next().is_some_and(|short| {
-                short != constructor && text_extends_constructor(&masked, short)
-            })
-    }) {
-        return true;
-    }
-    test.imports_in_file.iter().any(|import| {
-        import.local.chars().next().is_some_and(char::is_uppercase)
-            && !constructor_names.iter().any(|name| name == &import.local)
-            && !factories
-                .iter()
-                .any(|(spelling, _)| spelling == &import.local)
-            && !test
-                .type_only_import_locals
-                .iter()
-                .any(|name| name == &import.local)
-    })
-}
-
-fn class_chain_reaches_owner(
-    test: &TypeScriptTest,
-    constructor_names: &[String],
-    class_name: &str,
-    depth: usize,
-) -> bool {
-    if depth == 0 {
-        return false;
-    }
-    let Some(fact) = test
-        .scope_bindings
-        .iter()
-        .find(|binding| binding.name == class_name)
-        .and_then(|binding| binding.class_heritage.as_ref())
-    else {
-        return false;
-    };
-    constructor_names.iter().any(|name| name == &fact.base)
-        || class_chain_reaches_owner(test, constructor_names, &fact.base, depth - 1)
-}
-
-fn text_extends_constructor(masked: &str, constructor: &str) -> bool {
-    if constructor.is_empty() || !constructor.chars().all(is_safe_javascript_identifier_char) {
-        return false;
-    }
-    masked.match_indices("extends").any(|(at, word)| {
-        let before_ok = masked[..at]
-            .chars()
-            .next_back()
-            .is_none_or(|ch| !is_safe_javascript_identifier_char(ch));
-        let rest = masked[at + word.len()..].trim_start();
-        before_ok
-            && rest.strip_prefix(constructor).is_some_and(|after| {
-                after
-                    .chars()
-                    .next()
-                    .is_none_or(|ch| !is_safe_javascript_identifier_char(ch))
-            })
-    })
-}
-
-fn is_safe_javascript_identifier_char(ch: char) -> bool {
-    ch.is_alphanumeric() || ch == '_' || ch == '$'
 }

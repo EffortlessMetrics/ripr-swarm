@@ -4496,17 +4496,18 @@ the masker.
     constant, a loop over a literal array, and a nested owner factory call are
     resolved the same way. A resolved constant whose object is written at the
     asserted member or `__proto__`, through a computed member, or through a
-    reflective/object mutation intrinsic is not an immutable control and
-    refuses. A top-level test-file `extends` chain is followed
+    reflective/object mutation intrinsic, whether the write names the constant
+    or an identity alias, is not an immutable control and refuses. A top-level
+    test-file `extends` chain is followed
     under the same member and opacity rules as a source-file subclass, so
     `class Quiet extends Colord {}` keeps credit while `class Loud extends
     Colord { isBig() { ... } }` refuses. A logical or conditional branch that
     can yield an overriding or unresolved object refuses; `Object.create`,
     `Object.assign`, `Object.setPrototypeOf`, a chained construction and a
     spread that makes the pass-through position uncertain refuse. An
-    unresolved value keeps credit only when the test file has no visible way
-    to make an overriding object: no owner-extending or unresolved imported
-    class and no prototype/member mutation intrinsic. One safe factory call
+    unresolved value, opaque helper call, or unresolved import refuses: the
+    test file's visible syntax does not bound the object such a value may be.
+    One safe factory call
     in the test does not credit an assertion whose own factory receiver is
     overriding. The direct input (`colord(10)`) and exact fresh-instance
     controls keep their reading.

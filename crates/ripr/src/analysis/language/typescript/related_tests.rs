@@ -5381,7 +5381,6 @@ fn factory_built_method_call(
     let factory_inputs = pass_through_factory_inputs(&callees);
     let input_facts = PassThroughInputFacts {
         safe_constructors: &safe_constructors,
-        constructor_names: &constructor_names,
         factories: &factory_inputs,
     };
     // A safe factory call elsewhere in the test does not make an overriding
@@ -5469,7 +5468,6 @@ fn factory_receivers_for_callees(
     let factory_inputs = pass_through_factory_inputs(callees);
     let input_facts = PassThroughInputFacts {
         safe_constructors: &safe_constructors,
-        constructor_names: &constructor_names,
         factories: &factory_inputs,
     };
     factory_receiver_names(body, callees, |factory, args| {
@@ -5698,7 +5696,6 @@ fn pass_through_factory_inputs(callees: &[FactoryCallee]) -> Vec<(String, Option
 #[derive(Clone, Copy)]
 struct PassThroughInputFacts<'a> {
     safe_constructors: &'a [String],
-    constructor_names: &'a [String],
     factories: &'a [(String, Option<usize>)],
 }
 
@@ -5733,7 +5730,6 @@ fn pass_through_arguments_are_safe(
         owner,
         workspace_root,
         input_facts.safe_constructors,
-        input_facts.constructor_names,
         input_facts.factories,
         argument,
     )
@@ -9985,6 +9981,12 @@ struct RunResolverCache {
     /// Resolved import modules (#14364), one table per (alias map, root)
     /// pair the run used, keyed inside by importer path then specifier.
     import_modules: Vec<ImportModuleTable>,
+    /// Pass-through input facts shared by every test in one file for this
+    /// run (#21066): `None` means that file could not be read or parsed.
+    pass_through_file_environments: HashMap<
+        (Option<PathBuf>, PathBuf),
+        Option<std::rc::Rc<super::pass_through_input::EnvironmentLayer>>,
+    >,
 }
 
 /// Import-module answers for one (alias-map digest, workspace root) pair.
@@ -10083,6 +10085,20 @@ fn run_memoized<K: Clone + Eq + std::hash::Hash, V: Clone>(
         }
     });
     value
+}
+
+/// File-level pass-through input facts, memoized for this analysis run
+/// (#21066). The per-test body scan intentionally stays outside this cache.
+pub(super) fn memoized_pass_through_file_environment(
+    workspace_root: Option<&Path>,
+    file: &Path,
+    compute: impl FnOnce() -> Option<super::pass_through_input::EnvironmentLayer>,
+) -> Option<std::rc::Rc<super::pass_through_input::EnvironmentLayer>> {
+    run_memoized(
+        &(workspace_root.map(Path::to_path_buf), file.to_path_buf()),
+        |cache| &mut cache.pass_through_file_environments,
+        || compute().map(std::rc::Rc::new),
+    )
 }
 
 /// Names with exactly one binding anywhere in a parsed test file. Counting

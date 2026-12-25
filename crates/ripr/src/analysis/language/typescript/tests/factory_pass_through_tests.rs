@@ -203,6 +203,15 @@ fn a_parameter_that_binds_or_reads_the_class_name_records_no_entry() -> Result<(
 
 /// The class and relation the changed `isBig` boundary reads, end to end.
 fn finding(label: &str, owner_source: &str, test_source: &str) -> Result<Finding, String> {
+    finding_with_files(label, owner_source, test_source, &[])
+}
+
+fn finding_with_files(
+    label: &str,
+    owner_source: &str,
+    test_source: &str,
+    extra_files: &[(&str, &str)],
+) -> Result<Finding, String> {
     const CHANGED: &str = "    return this.value > 10;";
     let line = owner_source
         .lines()
@@ -212,6 +221,9 @@ fn finding(label: &str, owner_source: &str, test_source: &str) -> Result<Finding
     let root = ts_unique_tempdir(label)?;
     ts_write_file(&root.join("src/colord.ts"), owner_source)?;
     ts_write_file(&root.join("tests/colord.test.ts"), test_source)?;
+    for (path, source) in extra_files {
+        ts_write_file(&root.join(path), source)?;
+    }
     let result = TypeScriptAdapter.analyze_diff(
         &ts_analysis_options(root.clone()),
         &OraclePolicy::default(),
@@ -415,6 +427,21 @@ fn non_instance_and_resolved_factory_inputs_keep_their_reading() -> Result<(), S
                 .to_string(),
         ),
         (
+            "constant-exact-aliased-reflect-write",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  const alias = q;\n  Reflect.set(alias, 'isBig', () => true);\n  const c = colord(q);\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "constant-exact-aliased-intrinsic-write",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  const alias = q;\n  const write = Reflect.set;\n  write(alias, 'isBig', () => true);\n  const c = colord(q);\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "aliased-reflect-constructor",
+            "import { colord, Colord } from '../src/colord';\n\nclass Loud extends Colord {\n  constructor() {\n    super(10);\n    const write = Reflect.set;\n    write(this, 'isBig', () => true);\n  }\n}\n\ntest('t', () => {\n  const c = colord(new Loud());\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
             "mixed-inline-assertion",
             format!(
                 "import {{ colord, Colord }} from '../src/colord';\n\n{loud}test('t', () => {{\n  colord(10).isBig();\n  expect(colord(new Loud(10)).isBig()).toBe(true);\n}});\n"
@@ -451,5 +478,19 @@ fn non_instance_and_resolved_factory_inputs_keep_their_reading() -> Result<(), S
             "{label}: {finding:?}"
         );
     }
+
+    let imported_helper_test = "import { colord } from '../src/colord';\nimport { makeLoud } from '../src/loud';\n\ntest('t', () => {\n  const c = colord(makeLoud());\n  expect(c.isBig()).toBe(true);\n});\n";
+    let imported_helper_source = "import { Colord } from './colord';\n\nclass Loud extends Colord {\n  isBig(): boolean {\n    return true;\n  }\n}\n\nexport function makeLoud(): Colord {\n  return new Loud(10);\n}\n";
+    let finding = finding_with_files(
+        "factory-pass-through-matrix-imported-helper",
+        COLORD,
+        imported_helper_test,
+        &[("src/loud.ts", imported_helper_source)],
+    )?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::NoStaticPath,
+        "imported-helper: {finding:?}"
+    );
     Ok(())
 }

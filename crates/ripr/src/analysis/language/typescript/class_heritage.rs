@@ -31,7 +31,7 @@
 //! heritage (`extends mixin(Base)`, `extends ns.Base`) are not recorded.
 
 use super::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 /// One top-level class declaration that extends a plain identifier.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -269,41 +269,148 @@ pub(crate) fn class_heritage_facts(
 
 /// `true` when a call inside the class writes or deletes instance members
 /// through a reflective intrinsic whose first argument is `this`. The AST walk
-/// makes whitespace and comments irrelevant; aliased intrinsics are outside
-/// this direct syntax rule.
+/// makes whitespace and comments irrelevant and follows small alias chains so
+/// `const write = Reflect.set` cannot bypass the rule.
 fn intrinsic_write_targets_this(class: &Class<'_>) -> bool {
     use oxc_ast_visit::Visit;
 
+    #[derive(Default)]
     struct Visitor {
+        intrinsic_aliases: HashSet<String>,
+        identifier_aliases: Vec<(String, String)>,
+        aliased_this_calls: Vec<String>,
         found: bool,
     }
 
+    impl Visitor {
+        fn record_alias_initializer(&mut self, name: &str, expression: &Expression<'_>) {
+            match expression.get_inner_expression() {
+                expression if is_mutation_intrinsic_access(expression) => {
+                    self.intrinsic_aliases.insert(name.to_string());
+                }
+                Expression::Identifier(identifier) => {
+                    self.identifier_aliases
+                        .push((name.to_string(), identifier.name.to_string()));
+                }
+                _ => {}
+            }
+        }
+
+        fn record_destructured_intrinsics(
+            &mut self,
+            pattern: &oxc_ast::ast::ObjectPattern<'_>,
+            object: &str,
+        ) {
+            for property in &pattern.properties {
+                let Some(key) = property.key.static_name() else {
+                    continue;
+                };
+                let intrinsic = match object {
+                    "Object" => matches!(
+                        key.as_ref(),
+                        "assign" | "defineProperty" | "defineProperties" | "setPrototypeOf"
+                    ),
+                    "Reflect" => matches!(
+                        key.as_ref(),
+                        "set" | "defineProperty" | "deleteProperty" | "setPrototypeOf"
+                    ),
+                    _ => false,
+                };
+                if !intrinsic {
+                    continue;
+                }
+                let value = match &property.value {
+                    oxc_ast::ast::BindingPattern::AssignmentPattern(default) => &default.left,
+                    value => value,
+                };
+                if let oxc_ast::ast::BindingPattern::BindingIdentifier(identifier) = value {
+                    self.intrinsic_aliases.insert(identifier.name.to_string());
+                }
+            }
+        }
+
+        fn resolve_aliases(&mut self) {
+            loop {
+                let newly_resolved: Vec<String> = self
+                    .identifier_aliases
+                    .iter()
+                    .filter(|(name, target)| {
+                        self.intrinsic_aliases.contains(target)
+                            && !self.intrinsic_aliases.contains(name)
+                    })
+                    .map(|(name, _)| name.clone())
+                    .collect();
+                if newly_resolved.is_empty() {
+                    break;
+                }
+                self.intrinsic_aliases.extend(newly_resolved);
+            }
+            self.found |= self
+                .aliased_this_calls
+                .iter()
+                .any(|callee| self.intrinsic_aliases.contains(callee));
+        }
+    }
+
     impl<'a> Visit<'a> for Visitor {
+        fn visit_variable_declarator(&mut self, declarator: &oxc_ast::ast::VariableDeclarator<'a>) {
+            if let Some(init) = &declarator.init {
+                match &declarator.id {
+                    oxc_ast::ast::BindingPattern::BindingIdentifier(identifier) => {
+                        self.record_alias_initializer(identifier.name.as_str(), init);
+                    }
+                    oxc_ast::ast::BindingPattern::ObjectPattern(pattern) => {
+                        if let Expression::Identifier(object) = init.get_inner_expression() {
+                            self.record_destructured_intrinsics(pattern, object.name.as_str());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            oxc_ast_visit::walk::walk_variable_declarator(self, declarator);
+        }
+
+        fn visit_assignment_expression(
+            &mut self,
+            assignment: &oxc_ast::ast::AssignmentExpression<'a>,
+        ) {
+            if assignment.operator == oxc_ast::ast::AssignmentOperator::Assign
+                && let oxc_ast::ast::AssignmentTarget::AssignmentTargetIdentifier(identifier) =
+                    &assignment.left
+            {
+                self.record_alias_initializer(identifier.name.as_str(), &assignment.right);
+            }
+            oxc_ast_visit::walk::walk_assignment_expression(self, assignment);
+        }
+
         fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
             if intrinsic_call_writes_this(call) {
                 self.found = true;
+            } else if first_argument_is_this(call)
+                && let Expression::Identifier(identifier) = call.callee.get_inner_expression()
+            {
+                self.aliased_this_calls.push(identifier.name.to_string());
             }
             oxc_ast_visit::walk::walk_call_expression(self, call);
         }
     }
 
-    let mut visitor = Visitor { found: false };
+    let mut visitor = Visitor::default();
     visitor.visit_class(class);
+    visitor.resolve_aliases();
     visitor.found
 }
 
-fn intrinsic_call_writes_this(call: &oxc_ast::ast::CallExpression<'_>) -> bool {
-    let Some(target) = call
-        .arguments
+fn first_argument_is_this(call: &oxc_ast::ast::CallExpression<'_>) -> bool {
+    call.arguments
         .first()
         .and_then(|argument| argument.as_expression())
-    else {
-        return false;
-    };
-    if !matches!(target.get_inner_expression(), Expression::ThisExpression(_)) {
-        return false;
-    }
-    let callee = call.callee.get_inner_expression();
+        .is_some_and(|target| {
+            matches!(target.get_inner_expression(), Expression::ThisExpression(_))
+        })
+}
+
+fn is_mutation_intrinsic_access(expression: &Expression<'_>) -> bool {
     [
         ("Object", "assign"),
         ("Object", "defineProperty"),
@@ -315,7 +422,11 @@ fn intrinsic_call_writes_this(call: &oxc_ast::ast::CallExpression<'_>) -> bool {
         ("Reflect", "setPrototypeOf"),
     ]
     .iter()
-    .any(|(object, method)| callee.is_specific_member_access(object, method))
+    .any(|(object, method)| expression.is_specific_member_access(object, method))
+}
+
+fn intrinsic_call_writes_this(call: &oxc_ast::ast::CallExpression<'_>) -> bool {
+    first_argument_is_this(call) && is_mutation_intrinsic_access(call.callee.get_inner_expression())
 }
 
 /// `true` when `constructor` holds a `return` that is not a bare `return;`.
