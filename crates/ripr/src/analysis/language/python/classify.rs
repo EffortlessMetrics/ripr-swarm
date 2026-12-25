@@ -4218,6 +4218,24 @@ fn classify_change_for_owner_inner<'a>(
         *cap = crate::domain::ConfidenceCap::BoundaryInputNotEstablished;
     }
 
+    // No related test holds a graded assertion on the changed behavior, yet
+    // one does hold a strong assertion on another: the cap is the missing
+    // observation, not a weak assertion (#20254). A graded weak assertion on
+    // the changed behavior stays the reason the finding is capped.
+    if strongest_strength <= OracleStrength::Unknown.rank()
+        && related_candidates
+            .iter()
+            .filter(|candidate| candidate.relation.uses_oracle())
+            .flat_map(|candidate| &candidate.test.assertions)
+            .any(|assertion| assertion.oracle_strength == OracleStrength::Strong)
+    {
+        for cap in &mut confidence_basis {
+            if *cap == crate::domain::ConfidenceCap::OracleBelowStrong {
+                *cap = crate::domain::ConfidenceCap::ObservationNotConfirmed;
+            }
+        }
+    }
+
     // The general preview cap reads the family-selected assertion. Here
     // the observed inputs already establish which earlier stage is missing.
     if missing_branch.is_some() {
