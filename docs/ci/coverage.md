@@ -111,9 +111,13 @@ runs exactly cargo llvm-cov nextest --workspace --all-features --profile ci
 --lcov --output-path lcov.info with inherited stdin, stdout, stderr and environment. The native
 exit code is preserved; a signal is recorded and returned as shell status
 128 plus that signal. Observation errors and sampling limits do not stop
-Cargo. The existing 45-minute workflow timeout remains the execution limit.
+Cargo. The 120-minute workflow timeout is the execution limit. Nextest runs
+each test in its own process, as the required shards do; the processes share
+merged profiles through `LLVM_PROFILE_FILE_NAME`, because one file per process
+would not fit on the runner (#16128).
 
-Before the command, at most 46 times at 60-second intervals, and at completion,
+Before the command, at most 46 times at 60-second intervals (the first 46
+minutes of a longer run), and at completion,
 the adapter emits coverage_storage.v1 records prefixed ripr-coverage-storage.
 Each summary also reports a bounded Linux host-memory observation from
 `/proc/meminfo`: total and available memory, and total and free swap, in KiB.
@@ -258,7 +262,7 @@ The finite native commands use the private non-reaping process owner,
 outputs and captures stay under the owned root; the commands preserve the
 parent environment and clean their owned groups before reaping. A compact
 native receipt records actual tool versions, sizes, IDs and expected counts.
-These bounds apply to the control; they do not shorten the coverage workload's 45-minute limit.
+These bounds apply to the control; they do not shorten the coverage workload's 120-minute limit.
 Before explicit success cleanup, the native fixture retains and reports its
 root on an error or panic, including uncertain child cleanup. Removal follows
 successful commands and assertions, before the passed receipt is emitted.

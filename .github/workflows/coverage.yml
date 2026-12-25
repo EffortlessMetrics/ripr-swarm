@@ -18,21 +18,22 @@ jobs:
     name: rust-coverage
     if: (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'merge-ready') && (github.event.action == 'labeled' && github.event.label.name == 'merge-ready'))) && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'coverage') || contains(github.event.pull_request.labels.*.name, 'full-ci'))
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Run 51711609794 took 71 minutes: 26 to build, 32 to test.
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
 
-      # #16128: run 51675302595 ran out of disk while linking the instrumented
-      # test binaries (78 GB free at the start, 58 GB of instrumented build
-      # after 14 minutes, then "No space left on device"). Same removal as the
-      # test shards (#19809): preinstalled SDKs no step here uses. It only adds
-      # disk; the coverage command stays as it is, and a failed removal warns.
+      # #16128: the instrumented build and its test files need about 105 GB, and
+      # run 51675302595 ran out of disk on the runner's 78. These preinstalled
+      # tools are unused here (Node and npm stay, for the npm journey test). Run
+      # 51711609794, which also removed npm, kept 8 GB free. It only adds disk,
+      # and a failed removal warns.
       - name: Free runner disk for the coverage build
         run: |
           df -h /
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL || echo "::warning::could not remove every unused preinstalled SDK (#16128)"
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache /usr/local/julia* /usr/local/share/chromium /usr/local/share/powershell /usr/local/share/boost /opt/microsoft /opt/google /opt/az /usr/lib/google-cloud-sdk /usr/lib/llvm-* /usr/lib/jvm /home/linuxbrew || echo "::warning::could not remove every unused preinstalled SDK (#16128)"
           df -h /
 
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
@@ -82,11 +83,14 @@ jobs:
           fi
           free -m
 
+      # Test processes share a few merged profiles (LLVM_PROFILE_FILE_NAME). One
+      # 18 MB file per process would need far more disk than the runner has (#16128).
       - name: Generate coverage
         id: generate-coverage
         env:
           CARGO_PROFILE_TEST_STRIP: debuginfo
           RIPR_TEST_BINARY: ${{ github.workspace }}/target/llvm-cov-target/debug/ripr
+          LLVM_PROFILE_FILE_NAME: ripr-%1m.profraw
         run: target/debug/repo-policy run-coverage
 
       - name: Retain bounded failed-profile diagnostics
