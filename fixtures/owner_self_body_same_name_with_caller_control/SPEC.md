@@ -17,9 +17,11 @@ cargo xtask fixtures owner_self_body_same_name_with_caller_control
 ## Then
 
 Reach stays undecided (not `no_static_path`): `peek` names the owner outside its
-own body, so something may reach it unseen. This is the positive control for
-#10160; a same-named call on another receiver in a different function reads the
-same way, since the scan does not tell receivers apart.
+own body, and `PEEK` names `peek` without a call, so something may reach it
+unseen. (A caller that nothing else names is not such a way: #21356.) This is
+the positive control for #10160; a same-named call on another receiver in a
+different function reads the same way, since the scan does not tell receivers
+apart.
 
 The expected static class per finding (machine-checked against
 `expected/check.json` by `check-fixture-contracts`, #12928):

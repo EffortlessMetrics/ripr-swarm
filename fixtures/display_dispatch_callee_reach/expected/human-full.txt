@@ -119,7 +119,7 @@ Static exposure
   no_static_path (note, confidence 0.48)
 
 Evidence
-  - reach no: No static test path found for the changed owner
+  - reach no: No static test path found for the changed owner. Only functions that no test runs call it; a test can reach it through shout_unused
   - infection unknown: No reachable tests were found, so infection cannot be established
   - propagation yes: Changed behavior appears to influence call effect: s.to_uppercase()
   - observation no: No reachable test oracle found
@@ -151,7 +151,7 @@ Static exposure
   no_static_path (warning, confidence 0.48)
 
 Evidence
-  - reach no: No static test path found for the changed owner
+  - reach no: No static test path found for the changed owner. Only functions that no test runs call it; a test can reach it through shout_unused
   - infection unknown: No reachable tests were found, so infection cannot be established
   - propagation yes: Complete propagation witness reaches returned value: s.to_lowercase()
   - observation no: No reachable test oracle found
