@@ -284,16 +284,22 @@ pub(crate) fn table_loop_assertions(
     let [declarator] = declaration.declarations.as_slice() else {
         return None;
     };
-    let oxc_ast::ast::BindingPattern::ArrayPattern(pattern) = &declarator.id else {
-        return None;
+    // `for (const n of [0, 1])` binds each plain value to its one name.
+    let whole_row = [Some(&declarator.id)];
+    let names: Vec<_> = match &declarator.id {
+        oxc_ast::ast::BindingPattern::ArrayPattern(pattern)
+            if pattern.rest.is_none() && !pattern.elements.is_empty() =>
+        {
+            pattern.elements.iter().map(Option::as_ref).collect()
+        }
+        oxc_ast::ast::BindingPattern::BindingIdentifier(_) => whole_row.to_vec(),
+        _ => return None,
     };
-    if pattern.rest.is_some() || pattern.elements.is_empty() {
-        return None;
-    }
+    let takes_apart = matches!(declarator.id, oxc_ast::ast::BindingPattern::ArrayPattern(_));
     let mut params = Vec::new();
-    for element in &pattern.elements {
+    for element in names {
         // A defaulted element is an assignment pattern, not a plain binding.
-        let Some(oxc_ast::ast::BindingPattern::BindingIdentifier(ident)) = element.as_ref() else {
+        let Some(oxc_ast::ast::BindingPattern::BindingIdentifier(ident)) = element else {
             return None;
         };
         // The substitution scanner reads ASCII identifiers only.
@@ -302,14 +308,36 @@ pub(crate) fn table_loop_assertions(
         }
         params.push(ident.name.to_string());
     }
-    let Expression::Identifier(table_name) = for_of.right.get_inner_expression() else {
-        return None;
+    let read_rows = |table: &oxc_ast::ast::ArrayExpression<'_>| {
+        if takes_apart {
+            literal_array_rows(table, source)
+        } else {
+            literal_scalar_rows(table, source)
+        }
     };
-    let table = tables
-        .iter()
-        .find(|table| table.name == table_name.name.as_str())
-        .filter(|table| table.declared_end <= for_of.span.start)?;
-    if table.rows.iter().any(|row| row.len() != params.len()) {
+    let rows = match for_of.right.get_inner_expression() {
+        Expression::ArrayExpression(table) => read_rows(table)?,
+        Expression::Identifier(name) => {
+            use super::table_constants::TableConstantRows;
+            let declared_here = tables
+                .iter()
+                .find(|table| takes_apart && table.name == name.name.as_str())
+                .filter(|table| table.declared_end <= for_of.span.start)
+                .map(|table| table.rows.clone());
+            match (
+                declared_here,
+                bindings.table_constant(&for_of.right),
+                takes_apart,
+            ) {
+                (Some(rows), _, _) => rows,
+                (None, Some(TableConstantRows::Cells(rows)), true)
+                | (None, Some(TableConstantRows::Values(rows)), false) => rows.clone(),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    if rows.iter().any(|row| row.len() != params.len()) {
         return None;
     }
     let Statement::BlockStatement(block) = &for_of.body else {
@@ -327,7 +355,7 @@ pub(crate) fn table_loop_assertions(
         return None;
     }
     let mut assertions = Vec::new();
-    for row in &table.rows {
+    for row in &rows {
         let substituted = substitute_row(body, &params, row)?;
         // A loop that awaits inside an async test only parses in an async
         // wrapper; a body with no `await` keeps the plain one (#12572).

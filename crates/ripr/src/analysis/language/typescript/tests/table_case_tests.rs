@@ -634,3 +634,82 @@ fn a_table_of_plain_values_reads_one_case_per_value() {
         [Some("loyaltyTier(points)".to_string())]
     );
 }
+
+/// `(observed, expected)` of every assertion in `body`, after the usual import.
+fn rows_read(body: &str) -> Vec<(String, String)> {
+    let source = format!("import {{ loyaltyTier }} from \"../src/tier\";\n{body}\n");
+    observed_and_expected(&source)
+        .into_iter()
+        .map(|row| (row.0.unwrap_or_default(), row.1.unwrap_or_default()))
+        .collect()
+}
+
+/// A table held in a constant, and a loop over a table, read row by row like
+/// the table written in the call (#21502).
+#[test]
+fn a_table_constant_and_a_loop_over_rows_read_one_case_per_row() {
+    let expected = [
+        ("loyaltyTier(999)".to_string(), "\"silver\"".to_string()),
+        ("loyaltyTier(1000)".to_string(), "\"gold\"".to_string()),
+    ];
+    let array = "[[999, \"silver\"], [1000, \"gold\"]]";
+    let object = "[{ n: 999, want: \"silver\" }, { n: 1000, want: \"gold\" }]";
+    let check = "expect(loyaltyTier(n)).toBe(want);";
+    for body in [
+        format!("const rows = {array};\nit.each(rows)(\"%i\", (n, want) => {{ {check} }});"),
+        format!(
+            "const rows = {array} as const;\ndescribe(\"d\", () => {{\n  it.each(rows)(\"%i\", (n, want) => {{ {check} }});\n}});"
+        ),
+        format!("const rows = {object};\nit.each(rows)(\"%i\", ({{ n, want }}) => {{ {check} }});"),
+        format!(
+            "const rows = {array};\nfor (const [n, want] of rows) {{\n  it(`tier of ${{n}}`, () => {{ {check} }});\n}}"
+        ),
+        format!(
+            "for (const [n, want] of {array}) {{\n  it(\"tier of \" + n, () => {{ {check} }});\n}}"
+        ),
+        format!(
+            "const rows = {object};\nfor (const {{ n, want }} of rows) {{\n  it(\"tier of \" + n, () => {{ {check} }});\n}}"
+        ),
+        format!("it(\"t\", () => {{\n  for (const [n, want] of {array}) {{ {check} }}\n}});"),
+        format!(
+            "const rows = {array};\nit(\"t\", () => {{\n  for (const [n, want] of rows) {{ {check} }}\n}});"
+        ),
+    ] {
+        assert_eq!(rows_read(&body), expected, "{body}");
+    }
+    assert_eq!(
+        rows_read(
+            "it(\"t\", () => {\n  for (const n of [1, 999]) { expect(loyaltyTier(n)).toBe(\"silver\"); }\n});"
+        ),
+        [
+            ("loyaltyTier(1)".to_string(), "\"silver\"".to_string()),
+            ("loyaltyTier(999)".to_string(), "\"silver\"".to_string()),
+        ]
+    );
+}
+
+/// A table that something else could change, or that has a cell which is not a
+/// literal, keeps the names the test wrote.
+#[test]
+fn a_table_constant_that_could_change_stays_unread() {
+    let table = "[[999, \"silver\"]]";
+    let each = "it.each(rows)(\"%i\", (n, want) => { expect(loyaltyTier(n)).toBe(want); });";
+    for body in [
+        format!("const rows = {table};\nrows.push([1000, \"gold\"]);\n{each}"),
+        format!("let rows = {table};\n{each}"),
+        format!("export const rows = {table};\n{each}"),
+        format!("const rows = {table};\nexport {{ rows }};\n{each}"),
+        format!("const rows = {table};\neval(\"rows.pop()\");\n{each}"),
+        format!("const limit = 999;\nconst rows = [[limit, \"silver\"]];\n{each}"),
+        format!("{each}\nconst rows = {table};"),
+        "it(\"t\", () => {\n  for (const n of [1, 2]) { if (n > 1) continue; expect(loyaltyTier(n)).toBe(\"silver\"); }\n});".to_string(),
+        "for (const [n, title] of [[1, null]]) {\n  it(title, () => { expect(loyaltyTier(n)).toBe(\"silver\"); });\n}".to_string(),
+    ] {
+        let read = rows_read(&body);
+        assert!(!read.is_empty(), "{body}");
+        assert!(
+            read.iter().all(|(observed, _)| observed == "loyaltyTier(n)"),
+            "{body}: {read:?}"
+        );
+    }
+}
