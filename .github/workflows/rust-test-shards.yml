@@ -129,11 +129,26 @@ jobs:
       # could not write its own log. Remove preinstalled SDKs no step here
       # uses (Android, .NET, Haskell, Swift, CodeQL). It only adds disk; every
       # build and test stays as it is, and a failed removal only warns.
-      - name: Free runner disk for the test build
+      #
+      # The removal runs beside the build instead of before it. It took 58 to
+      # 131 seconds of each shard in three merge-group runs on 2026-12-24
+      # while the build waited, and in those runs the slower shard and the
+      # gates job finished within 35 seconds of each other (#20606). The
+      # build starts from the image's 85 GB free and needs the extra space
+      # only once the test binaries link, minutes after the removal ends; the
+      # step after the build waits for the removal and prints the result, so
+      # a slow or failed removal is still reported.
+      - name: Free runner disk beside the test build
         run: |
           df -h /
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL || echo "::warning::could not remove every unused preinstalled SDK (#19809)"
-          df -h /
+          state="$RUNNER_TEMP/ripr-free-disk"
+          mkdir -- "$state"
+          (
+            status=0
+            sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL || status=$?
+            printf '%s\n' "$status" > "$state/status.new"
+            mv -- "$state/status.new" "$state/status"
+          ) > "$state/log" 2>&1 < /dev/null &
 
       # Hosted shard losses ("runner received a shutdown signal", exit 143, or "lost
       # communication") happened inside the test-profile compile of
@@ -231,6 +246,29 @@ jobs:
           }
           build_phase without-xtask cargo test --no-run --locked --workspace --exclude xtask --message-format=json-render-diagnostics
           build_phase workspace cargo test --no-run --locked --workspace --message-format=json-render-diagnostics
+
+      # The background removal above normally ends within the build's first
+      # minutes. Wait for it here, up to 300 seconds, so the test step does not
+      # normally overlap it, and report what it did. Like the former foreground
+      # step, a failed or unfinished removal only warns (#19809).
+      - name: Confirm the runner disk removal finished
+        if: ${{ !cancelled() }}
+        timeout-minutes: 6
+        run: |
+          state="$RUNNER_TEMP/ripr-free-disk"
+          if [ ! -d "$state" ]; then
+            echo "The unused SDK removal never started in this job; nothing to wait for."
+            exit 0
+          fi
+          waited=0
+          while [ ! -f "$state/status" ] && [ "$waited" -lt 300 ]; do sleep 5; waited=$((waited + 5)); done
+          if [ ! -f "$state/status" ]; then
+            echo "::warning::unused preinstalled SDK removal did not finish within the build and 300 more seconds (#19809)"
+          elif [ "$(cat "$state/status")" != 0 ]; then
+            echo "::warning::could not remove every unused preinstalled SDK (#19809)"
+          fi
+          cat "$state/log" 2>/dev/null || true
+          df -h /
 
       # Optional same-job help artifact; package/portable proof keeps normal Cargo.
       - name: Prepare the existing CLI for guide help
