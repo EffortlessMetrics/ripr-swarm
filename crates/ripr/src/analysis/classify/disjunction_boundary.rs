@@ -4,13 +4,19 @@
 //! `flag` is false, so a boundary call that passes `flag = true` takes the
 //! branch on either side of a `>` to `>=` edit. This reading only ever
 //! withholds boundary credit, and only when it has read every call of the
-//! owner in full: each one spells the guards as `true` or `false` and the
-//! compared argument as a plain decimal number, at least one passes the
+//! owner in full: each one gives the guards as `true` or `false` and the
+//! compared argument as a plain decimal number (in place, or through one
+//! immutable `let` in the function holding the call), at least one passes the
 //! boundary value, and none of them holds every guard false while sitting on
 //! the boundary. Anything it cannot read that way keeps the reading the
 //! condition had without it. So does a suite whose tests lack the boundary
 //! value: "add a boundary test" is then the right advice, whatever a comment
 //! or production code passes.
+//!
+//! An edit that also changes a guard (`!flag && price > 100` to
+//! `flag && price >= 100`) is read by the same rule in
+//! [`refine_changed_guard`], for operands joined by `||` or by `&&`: when the
+//! whole old and new condition agree on every call, no call separates them.
 //!
 //! "Every call" means every call in the files the analysis indexed, and the
 //! reading runs only on a complete workspace index. A file the workspace
@@ -19,20 +25,28 @@
 //! one included. A macro defined in another file that rewrites the arguments
 //! of a call spelled inside its invocation is not seen either.
 
-use super::super::rust_index::{FunctionSummary, RustIndex};
-use crate::domain::Probe;
+use super::super::rust_index::{FileFactsView, FunctionSummary, RustIndex};
+use crate::domain::{Probe, ProbeFamily};
 
 /// `flag` asks for the argument `true`; `!flag` asks for `false`.
 type Guard = (String, bool);
 
-struct Disjunction {
+/// How the operands of one condition are joined; a mix is not read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Joiner {
+    Or,
+    And,
+}
+
+struct Condition {
+    joiner: Joiner,
     guards: Vec<Guard>,
     left: String,
     operator: &'static str,
     right: String,
 }
 
-impl Disjunction {
+impl Condition {
     /// The compared parameter and the boundary literal.
     fn compared(&self, parameters: &[String]) -> Option<(&str, &str)> {
         let is_parameter = |operand: &str| parameters.iter().any(|name| name == operand);
@@ -41,6 +55,46 @@ impl Disjunction {
             (false, true) => Some((&self.right, &self.left)),
             _ => None,
         }
+    }
+
+    /// The condition's value for one call, whose arguments are `parameters`
+    /// in order: each guard spelled `true` or `false`, the compared one a
+    /// plain decimal number no larger than `largest`.
+    fn holds(&self, parameters: &[String], arguments: &[&str], largest: u128) -> Option<bool> {
+        let argument = |name: &str| {
+            let at = parameters.iter().position(|parameter| parameter == name)?;
+            arguments.get(at).copied()
+        };
+        let side = |operand: &str| match decimal(operand) {
+            Some(value) => Some(value),
+            None => decimal(argument(operand)?),
+        };
+        let (left, right) = (side(&self.left)?, side(&self.right)?);
+        // A literal past the parameter's type wraps under
+        // `allow(overflowing_literals)`.
+        if left.max(right) > largest {
+            return None;
+        }
+        let compared = match self.operator {
+            ">" => left > right,
+            ">=" => left >= right,
+            "<" => left < right,
+            _ => left <= right,
+        };
+        let guards = self
+            .guards
+            .iter()
+            .map(|(name, negated)| match argument(name)? {
+                "true" => Some(!*negated),
+                "false" => Some(*negated),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let mut operands = guards.into_iter().chain([compared]);
+        Some(match self.joiner {
+            Joiner::Or => operands.any(|operand| operand),
+            Joiner::And => operands.all(|operand| operand),
+        })
     }
 }
 
@@ -63,20 +117,26 @@ fn decimal(text: &str) -> Option<u128> {
     .flatten()
 }
 
-/// `a || !b || x > 100`: operands that are each a plain name, a negated
-/// plain name, or the one ordering comparison between a name and a number.
-fn parse(predicate: &str) -> Option<Disjunction> {
+/// `a || !b || x > 100`, or the same joined by `&&`: operands that are each
+/// a plain name, a negated plain name, or the one ordering comparison between
+/// a name and a number.
+fn parse(predicate: &str) -> Option<Condition> {
     let plain = predicate
         .chars()
-        .all(|ch| is_word(ch) || matches!(ch, ' ' | '!' | '<' | '>' | '=' | '|'));
+        .all(|ch| is_word(ch) || matches!(ch, ' ' | '!' | '<' | '>' | '=' | '|' | '&'));
     if !plain {
         return None;
     }
+    let (joiner, joined_by) = if predicate.contains("&&") {
+        (Joiner::And, "&&")
+    } else {
+        (Joiner::Or, "||")
+    };
     let mut guards = Vec::new();
     let mut comparison = None;
-    for operand in predicate.split("||") {
+    for operand in predicate.split(joined_by) {
         let operand = operand.trim();
-        if operand.contains('|') {
+        if operand.contains(['|', '&']) {
             return None;
         }
         if let Some(operator) = [">=", "<=", ">", "<"]
@@ -104,7 +164,8 @@ fn parse(predicate: &str) -> Option<Disjunction> {
         }
     }
     let (left, operator, right) = comparison?;
-    (!guards.is_empty()).then_some(Disjunction {
+    (!guards.is_empty()).then_some(Condition {
+        joiner,
         guards,
         left,
         operator,
@@ -121,11 +182,6 @@ pub(in crate::analysis) fn boundary_no_call_decides(
     index: &RustIndex,
     workspace_complete: bool,
 ) -> Option<String> {
-    // "No call decides" is a claim about every call: a narrowed index
-    // cannot make it.
-    if !workspace_complete {
-        return None;
-    }
     let new = parse(probe.expression.trim())?;
     let old = parse(probe.before.as_deref()?.trim())?;
     // Only the operator moved, between the strict and the inclusive form of
@@ -135,9 +191,118 @@ pub(in crate::analysis) fn boundary_no_call_decides(
         (old.operator, new.operator),
         (">", ">=") | (">=", ">") | ("<", "<=") | ("<=", "<")
     );
-    if !flipped || old.guards != new.guards || old.left != new.left || old.right != new.right {
+    if !flipped
+        || old.joiner != Joiner::Or
+        || new.joiner != Joiner::Or
+        || old.guards != new.guards
+        || old.left != new.left
+        || old.right != new.right
+        || !no_call_tells_apart(&old, &new, probe, owner, index, workspace_complete)
+    {
         return None;
     }
+    let parameters = super::activation::function_parameters(owner);
+    let (compared, boundary) = new.compared(&parameters)?;
+    let others = new
+        .guards
+        .iter()
+        .map(|(name, negated)| format!("`{name} = {negated}`"))
+        .collect::<Vec<_>>()
+        .join(" and ");
+    Some(format!(
+        "the changed boundary `{} {} {}` decides the result only when {others}, and no call of `{}` with {others} passes `{compared}` at the boundary value `{boundary}`, so ripr cannot tell whether a test reaches it",
+        new.left, new.operator, new.right, owner.name
+    ))
+}
+
+/// #20206: an edit that changes a guard beside the comparison
+/// (`!flag && price > 100` to `flag && price >= 100`). A credited boundary
+/// row reads the comparison alone, so it settles nothing when both whole
+/// conditions give every call the same result. Such a row is dropped and the
+/// boundary is unresolved; a value the tests lack, or a reason already
+/// named, stands as it is.
+///
+/// The old condition is known only when the line is the owner's one change:
+/// another edit in the owner may have moved the guard's meaning
+/// (`let flag = !flag;`).
+pub(in crate::analysis) fn refine_changed_guard(
+    context: &super::ProbeContext<'_>,
+    gathered: &mut super::activation::ActivationWithBoundaryInput,
+) {
+    if gathered.unresolved_boundary.is_some()
+        || !gathered.activation.missing_discriminators.is_empty()
+        || !super::activation::has_observed_boundary_equality(&gathered.activation)
+    {
+        return;
+    }
+    let Some(reason) = changed_guard_no_call_tells_apart(context) else {
+        return;
+    };
+    gathered
+        .activation
+        .observed_values
+        .retain(|fact| !fact.value.contains(" == "));
+    gathered.unresolved_boundary = Some(reason);
+}
+
+fn changed_guard_no_call_tells_apart(context: &super::ProbeContext<'_>) -> Option<String> {
+    let probe = context.probe;
+    let owner = context.owner_fn?;
+    let old_line = context.owner_sole_change.as_deref()?;
+    if !matches!(probe.family, ProbeFamily::Predicate) {
+        return None;
+    }
+    let old_text = old_line.trim().strip_prefix("if ")?.strip_suffix('{')?;
+    let old = parse(old_text.trim())?;
+    let new = parse(probe.expression.trim())?;
+    if old.joiner != new.joiner
+        || old.guards == new.guards
+        || old.left != new.left
+        || old.right != new.right
+        || !no_call_tells_apart(
+            &old,
+            &new,
+            probe,
+            owner,
+            context.index,
+            context.workspace_complete,
+        )
+    {
+        return None;
+    }
+    Some(format!(
+        "every call of `{}` gives the changed condition `{}` the same result as `{}` had, so ripr cannot tell whether a test reaches an input that separates them",
+        owner.name,
+        probe.expression.trim(),
+        old_text.trim()
+    ))
+}
+
+/// Whether every call of the owner in the workspace is read in full, one of
+/// them passes the boundary value, and `old` and `new` agree on each.
+fn no_call_tells_apart(
+    old: &Condition,
+    new: &Condition,
+    probe: &Probe,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    workspace_complete: bool,
+) -> bool {
+    // "No call" is a claim about every call: a narrowed index cannot make it.
+    workspace_complete
+        && calls_agree(old, new, probe, owner, index)
+            .is_some_and(|boundary_calls| boundary_calls > 0)
+}
+
+/// How many calls pass the boundary value, when every call is read and none
+/// tells `old` from `new`.
+fn calls_agree(
+    old: &Condition,
+    new: &Condition,
+    probe: &Probe,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> Option<usize> {
     let parameters = super::activation::function_parameters(owner);
     let (compared, boundary) = new.compared(&parameters)?;
     let boundary_value = decimal(boundary)?;
@@ -147,17 +312,20 @@ pub(in crate::analysis) fn boundary_no_call_decides(
     }
     let position = |name: &str| parameters.iter().position(|parameter| parameter == name);
     let compared_at = position(compared)?;
-    let guards = new
-        .guards
-        .iter()
-        .map(|(name, negated)| {
-            (name != compared)
-                .then(|| position(name))
-                .flatten()
-                .map(|at| (at, *negated))
-        })
-        .collect::<Option<Vec<_>>>()?;
-    if !owner_reads_callers_values(probe, owner, index, &new, compared) {
+    let guards = || {
+        old.guards
+            .iter()
+            .chain(&new.guards)
+            .map(|(name, _)| name.as_str())
+    };
+    if guards().any(|name| name == compared || position(name).is_none())
+        || !owner_reads_callers_values(
+            probe,
+            owner,
+            index,
+            &guards().chain([compared]).collect::<Vec<_>>(),
+        )
+    {
         return None;
     }
     let mut definitions = 0usize;
@@ -213,39 +381,61 @@ pub(in crate::analysis) fn boundary_no_call_decides(
             if arguments.len() != parameters.len() {
                 return None;
             }
-            // A literal past the parameter's type wraps under
-            // `allow(overflowing_literals)`.
-            let fed = decimal(arguments[compared_at]).filter(|fed| *fed <= largest)?;
-            let at_boundary = fed == boundary_value;
-            let mut decides = at_boundary;
-            for (at, negated) in &guards {
-                // An operand `flag` is false for `false`; `!flag` for `true`.
-                let operand_false = match arguments[*at] {
-                    "true" => *negated,
-                    "false" => !*negated,
-                    _ => return None,
-                };
-                decides &= operand_false;
-            }
-            if decides {
+            let bound = let_bound_arguments(&file, source, start, &arguments);
+            let arguments: Vec<&str> = bound.iter().map(|argument| argument.trim()).collect();
+            if old.holds(&parameters, &arguments, largest)?
+                != new.holds(&parameters, &arguments, largest)?
+            {
                 return None;
             }
-            boundary_calls += usize::from(at_boundary);
+            boundary_calls += usize::from(decimal(arguments[compared_at]) == Some(boundary_value));
         }
     }
-    if definitions != 1 || boundary_calls == 0 {
-        return None;
+    (definitions == 1).then_some(boundary_calls)
+}
+
+/// The call's arguments, each plain name replaced by the literal its one
+/// immutable `let` binds in the function holding the call (`let flag = true;
+/// cut(100, flag)`). A name that is not read this way stays as it is, and the
+/// call is then unread.
+fn let_bound_arguments(
+    file: &FileFactsView<'_>,
+    source: &str,
+    at: usize,
+    arguments: &[&str],
+) -> Vec<String> {
+    let arguments: Vec<String> = arguments.iter().map(|text| (*text).to_string()).collect();
+    let is_literal = |text: &str| matches!(text, "true" | "false") || decimal(text).is_some();
+    if arguments.iter().all(|argument| is_literal(argument)) {
+        return arguments;
     }
-    let others = new
-        .guards
+    let line = source[..at].matches('\n').count() + 1;
+    let functions = file
+        .functions
         .iter()
-        .map(|(name, negated)| format!("`{name} = {negated}`"))
-        .collect::<Vec<_>>()
-        .join(" and ");
-    Some(format!(
-        "the changed boundary `{} {} {}` decides the result only when {others}, and no call of `{}` with {others} passes `{compared}` at the boundary value `{boundary}`, so ripr cannot tell whether a test reaches it",
-        new.left, new.operator, new.right, owner.name
-    ))
+        .map(|function| (function.start_line, function.end_line, &function.body));
+    let tests = file
+        .tests
+        .iter()
+        .map(|test| (test.start_line, test.end_line, &test.body));
+    let Some((_, _, body)) = functions
+        .chain(tests)
+        .filter(|(start, end, _)| (*start..=*end).contains(&line))
+        .min_by_key(|(start, end, _)| end - start)
+    else {
+        return arguments;
+    };
+    let body = body.as_str();
+    // An item nested in the body does not see the body's `let`s.
+    let masked = crate::analysis::extract::mask_comments_and_strings(body);
+    let nested_items = masked
+        .split(|ch: char| !is_word(ch))
+        .filter(|word| matches!(*word, "fn" | "mod" | "impl" | "trait" | "const" | "static"))
+        .count();
+    if nested_items > 1 {
+        return arguments;
+    }
+    crate::analysis::test_grip_evidence::with_let_bound_values(body, arguments, &is_literal)
 }
 
 /// One whole `use` statement on its line (`use app::{cut, other};`), with
@@ -343,15 +533,14 @@ fn attribute_path(source: &str) -> bool {
     })
 }
 
-/// Whether the changed line is `if <the disjunction> {`, the owner's first
+/// Whether the changed line is `if <the condition> {`, the owner's first
 /// decision, in a function without `self` whose body does not mention the
-/// condition's parameters before that line.
+/// condition's parameters (`names`) before that line.
 fn owner_reads_callers_values(
     probe: &Probe,
     owner: &FunctionSummary,
     index: &RustIndex,
-    disjunction: &Disjunction,
-    compared: &str,
+    names: &[&str],
 ) -> bool {
     let Some(file) = index.files().get(&owner.file) else {
         return false;
@@ -388,11 +577,6 @@ fn owner_reads_callers_values(
     };
     !mentions(signature, "self")
         && !mentions(signature, "mut")
-        && disjunction
-            .guards
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .chain([compared])
-            .all(|name| !mentions(body, name))
+        && names.iter().all(|name| !mentions(body, name))
         && super::activation::changed_line_is_first_decision(owner.start_line, source, line, false)
 }

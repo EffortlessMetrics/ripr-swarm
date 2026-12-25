@@ -24646,6 +24646,17 @@
       ]
     },
     {
+      "id": "rust_changed_guard_no_call_separates_not_promoted",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_changed_guard_no_call_separates",
+      "vector": "changed_guard_and_boundary_no_call_separates_cannot_credit_the_comparison",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+    {
       "id": "rust_guarded_disjunction_other_operand_not_promoted",
       "language": "rust",
       "tier": "pure",

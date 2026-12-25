@@ -62,6 +62,7 @@ pub(in crate::analysis) use value_contradiction::{
 };
 
 pub(in crate::analysis) use value_contradiction::FoldHelpers;
+pub(in crate::analysis) use value_contradiction::with_let_bound_values;
 use whole_value_field_pin::WholeValueFieldPin;
 
 pub(in crate::analysis) use value_contradiction::{

@@ -619,6 +619,7 @@ impl ClassifiedProbeEvidence {
             pin_syntax,
             &mut gathered,
         );
+        crate::analysis::classify::refine_changed_guard(context, &mut gathered);
         let mut activation = gathered.activation;
         let byte_peek_assertion = |test: &TestSummary, assertion: &OracleFact| {
             let change = context.byte_peek_change?;

@@ -5,8 +5,10 @@
 //! apart and keeps `exposed`.
 //!
 //! The reading only withholds, and only when every call of the owner in the
-//! workspace spells the guards and the compared value as literals; any
-//! other shape keeps the verdict it had.
+//! workspace gives the guards and the compared value as literals, in place
+//! or through one immutable `let`; any other shape keeps the verdict it had.
+//! An edit that also changes a guard is read the same way, by comparing the
+//! whole old and new condition for each call.
 //!
 //! The owner is `pub fn cut(price: u32, flag: bool) -> u32` with one `if`
 //! whose condition each case gives as its old and new text. Every case
@@ -57,9 +59,6 @@ fn predicate_class_beside(
     test_body: &str,
     beside: &[(&str, &str)],
 ) -> Result<String, String> {
-    let scratch = Scratch::create()?;
-    let manifest =
-        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
     let before = owner.replace("COND", old);
     let after = owner.replace("COND", new);
     let changed = before
@@ -73,8 +72,21 @@ fn predicate_class_beside(
     let diff = format!(
         "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{line},1 +{line},1 @@\n-{was}\n+{is}\n"
     );
+    predicate_class_of(&after, &diff, test_body, beside)
+}
+
+/// The predicate finding's class for the crate whose library is `after`.
+fn predicate_class_of(
+    after: &str,
+    diff: &str,
+    test_body: &str,
+    beside: &[(&str, &str)],
+) -> Result<String, String> {
+    let scratch = Scratch::create()?;
+    let manifest =
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\npublish = false\n";
     std::fs::write(scratch.0.join("Cargo.toml"), manifest).map_err(|error| error.to_string())?;
-    std::fs::write(scratch.0.join("src/lib.rs"), &after).map_err(|error| error.to_string())?;
+    std::fs::write(scratch.0.join("src/lib.rs"), after).map_err(|error| error.to_string())?;
     std::fs::create_dir(scratch.0.join("tests")).map_err(|error| error.to_string())?;
     std::fs::write(
         scratch.0.join("tests/t.rs"),
@@ -209,11 +221,178 @@ fn a_boundary_call_the_comparison_decides_stays_exposed() -> Result<(), String> 
 }
 
 #[test]
+fn a_let_bound_guard_is_read_as_its_literal() -> Result<(), String> {
+    // Each `let` gives the call the value `true`, so the guard takes the
+    // branch on both versions, as it does when spelled in the call.
+    expect_class(
+        &[
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "let flag = true;\n    assert_eq!(app::cut(100, flag), 1);",
+            ),
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "let price = 100;\n    let flag = true;\n    assert_eq!(app::cut(price, flag), 1);",
+            ),
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "let on = true;\n    let flag = on;\n    assert_eq!(app::cut(100, flag), 1);",
+            ),
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "let flag: bool = true;\n    let got = app::cut(100, flag);\n    assert_eq!(got, 1);",
+            ),
+        ],
+        "infection_unknown",
+    )
+}
+
+#[test]
+fn a_let_bound_guard_that_may_be_false_stays_exposed() -> Result<(), String> {
+    // Each of these reaches the call with `flag` false, so it tells the
+    // versions apart: a `false` literal, a shadowing `let`, a reassigned
+    // binding, a pattern, a loop variable, and a second call beside the bound one.
+    expect_class(
+        &[
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "let flag = false;\n    assert_eq!(app::cut(100, flag), 1);",
+            ),
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "let flag = true;\n    let flag = !flag;\n    assert_eq!(app::cut(100, flag), 1);",
+            ),
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "let mut flag = true;\n    assert!(flag);\n    flag = false;\n    assert_eq!(app::cut(100, flag), 1);",
+            ),
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "let (flag, other) = (false, true);\n    assert_eq!(app::cut(100, flag), 1);\n    assert!(other);",
+            ),
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "for flag in [true, false] { assert_eq!(app::cut(100, flag), 1); }",
+            ),
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "flag || price >= 100",
+                "let flag = true;\n    assert_eq!(app::cut(100, flag), 1);\n    assert_eq!(app::cut(100, false), 1);",
+            ),
+        ],
+        "exposed",
+    )
+}
+
+#[test]
+fn a_changed_guard_no_call_tells_apart_is_not_exposed() -> Result<(), String> {
+    // The edit moves the guard and the comparison together, and the one
+    // call gets the same result from the whole condition before and after.
+    expect_class(
+        &[
+            (
+                IF_OWNER,
+                "!flag && price > 100",
+                "flag && price >= 100",
+                "assert_eq!(app::cut(100, false), 2);",
+            ),
+            (
+                IF_OWNER,
+                "!flag && price > 100",
+                "flag && price >= 100",
+                "let flag = false;\n    assert_eq!(app::cut(100, flag), 2);",
+            ),
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "!flag || price >= 100",
+                "assert_eq!(app::cut(100, true), 1);",
+            ),
+            (
+                IF_OWNER,
+                "!flag || price > 100",
+                "flag || price >= 100",
+                "assert_eq!(app::cut(100, false), 1);",
+            ),
+        ],
+        "infection_unknown",
+    )
+}
+
+#[test]
+fn a_changed_guard_some_call_tells_apart_stays_exposed() -> Result<(), String> {
+    // The whole condition differs between the versions for some call, or the
+    // call's guard is not read.
+    expect_class(
+        &[
+            (
+                IF_OWNER,
+                "!flag && price > 100",
+                "flag && price >= 100",
+                "assert_eq!(app::cut(100, true), 1);",
+            ),
+            (
+                IF_OWNER,
+                "!flag && price > 100",
+                "flag && price >= 100",
+                "assert_eq!(app::cut(100, false), 2);\n    assert_eq!(app::cut(100, true), 1);",
+            ),
+            (
+                IF_OWNER,
+                "flag || price > 100",
+                "!flag || price >= 100",
+                "assert_eq!(app::cut(100, false), 1);",
+            ),
+            (
+                IF_OWNER,
+                "!flag && price > 100",
+                "flag && price >= 100",
+                "assert_eq!(app::cut(100, false), 2);\n    assert_eq!(app::cut(100, 2 > 1), 1);",
+            ),
+        ],
+        "exposed",
+    )
+}
+
+#[test]
+fn a_changed_guard_beside_another_edit_keeps_its_verdict() -> Result<(), String> {
+    // The diff also replaces `let flag = !flag;`, so the old result for this
+    // call was 1. The changed line alone would say 2 on both versions; it is read
+    // only as the owner's sole change.
+    let after = "pub fn cut(price: u32, flag: bool) -> u32 {\n    let _seen = 0;\n    if flag && price > 100 {\n        1\n    } else {\n        2\n    }\n}\n";
+    let diff = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2,2 +2,2 @@\n-    let flag = !flag;\n-    if !flag && price >= 100 {\n+    let _seen = 0;\n+    if flag && price > 100 {\n";
+    let class = predicate_class_of(after, diff, "assert_eq!(app::cut(100, true), 2);", &[])?;
+    if class != "exposed" {
+        return Err(format!("expected exposed, found {class}"));
+    }
+    Ok(())
+}
+
+#[test]
 fn a_disjunction_the_rule_cannot_place_keeps_its_verdict() -> Result<(), String> {
     // Each of these tells the versions apart, and each is outside the rule:
     // an operand that is not a plain parameter, a guard or a compared
-    // argument that is not a literal, an earlier branch, an edit that
-    // changes a guard, a second call that does decide (spelled plainly, with
+    // argument that is not a literal, an earlier branch, a second call that
+    // does decide (spelled plainly, with
     // a negated literal, or with a nested call), and a call the reading
     // cannot see through a function value. They read as they did
     // before the `||` rule.
@@ -264,12 +443,6 @@ fn a_disjunction_the_rule_cannot_place_keeps_its_verdict() -> Result<(), String>
             (
                 ELSE_IF_OWNER,
                 "flag || price > 100",
-                "flag || price >= 100",
-                "assert_eq!(app::cut(100, false), 1);",
-            ),
-            (
-                IF_OWNER,
-                "!flag || price > 100",
                 "flag || price >= 100",
                 "assert_eq!(app::cut(100, false), 1);",
             ),

@@ -8,16 +8,24 @@ tests = [
   "crates/ripr/tests/guarded_disjunction_boundary.rs::a_disjunction_the_rule_cannot_place_keeps_its_verdict",
   "crates/ripr/tests/guarded_disjunction_boundary.rs::a_suite_without_the_boundary_value_keeps_its_missing_boundary",
   "crates/ripr/tests/guarded_disjunction_boundary.rs::a_deciding_call_the_scan_cannot_read_keeps_the_verdict",
+  "crates/ripr/tests/guarded_disjunction_boundary.rs::a_let_bound_guard_is_read_as_its_literal",
+  "crates/ripr/tests/guarded_disjunction_boundary.rs::a_let_bound_guard_that_may_be_false_stays_exposed",
+  "crates/ripr/tests/guarded_disjunction_boundary.rs::a_changed_guard_no_call_tells_apart_is_not_exposed",
+  "crates/ripr/tests/guarded_disjunction_boundary.rs::a_changed_guard_some_call_tells_apart_stays_exposed",
+  "crates/ripr/tests/guarded_disjunction_boundary.rs::a_changed_guard_beside_another_edit_keeps_its_verdict",
 ]
 fixtures = [
   "fixtures/rust_guarded_disjunction_other_operand",
+  "fixtures/rust_changed_guard_no_call_separates",
 ]
 outputs = [
   "fixtures/rust_guarded_disjunction_other_operand/expected/check.json",
+  "fixtures/rust_changed_guard_no_call_separates/expected/check.json",
 ]
 
 [[extend]]
 id = "RIPR-SPEC-0108"
 fixtures = [
   "fixtures/rust_guarded_disjunction_other_operand",
+  "fixtures/rust_changed_guard_no_call_separates",
 ]
