@@ -294,6 +294,10 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
             if let (Some(written), Some(before), Some(after)) =
                 (written, before.written(), after.written())
             {
+                // `0` and `-0`: no example a reader could act on.
+                if before == after {
+                    continue;
+                }
                 return Some(Some(Example {
                     call: format!("{}({})", new.name, written.join(", ")),
                     before,

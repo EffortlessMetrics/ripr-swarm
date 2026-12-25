@@ -398,6 +398,14 @@ fn an_edit_that_changes_nothing_is_not_called_unseen() {
 }
 
 #[test]
+fn a_change_of_the_sign_of_zero_alone_has_no_example() {
+    let source = "export function f(a: number, b: number) {\n  return @@;\n}\n";
+    let test = "import { f } from \"./m\";\nit(\"t\", () => { expect(f(8, 2)).toBe(4); });\n";
+    assert!(unseen(source, "a / b + 0", "a / b", test, &["f(8, 2)"]).is_none());
+    assert!(unseen(source, "a / b + 1", "a / b", test, &["f(8, 2)"]).is_none());
+}
+
+#[test]
 fn state_that_a_returned_closure_keeps_ends_the_reading() {
     let source = "export function f(n: number) {\n  let i = n;\n  return { get: () => (@@ ? 9 : i++), at: () => i };\n}\n";
     let test = "import { f } from \"./m\";\nconst k = f(1);\nit(\"a\", () => { expect(k.get()).toBe(1); });\nit(\"b\", () => { expect(k.get()).toBe(2); });\n";
