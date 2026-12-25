@@ -181,7 +181,11 @@ nothing. So are the compiler built-ins that expand to a literal (`cfg!`,
 `include_bytes!`), but only as a bare name the workspace does not rebind. A
 user `macro_rules! cfg` may build the owner's call with `paste!`, and a
 path-qualified call (`my::cfg!`) may name a user macro; either keeps reach
-`weak`. The other readers of test-body macros keep the shorter list, so they
+`weak`. The name and path come from rust-analyzer's lexer, not from the bytes
+before the `!`: `écfg!` and `a·cfg!` are other identifiers, `r#cfg!` is a raw
+name that matches no listed built-in, and a comment or an invisible mark after
+`::` still leaves the call path-qualified. Each keeps reach `weak` (#20997
+review). The other readers of test-body macros keep the shorter list, so they
 still treat the seven built-ins as unread.
 
 Known limit: the older names (`dbg!`, `env!`, `matches!` and the rest) are

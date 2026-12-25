@@ -1843,6 +1843,36 @@ fn a_literal_builtin_macro_is_transparent_only_while_the_workspace_does_not_rebi
 }
 
 #[test]
+fn a_literal_builtin_name_is_read_from_lexed_tokens_not_from_the_bytes_before_its_bang() {
+    // #20997 review: each spelling compiles, names another macro or a path,
+    // and must keep reach undecided as on main.
+    let none = |_: &str| false;
+    for body in [
+        "let b = dep::r#cfg!(big);",
+        "let b = r#cfg!(big);",
+        "let b = dep:: /* c */ cfg!(big);",
+        "let b = dep:: // c\n cfg!(big);",
+        "let b = dep::\u{200e}cfg!(big);",
+        "let b = \u{e9}cfg!(big);",
+        "let b = a\u{b7}cfg!(big);",
+        "let b = e\u{301}cfg!(big);",
+        "let b = x\u{203f}line!();",
+        "let b = cfg!(big); other !(x);",
+        "assert!(dep::cfg!(big));",
+    ] {
+        assert!(invokes_unestablished_macro(body, &none), "{body:?}");
+    }
+    // Bare built-ins, also inside another macro's arguments, stay transparent.
+    for body in [
+        "assert!(cfg!(test));",
+        "let at = (line!(), /* c */ column!());",
+        "let v = vec![file!(), module_path!()]; let s = \"r#cfg!(x)\";",
+    ] {
+        assert!(!invokes_unestablished_macro(body, &none), "{body}");
+    }
+}
+
+#[test]
 fn given_a_proximity_test_using_cfg_when_reading_reach_then_a_rebound_cfg_keeps_reach_weak() {
     // #20861: with no rebinding, a `cfg!` neighbour no longer keeps an
     // uncalled owner's reach undecided; a workspace `macro_rules! cfg` may

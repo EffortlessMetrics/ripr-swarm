@@ -1494,12 +1494,66 @@ pub(in crate::analysis) fn invokes_unestablished_macro(
     body: &str,
     rebound: &dyn Fn(&str) -> bool,
 ) -> bool {
-    invoked_macro_names(body).any(|(name, qualified)| {
+    let mut literal_seen = false;
+    let text_unestablished = invoked_macro_names(body).any(|(name, qualified)| {
         if TRANSPARENT_TEST_MACROS.contains(&name) {
             return false;
         }
+        literal_seen |= LITERAL_BUILTIN_MACROS.contains(&name);
         !LITERAL_BUILTIN_MACROS.contains(&name) || qualified || rebound(name)
-    })
+    });
+    // The text scan only proposes a literal builtin. The lexer settles each
+    // invocation's whole name and path (#20997 review): `écfg!` and
+    // `a·cfg!` are other identifiers, `r#cfg!` is a raw name, and a comment
+    // or invisible mark after `::` still leaves the call path-qualified.
+    text_unestablished
+        || (literal_seen
+            && lexed_macro_invocations(body).any(|(name, qualified)| {
+                !TRANSPARENT_TEST_MACROS.contains(&name.as_str())
+                    && (!LITERAL_BUILTIN_MACROS.contains(&name.as_str())
+                        || qualified
+                        || rebound(&name))
+            }))
+}
+
+/// Each macro invocation in `body` as rust-analyzer's lexer reads it: an
+/// identifier, then `!`, then an opening delimiter, with comments and
+/// whitespace between tokens skipped. The name is the identifier's whole
+/// text (a raw `r#cfg` keeps its prefix, so it matches no listed name), and
+/// the flag says whether `::` precedes it. Invocations inside another
+/// macro's token tree are read too.
+fn lexed_macro_invocations(body: &str) -> impl Iterator<Item = (String, bool)> {
+    use ra_ap_syntax::{SyntaxKind, T};
+    let tokens: Vec<_> = ra_ap_syntax::SourceFile::parse(body, ra_ap_syntax::Edition::CURRENT)
+        .syntax_node()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .map(|token| (token.kind(), token.text().to_string()))
+        .collect();
+    let invocations: Vec<(String, bool)> = tokens
+        .iter()
+        .enumerate()
+        .filter_map(|(at, (kind, _))| {
+            if *kind != T![!] || at == 0 {
+                return None;
+            }
+            let opens = tokens
+                .get(at + 1)
+                .is_some_and(|(next, _)| matches!(next, T!['('] | T!['['] | T!['{']));
+            let (name_kind, name) = &tokens[at - 1];
+            if !opens || *name_kind != SyntaxKind::IDENT {
+                return None;
+            }
+            let qualified = at >= 2
+                && matches!(
+                    tokens[at - 2].0,
+                    T![::] | T![:] | T![#] | T![$] | T![.] | T![>]
+                );
+            Some((name.clone(), qualified))
+        })
+        .collect();
+    invocations.into_iter()
 }
 
 /// The name of each macro invocation (`name!(`, `name![`, `name! {`) in
