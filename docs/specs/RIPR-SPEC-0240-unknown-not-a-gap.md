@@ -158,7 +158,10 @@ evaluate the literal, so a test gated only by it is withheld rather than kept.
 Likewise `#[cfg_attr(test, ignore)]` and `#[cfg_attr(test, should_panic)]`
 are not yet read as settling the outcome: the evaluator treats the introduced
 attribute as ordinary, so the gap is withheld. Both cases err toward an
-honest unknown, never toward a false gap.
+honest unknown, never toward a false gap. The atom `miri` is off: only the
+Miri interpreter sets it, so `#[cfg_attr(miri, ignore)]` ignores nothing under
+`cargo test` and its test keeps its credit, `#[cfg(not(miri))]` compiles the
+test in, and `#[cfg(miri)]` leaves it out (#17332).
 
 An earlier `return` is a gap-keeping shape, with one value-guard exception
 (trap-tally-reached-assert-control). The assertion is `assert_eq!(call, e)`
