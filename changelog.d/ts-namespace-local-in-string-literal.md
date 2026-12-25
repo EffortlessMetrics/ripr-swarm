@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a string literal that spells the local name of a namespace import (`assert.include(id, '_')` in a file with `import * as _ from '..'`) no longer counts as a bare use of that import. Every test in such a file had lost its link to the functions it calls through the namespace, so a tested function read `no_static_path` with "No statically linked test call"; seen on radash `draw`. Template interpolations and real bare uses still withhold the link (#20570).

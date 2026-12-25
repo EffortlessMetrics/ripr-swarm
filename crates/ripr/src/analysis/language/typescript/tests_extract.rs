@@ -463,7 +463,11 @@ fn extract_tests_expanding_suite_factories(
             }
         }
         let mut member_only = default_member_only_locals(&imports, &code);
-        member_only.extend(namespace_member_call_locals(&imports, &code));
+        member_only.extend(namespace_member_call_locals(
+            &imports,
+            &code,
+            source_type_for(file).is_jsx(),
+        ));
         let named_imports = || {
             imports.iter().filter(|import| {
                 !import.namespace
@@ -2720,10 +2724,27 @@ fn default_member_only_locals(imports: &[TypeScriptImport], code: &str) -> Vec<(
 /// destructure, a shadowing declaration or parameter), an index access, a
 /// member assignment, update or `delete`, and a member of another object
 /// spelled the same.
-fn namespace_member_call_locals(imports: &[TypeScriptImport], code: &str) -> Vec<(String, String)> {
+///
+/// A string literal that spells the local is text, not a use of the binding
+/// (#20570: radash tests hold `assert.include(id, '_')` beside
+/// `import * as _`), so literal contents are masked before the search; a
+/// template `${...}` interpolation stays code. A JSX file is searched
+/// unmasked, because the masker does not read JSX text and an apostrophe
+/// there could hide real code.
+fn namespace_member_call_locals(
+    imports: &[TypeScriptImport],
+    code: &str,
+    jsx: bool,
+) -> Vec<(String, String)> {
     if file_is_opaque(code) {
         return Vec::new();
     }
+    let unquoted = if jsx {
+        None
+    } else {
+        byte_preserving_code_mask(code)
+    };
+    let code = unquoted.as_deref().unwrap_or(code);
     const WRITES: [&str; 17] = [
         "++", "--", "+=", "-=", "*=", "/=", "%=", "**=", "<<=", ">>=", ">>>=", "&=", "|=", "^=",
         "&&=", "||=", "??=",
