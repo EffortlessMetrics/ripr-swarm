@@ -1,0 +1,6 @@
+# A helper assertion on a conditional path names the helper (#20463).
+[[extend]]
+id = "RIPR-SPEC-0240"
+tests = [
+  "crates/ripr/src/analysis/classify/owner_pin/tests.rs::a_helper_assertion_on_a_conditional_path_names_the_helper",
+]

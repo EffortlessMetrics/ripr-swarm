@@ -214,3 +214,15 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — manual_let_else_pairing (20)
+
+Reason:
+RIPR-SPEC-0240: the refusal of an assertion inside a helper's loop names the helper and the loop (#20463)
+
+Command:
+`cargo xtask goldens bless manual_let_else_pairing --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

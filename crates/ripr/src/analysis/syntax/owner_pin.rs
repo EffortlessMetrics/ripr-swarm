@@ -83,6 +83,9 @@ struct FunctionAssertions {
     /// Assertions of test-local check helpers this test calls on an eager
     /// path (#6482).
     helper_assertions: BTreeMap<AssertionKey, BorrowedAssertion>,
+    /// The assertions such a helper keeps on a path ripr does not follow: the
+    /// helper's name and the construct (#20463).
+    helper_refusals: HelperRefusals,
     /// #14558: the function as the fact pass writes it when every renaming
     /// import it calls settles. `None` when the function calls no alias.
     aliased: Option<AliasedForm>,
@@ -225,6 +228,13 @@ pub(crate) enum AssertionContextRefusal {
     /// this is a limit of ripr's reading, not a shape that can keep the
     /// assertion from running (#11543).
     ModelCheckClosure,
+    /// The invocation sits in a same-file check helper the test runs, inside
+    /// the named construct there. ripr does not follow the helper's own path,
+    /// so this is a limit of its reading (#20463).
+    HelperPath {
+        helper: String,
+        construct: &'static str,
+    },
     /// The test body's only `return` is the whole body of a root
     /// `if <condition> { return; }` before the invocation: whether the
     /// invocation runs depends on the condition, held here as written.
@@ -410,7 +420,10 @@ impl OwnerPinAssertions {
                     .intersection(ambiguous_macros)
                     .next()
                     .map(|name| AssertionContextRefusal::MacroBinding(name.clone())),
-                None => Some(AssertionContextRefusal::UnidentifiedTest),
+                None => Some(facts.helper_refusals.get(&key).cloned().map_or(
+                    AssertionContextRefusal::UnidentifiedTest,
+                    |(helper, construct)| AssertionContextRefusal::HelperPath { helper, construct },
+                )),
             },
         }
     }
@@ -5439,7 +5452,7 @@ fn owner_pin_assertions_with_matches(
                     .or_insert(Ok(()));
             }
         }
-        let helper_assertions = if is_test_function(&function) {
+        let (helper_assertions, helper_refusals) = if is_test_function(&function) {
             local_helper_assertions(
                 &function,
                 first_return,
@@ -5450,7 +5463,7 @@ fn owner_pin_assertions_with_matches(
                 &json_uses,
             )
         } else {
-            BTreeMap::new()
+            Default::default()
         };
         let aliased_body = super::renamed_import::rewrite_alias_calls(&body_source, &aliases);
         let aliased = (aliased_body != body_source)
@@ -5488,6 +5501,7 @@ fn owner_pin_assertions_with_matches(
                 assertions,
                 macros,
                 helper_assertions,
+                helper_refusals,
                 aliased,
                 unconditional_exit_line: unconditional_exit_start(&function, &process_names)
                     .map(|start| lines.line(start)),
@@ -8036,6 +8050,9 @@ fn admitted_assertions(
         .collect()
 }
 
+/// The refused assertions of each helper: the helper and the reason.
+type HelperRefusals = BTreeMap<AssertionKey, (String, &'static str)>;
+
 /// Assertions a test borrows from test-local check helpers (#6482):
 ///
 /// ```text
@@ -8074,10 +8091,11 @@ fn local_helper_assertions(
     trusted: &[&str],
     empty_macros: &BTreeMap<String, ast::MacroRules>,
     json_uses: &[ast::Use],
-) -> BTreeMap<AssertionKey, BorrowedAssertion> {
+) -> (BTreeMap<AssertionKey, BorrowedAssertion>, HelperRefusals) {
     let mut borrowed = BTreeMap::new();
+    let mut refused = BTreeMap::new();
     let Some(module) = test.syntax().parent() else {
-        return borrowed;
+        return (borrowed, refused);
     };
     // A `use` anywhere in the test may import a same-named function over
     // the module's helper.
@@ -8086,7 +8104,7 @@ fn local_helper_assertions(
         .descendants()
         .any(|node| ast::Use::can_cast(node.kind()))
     {
-        return borrowed;
+        return (borrowed, refused);
     }
     let bound: BTreeSet<String> = test
         .syntax()
@@ -8218,18 +8236,24 @@ fn local_helper_assertions(
             eager_call_lines: eager_called.get(&name).cloned().unwrap_or_default(),
         };
         for (key, admitted) in admitted_assertions(candidates, helper, None) {
-            if admitted.is_ok() {
-                borrowed.insert(
-                    key,
-                    BorrowedAssertion {
-                        macros: macros.clone(),
-                        loan: loan.clone(),
-                    },
-                );
+            match admitted {
+                Ok(()) => {
+                    borrowed.insert(
+                        key,
+                        BorrowedAssertion {
+                            macros: macros.clone(),
+                            loan: loan.clone(),
+                        },
+                    );
+                }
+                Err(AssertionContextRefusal::ConditionalPath(construct)) => {
+                    refused.insert(key, (name.clone(), construct));
+                }
+                Err(_) => {}
             }
         }
     }
-    borrowed
+    (borrowed, refused)
 }
 
 /// `helper`'s parameter names in order, or none when any parameter is not
