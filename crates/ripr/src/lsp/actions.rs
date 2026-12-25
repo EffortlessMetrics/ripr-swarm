@@ -1138,6 +1138,11 @@ fn push_seam_actions(
             ));
         }
     }
+    let commands = loop_commands::editor_agent_commands(
+        &root,
+        context.seam.seam.id().as_str(),
+        context.snapshot.mode.as_str(),
+    );
     actions.push(copy_agent_loop_command_action(
         AGENT_PACKET_COMMAND_TITLE,
         COPY_AGENT_PACKET_COMMAND,
@@ -1148,11 +1153,7 @@ fn push_seam_actions(
             context.seam,
             "agent_packet",
             loop_commands::EDITOR_AGENT_PACKET_ARTIFACT,
-            loop_commands::agent_packet_command(
-                &root,
-                context.seam.seam.id().as_str(),
-                loop_commands::EDITOR_AGENT_PACKET_ARTIFACT,
-            ),
+            commands.packet,
         ),
         context.diagnostic,
         Some(context.snapshot),
@@ -1174,11 +1175,7 @@ fn push_seam_actions(
                 context.seam,
                 "agent_brief",
                 loop_commands::EDITOR_AGENT_BRIEF_ARTIFACT,
-                loop_commands::agent_brief_command(
-                    &root,
-                    context.seam.seam.id().as_str(),
-                    loop_commands::EDITOR_AGENT_BRIEF_ARTIFACT,
-                ),
+                commands.brief,
             ),
             context.diagnostic,
             Some(context.snapshot),
@@ -1194,12 +1191,7 @@ fn push_seam_actions(
             context.seam,
             "after_snapshot",
             loop_commands::PILOT_AFTER_SNAPSHOT_ARTIFACT,
-            loop_commands::check_repo_exposure_command_with_base(
-                &root,
-                context.snapshot.base.as_deref(),
-                context.snapshot.mode.as_str(),
-                loop_commands::PILOT_AFTER_SNAPSHOT_ARTIFACT,
-            ),
+            commands.after_snapshot,
         ),
         context.diagnostic,
         Some(context.snapshot),
@@ -1214,12 +1206,7 @@ fn push_seam_actions(
             context.seam,
             "agent_verify",
             loop_commands::EDITOR_AGENT_VERIFY_ARTIFACT,
-            loop_commands::agent_verify_command(
-                &root,
-                loop_commands::PILOT_BEFORE_SNAPSHOT_ARTIFACT,
-                loop_commands::PILOT_AFTER_SNAPSHOT_ARTIFACT,
-                Some(loop_commands::EDITOR_AGENT_VERIFY_ARTIFACT),
-            ),
+            commands.verify,
         ),
         context.diagnostic,
         Some(context.snapshot),
@@ -1234,12 +1221,7 @@ fn push_seam_actions(
             context.seam,
             "agent_receipt",
             loop_commands::EDITOR_AGENT_RECEIPT_ARTIFACT,
-            loop_commands::agent_receipt_command(
-                &root,
-                loop_commands::EDITOR_AGENT_VERIFY_ARTIFACT,
-                context.seam.seam.id().as_str(),
-                Some(loop_commands::EDITOR_AGENT_RECEIPT_ARTIFACT),
-            ),
+            commands.receipt,
         ),
         context.diagnostic,
         Some(context.snapshot),

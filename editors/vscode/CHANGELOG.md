@@ -160,6 +160,14 @@ shows through its diagnostics and commands, are in the
   generic LSP clients get one `window/showMessage` warning per language
   ([#8585](https://github.com/EffortlessMetrics/ripr-swarm/issues/8585)).
 
+- Copy Gap Verify Command and the first-PR summary accept a verify command the
+  server wrote as `(cd -P -- <workspace> && <test runner> ...)`. The check
+  refused the wrapper's own `&&`, so no such command was ever accepted.
+- Copying a gap's verify or receipt command works when the command saves its
+  output with one `>` redirect under the selected workspace's `target/ripr/`.
+  Before, the extension refused every redirect the server wrote. A second
+  redirect, `>>`, `..`, another root or a file outside `target/ripr/` is still
+  refused ([#4001](https://github.com/EffortlessMetrics/ripr-swarm/issues/4001)).
 - Give the `Extension Smoke` suite setup its own generous mocha budget and
   report a suite whose before-all hook died as a named setup death instead of
   an ordinary test failure. Activation awaits full server start (a 10s
