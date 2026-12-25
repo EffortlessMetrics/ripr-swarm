@@ -52,9 +52,7 @@ before evaluating, because an errored run never feeds the gate. A guidance docum
 incomplete, partial, bounded or refused producer run is a config_error through
 the gate's existing checks.
 
-When the guidance says it does not cover
-the whole change (preview-language files left out, or a working tree that
-differs from, or could not be compared with, the head commit), the decision
+When the guidance says it left changed preview-language files out, the decision
 carries that warning and is not `pass` (RIPR-SPEC-0014).
 
 All arguments are validated before analysis starts, including that the

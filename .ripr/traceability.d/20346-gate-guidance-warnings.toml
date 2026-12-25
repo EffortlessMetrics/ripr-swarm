@@ -1,8 +1,8 @@
-# A guidance document that says its findings are not the whole story never
-# yields a bare gate `pass` (#20346, #20354).
+# A guidance document that says it left preview-language files out never yields
+# a bare gate `pass` (#20346).
 [[extend]]
 id = "RIPR-SPEC-0014"
 tests = [
   "crates/ripr/tests/gate_guidance_coverage_warnings.rs::preview_only_change_reads_advisory_and_baseline_create_says_why",
-  "crates/ripr/tests/gate_guidance_coverage_warnings.rs::an_uncommitted_test_cannot_turn_a_blocked_commit_into_pass",
+  "crates/ripr/tests/gate_guidance_coverage_warnings.rs::rust_changes_keep_blocked_and_clean_pass",
 ]

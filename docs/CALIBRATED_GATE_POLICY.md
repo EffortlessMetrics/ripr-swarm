@@ -209,14 +209,12 @@ and its Markdown report says so under the counts. To get an enforcing `pass` or
 `blocked` result, pass `--mode acknowledgeable`, `--mode baseline-check`, or
 `--mode calibrated-gate`.
 
-The evaluator copies three review-comments warnings into the decision's
-`warnings`, because each says the guidance does not cover the whole change:
+The evaluator copies the review-comments warning
 `preview_language_findings_not_projected` (changed Python, TypeScript or
-JavaScript files were not judged), `worktree_differs_from_head` and
-`worktree_head_unverified` (the evidence was not read from, or not shown to
-match, the head commit). Such a run does not read `pass`. None of them adds,
-removes or blocks a candidate, so exit codes are unchanged. `ripr baseline create`
-repeats them, since the baseline it writes does not cover those findings either.
+JavaScript files were not judged) into the decision's `warnings`, so such a run
+does not read `pass`. The warning adds, removes and blocks no candidate, so exit
+codes are unchanged. `ripr baseline create` repeats it, since the baseline it
+writes does not cover those findings either.
 
 Candidate decisions are `blocking`, `acknowledged`, `advisory`, `suppressed`,
 or `not_applicable`. Review the per-candidate `gate_reason` before changing a

@@ -1,6 +1,5 @@
 //! `gate check` never reads `pass` when the review-comments guidance it
-//! evaluated says its findings are not the whole story: preview-language files
-//! left out (#20346) or evidence not read from the head commit (#20354).
+//! evaluated says changed preview-language files were left out (#20346).
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -15,7 +14,6 @@ use common::fixture_git::fixture_git_ok;
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 const PREVIEW_TOKEN: &str = "preview_language_findings_not_projected:";
-const WORKTREE_TOKEN: &str = "worktree_differs_from_head:";
 
 struct Fixture(PathBuf);
 
@@ -182,7 +180,11 @@ fn preview_only_change_reads_advisory_and_baseline_create_says_why() -> Result<(
         )?;
         expect_exit(&created, 0)?;
         let stderr = String::from_utf8_lossy(&created.stderr);
-        assert!(stderr.contains(PREVIEW_TOKEN), "baseline create: {stderr}");
+        assert!(
+            stderr.contains(PREVIEW_TOKEN)
+                && stderr.contains("rerun `ripr gate evaluate --pr-guidance`"),
+            "baseline create: {stderr}"
+        );
     }
     Ok(())
 }
@@ -191,9 +193,10 @@ const WEAK_LIB: &str = "pub fn is_large(n: u32) -> bool {\n    n >= 100\n}\n\n#[
 
 const BOUNDARY_ASSERTIONS: &str = "assert!(is_large(10));\n        assert!(!is_large(9));";
 
-fn rust_repo(label: &str) -> Result<Fixture, String> {
+#[test]
+fn rust_changes_keep_blocked_and_clean_pass() -> Result<(), String> {
     let fixture = new_repo(
-        label,
+        "rust",
         &[
             (
                 "Cargo.toml",
@@ -202,22 +205,12 @@ fn rust_repo(label: &str) -> Result<Fixture, String> {
             ("src/lib.rs", WEAK_LIB),
         ],
     )?;
-    write(
-        &fixture.0,
-        "src/lib.rs",
-        &WEAK_LIB.replace(">= 100", ">= 10"),
-    )?;
-    commit(&fixture.0, "move the boundary")?;
-    Ok(fixture)
-}
-
-#[test]
-fn an_uncommitted_test_cannot_turn_a_blocked_commit_into_pass() -> Result<(), String> {
-    let fixture = rust_repo("dirty")?;
     let root = &fixture.0;
+    let moved = WEAK_LIB.replace(">= 100", ">= 10");
+    write(root, "src/lib.rs", &moved)?;
+    commit(root, "move the boundary")?;
     let args = ["gate", "check", "--base", "main"];
 
-    // Control: the clean checkout of the weak commit still blocks.
     expect_exit(&ripr(root, &args)?, 3)?;
     let (status, warnings, _) = decision(root)?;
     assert_eq!(status, "blocked", "warnings: {warnings:?}");
@@ -225,14 +218,8 @@ fn an_uncommitted_test_cannot_turn_a_blocked_commit_into_pass() -> Result<(), St
     write(
         root,
         "src/lib.rs",
-        &WEAK_LIB
-            .replace(">= 100", ">= 10")
-            .replace("assert!(is_large(500));", BOUNDARY_ASSERTIONS),
+        &moved.replace("assert!(is_large(500));", BOUNDARY_ASSERTIONS),
     )?;
-    expect_exit(&ripr(root, &args)?, 0)?;
-    assert_carried(root, WORKTREE_TOKEN)?;
-
-    // Control: the same tests committed are a clean `pass` with no warnings.
     commit(root, "test the boundary")?;
     expect_exit(&ripr(root, &args)?, 0)?;
     let (status, warnings, _) = decision(root)?;

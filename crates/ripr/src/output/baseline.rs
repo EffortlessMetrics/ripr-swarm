@@ -289,8 +289,8 @@ fn baseline_create_report_from_gate_decision_value(
     let mut entries = Vec::new();
     let mut skipped = BaselineCreateSkipped::default();
     let mut warnings = Vec::new();
-    // #20346, #20354: a decision whose guidance did not cover the whole change
-    // yields a baseline that does not either; say so at creation time, or
+    // #20346: a decision whose guidance left preview-language files out yields
+    // a baseline that does not cover them either; say so at creation time, or
     // `Entries: 0` reads as nothing to record.
     warnings.extend(
         value
@@ -299,8 +299,16 @@ fn baseline_create_report_from_gate_decision_value(
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
-            .filter(|warning| crate::output::gate::is_guidance_coverage_warning(warning))
-            .map(str::to_string),
+            .filter(|warning| crate::output::gate::is_preview_unlisted_warning(warning))
+            .map(|warning| {
+                format!(
+                    "this baseline does not cover files the source gate decision did not \
+                     evaluate. The decision warned: {warning} For the baseline, then rerun \
+                     `ripr gate evaluate --pr-guidance` over the new guidance and \
+                     `ripr baseline create` from that decision; a candidate the gate lists as \
+                     suppressed is still not recorded."
+                )
+            }),
     );
     if subject_analyzer_version.is_none() {
         // Fail-closed disclosure (issue #7421): a baseline without a recorded

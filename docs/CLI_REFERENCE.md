@@ -2975,7 +2975,7 @@ when that is the case. `pass` is reachable only in an enforcing mode
 found.
 
 Examples:
-  # reproduce the CI gate locally; commit first (diff: commits; evidence: working tree)
+  # reproduce the CI gate locally; commit first, it reads committed history only
   ripr gate check --base origin/main --mode baseline-check --baseline .ripr/gate-baseline.json
   # same run once the PR carries the waiver label (default ripr-waive; acknowledgeable mode)
   ripr gate check --base origin/main --label ripr-waive
