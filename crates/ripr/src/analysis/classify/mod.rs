@@ -224,7 +224,7 @@ pub(in crate::analysis) use helper_transfer::{
 pub(in crate::analysis) use helper_transfer::{
     HELPER_RESULT_NOT_FORWARDED, HelperChain, ReturnedLedger,
     ambiguous_helper_entry_called_by_tests_of, asserting_entry_result_identity, callee_is_unique,
-    chain_entry_pin_admits, chain_forwards_return_to_observed_hops,
+    chain_entry_pin_admits, chain_forwards_owner_result, chain_forwards_return_to_observed_hops,
     chain_forwards_to_observed_hops, chain_passes_effect_target_to_observed_hops,
     free_mapped_entry_result_identity, helper_only_reach, hop_reach_keeps_weak_oracle_gap,
     method_entry_result_identity, receivers_are_entry_type, resolve_chain_noting_private_rule,
