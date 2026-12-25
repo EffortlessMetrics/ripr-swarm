@@ -1,0 +1,63 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/typescript_async_rejects_tothrow_repair/input
+config: <cwd>/fixtures/typescript_async_rejects_tothrow_repair/input/ripr.toml
+
+Summary: 2 changed behaviors checked: 0 appear noticed by tests, 2 partly noticed, 0 reached but not noticed, 0 no test path. 2 found, 0 suppressed by your settings
+
+Changed file(s) by language: typescript = 1
+
+Analysis outcome: findings below (analysis complete)
+  Counts: 1 changed file(s), 4 changed line(s), 2 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+  Evidence terms:
+    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
+      propagation = changed effect reaches output; observation = related test/assertion evidence;
+      assertion = a test assertion tells intended from wrong behavior
+    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
+      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
+    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
+      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
+      both can rest on a test link ripr could not confirm; the reach stage says which;
+      no test path = no test path found; unclear = analysis limited, not a verdict;
+      found = listed for review; suppressed by your settings = hidden by your suppression policy;
+      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+
+Start here:
+  State: preview language, advisory only
+  Safe next action: preview-language evidence is advisory; the repair packet is complete: in `tests/parser.test.ts`, add a focused assertion for the missing check `throws TypeError matching "negative input"`, shaped like `await expect(parseAsync(-1)).rejects.toThrow(TypeError)`; run `npx --no-install jest --coverage=false tests/parser.test.ts`, then rerun `ripr check`
+  File: src/parser.ts:3
+  Language: typescript
+  Language status: preview
+  Static exposure: weak (severity: warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
+  Why weak: a related test reaches this change but does not observe the exact changed value
+  Changed behavior: throw new TypeError("negative input");
+  Missing check (1 of 2): Related test reaches `parseAsync` with broad error evidence; keep it weak
+    until TypeScript preview can establish the thrown or rejected payload and emit a bounded
+    error-path repair packet
+  Related test: tests/parser.test.ts:3 negative input rejects (assertion too weak to tell the old behavior from the new)
+  Next step — TypeScript preview advisory: broad error evidence does not establish the missing check
+    `throws TypeError matching "negative input"`; pin the exact thrown error (its message, or its
+    class and message) in the related error assertion and no actionable repair packet is emitted
+    until verify, receipt, and edit-boundary fields are available; the repair packet is complete
+    (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only)
+  Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
+    - reach yes: 1 related test(s) found for owner `parseAsync`
+    - infection unknown: TypeScript preview adapter does not yet model infection
+    - 5 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_async_rejects_tothrow_repair/input --diff <cwd>/fixtures/typescript_async_rejects_tothrow_repair/diff.patch --mode fast probe:src_parser.ts:typescript_preview:f8f19af6
+  ripr context --root <cwd>/fixtures/typescript_async_rejects_tothrow_repair/input --diff <cwd>/fixtures/typescript_async_rejects_tothrow_repair/diff.patch --mode fast --at probe:src_parser.ts:typescript_preview:f8f19af6
+  no repair start offered: this check read a patch (`--diff`) without a base, and the `ripr agent repair --gap-id` start for this TypeScript finding binds to the Git base the change was analyzed against; rerun `ripr check --base <base>` without `--diff` and use the start it prints
+
+Hidden:
+  1 lower-priority finding(s) omitted from default human output (TypeScript preview: 1).
+    - src/parser.ts:10 (weak); kind: error_path; reason: Related test reaches `parseSync` with broad error evidence; keep it weak until TypeScript preview can establish the thrown or rejected payload and emit a bounded error-path repair…
+  Hidden classes:
+    weak = linked to a test, with only weak evidence of a check
+  Full evidence: rerun with --format human-full
+  Machine data: rerun with --format json
+
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

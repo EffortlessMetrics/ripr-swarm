@@ -1782,6 +1782,14 @@ pub(crate) fn expect_assertion_from_expression(
     {
         oracle_kind = OracleKind::ExactErrorVariant;
         Some(format!("expect(...).rejects.{matcher}(...)"))
+    } else if async_modifier == Some("rejects")
+        && matches!(matcher, "toThrow" | "toThrowError")
+        && outer_call.arguments.is_empty()
+    {
+        // A bare rejection matcher otherwise renders exactly like the
+        // synchronous throw form, and the packet projection cannot tell that
+        // the test waits for a promise (#20219).
+        Some(format!("await expect(...).rejects.{matcher}()"))
     } else {
         None
     };
