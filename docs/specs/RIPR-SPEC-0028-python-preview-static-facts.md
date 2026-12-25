@@ -3014,7 +3014,9 @@ is a list of length one (#20916). A strong assertion that would credit it reads
 `weakly_exposed`, and the finding asks for no input. The edit must be the only
 change of the line. Its statement is the first one under an `if` whose
 condition is `len(x) == 1`, alone or joined to others by `and`, and spells `x`
-once. The function binds `x` once, to a list display or a list comprehension,
+once. A condition after the length test only reads names and constants, and the
+statement holds no call beside the read, since either could change the list
+under another name. The file mentions `len` only to call it. The function binds `x` once, to a list display or a list comprehension,
 is not given it as a parameter, and holds no inner function, class or lambda
 that spells it. Any other length, guard or container keeps its verdict: a
 one-entry dict has no key `-1`.

@@ -24,6 +24,7 @@ fn the_index_of_a_one_element_list_reads_the_same_element() -> Result<(), String
         "def f(items):\n    names: list[str] = []\n    for i in items:\n        names.append(i)\n    if 1 == len(names):\n        return EDIT\n    return None\n",
         "class Page:\n    def f(self, items):\n        names = [i for i in items]\n        if self.on and len(names) == 1:\n            # the only one\n            self.out.update(EDIT)\n        return self.out\n",
         "def f(items):\n    names = [i for i in items]\n    if not names:\n        return None\n    elif len(names) == 1:\n        out = wrap(\n            EDIT,\n            deep=True,\n        )\n        return out\n    return names\n",
+        "def f(items):\n    names = [i for i in items]\n    if names.sort() is None and len(names) == 1 and items and not items == 3:\n        return EDIT\n",
         "def outer(items):\n    def f():\n        names = [i for i in items]\n        if len(names) == 1:\n            return EDIT\n        return None\n    return f()\n",
     ] {
         for (old, new) in [
@@ -64,9 +65,19 @@ fn an_index_that_may_read_another_element_is_left_alone() -> Result<(), String> 
         // The list may change between the guard and the read.
         "def f(items):\n    names = [i for i in items]\n    if len(names) == 1:\n        names.append(2)\n        return EDIT\n",
         "def f(items):\n    names = [i for i in items]\n    if len(names) == 1:\n        return (names.append(2), EDIT)\n",
+        "def f(items):\n    names = [i for i in items]\n    seen = names\n    if len(names) == 1:\n        return (seen.append(2), EDIT)\n",
+        "def f(items):\n    names = [i for i in items]\n    seen = names\n    if len(names) == 1:\n        return EDIT if seen.append(2) is None else 0\n",
+        // A condition after the length test may change it too.
+        "def f(items):\n    names = [i for i in items]\n    if len(names) == 1 and names.append(2) is None:\n        return EDIT\n",
+        "def f(items):\n    names = [i for i in items]\n    seen = names\n    if len(names) == 1 and seen.append(2) is None:\n        return EDIT\n",
+        "def f(items):\n    names = [i for i in items]\n    if (len(names) == 1 and items) and names.append(2) is None:\n        return EDIT\n",
         // A store, not a read.
         "def f(items):\n    names = [i for i in items]\n    if len(names) == 1:\n        EDIT = 3\n    return names\n",
         // Another `len`.
+        "def f(items, len=lambda q: 1):\n    names = [i for i in items]\n    if len(names) == 1:\n        return EDIT\n",
+        "def f(items):\n    len = lambda q: 1\n    names = [i for i in items]\n    if len(names) == 1:\n        return EDIT\n",
+        "def f(items):\n    def len(q): return 1\n    names = [i for i in items]\n    if len(names) == 1:\n        return EDIT\n",
+        "def f(items):\n    names = [i for i in items]\n    for len in [lambda q: 1]:\n        if len(names) == 1:\n            return EDIT\n",
         "def len(x):\n    return 1\n\n\ndef f(items):\n    names = [i for i in items]\n    if len(names) == 1:\n        return EDIT\n",
     ] {
         assert_eq!(read(source, "names[0]", "names[-1]")?, None, "{source}");

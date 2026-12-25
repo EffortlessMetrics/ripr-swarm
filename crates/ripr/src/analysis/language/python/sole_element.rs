@@ -43,7 +43,7 @@ pub(super) fn sole_element_index(
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<sole-element>"), source) else {
         return None;
     };
-    if !ModuleBindingFacts::of(source, &module.body).unbound("len") {
+    if !only_calls_len(source) || !ModuleBindingFacts::of(source, &module.body).unbound("len") {
         return None;
     }
     let (args, body) = innermost_function(&module.body, start)?;
@@ -65,6 +65,22 @@ pub(super) fn sole_element_index(
         _ => "0",
     };
     (old_index == other && holds_a_local_list(args, body, &name, source)).then_some(name)
+}
+
+/// Whether every mention of `len` in the file calls it, and none defines it.
+/// A parameter, a local, a loop target or an inner function of that name would
+/// make the guard measure something else. A bare mention that only passes the
+/// builtin on is refused too.
+fn only_calls_len(source: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    source.match_indices("len").all(|(at, name)| {
+        let (before, after) = (&source[..at], &source[at + name.len()..]);
+        if before.ends_with(word) || after.starts_with(word) {
+            return true;
+        }
+        let keyword = before.trim_end().rsplit(|c| !word(c)).next();
+        after.trim_start().starts_with('(') && !matches!(keyword, Some("def" | "class"))
+    })
 }
 
 /// The byte at which the 1-based `line` starts.
@@ -162,11 +178,18 @@ fn guarded_statement(body: &[Stmt], start: usize, end: usize) -> Option<(String,
 }
 
 /// The name in `len(<name>) == 1`, either way round, alone or joined to other
-/// conditions by `and`.
+/// conditions by `and`. A condition after it runs before the edited line and
+/// could change the list, so it may only read names and constants.
 fn one_element_guard(test: &Expr) -> Option<String> {
     match test {
         Expr::BoolOp(joined) if joined.op == BoolOp::And => {
-            joined.values.iter().find_map(one_element_guard)
+            joined.values.iter().enumerate().find_map(|(at, value)| {
+                let name = one_element_guard(value)?;
+                joined.values[at + 1..]
+                    .iter()
+                    .all(only_reads)
+                    .then_some(name)
+            })
         }
         Expr::Compare(compare) => {
             let ([CmpOp::Eq], [right]) = (compare.ops.as_slice(), compare.comparators.as_slice())
@@ -180,6 +203,20 @@ fn one_element_guard(test: &Expr) -> Option<String> {
             }
         }
         _ => None,
+    }
+}
+
+/// Whether a condition runs no code that could reach the list.
+fn only_reads(expr: &Expr) -> bool {
+    match expr {
+        Expr::Name(_) | Expr::Constant(_) => true,
+        Expr::Attribute(read) => only_reads(&read.value),
+        Expr::UnaryOp(negated) => only_reads(&negated.operand),
+        Expr::BoolOp(joined) => joined.values.iter().all(only_reads),
+        Expr::Compare(compare) => {
+            only_reads(&compare.left) && compare.comparators.iter().all(only_reads)
+        }
+        _ => false,
     }
 }
 
@@ -218,10 +255,12 @@ fn index_of(slice: &Expr) -> Option<i32> {
 }
 
 /// The one subscript of `name` in `statement`, when the statement reads the
-/// name nowhere else.
+/// name nowhere else. Any call that does not hold the subscript may run first
+/// and change the list under another name, so it refuses.
 fn only_read_of(statement: &Stmt, name: &str) -> Option<ExprSubscript> {
     let mut reads = 0;
-    let mut subscript = None;
+    let mut subscript: Option<ExprSubscript> = None;
+    let mut runs = Vec::new();
     visit_exprs_in_statements(std::slice::from_ref(statement), &mut |expr| match expr {
         Expr::Name(read) if read.id.as_str() == name => reads += 1,
         Expr::Subscript(item)
@@ -230,9 +269,18 @@ fn only_read_of(statement: &Stmt, name: &str) -> Option<ExprSubscript> {
         {
             subscript = Some(item.clone());
         }
+        Expr::Call(_) | Expr::Await(_) | Expr::Yield(_) | Expr::YieldFrom(_) => {
+            runs.push(byte_range(expr));
+        }
         _ => {}
     });
-    subscript.filter(|_| reads == 1)
+    subscript.filter(|item| {
+        let read = byte_range(item);
+        reads == 1
+            && runs
+                .iter()
+                .all(|run| run.start <= read.start && read.end <= run.end)
+    })
 }
 
 /// Whether the function binds `name` once, to a list it builds itself, and no
