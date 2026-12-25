@@ -257,8 +257,7 @@ fn given_a_diff_added_name_token_test_when_building_reach_evidence_then_it_is_na
     );
 
     let plain = reach_evidence(&related, Some(&owner), || false);
-    let with_diff =
-        reach_evidence_with_diff(&related, Some(&owner), Some(&touched), None, || false);
+    let with_diff = reach_evidence_with_diff(&related, Some(&owner), Some(&touched), || false);
 
     assert_eq!(
         plain.summary,
@@ -356,11 +355,11 @@ fn a_neighbour_test_using_only_a_macro_its_file_defines_leaves_reach_at_no() -> 
             .first()
             .ok_or("the neighbour test is indexed")?;
         let related = vec![(neighbour, RelationReason::SameTestFile)];
-        let evidence = reach_evidence_with_diff(
+        let evidence = reach_evidence_reading_macros(
             &related,
             Some(owner),
             None,
-            with_index.then_some(&index),
+            ProximityMacros(&|_| false, with_index.then_some(&index)),
             || owner_may_be_reached_unseen(owner, &index),
         );
         assert_eq!(evidence.state, expected, "{definition} {with_index}");
@@ -373,15 +372,34 @@ fn a_neighbour_test_using_only_a_macro_its_file_defines_leaves_reach_at_no() -> 
         .tests()
         .first()
         .ok_or("the neighbour test is indexed")?;
-    let evidence = reach_evidence_with_diff(
+    let evidence = reach_evidence_reading_macros(
         &[(neighbour, RelationReason::SameTestFile)],
         Some(owner),
         None,
-        Some(&index),
+        ProximityMacros(&|_| false, Some(&index)),
         || owner_may_be_reached_unseen(owner, &index),
     );
     assert_eq!(evidence.state, StageState::Weak);
     Ok(())
+}
+
+/// A closed macro is accepted by its whole bare name only: a non-ASCII or raw
+/// spelling names another macro, and a path may lead to one.
+#[test]
+fn a_closed_macro_is_accepted_only_by_its_whole_bare_name() {
+    let closed = BTreeSet::from(["check".to_string()]);
+    let outside = |body: &str| invokes_macro_outside(body, &|_| false, &closed);
+    assert!(!outside("check!(1); assert!(ok);"));
+    assert!(!outside("check!(cfg!(miri));"));
+    for body in [
+        "\u{e9}check!(1);",
+        "r#check!(1);",
+        "helpers::check!(1);",
+        "helpers::/* here */check!(1);",
+        "check!(other!(1));",
+    ] {
+        assert!(outside(body), "{body}");
+    }
 }
 
 #[test]
@@ -1850,6 +1868,118 @@ fn opaque_macro_detection_ignores_assertion_macros_and_operators() {
     // A multi-byte character before the name must not split a slice.
     assert!(!invokes_opaque_macro("x→assert!(ok);"));
     assert!(invokes_opaque_macro("x→case!(1);"));
+}
+
+#[test]
+fn a_literal_builtin_macro_is_transparent_only_while_the_workspace_does_not_rebind_it() {
+    // #20861: `cfg!` and its siblings expand to a literal, so a proximity
+    // test that only uses them cannot call the owner unseen.
+    let none = |_: &str| false;
+    for body in [
+        "let limit = if cfg!(miri) { 40 } else { 280 };",
+        "let at = (line!(), column!(), file!(), module_path!());",
+        "let v = option_env!(\"X\"); let b = include_bytes!(\"a.bin\");",
+        "assert_eq!(used(1), 2); let v = vec![cfg!(unix)];",
+    ] {
+        assert!(!invokes_unestablished_macro(body, &none), "{body}");
+        // The unguarded list still treats every new name as opaque.
+        if !body.starts_with("assert_eq!") {
+            assert!(invokes_opaque_macro(body), "{body}");
+        }
+    }
+    // A rebinding withholds that built-in only.
+    let cfg_rebound = |name: &str| name == "cfg";
+    assert!(invokes_unestablished_macro(
+        "let b = cfg!(big);",
+        &cfg_rebound
+    ));
+    assert!(!invokes_unestablished_macro(
+        "let l = line!();",
+        &cfg_rebound
+    ));
+    // The older list keeps its unguarded reading, as `invokes_opaque_macro`.
+    let every = |_: &str| true;
+    assert!(!invokes_unestablished_macro(
+        "dbg!(x); format!(\"{x}\");",
+        &every
+    ));
+    // A path-qualified call may name a user macro under the built-in's name.
+    assert!(invokes_unestablished_macro("let b = my::cfg!(big);", &none));
+    assert!(invokes_unestablished_macro(
+        "let b = crate :: line!();",
+        &none
+    ));
+    // Any other macro stays opaque.
+    assert!(invokes_unestablished_macro("let b = cfg_if!(x);", &none));
+    assert!(invokes_unestablished_macro("proptest! { }", &none));
+}
+
+#[test]
+fn a_literal_builtin_name_is_read_from_lexed_tokens_not_from_the_bytes_before_its_bang() {
+    // #20997 review: each spelling compiles, names another macro or a path,
+    // and must keep reach undecided as on main.
+    let none = |_: &str| false;
+    for body in [
+        "let b = dep::r#cfg!(big);",
+        "let b = r#cfg!(big);",
+        "let b = dep:: /* c */ cfg!(big);",
+        "let b = dep:: // c\n cfg!(big);",
+        "let b = dep::\u{200e}cfg!(big);",
+        "let b = \u{e9}cfg!(big);",
+        "let b = a\u{b7}cfg!(big);",
+        "let b = e\u{301}cfg!(big);",
+        "let b = x\u{203f}line!();",
+        "let b = cfg!(big); other !(x);",
+        "assert!(dep::cfg!(big));",
+    ] {
+        assert!(invokes_unestablished_macro(body, &none), "{body:?}");
+    }
+    // Bare built-ins, also inside another macro's arguments, stay transparent.
+    for body in [
+        "assert!(cfg!(test));",
+        "let at = (line!(), /* c */ column!());",
+        "let v = vec![file!(), module_path!()]; let s = \"r#cfg!(x)\";",
+    ] {
+        assert!(!invokes_unestablished_macro(body, &none), "{body}");
+    }
+}
+
+#[test]
+fn given_a_proximity_test_using_cfg_when_reading_reach_then_a_rebound_cfg_keeps_reach_weak() {
+    // #20861: with no rebinding, a `cfg!` neighbour no longer keeps an
+    // uncalled owner's reach undecided; a workspace `macro_rules! cfg` may
+    // expand to the owner's call (`paste!(v.[<is_ $p>]())`), so it does.
+    let owner = function("is_big");
+    let mut neighbour = test("t");
+    neighbour.body = String::from("let limit = if cfg!(miri) { 40 } else { 280 };").into();
+    let related = vec![(&neighbour, RelationReason::SameTestFile)];
+    let read = |rebound: &dyn Fn(&str) -> bool| {
+        reach_evidence_reading_macros(
+            &related,
+            Some(&owner),
+            None,
+            ProximityMacros(rebound, None),
+            || false,
+        )
+        .state
+    };
+    assert_eq!(read(&|_| false), StageState::No);
+    assert_eq!(read(&|name| name == "cfg"), StageState::Weak);
+}
+
+#[test]
+fn a_workspace_macro_rules_named_like_a_literal_builtin_is_a_rebinding() -> Result<(), String> {
+    let shadowed = parsed_index(&[(
+        "tests/t.rs",
+        "macro_rules! cfg { ($p:ident) => { paste::paste! { crate::[<is_ $p>](100) } }; }\n#[test]\nfn t() { assert!(cfg!(big)); }\n",
+    )])?;
+    assert!(super::super::macro_names_rebound(&shadowed, &["cfg"]));
+    let plain = parsed_index(&[(
+        "tests/t.rs",
+        "#[test]\nfn t() { let limit = if cfg!(miri) { 40 } else { 280 }; assert_eq!(limit, 280); }\n",
+    )])?;
+    assert!(!super::super::macro_names_rebound(&plain, &["cfg"]));
+    Ok(())
 }
 
 #[test]

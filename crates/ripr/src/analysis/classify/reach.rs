@@ -13,7 +13,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// [`reach_evidence_with_diff`] with neither a diff nor an index.
+/// [`reach_evidence_reading_macros`] in a workspace that rebinds no macro,
+/// for unit tests.
 #[cfg(test)]
 pub(in crate::analysis) fn reach_evidence(
     related_tests: &[(&TestSummary, RelationReason)],
@@ -32,14 +33,41 @@ pub(in crate::analysis) fn reach_evidence(
 /// [`reach_evidence`] for a diff run: a test the diff adds or changes is
 /// named first in the proximity look-text even when only a name token links
 /// it (#8387). Naming only; the reach state and confidence are unchanged.
-///
-/// With an `index`, a test that invokes only macros its own file defines in
-/// full is read like any other test (#17339): see [`closed_local_macros`].
+/// Unit tests only: production callers pass the index's rebinding scan.
+#[cfg(test)]
 pub(in crate::analysis) fn reach_evidence_with_diff(
     related_tests: &[(&TestSummary, RelationReason)],
     owner_fn: Option<&FunctionSummary>,
     diff_touched: Option<&super::DiffTouchedTests>,
-    index: Option<&RustIndex>,
+    owner_may_be_reached_unseen: impl FnOnce() -> bool,
+) -> StageEvidence {
+    reach_evidence_reading_macros(
+        related_tests,
+        owner_fn,
+        diff_touched,
+        ProximityMacros(&|_| false, None),
+        owner_may_be_reached_unseen,
+    )
+}
+
+/// Whether the workspace rebinds a macro name, for the proximity macro read
+/// of [`reach_evidence_reading_macros`] (#20861): a bare
+/// [`LITERAL_BUILTIN_MACROS`] name in a proximity test is transparent only
+/// when this answers `false`. With an index, a macro the test's own file
+/// defines in full hides no call either (#17339): see [`closed_local_macros`].
+#[derive(Clone, Copy)]
+pub(in crate::analysis) struct ProximityMacros<'a>(
+    pub(in crate::analysis) &'a dyn Fn(&str) -> bool,
+    pub(in crate::analysis) Option<&'a RustIndex>,
+);
+
+/// Reach evidence for the changed owner. Production callers pass the
+/// index's rebinding scan in `macros`.
+pub(in crate::analysis) fn reach_evidence_reading_macros(
+    related_tests: &[(&TestSummary, RelationReason)],
+    owner_fn: Option<&FunctionSummary>,
+    diff_touched: Option<&super::DiffTouchedTests>,
+    macros: ProximityMacros<'_>,
     owner_may_be_reached_unseen: impl FnOnce() -> bool,
 ) -> StageEvidence {
     if related_tests.is_empty() {
@@ -87,7 +115,7 @@ pub(in crate::analysis) fn reach_evidence_with_diff(
         let summary = proximity_look_summary(target, related_tests, diff_touched);
         if owner_anchored
             .iter()
-            .any(|test| may_call_through_a_macro(test, index))
+            .any(|test| may_call_through_a_macro(test, macros))
             || owner_may_be_reached_unseen()
         {
             return StageEvidence::new(StageState::Weak, Confidence::Low, summary);
@@ -1444,27 +1472,132 @@ const TRANSPARENT_TEST_MACROS: &[&str] = &[
     "env",
 ];
 
+/// Compiler built-ins that expand to a literal and call nothing (#20861).
+/// They are transparent only through [`invokes_unestablished_macro`], which
+/// checks that the workspace does not rebind the name.
+const LITERAL_BUILTIN_MACROS: &[&str] = &[
+    "cfg",
+    "line",
+    "column",
+    "file",
+    "module_path",
+    "option_env",
+    "include_bytes",
+];
+
 /// True when `body` invokes a macro (`name!(`, `name![`, `name! {`) outside
 /// [`TRANSPARENT_TEST_MACROS`]. Text inside string literals counts too, which
 /// only keeps reach uncertain.
 pub(in crate::analysis) fn invokes_opaque_macro(body: &str) -> bool {
-    opaque_macro_names(body).next().is_some()
+    invoked_macro_names(body).any(|(name, _)| !TRANSPARENT_TEST_MACROS.contains(&name))
 }
 
-/// Whether `test` invokes a macro that may hide a call: one that is neither
-/// transparent nor defined in full by the test's own file.
-fn may_call_through_a_macro(test: &TestSummary, index: Option<&RustIndex>) -> bool {
-    if !invokes_opaque_macro(&test.body) {
+/// Whether `test` invokes a macro that may hide a call: one that neither
+/// [`invokes_unestablished_macro`] accepts nor the test's own file defines in
+/// full.
+fn may_call_through_a_macro(test: &TestSummary, macros: ProximityMacros<'_>) -> bool {
+    if !invokes_unestablished_macro(&test.body, macros.0) {
         return false;
     }
-    let Some(file) = index.and_then(|index| index.files().get(&test.file)) else {
+    let Some(file) = macros.1.and_then(|index| index.files().get(&test.file)) else {
         return true;
     };
     let closed = closed_local_macros(&file.data().source, TRANSPARENT_TEST_MACROS);
-    opaque_macro_names(&test.body).any(|name| !closed.contains(name))
+    closed.is_empty() || invokes_macro_outside(&test.body, macros.0, &closed)
 }
 
-fn opaque_macro_names(body: &str) -> impl Iterator<Item = &str> {
+/// [`invokes_opaque_macro`] that also reads a [`LITERAL_BUILTIN_MACROS`]
+/// name as transparent, but only bare and only when `rebound` reports no
+/// workspace binding of it (#20861): a user `macro_rules! cfg` may expand to
+/// a call of anything, and a path-qualified `my::cfg!` may name a user
+/// macro. [`TRANSPARENT_TEST_MACROS`] keep their unguarded reading: the
+/// rebinding scan counts `use alloc::{format, ..}` as a binding, so guarding
+/// them would withhold reach from ordinary `no_std` test modules.
+pub(in crate::analysis) fn invokes_unestablished_macro(
+    body: &str,
+    rebound: &dyn Fn(&str) -> bool,
+) -> bool {
+    invokes_macro_outside(body, rebound, &BTreeSet::new())
+}
+
+/// [`invokes_unestablished_macro`] that reads a name in `closed` as
+/// transparent too.
+fn invokes_macro_outside(
+    body: &str,
+    rebound: &dyn Fn(&str) -> bool,
+    closed: &BTreeSet<String>,
+) -> bool {
+    let mut lexer_settles = false;
+    let text_unestablished = invoked_macro_names(body).any(|(name, qualified)| {
+        if TRANSPARENT_TEST_MACROS.contains(&name) {
+            return false;
+        }
+        if closed.contains(name) {
+            lexer_settles = true;
+            return qualified;
+        }
+        lexer_settles |= LITERAL_BUILTIN_MACROS.contains(&name);
+        !LITERAL_BUILTIN_MACROS.contains(&name) || qualified || rebound(name)
+    });
+    // The text scan only proposes a literal builtin or a closed macro. The
+    // lexer settles each invocation's whole name and path (#20997 review): `écfg!` and
+    // `a·cfg!` are other identifiers, `r#cfg!` is a raw name, and a comment
+    // or invisible mark after `::` still leaves the call path-qualified.
+    text_unestablished
+        || (lexer_settles
+            && lexed_macro_invocations(body).any(|(name, qualified)| {
+                !TRANSPARENT_TEST_MACROS.contains(&name.as_str())
+                    && (qualified || !closed.contains(&name))
+                    && (!LITERAL_BUILTIN_MACROS.contains(&name.as_str())
+                        || qualified
+                        || rebound(&name))
+            }))
+}
+
+/// Each macro invocation in `body` as rust-analyzer's lexer reads it: an
+/// identifier, then `!`, then an opening delimiter, with comments and
+/// whitespace between tokens skipped. The name is the identifier's whole
+/// text (a raw `r#cfg` keeps its prefix, so it matches no listed name), and
+/// the flag says whether `::` precedes it. Invocations inside another
+/// macro's token tree are read too.
+fn lexed_macro_invocations(body: &str) -> impl Iterator<Item = (String, bool)> {
+    use ra_ap_syntax::{SyntaxKind, T};
+    let tokens: Vec<_> = ra_ap_syntax::SourceFile::parse(body, ra_ap_syntax::Edition::CURRENT)
+        .syntax_node()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .map(|token| (token.kind(), token.text().to_string()))
+        .collect();
+    let invocations: Vec<(String, bool)> = tokens
+        .iter()
+        .enumerate()
+        .filter_map(|(at, (kind, _))| {
+            if *kind != T![!] || at == 0 {
+                return None;
+            }
+            let opens = tokens
+                .get(at + 1)
+                .is_some_and(|(next, _)| matches!(next, T!['('] | T!['['] | T!['{']));
+            let (name_kind, name) = &tokens[at - 1];
+            if !opens || *name_kind != SyntaxKind::IDENT {
+                return None;
+            }
+            let qualified = at >= 2
+                && matches!(
+                    tokens[at - 2].0,
+                    T![::] | T![:] | T![#] | T![$] | T![.] | T![>]
+                );
+            Some((name.clone(), qualified))
+        })
+        .collect();
+    invocations.into_iter()
+}
+
+/// The name of each macro invocation (`name!(`, `name![`, `name! {`) in
+/// `body`, as spelled before the `!`, and whether a `::` path qualifies it;
+/// a path-qualified call yields its last segment.
+fn invoked_macro_names(body: &str) -> impl Iterator<Item = (&str, bool)> {
     let bytes = body.as_bytes();
     bytes.iter().enumerate().filter_map(move |(bang, byte)| {
         if *byte != b'!' {
@@ -1484,7 +1617,8 @@ fn opaque_macro_names(body: &str) -> impl Iterator<Item = &str> {
             .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '_'))
             .map_or(0, |(index, c)| index + c.len_utf8());
         let name = &body[start..bang];
-        (!name.is_empty() && !TRANSPARENT_TEST_MACROS.contains(&name)).then_some(name)
+        let qualified = body[..start].trim_end().ends_with("::");
+        (!name.is_empty()).then_some((name, qualified))
     })
 }
 

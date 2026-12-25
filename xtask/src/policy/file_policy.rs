@@ -637,6 +637,27 @@ fn partition_resolved_in_source(
     (to_list, resolved)
 }
 
+const LIB_TEST_AREAS_ENV: &str = "RIPR_LIB_TEST_AREAS";
+
+/// The override that makes a covered_by child build the ordinary `ripr` lib
+/// tests. A partial lib-test build (#17707) would list only some areas'
+/// tests, so a caller's non-empty selection is replaced by the empty value,
+/// which is the ordinary build.
+///
+/// A caller that selected nothing gets no override. `crates/ripr/build.rs`
+/// declares `rerun-if-env-changed` for the variable, and Cargo tells an unset
+/// variable from an empty one. Setting the empty value in a child of a caller
+/// that left it unset recompiled `ripr` in the child, and again in the next
+/// Cargo command that ran without it: about seven minutes of each hosted
+/// gates job.
+fn ordinary_lib_test_build_env(
+    exported: Option<&std::ffi::OsStr>,
+) -> Option<(&'static str, &'static str)> {
+    exported
+        .is_some_and(|value| !value.is_empty())
+        .then_some((LIB_TEST_AREAS_ENV, ""))
+}
+
 fn validate_test_covered_by_recorded(
     path: &str,
     commands: &[FilePolicyTestCommand],
@@ -649,10 +670,10 @@ fn validate_test_covered_by_recorded(
         Some(_) => crate::cargo_job_cap::local_precommit_envs(),
         None => &[],
     };
-    // A partial lib-test build (#17707) would list only some areas' tests;
-    // an empty value is the ordinary build, whatever the caller exported.
     let mut envs = cap.to_vec();
-    envs.push(("RIPR_LIB_TEST_AREAS", ""));
+    envs.extend(ordinary_lib_test_build_env(
+        std::env::var_os(LIB_TEST_AREAS_ENV).as_deref(),
+    ));
     let envs = envs.as_slice();
     validate_test_covered_by_resolved_with(
         path,
@@ -1224,6 +1245,28 @@ fn validate_test_covered_by_with(
 
 #[cfg(test)]
 mod tests {
+    /// An unset or empty selection reaches the covered_by child unchanged, so
+    /// the child and the Cargo commands around it agree on the variable that
+    /// `crates/ripr/build.rs` tracks and none of them recompiles `ripr`. Only
+    /// a caller's partial selection is replaced, by the ordinary empty value.
+    #[test]
+    fn covered_by_child_overrides_only_a_partial_lib_test_selection() {
+        use std::ffi::OsStr;
+        assert_eq!(super::ordinary_lib_test_build_env(None), None);
+        assert_eq!(
+            super::ordinary_lib_test_build_env(Some(OsStr::new(""))),
+            None
+        );
+        assert_eq!(
+            super::ordinary_lib_test_build_env(Some(OsStr::new("lsp"))),
+            Some(("RIPR_LIB_TEST_AREAS", ""))
+        );
+        // The override exists only because the build script tracks this name.
+        let build_script = include_str!("../../../crates/ripr/build.rs");
+        assert!(build_script.contains("const LIB_TEST_AREAS_ENV: &str = \"RIPR_LIB_TEST_AREAS\";"));
+        assert!(build_script.contains("cargo:rerun-if-env-changed={LIB_TEST_AREAS_ENV}"));
+    }
+
     /// #13705: a skipped enumeration publishes one row that cannot be read as
     /// an enumerated selector, and an enumerated run publishes none of it.
     #[test]

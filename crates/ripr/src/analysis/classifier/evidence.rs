@@ -21,12 +21,11 @@ use crate::analysis::classify::{
     outer_imported_names, owner_record_read_masked_anywhere, owner_returns_record,
     owner_touches_field_only_at, owner_tuple_component_read_masked_anywhere, package_prefix,
     parameter_rebound, predicate_initialized_field, propagation_evidence_with_witness,
-    pushed_collection_compared_whole, pushed_literal_path, reach_evidence_with_diff,
-    removed_exit_guard, returned_array_construction_plain, returned_comparison_view,
-    returned_tuple_holding_predicate, reveal_outcome, same_test_pairing_missing_summary,
-    setter_plainly_writes, signature_parameters, threshold_move_oracle_pairs,
-    unconditional_owner_insert_field, unexercised_mask_bits, use_may_rebind_owner,
-    wrapper_return_boundary_pinned,
+    pushed_collection_compared_whole, pushed_literal_path, removed_exit_guard,
+    returned_array_construction_plain, returned_comparison_view, returned_tuple_holding_predicate,
+    reveal_outcome, same_test_pairing_missing_summary, setter_plainly_writes, signature_parameters,
+    threshold_move_oracle_pairs, unconditional_owner_insert_field, unexercised_mask_bits,
+    use_may_rebind_owner, wrapper_return_boundary_pinned,
 };
 use crate::analysis::extract::{
     PlaceholderScope, assertion_reads_placeholder, mask_comments_and_strings,
@@ -291,11 +290,16 @@ impl ClassifiedProbeEvidence {
         // Without a resolved owner (a line in a `macro_rules!` template, an
         // impl the index did not attribute) there is no name to search for,
         // so nothing rules reach out.
-        let reach = reach_evidence_with_diff(
+        // A literal built-in (`cfg!`) or listed test macro in a proximity
+        // test is transparent only where the workspace does not rebind it
+        // (#20861).
+        let rebound =
+            |name: &str| crate::analysis::classify::macro_names_rebound(context.index, &[name]);
+        let reach = crate::analysis::classify::reach_evidence_reading_macros(
             &context.related_tests,
             context.owner_fn,
             context.diff_touched,
-            Some(context.index),
+            crate::analysis::classify::ProximityMacros(&rebound, Some(context.index)),
             || {
                 context
                     .owner_fn
@@ -723,7 +727,7 @@ impl ClassifiedProbeEvidence {
             context.probe.family,
             ProbeFamily::Predicate | ProbeFamily::ReturnValue
         ) {
-            pin_syntax.input_assertion_rebinding(context.index)
+            pin_syntax.input_assertion_rebinding(context.index, &test_summaries)
         } else {
             Default::default()
         };
@@ -933,63 +937,97 @@ impl ClassifiedProbeEvidence {
             context.index,
             owner_has_other_callers,
         );
-        // #15770: every related call must skip this exact edit. Confirm that
-        // replacing the expression did not also move the guard.
-        let infect = if infect.state == StageState::Yes
-            && context.probe.family == ProbeFamily::ReturnValue
-            && context.workspace_complete
-            && !owner_has_other_callers
-            && !assertion_rebinding.after_module_resolution
-            && let Some(owner) = context.owner_fn
-            && let Some(old) = context.owner_sole_change.as_deref()
-            && !old.contains(['{', '}', ';'])
-            && context.probe.before.as_deref().map(str::trim) == Some(old.trim())
-            && context
-                .probe
-                .location
-                .line
-                .checked_sub(owner.start_line)
-                .and_then(|line| owner.body.lines().nth(line))
-                .map(str::trim)
-                == Some(context.probe.expression.trim())
-            && !owner_reaching_tests.is_empty()
-            && owner_reaching_tests.iter().all(|(test, reason)| {
-                *reason == RelationReason::DirectOwnerCall
-                    && crate::analysis::test_grip_evidence::tuple_branch_reached(
-                        owner,
-                        &context.probe.expression,
-                        context.probe.location.line,
-                        test,
-                        context.index,
-                        true,
-                    ) == Some(false)
-            }) {
-            StageEvidence::new(
-                StageState::Weak,
-                Confidence::Medium,
-                "Every related test that can run the owner selects the other branch of the tuple-field guard",
-            )
-        } else {
-            infect
-        };
-        // #16524: a changed line inside one `if` branch runs only when the
-        // call selects that branch. When every related test's owner calls
-        // fold every condition on the path away from the line, the test runs
-        // the old and the new owner alike, whatever it asserts.
-        let infect = if infect.state == StageState::Yes
-            && context.workspace_complete
-            && !owner_has_other_callers
-            && !assertion_rebinding.after_module_resolution
-            && let Some(old) = context.owner_sole_change.as_deref()
-            && let Some(owner) = context.owner_fn
-            && let Some(reason) = crate::analysis::test_grip_evidence::skipped_branch_change(
+        let every_related_test_skips_the_change = |unread| {
+            if !context.workspace_complete
+                || owner_has_other_callers
+                || assertion_rebinding.after_module_resolution
+            {
+                return None;
+            }
+            let owner = context.owner_fn?;
+            let old = context.owner_sole_change.as_deref()?;
+            // #15770: every related call must skip this exact edit. Confirm
+            // that replacing the expression did not also move the guard.
+            let skips_tuple_branch = context.probe.family == ProbeFamily::ReturnValue
+                && !old.contains(['{', '}', ';'])
+                && context.probe.before.as_deref().map(str::trim) == Some(old.trim())
+                && context
+                    .probe
+                    .location
+                    .line
+                    .checked_sub(owner.start_line)
+                    .and_then(|line| owner.body.lines().nth(line))
+                    .map(str::trim)
+                    == Some(context.probe.expression.trim())
+                && !owner_reaching_tests.is_empty()
+                && owner_reaching_tests.iter().all(|(test, reason)| {
+                    *reason == RelationReason::DirectOwnerCall
+                        && crate::analysis::test_grip_evidence::tuple_branch_reached(
+                            owner,
+                            &context.probe.expression,
+                            context.probe.location.line,
+                            test,
+                            context.index,
+                            true,
+                            unread,
+                        ) == Some(false)
+                });
+            if skips_tuple_branch {
+                return Some(
+                    "Every related test that can run the owner selects the other branch of the tuple-field guard",
+                );
+            }
+            // #16524: a changed line inside one `if` branch runs only when
+            // the call selects that branch. When every related test's owner
+            // calls fold every condition on the path away from the line, the
+            // test runs the old and the new owner alike, whatever it asserts.
+            crate::analysis::test_grip_evidence::skipped_branch_change(
                 owner,
                 context.probe,
                 old,
                 &owner_reaching_tests,
                 context.index,
-            ) {
+                unread,
+            )
+        };
+        let infect = if infect.state == StageState::Yes
+            && let Some(reason) =
+                every_related_test_skips_the_change(crate::analysis::classify::UnreadItems::Refuse)
+        {
             StageEvidence::new(StageState::Weak, Confidence::Medium, reason)
+        } else {
+            infect
+        };
+        // #16197: the owner-value pin looks past an unread `include!` or
+        // macro call that cannot rebind the test's own assertion, while the
+        // readings above stand down for it, since it may run the owner with
+        // an input no test shows. That input would not be the related tests',
+        // so when each of them skips the change the credit is not theirs.
+        let infect = if infect.state == StageState::Yes
+            && crate::analysis::classify::unread_expansion_looked_past(
+                context.index,
+                &test_summaries,
+            )
+            && (every_related_test_skips_the_change(
+                crate::analysis::classify::UnreadItems::LookPast,
+            )
+            .is_some()
+                || crate::analysis::classify::missing_guard_entry_discriminator(
+                    context.probe,
+                    context.owner_fn,
+                    &test_summaries,
+                    &flow_sinks,
+                    context.index,
+                    context.workspace_complete,
+                    crate::analysis::classify::UnreadItems::LookPast,
+                )
+                .is_some())
+        {
+            StageEvidence::new(
+                StageState::Unknown,
+                Confidence::Low,
+                "Every related test calls the owner with inputs that skip the change, and the workspace holds an `include!` or macro ripr cannot read that may run the owner with other inputs",
+            )
         } else {
             infect
         };
@@ -1700,6 +1738,15 @@ impl ClassifiedProbeEvidence {
                             )
                     })
             });
+        // #20273: an early `return Err(..);` is the only source of the
+        // pinned error only when the owner's other exits cannot build it
+        // (RIPR-SPEC-0197's early `Err` gates). An assertion that names the
+        // variant does not show that: the tail `s.parse().map_err(|_| E::V)`
+        // returns the same `Err(E::V)`, so the pin passes on both versions.
+        // Where the gates hold, the earlier reading stays.
+        let early_err_pin_required = context.owner_fn.is_some_and(|owner| {
+            crate::analysis::classify::early_err_may_share_its_value(context.probe, owner)
+        });
         let map_callback_pin_required = context.whole_function_arm.is_some()
             || inline_tail_if_arm_pin_required
             || matches!(
@@ -2152,7 +2199,7 @@ impl ClassifiedProbeEvidence {
                 owner_return_pin: &owner_return_pin_admits,
                 tolerance_pins: &tolerance_pins,
                 fixture_receiver_pin: &fixture_receiver_pin_admits,
-                owner_return_pin_required: map_callback_pin_required,
+                owner_return_pin_required: map_callback_pin_required || early_err_pin_required,
                 wrapper_return_pin: &|test, assertion| {
                     wrapper_boundary_probe.is_some()
                         && context.related_tests.iter().any(|(related, reason)| {
@@ -5000,7 +5047,12 @@ fn owner_reaching_related_tests<'a>(
     // struct field holding it, or a `macro_rules!` body naming it lets a
     // dropped test call it without spelling it (#18328 review).
     let kept_tests = kept.iter().map(|(test, _)| *test).collect::<Vec<_>>();
-    if crate::analysis::classify::owner_named_outside_related_tests(index, name, &kept_tests) {
+    if crate::analysis::classify::owner_named_outside_related_tests(
+        index,
+        name,
+        &kept_tests,
+        crate::analysis::classify::UnreadItems::Refuse,
+    ) {
         return related.to_vec();
     }
     kept
