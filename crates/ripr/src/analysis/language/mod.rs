@@ -27,10 +27,10 @@ mod perl;
 #[cfg(feature = "lang-python")]
 mod python;
 #[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
-mod read_limit_disclosure;
+use ripr_contract::analysis::read_limit_disclosure;
 pub(crate) mod registered_edge_evidence;
 pub(crate) use registered_edge_evidence::registered_edge_evidence_values;
-mod router;
+use ripr_contract::analysis::router;
 mod rust;
 pub(in crate::analysis) use rust::oracles::PropertyMacroMentionIndex;
 pub(in crate::analysis) use rust::oracles::apply_complete_proximity_macro_limit;

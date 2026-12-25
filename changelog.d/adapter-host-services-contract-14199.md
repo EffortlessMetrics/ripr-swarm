@@ -1,0 +1,2 @@
+<!-- section: Internal / CI -->
+- `crates/ripr-contract` now holds five dependency-free modules the language adapters share with the facade (bounded file reads, the run-scoped input boundary, exact-spelling path checks, path globs and line-ending normalization), with their tests. `ripr` keeps their crate-private paths, so no behavior or public API changes. This is the first step toward compiling the TypeScript adapter as its own unit (#14199).

@@ -88,17 +88,17 @@ const PATCHES: &[Patch] = &[
         families: &[Family::PathGlobSuppression, Family::PathGlobGeneratedFile],
         edits: &[
             Edit {
-                file: "crates/ripr/src/analysis/path_glob.rs",
+                file: "crates/ripr-contract/src/analysis/path_glob.rs",
                 old: "    segments_match(&pattern_segments, &path_segments)\n}\n",
                 new: "    naive_segments(&pattern_segments, &path_segments)\n}\n",
             },
             Edit {
-                file: "crates/ripr/src/analysis/path_glob.rs",
+                file: "crates/ripr-contract/src/analysis/path_glob.rs",
                 old: "    chars_match(&pattern, &segment)\n}\n",
                 new: "    naive_chars(&pattern, &segment)\n}\n",
             },
             Edit {
-                file: "crates/ripr/src/analysis/path_glob.rs",
+                file: "crates/ripr-contract/src/analysis/path_glob.rs",
                 old: "fn normalized_segments(",
                 new: "NAIVE\nfn normalized_segments(",
             },
