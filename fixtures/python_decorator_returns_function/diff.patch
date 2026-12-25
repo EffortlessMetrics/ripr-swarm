@@ -1,0 +1,9 @@
+diff --git a/templates/filters.py b/templates/filters.py
+--- a/templates/filters.py
++++ b/templates/filters.py
+@@ -3,4 +3,4 @@
+ 
+ @pass_environment
+ def join(environment, words):
+-    return " ".join(words)
++    return environment["separator"].join(words)
