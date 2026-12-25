@@ -1,0 +1,8 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 1652ab0..ff962e5 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -9,3 +9,2 @@ pub fn by_int(n: u32) -> Unit {
+     match n {
+-        1 => Unit::Byte,
+         2 => Unit::Byte,

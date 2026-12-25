@@ -225,6 +225,27 @@ unresolved, token matching does not confirm the arm either: only a resolved
 selecting call with an exact oracle confirms, and otherwise the finding
 stays below `exposed`.
 
+### A variant another site still yields does not confirm
+
+Where no selector can be compared (a removed arm, a computed scrutinee),
+the token rule is all that is left, and it must not read a variant on the
+arm's result side as the arm's own when the function yields that variant
+somewhere else. For `"" => Unit::Byte,` removed from a function whose other
+return path is `None => (n.len(), Unit::Byte)`, an assertion expecting
+`Unit::Byte` passes on both trees (#20413, found on `hexyl`). So a
+result-side variant that the owner body spells outside the changed arm's
+line is dropped from the arm's tokens; a variant in the arm's pattern is
+kept, and so is a result-side variant no other line of the owner names.
+The search is by name over the owner's code with comments and strings
+masked, so it fails closed: a like-named variant of another enum drops the
+token too.
+
+Known limit: a removed arm that shared its variant with another arm reads
+`weakly_exposed` even when a test's input selected the removed arm
+(`2 => Unit::Byte` removed, `by_int(2) == Unit::Byte` asserted, another arm
+also returning `Unit::Byte`). The removed line has no selector on the new
+side to compare, so the reading stays below `exposed`.
+
 ### An unchanged arm body adds no finding
 
 When only an arm's head changed (`"warning" | "warn" => Ok(Level::Warn)`
