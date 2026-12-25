@@ -1997,6 +1997,16 @@ the owner but those tests were not extracted), the Rust adapter emits one
 same crate do not make the run partial. Changed files that fall back lexically
 are a separate `producer_failure` lane (#4722), not this limitation.
 
+The Python, TypeScript and JavaScript adapters keep no tests from an
+*unchanged* test file they cannot parse. When such a file's text calls the
+owner of a classified finding (`fee(` or `.fee(`, not a declaration), the
+adapter emits one `language_scope_unsupported` limitation whose detail starts
+with `unchanged_test_file_unparsed` and names the file and the parser's reason
+(up to three files, with the rest counted in `affected_items`). Unrelated
+broken test files and broken production files outside the diff do not make
+the run partial (#21360). A changed file that does not parse keeps its own
+per-file `producer_failure` limitation.
+
 A Rust file outside the diff that a typed parse limit declined
 (`rust_nesting_budget`, or a source that is not UTF-8) makes the run partial
 whether or not it is a related test file: one aggregate `producer_failure`
