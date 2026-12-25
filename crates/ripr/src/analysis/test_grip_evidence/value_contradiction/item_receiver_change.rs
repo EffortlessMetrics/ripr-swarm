@@ -14,11 +14,12 @@ use super::{
     PointerReturnChange, ReceiverConstructors, constructor_payload_function,
     invisible_call_arguments,
 };
+use crate::analysis::classify::contains_as_whole_word;
 
 impl PointerReturnChange {
     /// Whether `receiver.name(..)`, with `receiver` holding `value`, may be
-    /// credited: both versions are read there and differ, or the fold does not
-    /// read the owner at all, which leaves the call to the pin's other gates.
+    /// credited: both versions are read there and differ, or neither version's
+    /// body names `self`, which leaves the call to the pin's other gates.
     /// `call` is the call as the test writes it; `value` is the item's
     /// initializer, or `None` when the receiver may hold something else.
     pub(in crate::analysis) fn separates_at_item_receiver(
@@ -41,7 +42,7 @@ impl PointerReturnChange {
             );
         let Some((current, baseline)) = OwnerFold::read(&current).zip(OwnerFold::read(&baseline))
         else {
-            return true;
+            return !body_names_self(&self.current) && !body_names_self(&baseline);
         };
         let reads_receiver = current.has_receiver() || baseline.has_receiver();
         let read = || {
@@ -68,4 +69,12 @@ impl PointerReturnChange {
         };
         read().unwrap_or(!reads_receiver)
     }
+}
+
+/// Whether the text after the signature's opening brace spells `self`. String
+/// literals count, since `format!("{self}")` reads the receiver.
+fn body_names_self(owner: &str) -> bool {
+    owner
+        .split_once('{')
+        .is_none_or(|(_, body)| contains_as_whole_word(body, "self"))
 }

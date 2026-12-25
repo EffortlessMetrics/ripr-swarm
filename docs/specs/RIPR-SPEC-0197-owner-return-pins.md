@@ -6385,7 +6385,9 @@ The receiver's fields are inputs, so an item can hide a change. With
 `shift: 0`, `data + self.shift` and `data - self.shift` agree, and the test
 passes on both. ripr evaluates the old and new owner with the item's value
 and gives no credit when they agree. When it cannot read the value and the
-changed owner reads `self`, it gives no credit either. A test that contains
-`mut` is treated as an unread value, because the copy may be changed first.
+changed owner reads `self`, it gives no credit either. The same holds when it
+cannot evaluate the owner, as with `format!("{}", data + self.shift)`. A test
+that contains `mut` is treated as an unread value, because the copy may be
+changed first, and so is a local the test binds more than once.
 
 The tests are `crates/ripr/tests/item_receiver_pin.rs`.
