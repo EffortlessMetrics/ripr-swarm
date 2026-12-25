@@ -2,20 +2,22 @@
 //! another result on the old owner than on the new one?
 //!
 //! The reading only withdraws credit. It needs one replaced line inside a
-//! plain function, every assertion of every oracle-eligible related test, and test files that leave the built-ins the reading used alone.
+//! plain function, every assertion of every oracle-eligible related test, no
+//! owner call in test code that ripr did not extract, and test files that
+//! leave the built-ins the reading used alone.
 
 use super::super::discovery::resolve_relative_specifier;
 use super::{
-    OracleKind, OracleStrength, OwnerKind, Path, TsAliasMap, TypeScriptOwner,
+    OracleKind, OracleStrength, OwnerKind, Path, PathBuf, TsAliasMap, TypeScriptOwner,
     TypeScriptRelatedCandidate,
+    owner_mentions::{another_test_may_run_owner, owner_call_left_unread},
     projected_read::{identifier_offsets, source_only_reads_global},
-    ts_mask_literals_and_comments, unshadowed_owner_namespace_receivers,
+    ts_mask_literals_and_comments, ts_owner_call_names, unshadowed_owner_namespace_receivers,
 };
 use crate::analysis::language::typescript::version_run::{
     Load, Observed, ObservingFile, OwnerVersions, change_is_unseen,
 };
-use std::ops::Range;
-use std::path::PathBuf;
+use std::{collections::HashMap, ops::Range};
 
 /// Matchers that compare arrays and objects by content, so equal content on
 /// both versions is the same outcome.
@@ -30,6 +32,14 @@ const CONTENT_MATCHERS: [&str; 8] = [
     "toMatchInlineSnapshot",
 ];
 
+/// How one test file names the owner, and the lines of its assertions whose
+/// observed text a table row or a helper filled in.
+#[derive(Default)]
+struct OwnerMentions<'a> {
+    names: Vec<&'a str>,
+    lines: Vec<usize>,
+}
+
 /// The sentence for a change that no related assertion can see.
 pub(super) fn ts_change_unseen_by_tested_inputs(
     line: usize,
@@ -37,6 +47,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     old_line_text: Option<&str>,
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
+    sources: Option<&HashMap<PathBuf, String>>,
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
     changed_paths: &[PathBuf],
@@ -50,6 +61,7 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     }
     let versions = owner_versions(line, line_text, old_line_text?, owner, root, changed_paths)?;
     let mut files: Vec<ObservingFile> = Vec::new();
+    let mut mentions: Vec<OwnerMentions<'_>> = Vec::new();
     for candidate in candidates {
         if !candidate.relation.uses_oracle() {
             continue;
@@ -87,19 +99,43 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
             };
             match files.iter_mut().find(|file| file.path == test.file) {
                 Some(file) => file.observed.push(observed),
-                None => files.push(ObservingFile {
-                    path: test.file.clone(),
-                    source: analyzed_source(root, &test.file)?,
-                    receivers: unshadowed_owner_namespace_receivers(
-                        test,
-                        owner,
-                        alias_map,
-                        workspace_root,
-                    ),
-                    observed: vec![observed],
-                }),
+                None => {
+                    files.push(ObservingFile {
+                        path: test.file.clone(),
+                        source: analyzed_source(root, &test.file)?,
+                        receivers: unshadowed_owner_namespace_receivers(
+                            test,
+                            owner,
+                            alias_map,
+                            workspace_root,
+                        ),
+                        observed: vec![observed],
+                    });
+                    mentions.push(OwnerMentions::default());
+                }
+            }
+            let at = files.iter().position(|file| file.path == test.file)?;
+            let named = mentions.get_mut(at)?;
+            named.names.extend(ts_owner_call_names(
+                candidate,
+                owner,
+                alias_map,
+                workspace_root,
+            ));
+            if assertion.observed_start.is_none() {
+                named.lines.push(assertion.line);
             }
         }
+    }
+    for (file, named) in files.iter().zip(&mentions) {
+        let observed: Vec<&str> = file.observed.iter().map(|o| o.text.as_str()).collect();
+        if owner_call_left_unread(&file.source, &named.names, &observed, &named.lines) {
+            return None;
+        }
+    }
+    let judged: Vec<&Path> = files.iter().map(|file| file.path.as_path()).collect();
+    if sources.is_some_and(|sources| another_test_may_run_owner(owner, &judged, sources)) {
+        return None;
     }
     let test_sources: Vec<String> = files.iter().map(|file| file.source.clone()).collect();
     let unseen = change_is_unseen(versions, files)?;

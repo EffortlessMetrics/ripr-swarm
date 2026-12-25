@@ -164,9 +164,14 @@ fn an_identity_operand_needs_a_numeric_difference_to_earn_credit() -> Result<(),
         for (old, new) in [(before, after.as_str()), (after.as_str(), before)] {
             let source = format!("export function clamp(a: number, b: number) {{\n{new}\n}}\n");
             let finding = finding_for("identity", &source, old, &exact)?;
-            // RIPR-SPEC-0248 leaves a dropped literal zero term outside.
+            // RIPR-SPEC-0248 leaves a dropped literal zero term outside;
+            // running both versions on the tested inputs does not.
             if old == after && matches!(suffix, "+ 0" | "- 0") {
-                assert_eq!(finding.class, ExposureClass::Exposed, "{old} -> {new}");
+                assert_eq!(
+                    finding.class,
+                    ExposureClass::InfectionUnknown,
+                    "{old} -> {new}"
+                );
                 assert_not_decided_by_evaluation(&finding);
                 continue;
             }

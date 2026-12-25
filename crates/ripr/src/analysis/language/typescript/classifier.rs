@@ -13,6 +13,7 @@ use changed_constant::{
 };
 
 mod nullish_param_guard;
+mod owner_mentions;
 mod projected_read;
 mod unseen_change;
 
@@ -12401,9 +12402,10 @@ fn classify_resolved_owner_once(
                     key_change: key_change.as_ref(),
                 },
             ));
-    // #18936, #20427, #20428, #20429: the last question for a credited finding. Both
-    // versions of a small function are run on the inputs the strong
-    // assertions write; the same value everywhere is a change none sees.
+    // #18936, #20427, #20428, #20429: the last question for a credited
+    // finding. Both versions of a small function are run on the inputs the
+    // strong assertions write; the same value everywhere is a change none
+    // sees.
     let unseen_by_tested_inputs = || {
         (context.single_line_replacement && pin_facts.is_empty() && lookup_change.is_none())
             .then(|| {
@@ -12413,6 +12415,7 @@ fn classify_resolved_owner_once(
                     old_line_text,
                     owner,
                     related_candidates,
+                    sources,
                     alias_map,
                     workspace_root,
                     &context.changed_paths,
@@ -12928,9 +12931,11 @@ fn classify_resolved_owner_once(
         )];
     }
     // After every rule that names a shape of its own.
+    let mut inputs_hide_change = false;
     if matches!(verdict.class, ExposureClass::Exposed)
         && let Some(unseen) = unseen_by_tested_inputs()
     {
+        inputs_hide_change = true;
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.observe_state = StageState::Weak;
         verdict.discriminate_state = StageState::Weak;
@@ -13228,6 +13233,8 @@ fn classify_resolved_owner_once(
                 && weak
                 && context.single_line_replacement
                 && ts_selected_switch_return(&post_ladder_context))
+            // Both versions were run: what the tested inputs do is known.
+            && (shape.behavior_neutral || !inputs_hide_change)
         {
             verdict.class = ExposureClass::InfectionUnknown;
             verdict.observe_state = StageState::Unknown;

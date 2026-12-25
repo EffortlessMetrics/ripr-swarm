@@ -26,6 +26,7 @@ fixtures = [
   "fixtures/typescript_callback_boundary_reached_control",
 ]
 code = [
+  "crates/ripr/src/analysis/language/typescript/classifier/owner_mentions.rs",
   "crates/ripr/src/analysis/language/typescript/classifier/unseen_change.rs",
   "crates/ripr/src/analysis/language/typescript/version_run.rs",
   "crates/ripr/src/analysis/language/typescript/version_run/interpreter.rs",

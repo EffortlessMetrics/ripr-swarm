@@ -472,7 +472,7 @@ fn no_other_source_names_owner(
 /// `true` when `text` loads a path discovery never reads: one with a pruned
 /// directory or a generated name. An alias prefix is not resolved, so
 /// `@/build/safe`, `#build/safe` and `lib/build/safe` all count.
-fn loads_an_undiscovered_path(text: &str) -> bool {
+pub(crate) fn loads_an_undiscovered_path(text: &str) -> bool {
     text.match_indices(['\'', '"', '`']).any(|(at, quote)| {
         let (Some(before), Some(after)) = (text.get(..at), text.get(at + quote.len()..)) else {
             return true;
