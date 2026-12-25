@@ -208,7 +208,7 @@ impl AgentLanguages {
         }
         if self.rust {
             return format!(
-                "{AGENT_BLOCK}\nPython/TypeScript files here are a preview and their results are advisory: steps 1, 2\nand 5 are the same, but `ripr repair` and `ripr agent stub` are Rust only. Before\nthe loop, run those tests on the change too: a test that fails already notices it, so STOP\nand report that instead of writing one. Write the test by hand next to the related test\nwith exact values, and verify it with {}.\n",
+                "{AGENT_BLOCK}\nPython/TypeScript files here are a preview and their results are advisory: steps 1, 2\nand 5 are the same, but `ripr repair` and `ripr agent stub` are Rust only. Before\nthe loop, run the Python/TypeScript tests on the change too: a test that fails already\nnotices it, so STOP and report that instead of writing one. Write the test by hand next\nto the related test with exact values, and verify it with {}.\n",
                 self.verify_command()
             );
         }

@@ -717,7 +717,7 @@ fn every_block_runs_the_existing_tests_before_the_loop() {
             .unwrap_or("");
         assert!(
             note.contains(
-                "run those tests on the change too: a test that fails already notices it"
+                "run the Python/TypeScript tests on the change too: a test that fails already"
             ),
             "{block}"
         );
