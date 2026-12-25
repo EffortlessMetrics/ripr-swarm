@@ -1031,11 +1031,14 @@ fn compared_operands(oracle_text: &str, test_body: &str) -> Vec<super::ResolvedO
         .unwrap_or_default()
 }
 
+/// `text` as one whole expression. The parser reports no error for `n:>4`: it
+/// keeps what follows the `n` under an error root, and `Parse::ok` panics there.
 fn parse_operand(text: &str) -> Option<ast::Expr> {
-    let expr = ast::Expr::parse(text.trim(), ra_ap_syntax::Edition::CURRENT)
-        .ok()
-        .ok()?;
-    strip_parens(expr)
+    let parse = ast::Expr::parse(text.trim(), ra_ap_syntax::Edition::CURRENT);
+    if !parse.errors().is_empty() {
+        return None;
+    }
+    strip_parens(ast::Expr::cast(parse.syntax_node())?)
 }
 
 /// The bare names `expr` reads.
