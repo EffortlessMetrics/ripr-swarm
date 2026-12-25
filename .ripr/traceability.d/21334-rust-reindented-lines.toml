@@ -1,0 +1,11 @@
+# A Rust line that was only re-indented into or out of a reported block
+# has no finding of its own.
+[[extend]]
+id = "RIPR-SPEC-0348"
+tests = [
+  "crates/ripr/tests/rust_reindented_lines.rs::a_new_condition_is_reported_without_the_body_it_wraps",
+  "crates/ripr/tests/rust_reindented_lines.rs::an_edited_line_inside_the_wrapped_body_keeps_its_finding",
+  "crates/ripr/tests/rust_reindented_lines.rs::a_line_that_moves_into_a_block_without_a_finding_keeps_its_finding",
+  "crates/ripr/tests/rust_reindented_lines.rs::a_line_that_moves_between_blocks_keeps_its_finding",
+  "crates/ripr/tests/rust_reindented_lines.rs::reindented_string_text_keeps_its_finding",
+]

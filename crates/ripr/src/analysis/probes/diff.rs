@@ -1442,6 +1442,28 @@ pub(crate) fn probes_for_file_with_relations(
         }
     }
 
+    // #21334: a line the diff only re-indented into or out of a block that
+    // carries its own probe is not an edit of its own.
+    if let (Some(facts), Some(old_source)) = (find_file_facts(index, &changed.path), old_source) {
+        let guards = super::reindented_lines::Guards {
+            new: &[&added_position, &added_token_macros, &added_custom_macros],
+            old: &[
+                &removed_position,
+                &removed_token_macros,
+                &removed_custom_macros,
+            ],
+            new_strings: &added_string_continuations,
+            old_strings: &removed_string_continuations,
+        };
+        super::reindented_lines::drop_reindented_line_probes(
+            changed,
+            &facts.source,
+            old_source,
+            &guards,
+            &mut probes,
+        );
+    }
+
     // Post-hoc collision de-dup: if two probes got the same id, append .2, .3, …
     // to the 2nd+ occurrences (the first keeps its id as-is, i.e. ordinal 1).
     dedup_probe_ids(&mut probes);
