@@ -123,15 +123,23 @@ Reason: policy-eligible gap acknowledged by ripr-waive
 The label is not scoped to a finding. When it is present, every blocking
 candidate that no acknowledgement ledger row matches is acknowledged, with
 `acknowledgement_global_scope: true` on the decision policy. It does not expire
-and has no match limit. Passing `--acknowledgements` does not narrow it; to
-accept only named findings, use the ledger and leave the label off the PR. The
-label acknowledges candidates only: it does not clear a block that comes from an
-exception-policy violation or from a changed file that `calibrated-gate` could
-not read or parse. `--acknowledgement-label` replaces the default `ripr-waive`.
+and has no match limit. Passing `--acknowledgements` does not limit the label to
+the ledger's findings. The one exception is a candidate whose matching rows are
+all expired or used up (see below). To accept only named findings, use the ledger
+and leave the label off the PR. The label acknowledges candidates only: it does
+not clear a block that comes from an exception-policy violation or from
+`calibrated-gate` finding a changed file unjudged (see
+[Reading The Decision](#reading-the-decision)).
+`--acknowledgement-label` replaces the default `ripr-waive`.
 
 Use waivers when the recommendation should stay in the review record but should
 not block this PR. The gate report still names the seam, missing discriminator,
 suggested test shape, and policy reason when that data exists.
+
+The sample reviewer workflow for applying, auditing, and removing
+`ripr-waive` lives in [CI strategy](CI.md#waiver-and-label-workflows). Use that
+flow when moving a repository from `visible-only` to `acknowledgeable`; keep
+waivers as PR labels and suppressions as durable repository policy.
 
 ### Per-finding acknowledgements
 
@@ -148,7 +156,7 @@ canonical_gap_id = "gap:dedf923a13a00573"
 reason = "accepted for this PR"
 actor = "reviewer"
 created_at = "2026-01-01"
-expires_at = "2026-01-31"
+expires_at = "2099-01-31"
 ```
 
 Copy `canonical_gap_id` from the decision in `gate-decision.json`. A decision
@@ -186,11 +194,6 @@ block, but it should remain visible in decision metadata when it appears in the
 inputs. Suppression means the repository policy intentionally hid or downgraded
 that candidate; acknowledgement means a visible PR-time candidate was accepted
 for this review.
-
-The sample reviewer workflow for applying, auditing, and removing
-`ripr-waive` lives in [CI strategy](CI.md#waiver-and-label-workflows). Use that
-flow when moving a repository from `visible-only` to `acknowledgeable`; keep
-waivers as PR labels and suppressions as durable repository policy.
 
 ## Exception Policy Ledger
 
@@ -283,7 +286,7 @@ Top-level statuses are:
 | `pass` | An enforcing mode (`acknowledgeable`, `baseline-check`, `calibrated-gate`) recorded no advisory, suppressed, unknown-confidence, acknowledged, or blocking candidates and no warnings. Not reachable in `visible-only`. |
 | `advisory` | Either advisory evidence was recorded without a block or acknowledgement, or the mode is `visible-only`, which never blocks on findings and reads `advisory` for every completed run that an exception-policy violation does not block, including one that recorded nothing. |
 | `acknowledged` | At least one policy-eligible candidate was acknowledged by a configured label or an acknowledgement ledger row and nothing blocked. |
-| `blocked` | At least one policy-eligible candidate blocks under the explicit mode, an exception-policy violation blocks, or `calibrated-gate` could not read or parse a changed file. |
+| `blocked` | At least one policy-eligible candidate blocks under the explicit mode, an exception-policy violation blocks, or `calibrated-gate` finds in `analysis_scope` a changed file that was not read or parsed, or a malformed `parser_declined_files` or `absent_changed_files` list. |
 | `config_error` | Required input or policy configuration is invalid. |
 
 In `visible-only` mode the `advisory` token therefore does not say whether
