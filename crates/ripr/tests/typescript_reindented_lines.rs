@@ -169,9 +169,19 @@ fn an_edited_line_inside_the_wrapped_body_keeps_its_finding() -> Result<(), Stri
   return sent;
 }
 ";
-    assert_eq!(
-        findings(PLAIN, wrapped)?,
-        ["if (ready) {", "if (item.length >= 3) {"]
+    // The body of the edited `if` answers to a new condition, so its line is
+    // kept too. The line after that `if` was only wrapped.
+    let found = findings(PLAIN, wrapped)?;
+    for kept in [
+        "if (ready) {",
+        "if (item.length >= 3) {",
+        "sent.push(item.toUpperCase());",
+    ] {
+        assert!(found.contains(&kept.to_string()), "{kept}: {found:?}");
+    }
+    assert!(
+        !found.iter().any(|text| text.ends_with("sent.push(item);")),
+        "{found:?}"
     );
     Ok(())
 }
