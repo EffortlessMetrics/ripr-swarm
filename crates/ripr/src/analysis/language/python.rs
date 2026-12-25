@@ -2810,18 +2810,26 @@ impl PythonAdapter {
                         .is_some_and(|(def_line, header_end)| {
                             (def_line..=header_end).contains(&added.line)
                         });
-                let distinct_text = distinct_text::distinct_text_use(
-                    &distinct_text::TextEdit {
-                        file: &changed.path,
-                        line: added.line,
-                        new_line: &added.text,
-                        old_line: old_line_text,
-                        removed_lines: &removed_texts,
-                    },
-                    &workspace_read.sources,
-                    &all_tests,
-                    &file_literals,
-                );
+                // `__post_init__` runs only when a generated constructor calls
+                // it, which the constructor reading decides for itself.
+                let post_init = owner_for_changed_line(&changed.path, added.line, &all_owners)
+                    .is_some_and(|owner| owner.name.ends_with("__post_init__"));
+                let distinct_text = (!post_init)
+                    .then(|| {
+                        distinct_text::distinct_text_use(
+                            &distinct_text::TextEdit {
+                                file: &changed.path,
+                                line: added.line,
+                                new_line: &added.text,
+                                old_line: old_line_text,
+                                removed_lines: &removed_texts,
+                            },
+                            &workspace_read.sources,
+                            &all_tests,
+                            &file_literals,
+                        )
+                    })
+                    .flatten();
                 let no_behavior = PythonNoBehaviorContext {
                     distinct_text: distinct_text.as_ref(),
                     new_line_in_docstring: line_is_in_ranges(added.line, new_docstring_ranges),

@@ -18,7 +18,9 @@
 //!   the comparison, or in the literal `parametrize` cells of one argument
 //!   that the body names only there;
 //! * the comparison is a plain statement of the test body with no `return`,
-//!   `raise` or skip before it, in a test with no other decorators.
+//!   `raise` or skip before it, in a test with no other decorators;
+//! * the line is not in a `__post_init__`: whether a generated constructor
+//!   runs it is the question of the constructor reading.
 
 use super::bool_oracle::count_bindings;
 use super::expr_full_name;
