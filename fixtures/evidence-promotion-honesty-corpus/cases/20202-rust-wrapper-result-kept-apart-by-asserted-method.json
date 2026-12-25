@@ -4,7 +4,7 @@
   "tier": "pure",
   "source_fixture": "fixtures/wrapper_result_kept_apart_by_asserted_method",
   "vector": "asserted_method_on_a_wrapper_result_keeps_old_and_new_apart",
-  "control": "must_stay_weakly_exposed",
+  "control": "must_stay_exposed",
   "probe_family": "predicate",
   "assertions": [
     {
@@ -15,11 +15,11 @@
       "count": 1
     },
     {
-      "type": "must_not_promote"
+      "type": "must_promote"
     },
     {
       "type": "expected_class",
-      "class": "weakly_exposed"
+      "class": "exposed"
     }
   ]
 }
