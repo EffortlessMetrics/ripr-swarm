@@ -973,7 +973,9 @@ export class AgentHandoffController {
     if (!server || !this.host.actionRootStillCurrent(generation, documentUri, (target) => this.host.copyActionRootBlocker(target))) {
       return;
     }
-    const relativePath = path.relative(workspaceFolder.uri.fsPath, documentUri.fsPath);
+    // ripr names files with `/` on every platform; a Windows `path.relative`
+    // gives `\`, which the CLI accepts but every ripr location spells with `/`.
+    const relativePath = path.relative(workspaceFolder.uri.fsPath, documentUri.fsPath).split(path.sep).join('/');
     const activeLine = editor ? editor.selection.active.line + 1 : undefined;
     const line = lineFromTarget(target) ?? activeLine ?? 1;
     const lineSelector = `${relativePath}:${line}`;
