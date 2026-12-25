@@ -685,6 +685,16 @@ relation set is unaffected. The rule only lowers confidence: it never produces
 `exposed` or a repair packet. Reading unmodelled-runner test files is future
 work.
 
+**An import path that re-exports Vitest is Vitest (#21309).** `vite-plus/test`
+is `export * from 'vitest'`, and `@effect/vitest` re-exports the same names and
+adds methods to `it`. An import or a re-export from exactly one of these paths
+reads as one from `vitest`, so its tests, assertions and mocks follow every
+Vitest rule. `it.effect(..)` and the other added methods stay unread. A
+subpath (`vite-plus/test/browser`) and a mention that is not an import keep
+their own name. A package with `vite-plus` and no other runner in its
+dependencies takes the framework name `vite-plus` and the verify command
+`<launch> vp test run <file>`.
+
 **Rule 22. A test inside `describe.skipIf(cond)` / `describe.runIf(cond)` is reached, never credited (#10629).**
 Vitest's conditional suite factories take a runtime condition static analysis
 does not evaluate. A `describe.skipIf(cond)('name', () => { ... })` or
