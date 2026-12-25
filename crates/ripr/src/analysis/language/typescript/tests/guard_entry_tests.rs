@@ -1760,7 +1760,7 @@ fn a_string_prefix_guard_is_read_against_the_tested_strings() -> Result<(), Stri
             label,
             source,
             3,
-            "    return input.trim();",
+            "    return proto;",
             "    return input;",
             &test,
         )?;
