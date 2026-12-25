@@ -7180,6 +7180,7 @@ mod cap_contract;
 
 mod bound_wrapped_operand;
 mod helper_literal_argument;
+mod owner_call_name;
 mod twin_resolve;
 
 mod owner_selected_expected;
@@ -7190,8 +7191,6 @@ mod kani_proofs;
 mod tuple_operand_read;
 
 mod owner_independent_operands;
-
-mod owner_call_name;
 
 /// True when an equality assertion compares one stable value read with a copy
 /// of itself (#13037): both operands are the same place (a binding with
