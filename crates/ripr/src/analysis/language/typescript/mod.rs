@@ -2637,6 +2637,18 @@ impl TypeScriptAdapter {
             }
         }
         dedup_typescript_probe_ids(&mut findings, &minted_owners);
+        if !any_non_evidence_file {
+            let kinds = [format!("test: {}", evidence_only_files.len())];
+            limitations.extend(crate::analysis::evidence_only::evidence_only_limitation(
+                &crate::analysis::evidence_only::EvidenceOnlyWording {
+                    language: "TypeScript/JavaScript",
+                    every_file_is: "is a test file",
+                    files_are: "are test files",
+                },
+                &evidence_only_files,
+                &kinds,
+            )?);
+        }
         // A project without tests has none to inspect: ask for a first one.
         if all_tests.is_empty()
             && workspace_walk_complete
@@ -2654,18 +2666,6 @@ impl TypeScriptAdapter {
                     no_tests: crate::domain::NO_TYPESCRIPT_TESTS,
                 },
             );
-        }
-        if !any_non_evidence_file {
-            let kinds = [format!("test: {}", evidence_only_files.len())];
-            limitations.extend(crate::analysis::evidence_only::evidence_only_limitation(
-                &crate::analysis::evidence_only::EvidenceOnlyWording {
-                    language: "TypeScript/JavaScript",
-                    every_file_is: "is a test file",
-                    files_are: "are test files",
-                },
-                &evidence_only_files,
-                &kinds,
-            )?);
         }
         Ok(LanguageDiffResult {
             value_origins: Default::default(),
