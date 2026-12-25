@@ -26,7 +26,7 @@ use advisory_summary::ADVISORY_SUMMARY_STEP;
 /// blank line before it.
 const TEMPLATE_HEAD: &str = r#"name: RIPR
 
-# CI guide: https://github.com/EffortlessMetrics/ripr/blob/main/docs/CI.md
+# CI guide: https://github.com/EffortlessMetrics/ripr/blob/main/docs/ADOPTING_IN_CI.md
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
@@ -68,7 +68,6 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }} # the PR head, where comments are placed
-          fetch-depth: 0
           persist-credentials: false # leaves no token in .git/config
 
       - name: Remove checked-in RIPR artifacts
@@ -82,6 +81,7 @@ jobs:
         with:
           version: @RIPR_VERSION@
           install-only: true
+          fetch-base: true # the checkout holds one commit; this fetches the base branch to compare with
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0; reuses unchanged files' analysis
         with:

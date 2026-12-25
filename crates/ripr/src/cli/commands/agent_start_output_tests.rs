@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::{AgentStartWritten, agent_start_prose_lines, render_agent_start_json};
 use std::path::PathBuf;
 

@@ -389,6 +389,15 @@ classification = "config"
 reason = "Hook manifest the pre-commit framework reads from this repository root so consumers can reference the advisory ripr check by id."
 covered_by = []
 
+[[allow]]
+glob = ".coderabbit.yaml"
+kind = "review_bot_config"
+owner = "release/ci"
+surface = "ci"
+classification = "config"
+reason = "CodeRabbit review timing read from this repository root: review Drafts and start no automatic review on a merge-ready pull request (#17438)."
+covered_by = []
+
 # ---------------------------------------------------------------------------
 # Repo metadata
 # ---------------------------------------------------------------------------
@@ -427,7 +436,7 @@ owner = "config"
 surface = "config"
 classification = "config"
 reason = "ripr's own language policy: Rust plus preview TypeScript and Python for the repository's PR evidence (#16130)."
-covered_by = ["cargo test -p xtask repository_language_policy_admits_real_mixed_language_change", "cargo xtask check-file-policy"]
+covered_by = ["cargo test -p xtask --bin xtask repository_language_policy_admits_real_mixed_language_change", "cargo xtask check-file-policy"]
 
 [[allow]]
 glob = ".ub-review.toml"
@@ -557,7 +566,7 @@ owner = "ripr/evidence-quality"
 surface = "repo"
 classification = "metadata"
 reason = "Sanitized retained offline replay provenance for the current Python judged-panel rows; volatile host paths are symbolic placeholders, typed not_run rows remain non-results, and accepted judgment is never rewritten."
-covered_by = ["cargo xtask python-judged-panel replay --ripr-bin target/debug/ripr --out target/ripr/python-judged-panel", "cargo test -p xtask python_judged_panel_replay", "cargo xtask check-file-policy"]
+covered_by = ["cargo xtask python-judged-panel replay --ripr-bin target/debug/ripr --out target/ripr/python-judged-panel", "cargo test -p xtask --bin xtask --locked --offline python_judged_panel_replay", "cargo xtask check-file-policy"]
 
 [[allow]]
 glob = "metrics/python-judged-pr-panel/adjudications/*.json"
@@ -1083,7 +1092,7 @@ owner = "output/sarif"
 surface = "fixtures"
 classification = "fixture"
 reason = "Value-identical one-line copy of the normative OASIS SARIF 2.1.0 errata01 JSON schema (provenance and SHA-256s in the sibling README); rendered SARIF and committed SARIF goldens are validated against it."
-covered_by = ["cargo test -p xtask output_properties::committed_sarif_goldens_validate_against_oasis_schema", "cargo xtask check-file-policy"]
+covered_by = ["cargo test -p xtask --bin xtask --locked --offline output_properties::committed_sarif_goldens_validate_against_oasis_schema", "cargo xtask check-file-policy"]
 
 [[allow]]
 glob = "xtask/tests/fixtures/kani-cover-evidence/provenance.json"
@@ -1092,7 +1101,7 @@ owner = "verification/kani-lane"
 surface = "fixtures"
 classification = "fixture"
 reason = "Authored provenance for retained native cover-evidence fixtures replayed by the lane tests; the capture record is not authenticated execution."
-covered_by = ["cargo test -p xtask kani_lane::tests::pinned_native_cover_captures_keep_distinct_lane_dispositions", "cargo xtask check-file-policy"]
+covered_by = ["cargo test -p xtask --bin xtask kani_lane::tests::pinned_native_cover_captures_keep_distinct_lane_dispositions", "cargo xtask check-file-policy"]
 
 [[allow]]
 glob = "crates/ripr/src/app/kani_import/fixtures/native-captures/**"
@@ -1149,6 +1158,15 @@ reason = "Pins the public check JSON evidence for direct dependent tests, a spec
 covered_by = ["cargo test -p ripr --test cross_crate_reach dependent_test_host_hint_yields_to_the_facade_witness", "cargo xtask check-file-policy"]
 
 [[allow]]
+glob = "crates/ripr/tests/fixtures/owner_call_ranking.json"
+kind = "json_fixture"
+owner = "analysis/related-tests"
+surface = "fixtures"
+classification = "fixture"
+reason = "Pins public repo-exposure related-test ordering for connected and redirected named callers."
+covered_by = ["cargo test -p ripr --test related_window_near_owner named_caller_orders_tied_repo_rows_ahead_of_unindexed_calls", "cargo xtask check-file-policy"]
+
+[[allow]]
 glob = "crates/ripr/tests/fixtures/causal-attribution/*.json"
 kind = "causal_attribution_fixture"
 owner = "analysis/causal-attribution"
@@ -1156,6 +1174,15 @@ surface = "fixtures"
 classification = "fixture"
 reason = "Fixture-backed base/head attribution rules for canonical evidence comparison."
 covered_by = ["cargo test -p ripr --test causal_delta_fixture", "cargo xtask check-file-policy"]
+
+[[allow]]
+glob = "crates/ripr/tests/data/review_comments_in_progress_receipt.json"
+kind = "review_comments_receipt_fixture"
+owner = "app/review-comments"
+surface = "fixtures"
+classification = "fixture"
+reason = "#1604 in-progress review-comments receipt checkpoint (open phase and measured-through instant) a terminated producer leaves behind; replayed by the receipt reader and the xtask wrapper."
+covered_by = ["cargo test -p ripr --lib app::review_comments_receipt::tests", "cargo test -p xtask --bin xtask reports::review_comments", "cargo xtask check-file-policy"]
 
 [[allow]]
 glob = "crates/ripr/tests/data/uncertain-delivery/receipt.json"
@@ -1233,7 +1260,7 @@ owner = "release/control"
 surface = "release"
 classification = "config"
 reason = "Reviewed per-commit disposition overrides for the rows disposition rule v1 cannot judge (two-parent first-parent merges, empty diffs, unclassified paths); read by `cargo xtask release-ledger derive` (#2768)."
-covered_by = ["cargo test -p xtask release_ledger", "cargo xtask check-file-policy"]
+covered_by = ["cargo test -p xtask --bin xtask release_ledger", "cargo xtask check-file-policy"]
 
 [[allow]]
 glob = "policy/release-hard-cut-admission.json"
@@ -1663,4 +1690,4 @@ owner = "release-engineering"
 surface = "fixtures"
 classification = "fixture"
 reason = "Captured GitHub milestone, issue and open pull request rows replay the bounded read-only observer offline (#4781)."
-covered_by = ["cargo test -p xtask milestone_parity", "cargo xtask check-file-policy"]
+covered_by = ["cargo test -p xtask --bin xtask --locked --offline milestone_parity", "cargo xtask check-file-policy"]

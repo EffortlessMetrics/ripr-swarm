@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::render_workflow_annotations;
 use serde_json::{Value, json};
 
@@ -85,6 +86,25 @@ fn a_card_placed_on_another_changed_line_names_the_gap_line() -> Result<(), Stri
                  ::warning file=src/pricing.rs,line=3,{TITLE}::Gap at line 9 (`total_cents >= 5_000`) of this function: Missing `5_000`.\n\
                  ::warning file=src/pricing.rs,line=3,{TITLE}::Missing `5_000`.\n\
                  ::warning file=src/pricing.rs,line=3,{TITLE}::Missing `5_000`.\n"
+        )
+    );
+    Ok(())
+}
+
+/// A multi-line gap expression is quoted on one line, not with its source
+/// line breaks and indentation (seen live on a `format!` split over lines).
+#[test]
+fn a_displaced_multi_line_gap_expression_is_quoted_on_one_line() -> Result<(), String> {
+    let document = json!({ "comments": [{
+        "placement": { "path": "src/parse.rs", "line": 32, "mode": "owner_function_changed_line" },
+        "source_location": { "line": 27 },
+        "seam": { "line": 27, "expression": "Err(format!(\n                        \"bad {suffix:?}\"\n                    ))" },
+        "reason": "No test to suggest."
+    }]});
+    assert_eq!(
+        rendered(&document)?,
+        format!(
+            "::warning file=src/parse.rs,line=32,{TITLE}::Gap at line 27 (`Err(format!( \"bad {{suffix:?}}\" ))`) of this function: No test to suggest.\n"
         )
     );
     Ok(())
@@ -375,4 +395,26 @@ fn withheld_findings_become_notices_only_on_confirmed_changed_lines() {
             "::notice file=src/a.rs,line=4,title=RIPR targeted test guidance::no_static_path for is_stable\n"
         )
     );
+}
+
+/// #17926: a gap record the gap-ledger route rendered no card for is a
+/// notice on its line in words, not its ledger token; a duplicate is not.
+#[test]
+fn a_withheld_gap_record_is_a_worded_notice() -> Result<(), String> {
+    let record = |reason: &str| json!({"gap_id": "gap:pr:x", "file": "src/calc.ts", "line": 2, "reason": reason, "message": "not_actionable_gap"});
+    let document = json!({
+        "analysis_scope": {"scope": "gap_ledger_artifact"},
+        "comments": [],
+        "suppressed": [record("not_pr_comment_eligible"), record("duplicate_dedupe_fingerprint")],
+    });
+    assert_eq!(
+        rendered(&document)?,
+        format!(
+            "::notice file=src/calc.ts,line=2,{TITLE}::No repair card for this finding; see the gap ledger\n"
+        )
+    );
+    let mut base_head = document.clone();
+    base_head["analysis_scope"]["scope"] = json!("diff_scoped_changed_files");
+    assert_eq!(rendered(&base_head)?, "");
+    Ok(())
 }
