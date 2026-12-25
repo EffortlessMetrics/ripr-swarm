@@ -1,0 +1,11 @@
+diff --git a/src/m.ts b/src/m.ts
+index 0000000..1111111 100644
+--- a/src/m.ts
++++ b/src/m.ts
+@@ -2,5 +2,5 @@
+   let boxes = 0;
+   for (let i = 0; i < units; i += 12) boxes++;
+   if (boxes > 1000) return false;
+-  return units > 1000 && on;
++  return units >= 1000 && on;
+ }
