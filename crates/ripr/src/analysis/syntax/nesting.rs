@@ -287,6 +287,7 @@ fn parse_source_file_uncached(text: &str) -> (Parse<SourceFile>, usize) {
     crate::analysis::work_counts::record_rust_file_parse();
     let validated = |parse: &Parse<SourceFile>| {
         crate::analysis::work_counts::record_rust_syntax_parse();
+        crate::analysis::work_counts::record_rust_text_read(text.len());
         #[cfg(test)]
         VALIDATION_PASSES.with(|passes| passes.set(passes.get() + 1));
         parse.errors().len()

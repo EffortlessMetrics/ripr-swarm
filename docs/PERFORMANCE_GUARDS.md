@@ -11,6 +11,7 @@ one says nothing about workloads it does not measure (#12906).
 | Output size | `cli_smoke::agent_output_budget` | one five-gap Rust diff through the outputs an agent reads | bytes and lines per output (#13673) | with the `ripr` test suite |
 | Run time, classifier work | `cli_smoke::check_work_budget` | the same five-gap Rust diff, one worker | indexed reads the classifier reports per probe (`RIPR_PROBE_READ_TRACE`), summed (#15049) | with the `ripr` test suite |
 | Run time, parse work | `cli_smoke::parse_work_budget` | one five-gap diff each in Rust, TypeScript and Python, one worker | real (memo-missing) parses per language and TypeScript parse workers started, from the `ripr_work_counts` trace line (#17484) | with the `ripr` test suite |
+| Run time, large test file | `cli_smoke::large_test_file_work` | one changed line beside 300 and 600 Rust tests in one module, one worker | bytes of Rust text parsed, masked or walked for name scopes, from the `ripr_work_counts` trace line (#21393) | with the `ripr` test suite |
 | Run time, agent loop | `cli_smoke::agent_loop_work_budget` | the five-gap Rust diff through check, warm check, `explain` and `context`; the repair-route fixture through `agent card`, `agent repair --phase before` and `ripr continue`; one worker | real Rust parses per step; classifier calls and indexed reads of each single-gap step against the whole check (#17612) | with the `ripr` test suite |
 | Run time, MCP refresh work | `mcp_refresh_work_budget` | one `ripr_refresh` after one edit, in a repository of 10,406 seams (inside the default-cut widen band), one worker | seams handed to evidence passes and to the compact path (`evidence_seams_evaluated`, `compact_evidence_seams_evaluated`) from the `ripr_work_counts` trace line (#18584) | with the `ripr` test suite |
 | Run time, growth | [Size scaling gate](SIZE_SCALING.md) | generated Rust, Python and TypeScript files at 1x, 2x, 4x | cost ratio per doubling | nightly `size-scaling.yml` |
@@ -101,6 +102,27 @@ Limits:
 
 `cargo test -p ripr --test cli_smoke -- check_work_budget --nocapture` prints
 the `check-work-budget` line.
+
+## Large test file
+
+A pass over the whole file that runs once per test makes a check quadratic in
+the size of a test module (#15185: 4,000 tests took 38 seconds in a release
+build). A time limit caught that only on an idle runner and failed queue runs
+for unrelated changes on a busy one, so this guard counts text instead. The
+same one-line change is checked beside 300 and 600 tests, cold and on one
+worker, and `rust_text_bytes_read` is compared. It fails when twice the tests
+read more than 2.5 times the bytes, or when the smaller run reads its source
+fewer than 128 or more than 384 times over. Measured on 2026-12-25: 255 times
+over and 2.05 times the bytes, the same on every run. Negative experiment, red:
+with the name scopes read from the whole file once per test (the shape before
+#15185) the runs read 1,154 times over and 3.6 times the bytes.
+
+`fuzz_inprocess::large_test_module_regression_finishes_within_the_deadline`
+still checks the answer on 1,000 tests; its five-minute limit only ends a hang.
+
+Limits: parses, the comment and string mask and the name-scope walks are
+counted. Any other whole-file pass per test is not, and neither is time spent
+on text already read.
 
 ## Parse work budget
 

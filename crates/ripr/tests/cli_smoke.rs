@@ -137,6 +137,9 @@ mod input_file_errors;
 mod javascript_awaited_roots;
 #[path = "cli_smoke/json_refusal_next_steps.rs"]
 mod json_refusal_next_steps;
+#[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/large_test_file_work.rs"]
+mod large_test_file_work;
 #[path = "cli_smoke/leftover_check_honesty.rs"]
 mod leftover_check_honesty;
 #[path = "cli_smoke/leftover_hints.rs"]

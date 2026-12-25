@@ -268,6 +268,9 @@ fn scoped_function_in_tree(
     fn_line: usize,
     fn_name: &str,
 ) -> Option<(ast::Fn, NameScopes)> {
+    crate::analysis::work_counts::record_rust_text_read(usize::from(
+        tree.syntax().text_range().len(),
+    ));
     let mut functions = tree.syntax().descendants().filter_map(|node| {
         let function = ast::Fn::cast(node)?;
         let token = function.fn_token()?;
@@ -651,6 +654,9 @@ pub(crate) struct TreeScopeIndex {
 
 impl TreeScopeIndex {
     pub(crate) fn new(tree: &ast::SourceFile, line_index: &LineIndex) -> Self {
+        crate::analysis::work_counts::record_rust_text_read(usize::from(
+            tree.syntax().text_range().len(),
+        ));
         let mut functions: HashMap<(String, usize), Vec<TextRange>> = HashMap::new();
         let mut modules = HashMap::new();
         for node in tree.syntax().descendants() {

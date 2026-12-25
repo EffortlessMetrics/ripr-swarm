@@ -1119,18 +1119,18 @@ fn python_long_line_regression_finishes_within_the_deadline() -> Result<(), Stri
 /// A one-line change beside a large test module (#15185): tests in one
 /// `#[cfg(test)]` module, each calling the changed function. Each test's name
 /// scopes re-read the whole file, so 4,000 tests took 38 seconds in a release
-/// build and several minutes in a debug build. The case keeps 2,000 tests:
-/// 4,000 took 50 of the 60 deadline seconds on a hosted debug runner even
-/// when fixed. The linear-time bound itself is held by
-/// `index_answers_every_test_of_a_large_module_in_linear_time`.
+/// build and several minutes in a debug build. Growth is judged by the text
+/// the run reads, in `cli_smoke::large_test_file_work`; time is not, because
+/// 2,000 tests took 48 of 60 allowed seconds on a busy hosted runner (#21393).
+/// The deadline here only ends a hang.
 ///
-/// The case must finish in time with the answer the analysis exists to give:
+/// The case must finish with the answer the analysis exists to give:
 /// the changed predicate is `weakly_exposed` through the module's tests. A
-/// refusal, or a run that related no tests, would finish in time without that
-/// finding.
+/// refusal, or a run that related no tests, would finish without that finding.
 #[test]
 fn large_test_module_regression_finishes_within_the_deadline() -> Result<(), String> {
-    const TESTS: usize = 2_000;
+    const TESTS: usize = 1_000;
+    const DEADLINE: Duration = Duration::from_mins(5);
     let mut source = String::from(
         "pub fn price(amount: u64, years: u32) -> u64 {\n    if years > 3 { amount - 10 } else { amount }\n}\n\n#[cfg(test)]\nmod t {\n    use super::*;\n",
     );
@@ -1150,7 +1150,7 @@ fn large_test_module_regression_finishes_within_the_deadline() -> Result<(), Str
     let artifact = workspace.root.join("artifact.json");
     workspace
         .check_within(
-            REGRESSION_DEADLINE,
+            DEADLINE,
             &[
                 "--write-artifact".to_string(),
                 artifact.display().to_string(),
