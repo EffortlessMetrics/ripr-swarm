@@ -388,6 +388,9 @@ fn opaque_macro_calls_in_a_generated_body_may_declare() {
         "fn t() { let n = pick().map(|owner| owner(1)); }"
     ));
     assert!(expansion_declares_items(
+        "fn t() { let n = pick().map(|owner| apply(owner)); }"
+    ));
+    assert!(expansion_declares_items(
         "fn t() { let n = pick().map(|owner| { assert_eq!(owner (1), 2) }); }"
     ));
     assert!(expansion_declares_items(

@@ -154,7 +154,7 @@ fn a_closure_in_the_generated_body_hides_only_the_name_it_binds() -> Result<(), 
         format!("{generator}    gate_case!(nine, 9, false);\n    gate_case!(ten, 10, true);\n")
     };
     let read = TempRepo::create(&cases(
-        "assert_eq!([$input].map(|value| value).len(), 1); assert_eq!(gate($input), $want);",
+        "assert_eq!([$input].map(|value| value.to_string()).len(), 1); assert_eq!(gate($input), $want);",
     ))?
     .predicate()?;
     assert_eq!(state(&read.ripr.reach.state), "Yes", "{read:?}");

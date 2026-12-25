@@ -27,7 +27,7 @@ fn what_the_reader_cannot_run_has_no_answer() {
         ("{ x + 100 }", "overflow of the parameter's type"),
         ("{ x / 0 }", "division by zero"),
         ("{ let x = 1; x }", "a local"),
-        ("{ if x > 1 { return 2; } }", "no tail"),
+        ("{ if x > 100 { return 2; } }", "no tail"),
         ("{ other(x) }", "a call"),
         ("{ LIMIT }", "a name that is no parameter"),
         ("{ if x > 1 { 2 } x }", "a branch that is no exit"),

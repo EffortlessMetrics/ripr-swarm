@@ -837,29 +837,41 @@ pub(crate) fn expansion_declares_items(text: &str) -> bool {
             && !top_level_fn
             && !ast::MacroCall::can_cast(node.kind());
         item || opaque_macro_call(&node)
-            || (binds_outside_a_let(&node) && bound_name_is_a_callee(&node))
+            || (binds_outside_a_let(&node) && !is_only_a_closures_receiver(&node))
     })
 }
 
-/// Whether the name `pattern` binds is called, or heads a path, somewhere in
-/// the expansion. `.map(|uri| uri.to_string())` binds a name no call resolves
-/// through, so it rebinds no callee (#21380). A macro's tokens are not parsed
-/// as calls, so there the name counts wherever a `(` or `::` follows it.
-fn bound_name_is_a_callee(pattern: &SyntaxNode) -> bool {
-    let Some(name) = ast::IdentPat::cast(pattern.clone()).and_then(|pattern| pattern.name()) else {
-        return true;
+/// Whether `pattern` is a closure's parameter that the expansion only calls
+/// methods on. `.map(|uri| uri.to_string())` binds a name no call or path
+/// resolves through, so it rebinds nothing (#21380). Any other use of the
+/// name anywhere in the expansion, tokens of a macro included, counts.
+fn is_only_a_closures_receiver(pattern: &SyntaxNode) -> bool {
+    let in_closure = pattern
+        .ancestors()
+        .find_map(ast::ParamList::cast)
+        .and_then(|list| list.syntax().parent())
+        .is_some_and(|parent| ast::ClosureExpr::can_cast(parent.kind()));
+    let Some(name) = ast::IdentPat::cast(pattern.clone())
+        .filter(|_| in_closure)
+        .and_then(|pattern| pattern.name())
+    else {
+        return false;
     };
+    let bound = name.syntax().text_range();
     let name = name.text().trim_start_matches("r#").to_string();
     let Some(root) = pattern.ancestors().last() else {
-        return true;
+        return false;
     };
     root.descendants_with_tokens()
         .filter_map(|element| element.into_token())
-        .filter(|token| token.text().trim_start_matches("r#") == name)
-        .any(|token| {
+        .filter(|token| {
+            token.text().trim_start_matches("r#") == name
+                && !bound.contains_range(token.text_range())
+        })
+        .all(|token| {
             std::iter::successors(token.next_token(), |next| next.next_token())
                 .find(|next| !next.kind().is_trivia())
-                .is_some_and(|next| matches!(next.text(), "(" | "::" | ":" | "!"))
+                .is_some_and(|next| next.text() == ".")
         })
 }
 
