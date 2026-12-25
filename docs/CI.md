@@ -2291,6 +2291,12 @@ cargo run -p ripr -- check --format sarif > target/ripr/reports/ripr-findings.sa
 cargo run -p ripr -- check --format repo-sarif > target/ripr/reports/ripr-seams.sarif.json
 ```
 
+The results array is bounded by `RIPR_SARIF_RESULTS_BYTES` (default
+`1000000`, `0` removes the cap). When a result is left out, the file carries a
+warning `toolExecutionNotifications` entry, `ripr check` warns on stderr, and
+the generated workflow's log and job summary state how many are missing
+(#20332). To change the cap there, set the variable in the workflow `env:`.
+
 SARIF consumes configured severity from `ripr.toml`:
 
 | Config severity | SARIF behavior |
