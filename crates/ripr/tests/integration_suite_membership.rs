@@ -168,8 +168,19 @@ fn manifest_members(manifest: &str) -> Result<Vec<String>, String> {
     }
     let unbuilt = manifest
         .lines()
-        .filter(|line| !line.trim_start().starts_with('#') && line.contains("test = false"))
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .map(|line| line.replace([' ', '\t', '"', '\''], ""))
+        .filter(|line| line.contains("test=false") && !line.starts_with("doctest="))
         .count();
+    if manifest
+        .lines()
+        .any(|line| line.replace(' ', "").starts_with("autotests=false"))
+    {
+        return Err(
+            "Cargo.toml sets `autotests = false`, so no suite root and no unlisted file is built"
+                .to_string(),
+        );
+    }
     if unbuilt != members.len() {
         return Err(format!(
             "Cargo.toml sets `test = false` on {unbuilt} lines but the suite member block holds {}; a target switched off outside the block never runs",
@@ -464,6 +475,27 @@ fn the_manifest_reader_refuses_another_line_shape_and_a_missing_block() {
         )),
         Err(
             "Cargo.toml sets `test = false` on 2 lines but the suite member block holds 1; a target switched off outside the block never runs"
+                .to_string()
+        )
+    );
+    for spelling in ["test=false", "\"test\" = false", "test  =  false"] {
+        assert_eq!(
+            manifest_members(&format!(
+                "{}[[test]]\nname = \"beta\"\n{spelling}\n",
+                block("  { name = \"alpha\", path = \"tests/alpha.rs\", test = false },")
+            ))
+            .map_err(|error| error.contains("on 2 lines but the suite member block holds 1")),
+            Err(true),
+            "{spelling}"
+        );
+    }
+    assert_eq!(
+        manifest_members(&format!(
+            "{}[package]\nautotests = false\n",
+            block("  { name = \"alpha\", path = \"tests/alpha.rs\", test = false },")
+        )),
+        Err(
+            "Cargo.toml sets `autotests = false`, so no suite root and no unlisted file is built"
                 .to_string()
         )
     );
