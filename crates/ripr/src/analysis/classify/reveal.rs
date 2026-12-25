@@ -8680,35 +8680,104 @@ pub(super) fn flattened_pub_use_paths(source: &str) -> Vec<UsePath> {
     out
 }
 
-pub(super) fn flatten_use_items(prefix: &str, items: &str, out: &mut Vec<UsePath>) {
-    for item in split_top_level_commas(items) {
-        let item = item.trim();
-        if item.is_empty() {
-            continue;
-        }
-        match item.find('{') {
-            None => {
-                let words = item.split_whitespace().collect::<Vec<_>>();
-                let (path, alias) = match words.iter().position(|word| *word == "as") {
-                    Some(at) => (
-                        words[..at].concat(),
-                        words.get(at + 1).map(|w| w.to_string()),
-                    ),
-                    None => (words.concat(), None),
-                };
-                out.push(UsePath {
-                    path: format!("{prefix}{path}"),
-                    alias,
-                });
+/// Calls `visit(prefix, item)` for every brace-less item of a `use` item
+/// list, in source order: `prefix` is the text of the enclosing `head::{`
+/// openers without whitespace, `item` the trimmed leaf. Stops when `visit`
+/// returns `true`. One pass with its own stack, because a `use` tree nests as
+/// deep as its author wrote it and recursion overflowed the worker stack.
+/// Text after a group's `}` up to the next `,` is not read, and neither is a
+/// group that never closes.
+fn any_use_leaf(items: &str, mut visit: impl FnMut(&str, &str) -> bool) -> bool {
+    let mut prefix = String::new();
+    // The prefix length to restore at each open group's `}`.
+    let mut groups: Vec<usize> = Vec::new();
+    let mut start = 0usize;
+    // Set from a group's `}` to the next `,` or `}` of the enclosing list.
+    let mut group_read = false;
+    let mut unread_braces = 0usize;
+    let mut grouped = 0i32;
+    for (index, byte) in items.bytes().enumerate() {
+        match byte {
+            b'{' if group_read => unread_braces += 1,
+            b'}' if unread_braces > 0 => unread_braces -= 1,
+            _ if unread_braces > 0 => {}
+            b'(' | b'[' => grouped += 1,
+            b')' | b']' => grouped -= 1,
+            b'{' => {
+                // Inside a closed outermost group every group is closed.
+                if groups.is_empty() && matching_brace_close(items, index).is_none() {
+                    return false;
+                }
+                groups.push(prefix.len());
+                prefix.extend(items[start..index].split_whitespace());
+                start = index + 1;
+                grouped = 0;
             }
-            Some(open) => {
-                if let Some(close) = matching_brace_close(item, open) {
-                    let head = item[..open].split_whitespace().collect::<String>();
-                    flatten_use_items(&format!("{prefix}{head}"), &item[open + 1..close], out);
+            b',' | b'}' if grouped == 0 => {
+                let item = items[start..index].trim();
+                if !group_read && !item.is_empty() && visit(&prefix, item) {
+                    return true;
+                }
+                start = index + 1;
+                group_read = false;
+                if byte == b'}'
+                    && let Some(length) = groups.pop()
+                {
+                    prefix.truncate(length);
+                    group_read = true;
                 }
             }
+            _ => {}
         }
     }
+    let item = items[start..].trim();
+    !group_read && groups.is_empty() && !item.is_empty() && visit(&prefix, item)
+}
+
+/// Longest group prefix copied whole into a flattened path.
+const MAX_USE_PREFIX_BYTES: usize = 512;
+
+/// `prefix` itself, or for one past [`MAX_USE_PREFIX_BYTES`] its leading and
+/// trailing segments around an `…` segment. Every item of a group repeats the
+/// prefix, so copying a huge one whole costs quadratic time and memory. The
+/// path keeps its root and its last segments, which decide whose it is and
+/// what it binds.
+fn bounded_use_prefix(prefix: &str) -> std::borrow::Cow<'_, str> {
+    if prefix.len() <= MAX_USE_PREFIX_BYTES {
+        return prefix.into();
+    }
+    let mut head_end = MAX_USE_PREFIX_BYTES / 2;
+    while !prefix.is_char_boundary(head_end) {
+        head_end -= 1;
+    }
+    let mut tail_start = prefix.len() - MAX_USE_PREFIX_BYTES / 2;
+    while !prefix.is_char_boundary(tail_start) {
+        tail_start += 1;
+    }
+    let head = &prefix[..head_end];
+    let head = head.rfind("::").map_or(head, |at| &head[..at]);
+    let tail = &prefix[tail_start..];
+    let tail = tail.find("::").map_or(tail, |at| &tail[at + 2..]);
+    format!("{head}::\u{2026}::{tail}").into()
+}
+
+pub(super) fn flatten_use_items(prefix: &str, items: &str, out: &mut Vec<UsePath>) {
+    any_use_leaf(items, |group, item| {
+        let words = item.split_whitespace().collect::<Vec<_>>();
+        let (path, alias) = match words.iter().position(|word| *word == "as") {
+            Some(at) => (
+                words[..at].concat(),
+                words.get(at + 1).map(|w| w.to_string()),
+            ),
+            None => (words.concat(), None),
+        };
+        let group = bounded_use_prefix(group);
+        out.push(UsePath {
+            path: format!("{prefix}{group}{path}"),
+            alias,
+        });
+        false
+    });
 }
 
 /// #3731 review (F11, F22): whether the related test's file imports the
@@ -9209,29 +9278,9 @@ fn file_imports_own_item_mode(
 /// Whether one comma-separated `use` item group binds `callee`. An item is
 /// a `::`-separated path that may end in a brace list; the binding of a
 /// brace-less item is its terminal segment (respecting `as` renames), and
-/// brace-list items recurse.
+/// brace-list items are read at any depth.
 fn use_items_bind(items: &str, callee: &str, mode: ImportMatch) -> bool {
-    for item in split_top_level_commas(items) {
-        let item = item.trim();
-        if item.is_empty() {
-            continue;
-        }
-        match item.find('{') {
-            None => {
-                if braceless_item_binds(item, callee, mode) {
-                    return true;
-                }
-            }
-            Some(open) => {
-                if let Some(close) = matching_brace_close(item, open)
-                    && use_items_bind(&item[open + 1..close], callee, mode)
-                {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    any_use_leaf(items, |_, item| braceless_item_binds(item, callee, mode))
 }
 
 /// The binding name of a brace-less import item: its terminal `::`

@@ -25,6 +25,69 @@ fn only_a_plain_pub_use_is_a_reexport() {
 }
 
 #[test]
+fn use_trees_flatten_and_bind_the_same_names_at_each_level() {
+    let paths = flattened_use_paths(
+        "use a::{b, c::{d as e, self}, f::* , {g}};\nuse h::{i} j, k;\nuse l::{m, n;\n",
+    );
+    let spelled: Vec<_> = paths
+        .iter()
+        .map(|item| (item.path.as_str(), item.alias.as_deref()))
+        .collect();
+    assert_eq!(
+        spelled,
+        [
+            ("a::b", None),
+            ("a::c::d", Some("e")),
+            ("a::c::self", None),
+            ("a::f::*", None),
+            ("a::g", None),
+            ("h::i", None),
+            ("k", None),
+        ]
+    );
+    assert!(use_statement_binds_name("use a::{c::{d as e}}", "e"));
+    assert!(!use_statement_binds_name("use a::{c::{d as e}}", "d"));
+    assert!(!use_statement_binds_name("use l::{m, n", "m"));
+}
+
+/// Each brace level was one stack frame, so a tree this deep aborted the
+/// classify worker. The import is still read, so it still withholds credit.
+#[test]
+fn a_use_tree_of_any_depth_is_read_without_recursion() {
+    let depth = 100_000;
+    let crates = std::collections::BTreeSet::from(["own".to_string()]);
+    for (open, root) in [("{", ""), ("a::{", "a::")] {
+        let source = format!("use {}callee{};\n", open.repeat(depth), "}".repeat(depth));
+        let paths = flattened_use_paths(&source);
+        assert_eq!(paths.len(), 1, "{open}");
+        assert!(paths[0].path.starts_with(root), "{open}");
+        assert!(paths[0].path.ends_with("callee"), "{open}");
+        assert!(paths[0].path.len() < 2 * MAX_USE_PREFIX_BYTES, "{open}");
+        assert!(file_imports_foreign_callee_name(&source, "callee", &crates));
+        assert_eq!(flattened_pub_use_paths(&format!("pub {source}")), paths);
+    }
+}
+
+/// Every item of a group repeats its prefix; a huge one keeps only its root
+/// and last segments, so the flattened list stays linear in the source.
+#[test]
+fn a_huge_group_prefix_is_not_copied_whole_into_every_item() {
+    let source = format!(
+        "use root::{}last::{{{}}};\n",
+        "mid::".repeat(10_000),
+        "item,".repeat(1_000)
+    );
+    let paths = flattened_use_paths(&source);
+    assert_eq!(paths.len(), 1_000);
+    for path in paths {
+        assert!(path.path.len() < 2 * MAX_USE_PREFIX_BYTES);
+        assert!(path.path.starts_with("root::mid::"));
+        assert!(path.path.contains("::\u{2026}::"));
+        assert!(path.path.ends_with("mid::last::item"));
+    }
+}
+
+#[test]
 fn binding_untouched_after_owner_call_refuses_writes_between_call_and_read() {
     // The body starts at file line 10; the read sits on line 14.
     let body = |lines: &str| format!("fn case() {{\n{lines}\n}}");
