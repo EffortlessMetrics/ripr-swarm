@@ -208,7 +208,7 @@ fn a_nonliteral_argument_pin_still_has_a_return_value_finding() -> Result<(), St
 }
 
 const MIXED_QUAL_LIB: &str = "pub mod other { pub fn delay_ms(_: u32) -> u32 { 3 } }\npub fn delay_ms(x: u32) -> u32 { (x * 2).min(5) }\n";
-const MIXED_QUAL_OLD: &str = "x * 2";
+const MIXED_QUAL_OLD: &str = "pub fn delay_ms(x: u32) -> u32 { x * 2 }";
 
 #[test]
 fn a_mixed_qualification_nested_pin_on_the_new_value_stays_exposed() -> Result<(), String> {
@@ -263,7 +263,7 @@ fn a_spaced_overflowing_literal_pin_stays_exposed() -> Result<(), String> {
         DELAY,
         DELAY_OLD,
         &format!(
-            "{OVERFLOWING_TEST_PREFIX}use literal_clamp::delay_ms;\n\n#[test]\nfn t() {{\n    assert_eq!(delay_ms(6), 18_446_744_073_709_556_616 u64);\n}}\n",
+            "{OVERFLOWING_TEST_PREFIX}use literal_clamp::delay_ms;\n\n#[test]\nfn t() {{\n    let got = delay_ms(6);\n    assert_eq!(got, ( 18_446_744_073_709_556_616u64 ));\n}}\n",
         ),
     )?;
     let finding = return_value(&findings)?;
