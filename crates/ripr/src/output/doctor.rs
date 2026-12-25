@@ -20,6 +20,7 @@
 //! `root_directory` evidence, skip reasons, and MissingRoot guidance cannot
 //! claim an existing file does not exist (#5101).
 
+use crate::analysis::NoDefaultBaseStep;
 use crate::config::{CONFIG_FILE_NAME, ConfigValidationMachine, RiprConfig, load_for_root_failure};
 use crate::domain::NextActionDoctorRecovery;
 use crate::domain::{
@@ -233,8 +234,9 @@ pub(crate) enum DoctorFirstCommand {
     UnbornHead,
     /// `HEAD` resolves but no default base does (a shallow CI checkout, a
     /// default branch that is neither `main` nor `master`): a bare
-    /// `ripr check` stops there, so name the explicit `--base` form, bound to
-    /// the diagnosed root like every other runnable recommendation.
+    /// `ripr check` stops there, so name an explicit `--base` that resolves
+    /// here, bound to the diagnosed root like every other runnable
+    /// recommendation, or the repair when none does (#17363 item 10).
     NoDefaultBase,
     /// Git can read the work tree, but HEAD's metadata needs repair.
     DamagedRefs,
@@ -259,10 +261,6 @@ impl DoctorFirstCommand {
     pub(crate) const SAVED_DIFF_LINE: &'static str = "ripr check --diff PATH";
     pub(crate) const WORKTREE_LINE: &'static str = "ripr check";
     pub(crate) const DEFAULT_LINE: &'static str = "ripr check";
-    /// `REF` is a placeholder, as `PATH` is in the saved-diff line: the
-    /// advisory `git_default_base` line above it says which refs exist.
-    pub(crate) const NO_DEFAULT_BASE_LINE: &'static str = "ripr check --base REF";
-
     /// `dirty_worktree` is only evaluated when git can run, so a gitless
     /// environment is not probed (and not told to run `--worktree`).
     pub(crate) fn resolve(git_can_run: bool, dirty_worktree: impl FnOnce() -> bool) -> Self {
@@ -394,8 +392,9 @@ impl DoctorFirstCommand {
             Self::SavedDiff => Some(Self::SAVED_DIFF_LINE),
             Self::Worktree => Some(Self::WORKTREE_LINE),
             Self::DefaultCheck => Some(Self::DEFAULT_LINE),
-            Self::NoDefaultBase => Some(Self::NO_DEFAULT_BASE_LINE),
-            Self::MissingRoot
+            // Depends on the repository; see `command_line_for_report`.
+            Self::NoDefaultBase
+            | Self::MissingRoot
             | Self::OutsideGit
             | Self::BareRepository
             | Self::UnbornHead
@@ -403,6 +402,108 @@ impl DoctorFirstCommand {
             | Self::InvalidConfig
             | Self::FailedPrerequisites
             | Self::NoAnalyzableSource => None,
+        }
+    }
+
+    /// The explicit-base check for a root with no default base, or empty when
+    /// the repository establishes no base to name.
+    fn no_default_base_line(step: &NoDefaultBaseStep) -> String {
+        use crate::agent::loop_commands::shell_arg;
+        match step {
+            NoDefaultBaseStep::OtherBranch { name, .. } => {
+                format!("ripr check --base {}", shell_arg(name))
+            }
+            NoDefaultBaseStep::LastCommit => "ripr check --base HEAD~1".to_string(),
+            NoDefaultBaseStep::FirstCommit => "ripr check --base HEAD --worktree".to_string(),
+            NoDefaultBaseStep::ShallowClone
+            | NoDefaultBaseStep::ConfiguredBase
+            | NoDefaultBaseStep::Unknown => String::new(),
+        }
+    }
+
+    /// The `NoDefaultBase` recommendation: the command and what it compares,
+    /// or the repair to make before there is one.
+    fn no_default_base_lines(self, step: &NoDefaultBaseStep, root: &Path) -> Vec<String> {
+        let note = match step {
+            NoDefaultBaseStep::OtherBranch { name, commits } => {
+                let plural = if *commits == 1 { "" } else { "s" };
+                format!(
+                    "- Base note: no default base here; `{name}` lacks {commits} commit{plural} of HEAD, which this compares. Pass another `--base` if the work started elsewhere."
+                )
+            }
+            NoDefaultBaseStep::LastCommit => {
+                "- Base note: there is no default base here; this compares the last commit, plus any uncommitted tracked edits. Pass an older commit to `--base` if this work has more than one.".to_string()
+            }
+            NoDefaultBaseStep::FirstCommit => format!(
+                "- Base note: this branch has one commit, so there is no earlier commit to compare. Edit a tracked file (or `git add` a new one) and this command reads the uncommitted change{}.",
+                self.after_first_commit_clause(root)
+            ),
+            NoDefaultBaseStep::ShallowClone => {
+                return vec![
+                    "- Recommended first command: this is a shallow clone, so fetch the base branch as the Git check above says, then rerun `ripr doctor`"
+                        .to_string(),
+                ];
+            }
+            NoDefaultBaseStep::ConfiguredBase => {
+                return vec![
+                    "- Recommended first command: correct `analysis.base_ref` in ripr.toml as the Git check above says, then rerun `ripr doctor`"
+                        .to_string(),
+                ];
+            }
+            NoDefaultBaseStep::Unknown => {
+                return vec![
+                    "- Recommended first command: follow the Git check above, then rerun `ripr doctor`"
+                        .to_string(),
+                ];
+            }
+        };
+        let command = self.bind_command_line(&Self::no_default_base_line(step), root);
+        let mut lines = Self::recommendation_lines(command);
+        lines.push(note);
+        lines
+    }
+
+    /// The first-commit note's follow-up command, bound to `root` like the
+    /// recommendation. Empty when the root cannot be bound, which the
+    /// recommendation line already reports.
+    fn after_first_commit_clause(self, root: &Path) -> String {
+        let Ok(command) = self.bind_command_line("ripr check --base HEAD~1", root) else {
+            return String::new();
+        };
+        let powershell = match crate::output::markdown::powershell_form(&command) {
+            crate::output::markdown::PowershellForm::Translated(powershell) => {
+                format!(" (PowerShell: `{powershell}`)")
+            }
+            _ => String::new(),
+        };
+        format!("; after committing it, run `{command}`{powershell}")
+    }
+
+    /// `command_line_for_root`, plus the `NoDefaultBase` command from the step
+    /// the report recorded. Rendering never runs Git for it.
+    pub(crate) fn command_line_for_report(
+        self,
+        report: &DoctorReport,
+        root: &Path,
+    ) -> Result<String, String> {
+        match (self, report.no_default_base.as_ref()) {
+            (Self::NoDefaultBase, Some(step)) => {
+                self.bind_command_line(&Self::no_default_base_line(step), root)
+            }
+            _ => self.command_line_for_root(root),
+        }
+    }
+
+    /// `recommendation_lines_for`, plus the `NoDefaultBase` lines from the
+    /// step the report recorded.
+    pub(crate) fn recommendation_lines_for_report(
+        self,
+        report: &DoctorReport,
+        root: &Path,
+    ) -> Vec<String> {
+        match (self, report.no_default_base.as_ref()) {
+            (Self::NoDefaultBase, Some(step)) => self.no_default_base_lines(step, root),
+            _ => self.recommendation_lines_for(root),
         }
     }
 
@@ -415,11 +516,15 @@ impl DoctorFirstCommand {
     /// Empty for the state variant; render that through
     /// `recommendation_lines_for`.
     pub(crate) fn command_line_for_root(self, root: &Path) -> Result<String, String> {
+        match self.command_line() {
+            Some(line) => self.bind_command_line(line, root),
+            None => Ok(String::new()),
+        }
+    }
+
+    fn bind_command_line(self, line: &str, root: &Path) -> Result<String, String> {
         use crate::agent::loop_commands::shell_arg;
-        let Some(line) = self.command_line() else {
-            return Ok(String::new());
-        };
-        if root == Path::new(".") {
+        if line.is_empty() || root == Path::new(".") {
             return Ok(line.to_string());
         }
         let flags = line.strip_prefix("ripr check").unwrap_or_default();
@@ -552,7 +657,9 @@ impl DoctorFirstCommand {
                     Err(error) => Self::recommendation_lines(Err(error)),
                 }
             }
-            Self::SavedDiff | Self::Worktree | Self::DefaultCheck | Self::NoDefaultBase => {
+            // Without a recorded step no base is established.
+            Self::NoDefaultBase => self.no_default_base_lines(&NoDefaultBaseStep::Unknown, root),
+            Self::SavedDiff | Self::Worktree | Self::DefaultCheck => {
                 Self::recommendation_lines(self.command_line_for_root(root))
             }
         }
@@ -1226,6 +1333,10 @@ pub(crate) struct DoctorReport {
     /// `--timings` restores it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) segments: Vec<DoctorSegmentTiming>,
+    /// The next step when no default base exists, probed once by the command
+    /// adapter for the human screen. In memory only; never serialized.
+    #[serde(skip)]
+    pub(crate) no_default_base: Option<NoDefaultBaseStep>,
 }
 
 impl DoctorReport {
@@ -1254,6 +1365,7 @@ impl DoctorReport {
             canonical_next_action: None,
             elapsed_ms: None,
             segments: Vec::new(),
+            no_default_base: None,
         }
     }
 
@@ -1742,6 +1854,11 @@ pub(crate) fn canonical_next_action_for_doctor(
 /// (#17269): there is no first command to run, so the run-first line would
 /// contradict the recommendation below it.
 pub(crate) const SAFE_NEXT_ACTION_NO_ANALYZABLE_SOURCE_LINE: &str = "- Safe next action: none at this root; it holds no source ripr analyzes (see the recommendation below)";
+
+/// The safe-next-action line when no default base exists and there is no
+/// command to run until the base is repaired.
+pub(crate) const SAFE_NEXT_ACTION_REPAIR_BASE_LINE: &str =
+    "- Safe next action: repair the comparison base first (see the recommendation below)";
 
 /// The `- Safe next action:` line when the first command is runnable.
 pub(crate) const SAFE_NEXT_ACTION_RUN_FIRST_LINE: &str = "- Safe next action: run the recommended first command below; it produces the evidence the packet is composed from";
