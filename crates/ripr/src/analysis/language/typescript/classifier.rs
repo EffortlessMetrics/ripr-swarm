@@ -13282,8 +13282,10 @@ fn classify_resolved_owner_once(
                 && weak
                 && context.single_line_replacement
                 && ts_selected_switch_return(&post_ladder_context))
-            // Both versions were run: what the tested inputs do is known.
-            && (shape.behavior_neutral || !inputs_hide_change)
+            // What the tested inputs show is known: both versions were run, or
+            // the read drops the difference whether or not the line runs.
+            && (shape.behavior_neutral
+                || !(inputs_hide_change || projected_read_hides_change))
         {
             verdict.class = ExposureClass::InfectionUnknown;
             verdict.observe_state = StageState::Unknown;
