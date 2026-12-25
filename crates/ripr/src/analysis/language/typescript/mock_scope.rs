@@ -107,7 +107,9 @@ fn with_candidates<'a>(
         tested_callers: context.tested_callers.clone(),
         collection_member_scan: context.collection_member_scan.for_same_run(),
         computed_module_load: context.computed_module_load.clone(),
+        changed_paths: context.changed_paths.clone(),
         named_object_sites: context.named_object_sites.clone(),
+        unrecognized_runner: context.unrecognized_runner.clone(),
     }
 }
 
