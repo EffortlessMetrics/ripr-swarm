@@ -22727,6 +22727,7 @@ mod mock_object_argument_tests;
 mod mock_spread_source_tests;
 mod mocked_callee_tests;
 mod module_const_tests;
+mod module_constant_witness_tests;
 mod module_entry_tests;
 mod module_load_reach_tests;
 mod module_value_export_reader_tests;

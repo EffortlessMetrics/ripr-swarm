@@ -21,7 +21,8 @@
 //! factory product reaches only what the factory's directly returned function
 //! calls. Reach through an entry is weaker than a direct owner call: it is
 //! admitted only when no test calls the owner itself, and the classifier never
-//! promotes it to `exposed`.
+//! promotes it to `exposed`, except for a literal module constant whose old and
+//! new values `module_constant_witness` evaluates through the entry (#20531).
 //!
 //! Cross-module reach (#13592): the same bounded graph also records, per
 //! exported entry, the imported bindings its code bare-calls

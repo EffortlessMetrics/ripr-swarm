@@ -209,6 +209,7 @@ mod method_replacement_guard;
 mod mock_payload_guard;
 mod mock_scope;
 mod module_class_nodes;
+mod module_constant_witness;
 mod module_entries;
 mod module_load_reach;
 mod module_value_reads;

@@ -10,7 +10,7 @@
 
 use super::*;
 
-fn strict_primitive_equality(assertion: &TypeScriptAssertion) -> bool {
+pub(super) fn strict_primitive_equality(assertion: &TypeScriptAssertion) -> bool {
     matches!(
         assertion.matcher.as_str(),
         "toBe" | "toEqual" | "toStrictEqual"
