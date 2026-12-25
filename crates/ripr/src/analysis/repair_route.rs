@@ -370,6 +370,16 @@ pub(crate) fn is_safe_for_repair_packet(entry: &ClassifiedSeam) -> bool {
     repair_packet_eligibility(entry).eligible()
 }
 
+/// RIPR-SPEC-0370: a loop-header integer-range iterable probed as
+/// `return_value`. It names a `ripr check` gap but has no automatic repair
+/// route; repair scope must stay on #11111's "no code to start on" lead.
+pub(crate) fn loop_header_range_bound_probe(entry: &ClassifiedSeam) -> bool {
+    entry.seam.kind() == SeamKind::ReturnValue
+        && crate::analysis::syntax::loop_accumulator::is_loop_header_range_probe_expression(
+            entry.seam.expression(),
+        )
+}
+
 /// Whether the seam appears in the agent packet queue at all. This is the
 /// queue-inclusion decision, not the repair flip: queued seams that are not
 /// repair-packet eligible render as `inspect_static_limitation` packets.

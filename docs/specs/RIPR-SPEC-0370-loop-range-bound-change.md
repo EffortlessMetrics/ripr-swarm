@@ -158,9 +158,10 @@ advisories.
 
 ## Test Mapping
 
-- `crates/ripr/tests/loop_range_bound.rs`: the fail-closed floor tests run
-  today; the producer tests are `#[ignore]` until the producer lands and must
-  be un-ignored by it.
+- `crates/ripr/tests/loop_range_bound.rs`: fail-closed floor and producer
+  integration tests for the range-bound pin gate.
+- `fixtures/rust-verdict-corpus/cases/loop-range-*.json`: runtime-labeled
+  corpus rows for acceptance examples 1–3.
 
 ## Implementation Mapping
 

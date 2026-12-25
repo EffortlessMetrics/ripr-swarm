@@ -154,66 +154,6 @@ enum Sink {
     Payload,
 }
 
-/// The column just past a confirmed read when more text follows the
-/// assertion on its line (a later write, usually). The diff reading pairs
-/// boundaries with it too, so a same-line write no longer hides the read there.
-/// Boundary pairing already accepts a byte-column cutoff for helper calls.
-/// Reuse the owner-value proof before narrowing its ordinary assertion scan.
-pub(super) fn initial_boolean_read_column(
-    test: &TestSummary,
-    assertion: &OracleFact,
-    owner: &str,
-) -> Option<usize> {
-    let line = test
-        .body
-        .lines()
-        .nth(assertion.line.checked_sub(test.start_line)?)?;
-    let (_, tail) = line.split_once(';')?;
-    if tail.trim().is_empty() || !line.contains("assert_eq") {
-        return None;
-    }
-    // Byte columns are meaningful only in the original, unwrapped source.
-    let tree = parse_clean_source_file_memoized(&test.body)?.tree();
-    let call = super::builder_override::assertion_macro_at_line(
-        &tree,
-        &crate::analysis::syntax::ra::LineIndex::new(&test.body),
-        test,
-        assertion,
-    )?;
-    let end = usize::from(call.syntax().text_range().end());
-    let start = usize::from(call.path()?.syntax().text_range().start());
-    if test.body.get(start..end)?.contains('\n') {
-        return None;
-    }
-    let column = test.body.get(..end)?.rsplit('\n').next()?.len();
-    // A later statement is separated from this macro by its semicolon.
-    if line
-        .get(column..)?
-        .trim_start()
-        .strip_prefix(';')?
-        .trim()
-        .is_empty()
-    {
-        return None;
-    }
-    let args = macro_arguments(&call)?;
-    let [left, right] = args.as_slice() else {
-        return None;
-    };
-    let name = if matches!(right.as_str(), "true" | "false") {
-        left
-    } else {
-        right
-    };
-    let mut bindings = tree.syntax().descendants().filter_map(ast::LetStmt::cast).filter(|binding| {
-        matches!(binding.pat(), Some(ast::Pat::IdentPat(p)) if p.mut_token().is_some() && p.ref_token().is_none() && p.pat().is_none() && p.name().is_some_and(|n| n.text() == name.as_str()))
-    });
-    let (Some(binding), None) = (bindings.next(), bindings.next()) else {
-        return None;
-    };
-    initial_boolean_at_call(test, owner, &call, &binding, name)?.then_some(column)
-}
-
 /// Decide whether the compared mutable local still holds this owner's direct result.
 fn initial_boolean_at_call(
     test: &TestSummary,
@@ -1244,6 +1184,9 @@ impl Reader<'_> {
             ast::Expr::MethodCallExpr(call) => self.method_call(call, expr, depth),
             ast::Expr::FieldExpr(field) => self.field(field, expr, depth),
             ast::Expr::IndexExpr(index) => {
+                if let Some(sink) = self.literal_array_element(index, depth) {
+                    return sink;
+                }
                 let base = self.inner(index.base(), depth);
                 let position = self.inner(index.index(), depth);
                 if self.strict && (base == Sink::Masked || position == Sink::Masked) {
@@ -1618,6 +1561,98 @@ impl Reader<'_> {
                 }
             }
         }
+    }
+
+    /// #20189: `[over(10), 7][1]`, or `p[1]` for an immutable `let p = [..]`
+    /// bound once, selects one element by its literal position, like
+    /// `(over(10), 7).1` does. An element the owner call did not fill masks
+    /// the call; the selected element itself is read as usual. Any other
+    /// shape (`[x; 3]`, a computed index, a `mut` or rebound array, a
+    /// position past the end) is `None` and keeps the general index reading.
+    fn literal_array_element(&self, index: &ast::IndexExpr, depth: usize) -> Option<Sink> {
+        let position = match index.index()? {
+            ast::Expr::Literal(literal) => match literal.kind() {
+                ast::LiteralKind::IntNumber(number) => {
+                    usize::try_from(number.value().ok()?).ok()?
+                }
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let mut base = index.base()?;
+        while let ast::Expr::ParenExpr(inner) = &base {
+            base = inner.expr()?;
+        }
+        let (array, depth) = match base {
+            ast::Expr::ArrayExpr(array) => (array, depth),
+            ast::Expr::PathExpr(path) => {
+                if depth + 1 >= LET_DEPTH {
+                    return None;
+                }
+                let name = path
+                    .path()
+                    .filter(|path| path.qualifier().is_none())
+                    .and_then(|path| path.segment())
+                    .filter(|segment| segment.generic_arg_list().is_none())
+                    .and_then(|segment| segment.name_ref())?
+                    .text()
+                    .to_string();
+                if self.immutably_bound(&name) != Some(true) {
+                    return None;
+                }
+                match self.single_let_initializer(&name)? {
+                    ast::Expr::ArrayExpr(array) => (array, depth + 1),
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        if array.semicolon_token().is_some() {
+            return None;
+        }
+        let elements = array.exprs().collect::<Vec<_>>();
+        let selected = elements.get(position)?;
+        let sink = self.sink(selected, depth);
+        if sink.reaches() || sink == Sink::Masked {
+            return Some(sink);
+        }
+        let others = elements
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| *at != position)
+            .map(|(_, element)| self.sink(element, depth));
+        match self.any_value(others) {
+            Sink::Absent => Some(Sink::Absent),
+            _ => Some(Sink::Masked),
+        }
+    }
+
+    /// Whether the test body's one plain `let` of `name` binds it without
+    /// `mut` and the name is never assigned or borrowed mutably.
+    fn immutably_bound(&self, name: &str) -> Option<bool> {
+        let parse = parse_body(&self.test.body)?;
+        let root = parse.tree().syntax().clone();
+        let mut patterns = root
+            .descendants()
+            .filter_map(ast::LetStmt::cast)
+            .filter_map(|statement| match statement.pat() {
+                Some(ast::Pat::IdentPat(pattern))
+                    if pattern.name().is_some_and(|bound| bound.text() == name) =>
+                {
+                    Some(pattern)
+                }
+                _ => None,
+            });
+        let pattern = match (patterns.next(), patterns.next()) {
+            (Some(pattern), None) => pattern,
+            _ => return Some(false),
+        };
+        Some(
+            pattern.mut_token().is_none()
+                && pattern.ref_token().is_none()
+                && !assigns_through(&root, name)
+                && !borrows_mutably(&root, name),
+        )
     }
 
     fn field(&self, field: &ast::FieldExpr, expr: &ast::Expr, depth: usize) -> Sink {
