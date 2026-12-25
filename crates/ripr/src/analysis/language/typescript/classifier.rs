@@ -12771,6 +12771,7 @@ fn classify_resolved_owner_once(
         && only_conditionally_registered_tests(related_candidates);
     let post_ladder_context = TsPostLadderContext {
         single_line_replacement: context.single_line_replacement,
+        single_owner_replacement: context.single_owner_replacement,
         all_tests,
         line,
         probe_shape: &probe_shape,
@@ -14151,6 +14152,8 @@ struct TsLadderVerdict {
 /// What the post-ladder rules read besides the verdict.
 struct TsPostLadderContext<'a> {
     single_line_replacement: bool,
+    /// One aligned replacement in the owner; see `OwnerLineContext`.
+    single_owner_replacement: bool,
     /// Every parsed test, so a file-level reader can blank its test bodies.
     all_tests: &'a [TypeScriptTest],
     /// The changed line's number in the owner's file.
@@ -14642,7 +14645,16 @@ fn ts_apply_post_ladder_rules(
     {
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
-        verdict.missing = vec![collapsed.limitation(&context.owner.name)];
+        // #20257: only a change confined to this one line (in the file, or
+        // in the owner while every other edit is an aligned replacement
+        // outside it) shows the arm is gone.
+        verdict.missing = vec![if context.single_line_replacement
+            || context.single_owner_replacement
+        {
+            collapsed.limitation(&context.owner.name)
+        } else {
+            collapsed.limitation_among_other_changes(&context.owner.name)
+        }];
         return;
     }
     let Some(term) = context
@@ -15241,6 +15253,7 @@ fn ts_excluded_guard_inputs(
                     defaults: &defaults,
                     options: &options,
                     arguments: &resolved_arguments,
+                    test_file: &test.file,
                 };
                 if !call_excludes_arm(&inputs, conditions) {
                     return None;
@@ -17162,6 +17175,7 @@ pub(crate) fn ts_dropped_term_witness(
                                         defaults,
                                         options,
                                         arguments: &arguments,
+                                        test_file: &candidate.test.file,
                                     },
                                     exits,
                                 )
