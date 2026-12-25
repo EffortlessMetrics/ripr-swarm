@@ -2150,6 +2150,17 @@ fn classify_change_for_owner_inner<'a>(
                         &focus,
                     )
                 })
+                .or_else(|| {
+                    // #17965: an `if` arm inside a loop body that no
+                    // observed element satisfies.
+                    loop_entry::python_unentered_in_loop_if_gap(
+                        owner,
+                        source,
+                        statement_line,
+                        related_candidates,
+                        &focus,
+                    )
+                })
             })
             })
             .flatten();
