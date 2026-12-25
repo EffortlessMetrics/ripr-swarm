@@ -925,6 +925,17 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
     let peeled_payload = peeled.is_some();
     let (current_value, baseline_value) =
         peeled.unwrap_or_else(|| (current.to_string(), baseline.clone()));
+    // #20229: an owner that calls itself is run again at each such call.
+    // Both versions must read that way, or neither does.
+    let recursive_forms = (!peeled_payload && discriminants.is_none())
+        .then(|| {
+            recursive_owner::fold_form(owner, &current_value)
+                .zip(recursive_owner::fold_form(owner, &baseline_value))
+        })
+        .flatten();
+    let recursive = recursive_forms.is_some();
+    let (current_value, baseline_value) =
+        recursive_forms.unwrap_or((current_value, baseline_value));
     // An equivalent rewrite (`x * 3` to `3 * x`) is invisible to every test
     // too, but "no input reaches a difference" would send the reader after a
     // test that cannot exist. The change must differ somewhere: a small input
@@ -953,6 +964,14 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
             .with_operand_range(bool_operand_range)
             .with_helpers(helpers),
     );
+    let (current_fold, baseline_fold) = if recursive {
+        (
+            current_fold.with_self_calls(&owner.name),
+            baseline_fold.with_self_calls(&owner.name),
+        )
+    } else {
+        (current_fold, baseline_fold)
+    };
     let versions_differ = match discriminants {
         // #17347: a receiver's inputs are its variants, so the change must
         // differ at a declared discriminant, not merely at some integer.
@@ -3610,6 +3629,7 @@ pub(in crate::analysis) use literal_range_input::{
 mod module_const_inline;
 mod operand_change;
 mod owner_fold;
+mod recursive_owner;
 mod row_argument;
 mod transformed_call;
 mod tuple_guard;
@@ -5241,8 +5261,12 @@ impl<'a> Parser<'a> {
                 // call to a resolved helper (#18353).
                 match self.peek_symbol() {
                     Some("(") => {
-                        let body = self.helpers?.body(&name)?;
-                        return self.parse_helper_call(body);
+                        let helpers = self.helpers?;
+                        if let Some(own) = helpers.self_calls().filter(|own| own.is_named(&name)) {
+                            let arguments = self.parse_call_arguments()?;
+                            return own.fold(&arguments, helpers);
+                        }
+                        return self.parse_helper_call(helpers.body(&name)?);
                     }
                     Some("::") => return None,
                     _ => {}
@@ -5263,6 +5287,12 @@ impl<'a> Parser<'a> {
     /// integer and the helper's own text at those values. The helper is
     /// folded without helpers of its own, under its own declared widths.
     fn parse_helper_call(&mut self, body: &str) -> Option<Value> {
+        let arguments = self.parse_call_arguments()?;
+        helper_call::fold_helper_call(body, &arguments, self.range).map(Value::Int)
+    }
+
+    /// The parenthesized arguments of a call, each folded to an integer.
+    fn parse_call_arguments(&mut self) -> Option<Vec<i128>> {
         self.expect_symbol("(")?;
         let mut arguments = Vec::new();
         while !self.eat_symbol(")") {
@@ -5275,7 +5305,7 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        helper_call::fold_helper_call(body, &arguments, self.range).map(Value::Int)
+        Some(arguments)
     }
 
     /// The `if` keyword has been consumed; parse the condition, the taken

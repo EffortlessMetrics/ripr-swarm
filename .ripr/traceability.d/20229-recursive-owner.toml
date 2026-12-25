@@ -1,0 +1,8 @@
+# Registers the #20229 recursive-owner tests under RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/recursive_owner_same_value.rs::inputs_that_agree_on_both_versions_are_not_exposed",
+  "crates/ripr/tests/recursive_owner_same_value.rs::an_input_that_tells_the_versions_apart_stays_exposed",
+  "crates/ripr/tests/recursive_owner_same_value.rs::an_owner_the_fold_cannot_run_keeps_its_verdict",
+]

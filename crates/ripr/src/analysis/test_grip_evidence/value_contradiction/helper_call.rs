@@ -42,7 +42,10 @@
 //!   width, and the helper body itself folds to an integer;
 //! - the helper fold has no resolver of its own (depth one): a helper that
 //!   calls anything, itself included, does not fold.
+//!
+//! An owner that calls itself is read by [`super::recursive_owner`] (#20229).
 
+use super::recursive_owner::SelfCalls;
 use super::{FoldPlan, Token, Value};
 use crate::analysis::facts::{FunctionContainer, FunctionImplContext, FunctionSourceRole};
 use crate::analysis::facts::{FunctionSummary, RustIndex};
@@ -57,6 +60,8 @@ use std::rc::Rc;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(in crate::analysis) struct FoldHelpers {
     bodies: BTreeMap<String, String>,
+    /// #20229: the owner itself, when its body calls it.
+    owner: Option<SelfCalls>,
 }
 
 impl FoldHelpers {
@@ -65,7 +70,7 @@ impl FoldHelpers {
     pub(in crate::analysis) fn for_owner(owner: &FunctionSummary, index: &RustIndex) -> Self {
         let mut bodies = BTreeMap::new();
         let Some(tokens) = block_tokens(owner.body.as_str()) else {
-            return Self { bodies };
+            return Self::default();
         };
         // The owner's file is read only once a call names a helper that the
         // function index alone leaves standing: most owners call none, and an
@@ -104,7 +109,10 @@ impl FoldHelpers {
                     .map(|file| file.source.clone());
             }
             let Some(source) = source.as_ref() else {
-                return Self { bodies };
+                return Self {
+                    bodies,
+                    owner: None,
+                };
             };
             if !same_module(source, owner.start_line, helper.start_line)
                 || !unconditional(source, helper.start_line, &name)
@@ -113,7 +121,10 @@ impl FoldHelpers {
             }
             bodies.insert(name, helper.body.as_str().to_string());
         }
-        Self { bodies }
+        Self {
+            bodies,
+            owner: None,
+        }
     }
 
     /// These helpers narrowed to the names whose every occurrence in each of
@@ -138,11 +149,27 @@ impl FoldHelpers {
             })
             .map(|(name, body)| (name.clone(), body.clone()))
             .collect();
-        Self { bodies }
+        Self {
+            bodies,
+            owner: None,
+        }
+    }
+
+    /// These helpers, also reading a call of the owner by itself (#20229).
+    pub(super) fn with_self_calls(self, owner: SelfCalls) -> Self {
+        Self {
+            owner: Some(owner),
+            ..self
+        }
+    }
+
+    /// The owner's own version, when its body calls it.
+    pub(super) fn self_calls(&self) -> Option<&SelfCalls> {
+        self.owner.as_ref()
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.bodies.is_empty()
+        self.bodies.is_empty() && self.owner.is_none()
     }
 
     pub(super) fn body(&self, name: &str) -> Option<&str> {
@@ -180,7 +207,7 @@ pub(super) fn fold_helper_call(
 /// The tokens of the body block of the one function `text` holds, with
 /// comments and strings masked; `None` when it does not parse cleanly or
 /// does not tokenize.
-fn block_tokens(text: &str) -> Option<Vec<Token>> {
+pub(super) fn block_tokens(text: &str) -> Option<Vec<Token>> {
     let parse = crate::analysis::syntax::parse_clean_source_file_memoized(text)?;
     let function = parse
         .tree()
@@ -219,7 +246,7 @@ fn called_names(tokens: &[Token]) -> Vec<String> {
 
 /// Whether every token spelling `name` is a bare call; see
 /// [`is_bare_call`]. `::` does not tokenize at all, so a path already fails.
-fn every_occurrence_is_bare_call(tokens: &[Token], name: &str) -> bool {
+pub(super) fn every_occurrence_is_bare_call(tokens: &[Token], name: &str) -> bool {
     tokens
         .iter()
         .enumerate()
@@ -250,7 +277,7 @@ fn is_bare_call(tokens: &[Token], position: usize) -> bool {
 /// visibility, `const` and `fn name`, with no generics, `async`, `unsafe`,
 /// or `extern`. Attributes sit outside the indexed function text; see
 /// [`unconditional`] for the cfg refusal.
-fn plain_header(body: &str, name: &str) -> bool {
+pub(super) fn plain_header(body: &str, name: &str) -> bool {
     let masked = crate::analysis::extract::mask_comments_and_strings(body);
     // A lexically indexed body may start at `pub(crate)`: the parameter list
     // is the first `(` after the `fn` keyword, not the visibility group.

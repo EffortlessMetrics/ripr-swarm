@@ -5041,9 +5041,21 @@ assertions. This repair shares the existing callback without that larger migrati
     attribute, the column twice, a `let mut`, a second use of the local, a
     later binding of its name, any `use` inside the test function) keeps
     the reading it had.
+    An owner that calls itself is run again at each such call, each version
+    through its own text (#20229). Given `if n <= 1 { return 1; }
+    n + cut(n - 1)` changed from `n * cut(n - 1)`, `assert_eq!(cut(1), 1);`
+    and `for n in [0, 1] { assert_eq!(cut(n), 1); }` read `weakly_exposed`,
+    and `assert_eq!(cut(4), 24);` stays `exposed`. The owner is a free
+    function without generics whose parameters and result have one integer
+    type, whose leading statements are `if C { return E; }` and whose body
+    holds no attribute. A body that needs more than 24 nested or 256 calls
+    in all has no value, and the reading stays what it was.
 
 ## Test Mapping
 
+- Owners that call themselves (#20229):
+  `crates/ripr/tests/recursive_owner_same_value.rs` (inputs that agree,
+  inputs that separate the versions, and owners the fold does not run).
 - Row arguments one step from the column (#20229):
   `crates/ripr/tests/array_row_argument_step.rs` (the rows that agree, the
   rows that separate the versions, and the steps the reading does not

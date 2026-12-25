@@ -23,6 +23,7 @@
 //! readings can withhold credit and cannot grant it.
 
 use super::constructor_receiver::ReceiverConstructors;
+use super::recursive_owner::SelfCalls;
 use super::{
     FoldHelpers, Value, bool_payload_operand_range, fold_expression,
     fold_function_value_with_helpers, strip_parens,
@@ -208,6 +209,17 @@ impl OwnerFold {
         Self { helpers, ..self }
     }
 
+    /// This fold also evaluating the owner's calls of itself, each through
+    /// this version's own text (#20229). The text is in the form
+    /// [`super::recursive_owner::fold_form`] returned.
+    pub(super) fn with_self_calls(self, name: &str) -> Self {
+        let own = SelfCalls::new(name, &self.text);
+        Self {
+            helpers: self.helpers.with_self_calls(own),
+            ..self
+        }
+    }
+
     /// The owner's value at `arguments`, called on a receiver whose fields
     /// are `receiver` when it has one. A receiver given to an owner without
     /// one, a missing one, or a field the receiver does not spell is `None`.
@@ -227,6 +239,9 @@ impl OwnerFold {
             _ => return None,
         }
         values.extend_from_slice(arguments);
+        if let Some(own) = self.helpers.self_calls() {
+            own.restart();
+        }
         if let Some(value) = fold_function_value_with_helpers(
             &self.text,
             &values,
