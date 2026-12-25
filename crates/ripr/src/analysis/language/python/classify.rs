@@ -59,8 +59,8 @@ use super::row_miss::{RowMissChange, annotate_row_misses};
 use super::self_container_reader;
 use super::sink_alignment::{
     AlignmentPrep, AlignmentSite, ChangedLineFacts, CreditedAssertion, SinkAlignment,
-    classify_sink_alignment_prepared, enclosing_literal_pair, owner_global_names,
-    sink_alignment_and_rows,
+    SinkAlignmentChange, classify_sink_alignment_prepared, enclosing_literal_pair,
+    owner_global_names, sink_alignment_and_rows,
 };
 use super::static_limits::{
     IMPORTED_NAME_LIMIT_EVIDENCE, LAMBDA_LIMIT_EVIDENCE, PythonStaticLimit, caller_chain_cut_limit,
@@ -850,6 +850,26 @@ fn classify_change_for_owner_inner<'a>(
             forwarder: None,
         })
         .collect();
+    // #17436: `assert str(exc.value) in ("old", "other")` pins the changed
+    // message for this finding only, so every gate below reads it as strong.
+    let membership_pins = message_pin::membership::membership_pins(
+        line_text,
+        old_line_text,
+        owner,
+        owner_source,
+        line,
+        &related_candidates,
+        &focus,
+    );
+    let pinned: Vec<Option<PythonTest>> = related_candidates
+        .iter()
+        .map(|candidate| message_pin::membership::pinned_test(candidate.test, &membership_pins))
+        .collect();
+    for (candidate, pinned) in related_candidates.iter_mut().zip(&pinned) {
+        if let Some(pinned) = pinned {
+            candidate.test = pinned;
+        }
+    }
     if let Some(dropped) = set_aside_mock_siblings {
         *dropped = super::callee_patch::drop_limited_siblings(
             &mut related_candidates,
@@ -1201,8 +1221,6 @@ fn classify_change_for_owner_inner<'a>(
     };
     let (alignment, row_alignments) = sink_alignment_and_rows(
         owner,
-        line_text,
-        old_line_text,
         &related,
         alignment_prep,
         line_facts,
@@ -1214,6 +1232,11 @@ fn classify_change_for_owner_inner<'a>(
             unreturned_field_store,
             self_returned_fields,
             unread_members: &unread_members,
+        },
+        SinkAlignmentChange {
+            line_text,
+            old_line_text,
+            membership_pins: &membership_pins,
         },
     );
     // The credit retains the original assertion and its parsed context;
@@ -2169,6 +2192,17 @@ fn classify_change_for_owner_inner<'a>(
                         &focus,
                     )
                 })
+                .or_else(|| {
+                    // #17965: an `if` arm inside a loop body that no
+                    // observed element satisfies.
+                    loop_entry::python_unentered_in_loop_if_gap(
+                        owner,
+                        source,
+                        statement_line,
+                        related_candidates,
+                        &focus,
+                    )
+                })
             })
             })
             .flatten();
@@ -2497,7 +2531,36 @@ fn classify_change_for_owner_inner<'a>(
         && strongest_strength >= OracleStrength::Strong.rank()
         && alignment.observes()
         && fallback_limits().is_none();
-    let static_limit = if imported_literal_gap {
+    // Resolve only the imported-name limit answered by this concrete
+    // environment default, preserving every other static limitation.
+    let environment = if no_behavior.sole_line_replacement
+        && line_text.contains("environ")
+        && static_limit
+            .as_ref()
+            .is_some_and(|limit| limit.evidence == IMPORTED_NAME_LIMIT_EVIDENCE)
+        && fallback_limits().is_none()
+    {
+        owner_source.zip(old_line_text).and_then(|(source, old)| {
+            let module = owners
+                .iter()
+                .find(|module| module.is_module_owner() && module.file == owner.file)?;
+            super::environment_default::environment_default_reading(
+                owner,
+                &module.foreign_writes,
+                source,
+                line,
+                old,
+                line_text,
+                &related_candidates,
+            )
+        })
+    } else {
+        None
+    };
+    let masked_environment = environment
+        .as_ref()
+        .filter(|reading| !reading.distinguishes);
+    let static_limit = if imported_literal_gap || environment.is_some() {
         None
     } else {
         static_limit.or_else(|| {
@@ -2654,6 +2717,27 @@ fn classify_change_for_owner_inner<'a>(
             StageState::Weak,
             vec![missing],
         )
+    } else if let Some(reading) = &environment {
+        if reading.distinguishes {
+            (
+                ExposureClass::Exposed,
+                StageState::Yes,
+                StageState::Yes,
+                StageState::Yes,
+                Vec::new(),
+            )
+        } else {
+            (
+                ExposureClass::WeaklyExposed,
+                StageState::Yes,
+                StageState::Yes,
+                StageState::Weak,
+                vec![format!(
+                    "The related test sets environment key `{}` before checking the return. The supplied value hides the changed fallback. Check the return with the key absent.",
+                    reading.key
+                )],
+            )
+        }
     } else if let Some(credit) = log_evidence
         .as_ref()
         .filter(|evidence| evidence.verdict == PythonLogVerdict::Rejects)
@@ -3175,8 +3259,6 @@ fn classify_change_for_owner_inner<'a>(
         let strength_only_related = related_tests_for_candidates(&related_candidates, None);
         let strength_only = classify_sink_alignment_prepared(
             owner,
-            line_text,
-            old_line_text,
             &strength_only_related,
             alignment_prep,
             line_facts,
@@ -3188,6 +3270,11 @@ fn classify_change_for_owner_inner<'a>(
                 unreturned_field_store,
                 self_returned_fields,
                 unread_members: &unread_members,
+            },
+            SinkAlignmentChange {
+                line_text,
+                old_line_text,
+                membership_pins: &membership_pins,
             },
         );
         let reason = strength_only.alignment_reason;
@@ -3325,6 +3412,7 @@ fn classify_change_for_owner_inner<'a>(
             || table_downgraded
             || band_downgraded
             || imported_literal_gap
+            || masked_environment.is_some()
         {
             StageState::Weak
         } else {
@@ -3378,6 +3466,11 @@ fn classify_change_for_owner_inner<'a>(
                 .as_ref()
                 .map(|term| term.infection.clone())
                 .unwrap_or_default()
+        } else if let Some(reading) = masked_environment {
+            format!(
+                "The related test sets environment key `{}` before the call, so the edited fallback is not used.",
+                reading.key
+            )
         } else if imported_literal_gap {
             "Related tests reach the changed line, but its integer literal feeds an imported call the adapter does not evaluate.".to_string()
         } else if band_downgraded {
@@ -3446,7 +3539,15 @@ fn classify_change_for_owner_inner<'a>(
         && !imported_literal_gap
         && uncredited_boundary_assertion.is_none()
     {
-        if let Some(branch) = &missing_branch {
+        if let Some(reading) = masked_environment {
+            vec![MissingDiscriminatorFact {
+                value: format!("environment key `{}` absent", reading.key),
+                reason: "Setting the key supplies the same value on both versions. Removing it exercises the changed fallback.".to_string(),
+                flow_sink: flow_sink.clone(),
+                shape: DiscriminatorShape::Other,
+                drafted_boundary: None,
+            }]
+        } else if let Some(branch) = &missing_branch {
             let mut facts = vec![MissingDiscriminatorFact {
                 value: branch.input.clone(),
                 reason: branch.reason.clone(),
@@ -3934,6 +4035,14 @@ fn classify_change_for_owner_inner<'a>(
         format!("owner: {}", owner.qualified_name),
         format!("owner_kind: {}", owner.kind_label()),
     ];
+    if let Some(reading) = &environment {
+        let reason = if reading.distinguishes {
+            "the test removes the key before an exact assertion that distinguishes the old and new fallback"
+        } else {
+            "the test supplies the key before an exact assertion satisfied by that value on both versions"
+        };
+        evidence.push(format!("environment_default: `{}`: {reason}", reading.key));
+    }
     if matches!(class, ExposureClass::Exposed) {
         if let Some(boundary) = &boundary {
             evidence.extend(boundary.headline_observers(
