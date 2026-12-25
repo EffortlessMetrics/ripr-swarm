@@ -163,6 +163,15 @@ reason that then loses authority to the store limit refreshes its marker to
 the new reason without repeating the once-per-episode disclosure. This is a
 static delivery limitation, not a finding, repair, or runtime outcome.
 
+An open document whose file a watched-file event reported deleted, and which
+was gone from disk when the event was handled (#20452), is disclosed with the
+reason `file_deleted_on_disk`: the text says the file no longer exists on disk
+and the recovery (`data.recovery` `restore_file`) is restoring it or closing
+the editor. The reason lifts when the file is seen on disk again or the client
+saves the buffer. A push client with no later publish for the URI receives an
+empty list, both when the refresh commits without the file and when the
+document closes.
+
 A never-saved document whose path lies outside the session's effective
 analyzed root (#15462) is disclosed with the reason `outside_analyzed_root`
 instead of `no_analyzed_saved_content`, because saving it can never give it
