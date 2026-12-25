@@ -1,11 +1,11 @@
-use super::SeparatorSyntax::{Python, Rust, TypeScript};
-use super::{SeparatorSyntax, separator_only_lines};
+use super::separator_only_lines;
 use crate::analysis::diff::{ChangedFile, ChangedLine};
+use crate::domain::LanguageId::{self, Python, Rust, TypeScript};
 use std::path::PathBuf;
 
 /// Whether `source` changed only a comma: its marked line loses the comma
 /// that `~` stands for on the old side.
-fn quiet(source: &str, syntax: SeparatorSyntax) -> Result<bool, String> {
+fn quiet(source: &str, language: LanguageId) -> Result<bool, String> {
     let index = source
         .lines()
         .position(|line| line.ends_with('~'))
@@ -23,9 +23,9 @@ fn quiet(source: &str, syntax: SeparatorSyntax) -> Result<bool, String> {
         added_lines: vec![line(added)],
         removed_lines: vec![line(removed)],
     };
-    let gained = separator_only_lines(&changed(text, old), &new_source, syntax);
+    let gained = separator_only_lines(&changed(text, old), &new_source, language);
     let old_source = source.replace('~', "");
-    let lost = separator_only_lines(&changed(old, text), &old_source, syntax);
+    let lost = separator_only_lines(&changed(old, text), &old_source, language);
     if gained.len() != lost.len() {
         return Err(format!("gaining and losing the comma differ: {source}"));
     }
@@ -34,7 +34,7 @@ fn quiet(source: &str, syntax: SeparatorSyntax) -> Result<bool, String> {
 
 #[test]
 fn a_comma_after_an_element_is_no_change() -> Result<(), String> {
-    for (syntax, source) in [
+    for (language, source) in [
         (Python, "x = add(\n    a,\n    b~\n)\n"),
         (Python, "def f(\n    a,\n    b=1~\n):\n    pass\n"),
         (Python, "names = [\n    \"a (\",  # one (\n    'b'~\n]\n"),
@@ -56,14 +56,14 @@ fn a_comma_after_an_element_is_no_change() -> Result<(), String> {
             "f(\n  a, // the first (\n  () => {\n    g();\n  }~\n);\n",
         ),
     ] {
-        assert!(quiet(source, syntax)?, "{syntax:?}: {source}");
+        assert!(quiet(source, language)?, "{language:?}: {source}");
     }
     Ok(())
 }
 
 #[test]
 fn a_comma_that_can_change_the_value_keeps_its_finding() -> Result<(), String> {
-    for (syntax, source) in [
+    for (language, source) in [
         // A tuple, with and without brackets, and a tuple index.
         (Python, "x = (\n    a~\n)\n"),
         (Python, "return(\n    a~\n)\n"),
@@ -74,6 +74,10 @@ fn a_comma_that_can_change_the_value_keeps_its_finding() -> Result<(), String> {
         // A macro reads its own commas.
         (Rust, "    each!(\n        a~\n    );\n"),
         (Rust, "    each![\n        a~\n    ];\n"),
+        // In a block a comma joins two statements.
+        (TypeScript, "function f() {\n  return a~\n  b;\n}\n"),
+        (TypeScript, "const f = () => {\n  return a~\n  b;\n};\n"),
+        (TypeScript, "  case 1: {\n    return a~\n    b;\n  }\n"),
         // Text the reader cannot follow.
         (Python, "x = f(\"\"\"\n    a~\n\"\"\")\n"),
         (Rust, "    f(r#\"(\n    a~\n    \"#)\n"),
@@ -81,7 +85,7 @@ fn a_comma_that_can_change_the_value_keeps_its_finding() -> Result<(), String> {
         (TypeScript, "f(`\n  a~\n`)\n"),
         (TypeScript, "f(\n  /[(]/,\n  a~\n);\n"),
     ] {
-        assert!(!quiet(source, syntax)?, "{syntax:?}: {source}");
+        assert!(!quiet(source, language)?, "{language:?}: {source}");
     }
     Ok(())
 }

@@ -292,7 +292,7 @@ pub(crate) fn probes_for_file_with_relations(
         let separators = crate::analysis::diff::separator_only_lines(
             changed,
             &facts.source,
-            crate::analysis::diff::SeparatorSyntax::Rust,
+            crate::domain::LanguageId::Rust,
         );
         for (new_side_line, old_line) in &separators {
             if let (Some(&added_index), Some(&removed_index)) =

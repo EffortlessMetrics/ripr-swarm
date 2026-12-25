@@ -23,3 +23,15 @@ tests = [
 code = [
   "crates/ripr/src/analysis/language/typescript/bodiless_signatures.rs",
 ]
+
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/src/analysis/diff/separator/tests.rs::a_comma_after_an_element_is_no_change",
+  "crates/ripr/src/analysis/diff/separator/tests.rs::a_comma_that_can_change_the_value_keeps_its_finding",
+  "crates/ripr/src/analysis/diff/separator/tests.rs::any_other_edit_on_the_line_keeps_its_finding",
+  "crates/ripr/src/analysis/diff/separator/tests.rs::the_line_above_a_new_element_is_no_change",
+]
+code = [
+  "crates/ripr/src/analysis/diff/separator.rs",
+]

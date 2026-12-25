@@ -1872,7 +1872,7 @@ impl TypeScriptAdapter {
                     crate::analysis::diff::separator_only_lines(
                         changed,
                         source,
-                        crate::analysis::diff::SeparatorSyntax::TypeScript,
+                        crate::domain::LanguageId::TypeScript,
                     )
                 })
                 .unwrap_or_default()

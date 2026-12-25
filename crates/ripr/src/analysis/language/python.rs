@@ -2722,7 +2722,7 @@ impl PythonAdapter {
                     crate::analysis::diff::separator_only_lines(
                         changed,
                         source,
-                        crate::analysis::diff::SeparatorSyntax::Python,
+                        crate::domain::LanguageId::Python,
                     )
                 })
                 .unwrap_or_default();

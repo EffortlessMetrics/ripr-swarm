@@ -16,22 +16,13 @@
 //! The reading fails closed. The two texts must be equal except for one comma
 //! at the end, the line must sit inside a bracket whose opening the reader
 //! finds, and a comma that could turn a value into a tuple (`(a,)`, `x[a,]`)
-//! keeps the finding. So does a macro call, which can read its own commas,
-//! and any text the reader cannot follow: a string or block comment that
+//! keeps the finding. So does a macro call, which can read its own commas, a
+//! TypeScript block, where a comma joins two statements, and any text the reader cannot follow: a string or block comment that
 //! spans lines, or a `/` in TypeScript that could start a regular expression.
 
 use super::ChangedFile;
+use crate::domain::LanguageId;
 use std::collections::{BTreeMap, BTreeSet};
-
-/// The syntax a file is read with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SeparatorSyntax {
-    #[cfg_attr(not(any(test, feature = "lang-python")), allow(dead_code))]
-    Python,
-    Rust,
-    #[cfg_attr(not(any(test, feature = "lang-typescript")), allow(dead_code))]
-    TypeScript,
-}
 
 /// Lines read back from a changed line to find the bracket it sits in.
 const MAX_LINES_BACK: usize = 200;
@@ -48,8 +39,11 @@ const KEYWORDS: [&str; 20] = [
 pub(crate) fn separator_only_lines(
     changed: &ChangedFile,
     new_source: &str,
-    syntax: SeparatorSyntax,
+    language: LanguageId,
 ) -> BTreeSet<(usize, usize)> {
+    if language == LanguageId::Perl {
+        return BTreeSet::new();
+    }
     let comma_ends = |text: &str| text.trim_end().ends_with(',');
     if changed.removed_lines.is_empty()
         || !(changed
@@ -72,11 +66,8 @@ pub(crate) fn separator_only_lines(
         .aligned_counterparts()
         .into_iter()
         .filter_map(|(line, removed)| {
-            let added = changed
-                .added_lines
-                .iter()
-                .find(|added| added.line == line)?;
-            differ_by_one_comma(&removed.text, &added.text).then_some((line, removed.line))
+            differ_by_one_comma(&removed.text, added_text.get(&line)?)
+                .then_some((line, removed.line))
         })
         .collect();
     if pairs.is_empty() {
@@ -85,7 +76,7 @@ pub(crate) fn separator_only_lines(
     let lines: Vec<&str> = new_source.lines().collect();
     pairs
         .into_iter()
-        .filter(|(line, _)| separates_elements(&lines, *line, syntax))
+        .filter(|(line, _)| separates_elements(&lines, *line, language))
         .collect()
 }
 
@@ -101,37 +92,40 @@ fn differ_by_one_comma(old: &str, new: &str) -> bool {
 }
 
 /// Whether the comma that ends `line` (1-based) can only separate elements.
-fn separates_elements(lines: &[&str], line: usize, syntax: SeparatorSyntax) -> bool {
-    let Some(opening) = enclosing_bracket(lines, line, syntax) else {
+fn separates_elements(lines: &[&str], line: usize, language: LanguageId) -> bool {
+    let Some(opening) = enclosing_bracket(lines, line, language) else {
         return false;
     };
-    if opening.before.ends_with('!') {
+    if opening.before.ends_with('!')
+        || is_typescript(language) && opening.bracket == '{' && !opens_an_object(&opening.before)
+    {
         return false;
     }
     let next = lines
         .iter()
         .skip(line)
-        .filter_map(|text| code(text, syntax))
+        .filter_map(|text| code(text, language))
         .find(|text| !text.trim().is_empty())
         .and_then(|text| text.trim_start().chars().next());
-    match (next, syntax) {
+    match (next, language) {
         (None | Some('>'), _) => false,
-        (Some(')'), SeparatorSyntax::Python | SeparatorSyntax::Rust) => is_call(&opening.before),
-        (Some(']'), SeparatorSyntax::Python) => !is_value(&opening.before),
+        (Some(')'), LanguageId::Python | LanguageId::Rust) => is_call(&opening.before),
+        (Some(']'), LanguageId::Python) => !is_value(&opening.before),
         _ => true,
     }
 }
 
 /// The nearest unclosed bracket before the end of a line.
 struct Opening {
+    bracket: char,
     /// The code before it on its line.
     before: String,
 }
 
-fn enclosing_bracket(lines: &[&str], line: usize, syntax: SeparatorSyntax) -> Option<Opening> {
+fn enclosing_bracket(lines: &[&str], line: usize, language: LanguageId) -> Option<Opening> {
     let mut closed = Vec::new();
     for text in lines.get(..line)?.iter().rev().take(MAX_LINES_BACK) {
-        let code = code(text, syntax)?;
+        let code = code(text, language)?;
         for (index, ch) in code.char_indices().rev() {
             match ch {
                 ')' | ']' | '}' => closed.push(ch),
@@ -144,6 +138,7 @@ fn enclosing_bracket(lines: &[&str], line: usize, syntax: SeparatorSyntax) -> Op
                     match closed.pop() {
                         None => {
                             return Some(Opening {
+                                bracket: ch,
                                 before: code[..index].to_string(),
                             });
                         }
@@ -160,18 +155,18 @@ fn enclosing_bracket(lines: &[&str], line: usize, syntax: SeparatorSyntax) -> Op
 
 /// The code of one line without its comment, with every string literal read
 /// as `s`. `None` when the line cannot be read on its own.
-fn code(line: &str, syntax: SeparatorSyntax) -> Option<String> {
+fn code(line: &str, language: LanguageId) -> Option<String> {
     let mut out = String::with_capacity(line.len());
     let mut rest = line;
     while let Some(ch) = rest.chars().next() {
-        if syntax == SeparatorSyntax::Python && ch == '#' {
+        if language == LanguageId::Python && ch == '#' {
             break;
         }
-        if syntax != SeparatorSyntax::Python && ch == '/' {
+        if language != LanguageId::Python && ch == '/' {
             if rest.starts_with("//") {
                 break;
             }
-            if rest.starts_with("/*") || syntax == SeparatorSyntax::TypeScript {
+            if rest.starts_with("/*") || is_typescript(language) {
                 return None;
             }
         }
@@ -181,9 +176,9 @@ fn code(line: &str, syntax: SeparatorSyntax) -> Option<String> {
         let literal = match ch {
             '`' => return None,
             // A raw string ends at its own marker, not at the next quote.
-            '"' if syntax == SeparatorSyntax::Rust && out.ends_with(['r', '#']) => return None,
+            '"' if language == LanguageId::Rust && out.ends_with(['r', '#']) => return None,
             '"' => Some(string_length(rest, '"')?),
-            '\'' if syntax == SeparatorSyntax::Rust => char_literal_length(rest),
+            '\'' if language == LanguageId::Rust => char_literal_length(rest),
             '\'' => Some(string_length(rest, '\'')?),
             _ => None,
         };
@@ -199,6 +194,10 @@ fn code(line: &str, syntax: SeparatorSyntax) -> Option<String> {
         }
     }
     Some(out)
+}
+
+fn is_typescript(language: LanguageId) -> bool {
+    matches!(language, LanguageId::TypeScript | LanguageId::JavaScript)
 }
 
 /// Bytes of the string literal at the start of `text`, both quotes included.
@@ -220,6 +219,21 @@ fn char_literal_length(text: &str) -> Option<usize> {
     }
     let (index, second) = chars.next()?;
     (second == '\'').then_some(index + 1)
+}
+
+/// Whether a brace after `before` opens an object or a name list. In a block a
+/// comma joins two statements: `return a` and `return a,` differ when a value
+/// follows on the next line.
+fn opens_an_object(before: &str) -> bool {
+    let before = before.trim_end();
+    let first_word = before.split_whitespace().next().unwrap_or_default();
+    if first_word == "case" || first_word.starts_with("default:") {
+        return false;
+    }
+    let name_list = ["import", "export", "const", "return"]
+        .iter()
+        .any(|word| before.split_whitespace().next_back() == Some(*word));
+    name_list || before.ends_with(['(', '[', ',', ':', '?', '&', '|', '='])
 }
 
 /// Whether `before` ends in a name or value, so a bracket after it applies to

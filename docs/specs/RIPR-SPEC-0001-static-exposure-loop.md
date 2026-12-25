@@ -61,6 +61,17 @@ moves existing code between branches, so it keeps its probe and the change
 never reads as "no behavioral candidates" (#4216 row 5). The one exception is
 a braces-only added line outside every indexed function span (#10090, below).
 
+A changed Rust, TypeScript or Python line that only gains or loses the comma
+after a list element has no behavior of its own and creates no probe (#21212).
+The removed and added texts must be equal except for that one comma, and the
+reader must find the bracket that holds the element within 200 lines. A line
+keeps its probe when the comma could make a tuple (a parenthesis that is no
+call or parameter list, or a Python subscript), when the bracket belongs to a
+macro call, a line of a project's own macro or a TypeScript block (where a
+comma joins two statements), when `>` follows, and when a line in between
+cannot be read on its own: a string or block comment over several lines, a
+template or raw string, or a `/` in TypeScript.
+
 A line that Git reports as both removed and added inside one replacement block
 seeds no probe on either side when its text is byte-identical (leading
 whitespace included, since it is content inside a multiline string), occurs
