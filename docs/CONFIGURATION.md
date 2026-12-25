@@ -244,7 +244,14 @@ when the repository has Rust, then each Python or TypeScript project found. A
 repository with no Rust gets only what was detected (for example
 `["typescript"]`), and one where nothing is detected keeps `["rust"]`. Detection
 includes TypeScript source
-directly inside a child directory such as `web/`. `ripr doctor` uses a looser
+directly inside a child directory such as `web/`. In a repository with no Rust,
+`init` also lists the preview languages whose source files are present in layouts
+the project markers miss (for example `mypkg/price.py` with no
+`pyproject.toml`); a root with Python project markers gains nothing this way.
+Hidden, `docs`/`doc`, dependency (including `fixtures`), virtualenv, cache and
+build-output directories do not count, nor do generated files, `.d.ts`
+declarations, Python files under `typing_tests`, or (JavaScript/TypeScript only)
+tool config files and files under the root `scripts/`. `ripr doctor` uses a looser
 check (a bare `package.json`, `.d.ts` files, or JavaScript also count), so it
 can still suggest TypeScript after `init`; enable it by hand if that fits.
 Review the list before committing. With `--ci github`, `ripr init` also writes
