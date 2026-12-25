@@ -1908,7 +1908,10 @@ Candidates come from the first non-empty tier:
    offered. This is the reading the owner has when the caller's test is the
    only one. It does not stay `exposed`, because the caller's test may miss
    the edit too. A caller no test calls changes nothing, and neither does a
-   test that mocks the owner's module. An owner past the fan-in cap reads the
+   test that mocks the owner's module or a test whose assertions name
+   nothing (`g(5); expect(1 + 1).toBe(2)`). An assertion that names a value
+   other than the call's result still counts, because the call may have
+   changed it (`g(5); expect(totals.sum).toBe(11)`). An owner past the fan-in cap reads the
    same way, because the tests of its callers were not looked at.
    **Unmentioned collection member (#18940).** When the owner reached only
    through callers is a module-level `const` array or `Set` literal opened
