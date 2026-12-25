@@ -69,7 +69,9 @@ pub(super) const CONFIG_HELP: &str = r#"Validate the repository's ripr.toml with
 Usage: ripr config validate [--root PATH]
 
 Options:
-  --root PATH  Starting root for ancestor config discovery. Defaults to `.`.
+  --root PATH  Workspace root. Defaults to the current directory, then walks up
+               to the enclosing workspace or package, or the git top level,
+               as `ripr check` does; `--root .` pins this directory.
 
 The command uses the same ancestor-aware loader as analysis and fails with the
 path-qualified parser or policy error. Unknown keys and wrong-typed values
