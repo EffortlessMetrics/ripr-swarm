@@ -17,7 +17,8 @@
 //! - the test's file takes the type from the workspace: it declares it, or
 //!   every import that binds the name starts at `crate`, `super`, `self` or a
 //!   workspace library, or, with no such import, a glob starts there and no
-//!   glob starts at another crate.
+//!   glob starts at another crate. A type named like one of the prelude must
+//!   be the file's own in every module that writes the name.
 //!
 //! This relates the test to the entry the way a direct call of a changed
 //! `Type::name` already does. Static evidence only.
@@ -81,18 +82,58 @@ pub(in crate::analysis::classify) fn file_takes_type_from_workspace(
             .into_iter()
             .all(|import| import.alias.is_none() && starts_here(import));
     }
-    // The declaration may sit in an inline module that the call is not in. A
-    // name of the prelude then means the standard type there; any other name
-    // would not compile.
-    let declared_here = || {
-        !PRELUDE_TYPES.contains(&ty)
-            && super::super::owner_pin::source_type_declaration_count(source, ty) == 1
-    };
+    if PRELUDE_TYPES.contains(&ty) {
+        return every_module_sees_own_type(source, ty);
+    }
+    let declared_here = || super::super::owner_pin::source_type_declaration_count(source, ty) == 1;
     declared_here()
         || globs.iter().any(|glob| starts_here(glob))
             && globs
                 .iter()
                 .all(|glob| starts_here(glob) || glob_of_standard_library(glob))
+}
+
+/// Whether the prelude name `ty` means the file's own type wherever the file
+/// writes it. A module that neither declares nor imports it gets the standard
+/// type, and nothing in the text of the call shows the difference. So the file
+/// declares the type at its root, and each inline module that writes the name
+/// has `use super::*;`.
+fn every_module_sees_own_type(source: &str, ty: &str) -> bool {
+    use ra_ap_syntax::{
+        AstNode,
+        ast::{self, HasModuleItem, HasName},
+    };
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
+        return false;
+    };
+    let file = parse.tree();
+    let named = |name: Option<ast::Name>| name.is_some_and(|name| name.text() == ty);
+    let at_root = file
+        .items()
+        .filter(|item| match item {
+            ast::Item::Struct(item) => named(item.name()),
+            ast::Item::Enum(item) => named(item.name()),
+            ast::Item::Union(item) => named(item.name()),
+            _ => false,
+        })
+        .count();
+    at_root == 1
+        && super::super::owner_pin::source_type_declaration_count(source, ty) == 1
+        && file
+            .syntax()
+            .descendants()
+            .filter_map(ast::Module::cast)
+            .filter_map(|module| module.item_list())
+            .filter(|items| contains_as_whole_word(&items.syntax().text().to_string(), ty))
+            .all(|items| {
+                items.items().any(|item| match item {
+                    ast::Item::Use(import) => import.use_tree().is_some_and(|tree| {
+                        let text = tree.syntax().text().to_string();
+                        text.split_whitespace().collect::<String>() == "super::*"
+                    }),
+                    _ => false,
+                })
+            })
 }
 
 /// `use std::fmt::*;` and the like: the standard library's globs outside its
