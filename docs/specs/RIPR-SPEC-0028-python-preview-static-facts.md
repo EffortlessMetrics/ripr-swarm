@@ -817,13 +817,15 @@ with the text on the expected side: written there, or in the literal
 one run of three or more words outside `{...}` fields, without `%`, and not one
 of the interpreter's own messages. It must stand nowhere else. No other string
 of the workspace outside the test functions may hold it, or hold two or more
-of its words that a template could complete. The test's other strings may not
+of its words that a template could complete. Nor may its letters stand
+anywhere else in the code, as a name, a comment or in another case. The test's other strings may not
 spell it. An edit that only moves the text, changes its case or punctuation, or
 extends it is not read this way. Nor is a test file or `conftest.py` that names
 a runtime skip outside its other tests. When a class of the workspace defines
 `__eq__`, the compared value must be a `str(...)` call. A related test of the
 same file must reach the function. Texts that come from data files or
-installed packages are not checked.
+installed packages are not checked, nor is code that rewrites the new text back
+into the old one.
 When either bound stops the walk with a
 caller left unfollowed and no test relates to the helper or to a followed
 caller, the finding is `static_unknown` with the limit

@@ -67,8 +67,11 @@ const INTERPRETER_TEXTS: [&str; 28] = [
     "out of range",
 ];
 
-/// Names that stop a test at run time.
-const STOPPING_NAMES: [&str; 6] = [
+/// Names that stop a test at run time, or run it another way.
+const STOPPING_NAMES: [&str; 9] = [
+    "pytest_pyfunc_call",
+    "pytest_runtest_call",
+    "pytest_runtest_protocol",
     "skip",
     "skipTest",
     "SkipTest",
@@ -93,6 +96,8 @@ struct Literal {
     joined: Rc<str>,
     run_start: usize,
     formatted: bool,
+    /// The source spells an escape, so the line does not show the text.
+    escaped: bool,
     /// The whole statement is this string: a docstring, never a value a
     /// template completes.
     docstring: bool,
@@ -256,7 +261,7 @@ pub(super) fn distinct_text_use(
 /// The longest run of a literal outside its template fields, when it is
 /// distinctive enough to identify the line.
 fn distinct_run(literal: &Literal) -> Option<String> {
-    if literal.value.contains(['%', '\\']) {
+    if literal.escaped || literal.value.contains(['%', '$']) {
         return None;
     }
     let run = template_runs(&literal.value)
@@ -267,8 +272,8 @@ fn distinct_run(literal: &Literal) -> Option<String> {
     .then(|| run.to_string())
 }
 
-/// The fixed parts of a text that may be a template: between `{...}` fields
-/// and `%` conversions.
+/// The fixed parts of a text that may be a template: between `{...}` fields,
+/// `%` conversions and `$name` placeholders.
 fn template_runs(value: &str) -> Vec<&str> {
     let mut runs = Vec::new();
     for (index, part) in value.split('%').enumerate() {
@@ -285,7 +290,17 @@ fn template_runs(value: &str) -> Vec<&str> {
                 .and_then(|letter| after_key.get(letter + 1..))
                 .unwrap_or_default()
         };
-        runs.extend(part.split(['{', '}']).map(str::trim));
+        for part in part.split(['{', '}']) {
+            for (index, part) in part.split('$').enumerate() {
+                let name = |character: char| character.is_alphanumeric() || character == '_';
+                let fixed = if index == 0 {
+                    part
+                } else {
+                    part.trim_start_matches(name)
+                };
+                runs.push(fixed.trim());
+            }
+        }
     }
     runs.retain(|run| !run.is_empty());
     runs
@@ -373,8 +388,9 @@ fn literals(source: &str) -> Option<FileText> {
             found.push(Literal {
                 range: start..usize::from(range.end()),
                 line,
-                value: value.clone(),
-                joined: Rc::from(value.as_str()),
+                joined: Rc::from(decoded(value).as_str()),
+                value: decoded(value),
+                escaped: value.contains('\\'),
                 run_start,
                 formatted: matches!(kind, StringKind::FString | StringKind::RawFString),
                 docstring: false,
@@ -412,6 +428,38 @@ fn join_run(found: &mut [Literal], run: &mut Option<usize>) {
     }
 }
 
+/// The text of a string token with its numeric escapes read and every other
+/// escape as a space. A raw string is read the same way, which can only find
+/// more text in it.
+fn decoded(value: &str) -> String {
+    if !value.contains('\\') {
+        return value.to_string();
+    }
+    let mut parts = value.split('\\');
+    let mut text = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let digits = match part.chars().next() {
+            Some('x') => 2,
+            Some('u') => 4,
+            Some('U') => 8,
+            _ => 0,
+        };
+        let read = part
+            .get(1..=digits)
+            .filter(|_| digits > 0)
+            .and_then(|code| u32::from_str_radix(code, 16).ok())
+            .and_then(char::from_u32);
+        if let Some(character) = read {
+            text.push(character);
+            text.push_str(part.get(1 + digits..).unwrap_or_default());
+        } else {
+            text.push(' ');
+            text.push_str(part.get(1..).unwrap_or_default());
+        }
+    }
+    text
+}
+
 /// The string tokens of one line, which may open or close a bracket.
 fn line_literals(line: &str) -> Vec<Literal> {
     lex(line.trim(), Mode::Module)
@@ -422,6 +470,7 @@ fn line_literals(line: &str) -> Vec<Literal> {
                 line: 1,
                 joined: Rc::from(value.as_str()),
                 run_start: usize::from(range.start()),
+                escaped: value.contains('\\'),
                 value,
                 formatted: matches!(kind, StringKind::FString | StringKind::RawFString),
                 docstring: false,
@@ -443,7 +492,21 @@ fn stands_alone(
 ) -> bool {
     let words: Vec<&str> = text.split_whitespace().collect();
     let pairs: Vec<String> = words.windows(2).map(|pair| pair.join(" ")).collect();
+    let plain: Vec<char> = letters(text).chars().collect();
     sources.iter().all(|(file, source)| {
+        let spans = std::cell::OnceCell::new();
+        let in_test = |offset: usize| {
+            spans
+                .get_or_init(|| test_function_spans(file, source, tests))
+                .iter()
+                .any(|span: &Range<usize>| span.contains(&offset))
+        };
+        // The same letters anywhere else, as a name, a comment, a list of
+        // words or in another case, could be turned into the text.
+        let own = (file == changed_file).then_some(changed_start).flatten();
+        if spelled_outside(&plain, source, own.is_some(), &in_test) {
+            return false;
+        }
         // A file that writes no two words of the text side by side holds
         // neither the text nor a run a template could complete.
         if !pairs.iter().any(|pair| source.contains(pair.as_str())) {
@@ -452,7 +515,6 @@ fn stands_alone(
         let Some(read) = memo.of(file, source) else {
             return false;
         };
-        let mut test_spans: Option<Vec<Range<usize>>> = None;
         read.literals.iter().all(|literal| {
             if file == changed_file && changed_start == Some(literal.run_start) {
                 return true;
@@ -462,12 +524,57 @@ fn stands_alone(
             }
             // No other test reads a test's own strings; the crediting test is
             // read on its own.
-            test_spans
-                .get_or_insert_with(|| test_function_spans(file, source, tests))
-                .iter()
-                .any(|span| span.contains(&literal.range.start))
+            in_test(literal.range.start)
         })
     })
+}
+
+/// Whether `source` spells `plain` more often than its own changed string
+/// does, outside the test functions. Reads the file once without copying it
+/// (Knuth-Morris-Pratt over its letters).
+fn spelled_outside(
+    plain: &[char],
+    source: &str,
+    own: bool,
+    in_test: &impl Fn(usize) -> bool,
+) -> bool {
+    let at = |index: usize| plain.get(index).copied();
+    // The longest proper prefix that also ends at each place of `plain`.
+    let mut restart = vec![0_usize; plain.len()];
+    let back = |restart: &[usize], matched: usize| {
+        restart
+            .get(matched.saturating_sub(1))
+            .copied()
+            .unwrap_or_default()
+    };
+    let mut matched = 0;
+    for (index, character) in plain.iter().copied().enumerate().skip(1) {
+        while matched > 0 && at(matched) != Some(character) {
+            matched = back(&restart, matched);
+        }
+        matched += usize::from(at(matched) == Some(character));
+        if let Some(slot) = restart.get_mut(index) {
+            *slot = matched;
+        }
+    }
+    let mut found = 0;
+    matched = 0;
+    for (offset, character) in source.char_indices() {
+        if !character.is_alphanumeric() {
+            continue;
+        }
+        for lower in character.to_lowercase() {
+            while matched > 0 && at(matched) != Some(lower) {
+                matched = back(&restart, matched);
+            }
+            matched += usize::from(at(matched) == Some(lower));
+            if matched == plain.len() {
+                found += usize::from(!in_test(offset));
+                matched = back(&restart, matched);
+            }
+        }
+    }
+    found > usize::from(own)
 }
 
 /// The spans of the collected test functions of one file, decorators included.

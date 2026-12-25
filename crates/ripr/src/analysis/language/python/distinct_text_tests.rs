@@ -90,6 +90,11 @@ fn another_string_that_can_supply_the_text_refuses_the_reading() {
         "def other(kind):\n    return \"The name is not a valid %s name\" % kind\n",
         "TEXT = \"The name is not a \" + \"valid Python name\"\n",
         "def other():\n    \"\"\"It is not a valid Python name.\"\"\"\n",
+        "TEXT = \"is not a valid\\x20Python name\"\n",
+        "TEXT = \"is not a $kind Python name\"\n",
+        "TEXT = [\"is\", \"not\", \"a\", \"valid\", \"Python\", \"name\"]\n",
+        "TEXT = \"IS NOT A VALID PYTHON NAME\"\n",
+        "def is_not_a_valid_python_name():\n    pass\n",
     ] {
         for path in ["app/other.py", "tests/helper.py", "conftest.py"] {
             let used = pinned(
