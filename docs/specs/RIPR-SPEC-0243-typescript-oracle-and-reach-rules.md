@@ -4233,7 +4233,7 @@ that function on the inputs that the related assertions write. The finding reads
 
 `expect(f(0)).toBe(0)` for `n * 2` made `n * 3`,
 `expect(pick(5, false)).toBe(false)` for `x > 5 && enabled` made
-`x >= 5 && enabled`, and `expect(price(50)).toBe(50)` for a changed `vip`
+`x >= 5 && enabled`, and `expect(price(100)).toBe(100)` for a changed `vip`
 default that counts only above 100 all pass on both versions. The finding names a call that
 tells the versions apart, with both results.
 

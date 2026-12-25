@@ -274,7 +274,7 @@ fn an_omitted_default_earns_credit_only_where_it_decides() -> Result<(), String>
             "import {{ price }} from \"./m\";\nit(\"c\", () => {{ expect(price({n})).toBe({want}); }});\n"
         ))
     };
-    assert_class(&[("below", &DEFAULT, test("50", "50"))], "weakly_exposed")?;
+    assert_class(&[("limit", &DEFAULT, test("100", "100"))], "weakly_exposed")?;
     assert_class(&[("above", &DEFAULT, test("200", "100"))], "exposed")
 }
 
