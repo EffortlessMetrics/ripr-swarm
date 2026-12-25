@@ -4445,7 +4445,8 @@ pub(crate) fn module_initializer_observer_relation(
 /// binding; it does not prove an assertion observes the initializer, so the
 /// relation is uncertain and never lends oracle credit.
 ///
-/// Identity gates: the import specifier must resolve to the owner module, the
+/// Identity gates: the import specifier must resolve to the owner module or
+/// reach it through a re-export barrel that no test mock breaks, the
 /// imported name must be the owner (or the module default when the owner is
 /// the default export), the local must not be re-declared in the test body,
 /// the owner module must not be mocked, and the reference must sit outside
@@ -4467,8 +4468,22 @@ fn module_value_use_relation(
     test.imports_in_file.iter().any(|import| {
         let direct =
             import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root);
-        if (!direct && !import.namespace) || enclosing_scope_shadows(test, &import.local) {
+        if enclosing_scope_shadows(test, &import.local) {
             return false;
+        }
+        if !direct && !import.namespace {
+            // The same use through a re-export barrel (#20701).
+            return import.imported.as_deref().is_some_and(|imported| {
+                reexport_index.resolve_to_owner(
+                    test,
+                    &import.source,
+                    imported,
+                    owner,
+                    alias_map,
+                    workspace_root,
+                )
+            }) && !local_identifier_declared_in_test_body(body, &import.local)
+                && contains_identifier_reference(body, &import.local);
         }
         if import.namespace {
             if !import_of_owner_name_reaches_declaration(&owner.name, owner) {

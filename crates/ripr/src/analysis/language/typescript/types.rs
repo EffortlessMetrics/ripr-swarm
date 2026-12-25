@@ -87,7 +87,8 @@ pub(crate) struct TypeScriptOwner {
     pub(crate) rebound_export_slots: Vec<String>,
     /// `true` for a `ModuleFunction` owner whose declarator initializer is a
     /// call with a function-valued argument (`export const X =
-    /// factory("X", (inst, def) => { ... })`). The callback body runs when the
+    /// factory("X", (inst, def) => { ... })`), or a Vue
+    /// `defineComponent({...})` call. The callback body runs when the
     /// constructed value is used, not as a module-level constant, so a
     /// constant observer cannot reach it (#13588). Wording-only fact: it never
     /// changes classification.

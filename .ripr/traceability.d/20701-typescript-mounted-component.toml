@@ -1,0 +1,11 @@
+# #20701: integration test runs the worktree-built ripr binary against isolated temporary TypeScript fixtures that mount Vue components.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_mounted_component.rs::a_mounted_component_gets_advice_that_can_be_followed",
+  "crates/ripr/tests/typescript_mounted_component.rs::a_component_imported_through_a_barrel_relates_like_a_direct_import",
+  "crates/ripr/tests/typescript_mounted_component.rs::a_component_no_test_uses_keeps_no_static_path",
+]
+fixtures = [
+  "fixtures/typescript_mounted_component_barrel",
+]
