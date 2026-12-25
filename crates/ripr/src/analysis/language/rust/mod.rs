@@ -746,7 +746,15 @@ fn mentioned_module_names<'a>(
 ) -> MentionedModules {
     let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
     let mut mentioned = MentionedModules::default();
-    for (path, bytes) in loaded_files {
+    let loaded_files = loaded_files.into_iter().collect::<Vec<_>>();
+    let texts = loaded_files
+        .iter()
+        .map(|(_, bytes)| String::from_utf8_lossy(bytes))
+        .collect::<Vec<_>>();
+    // #11613: the walk's own scans, which outlive the run. This pass used to
+    // parse every loaded file one after another on each run.
+    let scans = workspace::stored_module_tree_scans(root, &texts);
+    for ((path, bytes), scan) in loaded_files.into_iter().zip(scans) {
         let package = owning_manifest_dir(root, path, manifests);
         // Text inside comments and literals cannot declare a module. Keep
         // path hints on the original bytes below so real #[path]/include!
@@ -804,7 +812,6 @@ fn mentioned_module_names<'a>(
         // The exact files this file's module edges resolve to (#19984), so
         // the spare above can compare resolved targets instead of names.
         let directory = path.parent().unwrap_or_else(|| Path::new(""));
-        let scan = crate::analysis::syntax::rust_module_tree_scan(&String::from_utf8_lossy(bytes));
         // The directory this file's modules resolve below: its own
         // directory, plus its stem when it is not a root or `mod.rs`
         // (#19984; the landed scan carries the inline prefix on the edge,
