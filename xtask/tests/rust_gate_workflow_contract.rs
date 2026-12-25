@@ -1774,6 +1774,23 @@ fn perl_continuation_requires_green_rust_only_for_merge_groups()
         steps[perl]["run"].as_str(),
         Some("cargo test -p ripr --lib --locked --features lang-perl -- perl")
     );
+    // `check-architecture` compares these areas with the Perl-named tests. Only
+    // this step may narrow the library: the shard's own build stays whole.
+    assert!(
+        steps[perl]["env"]["RIPR_LIB_TEST_AREAS"]
+            .as_str()
+            .is_some_and(|areas| areas
+                .split(',')
+                .any(|area| area == "analysis::language::perl"))
+    );
+    assert_eq!(
+        SHARDS
+            .lines()
+            .filter(|line| line.contains("RIPR_LIB_TEST_AREAS"))
+            .count(),
+        1,
+        "only the Perl step may build a partial library test"
+    );
     assert_eq!(steps[perl]["continue-on-error"], Yaml::BadValue);
     assert!(ROUTED.contains("elif [ \"$GITHUB_TESTS_RESULT\" != \"success\" ]; then status=fail"));
     Ok(())

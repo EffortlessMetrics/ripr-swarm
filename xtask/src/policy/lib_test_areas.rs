@@ -23,6 +23,11 @@
 //! some partial build leaves out while it keeps the file (#20172). Any other
 //! missing gate is only a note: the file still compiles in every partial
 //! build, so concurrent PRs that add test files are not refused.
+//!
+//! The hosted Perl step builds a partial library test on purpose (#20418). It
+//! selects tests by the `perl` name filter, so this check also refuses a gated
+//! file that holds a Perl-named test when the step's areas leave it out: the
+//! test would stop running there without any failure.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -252,6 +257,91 @@ pub(crate) fn area_findings(
     Ok(AreaFindings { violations, notes })
 }
 
+const PERL_WORKFLOW: &str = ".github/workflows/rust-test-shards.yml";
+const PERL_AREAS_KEY: &str = "RIPR_LIB_TEST_AREAS:";
+/// The name filter the hosted Perl step passes to the library test.
+const PERL_FILTER: &str = "perl";
+
+/// The areas the hosted Perl step compiles, from its one workflow line.
+pub(crate) fn perl_step_areas(workflow: &str) -> Result<BTreeSet<String>, String> {
+    let mut lines = workflow
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix(PERL_AREAS_KEY));
+    let (Some(value), None) = (lines.next(), lines.next()) else {
+        return Err(format!(
+            "{PERL_WORKFLOW} must name the Perl step's areas on exactly one `{PERL_AREAS_KEY}` line"
+        ));
+    };
+    let areas = value
+        .split(',')
+        .map(|area| area.trim().to_string())
+        .filter(|area| !area.is_empty())
+        .collect::<BTreeSet<_>>();
+    if areas.is_empty() {
+        return Err(format!("{PERL_WORKFLOW} names no area for the Perl step"));
+    }
+    Ok(areas)
+}
+
+/// Whether the `perl` filter can select a test in this gated file: the file's
+/// path, or a function or module it declares, carries the filter text. A
+/// helper function can match too, which only asks for an area more.
+fn holds_perl_named_item(relative: &str, source: &str) -> bool {
+    let mut words = source
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .filter(|word| !word.is_empty());
+    let mut previous = "";
+    relative.contains(PERL_FILTER)
+        || words.any(|word| {
+            let declared = matches!(previous, "fn" | "mod") && word.contains(PERL_FILTER);
+            previous = word;
+            declared
+        })
+}
+
+/// Violations for gated files whose Perl-named tests the hosted Perl step
+/// would leave out, and for step areas that hold no such test.
+pub(crate) fn perl_step_violations(
+    sources: &BTreeMap<String, String>,
+    selected: &BTreeSet<String>,
+) -> Result<Vec<String>, String> {
+    let mut needed = BTreeMap::new();
+    for (relative, text) in sources {
+        let first = text.lines().next().unwrap_or_default();
+        if let Some(area) = gate_area(first)
+            && holds_perl_named_item(relative, text)
+        {
+            needed.entry(area.to_string()).or_insert(relative);
+        }
+    }
+    if needed.is_empty() {
+        return Err(
+            "lib-test area check found zero Perl-named tests; zero subjects is not a pass"
+                .to_string(),
+        );
+    }
+    let mut violations = needed
+        .iter()
+        .filter(|(area, _)| !selected.contains(*area))
+        .map(|(area, relative)| {
+            format!(
+                "{SOURCE_ROOT}{relative} holds a test the `{PERL_FILTER}` filter selects, but the Perl step in {PERL_WORKFLOW} does not compile its area\n  reason: #20418: add `{area}` to the step's {PERL_AREAS_KEY} value, or the test stops running with `lang-perl`"
+            )
+        })
+        .collect::<Vec<_>>();
+    violations.extend(
+        selected
+            .iter()
+            .filter(|area| !needed.contains_key(*area))
+            .map(|area| {
+                format!(
+                    "{PERL_WORKFLOW} compiles lib-test area `{area}` for the Perl step, which holds no Perl-named test\n  reason: #20418: remove it from the step's {PERL_AREAS_KEY} value"
+                )
+            }),
+    );
+    Ok(violations)
+}
+
 fn read_shared() -> Result<BTreeSet<String>, String> {
     let mut shared = BTreeSet::new();
     for record in crate::read_pipe_records(SHARED_PATH, 2)? {
@@ -286,7 +376,13 @@ pub(crate) fn violations(files: &[String]) -> Result<Vec<String>, String> {
             findings.notes.len() - 5
         );
     }
-    Ok(findings.violations)
+    let workflow = crate::read_text_lossy(Path::new(PERL_WORKFLOW))?;
+    let mut violations = findings.violations;
+    violations.extend(perl_step_violations(
+        &sources,
+        &perl_step_areas(&workflow)?,
+    )?);
+    Ok(violations)
 }
 
 #[cfg(test)]

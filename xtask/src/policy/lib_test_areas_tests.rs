@@ -156,3 +156,63 @@ fn zero_test_modules_is_not_a_pass() -> Result<(), String> {
     assert!(error.contains("zero subjects is not a pass"), "{error}");
     Ok(())
 }
+
+#[test]
+fn perl_step_areas_must_cover_every_perl_named_test() -> Result<(), String> {
+    let mut files = sources(&[
+        ("analysis/language/perl/facts.rs", "pub fn read() {}\n"),
+        ("cli/commands.rs", "fn perl_command() {}\n"),
+    ]);
+    let mut add = |path: &str, body: &str| {
+        files.insert(path.to_string(), gated(&area_for(path), body));
+    };
+    // The path, a function name and an inline module name each reach the
+    // filter; a comment or string that mentions Perl does not.
+    add(
+        "analysis/language/perl/tests.rs",
+        "#[test]\nfn reads() {}\n",
+    );
+    add(
+        "output/json/tests.rs",
+        "#[test]\nfn renders_perl_card() {}\n",
+    );
+    add(
+        "app/tests.rs",
+        "mod perl_cases {\n    #[test]\n    fn one() {}\n}\n",
+    );
+    add(
+        "lsp/tests.rs",
+        "// fn of perl\n#[test]\nfn opens() { let _ = \"perl\"; }\n",
+    );
+    let areas = |value: &str| perl_step_areas(&format!("env:\n  RIPR_LIB_TEST_AREAS: {value}\n"));
+
+    let complete = areas("analysis::language::perl,app,output")?;
+    assert_eq!(
+        perl_step_violations(&files, &complete)?,
+        Vec::<String>::new()
+    );
+
+    for missing in ["analysis::language::perl", "app", "output"] {
+        let mut partial = complete.clone();
+        partial.remove(missing);
+        let violations = perl_step_violations(&files, &partial)?;
+        assert_eq!(violations.len(), 1, "{missing}: {violations:?}");
+        assert!(
+            violations[0].contains(&format!("add `{missing}` to the step's")),
+            "{violations:?}"
+        );
+    }
+
+    let extra = perl_step_violations(&files, &areas("analysis::language::perl,app,lsp,output")?)?;
+    assert_eq!(extra.len(), 1, "{extra:?}");
+    assert!(extra[0].contains("lib-test area `lsp`"), "{extra:?}");
+    Ok(())
+}
+
+#[test]
+fn perl_step_areas_come_from_exactly_one_line() {
+    assert!(perl_step_areas("run: cargo test\n").is_err());
+    assert!(perl_step_areas("RIPR_LIB_TEST_AREAS:\n").is_err());
+    assert!(perl_step_areas("RIPR_LIB_TEST_AREAS: a\nRIPR_LIB_TEST_AREAS: b\n").is_err());
+    assert!(perl_step_violations(&sources(&[]), &shared(&["app"])).is_err());
+}
