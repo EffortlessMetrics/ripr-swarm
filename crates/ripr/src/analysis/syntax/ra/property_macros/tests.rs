@@ -232,3 +232,33 @@ fn ordinary_files_and_macro_lookalikes_have_no_property_witness() -> Result<(), 
     }
     Ok(())
 }
+
+/// #21352: indexmap's `quickcheck_limit!` hands its properties to `quickcheck!`.
+#[test]
+fn a_file_macro_that_writes_a_property_macro_is_as_opaque() -> Result<(), String> {
+    let wrapper = |body: &str| {
+        format!(
+            "macro_rules! limited {{\n ($($code:tt)*) => ({body});\n}}\nlimited! {{\n fn holds(x: u32) -> bool {{ gate(x) }}\n}}\n"
+        )
+    };
+    let read = |source: &str| summarize_file_with_parser(Path::new("tests/quick.rs"), source);
+    let facts = read(&wrapper("quickcheck::quickcheck! { $($code)* }"))?;
+    assert!(facts.tests.is_empty());
+    assert_eq!(facts.unresolved_property_macros.len(), 1);
+    let witness = &facts.unresolved_property_macros[0];
+    assert_eq!((witness.name.as_str(), witness.line), ("limited", 4));
+    assert!(witness.mentioned_identifiers.iter().any(|m| m == "gate"));
+    // The word alone, a macro that discards its input, and another file's
+    // macro of the name are no witness.
+    for source in [
+        wrapper("/* quickcheck! */ $($code)*"),
+        wrapper("quickcheck($($code)*)"),
+        wrapper("quickcheck::quickcheck! { $($code)* }").replace("\nlimited!", "\nother::limited!"),
+    ] {
+        assert!(
+            read(&source)?.unresolved_property_macros.is_empty(),
+            "{source}"
+        );
+    }
+    Ok(())
+}

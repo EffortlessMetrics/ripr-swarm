@@ -267,3 +267,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — module_reach_super_import_cfg_gated_test_module (22)
+
+Reason:
+RIPR-SPEC-0114: name the test file and the function behind an unfollowed path (#21363)
+
+Command:
+`cargo xtask goldens bless module_reach_super_import_cfg_gated_test_module --reason "..."`
+
+Updated:
+- `expected/human.txt`

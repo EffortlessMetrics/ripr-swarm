@@ -85,6 +85,25 @@ fn a_test_in_the_owners_file_gets_the_direct_test_route() {
 }
 
 #[test]
+fn a_step_that_names_the_test_file_is_printed_as_written() {
+    // #21363: the sentence TypeScript and Python findings share (#21293) wins
+    // over the edge wording, which names no test.
+    use crate::domain::StaticLimitKind::RustTransitiveReachUnresolved;
+    let shared = "No test calls `double_quoted_ok` directly, but `src/bytes.rs` uses `try_quote`, whose code appears to lead to it. ripr cannot tell whether that test would notice this change. Check `quotes` (line 9) before you write a new test.";
+    for (route, rest) in [
+        (None, " This limitation does not establish a missing test."),
+        (
+            Some(DIRECT_ROUTE),
+            " `double_quoted_ok` is declared in src/bytes.rs, where the test `quotes` already lives: a test there that calls it directly and asserts its result is one ripr can read. This limitation does not establish a missing test.",
+        ),
+    ] {
+        let mut finding = helper_path_finding(RustTransitiveReachUnresolved, route);
+        finding.recommended_next_step = Some(shared.to_string());
+        assert_eq!(reconcile_next_step(&finding), format!("{shared}{rest}"));
+    }
+}
+
+#[test]
 fn without_a_recorded_direct_route_the_limit_wording_stays() {
     use crate::domain::StaticLimitKind::{
         RustIntegrationPublicApiPathUnresolved, RustTransitiveReachUnresolved,

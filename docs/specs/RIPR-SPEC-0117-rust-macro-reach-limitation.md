@@ -55,6 +55,9 @@ no_static_path + static_limit_kind: rust_macro_reach_unresolved
 When the only witness is an opaque property macro (`proptest!`, `quickcheck!`)
 that lexically mentions the owner, the class is `static_unknown` with the same
 `static_limit_kind` (#11544): unresolved macro reach is not ruled-out reach.
+A `macro_rules!` of the same file whose body writes `proptest!` or
+`quickcheck!`, such as indexmap's `quickcheck_limit!`, is read the same way
+(#21352). It names the limit only; no test and no credit comes from it.
 
 ## Behavior
 

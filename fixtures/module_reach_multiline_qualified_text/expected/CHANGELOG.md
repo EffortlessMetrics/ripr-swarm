@@ -291,3 +291,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — module_reach_multiline_qualified_text (24)
+
+Reason:
+RIPR-SPEC-0114: name the test file and the function behind an unfollowed path (#21363)
+
+Command:
+`cargo xtask goldens bless module_reach_multiline_qualified_text --reason "..."`
+
+Updated:
+- `expected/human.txt`

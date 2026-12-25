@@ -2438,6 +2438,11 @@ fn apply_rust_trait_value_limit(
     else {
         return false;
     };
+    // RIPR-SPEC-0240 names the same kind of test with more care and runs
+    // later; where it applies, it keeps the finding.
+    if classify::withhold_implicit_call_gap(&mut finding.clone(), index, None) {
+        return false;
+    }
     let own_reading: Vec<_> = finding
         .related_tests
         .iter()
@@ -2447,9 +2452,13 @@ fn apply_rust_trait_value_limit(
                 .is_some_and(classify::is_proximity_only)
         })
         .collect();
-    let Some(held) =
-        trait_value_tests::test_holding_the_value(index, owner, packages, &own_reading)
-    else {
+    let Some(held) = trait_value_tests::test_holding_the_value(
+        index,
+        owner,
+        &probe.location.file,
+        packages,
+        &own_reading,
+    ) else {
         return false;
     };
     trait_value_tests::apply_limit(finding, &owner.name, &held);
@@ -2478,6 +2487,21 @@ fn needs_owner_named_trait_limit(finding: &Finding) -> bool {
                     || reason == crate::domain::RelationReason::OwnerNamedTest
             })
         })
+}
+
+/// #21363: a trait method no related test reaches. Its reach is `weak` rather
+/// than `no`, because formatting, an operator or generic code can run it, so
+/// the readings for a missing path never ask about it.
+fn needs_untested_trait_method_limit(finding: &Finding) -> bool {
+    matches!(
+        finding.class,
+        ExposureClass::WeaklyExposed
+            | ExposureClass::ReachableUnrevealed
+            | ExposureClass::InfectionUnknown
+            | ExposureClass::PropagationUnknown
+    ) && finding.static_limit_kind.is_none()
+        && finding.ripr.reach.state == crate::domain::StageState::Weak
+        && finding.related_tests.is_empty()
 }
 
 /// #21363: a `static_unknown` finding whose related tests only share its file
@@ -2563,7 +2587,7 @@ fn apply_rust_no_static_path_limit(
         }
         return;
     }
-    if needs_owner_named_trait_limit(finding) {
+    if needs_owner_named_trait_limit(finding) || needs_untested_trait_method_limit(finding) {
         apply_rust_trait_value_limit(finding, probe, index, property_macro_mentions);
         return;
     }
@@ -2942,7 +2966,7 @@ fn transitive_reach_next_step(
     replace_unresolved_reach_advice(
         finding,
         format!(
-            "No test calls `{owner}` directly, but `{}` uses `{}`, whose code leads to it. ripr cannot tell whether that test would notice this change. Check `{}` (line {}) before you write a new test.",
+            "No test calls `{owner}` directly, but `{}` uses `{}`, whose code appears to lead to it. ripr cannot tell whether that test would notice this change. Check `{}` (line {}) before you write a new test.",
             witness.test_file.display().to_string().replace('\\', "/"),
             witness.entry_symbol,
             witness.test_name,

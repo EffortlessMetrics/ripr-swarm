@@ -162,9 +162,10 @@ fn a_maker_with_two_return_types_names_no_limit() -> Result<(), String> {
 }
 
 /// A test that calls the method by name comes first, and the advice says so.
+/// Two types have a `next`, so ripr does not read which one that call runs.
 #[test]
 fn a_test_that_calls_the_name_is_the_one_to_check() -> Result<(), String> {
-    let extension = "\npub trait Counted: Sized {\n    fn counted(self) -> Count {\n        count(1)\n    }\n}\nimpl Counted for u32 {}\n";
+    let extension = "\npub trait Counted: Sized {\n    fn counted(self) -> Count {\n        count(1)\n    }\n}\nimpl Counted for u32 {}\npub struct Never;\nimpl Iterator for Never {\n    type Item = u32;\n    fn next(&mut self) -> Option<u32> {\n        None\n    }\n}\n";
     let findings = check(
         "calls_the_name",
         &format!("{COUNT}{extension}"),
@@ -197,5 +198,39 @@ fn a_test_named_like_the_method_counts_only_for_its_own_type() -> Result<(), Str
     assert!(named(&other_type), "{other_type:?}");
     let own_type = check("named_for_it", COUNT, &format!("{HELPER}{holder}{own}"))?;
     assert!(!named(&own_type), "{own_type:?}");
+    Ok(())
+}
+
+/// A type of the same name that another module or crate declares is another
+/// type, whether the test writes its path or imports it.
+#[test]
+fn only_the_owners_own_type_counts_when_a_test_names_it() -> Result<(), String> {
+    let other = "mod other {\n    pub struct Price(pub u32);\n    impl std::fmt::Display for Price {\n        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n            f.write_str(\"other\")\n        }\n    }\n}\n";
+    let prints = |value: &str| {
+        format!(
+            "#[test]\nfn prints() {{\n    let text = {value}(9).to_string();\n    assert!(!text.is_empty());\n}}\n"
+        )
+    };
+    for (name, test, expected) in [
+        ("own_path", prints("subject::Price"), true),
+        (
+            "own_import",
+            format!("use subject::Price;\n{}", prints("subject::Price")),
+            true,
+        ),
+        (
+            "other_path",
+            format!("{other}{}", prints("other::Price")),
+            false,
+        ),
+        (
+            "other_import",
+            format!("{other}use other::Price;\n{}", prints("Price")),
+            false,
+        ),
+    ] {
+        let findings = check(name, SHOWN, &test)?;
+        assert_eq!(named(&findings), expected, "{name}: {findings:?}");
+    }
     Ok(())
 }

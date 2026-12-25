@@ -307,3 +307,16 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — inherent_receiver_foreign_helper (26)
+
+Reason:
+RIPR-SPEC-0114: name the test file and the function behind an unfollowed path (#21363)
+
+Command:
+`cargo xtask goldens bless inherent_receiver_foreign_helper --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
