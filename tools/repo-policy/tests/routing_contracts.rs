@@ -11,8 +11,10 @@ mod conservation {
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     // Added after the #12914 relocation baseline; never attribute new cases to it.
-    const ADDED_ROUTING_CASES: &[&str] =
-        &["ci_leaf_contract::msrv_selection_cannot_follow_the_newer_build_toolchain"];
+    const ADDED_ROUTING_CASES: &[&str] = &[
+        "ci_leaf_contract::msrv_selection_cannot_follow_the_newer_build_toolchain",
+        "docs_only_routing::workflow_settings_change_requires_a_nonempty_libtest_receipt",
+    ];
 
     fn expected() -> Result<BTreeSet<String>, Box<dyn std::error::Error>> {
         let rows: Vec<serde_json::Value> =

@@ -67,7 +67,7 @@ mod not_enabled_reason;
 pub(crate) mod observed_values;
 pub(crate) mod outcome;
 pub(crate) mod path;
-#[cfg(all(test, feature = "lang-perl"))]
+#[cfg(test)]
 mod perl_composition_tests;
 pub(crate) mod perl_gap_record_projection;
 pub(crate) mod pilot;
