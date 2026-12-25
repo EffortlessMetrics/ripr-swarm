@@ -20,7 +20,7 @@ Start here:
 Hidden:
   All 2 finding(s) are base-side evidence, not candidate edit targets — rerun with --format human-full for the full evidence (TypeScript preview: 2).
     - src/m.ts (old line 2) (weak); kind: predicate; reason: Related tests reach `f` with a strong oracle, but no strong assertion observes a `f(...)` call at the changed predicate boundary `a == 0`; inputs on one side of the boundary do…
-    - src/m.ts (old line 3) (unrevealed); kind: return_value; reason: The changed line in `f` never runs in the related tests: observed `f` calls: `f(4)`. No assertion can observe it. Add a test input that comes to the line.
+    - src/m.ts (old line 3) (unrevealed); kind: return_value; reason: No assertion in the related tests runs the changed line in `f`: observed `f` calls: `f(4)`. Add a test input that comes to the line.
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check
     unrevealed = linked to a test, with no apparent check

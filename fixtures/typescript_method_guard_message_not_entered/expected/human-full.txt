@@ -50,7 +50,7 @@ Static exposure
 
 Evidence
   - reach yes: 1 related test(s) found for owner `run`
-  - infection no: No related test call comes to the changed line: observed `run` calls: `run("x")`
+  - infection no: No related assertion comes to the changed line: observed `run` calls: `run("x")`
   - propagation unknown: TypeScript preview adapter does not yet model propagation
   - observation weak: Strongest extracted oracle kind: `exact_error_variant` (rank 5)
   - discriminator unknown: TypeScript preview adapter: infection is `no` for this `branch_not_entered` edit, so whether an assertion discriminates the change is not asked (#10704)
@@ -58,7 +58,7 @@ Evidence
   - related test src/m.test.ts:4 t uses strong exact error variant oracle: expect(...).toThrow(/^no$/)
 
 Weakness
-  - The changed line in `run` never runs in the related tests: observed `run` calls: `run("x")`. No assertion can observe it. Add a test input that comes to the line
+  - No assertion in the related tests runs the changed line in `run`: observed `run` calls: `run("x")`. Add a test input that comes to the line
 
 TypeScript preview card (advisory)
   card version: typescript_preview_card.v1
@@ -68,7 +68,7 @@ TypeScript preview card (advisory)
   changed behavior: error_path changed at src/m.ts:4: `throw new Error("nope");`
   related test: src/m.test.ts:4 t
   oracle: exact_error_variant (strong)
-  suggested assertion shape: No related test call comes to the changed line: observed `run` calls: `run("x")`. Add a test input that exercises the changed behavior.
+  suggested assertion shape: No related assertion comes to the changed line: observed `run` calls: `run("x")`. Add a test input that exercises the changed behavior.
   verify: npx --no-install vitest run src/m.test.ts
   repair packet ready: false
   why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape

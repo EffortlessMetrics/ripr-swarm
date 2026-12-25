@@ -30,15 +30,15 @@ Start here:
   Language status: preview
   Static exposure: unrevealed (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
-  Why unrevealed: No related test call comes to the changed line: observed `run` calls: `run("x")`
+  Why unrevealed: No related assertion comes to the changed line: observed `run` calls: `run("x")`
   Changed behavior: throw new Error("nope");
-  Missing check: The changed line in `run` never runs in the related tests: observed `run` calls: `run("x")`. No assertion can observe it. Add a test input that comes to the line
+  Missing check: No assertion in the related tests runs the changed line in `run`: observed `run` calls: `run("x")`. Add a test input that comes to the line
   Related test: src/m.test.ts:4 t
   Next step — TypeScript preview advisory: no related test call enters the changed branch; add a
     test input that enters it before strengthening any assertion. No repair packet is emitted
   Evidence: reach yes · infection no · propagation unknown · observation weak · assertion unknown
     - reach yes: 1 related test(s) found for owner `run`
-    - infection no: No related test call comes to the changed line: observed `run` calls: `run("x")`
+    - infection no: No related assertion comes to the changed line: observed `run` calls: `run("x")`
     - 5 more detail line(s) in --format human-full
 
 Next: drill into the top finding:

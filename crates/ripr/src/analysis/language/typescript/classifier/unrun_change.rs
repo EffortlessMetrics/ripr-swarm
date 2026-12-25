@@ -37,14 +37,14 @@ pub(super) struct UnrunChange {
 impl UnrunChange {
     pub(super) fn missing(&self, owner: &str) -> String {
         format!(
-            "The changed line in `{owner}` never runs in the related tests: {}. No assertion can observe it. Add a test input that comes to the line.",
+            "No assertion in the related tests runs the changed line in `{owner}`: {}. Add a test input that comes to the line.",
             self.observed(owner)
         )
     }
 
     pub(super) fn infection(&self, owner: &str) -> String {
         format!(
-            "No related test call comes to the changed line: {}.",
+            "No related assertion comes to the changed line: {}.",
             self.observed(owner)
         )
     }

@@ -105,7 +105,7 @@ Static exposure
 
 Evidence
   - reach yes: 1 related test(s) found for owner `f`
-  - infection no: No related test call comes to the changed line: observed `f` calls: `f(4)`
+  - infection no: No related assertion comes to the changed line: observed `f` calls: `f(4)`
   - propagation unknown: TypeScript preview adapter does not yet model propagation
   - observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)
   - discriminator unknown: TypeScript preview adapter: infection is `no` for this `branch_not_entered` edit, so whether an assertion discriminates the change is not asked (#10704)
@@ -113,7 +113,7 @@ Evidence
   - related test src/m.test.ts:4 t uses strong exact value oracle: expect(...).toBe(...)
 
 Weakness
-  - The changed line in `f` never runs in the related tests: observed `f` calls: `f(4)`. No assertion can observe it. Add a test input that comes to the line
+  - No assertion in the related tests runs the changed line in `f`: observed `f` calls: `f(4)`. Add a test input that comes to the line
 
 Next step
   Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change
