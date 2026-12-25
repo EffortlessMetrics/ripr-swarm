@@ -167,7 +167,10 @@ fn reach_evidence_keeps_each_state_with_its_claim_and_count() -> Result<(), Stri
     limited["ripr"]["reach"]["summary"] = json!("one direct call");
     assert_ne!(observations, observed_reach(&[&direct, &limited])?);
     limited["ripr"]["reach"]["summary"] = Value::Null;
-    assert!(observed_reach(&[&limited]).is_err());
+    assert_eq!(
+        observed_reach(&[&limited]).err().as_deref(),
+        Some("anchored finding lacks reach evidence at /ripr/reach/summary")
+    );
     Ok(())
 }
 
