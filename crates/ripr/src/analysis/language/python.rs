@@ -2654,191 +2654,190 @@ impl PythonAdapter {
         // One changed file's findings read only the run's shared facts and its
         // own diff, so the files are classified independently and merged below
         // in diff order.
-        let outcomes = changed_file_pool::classify_each(
-            &production_changes,
-            &all_tests,
-            |changed, related_memo| -> Result<ChangedFileOutcome, String> {
-                let mut findings: Vec<Finding> = Vec::new();
-                let mut value_origins = crate::value_origins::ValueOrigins::default();
-                let identity_context = workspace_read
+        // The body is a closure at the depth of a plain loop over the files.
+        let classify_file = |changed: &crate::analysis::diff::ChangedFile,
+                             related_memo: &mut _|
+         -> Result<ChangedFileOutcome, String> {
+            let mut findings: Vec<Finding> = Vec::new();
+            let mut value_origins = crate::value_origins::ValueOrigins::default();
+            let identity_context = workspace_read
+                .sources
+                .get(&changed.path)
+                .and_then(|source| PythonIdentityContext::new(source));
+            let new_docstring_ranges = docstring_ranges_by_file
+                .get(&changed.path)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            // The old-source reconstruction reuses the once-read capped
+            // workspace source. A fresh read here would defeat the walk
+            // bounds above; a capped-out file degrades to empty ranges,
+            // exactly the pre-existing unreadable-file path, and the file
+            // itself is already named in the limitation set.
+            let old_source = workspace_read
+                .sources
+                .get(&changed.path)
+                .and_then(|source| reconstruct_old_source(source, changed));
+            // Lines inside a multi-line string are string content, not
+            // statements; an unreadable or unlexable file is treated as all
+            // string so the trailing-comment guard fails closed (#10706).
+            let string_line_ranges = workspace_read
+                .sources
+                .get(&changed.path)
+                .and_then(|source| no_behavior::multi_line_string_line_ranges(source));
+            // Every removed line of a replacement block shares the new-side
+            // line where the added run starts, so matching on that coordinate
+            // alone finds an old line only for the run's first added line
+            // (#7556, #7524 for TypeScript). Every old-line reader below takes
+            // it from one pairing: by position in an even block, by content in
+            // an uneven one, by coordinate where a removed line interrupts the
+            // run. An added run that holds no code (comments, blank lines,
+            // imports) replaced nothing: the code it stands on was deleted,
+            // and reading the pair as an edit reported the comment text as the
+            // changed behavior (#15913). Its lines pair with nothing, so the
+            // removed line keeps its own base-side record.
+            let (mut old_docstring_ranges, old_import_ranges, old_owners) = old_source
+                .as_deref()
+                .map(|source| {
+                    let old_facts = extract_source_facts(&changed.path, source);
+                    (
+                        old_facts.docstring_line_ranges,
+                        old_facts.import_line_ranges,
+                        old_facts.owners,
+                    )
+                })
+                .unwrap_or_default();
+            // An `__all__` edit that only lists more names is as quiet as a
+            // docstring on both sides (#20256).
+            let (new_export_ranges, old_export_ranges) = export_list::quiet_export_lines(
+                &changed.path,
+                workspace_read
                     .sources
                     .get(&changed.path)
-                    .and_then(|source| PythonIdentityContext::new(source));
-                let new_docstring_ranges = docstring_ranges_by_file
-                    .get(&changed.path)
-                    .map(Vec::as_slice)
-                    .unwrap_or_default();
-                // The old-source reconstruction reuses the once-read capped
-                // workspace source. A fresh read here would defeat the walk
-                // bounds above; a capped-out file degrades to empty ranges,
-                // exactly the pre-existing unreadable-file path, and the file
-                // itself is already named in the limitation set.
-                let old_source = workspace_read
+                    .map(String::as_str),
+                old_source.as_deref(),
+            );
+            let new_docstring_ranges = [new_docstring_ranges, &new_export_ranges].concat();
+            let new_docstring_ranges = new_docstring_ranges.as_slice();
+            old_docstring_ranges.extend(old_export_ranges.iter().cloned());
+            let old_docstring_ranges = old_docstring_ranges;
+            let import_ranges = import_ranges_by_file
+                .get(&changed.path)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let mut counterparts = changed.aligned_counterparts();
+            // A quiet export line carries no rewrite, as an import does not.
+            let added_quiet = [import_ranges, &new_export_ranges].concat();
+            let removed_quiet = [&old_import_ranges[..], &old_export_ranges].concat();
+            no_behavior::unpair_runs_without_code(
+                changed,
+                string_line_ranges.as_deref(),
+                no_behavior::ImportLines {
+                    added: &added_quiet,
+                    removed: &removed_quiet,
+                },
+                &mut counterparts,
+            );
+            // Code that a quiet export line stands on was deleted, not
+            // edited, so it keeps its own base-side record (#20256).
+            counterparts.retain(|added, removed| {
+                line_is_in_ranges(*added, &new_export_ranges)
+                    == line_is_in_ranges(removed.line, &old_export_ranges)
+            });
+            let counterparts = counterparts;
+            let whole_match_arms = match_alternatives::whole_arm_edits(
+                &changed.path,
+                workspace_read
                     .sources
                     .get(&changed.path)
-                    .and_then(|source| reconstruct_old_source(source, changed));
-                // Lines inside a multi-line string are string content, not
-                // statements; an unreadable or unlexable file is treated as all
-                // string so the trailing-comment guard fails closed (#10706).
-                let string_line_ranges = workspace_read
-                    .sources
-                    .get(&changed.path)
-                    .and_then(|source| no_behavior::multi_line_string_line_ranges(source));
-                // Every removed line of a replacement block shares the new-side
-                // line where the added run starts, so matching on that coordinate
-                // alone finds an old line only for the run's first added line
-                // (#7556, #7524 for TypeScript). Every old-line reader below takes
-                // it from one pairing: by position in an even block, by content in
-                // an uneven one, by coordinate where a removed line interrupts the
-                // run. An added run that holds no code (comments, blank lines,
-                // imports) replaced nothing: the code it stands on was deleted,
-                // and reading the pair as an edit reported the comment text as the
-                // changed behavior (#15913). Its lines pair with nothing, so the
-                // removed line keeps its own base-side record.
-                let (mut old_docstring_ranges, old_import_ranges, old_owners) = old_source
-                    .as_deref()
-                    .map(|source| {
-                        let old_facts = extract_source_facts(&changed.path, source);
-                        (
-                            old_facts.docstring_line_ranges,
-                            old_facts.import_line_ranges,
-                            old_facts.owners,
-                        )
-                    })
-                    .unwrap_or_default();
-                // An `__all__` edit that only lists more names is as quiet as a
-                // docstring on both sides (#20256).
-                let (new_export_ranges, old_export_ranges) = export_list::quiet_export_lines(
-                    &changed.path,
-                    workspace_read
-                        .sources
-                        .get(&changed.path)
-                        .map(String::as_str),
-                    old_source.as_deref(),
-                );
-                let new_docstring_ranges = [new_docstring_ranges, &new_export_ranges].concat();
-                let new_docstring_ranges = new_docstring_ranges.as_slice();
-                old_docstring_ranges.extend(old_export_ranges.iter().cloned());
-                let old_docstring_ranges = old_docstring_ranges;
-                let import_ranges = import_ranges_by_file
-                    .get(&changed.path)
-                    .map(Vec::as_slice)
-                    .unwrap_or_default();
-                let mut counterparts = changed.aligned_counterparts();
-                // A quiet export line carries no rewrite, as an import does not.
-                let added_quiet = [import_ranges, &new_export_ranges].concat();
-                let removed_quiet = [&old_import_ranges[..], &old_export_ranges].concat();
-                no_behavior::unpair_runs_without_code(
-                    changed,
-                    string_line_ranges.as_deref(),
-                    no_behavior::ImportLines {
-                        added: &added_quiet,
-                        removed: &removed_quiet,
-                    },
-                    &mut counterparts,
-                );
-                // Code that a quiet export line stands on was deleted, not
-                // edited, so it keeps its own base-side record (#20256).
-                counterparts.retain(|added, removed| {
-                    line_is_in_ranges(*added, &new_export_ranges)
-                        == line_is_in_ranges(removed.line, &old_export_ranges)
-                });
-                let counterparts = counterparts;
-                let whole_match_arms = match_alternatives::whole_arm_edits(
-                    &changed.path,
-                    workspace_read
-                        .sources
-                        .get(&changed.path)
-                        .map(String::as_str),
-                    &changed.added_lines,
-                    changed.removed_lines.len(),
-                    |line| counterparts.contains_key(&line),
-                );
-                // Never mint an ID from a fragment without source-verified string
-                // boundaries. Paired deletions do not become deleted findings.
-                let paired_old: BTreeSet<usize> =
-                    counterparts.values().map(|line| line.line).collect();
-                let old_identity = old_source.as_deref().and_then(PythonIdentityContext::new);
-                let valid_new = identity_context.as_ref().is_some_and(|context| {
-                    changed
-                        .added_lines
-                        .iter()
-                        .all(|line| context.normalize_line(line.line, &line.text).is_some())
-                });
-                let valid_old = changed
-                    .removed_lines
+                    .map(String::as_str),
+                &changed.added_lines,
+                changed.removed_lines.len(),
+                |line| counterparts.contains_key(&line),
+            );
+            // Never mint an ID from a fragment without source-verified string
+            // boundaries. Paired deletions do not become deleted findings.
+            let paired_old: BTreeSet<usize> = counterparts.values().map(|line| line.line).collect();
+            let old_identity = old_source.as_deref().and_then(PythonIdentityContext::new);
+            let valid_new = identity_context.as_ref().is_some_and(|context| {
+                changed
+                    .added_lines
                     .iter()
-                    .filter(|line| !paired_old.contains(&line.line))
-                    .all(|line| {
-                        old_identity.as_ref().is_some_and(|context| {
-                            context.normalize_line(line.line, &line.text).is_some()
-                        })
-                    });
-                if !valid_new || !valid_old {
-                    // Missing/read-failed files already have their own disclosure.
-                    let limitation = if workspace_read.sources.contains_key(&changed.path)
-                        && !parse_failure_paths.contains(&normalized_path(&changed.path))
-                    {
-                        Some(identity_context_limitation(&changed.path)?)
-                    } else {
-                        None
-                    };
-                    return Ok(ChangedFileOutcome {
-                        limitation,
-                        ..ChangedFileOutcome::default()
-                    });
-                }
-                let compound_loop_owners = workspace_read
-                    .sources
-                    .get(&changed.path)
-                    .map(|source| {
-                        range_activation::compound_loop_owners(
-                            changed,
-                            source,
-                            &all_owners,
-                            old_source.as_deref(),
-                            &old_owners,
-                        )
+                    .all(|line| context.normalize_line(line.line, &line.text).is_some())
+            });
+            let valid_old = changed
+                .removed_lines
+                .iter()
+                .filter(|line| !paired_old.contains(&line.line))
+                .all(|line| {
+                    old_identity.as_ref().is_some_and(|context| {
+                        context.normalize_line(line.line, &line.text).is_some()
                     })
-                    .unwrap_or_default();
-                // The paired old line gets the same test against the
-                // reconstructed old source, so a delimiter edit that turns old
-                // string content into code is not read as a spacing edit.
-                let old_string_line_ranges = old_source
-                    .as_deref()
-                    .and_then(no_behavior::multi_line_string_line_ranges);
-                // #14156: the body of `if TYPE_CHECKING:` never runs, on either
-                // side of the diff.
-                let typing_shadowed =
-                    type_checking_block::workspace_may_shadow_typing(workspace_read.sources.keys());
-                let type_checking_ranges = workspace_read
-                    .sources
-                    .get(&changed.path)
-                    .filter(|_| !typing_shadowed)
-                    .map(|source| {
-                        type_checking_block::type_checking_only_line_ranges(&changed.path, source)
-                    })
-                    .unwrap_or_default();
-                let old_type_checking_ranges = old_source
-                    .as_deref()
-                    .filter(|_| !typing_shadowed)
-                    .map(|source| {
-                        type_checking_block::type_checking_only_line_ranges(&changed.path, source)
-                    })
-                    .unwrap_or_default();
-                let entry = entry_tests.get(&changed.path).and_then(|tests| {
-                    let source = workspace_read.sources.get(&changed.path)?;
-                    Some((module_entry::entry_lines(&changed.path, source)?, tests))
                 });
-                let brackets = BracketEvidence::of(&workspace_read, &changed.path, &old_source);
-                // An import line that replaces an import line re-points a name
-                // (`from a import x` -> `from b import x`, or `old as x,` inside a
-                // parenthesized import), so it is behavior of its own; any other
-                // added import line is not.
-                let is_added_import = |added: &crate::analysis::diff::ChangedLine| {
-                    line_is_in_ranges(added.line, import_ranges)
-                        && counterparts.get(&added.line).is_none_or(|removed| {
-                            (!line_is_in_ranges(removed.line, &old_import_ranges)
+            if !valid_new || !valid_old {
+                // Missing/read-failed files already have their own disclosure.
+                let limitation = if workspace_read.sources.contains_key(&changed.path)
+                    && !parse_failure_paths.contains(&normalized_path(&changed.path))
+                {
+                    Some(identity_context_limitation(&changed.path)?)
+                } else {
+                    None
+                };
+                return Ok(ChangedFileOutcome {
+                    limitation,
+                    ..ChangedFileOutcome::default()
+                });
+            }
+            let compound_loop_owners = workspace_read
+                .sources
+                .get(&changed.path)
+                .map(|source| {
+                    range_activation::compound_loop_owners(
+                        changed,
+                        source,
+                        &all_owners,
+                        old_source.as_deref(),
+                        &old_owners,
+                    )
+                })
+                .unwrap_or_default();
+            // The paired old line gets the same test against the
+            // reconstructed old source, so a delimiter edit that turns old
+            // string content into code is not read as a spacing edit.
+            let old_string_line_ranges = old_source
+                .as_deref()
+                .and_then(no_behavior::multi_line_string_line_ranges);
+            // #14156: the body of `if TYPE_CHECKING:` never runs, on either
+            // side of the diff.
+            let typing_shadowed =
+                type_checking_block::workspace_may_shadow_typing(workspace_read.sources.keys());
+            let type_checking_ranges = workspace_read
+                .sources
+                .get(&changed.path)
+                .filter(|_| !typing_shadowed)
+                .map(|source| {
+                    type_checking_block::type_checking_only_line_ranges(&changed.path, source)
+                })
+                .unwrap_or_default();
+            let old_type_checking_ranges = old_source
+                .as_deref()
+                .filter(|_| !typing_shadowed)
+                .map(|source| {
+                    type_checking_block::type_checking_only_line_ranges(&changed.path, source)
+                })
+                .unwrap_or_default();
+            let entry = entry_tests.get(&changed.path).and_then(|tests| {
+                let source = workspace_read.sources.get(&changed.path)?;
+                Some((module_entry::entry_lines(&changed.path, source)?, tests))
+            });
+            let brackets = BracketEvidence::of(&workspace_read, &changed.path, &old_source);
+            // An import line that replaces an import line re-points a name
+            // (`from a import x` -> `from b import x`, or `old as x,` inside a
+            // parenthesized import), so it is behavior of its own; any other
+            // added import line is not.
+            let is_added_import = |added: &crate::analysis::diff::ChangedLine| {
+                line_is_in_ranges(added.line, import_ranges)
+                    && counterparts.get(&added.line).is_none_or(|removed| {
+                        (!line_is_in_ranges(removed.line, &old_import_ranges)
                             && !is_python_import_line(&removed.text))
                             // #14157: the old import line with more names
                             // is an added import in place.
@@ -2849,10 +2848,10 @@ impl PythonAdapter {
                                     old_source,
                                 )
                             })
-                        })
-                };
-                let covered = python_quiet_lines_covered_by_run(&changed.added_lines, |added| {
-                    line_is_in_ranges(added.line, new_docstring_ranges)
+                    })
+            };
+            let covered = python_quiet_lines_covered_by_run(&changed.added_lines, |added| {
+                line_is_in_ranges(added.line, new_docstring_ranges)
                     // A block line counts as quiet only when the line it
                     // replaced did not run either; runtime code moved into a
                     // block goes to the classifier, which keeps its probe.
@@ -2874,71 +2873,71 @@ impl PythonAdapter {
                     // its probe (#9756).
                     || (!counterparts.contains_key(&added.line)
                         && opens_added_definition(&changed.added_lines, added))
-                });
-                // Header span per owner, computed once per changed file.
-                let mut header_spans: BTreeMap<usize, Option<(usize, usize)>> = BTreeMap::new();
-                for (added_index, added) in changed.added_lines.iter().enumerate() {
-                    // Pair the replaced old line so the classifier can credit the
-                    // changed-sink token on the DELTA only.
-                    let old_line = counterparts.get(&added.line).copied();
-                    // Git pairs a rewritten block line by line, so a comment, a
-                    // lone bracket or an import that lands where old code stood is
-                    // not the carrier of that code's change: the behavioral lines of
-                    // the same added run are (#4216 for Rust). An added import is
-                    // not a behavior probe of its own either (the Rust adapter
-                    // ignores `use` lines).
-                    if covered[added_index] || is_added_import(added) {
-                        continue;
-                    }
-                    let old_line_text = old_line.map(|removed| removed.text.as_str());
-                    // Only a structural or default-carrying line can matter inside a
-                    // multi-line header, so other lines skip the span lookup.
-                    let in_multi_line_def_header = (is_structural_def_header_text(&added.text)
-                        || header_param_line_defaults(&added.text).is_some())
-                        && workspace_read
-                            .sources
-                            .get(&changed.path)
-                            .zip(owner_for_changed_line(
-                                &changed.path,
-                                added.line,
-                                &all_owners,
-                            ))
-                            .and_then(|(source, owner)| {
-                                *header_spans.entry(owner.start_line).or_insert_with(|| {
-                                    multi_line_def_header_span(source, owner.start_line)
-                                })
-                            })
-                            .is_some_and(|(def_line, header_end)| {
-                                (def_line..=header_end).contains(&added.line)
-                            });
-                    let no_behavior = PythonNoBehaviorContext {
-                        new_line_in_docstring: line_is_in_ranges(added.line, new_docstring_ranges),
-                        new_line_in_multiline_string: string_line_ranges
-                            .as_deref()
-                            .is_none_or(|ranges| line_is_in_ranges(added.line, ranges))
-                            || old_line.is_some_and(|removed| {
-                                old_string_line_ranges
-                                    .as_deref()
-                                    .is_none_or(|ranges| line_is_in_ranges(removed.line, ranges))
-                            }),
-                        old_line_in_docstring: old_line.is_some_and(|removed| {
-                            line_is_in_ranges(removed.line, &old_docstring_ranges)
-                        }),
-                        new_line_type_checking_only: line_is_in_ranges(
-                            added.line,
-                            &type_checking_ranges,
-                        ),
-                        old_line_type_checking_only: old_line.is_some_and(|removed| {
-                            line_is_in_ranges(removed.line, &old_type_checking_ranges)
-                        }),
-                        brackets: brackets.line(added.line, old_line.map(|old| old.line)),
-                        opens_owner_with_added_body: owner_for_changed_line(
+            });
+            // Header span per owner, computed once per changed file.
+            let mut header_spans: BTreeMap<usize, Option<(usize, usize)>> = BTreeMap::new();
+            for (added_index, added) in changed.added_lines.iter().enumerate() {
+                // Pair the replaced old line so the classifier can credit the
+                // changed-sink token on the DELTA only.
+                let old_line = counterparts.get(&added.line).copied();
+                // Git pairs a rewritten block line by line, so a comment, a
+                // lone bracket or an import that lands where old code stood is
+                // not the carrier of that code's change: the behavioral lines of
+                // the same added run are (#4216 for Rust). An added import is
+                // not a behavior probe of its own either (the Rust adapter
+                // ignores `use` lines).
+                if covered[added_index] || is_added_import(added) {
+                    continue;
+                }
+                let old_line_text = old_line.map(|removed| removed.text.as_str());
+                // Only a structural or default-carrying line can matter inside a
+                // multi-line header, so other lines skip the span lookup.
+                let in_multi_line_def_header = (is_structural_def_header_text(&added.text)
+                    || header_param_line_defaults(&added.text).is_some())
+                    && workspace_read
+                        .sources
+                        .get(&changed.path)
+                        .zip(owner_for_changed_line(
                             &changed.path,
                             added.line,
                             &all_owners,
-                        )
-                        .is_some_and(|owner| {
-                            owner.start_line == added.line
+                        ))
+                        .and_then(|(source, owner)| {
+                            *header_spans.entry(owner.start_line).or_insert_with(|| {
+                                multi_line_def_header_span(source, owner.start_line)
+                            })
+                        })
+                        .is_some_and(|(def_line, header_end)| {
+                            (def_line..=header_end).contains(&added.line)
+                        });
+                let no_behavior = PythonNoBehaviorContext {
+                    new_line_in_docstring: line_is_in_ranges(added.line, new_docstring_ranges),
+                    new_line_in_multiline_string: string_line_ranges
+                        .as_deref()
+                        .is_none_or(|ranges| line_is_in_ranges(added.line, ranges))
+                        || old_line.is_some_and(|removed| {
+                            old_string_line_ranges
+                                .as_deref()
+                                .is_none_or(|ranges| line_is_in_ranges(removed.line, ranges))
+                        }),
+                    old_line_in_docstring: old_line.is_some_and(|removed| {
+                        line_is_in_ranges(removed.line, &old_docstring_ranges)
+                    }),
+                    new_line_type_checking_only: line_is_in_ranges(
+                        added.line,
+                        &type_checking_ranges,
+                    ),
+                    old_line_type_checking_only: old_line.is_some_and(|removed| {
+                        line_is_in_ranges(removed.line, &old_type_checking_ranges)
+                    }),
+                    brackets: brackets.line(added.line, old_line.map(|old| old.line)),
+                    opens_owner_with_added_body: owner_for_changed_line(
+                        &changed.path,
+                        added.line,
+                        &all_owners,
+                    )
+                    .is_some_and(|owner| {
+                        owner.start_line == added.line
                             // An old line naming the owner means its `def`
                             // existed before, even when git pairs the old
                             // header with an unrelated inserted line.
@@ -2952,143 +2951,105 @@ impl PythonAdapter {
                                     && !line_is_in_ranges(other.line, new_docstring_ranges)
                                     && !brackets.new_quiet(&other.text, other.line)
                             })
-                        }),
-                        structural_def_header_line: in_multi_line_def_header
-                            && is_structural_def_header_text(&added.text),
-                        multi_line_def_header_line: in_multi_line_def_header,
-                        // Removed lines carry the new-side line where the removal
-                        // sits, so a replacement in place has equal coordinates.
-                        sole_line_replacement: matches!(
-                            (changed.added_lines.as_slice(), changed.removed_lines.as_slice()),
-                            ([added_line], [removed_line]) if added_line.line == removed_line.line
-                        ),
-                        whole_match_arm: whole_match_arms.get(&added.line).copied(),
-                        sole_unpaired_line: changed.added_lines.len() == 1
-                            && changed.removed_lines.is_empty(),
-                        module_import_unshadowed: unshadowed_modules.contains(&changed.path),
-                        pytest_import_unshadowed,
-                        entry_test_indices: entry
-                            .filter(|(lines, _)| lines.contains(&added.line))
-                            .map_or(&[], |(_, tests)| tests.as_slice()),
-                        imported_raise_class_sole_site: pytest_import_unshadowed
-                            && unshadowed_modules.contains(&changed.path)
-                            && added.text.trim_start().starts_with("raise ")
-                            && owner_for_changed_line(&changed.path, added.line, &all_owners)
-                                .is_some_and(|owner| {
-                                    exception_variant::imported_raise_class_sole_site(
-                                        &added.text,
-                                        &changed.path,
-                                        &owner.imports,
-                                        &workspace_read.sources,
-                                        |file| {
-                                            let foreign = foreign_index.excluding(file);
-                                            import_identity::module_import_unshadowed(
-                                                &options.root,
-                                                file,
-                                                &workspace_read.sources,
-                                                &import_roots,
-                                                extension_names.as_ref(),
-                                                import_path_admission,
-                                                &foreign,
-                                            )
-                                            .then_some(foreign)
-                                        },
-                                    )
-                                }),
-                        imported_raise_class_distinct: unshadowed_modules.contains(&changed.path)
-                            && added.text.trim_start().starts_with("raise ")
-                            && owner_for_changed_line(&changed.path, added.line, &all_owners)
-                                .is_some_and(|owner| {
-                                    exception_variant::imported_raise_class_distinct(
-                                        &added.text,
-                                        old_line_text,
-                                        &changed.path,
-                                        &owner.imports,
-                                        &workspace_read.sources,
-                                        |file| {
-                                            let foreign = foreign_index.excluding(file);
-                                            import_identity::module_import_unshadowed(
-                                                &options.root,
-                                                file,
-                                                &workspace_read.sources,
-                                                &import_roots,
-                                                extension_names.as_ref(),
-                                                import_path_admission,
-                                                &foreign,
-                                            )
-                                            .then_some(foreign)
-                                        },
-                                    )
-                                }),
-                        compound_loop_edit: owner_for_changed_line(
-                            &changed.path,
-                            added.line,
-                            &all_owners,
-                        )
-                        .is_some_and(|owner| compound_loop_owners.contains(&owner.symbol_id())),
-                        removed_decorator: false,
-                    };
-                    if let Some(mut finding) = classify_change_with_value_origins(
+                    }),
+                    structural_def_header_line: in_multi_line_def_header
+                        && is_structural_def_header_text(&added.text),
+                    multi_line_def_header_line: in_multi_line_def_header,
+                    // Removed lines carry the new-side line where the removal
+                    // sits, so a replacement in place has equal coordinates.
+                    sole_line_replacement: matches!(
+                        (changed.added_lines.as_slice(), changed.removed_lines.as_slice()),
+                        ([added_line], [removed_line]) if added_line.line == removed_line.line
+                    ),
+                    whole_match_arm: whole_match_arms.get(&added.line).copied(),
+                    sole_unpaired_line: changed.added_lines.len() == 1
+                        && changed.removed_lines.is_empty(),
+                    module_import_unshadowed: unshadowed_modules.contains(&changed.path),
+                    pytest_import_unshadowed,
+                    entry_test_indices: entry
+                        .filter(|(lines, _)| lines.contains(&added.line))
+                        .map_or(&[], |(_, tests)| tests.as_slice()),
+                    imported_raise_class_sole_site: pytest_import_unshadowed
+                        && unshadowed_modules.contains(&changed.path)
+                        && added.text.trim_start().starts_with("raise ")
+                        && owner_for_changed_line(&changed.path, added.line, &all_owners)
+                            .is_some_and(|owner| {
+                                exception_variant::imported_raise_class_sole_site(
+                                    &added.text,
+                                    &changed.path,
+                                    &owner.imports,
+                                    &workspace_read.sources,
+                                    |file| {
+                                        let foreign = foreign_index.excluding(file);
+                                        import_identity::module_import_unshadowed(
+                                            &options.root,
+                                            file,
+                                            &workspace_read.sources,
+                                            &import_roots,
+                                            extension_names.as_ref(),
+                                            import_path_admission,
+                                            &foreign,
+                                        )
+                                        .then_some(foreign)
+                                    },
+                                )
+                            }),
+                    imported_raise_class_distinct: unshadowed_modules.contains(&changed.path)
+                        && added.text.trim_start().starts_with("raise ")
+                        && owner_for_changed_line(&changed.path, added.line, &all_owners)
+                            .is_some_and(|owner| {
+                                exception_variant::imported_raise_class_distinct(
+                                    &added.text,
+                                    old_line_text,
+                                    &changed.path,
+                                    &owner.imports,
+                                    &workspace_read.sources,
+                                    |file| {
+                                        let foreign = foreign_index.excluding(file);
+                                        import_identity::module_import_unshadowed(
+                                            &options.root,
+                                            file,
+                                            &workspace_read.sources,
+                                            &import_roots,
+                                            extension_names.as_ref(),
+                                            import_path_admission,
+                                            &foreign,
+                                        )
+                                        .then_some(foreign)
+                                    },
+                                )
+                            }),
+                    compound_loop_edit: owner_for_changed_line(
                         &changed.path,
                         added.line,
-                        &added.text,
-                        old_line_text,
                         &all_owners,
-                        &all_tests,
-                        no_behavior,
-                        workspace_read
-                            .sources
-                            .get(&changed.path)
-                            .map(String::as_str),
-                        &mut value_origins,
-                        Some(&mut *related_memo),
-                    ) {
-                        let original = finding.probe.clone();
-                        if let Some(normalized) = identity_context
-                            .as_ref()
-                            .and_then(|context| context.normalize_line(added.line, &added.text))
-                        {
-                            reidentify_python_finding(&mut finding, &normalized);
-                            value_origins.rebind_probe(&original, &finding.probe);
-                        }
-                        stamp_related_tests_changed_in_diff(
-                            &mut finding,
-                            &changed_test_files,
-                            &doctest_prompts,
-                        );
-                        publish_production_finding(&mut findings, finding);
-                    }
-                }
-                classify::number_colliding_candidates(
-                    &mut findings,
-                    &mut value_origins,
-                    identity_context.as_ref(),
-                );
-                // A deleted behavior line no added line pairs with is kept as
-                // base-side evidence on its owner, as the Rust adapter keeps it
-                // (#7587, RIPR-SPEC-0156).
-                let deleted = deleted_lines::deleted_line_findings_with_value_origins(
-                    changed,
-                    &counterparts,
-                    &deleted_lines::OldSideRanges {
-                        docstrings: &old_docstring_ranges,
-                        imports: &old_import_ranges,
-                        type_checking_only: &old_type_checking_ranges,
-                        brackets: brackets.old_ranges_for_deleted(),
-                        source: old_source.as_deref(),
-                    },
+                    )
+                    .is_some_and(|owner| compound_loop_owners.contains(&owner.symbol_id())),
+                    removed_decorator: false,
+                };
+                if let Some(mut finding) = classify_change_with_value_origins(
+                    &changed.path,
+                    added.line,
+                    &added.text,
+                    old_line_text,
+                    &all_owners,
+                    &all_tests,
+                    no_behavior,
                     workspace_read
                         .sources
                         .get(&changed.path)
                         .map(String::as_str),
-                    &all_owners,
-                    &compound_loop_owners,
-                    &all_tests,
-                    &findings,
                     &mut value_origins,
-                    related_memo,
-                );
-                for mut finding in deleted {
+                    Some(&mut *related_memo),
+                ) {
+                    let original = finding.probe.clone();
+                    if let Some(normalized) = identity_context
+                        .as_ref()
+                        .and_then(|context| context.normalize_line(added.line, &added.text))
+                    {
+                        reidentify_python_finding(&mut finding, &normalized);
+                        value_origins.rebind_probe(&original, &finding.probe);
+                    }
                     stamp_related_tests_changed_in_diff(
                         &mut finding,
                         &changed_test_files,
@@ -3096,13 +3057,52 @@ impl PythonAdapter {
                     );
                     publish_production_finding(&mut findings, finding);
                 }
-                Ok(ChangedFileOutcome {
-                    findings,
-                    value_origins,
-                    limitation: None,
-                })
-            },
-        );
+            }
+            classify::number_colliding_candidates(
+                &mut findings,
+                &mut value_origins,
+                identity_context.as_ref(),
+            );
+            // A deleted behavior line no added line pairs with is kept as
+            // base-side evidence on its owner, as the Rust adapter keeps it
+            // (#7587, RIPR-SPEC-0156).
+            let deleted = deleted_lines::deleted_line_findings_with_value_origins(
+                changed,
+                &counterparts,
+                &deleted_lines::OldSideRanges {
+                    docstrings: &old_docstring_ranges,
+                    imports: &old_import_ranges,
+                    type_checking_only: &old_type_checking_ranges,
+                    brackets: brackets.old_ranges_for_deleted(),
+                    source: old_source.as_deref(),
+                },
+                workspace_read
+                    .sources
+                    .get(&changed.path)
+                    .map(String::as_str),
+                &all_owners,
+                &compound_loop_owners,
+                &all_tests,
+                &findings,
+                &mut value_origins,
+                related_memo,
+            );
+            for mut finding in deleted {
+                stamp_related_tests_changed_in_diff(
+                    &mut finding,
+                    &changed_test_files,
+                    &doctest_prompts,
+                );
+                publish_production_finding(&mut findings, finding);
+            }
+            Ok(ChangedFileOutcome {
+                findings,
+                value_origins,
+                limitation: None,
+            })
+        };
+        let outcomes =
+            changed_file_pool::classify_each(&production_changes, &all_tests, classify_file);
         for outcome in outcomes {
             let outcome = outcome?;
             findings.extend(outcome.findings);
