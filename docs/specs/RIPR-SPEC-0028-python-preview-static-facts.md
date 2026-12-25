@@ -1795,6 +1795,14 @@ is counted and named with changed test files. `benchmark_dir` defaults to
 configuration that does not parse, and a directory that is the configuration's
 own or leaves it stay production code.
 
+A changed file under an `examples` folder is example code (#21428), with no
+probe and counted and named the same way, when all of these hold: the folder
+sits beside a `pyproject.toml`, `setup.py` or `setup.cfg` and has no
+`__init__.py`; no test file lies in it and the changed file holds no doctest;
+no test file or `conftest.py` names the folder in an import, a path, a dotted
+module name or as a whole string; and the run read every Python source it
+discovered. If any of them fails, the file stays production code.
+
 When the adapter cannot classify, it emits one of the `static_limit_kind`
 values defined in RIPR-SPEC-0026:
 

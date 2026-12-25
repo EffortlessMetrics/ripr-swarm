@@ -34,6 +34,7 @@ mod blueprint_prefix;
 mod bounded_read;
 mod dead_code;
 mod dead_local_store;
+mod example_files;
 mod fact_serde;
 mod fact_store;
 pub(crate) use fact_store::PythonFileFactStore;
@@ -2624,6 +2625,10 @@ impl PythonAdapter {
         // loop). Only an all-test change is named as evidence only.
         let mut evidence_only_files: Vec<String> = Vec::new();
         let mut benchmark_files: usize = 0;
+        let mut example_files: usize = 0;
+        let every_source_read = refused_files == 0
+            && workspace_read.limits.is_empty()
+            && workspace_read.io_failures.is_empty();
         let mut any_non_evidence_file = python_changed_files.len()
             < changed_files
                 .iter()
@@ -2642,8 +2647,18 @@ impl PythonAdapter {
                 .and_then(|source| PythonIdentityContext::new(source));
             let benchmark = !is_test_file(&changed.path)
                 && asv_benchmarks::is_declared_benchmark(&options.root, &changed.path);
-            if benchmark || is_test_file(&changed.path) {
+            // #21428: demo code that no test uses.
+            let example = !benchmark
+                && !is_test_file(&changed.path)
+                && every_source_read
+                && example_files::is_untested_example(
+                    &options.root,
+                    &changed.path,
+                    &workspace_read.sources,
+                );
+            if benchmark || example || is_test_file(&changed.path) {
                 benchmark_files += usize::from(benchmark);
+                example_files += usize::from(example);
                 evidence_only_files.push(changed.path.to_string_lossy().replace('\\', "/"));
                 continue;
             }
@@ -3130,16 +3145,24 @@ impl PythonAdapter {
         );
         teardown::free_in_background(facts);
         if !any_non_evidence_file {
-            let tests = evidence_only_files.len() - benchmark_files;
-            let kinds: Vec<String> = [("test", tests), ("benchmark", benchmark_files)]
-                .iter()
-                .filter(|(_, count)| *count > 0)
-                .map(|(kind, count)| format!("{kind}: {count}"))
-                .collect();
-            let (every_file_is, files_are) = if benchmark_files == 0 {
-                ("is a test file", "are test files")
-            } else {
-                ("is a test or benchmark file", "are test or benchmark files")
+            let tests = evidence_only_files.len() - benchmark_files - example_files;
+            let kinds: Vec<String> = [
+                ("test", tests),
+                ("benchmark", benchmark_files),
+                ("example", example_files),
+            ]
+            .iter()
+            .filter(|(_, count)| *count > 0)
+            .map(|(kind, count)| format!("{kind}: {count}"))
+            .collect();
+            let (every_file_is, files_are) = match (benchmark_files, example_files) {
+                (0, 0) => ("is a test file", "are test files"),
+                (_, 0) => ("is a test or benchmark file", "are test or benchmark files"),
+                (0, _) => ("is a test or example file", "are test or example files"),
+                _ => (
+                    "is a test, benchmark or example file",
+                    "are test, benchmark or example files",
+                ),
             };
             limitations.extend(crate::analysis::evidence_only::evidence_only_limitation(
                 &crate::analysis::evidence_only::EvidenceOnlyWording {
