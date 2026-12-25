@@ -1846,89 +1846,86 @@ fn classify_change_for_owner_inner<'a>(
                 &focus,
             )
         });
-    let boundary = membership_gap
-        .or(property_member_gap)
-        .or(identity_gap)
-        .or_else(|| {
-            (static_limit.is_none()
-                && !connective_swap_only
-                && matches!(family, ProbeFamily::Predicate))
-            .then(|| {
-                if no_behavior.sole_line_replacement
-                    && let Some((old, source)) = old_line_text.zip(owner_source)
-                    && let Some(read) = super::boundary::splat_length::evidence(
-                        line,
-                        line_text,
-                        old,
-                        owner,
-                        source,
-                        &related_candidates,
-                    )
+    let property_member_gap = property_member_gap.or(identity_gap);
+    let boundary = membership_gap.or(property_member_gap).or_else(|| {
+        (static_limit.is_none()
+            && !connective_swap_only
+            && matches!(family, ProbeFamily::Predicate))
+        .then(|| {
+            if no_behavior.sole_line_replacement
+                && let Some((old, source)) = old_line_text.zip(owner_source)
+                && let Some(read) = super::boundary::splat_length::evidence(
+                    line,
+                    line_text,
+                    old,
+                    owner,
+                    source,
+                    &related_candidates,
+                )
+            {
+                return Some(read);
+            }
+            if let (Some(old), Some(source)) = (old_line_text, owner_source)
+                && let Some(gap) = super::boundary::predicate_edit::same_result_gap(
+                    (line, line_text, old),
+                    owner,
+                    source,
+                    &related_candidates,
+                    &focus,
+                )
+                && super::constant_arithmetic::owner_paths_enumerated(
+                    owner,
+                    owner_source,
+                    &related_candidates,
+                    (owners, all_tests),
+                )
+            {
+                return Some(gap);
+            }
+            let read = |candidates: &[PythonRelatedCandidate<'_>]| {
+                python_boundary_evidence(
+                    line_text,
+                    old_line_text,
+                    owner,
+                    owner_source,
+                    candidates,
+                    &focus,
+                )
+            };
+            let evidence = read(&related_candidates);
+            // #19441: the boundary rows come from owner calls in related tests
+            // only. A strong test that calls a pure forwarder of the owner
+            // (`check(x)` returning `big(x)`) passes the owner an input no row
+            // holds, so a miss is read again with that test's forwarder calls
+            // as owner rows, as the guarded-arm readers do (#19203).
+            match (evidence, owner_source) {
+                (Some(found), Some(source))
+                    if matches!(
+                        found.activation,
+                        BoundaryActivation::Missing
+                            | BoundaryActivation::UnreadInput
+                            | BoundaryActivation::UnplacedOperand
+                    ) =>
                 {
-                    return Some(read);
-                }
-                if let (Some(old), Some(source)) = (old_line_text, owner_source)
-                    && let Some(gap) = super::boundary::predicate_edit::same_result_gap(
-                        (line, line_text, old),
-                        owner,
-                        source,
-                        &related_candidates,
-                        &focus,
-                    )
-                    && super::constant_arithmetic::owner_paths_enumerated(
-                        owner,
-                        owner_source,
-                        &related_candidates,
-                        (owners, all_tests),
-                    )
-                {
-                    return Some(gap);
-                }
-                let read = |candidates: &[PythonRelatedCandidate<'_>]| {
-                    python_boundary_evidence(
-                        line_text,
-                        old_line_text,
-                        owner,
-                        owner_source,
-                        candidates,
-                        &focus,
-                    )
-                };
-                let evidence = read(&related_candidates);
-                // #19441: the boundary rows come from owner calls in related tests
-                // only. A strong test that calls a pure forwarder of the owner
-                // (`check(x)` returning `big(x)`) passes the owner an input no row
-                // holds, so a miss is read again with that test's forwarder calls
-                // as owner rows, as the guarded-arm readers do (#19203).
-                match (evidence, owner_source) {
-                    (Some(found), Some(source))
-                        if matches!(
-                            found.activation,
-                            BoundaryActivation::Missing
-                                | BoundaryActivation::UnreadInput
-                                | BoundaryActivation::UnplacedOperand
-                        ) =>
-                    {
-                        let forwarded = super::caller_rows::forwarded_caller_candidates(
-                            owner, owners, all_tests, source, &focus,
-                        );
-                        if forwarded.is_empty() {
-                            Some(found)
-                        } else {
-                            let with_forwarded: Vec<PythonRelatedCandidate<'_>> =
-                                related_candidates
-                                    .iter()
-                                    .copied()
-                                    .chain(forwarded)
-                                    .collect();
-                            read(&with_forwarded)
-                        }
+                    let forwarded = super::caller_rows::forwarded_caller_candidates(
+                        owner, owners, all_tests, source, &focus,
+                    );
+                    if forwarded.is_empty() {
+                        Some(found)
+                    } else {
+                        let with_forwarded: Vec<PythonRelatedCandidate<'_>> = related_candidates
+                            .iter()
+                            .copied()
+                            .chain(forwarded)
+                            .collect();
+                        read(&with_forwarded)
                     }
-                    (evidence, _) => evidence,
                 }
-            })
-            .flatten()
-        });
+                (evidence, _) => evidence,
+            }
+        })
+        .flatten()
+    });
     let loop_boundary_unknown = boundary.as_ref().is_some_and(|e| {
         matches!(
             e.activation,
