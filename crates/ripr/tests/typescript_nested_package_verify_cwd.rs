@@ -338,3 +338,40 @@ fn nested_package_without_a_verify_command_carries_no_cwd() -> Result<(), String
     );
     Ok(())
 }
+
+/// #20823: `@types/node` is typings. A package that lists nothing else, in a
+/// workspace whose root owns Vitest, runs `node --test` only on a file that
+/// names `node:test`; a Vitest file there fails at startup under it.
+#[test]
+fn node_typings_print_node_test_only_for_a_file_that_names_it() -> Result<(), String> {
+    let (_guard, root) = materialize_with(
+        "packages/a",
+        "{\"name\":\"a\",\"devDependencies\":{\"@types/node\":\"^22.0.0\"}}",
+    )?;
+    write(
+        &root,
+        "package.json",
+        "{\"name\":\"root\",\"private\":true,\"workspaces\":[\"packages/*\"],\"devDependencies\":{\"vitest\":\"^3.0.0\"}}",
+    )?;
+    for vitest_file in [TEST, &TEST[TEST.find('\n').map_or(0, |at| at + 1)..]] {
+        write(&root, "packages/a/test/price.test.ts", vitest_file)?;
+        for format in ["json", "human", "human-full"] {
+            let output = check(&root, format)?;
+            assert!(output.contains("price.test.ts"), "{output}");
+            assert!(!output.contains("node --test"), "{output}");
+            assert!(!output.contains("node_test"), "{output}");
+        }
+    }
+
+    write(
+        &root,
+        "packages/a/test/price.test.ts",
+        "import { it } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { discountRate } from \"../src/price\";\n\nit(\"pro discount\", () => {\n  assert.ok(discountRate(\"pro\") > 0);\n});\n",
+    )?;
+    let output = check(&root, "json")?;
+    assert!(
+        output.contains("node --test test/price.test.ts"),
+        "{output}"
+    );
+    Ok(())
+}
