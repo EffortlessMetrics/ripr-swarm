@@ -1,0 +1,7 @@
+# Registers the `cfg(miri)` honesty pair (#17332) under RIPR-SPEC-0108.
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/rust_test_ignored_under_miri_exposed",
+  "fixtures/rust_test_only_under_miri_not_credited",
+]

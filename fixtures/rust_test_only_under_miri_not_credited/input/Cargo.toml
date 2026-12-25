@@ -1,0 +1,4 @@
+[package]
+name = "rust_test_only_under_miri_not_credited"
+version = "0.1.0"
+edition = "2024"
