@@ -9,8 +9,9 @@
 //!   whose condition is a truthy literal;
 //! - the statements after an unconditional `return`, `raise`, `break`,
 //!   `continue` or test-framework skip/fail (`pytest.skip`, `self.skipTest`,
-//!   ...) in the same block. A process exit (`sys.exit`) does not count,
-//!   since tests often stub it to return.
+//!   ...) in the same block, or after a compound statement that always
+//!   leaves the test (`with open(..): return`, #20209). A process exit
+//!   (`sys.exit`) does not count, since tests often stub it to return.
 //!
 //! Any other condition is not evaluated, so a branch that may run keeps its
 //! calls. Nested function and class bodies are left alone.
@@ -37,10 +38,6 @@ pub(super) fn is_dead(ranges: &[(usize, usize)], offset: usize) -> bool {
 
 fn walk(stmts: &[Stmt], base: TextSize, out: &mut Vec<(usize, usize)>) {
     for (index, stmt) in stmts.iter().enumerate() {
-        if leaves_block(stmt) {
-            push_block(&stmts[index + 1..], base, out);
-            return;
-        }
         match stmt {
             Stmt::If(if_stmt) => match constant_truth(&if_stmt.test) {
                 Some(true) => {
@@ -91,6 +88,10 @@ fn walk(stmts: &[Stmt], base: TextSize, out: &mut Vec<(usize, usize)>) {
             }
             _ => {}
         }
+        if leaves_block(stmt) {
+            push_block(&stmts[index + 1..], base, out);
+            return;
+        }
     }
 }
 
@@ -107,8 +108,12 @@ fn push_block(stmts: &[Stmt], base: TextSize, out: &mut Vec<(usize, usize)>) {
     out.push((start, end));
 }
 
-/// A statement after which the rest of its block never runs.
+/// A statement after which the rest of its block never runs, including a
+/// compound statement that always leaves the test (#20209).
 fn leaves_block(stmt: &Stmt) -> bool {
+    if super::oracles::compound_exit::compound_statement_leaves(stmt) {
+        return true;
+    }
     match stmt {
         Stmt::Return(_) | Stmt::Raise(_) | Stmt::Break(_) | Stmt::Continue(_) => true,
         Stmt::Expr(expr) => matches!(
