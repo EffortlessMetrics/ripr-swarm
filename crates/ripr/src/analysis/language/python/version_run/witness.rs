@@ -295,7 +295,9 @@ fn in_test(
             .run
             .changeable
             .union(&after.run.changeable)
-            .any(|name| rebinding.setup_may_change(name) || test.body_text.contains(name))
+            .any(|name| {
+                test.constant_rebinding.setup_may_change(name) || test.body_text.contains(name)
+            })
         {
             return None;
         }
