@@ -28,6 +28,13 @@ fn main() {
             })
         }),
         Some("preflight") => Some(repo_policy::preflight),
+        Some("qualification-plan") => Some(|| {
+            repo_policy::verify_executable_identity().and_then(|()| {
+                repo_policy::product_gate_plan::qualification::command(
+                    &std::env::args().skip(2).collect::<Vec<_>>(),
+                )
+            })
+        }),
         Some("verify-preflight") => Some(|| {
             repo_policy::verify_preflight(std::path::Path::new(
                 "target/ripr/reports/policy-preflight.json",
@@ -59,7 +66,7 @@ fn main() {
         (_, Some(command)) => repo_policy::enter_workspace_root()
             .and_then(|()| command())
             .map(|()| 0),
-        (_, None) => Err("usage: cargo policy check-workflows | check-agent-skills | check-executable-files | check-positioning-language | check-doc-roles | check-user-text --tree <path> | preflight | verify-preflight | docs-gate (--changed <path>... or --base <sha> --head <sha>) | qualification-scope capture|paths | focused-selection (changed paths on stdin) | python-wheel-applicability <event> <base-sha> <head-sha> | capture-coverage-failure | run-coverage".into()),
+        (_, None) => Err("usage: cargo policy check-workflows | check-agent-skills | check-executable-files | check-positioning-language | check-doc-roles | check-user-text --tree <path> | preflight | verify-preflight | docs-gate (--changed <path>... or --base <sha> --head <sha>) | qualification-scope capture|paths | qualification-plan <inputs> | focused-selection (changed paths on stdin) | python-wheel-applicability <event> <base-sha> <head-sha> | capture-coverage-failure | run-coverage".into()),
     };
     let code = match result {
         Ok(code) => code,
