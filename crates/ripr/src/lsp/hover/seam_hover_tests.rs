@@ -784,7 +784,7 @@ fn given_seam_hover_when_rendered_then_suggested_test_shape_is_visible() -> Resu
         "- name: `discounted_total_boundary_test`",
         "- candidate value: `discount_threshold (equality boundary)`",
         "- assertion shape: assert_eq!(discounted_total",
-        "  (replace each /* ... */ comment with a real value from your test before using it; the expected value is what the changed code produces now)",
+        "  (replace each /* ... */ comment with a real value from your test before using it; the expected value is what the change is meant to produce; if the code produces something else, report it instead of asserting it)",
     ] {
         if !md.contains(needle) {
             return Err(format!("missing {needle:?} in:\n{md}"));

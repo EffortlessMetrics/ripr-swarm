@@ -2302,11 +2302,6 @@ fn owner_name_from_id(
     }
 }
 
-fn push_retained_finding(findings: &mut Vec<Finding>, finding: Finding) {
-    crate::analysis::witness::retain_finding_projection(&finding);
-    findings.push(finding);
-}
-
 /// Shared post-classify application of the extracted probe and oracle owners.
 /// `apply_rust_no_static_path_limit` stays at each pipeline because it is
 /// mixed reach/index work owned by later RA slices.
@@ -4293,7 +4288,7 @@ impl RustAdapter {
                             twins,
                         );
                         panicked_files.insert(changed.path.clone());
-                        push_retained_finding(&mut findings, finding);
+                        findings.push(finding);
                         continue;
                     }
                 };
@@ -4580,9 +4575,11 @@ impl RustAdapter {
                     finding.recommended_next_step =
                         Some(crate::domain::NO_INDEXED_RUST_TESTS_NEXT_STEP.to_string());
                 }
-                push_retained_finding(&mut findings, finding);
+                findings.push(finding);
             }
         }
+
+        crate::analysis::witness::retain_finding_projections(&findings);
 
         // #11116: a file whose probe classification panicked is incomplete
         // even though its stand-in finding is retained.

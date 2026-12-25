@@ -20,4 +20,4 @@ Hidden:
   All 1 finding(s) are base-side evidence, not candidate edit targets — rerun with --format human-full for the full evidence (Python preview: 1).
   More: rerun with --format human-full (full evidence) or --format json (machine data)
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
