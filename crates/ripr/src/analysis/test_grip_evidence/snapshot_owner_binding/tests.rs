@@ -815,6 +815,10 @@ fn whole_json_value_reads_value_endings_and_collections_of_whole_results() {
     for (operand, whole) in [
         ("own(2)", true),
         ("own(2).unwrap()", true),
+        ("own(2).expect(\"ok\")", true),
+        ("c.expect(\"ok\")", true),
+        ("own(2).expect(\"ok\") % 2", false),
+        ("own(2).expect(\"ok\", 1)", false),
         ("own(2)?", true),
         ("own(2).clone()", true),
         ("own(2).await?", true),

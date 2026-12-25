@@ -393,6 +393,11 @@ fn unwrapped_or_propagated_owner_result_keeps_json_snapshot_credit() -> Result<(
         insta::assert_json_snapshot!(count, @"3");"#,
         r#"insta::assert_json_snapshot!(make_count(2)?, @"3");"#,
         r#"insta::assert_json_snapshot!(make_count(2).clone().unwrap(), @"3");"#,
+        r#"insta::assert_json_snapshot!(make_count(2).expect("ok"), @"3");"#,
+        r#"let count = make_count(2);
+        insta::assert_json_snapshot!(count.expect("ok"), @"3");"#,
+        r#"let count = make_count(2).expect("ok");
+        insta::assert_json_snapshot!(count, @"3");"#,
     ] {
         assert_strong(&optional_owner_fixture(body)?.seam()?);
     }
@@ -403,6 +408,7 @@ fn unwrapped_or_propagated_owner_result_keeps_json_snapshot_credit() -> Result<(
 fn a_projection_after_unwrap_stays_weak() -> Result<(), String> {
     for body in [
         r#"insta::assert_json_snapshot!(make_count(2).unwrap() % 2, @"1");"#,
+        r#"insta::assert_json_snapshot!(make_count(2).expect("ok") % 2, @"1");"#,
         r#"let count = make_count(2).unwrap() % 2;
         insta::assert_json_snapshot!(count, @"1");"#,
         r#"let count = make_count(2);

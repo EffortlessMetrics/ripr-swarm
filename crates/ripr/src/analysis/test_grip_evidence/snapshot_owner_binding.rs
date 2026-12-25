@@ -198,14 +198,15 @@ fn plain_literal(text: &str) -> bool {
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.'))
 }
 
-/// `text` without trailing `?`, `.unwrap()`, `.clone()` or `.await`
-/// endings, which pass the owner's whole value on (#8121 review).
+/// `text` without trailing `?`, `.unwrap()`, `.expect(..)`, `.clone()` or
+/// `.await` endings, which pass the owner's whole value on (#8121 review).
 fn strip_value_endings(mut text: &str) -> &str {
     loop {
         let trimmed = text.trim_end();
         let next = trimmed
             .strip_suffix('?')
             .or_else(|| strip_method_ending(trimmed, "unwrap"))
+            .or_else(|| strip_expect_ending(trimmed))
             .or_else(|| strip_method_ending(trimmed, "clone"))
             .or_else(|| {
                 trimmed
@@ -217,6 +218,24 @@ fn strip_value_endings(mut text: &str) -> &str {
             None => return trimmed,
         }
     }
+}
+
+/// `text` without a trailing `.expect(<message>)`: one argument, which
+/// `.unwrap()`'s reading treats like the empty call (#20672 review).
+fn strip_expect_ending(text: &str) -> Option<&str> {
+    let open = text.rfind("expect")? + "expect".len();
+    let after = text[open..].trim_start();
+    let paren = text.len() - after.len();
+    if !after.starts_with('(') || group_end(text, paren) != Some(text.len() - 1) {
+        return None;
+    }
+    // The text may have its strings blanked or stripped, so the message can
+    // read as blanks or nothing; only a second argument refuses.
+    let message = &text[paren + 1..text.len() - 1];
+    if super::split_top_level_commas(message).len() > 1 {
+        return None;
+    }
+    text[..open - "expect".len()].trim_end().strip_suffix('.')
 }
 
 fn strip_method_ending<'a>(text: &'a str, method: &str) -> Option<&'a str> {
@@ -307,8 +326,8 @@ fn is_identifier_byte(byte: u8) -> bool {
 /// How strictly a `let` initializer must name the owner call.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BindingReach {
-    /// The initializer is the owner call itself, with an optional `?` or
-    /// `.unwrap()`; a `mut` binding withdraws the credit.
+    /// The initializer is the owner call itself, with an optional `?`,
+    /// `.unwrap()` or `.expect(..)`; a `mut` binding withdraws the credit.
     DirectOwnerCall,
     /// A whole JSON operand: the owner call, with optional `?`, `.unwrap()`,
     /// `.clone()` or `.await` endings and no other projection.
@@ -1271,7 +1290,8 @@ fn initializer_is_owner_call(initializer: &str, owner_name: &str, reach: Binding
                         let rest = args[at + 1..].trim();
                         return rest.is_empty()
                             || (reach == BindingReach::DirectOwnerCall
-                                && matches!(rest, "?" | ".unwrap()"));
+                                && (matches!(rest, "?" | ".unwrap()")
+                                    || strip_expect_ending(rest) == Some("")));
                     }
                 }
                 _ => {}
