@@ -140,6 +140,9 @@ const BARE_REPOSITORY_EVIDENCE_MARK: &str = "is a bare Git repository with no wo
 /// ripr does not analyze, so the first-command selection reads the same fact
 /// the check line printed (#17269).
 const ONLY_UNANALYZED_SOURCE_MARK: &str = "it holds only source ripr does not analyze";
+/// Opening of the Rust skip reason used when the config load failed. The
+/// reduced-build case replaces exactly this reason, so both sites share it.
+const CONFIG_UNREAD_SKIP_PREFIX: &str = "ripr.toml could not be read, and ";
 
 fn bare_repository_evidence(root: &Path) -> String {
     format!(
@@ -1853,7 +1856,7 @@ pub(crate) fn rust_toolchain_scope(
         }
         let names: Vec<&str> = detected.iter().map(|language| language.as_str()).collect();
         return RustToolchainScope::NotInScope(format!(
-            "ripr.toml could not be read, and Rust is not detected at this root (no Cargo.toml or .rs files); detected: {}",
+            "{CONFIG_UNREAD_SKIP_PREFIX}Rust is not detected at this root (no Cargo.toml or .rs files); detected: {}",
             names.join(", ")
         ));
     };
@@ -2501,8 +2504,13 @@ fn evaluate_doctor_core_with_probe_for_detection(
     let rust_scope =
         only_unanalyzed_source_scope(root, &config_human, detected, located.is_some(), rust_scope);
     // With no `ripr.toml`, the skip reason must not say one could not be read.
+    // Only that reason is replaced: the unanalyzed-source and partial-detection
+    // reasons carry their own facts and stay as they are.
     let rust_scope = match rust_scope {
-        RustToolchainScope::NotInScope(_) if report.uncompiled_detected_language.is_some() => {
+        RustToolchainScope::NotInScope(reason)
+            if report.uncompiled_detected_language.is_some()
+                && reason.starts_with(CONFIG_UNREAD_SKIP_PREFIX) =>
+        {
             let names: Vec<&str> = detected.iter().map(|language| language.as_str()).collect();
             RustToolchainScope::NotInScope(format!(
                 "Rust not detected at this root (no Cargo.toml or .rs files); detected: {}",
