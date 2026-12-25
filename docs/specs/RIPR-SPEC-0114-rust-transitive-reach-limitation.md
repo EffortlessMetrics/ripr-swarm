@@ -264,8 +264,8 @@ A test that is only named like the method, such as `mul_size_hints` for a
 the type: then its own assertion is read and the gap stays.
 
 The finding keeps its class, no test is credited or related, and the next step
-names the test to check before writing a new one, first one that calls a method
-of the same name. A `static_unknown` finding
+names one test to read, first one that calls a method of the same name, and
+asks for a new test when that one would not fail. A `static_unknown` finding
 whose related tests are linked by a shared file, module or name only takes the
 same limits as the other classes.
 
@@ -278,7 +278,9 @@ When a traced witness names the limit on a finding whose related tests are
 linked by proximity only, the next step reads the same as for TypeScript and
 Python (#21293): "No test calls `width` directly, but `tests/persist.rs` uses
 `persist`, whose code appears to lead to it. ripr cannot tell whether that test
-would notice this change." The words claim no execution: ripr read the call path
+would notice this change. Read `saves` (line 4). If it would not fail when this
+line is wrong, add a test that would." The last sentence matters when the gap is
+real: the reader must not stop at the existing test. The words claim no execution: ripr read the call path
 and did not check that the test's input takes it. "Appears" stays because the
 Rust path is followed by name, and a shadowing module or macro can give the
 test's `persist` another meaning. Human output, the agent packet and MCP print

@@ -2966,7 +2966,7 @@ fn transitive_reach_next_step(
     replace_unresolved_reach_advice(
         finding,
         format!(
-            "No test calls `{owner}` directly, but `{}` uses `{}`, whose code appears to lead to it. ripr cannot tell whether that test would notice this change. Check `{}` (line {}) before you write a new test.",
+            "No test calls `{owner}` directly, but `{}` uses `{}`, whose code appears to lead to it. ripr cannot tell whether that test would notice this change. Read `{}` (line {}). If it would not fail when this line is wrong, add a test that would.",
             witness.test_file.display().to_string().replace('\\', "/"),
             witness.entry_symbol,
             witness.test_name,

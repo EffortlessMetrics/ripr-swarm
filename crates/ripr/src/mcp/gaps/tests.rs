@@ -162,8 +162,15 @@ fn limited_journey_mcp_preserves_shared_guidance_and_refusal() -> Result<(), Str
     ));
     let item = GapItem::from_finding(finding, &root)?;
     let expected = crate::output::next_step::reconcile_next_step(finding);
-    assert!(expected.contains("No test calls `inner` directly, but `"));
-    assert!(expected.contains("uses `outer`, whose code appears to lead to it"));
+    assert!(
+        expected
+            .contains("Tests through the public API cannot close this static-analysis limitation")
+    );
+    assert!(expected.contains("entry `outer` -> owner `inner`"));
+    assert_ne!(
+        finding.recommended_next_step.as_deref(),
+        Some(expected.as_str())
+    );
     assert_eq!(item.evidence_core["recommended_next_step"], expected);
     assert_eq!(item.evidence_core["class"], "no_static_path");
     assert_eq!(

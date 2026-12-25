@@ -31,10 +31,11 @@ Start here:
     limitation, not a coverage claim
   No discriminating test identified: only name or file matches were retained, with no established test path (1 matched before the display limit).
   Next step: No test calls `as_object` directly, but `src/lib.rs` uses `read_as_object`, whose code
-    appears to lead to it. ripr cannot tell whether that test would notice this change. Check
-    `subject` (line 13) before you write a new test. `as_object` is declared in src/lib.rs, where
-    the test `subject` already lives: a test there that calls it directly and asserts its result is
-    one ripr can read. This limitation does not establish a missing test
+    appears to lead to it. ripr cannot tell whether that test would notice this change. Read
+    `subject` (line 13). If it would not fail when this line is wrong, add a test that would.
+    `as_object` is declared in src/lib.rs, where the test `subject` already lives: a test there that
+    calls it directly and asserts its result is one ripr can read. This limitation does not
+    establish a missing test
   Evidence: reach weak · infection yes · propagation yes · observation yes · assertion weak
     - reach weak: No test is seen calling as_object; tests share only its file or a name token: subject
     - infection yes: Reachable tests can plausibly activate this changed behavior

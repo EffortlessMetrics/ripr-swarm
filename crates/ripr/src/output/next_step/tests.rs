@@ -89,7 +89,7 @@ fn a_step_that_names_the_test_file_is_printed_as_written() {
     // #21363: the sentence TypeScript and Python findings share (#21293) wins
     // over the edge wording, which names no test.
     use crate::domain::StaticLimitKind::RustTransitiveReachUnresolved;
-    let shared = "No test calls `double_quoted_ok` directly, but `src/bytes.rs` uses `try_quote`, whose code appears to lead to it. ripr cannot tell whether that test would notice this change. Check `quotes` (line 9) before you write a new test.";
+    let shared = "No test calls `double_quoted_ok` directly, but `src/bytes.rs` uses `try_quote`, whose code appears to lead to it. ripr cannot tell whether that test would notice this change. Read `quotes` (line 9). If it would not fail when this line is wrong, add a test that would.";
     for (route, rest) in [
         (None, " This limitation does not establish a missing test."),
         (

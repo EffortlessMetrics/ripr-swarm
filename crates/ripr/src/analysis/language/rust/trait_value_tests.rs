@@ -185,7 +185,7 @@ pub(super) fn apply_limit(finding: &mut Finding, method: &str, held: &HeldValue)
     super::replace_unresolved_reach_advice(
         finding,
         format!(
-            "{seen}. ripr cannot tell whether that test would notice this change. Check it before you write a new test."
+            "{seen}. ripr cannot tell whether that test would notice this change. Read it. If it would not fail when this line is wrong, add a test that would."
         ),
     );
     finding.evidence.push(format!("{seen}. {unread}."));

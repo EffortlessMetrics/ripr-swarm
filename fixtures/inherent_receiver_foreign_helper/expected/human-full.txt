@@ -20,7 +20,7 @@ Shared evidence and guidance
   E4 [findings 1, 2]: discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
   E5 [findings 1, 2]: related test src/lib.rs:20 foreign_helper uses strong exact value oracle: assert_eq!(read_as_object(), Some(7)); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
   E6 [findings 1, 2]: source assertion argument value 7 at line 20
-  N1 [findings 1, 2]: No test calls `as_object` directly, but `src/lib.rs` uses `read_as_object`, whose code appears to lead to it. ripr cannot tell whether that test would notice this change. Check `foreign_helper` (line 20) before you write a new test. `as_object` is declared in src/lib.rs, where the test `foreign_helper` already lives: a test there that calls it directly and asserts its result is one ripr can read. This limitation does not establish a missing test
+  N1 [findings 1, 2]: No test calls `as_object` directly, but `src/lib.rs` uses `read_as_object`, whose code appears to lead to it. ripr cannot tell whether that test would notice this change. Read `foreign_helper` (line 20). If it would not fail when this line is wrong, add a test that would. `as_object` is declared in src/lib.rs, where the test `foreign_helper` already lives: a test there that calls it directly and asserts its result is one ripr can read. This limitation does not establish a missing test
 
 Finding 1: NOTE ./src/lib.rs:6
   id: probe:src_lib.rs:match_arm:f9032269

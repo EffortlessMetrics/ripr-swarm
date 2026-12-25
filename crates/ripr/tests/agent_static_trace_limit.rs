@@ -122,8 +122,8 @@ fn infection_unknown_static_trace_limit_shares_its_action_across_surfaces() -> R
     // #18998: the reaching test lives in the owner's own file, so the action
     // names the direct-test route instead of saying tests cannot close it.
     // #21363: it opens with the sentence TypeScript and Python findings share.
-    let action = "No test calls `is_bulk` directly, but `src/lib.rs` uses `order_discount`, whose code appears to lead to it. ripr cannot tell whether that test would notice this change. Check `discount_boundary` (line ";
-    let route = "before you write a new test. `is_bulk` is declared in src/lib.rs, where the test `discount_boundary` already lives: a test there that calls it directly and asserts its result is one ripr can read. This limitation does not establish a missing test";
+    let action = "No test calls `is_bulk` directly, but `src/lib.rs` uses `order_discount`, whose code appears to lead to it. ripr cannot tell whether that test would notice this change. Read `discount_boundary` (line ";
+    let route = "If it would not fail when this line is wrong, add a test that would. `is_bulk` is declared in src/lib.rs, where the test `discount_boundary` already lives: a test there that calls it directly and asserts its result is one ripr can read. This limitation does not establish a missing test";
     let shows = |text: &str| text.contains(action) && text.contains(route);
 
     let human = render_check(&output, &OutputFormat::Human)?;

@@ -280,3 +280,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — inherent_receiver_async_function (25)
+
+Reason:
+RIPR-SPEC-0114: the next step also asks for a new test when the named test would not fail (#21363)
+
+Command:
+`cargo xtask goldens bless inherent_receiver_async_function --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
