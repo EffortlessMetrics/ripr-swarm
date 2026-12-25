@@ -1,0 +1,7 @@
+# Registers the renamed root re-export call tests (#20212) under RIPR-SPEC-0117.
+[[extend]]
+id = "RIPR-SPEC-0117"
+tests = [
+  "crates/ripr/tests/renamed_reexport_owner_call.rs::a_call_through_a_renamed_reexport_reads_like_the_original_name",
+  "crates/ripr/tests/renamed_reexport_owner_call.rs::a_cost_the_reexport_does_not_provably_bind_earns_no_credit",
+]
