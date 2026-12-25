@@ -298,7 +298,7 @@ pub(super) fn gap_record_suppressed_json(record: &GapRecord, reason: &str, messa
     });
     // An already-observed record asks for nothing; the digest reads this to
     // keep it out of the manual-review count (#20330).
-    if record.gap_state == "already_observed" {
+    if record.gap_state == crate::domain::EvidenceState::AlreadyObserved.as_str() {
         row["gap_state"] = json!(record.gap_state);
     }
     if let Some(summary) = record.finding_summary.as_ref() {

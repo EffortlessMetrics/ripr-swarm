@@ -82,7 +82,7 @@ pub(crate) fn row_behavior(row: &Value) -> String {
 /// as already observing (`exposed`, #20330) are not open findings.
 fn withheld_gap_record(row: &Value) -> bool {
     row.get("gap_id").is_some_and(Value::is_string)
-        && row["gap_state"] != "already_observed"
+        && row["gap_state"] != crate::domain::EvidenceState::AlreadyObserved.as_str()
         && row["finding"]["classification"] != "exposed"
         && !matches!(
             row["reason"].as_str(),
