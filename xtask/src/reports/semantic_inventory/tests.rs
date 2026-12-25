@@ -62,6 +62,8 @@ fn script_edits_have_one_language_or_stay_unresolved() -> Checked<()> {
     let empty_file = "diff --git a/src/empty.js b/src/empty.js\nnew file mode 100644\n";
     let header_only = "--- a/src/utils.js\n+++ b/src/utils.js\n".to_string();
     let renamed = js.replace("+++ b/src/utils.js", "+++ b/src/moved.js");
+    let added = "--- /dev/null\n+++ b/src/new.js\n@@ -0,0 +1 @@\n+new\n".to_string();
+    let deleted = "--- a/src/old.js\n+++ /dev/null\n@@ -1 +0,0 @@\n-old\n".to_string();
     for (patch, expected) in [
         (js.clone(), "javascript"),
         (format!("{js}{}", edit("test/utils.cjs")), "javascript"),
@@ -73,6 +75,8 @@ fn script_edits_have_one_language_or_stay_unresolved() -> Checked<()> {
         (String::new(), UNKNOWN),
         (header_only, UNKNOWN),
         (renamed, UNKNOWN),
+        (added, "javascript"),
+        (deleted, UNKNOWN),
         (format!("{}{js}", edit("src/types.d.ts")), UNKNOWN),
         (format!("{git_ts}{}", git("src/view.tsx")), "typescript"),
         (format!("{mode_only}{git_ts}"), UNKNOWN),
