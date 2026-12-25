@@ -4671,6 +4671,17 @@ fn describe_spelling_registers_a_test(
             .registration_is_known_in(call, false, &resolved.names)
 }
 
+/// A callee `NAME.test` or `NAME.it` with a plain identifier root and no
+/// modifier: the `node:test` member spelling (#20187).
+fn node_test_member_callee(call: &oxc_ast::ast::CallExpression<'_>) -> bool {
+    matches!(
+        call.callee.get_inner_expression(),
+        Expression::StaticMemberExpression(member)
+            if matches!(member.property.name.as_str(), "test" | "it")
+                && matches!(member.object.get_inner_expression(), Expression::Identifier(_))
+    )
+}
+
 fn renamed_registration_is_known(
     call: &oxc_ast::ast::CallExpression<'_>,
     registration: Option<&RegistrationScope>,
@@ -4686,9 +4697,19 @@ fn renamed_registration_is_known(
                 .context
                 .registration_is_known_in(call, false, &resolved.names);
     }
+    // #20187: `runner.test(...)` / `runner.it(...)` on `node:test`'s default
+    // export (`const runner = require('node:test')`) registers a test like
+    // `runner(...)`. Admission accepts that shape only for a `node:test`
+    // default binding, and the call owes the same skip/todo options fence.
+    if matches!(root, TestDeclarationRoot::Test) && node_test_member_callee(call) {
+        return declaration_options_are_active_with_undefined(call, resolved.unshadowed_undefined)
+            && resolved
+                .context
+                .registration_is_known_in(call, false, &resolved.names);
+    }
     // The renamed local is the root of the callee chain (`t(...)`,
-    // `t.only(...)`); a member read off the namespace (`runner.test(...)`)
-    // is not a renamed spelling and stays unindexed as before.
+    // `t.only(...)`); any other member read off a namespace stays unindexed
+    // as before.
     let Some(local) = callee_root_name(&call.callee) else {
         return false;
     };
@@ -4718,6 +4739,34 @@ fn renamed_registration_is_known(
             matches!(root, TestDeclarationRoot::Describe),
             &resolved.names,
         )
+}
+
+/// #20187: AVA's `test.serial(title, fn)` registers a test that runs like
+/// `test(title, fn)`, only not concurrently. It is read only when the root is
+/// a local the file binds to AVA's default export (`import test from 'ava'`),
+/// since no other runner has a `serial` member, and only through the same
+/// admission authority and skip/todo options fence as the bare spelling.
+/// `test.serial.skip` and every other chain keep their existing reading.
+fn ava_serial_registration_is_known(
+    call: &oxc_ast::ast::CallExpression<'_>,
+    registration: Option<&RegistrationScope>,
+    bindings: &TypeScriptAssertionBindings,
+) -> bool {
+    let Some(resolved) = registration else {
+        return false;
+    };
+    let Expression::StaticMemberExpression(member) = call.callee.get_inner_expression() else {
+        return false;
+    };
+    let Expression::Identifier(root) = member.object.get_inner_expression() else {
+        return false;
+    };
+    member.property.name == "serial"
+        && bindings.registration_is_ava(Some(root.name.as_str()))
+        && declaration_options_are_active_with_undefined(call, resolved.unshadowed_undefined)
+        && resolved
+            .context
+            .registration_is_known_in(call, false, &resolved.names)
 }
 
 /// Whether an alias's callee chain spells an active registration: the bare
@@ -4766,6 +4815,7 @@ fn test_name_and_assertions_from_registration(
         && !call_callee_is_active_each_declaration(call, TestDeclarationRoot::Test)
         && !vitest_for
         && !renamed_registration_is_known(call, registration, TestDeclarationRoot::Test)
+        && !ava_serial_registration_is_known(call, registration, bindings)
     {
         return None;
     }
