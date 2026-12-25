@@ -14,7 +14,7 @@ use crate::output::agent_seam_packets::{
 };
 use crate::output::first_useful_action::DEFAULT_FIRST_USEFUL_ACTION_OUT;
 use crate::output::human::{plain_observation_wording, plain_stop_condition};
-use crate::output::markdown::code_span;
+use crate::output::markdown::{code_span, inline_prose_literal};
 use crate::output::placeholder_assertion::fill_in_note_line;
 use crate::output::preview_actionability::{PreviewActionability, preview_actionability_for};
 use crate::output::typescript_packet_projection::typescript_gap_record_for;
@@ -1587,7 +1587,13 @@ fn push_first_useful_action(lines: &mut Vec<String>, first_action: &FirstUsefulA
         "- action: {}",
         code_span(&first_action.action_kind)
     ));
-    lines.push(format!("- title: {}", first_action.title));
+    // The title is free text from a report file in the analyzed repository.
+    // It stays prose, but link, image and emphasis markers render literally
+    // (#17514).
+    lines.push(format!(
+        "- title: {}",
+        inline_prose_literal(&first_action.title)
+    ));
     if let Some(location) = &first_action.selected_location {
         lines.push(format!("- location: {}", code_span(location)));
     }

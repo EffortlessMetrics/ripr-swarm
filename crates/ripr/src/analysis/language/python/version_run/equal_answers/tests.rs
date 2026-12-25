@@ -404,6 +404,44 @@ fn an_edit_that_changes_no_result_keeps_the_credit() -> Result<(), String> {
     Ok(())
 }
 
+/// No literal names the number where the answer changes, or the test has to
+/// change two arguments.
+#[test]
+fn an_input_no_literal_names_is_found() -> Result<(), String> {
+    for (source, new, assertion, input) in [
+        (
+            "def f(x):\n    return 2 * x EDIT\n",
+            ">= 100",
+            "assert f(0) is False",
+            "`x == 50`",
+        ),
+        (
+            "def f(x):\n    return x // 7 EDIT\n",
+            ">= 100",
+            "assert f(0) is False",
+            "`x == 700`",
+        ),
+        (
+            "def f(x, y):\n    return x - y EDIT\n",
+            ">= 100",
+            "assert f(0, 3) is False",
+            "`x == 103`",
+        ),
+        (
+            "def f(x, on):\n    return x EDIT and on\n",
+            ">= 100",
+            "assert f(0, False) is False",
+            "`x == 100 and on == True`",
+        ),
+    ] {
+        let finding = finding(source, "> 100", new, &test_of(assertion))?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{source}");
+        let text = finding.missing.join("\n");
+        assert!(text.contains(input), "{input}: {text}");
+    }
+    Ok(())
+}
+
 /// The input that notices the edit gives a parameter the test leaves out.
 #[test]
 fn a_parameter_the_tests_leave_out_is_varied_too() -> Result<(), String> {

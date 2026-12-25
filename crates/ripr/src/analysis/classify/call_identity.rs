@@ -3755,7 +3755,7 @@ impl OwnerCallIdentity {
 /// root, refuses) and no file of the root package carries a `#[path]` remap, which could move a
 /// module file away from the layout the path is read from. A crate-root item
 /// has the empty path and needs neither check.
-pub(super) fn root_library_item_module_path(
+pub(in crate::analysis) fn root_library_item_module_path(
     index: &RustIndex,
     function: &FunctionSummary,
 ) -> Option<Vec<String>> {
@@ -5618,14 +5618,8 @@ pub(in crate::analysis) fn every_type_path_call_names_a_rival_impl(
         })
 }
 
-/// Like [`text_calls_owner`], but resolves bare production calls through
-/// [`OwnerCallIdentity`] instead of the test-specific rival heuristic (#6621).
-pub(in crate::analysis) fn production_text_calls_owner(
-    index: &RustIndex,
-    owner: &FunctionSummary,
-    caller: &FunctionSummary,
-) -> bool {
-    let test = TestSummary {
+fn production_call_context(caller: &FunctionSummary) -> TestSummary {
+    TestSummary {
         name: caller.name.clone(),
         file: caller.file.clone(),
         start_line: caller.start_line,
@@ -5638,7 +5632,63 @@ pub(in crate::analysis) fn production_text_calls_owner(
         nested_fn_names: caller.nested_fn_names.clone(),
         let_bindings: caller.let_bindings.clone(),
         generated: None,
-    };
+    }
+}
+
+/// Receipt attribution requires a bound call site. A production function
+/// can call a same-named local closure without calling the ledger owner.
+pub(in crate::analysis) fn gap_caller_reaches_owner(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    caller: &FunctionSummary,
+    calls: &super::TargetedCallSyntax<'_>,
+) -> bool {
+    let context = production_call_context(caller);
+    if owner.item.has_self_param {
+        return super::inherent_owner_call_resolves(&context, owner, index);
+    }
+    let syntax = &index.call_identity_memos.receiver_pin_syntax;
+    calls
+        .production_occurrences(
+            &context,
+            syntax.targeted_source_provenance_is_admitted(&context, index),
+            |line, name| syntax.targeted_macro_binding_is_unambiguous(&context, line, name, index),
+        )
+        .iter()
+        .filter(|call| call.name == owner.name && call.range.is_some())
+        .any(|call| match (&call.shape, &owner.impl_context) {
+            (super::TargetedCallShape::Bare, FunctionImplContext::Free) => {
+                super::targeted_free_call_reaches_owner(&context, owner, None, index, syntax)
+            }
+            (
+                super::TargetedCallShape::Path {
+                    prefix,
+                    generic: false,
+                },
+                FunctionImplContext::Impl { .. },
+            ) => syntax.targeted_inherent_call_is_local(&context, owner, prefix, index),
+            (
+                super::TargetedCallShape::Path {
+                    prefix,
+                    generic: false,
+                },
+                FunctionImplContext::Free,
+            ) => {
+                let segments = prefix.split("::").map(str::to_owned).collect::<Vec<_>>();
+                qualified_call_names_owner(index, owner, &context, &segments)
+            }
+            _ => false,
+        })
+}
+
+/// Like [`text_calls_owner`], but resolves bare production calls through
+/// [`OwnerCallIdentity`] instead of the test-specific rival heuristic (#6621).
+pub(in crate::analysis) fn production_text_calls_owner(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    caller: &FunctionSummary,
+) -> bool {
+    let test = production_call_context(caller);
     let text = caller.body.as_ref();
     if let Some(identity) = shared_owner_call_identity(index, owner) {
         return call_sites(text, &owner.name, true)

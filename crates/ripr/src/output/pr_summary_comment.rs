@@ -198,6 +198,18 @@ fn render_body(
             body.push_str(&format!("\nStart the top repair: `{command}`\n"));
         }
     }
+    // Cards with no test to suggest are counted apart from the weak spots
+    // and never given a "what the tests may miss" cell (#20318).
+    if let (Some(count), Some(row)) = (digest.no_suggestion_line(), digest.no_suggestion.first()) {
+        let (file, line) = crate::output::review_comments::digest::row_location(row);
+        let place = format!("{}:{line}", clean(&file));
+        let lead = if rows.is_empty() { "" } else { "\n" };
+        body.push_str(&format!(
+            "{lead}{count}. First: {} — {}. Review the change and its tests by hand; the reason is in the full report.\n",
+            code(&place),
+            changed_code(row)
+        ));
+    }
     if let Some(context) = digest.context_note() {
         body.push_str(&format!("\n{context}\n"));
     }

@@ -161,7 +161,7 @@ fn staged_crates_with_report(
     let stage = scratch.join("stage");
     let report = crate::publish_stage::stage_rehearsal_workspace(&workspace, &stage)?;
     println!(
-        "publish stage: HEAD {} checked out; {} inline #[cfg(test)] modules ({} bytes) stripped from {} ripr source files",
+        "publish stage: HEAD {} checked out; {} inline #[cfg(test)] modules stripped and unpublished comments blanked ({} bytes) in {} ripr source files",
         report.commit, report.stripped_modules, report.stripped_bytes, report.stripped_files
     );
     // `cargo package` re-resolves and may rewrite Cargo.lock; restore the
