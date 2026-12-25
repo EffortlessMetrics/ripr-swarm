@@ -4246,9 +4246,10 @@ passes on exactly one of the two versions:
   other callback or earlier `return` around it. `skip`, `fails` and options
   that are not written down grant nothing;
 - neither the owner's module nor the test file may replace a built-in method:
-  neither writes `prototype` or `__proto__`, and neither loads a project file
-  only for its effect (`import "./patch"`). Style sheets and packages do not
-  count.
+  neither can get hold of a prototype, and neither loads a project file only
+  for its effect (`import "./patch"`). Style sheets and packages do not count,
+  nor do a comment, a comparison with `"__proto__"`, or a private
+  `const none = Object.getPrototypeOf({})` read only as `name in none`.
 
 `expect(f(" abc ")).toBe("short")` is such an assertion for `text.length <= 3`
 made `text.length < 3`; `expect(f(" ab ")).toBe("short")` is not. The finding

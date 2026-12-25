@@ -71,6 +71,7 @@ pub(in crate::analysis::language::typescript) fn change_is_witnessed(
     let path = owner.file.clone();
     let source = owner.new_source.clone();
     parse_on_worker(&path, &source, move |path, _, allocator| {
+        budget::start();
         let module = parsed(path, &owner.new_source, allocator)?;
         if facts::may_replace_builtins(&owner.new_source, &module.body) {
             return None;
@@ -97,6 +98,8 @@ pub(in crate::analysis::language::typescript) fn change_is_witnessed(
                 }
                 left -= 1;
                 if let Some(results) = separated(pin, &test, &mut old, &mut new, loops, allocator)
+                    // A comparison that ran out of budget has no answer.
+                    && budget::is_left()
                     && new.keeps_shared()
                     && old.keeps_shared()
                     && test.leaves_alone(&new.run.test_shared).is_some()

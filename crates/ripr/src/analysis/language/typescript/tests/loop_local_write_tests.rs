@@ -433,7 +433,7 @@ fn a_member_written_in_a_loop_keeps_the_credit_its_test_earns() -> Result<(), St
             count,
             one,
             "const items = [1, 1];\n  items.length = 0;\n  expect(scan(items, () => \"a\")).toEqual({ a: 2 });",
-            ExposureClass::WeaklyExposed,
+            ExposureClass::StaticUnknown,
         ),
         (
             "count-skipped",
@@ -449,5 +449,22 @@ fn a_member_written_in_a_loop_keeps_the_credit_its_test_earns() -> Result<(), St
             "{label}"
         );
     }
+    Ok(())
+}
+
+/// Cut down from es-toolkit `xorBy`: ripr does not run a `Map`, and the
+/// whole-result assertion does depend on the write.
+#[test]
+fn a_write_the_versions_cannot_be_run_on_is_unknown() -> Result<(), String> {
+    let shared = "export function scan(text: string): any {\n  const entries = new Map<string, { at: number }>();\n  for (const [i, part] of text.split(\"|\").entries()) {\n    for (const ch of part) {\n      const entry = entries.get(ch);\n      if (entry === undefined) {\n        entries.set(ch, { at: i });\n      } else if (entry.at !== i) {\n        entry.at = -1;\n      }\n    }\n  }\n  return [...entries].filter(([, entry]) => entry.at !== -1).map(([ch]) => ch);\n}\n";
+    assert_eq!(
+        class_of_edit(
+            "loop-write-map",
+            shared,
+            ("entry.at = -1", "entry.at = -2"),
+            "expect(scan(\"ab|bc\")).toEqual([\"a\", \"c\"]);",
+        )?,
+        ExposureClass::StaticUnknown
+    );
     Ok(())
 }

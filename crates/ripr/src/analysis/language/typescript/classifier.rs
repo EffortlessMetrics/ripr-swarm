@@ -13472,6 +13472,28 @@ fn classify_resolved_owner_once(
             summary: "The old and the changed code return different values for the inputs of a related exact assertion.".to_string(),
         });
     }
+    // #20851: whether the asserted result depends on a write in a loop branch
+    // is only known when both versions could be run. The run may show that no
+    // tested input sees the change; without one, neither credit nor a gap is
+    // established.
+    let mut loop_write_unknown = false;
+    if let Some(write) = &loop_flag_write
+        && static_limit.is_none()
+        && matches!(verdict.class, ExposureClass::WeaklyExposed)
+    {
+        if let Some(unseen) = unseen_by_tested_inputs() {
+            verdict.missing = vec![unseen];
+        } else {
+            loop_write_unknown = true;
+            verdict.class = ExposureClass::StaticUnknown;
+            verdict.observe_state = StageState::Unknown;
+            verdict.discriminate_state = StageState::Unknown;
+            verdict.missing = vec![format!(
+                "The change writes `{}` to `{}`, a local of `{}`, in a branch inside a loop. ripr cannot tell whether a related exact assertion depends on that write, so whether a test notices this change is not established either way.",
+                write.value, write.target, owner.name
+            )];
+        }
+    }
     let TsLadderVerdict {
         class,
         observe_state,
@@ -13486,7 +13508,8 @@ fn classify_resolved_owner_once(
         && !ladder_unresolved_unknown
         && !ladder_entry_unknown
         && !hook_owner_unknown
-        && !loop_count_unknown;
+        && !loop_count_unknown
+        && !loop_write_unknown;
     // #10440: a `#private` owner's unknown is unmodeled reach through a public
     // caller, not an assertion in an unresolved callback.
     let named_member_reach_unknown =
@@ -13886,6 +13909,8 @@ fn classify_resolved_owner_once(
         "TypeScript preview adapter: every exposing test file mocks a module the changed line calls; discriminate unknown (RIPR-SPEC-0243 rule 8).".to_string()
     } else if loop_count_unknown {
         "TypeScript preview adapter: the changed counted-loop header is observed only through a mock call count; the iteration count is not modeled, so discriminate unknown (RIPR-SPEC-0246 rule 8).".to_string()
+    } else if loop_write_unknown {
+        "TypeScript preview adapter: the changed write sets a local in a branch inside a loop, and the two versions could not be run on the tested inputs; discriminate unknown (RIPR-SPEC-0098).".to_string()
     } else if ladder_entry_unknown && reach_through_closure_entry {
         // #13592: the path to the owner passes a function or constant used
         // as a value (a callback, a reviver, a combinator-built rule).
@@ -14078,6 +14103,9 @@ fn classify_resolved_owner_once(
         }
         ExposureClass::StaticUnknown if loop_count_unknown => {
             "TypeScript preview advisory: the changed counted-loop header is observed only through a mock call count the adapter cannot tie to the iteration count; that evidence cannot show whether a new assertion is needed, so check it by hand. No repair packet is emitted.".to_string()
+        }
+        ExposureClass::StaticUnknown if loop_write_unknown => {
+            "TypeScript preview advisory: the changed write sets a local in a branch inside a loop, and ripr cannot tell whether the related assertions depend on it; check by hand whether a tested input takes that branch and changes the result. No repair packet is emitted.".to_string()
         }
         ExposureClass::StaticUnknown if hook_owner_unknown => {
             "TypeScript preview advisory: a mocha setup hook calls the changed owner outside every test body, so a test may observe the state it set; that evidence cannot show whether a new assertion is needed, so check it by hand. No repair packet is emitted.".to_string()
@@ -14479,7 +14507,7 @@ fn classify_resolved_owner_once(
             vec![StopReason::TransitiveReachUnresolved]
         } else if unresolved_callback_unknown || loop_count_unknown {
             vec![StopReason::GapEvidenceUnresolved]
-        } else if entry_reach_unknown {
+        } else if entry_reach_unknown || loop_write_unknown {
             vec![StopReason::PropagationEvidenceUnknown]
         } else {
             Vec::new()

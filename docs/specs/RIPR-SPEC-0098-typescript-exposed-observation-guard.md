@@ -122,8 +122,8 @@ alone, independent of `observed_expression`.
 ### Constant written to a local inside a loop branch (#20851)
 
 A changed assignment of a constant to a local of the owner, in an `if`,
-`switch` or `try` that itself sits inside a loop of the owner, is
-`weakly_exposed` even when an exact assertion reads the owner's result. The
+`switch` or `try` that itself sits inside a loop of the owner, is not
+`exposed` just because an exact assertion reads the owner's result. The
 result depends on an iteration that takes the branch, on later writes of the
 local and on what the local controls, and none of that is read. In
 micromatch/picomatch `lib/scan.js`, 18 such edits read `exposed` while the
@@ -144,11 +144,14 @@ package's own exact assertions pass on the edited code.
    rewritten or passed on, counts as the result (#20988).
 4. The credit also stays when an exact assertion with a literal expected side
    passes on only one version of the owner, run on the literal inputs of the
-   test (RIPR-SPEC-0243, #21049). The run may take a loop here. An owner or a
-   test that cannot be read this way leaves the finding weak.
+   test (RIPR-SPEC-0243, #21049). The run may take a loop here.
+5. When the run shows that every tested input gives the same result on both
+   versions, the finding is `weakly_exposed` and names such an input.
+6. When the versions cannot be run (the owner keeps a `Map`, the test builds
+   its input), the finding is `static_unknown`: the assertion may well depend
+   on the write, as in es-toolkit `xorBy`, so no gap is claimed.
 
-The limitation names the local and asks for an input whose result differs
-only when the branch runs. No repair packet is offered.
+No repair packet is offered in either case.
 
 This rule sees only the tests that call the owner. When a test with an
 assertion also reaches the owner through an exported caller, the finding reads
