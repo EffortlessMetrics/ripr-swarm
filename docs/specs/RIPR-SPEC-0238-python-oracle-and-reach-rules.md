@@ -2485,7 +2485,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     names the module together with the test's class or function, star-imports
     it, or names it beside a unittest loader call, or a `Makefile`, `tox.ini`,
     `noxfile.py`, `setup.cfg` or `pyproject.toml` above it names the module. Those keep the
-    prior reading; they do not establish that the test runs. An
+    prior reading; they do not establish that the test runs. A test with this
+    control is neither listed nor a limit when a collected test also reaches
+    the owner (#20646); alone, it keeps the named limit. An
     `if __name__ == "__main__"` guard is not a runner. Known limits: a module
     that only a pattern selects (`discover -p "*_cases.py"` in a `Makefile`,
     `tox.ini` or `load_tests`) or only a CI workflow file names reads this

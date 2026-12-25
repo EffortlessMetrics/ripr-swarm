@@ -22,6 +22,7 @@ use super::boundary::{BoundaryActivation, python_boundary_evidence};
 use super::call_chain::call_chain_credits;
 use super::caplog_text::{PythonLogVerdict, python_log_evidence};
 use super::class_attr_pin;
+use super::collection_config::named_for_no_runner;
 use super::conditional_expression;
 use super::dataclass_default::dataclass_default_credits;
 use super::discriminators::{
@@ -726,6 +727,13 @@ fn classify_change_for_owner_inner<'a>(
             }
         }
     }
+    // A test in a file no runner collects is no evidence beside a collected
+    // one, and neither is its limit (#20646). Its row returns below when no
+    // collected test reaches the owner.
+    let (uncollected, collected): (Vec<_>, Vec<_>) = related_candidates
+        .into_iter()
+        .partition(|candidate| named_for_no_runner(candidate.test));
+    let mut related_candidates = collected;
     // Only when no test relates to the owner itself: a test that calls a
     // same-module caller of the owner earns a weak `helper_owner_call` row
     // (#4568), never an oracle. A related candidate whose relation is already
@@ -747,6 +755,25 @@ fn classify_change_for_owner_inner<'a>(
             .iter()
             .any(|candidate| std::ptr::eq(candidate.test, helper.candidate.test))
     });
+    if helper_callers
+        .iter()
+        .any(|helper| !named_for_no_runner(helper.candidate.test))
+    {
+        helper_callers.retain(|helper| !named_for_no_runner(helper.candidate.test));
+    } else if related_candidates.is_empty() && !uncollected.is_empty() {
+        if uncollected
+            .iter()
+            .any(|candidate| candidate.relation != PythonRelationKind::HelperOwnerCall)
+        {
+            helper_callers.clear();
+        }
+        helper_callers.retain(|helper| {
+            !uncollected
+                .iter()
+                .any(|candidate| std::ptr::eq(candidate.test, helper.candidate.test))
+        });
+        related_candidates = uncollected;
+    }
     // #18345: reach-only rows list first the tests that name an attribute the
     // changed line reads through `self.` (`max_table_width` for a change to
     // `table_width > self._max_table_width`), so the rows a reader sees first
@@ -824,6 +851,12 @@ fn classify_change_for_owner_inner<'a>(
                 }
             }
         }
+    }
+    if related_candidates
+        .iter()
+        .any(|candidate| !named_for_no_runner(candidate.test))
+    {
+        related_candidates.retain(|candidate| !named_for_no_runner(candidate.test));
     }
     for candidate in &mut related_candidates {
         if failed

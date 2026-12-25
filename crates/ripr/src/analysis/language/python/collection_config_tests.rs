@@ -6,6 +6,7 @@
 use super::collection_config::{COLLECT_IGNORE, apply_collection_config, config_file_names};
 use super::source_facts::extract_source_facts;
 use super::test_activation::activation_control;
+use crate::domain::ExposureClass;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -958,6 +959,85 @@ fn runxfail_in_addopts_keeps_an_xfail_table_unread() -> Result<(), String> {
     ] {
         assert_eq!(read(label, Some((path, text)))?, None, "{label}");
     }
+    Ok(())
+}
+
+/// The finding for `return n * 3` (was `n * 2`) in `scale`, which `price`
+/// calls, with the names of its related tests.
+fn scale_reading(
+    label: &str,
+    test_files: &[(&str, &str)],
+) -> Result<(ExposureClass, Vec<String>), String> {
+    let source = "def price(n):\n    return scale(n)\n\n\ndef scale(n):\n    return n * 3\n";
+    let mut files = vec![("calc.py", source)];
+    files.extend_from_slice(test_files);
+    let (owners, mut tests) = super::fixtures_tests::workspace(&files);
+    let sources = files
+        .iter()
+        .map(|(path, text)| (PathBuf::from(path), text.to_string()))
+        .collect();
+    let root = scratch(label)?;
+    apply_collection_config(&mut tests, &sources, &root);
+    let _ = std::fs::remove_dir_all(&root);
+    let finding = super::classify::classify_change_with_source(
+        Path::new("calc.py"),
+        6,
+        "    return n * 3",
+        Some("    return n * 2"),
+        &owners,
+        &tests,
+        Some(source),
+    )
+    .ok_or_else(|| format!("{label}: no finding"))?;
+    let related = finding
+        .related_tests
+        .iter()
+        .map(|test| test.name.clone())
+        .collect();
+    Ok((finding.class, related))
+}
+
+/// #20646: a file no runner collects adds neither a related test nor its
+/// limit beside a collected test, and keeps both when it is alone.
+#[test]
+fn an_uncollected_file_says_nothing_beside_a_collected_test() -> Result<(), String> {
+    let direct = "from calc import scale\n\n\ndef test_scale():\n    assert scale(3) == 6\n";
+    let typing = ("tests/check_typing.py", direct);
+    let through_caller = ("tests/test_calc.py", TEST_BODY);
+    let alone = scale_reading("collected-alone", &[through_caller])?;
+    assert_eq!(
+        alone,
+        (ExposureClass::WeaklyExposed, vec!["test_price".to_string()])
+    );
+    assert_eq!(
+        scale_reading("beside", &[typing, through_caller])?,
+        alone,
+        "the uncollected file changes nothing"
+    );
+    assert_eq!(
+        scale_reading("uncollected-alone", &[typing])?,
+        (ExposureClass::StaticUnknown, vec!["test_scale".to_string()])
+    );
+    // Reached through the caller only, from both files.
+    assert_eq!(
+        scale_reading(
+            "both-through-caller",
+            &[
+                (
+                    "tests/check_calc.py",
+                    &TEST_BODY.replace("test_price", "test_types")
+                ),
+                through_caller
+            ]
+        )?,
+        alone
+    );
+    // A direct collected test is credited as before.
+    let collected = ("tests/test_scale.py", direct);
+    assert_eq!(
+        scale_reading("direct", &[typing, collected])?.0,
+        ExposureClass::Exposed
+    );
     Ok(())
 }
 
