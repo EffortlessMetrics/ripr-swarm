@@ -89,11 +89,17 @@ entry instead.
 
 ## Step 0 — premise check (mandatory)
 
-Before editing or resuming, follow the root's
-[Start or resume a session](../../AGENTS.md#start-or-resume-a-session)
-instructions and the applicable repository skill. For a selected claim or
-existing PR, use [`deliver-pr`](../../.agents/skills/deliver-pr/SKILL.md) and its
-[continuation handoff](../../.agents/skills/deliver-pr/SKILL.md#continuation-handoff).
+Before editing or resuming, follow your runtime's root instructions and the
+applicable repository skill. For a selected claim or existing PR:
+
+- Claude follows [`CLAUDE.md`](../../CLAUDE.md#authority-and-session-rehydration),
+  then [`deliver-pr`](../../.claude/skills/deliver-pr/SKILL.md) and its
+  [continuation handoff](../../.claude/skills/deliver-pr/SKILL.md#continuation-handoff).
+- AGENTS-consuming runtimes follow
+  [Start or resume a session](../../AGENTS.md#start-or-resume-a-session),
+  then [`deliver-pr`](../../.agents/skills/deliver-pr/SKILL.md) and its
+  [continuation handoff](../../.agents/skills/deliver-pr/SKILL.md#continuation-handoff).
+
 These procedures own premise checks and current work selection; this historical
 protocol does not add a separate startup gate or live-work manifest.
 
