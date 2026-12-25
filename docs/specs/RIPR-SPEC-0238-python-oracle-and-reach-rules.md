@@ -1476,8 +1476,12 @@ This order is the existing behavior and is normative:
      `add_exception_handler`, a test client, `uvicorn.run` and attributes
      that answer nothing. A middleware is one of the framework's that pass a
      status through, or a workspace `BaseHTTPMiddleware` or function that
-     returns the response of `call_next` or one it constructs; an exception
-     handler is held to the same reading. For a pinned 404, which the
+     returns the response of `call_next` or one it constructs. It gives
+     `call_next` the request it received and otherwise only reads its
+     `client`, `cookies`, `headers`, `method`, `query_params`, `state` or
+     `url`, because a changed `scope` leads to another route or to none. An
+     exception handler's answers are held to the same reading. For a pinned
+     404, which the
      framework also answers for a path without a route, the test file and the
      `conftest.py` files construct the framework's `TestClient`, or
      `httpx.AsyncClient`, over that application with no path in `base_url`,

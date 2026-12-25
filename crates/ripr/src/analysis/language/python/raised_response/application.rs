@@ -70,6 +70,18 @@ const PASSING_MIDDLEWARE: [&str; 5] = [
     "TrustedHostMiddleware",
 ];
 
+/// Parts of a request that a middleware may use. None leads back to the
+/// request's `scope`, which holds the path that selects the route.
+const REQUEST_READS: [&str; 7] = [
+    "client",
+    "cookies",
+    "headers",
+    "method",
+    "query_params",
+    "state",
+    "url",
+];
+
 /// Builtins that reach a module's names without spelling them.
 const REFLECTION: [&str; 7] = [
     "__import__",
@@ -407,9 +419,13 @@ fn module_keeps_answers(applications: &Applications<'_>, module: &Module<'_>) ->
         }
     });
     visit_statements(&module.body, &mut |stmt| {
-        let (decorators, function) = match stmt {
-            Stmt::FunctionDef(function) => (&function.decorator_list, &function.body),
-            Stmt::AsyncFunctionDef(function) => (&function.decorator_list, &function.body),
+        let (decorators, arguments, function) = match stmt {
+            Stmt::FunctionDef(function) => {
+                (&function.decorator_list, &function.args, &function.body)
+            }
+            Stmt::AsyncFunctionDef(function) => {
+                (&function.decorator_list, &function.args, &function.body)
+            }
             _ => return,
         };
         for decorator in decorators {
@@ -422,6 +438,9 @@ fn module_keeps_answers(applications: &Applications<'_>, module: &Module<'_>) ->
             let name = method.attr.as_str();
             if matches!(name, "middleware" | "exception_handler") {
                 plain &= answers_itself(module, function);
+            }
+            if name == "middleware" {
+                plain &= passes_request_on(arguments, function);
             }
             if REQUEST_METHODS.contains(&name)
                 || matches!(
@@ -639,11 +658,17 @@ fn middleware_passes(applications: &Applications<'_>, module: &Module<'_>, class
                 function.name.as_str() == "dispatch"
                     && function.decorator_list.is_empty()
                     && answers_itself(home, &function.body)
+                    && passes_request_on(&function.args, &function.body)
+                    && keeps_own_application(&function.body)
             }
             Stmt::FunctionDef(function) => match function.name.as_str() {
                 "__init__" => keeps_next_application(&function.body),
                 // `__call__` would take the place of the base class's own.
-                name => name != "dispatch" && !name.starts_with("__"),
+                name => {
+                    name != "dispatch"
+                        && !name.starts_with("__")
+                        && keeps_own_application(&function.body)
+                }
             },
             Stmt::Expr(_) | Stmt::Pass(_) | Stmt::AnnAssign(_) => true,
             _ => false,
@@ -680,6 +705,82 @@ fn keeps_next_application(body: &[Stmt]) -> bool {
         }
     });
     plain && handed.len() == 1
+}
+
+/// Whether a method of a middleware leaves the application behind it alone:
+/// `self.app = other` answers the request elsewhere, and so may a function
+/// that receives the middleware.
+fn keeps_own_application(body: &[Stmt]) -> bool {
+    let mut read: Vec<usize> = Vec::new();
+    let mut plain = true;
+    visit_exprs_in_statements(body, &mut |expr| {
+        if let Expr::Attribute(node) = expr {
+            let name = node.attr.as_str();
+            plain &= !matches!(name, "app" | "dispatch" | "dispatch_func")
+                && !(name.starts_with("__") && name.ends_with("__"));
+            read.push(offset(&node.value));
+        }
+    });
+    visit_exprs_in_statements(body, &mut |expr| {
+        if let Expr::Name(name) = expr
+            && name.id.as_str() == "self"
+        {
+            plain &= read.contains(&offset(expr));
+        }
+    });
+    plain
+}
+
+/// Whether a middleware hands on the request it received, with the path it
+/// had. A changed `request.scope["path"]` sends the request to another route,
+/// or to none, and the framework answers that itself. The request is only
+/// given to `call_next` or asked for a part listed in [`REQUEST_READS`].
+fn passes_request_on(arguments: &ast::Arguments, body: &[Stmt]) -> bool {
+    // `(request, call_next)`, after `self` in a method.
+    let plain = arguments.posonlyargs.is_empty()
+        && arguments.kwonlyargs.is_empty()
+        && arguments.vararg.is_none()
+        && arguments.kwarg.is_none();
+    let request = match arguments.args.as_slice() {
+        [request, next] if next.def.arg.as_str() == "call_next" => request.def.arg.as_str(),
+        [own, request, next]
+            if own.def.arg.as_str() == "self" && next.def.arg.as_str() == "call_next" =>
+        {
+            request.def.arg.as_str()
+        }
+        _ => return false,
+    };
+    let is_request = |expr: &Expr| matches!(expr, Expr::Name(name) if name.id.as_str() == request);
+    let mut plain = plain;
+    let mut allowed: Vec<usize> = Vec::new();
+    visit_exprs_in_statements(body, &mut |expr| match expr {
+        Expr::Attribute(node)
+            if node.ctx == ExprContext::Load && REQUEST_READS.contains(&node.attr.as_str()) =>
+        {
+            allowed.push(offset(&node.value));
+        }
+        Expr::Call(call) if matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == "call_next") => {
+            match call.args.as_slice() {
+                [only] if call.keywords.is_empty() && is_request(only) => {
+                    allowed.push(offset(only));
+                }
+                _ => plain = false,
+            }
+        }
+        _ => {}
+    });
+    visit_exprs_in_statements(body, &mut |expr| {
+        if let Expr::Name(name) = expr {
+            plain &= match name.id.as_str() {
+                own if own == request => {
+                    name.ctx == ExprContext::Load && allowed.contains(&offset(expr))
+                }
+                "call_next" => name.ctx == ExprContext::Load,
+                _ => true,
+            };
+        }
+    });
+    plain
 }
 
 /// Whether each `return` of a middleware or an exception handler gives the

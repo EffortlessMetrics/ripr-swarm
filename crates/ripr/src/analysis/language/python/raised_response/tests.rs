@@ -468,6 +468,58 @@ fn an_answer_that_something_else_may_hide_is_not_credited() -> Result<(), String
 }
 
 #[test]
+fn a_middleware_that_may_change_the_request_gives_no_credit() -> Result<(), String> {
+    let function = |line: &str, passed: &str| {
+        format!(
+            "{APP}\n\n@app.middleware(\"http\")\nasync def early(request, call_next):\n    {line}\n    return await call_next({passed})\n"
+        )
+    };
+    let class = |line: &str, passed: &str| {
+        let class = format!(
+            "from starlette.middleware.base import BaseHTTPMiddleware\n\n\nclass Early(BaseHTTPMiddleware):\n    async def dispatch(self, request, call_next):\n        {line}\n        return await call_next({passed})\n\n    def note(self, request):\n        self.last = 1\n\n"
+        );
+        let app = APP.replace("items = {", "app.add_middleware(Early)\nitems = {");
+        format!("{class}\n{app}")
+    };
+    for (line, passed, credited) in [
+        ("print(request.method, request.url.path)", "request", 1),
+        ("request.state.started = 1", "request", 1),
+        ("token = request.headers.get(\"x-token\")", "request", 1),
+        (
+            "request.scope[\"path\"] = \"/v2\" + request.scope[\"path\"]",
+            "request",
+            0,
+        ),
+        ("request.scope[\"root_path\"] = \"/items\"", "request", 0),
+        ("request.scope.update(path=\"/v2\")", "request", 0),
+        ("scope = request.scope", "request", 0),
+        ("request[\"path\"]", "request", 0),
+        ("normalize(request)", "request", 0),
+        ("other = request", "request", 0),
+        ("request = Request(SCOPE)", "request", 0),
+        ("setattr(request, \"_url\", None)", "request", 0),
+        ("pass", "Request(SCOPE)", 0),
+        ("pass", "OTHER", 0),
+        ("call_next = package.next", "request", 0),
+    ] {
+        for app in [function(line, passed), class(line, passed)] {
+            assert_eq!(plain(&app, TEST)?.len(), credited, "{line} {passed}");
+        }
+    }
+    for line in [
+        "self.app = other",
+        "install(self)",
+        "self.__dict__.update(app=other)",
+    ] {
+        assert!(plain(&class(line, "request"), TEST)?.is_empty(), "{line}");
+        let helper = class("self.note(None)", "request").replace("self.last = 1", line);
+        assert!(plain(&helper, TEST)?.is_empty(), "a helper method: {line}");
+    }
+    assert_eq!(plain(&class("self.note(None)", "request"), TEST)?.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn a_client_that_may_miss_the_route_pins_no_404() -> Result<(), String> {
     let client = "    return TestClient(app)\n";
     let import = "from main import app\n";
