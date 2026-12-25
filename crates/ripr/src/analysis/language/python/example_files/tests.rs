@@ -1,4 +1,4 @@
-use super::{is_untested_example, names_the_folder};
+use super::{is_untested_example, names_the_folder, settings_name_the_folder};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -35,6 +35,15 @@ fn an_example_that_no_test_uses_is_example_code() -> Result<(), String> {
     for (files, file) in [
         (vec![APP, PROJECT, TEST], "examples/app.py"),
         (vec![APP, ("setup.py", ""), TEST], "examples/app.py"),
+        // Another example, and a file that lists the folder without importing it.
+        (
+            vec![
+                APP,
+                ("examples/two.py", "from examples import app\n"),
+                ("setup.py", "find_packages(exclude=[\"examples\"])\n"),
+            ],
+            "examples/app.py",
+        ),
         (
             vec![("examples/web/app.py", "x = 1\n"), PROJECT],
             "examples/web/app.py",
@@ -83,6 +92,36 @@ fn anything_that_may_be_tested_or_shipped_keeps_its_findings() -> Result<(), Str
             vec![APP, PROJECT, ("conftest.py", "run('examples/app.py')\n")],
             "examples/app.py",
         ),
+        // Code that is imported is not a demo program.
+        (
+            vec![APP, PROJECT, ("support.py", "from examples import app\n")],
+            "examples/app.py",
+        ),
+        // The pytest settings put the folder on the import path.
+        (
+            vec![
+                APP,
+                TEST,
+                (
+                    "pyproject.toml",
+                    "[tool.pytest.ini_options]\npythonpath = [\"examples\"]\n",
+                ),
+            ],
+            "examples/app.py",
+        ),
+        (
+            vec![APP, PROJECT, TEST, ("pytest.ini", "testpaths = examples\n")],
+            "examples/app.py",
+        ),
+        // The settings of a folder above.
+        (
+            vec![
+                ("libs/a/examples/app.py", "x = 1\n"),
+                ("libs/a/setup.py", ""),
+                ("tox.ini", "[pytest]\npythonpath = libs/a/examples\n"),
+            ],
+            "libs/a/examples/app.py",
+        ),
         // A doctest is a test.
         (
             vec![
@@ -110,16 +149,48 @@ fn a_test_names_the_folder_only_by_import_path_module_or_string() {
         "run('examples/app.py')",
         "run(\"../examples\")",
         "load(\"examples.app\")",
+        "load(f\"examples.{name}\")",
+        "load(\"examples.\" + name)",
+        "load(\"examples.%s\" % name)",
+        "glob(\"examples*/app.py\")",
     ] {
         assert!(names_the_folder(text), "{text}");
     }
     for text in [
         "\"\"\"Handles real-world examples.\"\"\"",
+        "\"Handles real-world examples.\"",
         "# more examples\n",
         "def test_examples_round_trip():",
         "my_examples = [1]",
         "for case in examples:",
     ] {
         assert!(!names_the_folder(text), "{text}");
+    }
+}
+
+#[test]
+fn only_pytest_settings_name_the_folder() {
+    for (text, whole, expected) in [
+        ("[pytest]\npythonpath = src examples\n", true, true),
+        (
+            "[tool:pytest]\ntestpaths =\n    tests\n    examples\n",
+            false,
+            true,
+        ),
+        (
+            "[tool.pytest.ini_options]\npythonpath = [\n  \"examples/web\",\n]\n",
+            false,
+            true,
+        ),
+        ("[tool.ruff]\nexclude = [\"examples\"]\n", false, false),
+        (
+            "[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\n[tool.mypy]\nexclude = \"examples\"\n",
+            false,
+            false,
+        ),
+        ("[pytest]\ntestpaths = tests\n", true, false),
+        ("[pytest]\ntestpaths = my_examples\n", true, false),
+    ] {
+        assert_eq!(settings_name_the_folder(text, whole), expected, "{text}");
     }
 }

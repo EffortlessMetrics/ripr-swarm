@@ -1799,9 +1799,13 @@ A changed file under an `examples` folder is example code (#21428), with no
 probe and counted and named the same way, when all of these hold: the folder
 sits beside a `pyproject.toml`, `setup.py` or `setup.cfg` and has no
 `__init__.py`; no test file lies in it and the changed file holds no doctest;
-no test file or `conftest.py` names the folder in an import, a path, a dotted
-module name or as a whole string; and the run read every Python source it
-discovered. If any of them fails, the file stays production code.
+no test file or `conftest.py` names the folder in an import, a path or pattern,
+a dotted module name (also one built from parts) or as a whole string; no other
+Python file outside the folder imports from it; the pytest settings of the
+project and of the folders above it do not name it (all of `pytest.ini`,
+`.pytest.ini` and `tox.ini`, the pytest section of `pyproject.toml` and
+`setup.cfg`); and the run read every Python source it discovered. If any of
+them fails, the file stays production code.
 
 When the adapter cannot classify, it emits one of the `static_limit_kind`
 values defined in RIPR-SPEC-0026:
