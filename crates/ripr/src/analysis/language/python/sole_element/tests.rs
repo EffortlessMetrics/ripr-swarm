@@ -22,7 +22,7 @@ fn the_index_of_a_one_element_list_reads_the_same_element() -> Result<(), String
     for source in [
         "def f(items):\n    names = [str(i) for i in items]\n    if len(names) == 1:\n        return EDIT\n    return None\n",
         "def f(items):\n    names: list[str] = []\n    for i in items:\n        names.append(i)\n    if 1 == len(names):\n        return EDIT\n    return None\n",
-        "class A:\n    def f(self, items):\n        names = [i for i in items]\n        if self.on and len(names) == 1:\n            # the only one\n            self.out.update(EDIT)\n        return self.out\n",
+        "class Page:\n    def f(self, items):\n        names = [i for i in items]\n        if self.on and len(names) == 1:\n            # the only one\n            self.out.update(EDIT)\n        return self.out\n",
         "def f(items):\n    names = [i for i in items]\n    if not names:\n        return None\n    elif len(names) == 1:\n        out = wrap(\n            EDIT,\n            deep=True,\n        )\n        return out\n    return names\n",
         "def outer(items):\n    def f():\n        names = [i for i in items]\n        if len(names) == 1:\n            return EDIT\n        return None\n    return f()\n",
     ] {
