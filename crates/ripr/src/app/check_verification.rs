@@ -7,9 +7,12 @@
 //! working-tree, partial-scope and no-scope disclosures. It adds no classifier
 //! decision of its own, and it is static evidence only.
 
+mod added_tests;
+
 use super::CheckOutput;
 use crate::analysis_outcome::AnalysisOutcomeKind;
 use crate::domain::{ExposureClass, Finding, LanguageStatus, OracleStrength, SourceCurrentness};
+use added_tests::AddedTests;
 
 /// Why a check run does not establish completion, in record order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -119,8 +122,14 @@ fn is_test_unclosable_limit(
     finding: &Finding,
     exact_tests: &ExactTests<'_>,
     replaced: &ReplacedLines<'_>,
+    added: Option<&AddedTests<'_>>,
 ) -> bool {
     let owner_is_function = finding.probe.owner.is_some();
+    // #20302: when the run knows which tests its diff adds, a current limit
+    // finishes the loop only through a test this diff added. A test that
+    // was already there pinned the function before the change and says
+    // nothing about the changed line.
+    let added = added.filter(|_| takes_the_added_test_rule(finding, replaced));
     let contributing = || {
         finding
             .related_tests
@@ -145,8 +154,10 @@ fn is_test_unclosable_limit(
         )
         && finding.language_status != Some(LanguageStatus::Preview)
         // Rows packed away by the bounded related-test list could hide a weak
-        // assertion the veto below must see (#14821 review).
-        && finding.related_tests_total() <= finding.related_tests.len()
+        // assertion the veto below must see (#14821 review). An exact test
+        // this diff added is the strengthening that veto asks for, so the
+        // added-test rule does not need every older row (#20302).
+        && (added.is_some() || finding.related_tests_total() <= finding.related_tests.len())
         && !contributing().any(|test| {
             !test
                 .relation_reason
@@ -158,13 +169,19 @@ fn is_test_unclosable_limit(
         })
         && finding.related_tests.iter().any(|test| {
             reaches(test, owner_is_function)
+                && added.is_none_or(|added| added.contains(test))
                 // #15274 repro 6: a removed line's twin carries a
                 // contributing row its probe could not grade (`unknown`);
                 // only that row may use the voucher below. `none`, weak and
                 // smoke rows, and every row of any other finding, keep the
                 // ordinary rule.
+                // #20302: so may the ungraded row of a test this diff added,
+                // which a `static_unknown` probe has no oracle model to
+                // grade; the voucher still needs that same test to pin the
+                // owner exactly on another finding.
                 && if test.is_contributing()
-                    && !(replaced_twin && test.oracle_strength == OracleStrength::Unknown)
+                    && !((replaced_twin || added.is_some())
+                        && test.oracle_strength == OracleStrength::Unknown)
                 {
                     pins_exactly(test)
                 } else {
@@ -181,6 +198,30 @@ fn is_test_unclosable_limit(
                         })
                 }
         })
+}
+
+/// Whether `finding` is a limit the added-test rule governs (#20302): a
+/// current finding on a function, with no named static limit, on a line no
+/// other finding reads `exposed` on. A named limit says tests cannot settle
+/// it, so asking for a test there would be wrong; it keeps the diff-blind
+/// rule, as does a module-level owner, which no test "calls".
+fn takes_the_added_test_rule(finding: &Finding, exposed: &ReplacedLines<'_>) -> bool {
+    finding.is_candidate_actionable()
+        && finding.static_limit_kind.is_none()
+        && finding.probe.owner.is_some()
+        && !has_exposed_sibling(finding, exposed)
+}
+
+/// Whether another finding of this run reads `exposed` at `finding`'s own
+/// owner, file and line (`exposed`, the [`ReplacedLines`] set).
+fn has_exposed_sibling(finding: &Finding, exposed: &ReplacedLines<'_>) -> bool {
+    finding.probe.owner.as_ref().is_some_and(|owner| {
+        exposed.contains(&(
+            owner.0.as_str(),
+            finding.probe.location.file.as_path(),
+            finding.probe.location.line,
+        ))
+    })
 }
 
 /// (owner, test file, test name, test start line) for each test that is a
@@ -287,23 +328,8 @@ impl CheckOutput {
                     .map(move |test| (owner, test.file.as_path(), test.name.as_str(), test.line))
             })
             .collect();
-        let replaced: ReplacedLines<'_> = self
-            .findings
-            .iter()
-            .filter(|finding| {
-                finding.class == ExposureClass::Exposed
-                    && !withheld.contains(finding.id.as_str())
-                    && finding.is_candidate_actionable()
-                    && finding.language_status != Some(LanguageStatus::Preview)
-            })
-            .filter_map(|finding| {
-                Some((
-                    finding.probe.owner.as_ref()?.0.as_str(),
-                    finding.probe.location.file.as_path(),
-                    finding.probe.location.line,
-                ))
-            })
-            .collect();
+        let replaced = self.exposed_lines(&withheld);
+        let added = AddedTests::of(self);
         let mut exposed = 0usize;
         let mut limits: Vec<(ExposureClass, usize)> = Vec::new();
         for finding in &self.findings {
@@ -314,7 +340,9 @@ impl CheckOutput {
                 }
                 continue;
             }
-            if is_withheld || !is_test_unclosable_limit(finding, &exact_tests, &replaced) {
+            if is_withheld
+                || !is_test_unclosable_limit(finding, &exact_tests, &replaced, added.as_ref())
+            {
                 return None;
             }
             match limits.iter_mut().find(|(class, _)| *class == finding.class) {
@@ -335,6 +363,83 @@ impl CheckOutput {
                 .position(|candidate| candidate == class)
         });
         Some(limits)
+    }
+
+    /// Owner, file and line of every counted, current, non-preview finding
+    /// that reads `exposed`.
+    fn exposed_lines<'a>(
+        &'a self,
+        withheld: &std::collections::BTreeSet<&str>,
+    ) -> ReplacedLines<'a> {
+        self.findings
+            .iter()
+            .filter(|finding| {
+                finding.class == ExposureClass::Exposed
+                    && !withheld.contains(finding.id.as_str())
+                    && finding.is_candidate_actionable()
+                    && finding.language_status != Some(LanguageStatus::Preview)
+            })
+            .filter_map(|finding| {
+                Some((
+                    finding.probe.owner.as_ref()?.0.as_str(),
+                    finding.probe.location.file.as_path(),
+                    finding.probe.location.line,
+                ))
+            })
+            .collect()
+    }
+
+    /// The analyzer limits that still await a first test from this diff
+    /// (#20302), in finding order.
+    ///
+    /// A current, non-preview finding of an unknown class with no named
+    /// static limit, on a function this diff adds no reaching test for. ripr
+    /// already names a test as the route for such a finding; this says the
+    /// diff has not taken that route yet, so the loop has one bounded round
+    /// of work instead of none. Once a test the diff adds reaches the owner,
+    /// the finding leaves this list whatever that test asserts, and
+    /// [`Self::verification`] alone decides whether the loop may finish.
+    ///
+    /// Empty when the run carries no changed-line index (nothing is known
+    /// about which tests are new), and for a line another finding already
+    /// reads `exposed` on. It changes no class, stage or count.
+    pub(crate) fn limits_awaiting_a_test(&self) -> Vec<&Finding> {
+        let Some(added) = AddedTests::of(self) else {
+            return Vec::new();
+        };
+        let withheld = self.withheld_finding_ids();
+        let exposed = self.exposed_lines(&withheld);
+        let attempted: std::collections::BTreeSet<&str> = self
+            .findings
+            .iter()
+            .filter(|finding| {
+                finding
+                    .related_tests
+                    .iter()
+                    .any(|test| added.contains(test) && reaches(test, true))
+            })
+            .filter_map(|finding| Some(finding.probe.owner.as_ref()?.0.as_str()))
+            .collect();
+        self.findings
+            .iter()
+            .filter(|finding| {
+                !withheld.contains(finding.id.as_str())
+                    && finding.is_candidate_actionable()
+                    && matches!(
+                        finding.class,
+                        ExposureClass::StaticUnknown
+                            | ExposureClass::InfectionUnknown
+                            | ExposureClass::PropagationUnknown
+                    )
+                    && finding.language_status != Some(LanguageStatus::Preview)
+                    && takes_the_added_test_rule(finding, &exposed)
+                    && finding
+                        .probe
+                        .owner
+                        .as_ref()
+                        .is_some_and(|owner| !attempted.contains(owner.0.as_str()))
+            })
+            .collect()
     }
 
     /// Whether an untracked routed path belongs to a language this run

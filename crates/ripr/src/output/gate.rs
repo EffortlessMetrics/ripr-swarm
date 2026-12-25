@@ -197,6 +197,14 @@ pub(crate) fn build_gate_decision_report(
     // #18061: the workspace canonical delta applies only to the run it
     // describes. The PR guidance receipt names this run's resolved base and
     // head; without one, the checkout's HEAD is the only identity in hand.
+    // #19107: a receipt that is not bound to its head commit is disclosed
+    // here, which also keeps the status off `pass`: a clean result read from
+    // other files is not a clean result for that commit.
+    if let Some(producer) = producer_subject_from_pr_guidance(&pr_guidance)
+        && let Some(limitation) = producer.worktree_limitation
+    {
+        warnings.push(limitation.warning(&producer.head_sha));
+    }
     let causal_subject = causal_delta_subject(&input.root, &pr_guidance);
     let causal_delta = match CausalDeltaAuthority::load(&input.root, causal_subject.as_ref()) {
         Ok(load) => {
@@ -644,6 +652,9 @@ fn causal_delta_subject(
 /// receipt must carry resolved base/head SHAs to count as a producer
 /// subject; a receipt missing them is treated as absent rather than partly
 /// quoted, so no field here is ever inferred from a different field.
+/// The shas name the committed diff range. Whether the evidence was read from
+/// the head commit is a separate fact the receipt's limitations record, and
+/// it is carried as `worktree_limitation` (#19107).
 fn producer_subject_from_pr_guidance(value: &Value) -> Option<GateProducerSubject> {
     let receipt = value.get("run_receipt")?;
     let base_sha = receipt.get("base_sha").and_then(Value::as_str)?;
@@ -662,6 +673,9 @@ fn producer_subject_from_pr_guidance(value: &Value) -> Option<GateProducerSubjec
             .get("reusable_cache_identity")
             .and_then(Value::as_str)
             .map(str::to_string),
+        worktree_limitation: crate::output::review_comments_receipt::HeadUnbound::of_receipt(
+            receipt,
+        ),
     })
 }
 
