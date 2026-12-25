@@ -7,7 +7,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_same_named_class_from_another_module_when_helper_changes_then_unrelated",
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_test_only_imports_class_when_helper_changes_then_unrelated",
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_subclass_in_file_overrides_helper_when_base_helper_changes_then_unrelated",
-  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_getattr_dispatch_when_helper_changes_then_unrelated",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_prefixed_getattr_dispatch_when_dispatched_helper_changes_then_related",
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_call_only_inside_nested_function_when_helper_changes_then_unrelated",
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_nine_self_hops_when_innermost_method_changes_then_unrelated",
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_test_calls_the_helper_itself_when_it_changes_then_direct_relation_kept",
@@ -20,7 +20,16 @@ tests = [
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_test_names_an_overriding_subclass_beside_the_owner_class_then_no_same_class_reach",
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_receiver_also_bound_to_something_else_then_no_same_class_reach",
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_receiver_only_ever_built_from_the_class_then_same_class_reach",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_called_name_dispatch_in_each_spelling_when_the_method_changes_then_related",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_getattr_that_does_not_name_a_called_prefixed_method_then_unrelated",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_getattr_rebound_by_the_module_or_a_parameter_then_no_dispatch_edge",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_a_class_that_answers_lookups_itself_then_no_dispatch_edge",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_dispatch_when_a_subclass_overrides_or_another_class_holds_the_method_then_unrelated",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_dispatch_when_the_name_is_the_bare_prefix_or_mangled_or_unreached_then_unrelated",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_bound_method_default_of_a_called_dispatch_when_it_changes_then_related",
+  "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_private_method_behind_a_dispatched_handler_when_it_changes_then_related",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/related_tests/same_class_callers.rs",
+  "crates/ripr/src/analysis/language/python/same_class_callees.rs",
 ]

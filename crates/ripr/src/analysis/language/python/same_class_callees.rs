@@ -4,8 +4,15 @@
 //! (`fn = self.helper` then `fn(`), also through a local bound to the
 //! receiver's class (`cls = type(self)` then `cls.helper(`, #17472; instance
 //! methods only, since `type(cls)` in a classmethod is the metaclass). Nested
-//! functions and classes are not walked. `getattr`, `super()`, and non-receiver attributes are ignored.
-//! Used only to name a Python transitive-reach limitation (#4765).
+//! functions and classes are not walked. `super()` and non-receiver attributes
+//! are ignored.
+//!
+//! A name dispatch `getattr(self, "_visit_%s" % kind)` (also `"_visit_" +
+//! kind`, `f"_visit_{kind}"` and `"_visit_{}".format(kind)`) whose result the
+//! body calls, directly or through a local, is kept as a [`DispatchPattern`]:
+//! the literal text around the one formatted slot. The bound-method default of
+//! such a call (`getattr(self, .., self._error)`) is a callee. Every other
+//! `getattr` is ignored (#18358, RIPR-SPEC-0201).
 
 use rustpython_parser::ast::{self, Expr, Stmt};
 
@@ -33,13 +40,46 @@ pub(super) fn receiver_is_instance(decorators: &[String]) -> bool {
         .any(|decorator| decorator.ends_with("classmethod") || decorator.ends_with("staticmethod"))
 }
 
+/// A same-class method-name dispatch: `getattr(self, prefix + x + suffix)`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub(crate) struct DispatchPattern {
+    pub(crate) prefix: String,
+    pub(crate) suffix: String,
+    /// The bound-method default, `getattr(self, .., self.m)`.
+    pub(crate) default: Option<String>,
+}
+
+impl DispatchPattern {
+    /// Whether the dispatch may return the method `name`: it is the default,
+    /// or has the literal prefix and suffix with something between them. A
+    /// `__name` is mangled by Python, so a built string never finds it.
+    pub(crate) fn matches(&self, name: &str) -> bool {
+        self.default.as_deref() == Some(name)
+            || name.len() > self.prefix.len() + self.suffix.len()
+                && !name.starts_with("__")
+                && name.starts_with(&self.prefix)
+                && name.ends_with(&self.suffix)
+    }
+}
+
+/// Fewest ASCII letters or digits the literal prefix and suffix of a name
+/// dispatch carry together: a bare `_` or `x_` fits too many methods.
+const MIN_DISPATCH_LITERAL_CHARS: usize = 3;
+
+/// What one receiver call may run.
+#[derive(Clone)]
+enum Callee {
+    Method(String),
+    Dispatch(DispatchPattern),
+}
+
 pub(super) fn same_class_callees_from_body(
     body: &[Stmt],
     receiver: Option<&str>,
     receiver_is_instance: bool,
-) -> Vec<String> {
+) -> (Vec<String>, Vec<DispatchPattern>) {
     let Some(receiver) = receiver else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let mut aliases = Vec::new();
     collect_bound_method_aliases(body, receiver, &mut aliases);
@@ -62,9 +102,134 @@ pub(super) fn same_class_callees_from_body(
         collect_bound_method_aliases(body, &class_alias, &mut alias_methods);
         collect_receiver_calls(body, &class_alias, &alias_methods, &mut callees);
     }
-    callees.sort();
-    callees.dedup();
-    callees
+    let mut methods = Vec::new();
+    let mut patterns = Vec::new();
+    for callee in callees {
+        match callee {
+            Callee::Method(method) => methods.push(method),
+            Callee::Dispatch(pattern) => patterns.push(pattern),
+        }
+    }
+    methods.sort();
+    methods.dedup();
+    patterns.sort();
+    patterns.dedup();
+    (methods, patterns)
+}
+
+/// What `getattr(receiver, <one-slot name>[, default])` may return. None for
+/// any other expression. The default stays part of the dispatch, so whatever
+/// refuses the dispatch refuses it too.
+fn getattr_dispatch(expr: &Expr, receiver: &str) -> Option<Callee> {
+    let Expr::Call(call) = expr else {
+        return None;
+    };
+    if !matches!(call.func.as_ref(), Expr::Name(func) if func.id.as_str() == "getattr")
+        || !call.keywords.is_empty()
+    {
+        return None;
+    }
+    let (target, name, default) = match call.args.as_slice() {
+        [target, name] => (target, name, None),
+        [target, name, default] => (target, name, Some(default)),
+        _ => return None,
+    };
+    if !matches!(target, Expr::Name(target) if target.id.as_str() == receiver) {
+        return None;
+    }
+    let mut pattern = dispatch_pattern(name)?;
+    pattern.default = default.and_then(|default| receiver_attribute_name(default, receiver));
+    Some(Callee::Dispatch(pattern))
+}
+
+fn dispatch_pattern(name: &Expr) -> Option<DispatchPattern> {
+    let (prefix, suffix) = one_slot_name(name)?;
+    let literal_chars = prefix
+        .chars()
+        .chain(suffix.chars())
+        .filter(char::is_ascii_alphanumeric)
+        .count();
+    // A second slot or an escape left in either part (`%s`, `{`) fits no
+    // method name, so it needs no check of its own.
+    (!prefix.is_empty() && literal_chars >= MIN_DISPATCH_LITERAL_CHARS).then_some(DispatchPattern {
+        prefix,
+        suffix,
+        default: None,
+    })
+}
+
+fn string_constant(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::Constant(constant) => match &constant.value {
+            ast::Constant::Str(text) => Some(text.as_str()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The literal text before and after the one dynamic slot of a method-name
+/// expression, or `None` when the expression is not a one-slot name.
+fn one_slot_name(expr: &Expr) -> Option<(String, String)> {
+    match expr {
+        // "prefix" + kind
+        Expr::BinOp(binop) if matches!(binop.op, ast::Operator::Add) => {
+            if string_constant(&binop.right).is_some() {
+                return None;
+            }
+            Some((string_constant(&binop.left)?.to_string(), String::new()))
+        }
+        // "prefix%ssuffix" % kind
+        Expr::BinOp(binop) if matches!(binop.op, ast::Operator::Mod) => {
+            // Two values for one `%s` raise before any lookup.
+            if matches!(binop.right.as_ref(), Expr::Tuple(tuple) if tuple.elts.len() != 1) {
+                return None;
+            }
+            split_one_slot(string_constant(&binop.left)?, "%s")
+        }
+        // f"prefix{kind}suffix". A conversion or format spec may change the
+        // text of the slot (`!r` adds quotes).
+        Expr::JoinedStr(joined) => {
+            let mut prefix = String::new();
+            let mut suffix = String::new();
+            let mut slots = 0usize;
+            for value in &joined.values {
+                if let Some(text) = string_constant(value) {
+                    if slots == 0 {
+                        prefix.push_str(text);
+                    } else {
+                        suffix.push_str(text);
+                    }
+                } else if matches!(value, Expr::FormattedValue(slot)
+                    if slot.format_spec.is_none() && slot.conversion == ast::ConversionFlag::None)
+                {
+                    slots += 1;
+                } else {
+                    return None;
+                }
+            }
+            (slots == 1).then_some((prefix, suffix))
+        }
+        // "prefix{}suffix".format(kind)
+        Expr::Call(call) => {
+            let Expr::Attribute(attribute) = call.func.as_ref() else {
+                return None;
+            };
+            if attribute.attr.as_str() != "format"
+                || call.args.len() != 1
+                || !call.keywords.is_empty()
+            {
+                return None;
+            }
+            split_one_slot(string_constant(&attribute.value)?, "{}")
+        }
+        _ => None,
+    }
+}
+
+fn split_one_slot(template: &str, slot: &str) -> Option<(String, String)> {
+    let (prefix, suffix) = template.split_once(slot)?;
+    Some((prefix.to_string(), suffix.to_string()))
 }
 
 /// Local names a top-level statement binds to the receiver's class:
@@ -108,24 +273,21 @@ fn class_receiver_aliases(body: &[Stmt], receiver: &str) -> Vec<String> {
 fn collect_bound_method_aliases(
     body: &[Stmt],
     receiver: &str,
-    aliases: &mut Vec<(String, String)>,
+    aliases: &mut Vec<(String, Callee)>,
 ) {
     for stmt in body {
         match stmt {
             Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_) => {}
             Stmt::Assign(assign) => {
-                if let [Expr::Name(target)] = assign.targets.as_slice()
-                    && let Some(method) = receiver_attribute_name(assign.value.as_ref(), receiver)
-                {
-                    aliases.push((target.id.to_string(), method));
+                if let [Expr::Name(target)] = assign.targets.as_slice() {
+                    push_alias(target.id.as_str(), &assign.value, receiver, aliases);
                 }
             }
             Stmt::AnnAssign(assign) if assign.simple => {
                 if let Expr::Name(target) = assign.target.as_ref()
                     && let Some(value) = assign.value.as_deref()
-                    && let Some(method) = receiver_attribute_name(value, receiver)
                 {
-                    aliases.push((target.id.to_string(), method));
+                    push_alias(target.id.as_str(), value, receiver, aliases);
                 }
             }
             Stmt::If(stmt) => {
@@ -168,10 +330,17 @@ fn collect_bound_method_aliases(
     }
 }
 
+/// Records what `name = value` lets a later `name(` call run.
+fn push_alias(name: &str, value: &Expr, receiver: &str, aliases: &mut Vec<(String, Callee)>) {
+    let bound = getattr_dispatch(value, receiver)
+        .or_else(|| receiver_attribute_name(value, receiver).map(Callee::Method));
+    aliases.extend(bound.map(|callee| (name.to_string(), callee)));
+}
+
 fn collect_aliases_in_branches(
     branches: &[&[Stmt]],
     receiver: &str,
-    aliases: &mut Vec<(String, String)>,
+    aliases: &mut Vec<(String, Callee)>,
 ) {
     for body in branches {
         collect_bound_method_aliases(body, receiver, aliases);
@@ -184,7 +353,7 @@ fn collect_aliases_in_try(
     orelse: &[Stmt],
     finalbody: &[Stmt],
     receiver: &str,
-    aliases: &mut Vec<(String, String)>,
+    aliases: &mut Vec<(String, Callee)>,
 ) {
     collect_bound_method_aliases(body, receiver, aliases);
     for handler in handlers {
@@ -198,8 +367,8 @@ fn collect_aliases_in_try(
 fn collect_receiver_calls(
     body: &[Stmt],
     receiver: &str,
-    aliases: &[(String, String)],
-    callees: &mut Vec<String>,
+    aliases: &[(String, Callee)],
+    callees: &mut Vec<Callee>,
 ) {
     for stmt in body {
         match stmt {
@@ -290,8 +459,8 @@ fn collect_receiver_calls(
 fn collect_calls_in_branches(
     branches: &[&[Stmt]],
     receiver: &str,
-    aliases: &[(String, String)],
-    callees: &mut Vec<String>,
+    aliases: &[(String, Callee)],
+    callees: &mut Vec<Callee>,
 ) {
     for body in branches {
         collect_receiver_calls(body, receiver, aliases, callees);
@@ -304,8 +473,8 @@ fn collect_calls_in_try(
     orelse: &[Stmt],
     finalbody: &[Stmt],
     receiver: &str,
-    aliases: &[(String, String)],
-    callees: &mut Vec<String>,
+    aliases: &[(String, Callee)],
+    callees: &mut Vec<Callee>,
 ) {
     collect_receiver_calls(body, receiver, aliases, callees);
     for handler in handlers {
@@ -319,19 +488,22 @@ fn collect_calls_in_try(
 fn collect_calls_from_expr(
     expr: &Expr,
     receiver: &str,
-    aliases: &[(String, String)],
-    callees: &mut Vec<String>,
+    aliases: &[(String, Callee)],
+    callees: &mut Vec<Callee>,
 ) {
     match expr {
         Expr::Call(call) => {
             if let Some(method) = receiver_attribute_name(call.func.as_ref(), receiver) {
-                callees.push(method);
+                callees.push(Callee::Method(method));
             } else if let Expr::Name(name) = call.func.as_ref() {
-                for (alias, method) in aliases {
+                for (alias, callee) in aliases {
                     if alias == name.id.as_str() {
-                        callees.push(method.clone());
+                        callees.push(callee.clone());
                     }
                 }
+            } else {
+                // `getattr(self, "_do_%s" % kind)(..)`.
+                callees.extend(getattr_dispatch(&call.func, receiver));
             }
             collect_calls_from_expr(call.func.as_ref(), receiver, aliases, callees);
             for arg in &call.args {

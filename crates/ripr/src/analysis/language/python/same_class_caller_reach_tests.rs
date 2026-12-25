@@ -200,7 +200,8 @@ fn given_subclass_in_file_overrides_helper_when_base_helper_changes_then_unrelat
 }
 
 #[test]
-fn given_getattr_dispatch_when_helper_changes_then_unrelated() -> Result<(), String> {
+fn given_prefixed_getattr_dispatch_when_dispatched_helper_changes_then_related()
+-> Result<(), String> {
     let source = "class Parser:
     def parse(self, kind):
         return getattr(self, '_parse_' + kind)()
@@ -212,7 +213,7 @@ fn given_getattr_dispatch_when_helper_changes_then_unrelated() -> Result<(), Str
 
     let finding = finding_at(source, tests, "return 1")?;
 
-    assert_unrelated(&finding);
+    assert_related_through(&finding, "Parser.parse");
     Ok(())
 }
 
@@ -790,5 +791,231 @@ fn given_receiver_only_ever_built_from_the_class_then_same_class_reach() -> Resu
         let finding = finding_for_receiver_body(parameters, body)?;
         assert_related_through(&finding, "Parser.parse");
     }
+    Ok(())
+}
+
+// Name dispatch (#18358): jmespath's Pratt parser reaches every
+// `_token_led_*` / `_token_nud_*` method only through `getattr(self, ..)`.
+
+/// A parser whose `parse` runs `body` and whose `_led_dot` is the change.
+fn dispatch_source(body: &str) -> String {
+    format!(
+        "class Parser:
+    def parse(self, text):
+{body}
+    def _led_dot(self, value):
+        return value + 'l'
+"
+    )
+}
+
+/// The finding for `_led_dot` when `parse` runs `body`.
+fn dispatched_finding(source: &str) -> Result<Finding, String> {
+    finding_at(source, CALLS_PARSE, "return value + 'l'")
+}
+
+#[test]
+fn given_called_name_dispatch_in_each_spelling_when_the_method_changes_then_related()
+-> Result<(), String> {
+    for body in [
+        "        return getattr(self, '_led_%s' % text)(text)\n",
+        "        return getattr(self, '_led_%s' % (text,))(text)\n",
+        "        return getattr(self, '_led_' + text)(text)\n",
+        "        return getattr(self, f'_led_{text}')(text)\n",
+        "        return getattr(self, '_led_{}'.format(text))(text)\n",
+        "        return getattr(self, '_%s_dot' % text)(text)\n",
+        "        led = getattr(self, '_led_%s' % text, None)\n        if led is None:\n            return None\n        else:\n            return led(text)\n",
+        "        led: object = getattr(self, '_led_%s' % text)\n        return led(text)\n",
+        "        cls = type(self)\n        return getattr(cls, '_led_%s' % text)(self, text)\n",
+    ] {
+        let finding = dispatched_finding(&dispatch_source(body))?;
+        assert_related_through(&finding, "Parser.parse");
+    }
+    Ok(())
+}
+
+#[test]
+fn given_getattr_that_does_not_name_a_called_prefixed_method_then_unrelated() -> Result<(), String>
+{
+    for body in [
+        // Another object, or no literal name part.
+        "        return getattr(text, '_led_%s' % text)(text)\n",
+        "        return getattr(self.other, '_led_%s' % text)(text)\n",
+        "        return getattr(self, text)(text)\n",
+        "        return getattr(self, '%s' % text)(text)\n",
+        "        return getattr(self, '%s_dot' % text)(text)\n",
+        "        return getattr(self, '_' + text)(text)\n",
+        "        return getattr(self, '_l%s' % text)(text)\n",
+        "        return getattr(self, text + '_dot')(text)\n",
+        "        return getattr(self, '_led_' + 'dot_x')(text)\n",
+        "        return getattr(self, self.prefix + text)(text)\n",
+        // More than one slot, or a slot whose text ripr cannot keep.
+        "        return getattr(self, '_led_%s%s' % (text, text))(text)\n",
+        "        return getattr(self, '_led_%s' % (text, text))(text)\n",
+        "        return getattr(self, '_led_%%s' % text)(text)\n",
+        "        return getattr(self, '_led_%d' % text)(text)\n",
+        "        return getattr(self, '_led_{0}'.format(text))(text)\n",
+        "        return getattr(self, '_led_{kind}'.format(kind=text))(text)\n",
+        "        return getattr(self, '_led_{}'.format(text, kind=text))(text)\n",
+        "        return getattr(self, '_led_{}{}'.format(text))(text)\n",
+        "        return getattr(self, '_led_{{}}'.format(text))(text)\n",
+        "        return getattr(self, f'_led_{text!r}')(text)\n",
+        "        return getattr(self, f'_led_{text:>8}')(text)\n",
+        "        return getattr(self, f'_led_{text}{text}')(text)\n",
+        "        return getattr(self, b'_led_%s' % text)(text)\n",
+        // Another prefix.
+        "        return getattr(self, '_nud_%s' % text)(text)\n",
+        // The result is never called, so the method never runs.
+        "        return getattr(self, '_led_%s' % text, None) is None\n",
+        "        led = getattr(self, '_led_%s' % text)\n        return led\n",
+        "        return getattr(self, '_led_%s' % text).__name__\n",
+        // Only a nested function or lambda looks the name up.
+        "        def later():\n            return getattr(self, '_led_%s' % text)(text)\n        return later\n",
+        "        return lambda: getattr(self, '_led_%s' % text)(text)\n",
+        // Not the builtin `getattr`.
+        "        getattr = self.lookup\n        return getattr(self, '_led_%s' % text)(text)\n",
+        "        from pkg.compat import getattr\n        return getattr(self, '_led_%s' % text)(text)\n",
+        "        def getattr(obj, name):\n            return str\n        return getattr(self, '_led_%s' % text)(text)\n",
+        "        for getattr in text:\n            pass\n        return getattr(self, '_led_%s' % text)(text)\n",
+        "        return (getattr := str) and getattr(self, '_led_%s' % text)(text)\n",
+    ] {
+        let finding = dispatched_finding(&dispatch_source(body))?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::NoStaticPath,
+            "{body}: {finding:?}"
+        );
+        assert!(finding.related_tests.is_empty(), "{body}: {finding:?}");
+    }
+    Ok(())
+}
+
+const CALLED_DISPATCH: &str = "        return getattr(self, '_led_%s' % text)(text)\n";
+
+#[test]
+fn given_getattr_rebound_by_the_module_or_a_parameter_then_no_dispatch_edge() -> Result<(), String>
+{
+    let base = dispatch_source(CALLED_DISPATCH);
+    for source in [
+        format!("def getattr(obj, name):\n    return str\n\n{base}"),
+        format!("from pkg.compat import getattr\n\n{base}"),
+        format!("from pkg.compat import *\n\n{base}"),
+        format!("{base}\n\ngetattr = None\n"),
+        format!("def install():\n    global getattr\n    getattr = None\n\n{base}"),
+        base.replace(
+            "def parse(self, text):",
+            "def parse(self, text, getattr=None):",
+        ),
+    ] {
+        assert_unrelated(&dispatched_finding(&source)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_class_that_answers_lookups_itself_then_no_dispatch_edge() -> Result<(), String> {
+    let base = dispatch_source(CALLED_DISPATCH);
+    let own = format!("{base}\n    def __getattribute__(self, name):\n        return str\n");
+    let inherited = format!(
+        "class Base:\n    def __getattribute__(self, name):\n        return str\n\n\n{}",
+        base.replace("class Parser:", "class Parser(Base):")
+    );
+    for source in [own, inherited] {
+        assert_unrelated(&dispatched_finding(&source)?);
+    }
+    // `__getattr__` runs only for a name the lookup does not find.
+    let missing = format!("{base}\n    def __getattr__(self, name):\n        return str\n");
+    assert_related_through(&dispatched_finding(&missing)?, "Parser.parse");
+    Ok(())
+}
+
+#[test]
+fn given_dispatch_when_a_subclass_overrides_or_another_class_holds_the_method_then_unrelated()
+-> Result<(), String> {
+    let base = dispatch_source(CALLED_DISPATCH);
+    let overridden = format!(
+        "{base}\n\nclass Loud(Parser):\n    def _led_dot(self, value):\n        return value + 'L'\n"
+    );
+    assert_unrelated(&dispatched_finding(&overridden)?);
+
+    let elsewhere = "class Parser:
+    def parse(self, text):
+        return getattr(self, '_led_%s' % text)(text)
+
+
+class Printer:
+    def _led_dot(self, value):
+        return value + 'l'
+";
+    assert_unrelated(&dispatched_finding(elsewhere)?);
+    Ok(())
+}
+
+#[test]
+fn given_dispatch_when_the_name_is_the_bare_prefix_or_mangled_or_unreached_then_unrelated()
+-> Result<(), String> {
+    let bare = dispatch_source(CALLED_DISPATCH).replace("def _led_dot(", "def _led_(");
+    assert_unrelated(&dispatched_finding(&bare)?);
+
+    let mangled = dispatch_source("        return getattr(self, '__led_%s' % text)(text)\n")
+        .replace("def _led_dot(", "def __led_dot(");
+    assert_unrelated(&dispatched_finding(&mangled)?);
+
+    // The test calls `parse`; nothing it calls reaches `orphan`, the only
+    // dispatcher.
+    let unreached = "class Parser:
+    def parse(self, text):
+        return text
+
+    def orphan(self, text):
+        return getattr(self, '_led_%s' % text)(text)
+
+    def _led_dot(self, value):
+        return value + 'l'
+";
+    assert_unrelated(&dispatched_finding(unreached)?);
+    Ok(())
+}
+
+#[test]
+fn given_bound_method_default_of_a_called_dispatch_when_it_changes_then_related()
+-> Result<(), String> {
+    let called = "class Parser:
+    def parse(self, text):
+        nud = getattr(self, '_nud_%s' % text, self._error)
+        return nud(text)
+
+    def _error(self, value):
+        return value + 'e'
+";
+    let finding = finding_at(called, CALLS_PARSE, "return value + 'e'")?;
+    assert_related_through(&finding, "Parser.parse");
+
+    let shadowed = format!("def getattr(obj, name, default):\n    return str\n\n\n{called}");
+    let finding = finding_at(&shadowed, CALLS_PARSE, "return value + 'e'")?;
+    assert_unrelated(&finding);
+
+    let uncalled = called.replace("return nud(text)", "return nud");
+    let finding = finding_at(&uncalled, CALLS_PARSE, "return value + 'e'")?;
+    assert_unrelated(&finding);
+    Ok(())
+}
+
+#[test]
+fn given_private_method_behind_a_dispatched_handler_when_it_changes_then_related()
+-> Result<(), String> {
+    let source = "class Parser:
+    def parse(self, text):
+        return getattr(self, '_led_%s' % text)(text)
+
+    def _led_dot(self, value):
+        return self._finish(value)
+
+    def _finish(self, value):
+        return value + 'f'
+";
+    let finding = finding_at(source, CALLS_PARSE, "return value + 'f'")?;
+
+    assert_related_through(&finding, "Parser.parse");
     Ok(())
 }

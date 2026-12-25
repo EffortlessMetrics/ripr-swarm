@@ -9,8 +9,11 @@
 //!
 //! Fail-closed:
 //! - an edge is a `self.` / `cls.` call or bound-method alias the extractor
-//!   records in `same_class_callees` (no `getattr`, `super()`, nested function
-//!   or lambda edges);
+//!   records in `same_class_callees`, or a called name dispatch
+//!   `getattr(self, "_led_%s" % kind)` whose literal prefix and suffix the
+//!   method's name fits (`same_class_dispatch`, #18358; none where a
+//!   `__getattribute__` in the owner's file may answer the lookup); no
+//!   `super()`, nested function or lambda edges;
 //! - the owner's name is defined once in its class body, and no other class in
 //!   the owner's file defines a method of that name: a subclass override would
 //!   take the `self.` call when the test's receiver is a subclass instance;
@@ -107,6 +110,11 @@ pub(super) fn same_class_method_callers<'o>(
                 && defined_once_in_class(&other.name)
         })
         .collect();
+    // A `__getattribute__` of the class or a base may hand back anything for a
+    // built name.
+    let dispatch_read = !owners
+        .iter()
+        .any(|other| other.file == owner.file && other.name == "__getattribute__");
     let mut callers: Vec<&'o PythonOwner> = Vec::new();
     let mut frontier: Vec<&str> = vec![owner.name.as_str()];
     for _ in 0..MAX_SAME_CLASS_CALL_DEPTH {
@@ -115,10 +123,15 @@ pub(super) fn same_class_method_callers<'o>(
             .copied()
             .filter(|method| {
                 !callers.iter().any(|seen| std::ptr::eq(*seen, *method))
-                    && method
+                    && (method
                         .same_class_callees
                         .iter()
                         .any(|callee| frontier.contains(&callee.as_str()))
+                        || dispatch_read
+                            && method
+                                .same_class_dispatch
+                                .iter()
+                                .any(|pattern| frontier.iter().any(|name| pattern.matches(name))))
             })
             .collect();
         if hop.is_empty() {

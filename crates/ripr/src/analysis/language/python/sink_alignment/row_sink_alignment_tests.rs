@@ -29,6 +29,7 @@ fn row_align_owner(name: &str) -> PythonOwner {
         rival_definition_modules: Vec::new(),
         module_constants: Vec::new(),
         same_class_callees: Vec::new(),
+        same_class_dispatch: Vec::new(),
         module_callees: Vec::new(),
         opaque_callees: Vec::new(),
         opaque_decorator: None,

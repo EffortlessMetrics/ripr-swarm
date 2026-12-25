@@ -19,6 +19,8 @@ Linked issues:
   raise the same-class caller relation depth from five to eight `self.` hops.
 - [#17437](https://github.com/EffortlessMetrics/ripr-swarm/issues/17437) —
   a closure returned by its factory reads `no_static_path` with "add a test".
+- [#18358](https://github.com/EffortlessMetrics/ripr-swarm/issues/18358) —
+  relate methods reached through a same-class `getattr` name dispatch.
 
 Linked PRs:
 
@@ -89,8 +91,9 @@ After the Python classifier returns `ExposureClass::NoStaticPath` with empty
    the body, the witness names the smallest entry name. pytest never runs
    `setUp` on a plain class, so it constructs nothing there.
 
-Nested functions, lambdas, `@staticmethod` bodies, `getattr`, `super()`, and
-non-receiver attributes are not edges. A same-named class imported from another
+Nested functions, lambdas, `@staticmethod` bodies, `super()`, and
+non-receiver attributes are not edges. A `getattr` name dispatch is an edge only
+for the slice 2 relation below, not for this limitation. A same-named class imported from another
 module does not fire. A cross-module function façade that never constructs the
 owner class does not fire.
 
@@ -205,8 +208,9 @@ relates through that dunder (#13776, example 7):
    `self.` call dispatches to).
 2. A caller is a method of the same file and class whose `same_class_callees`
    path reaches the owner within eight hops (the edges of the trigger
-   condition: `self.` / `cls.` calls and bound-method aliases; no `getattr`,
-   `super()`, nested function, lambda or `@staticmethod` edges).
+   condition: `self.` / `cls.` calls and bound-method aliases, plus the name
+   dispatch of "Name dispatch" below; no `super()`, nested function, lambda or
+   `@staticmethod` edges).
    `__init_subclass__` and `__del__` are never callers; `__init__` is. A
    method name defined more than once in the class body is no hop (the last
    definition binds it, and the extractor does not tell which one that is),
@@ -265,6 +269,38 @@ relates through that dunder (#13776, example 7):
    `xfail`, an unresolved `pytest.param` id) names the first such test in it.
    A later credit-ranked sort (module-value, module-constant or bool credit)
    may reorder the rows again.
+
+#### Name dispatch (#18358)
+
+A method that looks a method up by a built name and calls it
+(`led = getattr(self, "_token_led_%s" % kind)` then `led(left)`) is an edge to
+every method of its class that the name can spell. All of these hold:
+
+- the call is `getattr(<receiver>, <name>)` or
+  `getattr(<receiver>, <name>, <default>)` on the method's own receiver (or a
+  local bound to its class);
+- `<name>` is `"pre%ssuf" % x`, `"pre" + x`, `f"pre{x}suf"` (no conversion or
+  format spec) or `"pre{}suf".format(x)`, with exactly one slot, a non-empty
+  literal prefix, and at least three ASCII letters or digits in prefix and
+  suffix together;
+- the result is called, directly or through a local of the method body; a
+  lookup that only tests for the method, returns it or passes it on is no edge;
+- `getattr` is the builtin: the module does not bind or assign the name and
+  writes no namespace dynamically (`setattr`, `globals`, `patch` and the rest
+  of the module-binding reading), and the method has no parameter or local of
+  that name;
+- no `__getattribute__` is defined in the owner's file.
+
+A method name fits when it starts with the prefix, ends with the suffix, is
+longer than both together and does not start with `__` (Python mangles those).
+A bound-method default (`self._error_nud_token`) of such a call is an edge too.
+The other guards of this relation are unchanged, so a subclass override in the
+file, a test that replaces the method and a test that does not call an entry
+method on the class still relate nothing. Which values the slot takes at run
+time is not read: a fitting method that no input selects is still related,
+which is why the reading stays weak. A name built in a local first
+(`name = "visit_" + kind`), a dispatch table and a lookup inside a nested
+function or lambda are not read.
 
 Known limits: the edge list over-approximates (a recorded `self.` call under a
 dead branch or after a `return` still counts); the class reference is read
@@ -364,8 +400,10 @@ read as written below.
    the test related as `helper_owner_call` through `Parser.parse`, no oracle
    (#18332). A helper `__init__` reaches relates a test that constructs the
    class through `Parser.__init__`. A same-file subclass overriding the helper,
-   a same-named class from another module, a `getattr` dispatch, a call only
-   inside a nested function, and a nine-hop chain relate nothing.
+   a same-named class from another module, a call only inside a nested
+   function, and a nine-hop chain relate nothing. A called
+   `getattr(self, "_parse_" + kind)` dispatch in `parse` relates the test to a
+   change in `_parse_int`; `getattr(self, kind)` relates nothing (#18358).
 
 ## Test Mapping
 
@@ -415,5 +453,6 @@ read as written below.
 ## Follow-up Boundary
 
 Slice 2 (#18332) relates method-to-method tests as `helper_owner_call`.
-`getattr` name dispatch (`getattr(self, "_token_led_" + kind)`) and functions
+A `getattr` whose name has no literal part, a name built in a local before the
+lookup, a base-class visitor whose handlers live in a subclass, and functions
 passed as values (#18171) remain unrelated.
