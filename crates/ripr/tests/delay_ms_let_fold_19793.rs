@@ -221,3 +221,56 @@ fn the_const_spelling_of_the_two_line_change_is_not_exposed_at_zero() -> Result<
     assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
     Ok(())
 }
+
+const AFTER_LET_AND_TAIL: &str = "pub fn delay_ms(n: u64) -> u64 {
+    let a = n * 3;
+    1 + a * 1
+}
+";
+
+const PATCH_LET_AND_TAIL: &str = "diff --git a/src/lib.rs b/src/lib.rs
+index 0000000..1111111 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,4 +1,4 @@
+ pub fn delay_ms(n: u64) -> u64 {
+-    let a = n * 2;
+-    a + 1
++    let a = n * 3;
++    1 + a * 1
+ }
+";
+
+fn test_pinning_two_as(value: u64) -> String {
+    format!(
+        "use delay_let::delay_ms;\n\n#[test]\nfn pins_two() {{\n    assert_eq!(delay_ms(2), {value});\n}}\n"
+    )
+}
+
+#[test]
+fn a_test_that_passes_before_a_two_line_change_keeps_its_credit() -> Result<(), String> {
+    // The old owner gives 5 and the new one 7. Swapping one line back gives
+    // 7 too, which no version ever returned for this change.
+    let findings = check_with_patch(
+        AFTER_LET_AND_TAIL,
+        PATCH_LET_AND_TAIL,
+        &test_pinning_two_as(5),
+        3,
+    )?;
+    let finding = return_tail(&findings)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_test_that_fails_before_and_after_a_two_line_change_has_no_credit() -> Result<(), String> {
+    let findings = check_with_patch(
+        AFTER_LET_AND_TAIL,
+        PATCH_LET_AND_TAIL,
+        &test_pinning_two_as(9),
+        3,
+    )?;
+    let finding = return_tail(&findings)?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}

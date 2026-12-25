@@ -693,6 +693,10 @@ fn classify_with_owner(
         .zip(owner_fn)
         .filter(|_| context.owner_sole_change.is_none())
         .and_then(|(changed, owner)| owner_old_body(changed, owner, probe.location.line));
+    context.owner_whole_old_body = changed_file
+        .zip(owner_fn)
+        .filter(|_| context.owner_sole_change.is_none())
+        .map(|(changed, owner)| owner_old_body(changed, owner, owner.end_line));
     context.owner_suffix_unchanged = changed_file.zip(owner_fn).is_some_and(|(changed, owner)| {
         let after = |at: usize| at > probe.location.line && at <= owner.end_line + 1;
         !changed

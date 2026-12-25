@@ -566,6 +566,7 @@ impl ClassifiedProbeEvidence {
                             owner,
                             context.probe.before.as_deref(),
                             context.probe.after.as_deref(),
+                            context.baseline_owner(),
                             context.index,
                         ) || !contradicted_assertion_reading_is_established(
                             test,
