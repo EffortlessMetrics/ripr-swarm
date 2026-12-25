@@ -1,0 +1,67 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/rust_cfg_twin_effect_default_twin_exposed/input
+
+Summary: 2 changed behavior(s) checked: 2 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 2 of 2 finding(s) unsuppressed (2 base-side evidence, not candidate edit targets)
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 1 changed line(s), 1 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+
+Shared evidence and guidance
+  E1 [findings 1, 2]: reach yes: Related tests appear to reach push_twice: pushes_the_value_twice
+  E2 [findings 1, 2]: infection yes: Reachable tests can plausibly activate this changed behavior
+  E3 [findings 1, 2]: propagation yes: Complete propagation witness reaches state write: values.push(x)
+  E4 [findings 1, 2]: observation yes: A related test observes a value or effect near the changed behavior
+  E5 [findings 1, 2]: discriminator yes: Strong oracle found: exact value or pattern assertion
+  E6 [findings 1, 2]: local flow reaches state write: values.push(x) (line 4)
+  E7 [findings 1, 2]: related test tests/push_twice.rs:4 pushes_the_value_twice uses strong exact value oracle: assert_eq!(values, vec![4, 4]);
+  E8 [findings 1, 2]: source function argument value x = 4 at line 6
+  E9 [findings 1, 2]: source assertion argument value 4 at line 7
+
+Finding 1: INFO ./src/lib.rs:4
+  id: probe:src_lib.rs:call_deletion:8b517213
+Changed
+  before: values.push(x);
+  expr:   values.push(x);
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 4)
+Change type
+  a line that makes a call changed
+  family: call_deletion
+  delta:  effect (changes a side effect)
+  owner:  src/lib.rs::push_twice#1
+  gap id (for scripts): gap:rust:src/lib.rs:push_twice#1:call_deletion:call_deletion:values.push_x
+Static exposure
+  exposed (info, confidence 1.00)
+Evidence
+  shared evidence: E1, E2, E3, E4, E5, E6, E7, E8, E9
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/rust_cfg_twin_effect_default_twin_exposed/input --diff <cwd>/fixtures/rust_cfg_twin_effect_default_twin_exposed/diff.patch --mode fast probe:src_lib.rs:call_deletion:8b517213
+  ripr context --root <cwd>/fixtures/rust_cfg_twin_effect_default_twin_exposed/input --diff <cwd>/fixtures/rust_cfg_twin_effect_default_twin_exposed/diff.patch --mode fast --at probe:src_lib.rs:call_deletion:8b517213
+
+Finding 2: INFO ./src/lib.rs:4
+  id: probe:src_lib.rs:side_effect:a6111068
+Changed
+  before: values.push(x);
+  expr:   values.push(x);
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 4)
+Change type
+  a side effect changed
+  family: side_effect
+  delta:  effect (changes a side effect)
+  owner:  src/lib.rs::push_twice#1
+  gap id (for scripts): gap:rust:src/lib.rs:push_twice#1:side_effect:side_effect:values.push_x
+Static exposure
+  exposed (info, confidence 1.00)
+Evidence
+  shared evidence: E1, E2, E3, E4, E5, E6, E7, E8, E9
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/rust_cfg_twin_effect_default_twin_exposed/input --diff <cwd>/fixtures/rust_cfg_twin_effect_default_twin_exposed/diff.patch --mode fast probe:src_lib.rs:side_effect:a6111068
+  ripr context --root <cwd>/fixtures/rust_cfg_twin_effect_default_twin_exposed/input --diff <cwd>/fixtures/rust_cfg_twin_effect_default_twin_exposed/diff.patch --mode fast --at probe:src_lib.rs:side_effect:a6111068
