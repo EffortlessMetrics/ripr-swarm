@@ -273,6 +273,7 @@ pub(in crate::analysis) struct RelatedTestCandidateIndex {
     /// Tests the diff adds or changes (#8387). Ranking only; see
     /// [`super::DiffTouchedTests`].
     diff_touched: super::DiffTouchedTests,
+    moved_expectations: super::MovedExpectations,
     /// Changed single-line constants with their old and new declarations
     /// (RIPR-SPEC-0048), for the value-flow check.
     changed_consts: super::ChangedConsts,
@@ -453,6 +454,19 @@ impl RelatedTestCandidateIndex {
     ) -> Self {
         self.diff_touched = diff_touched;
         self
+    }
+
+    /// Record the production declarations the diff changes (#20854).
+    pub(in crate::analysis) fn with_moved_expectations(
+        mut self,
+        moved: super::MovedExpectations,
+    ) -> Self {
+        self.moved_expectations = moved;
+        self
+    }
+
+    pub(in crate::analysis) fn moved_expectations(&self) -> &super::MovedExpectations {
+        &self.moved_expectations
     }
 
     pub(in crate::analysis) fn diff_touched(&self) -> &super::DiffTouchedTests {

@@ -2403,6 +2403,14 @@ impl ClassifiedProbeEvidence {
                         })
                 },
                 expected_reaches_owner: &expected_reaches_owner,
+                expected_side_moves: &|test, assertion| {
+                    context
+                        .moved_expectations
+                        .zip(context.owner_fn)
+                        .is_some_and(|(moved, owner)| {
+                            moved.expected_side_moves(context.index, test, &assertion.text, owner)
+                        })
+                },
                 expected_operand_value: &|test, operand| {
                     context.owner_fn.and_then(|owner| {
                         expected_operand_value(context.index, test, operand, owner)

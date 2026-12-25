@@ -15580,7 +15580,7 @@ fn check_rust_source_role_authority() -> Result<(), String> {
     /// authority may be consumed only by this inventoried set; new consumers
     /// extend the inventory here with a reason so role consumers stay
     /// reviewable.
-    const IS_TEST_FILE_CONSUMERS: [&str; 16] = [
+    const IS_TEST_FILE_CONSUMERS: [&str; 18] = [
         "crates/ripr/src/analysis/classify/owner_shape.rs",
         "crates/ripr/src/analysis/test_grip_evidence.rs",
         "crates/ripr/src/analysis/test_grip_evidence/related_tests/context.rs",
@@ -15596,6 +15596,12 @@ fn check_rust_source_role_authority() -> Result<(), String> {
         // the public-API path limit. Moved here from `language/rust/mod.rs`
         // so `ripr check` and seam reach (#5411) share one mapping.
         "crates/ripr/src/analysis/classify/transitive_reach.rs",
+        // #20854: an expected value moves only when the diff changes a
+        // production declaration, and a test file of its own may shadow that
+        // declaration's name. The layout authority stays `is_test_file`; the
+        // modules decide no role of their own.
+        "crates/ripr/src/analysis/classify/reveal/moved_expectation.rs",
+        "crates/ripr/src/analysis/diff/moved_declarations.rs",
         // #5577: a gated trait's syntax in a test-file helper counts for any
         // type, like a test's; in production code only for types it names.
         "crates/ripr/src/analysis/test_grip_evidence/reach_limit.rs",

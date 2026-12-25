@@ -421,6 +421,21 @@ calls the owner and differs from the owner side at most in owner-call
 arguments, order or grouping). A same-named local, a field, a struct literal or
 a value built by another receiver keeps its credit.
 
+Given an expected value the same diff changes, the assertion is capped the
+same way (#20854): both sides may have moved together, so it can hold before
+and after. The expected side is followed from its names through a test `let`,
+a `use .. as` in the test file, a constant's initializer and a called
+function's body, up to four steps, to a production `const`, `static`, `fn`,
+`type`, re-export, macro, associated item or trait implementation whose text
+differs between the old and the new file. A declaration only one side has is
+not a change of that name, and a file under `tests/` or a `#[cfg(test)]`
+module is not production. A literal, an unchanged item and the test's own
+constant keep the credit. When neither side names the owner, a side that moves
+may be the caller that observes it, so the cap also needs the other side to
+move or to read a value the test holds. Limits: a method call on the expected side is not
+followed, items are matched by name and type rather than by module, and a
+re-exported type that keeps its own name does not count as changed.
+
 The scalar self-computed cap maps Strong and Medium to Weak and preserves
 Weak, Smoke, None and Unknown exactly. An independent assertion keeps its
 original strength. The exact-variant contract and its bounded proof are in

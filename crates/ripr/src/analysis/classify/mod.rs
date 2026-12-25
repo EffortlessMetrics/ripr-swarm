@@ -324,11 +324,11 @@ pub(in crate::analysis) use reveal::{
     NO_ASSERTION_DISCRIMINATE_SUMMARY, NO_OBSERVING_ASSERTION_SUMMARY, oracle_crediting_relations,
 };
 pub(in crate::analysis) use reveal::{
-    NO_REACHABLE_TEST_DISCRIMINATE_SUMMARY, NO_REACHABLE_TEST_OBSERVE_SUMMARY,
+    MovedExpectations, RecordFieldLine, ReturnOracleAdmission, contains_as_whole_word,
+    owner_returns_record, predicate_initialized_field,
 };
 pub(in crate::analysis) use reveal::{
-    RecordFieldLine, ReturnOracleAdmission, contains_as_whole_word, owner_returns_record,
-    predicate_initialized_field,
+    NO_REACHABLE_TEST_DISCRIMINATE_SUMMARY, NO_REACHABLE_TEST_OBSERVE_SUMMARY,
 };
 pub(in crate::analysis) use reveal::{
     assertion_shares_only_constant_names, file_imports_foreign_callee_name_in_test_file,

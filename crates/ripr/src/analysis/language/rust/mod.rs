@@ -3680,6 +3680,13 @@ impl RustAdapter {
             index.tests().iter(),
         );
         let transitive_reach = classify::TransitiveReachIndex::new(&index);
+        // #20854: what else the diff changes may be what a test expects.
+        let moved_expectations = classify::MovedExpectations::new(
+            crate::analysis::diff::MovedDeclarations::read(&analyzable_changed_files, |file| {
+                rust_index::find_file_facts(&index, file)
+                    .map(|facts| facts.data().source.to_string())
+            }),
+        );
         // #9278: the scope's shared full-selection index and the lookups
         // derived from it, built once for every finding that searches it.
         let shared_reach_index: std::sync::OnceLock<std::sync::Arc<RustIndex>> =
@@ -4060,6 +4067,7 @@ impl RustAdapter {
                 .with_analysis_root(&options.root)
                 .with_withheld_macro_bindings(std::mem::take(&mut withheld_macro_bindings))
                 .with_diff_touched(diff_touched.clone())
+                .with_moved_expectations(moved_expectations.clone())
                 .with_changed_consts(classify::ChangedConsts::from_changed_files(
                     &analyzable_changed_files,
                 ))
