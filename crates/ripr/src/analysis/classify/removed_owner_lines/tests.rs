@@ -73,7 +73,10 @@ fn an_old_tail_is_written_on_one_line() {
     for (lines, expected) in [
         (&["n * 2 // twice", "    + 12"][..], Some("n * 2 + 12")),
         // A branch can return the new tail's value at a tested input.
-        (&["if n == 4 {", "    12", "} else {", "    n * 2", "}"], None),
+        (
+            &["if n == 4 {", "    12", "} else {", "    n * 2", "}"],
+            None,
+        ),
         (&["(n * 2)", "    .max(12)"], Some("(n * 2).max(12)")),
         // One line cannot hold a string that spans lines.
         (&["\"a", "b\""], None),
