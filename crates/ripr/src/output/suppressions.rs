@@ -656,7 +656,8 @@ fn validate_optional_date(
         Some((value, line)) => {
             if !is_iso_date(&value) {
                 violations.push(format!(
-                    "{SUPPRESSIONS_PATH}:{line} `{field}` `{value}` is not in YYYY-MM-DD format"
+                    "{SUPPRESSIONS_PATH}:{line} `{field}` `{value}` {}",
+                    iso_date_problem(&value)
                 ));
                 None
             } else {
@@ -693,21 +694,79 @@ fn is_absolute_path(value: &str) -> bool {
     bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic()
 }
 
-/// True iff `value` is exactly `YYYY-MM-DD` with valid component ranges.
-pub fn is_iso_date(value: &str) -> bool {
+/// The year, month and day of a value shaped exactly `YYYY-MM-DD`, with no
+/// range check.
+fn iso_date_parts(value: &str) -> Option<(u32, u32, u32)> {
     let bytes = value.as_bytes();
     if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
-        return false;
+        return None;
     }
-    if !bytes[..4].iter().all(|b| b.is_ascii_digit())
-        || !bytes[5..7].iter().all(|b| b.is_ascii_digit())
-        || !bytes[8..10].iter().all(|b| b.is_ascii_digit())
-    {
-        return false;
+    let number = |digits: &[u8]| -> Option<u32> {
+        digits.iter().try_fold(0u32, |acc, byte| {
+            byte.is_ascii_digit()
+                .then(|| acc * 10 + u32::from(byte - b'0'))
+        })
+    };
+    Some((
+        number(&bytes[..4])?,
+        number(&bytes[5..7])?,
+        number(&bytes[8..10])?,
+    ))
+}
+
+/// Days in `month` (1 to 12) of `year` in the Gregorian calendar.
+fn days_in_month(year: u32, month: u32) -> u32 {
+    match month {
+        4 | 6 | 9 | 11 => 30,
+        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
+            29
+        }
+        2 => 28,
+        _ => 31,
     }
-    let m: u32 = (bytes[5] - b'0') as u32 * 10 + (bytes[6] - b'0') as u32;
-    let d: u32 = (bytes[8] - b'0') as u32 * 10 + (bytes[9] - b'0') as u32;
-    (1..=12).contains(&m) && (1..=31).contains(&d)
+}
+
+const MONTH_NAMES: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+/// True iff `value` is exactly `YYYY-MM-DD` and names a day the calendar has
+/// (#20604): `2027-02-30` is refused, where a day of 1 to 31 used to pass in
+/// any month.
+pub fn is_iso_date(value: &str) -> bool {
+    iso_date_parts(value).is_some_and(|(year, month, day)| {
+        (1..=12).contains(&month) && (1..=days_in_month(year, month)).contains(&day)
+    })
+}
+
+/// Why [`is_iso_date`] refuses `value`, as the tail of a message that has
+/// already named the field and the value: the wrong shape, or the right
+/// shape for a day its month does not have. The text is built from numbers
+/// and fixed month names only.
+pub(crate) fn iso_date_problem(value: &str) -> String {
+    match iso_date_parts(value) {
+        Some((year, month, day))
+            if (1..=12).contains(&month) && day <= 31 && day > days_in_month(year, month) =>
+        {
+            format!(
+                "is not a calendar date: {} {year:04} has {} days",
+                MONTH_NAMES[(month - 1) as usize],
+                days_in_month(year, month)
+            )
+        }
+        _ => "is not in YYYY-MM-DD format".to_string(),
+    }
 }
 
 /// Read a root-relative suppressions manifest that the checkout itself
