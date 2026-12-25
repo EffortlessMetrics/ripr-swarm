@@ -301,6 +301,14 @@ const PINS: &[Pin] = &[
         1,
     ),
     (
+        "ci.yml",
+        "taiki-e/install-action",
+        "v2.90.3",
+        "cfdb7ed4ccc7c7dce37759eae89dc5674b469b39",
+        Some("tool: nextest@0.9.149"),
+        1,
+    ),
+    (
         "rust-gates.yml",
         "taiki-e/install-action",
         "v2.91.3",
@@ -456,8 +464,8 @@ fn burn_down_pins_preserve_step_local_tool_selections() -> Result<(), String> {
         total += count;
     }
     assert_eq!(
-        total, 56,
-        "56 reviewed action steps retain their explicit selections"
+        total, 57,
+        "57 reviewed action steps retain their explicit selections"
     );
     Ok(())
 }

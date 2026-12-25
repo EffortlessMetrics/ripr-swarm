@@ -254,10 +254,17 @@ fn verify_guarded_rust_only_steps(source: &str) -> TestResult {
                 "cargo fetch --locked --manifest-path fixtures/owner_return_pin_fallible_literal/input/Cargo.toml",
             ),
         ),
+        ("name: Install nextest", None),
         (
             "name: Test --no-default-features --features lang-rust",
             Some(
-                "cargo test -p ripr --locked --no-default-features --features lang-rust --no-fail-fast",
+                "cargo nextest run -p ripr --locked --no-default-features --features lang-rust --no-fail-fast --profile ci",
+            ),
+        ),
+        (
+            "name: Doctest --no-default-features --features lang-rust",
+            Some(
+                "cargo test -p ripr --locked --no-default-features --features lang-rust --no-fail-fast --doc",
             ),
         ),
     ] {
@@ -273,7 +280,14 @@ fn verify_guarded_rust_only_steps(source: &str) -> TestResult {
             .map(str::trim)
             .filter(|line| line.starts_with("if:"))
             .collect::<Vec<_>>();
-        if guards != ["if: steps.surface.outputs.rust == 'true'"] {
+        // nextest runs no doctests, so the doctest step also reports after a
+        // test failure; `!cancelled()` widens nothing about the surface guard.
+        let guard = if header.starts_with("name: Doctest ") {
+            "if: ${{ !cancelled() && steps.surface.outputs.rust == 'true' }}"
+        } else {
+            "if: steps.surface.outputs.rust == 'true'"
+        };
+        if guards != [guard] {
             return Err(format!("Rust surface guard must belong to step: {header}").into());
         }
         if let Some(command) = command {
@@ -298,6 +312,7 @@ fn rust_step_contract_refuses_missing_guards_and_misplaced_commands() -> TestRes
         "uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1",
         "uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2",
         "name: Prepare locked owner-return fixture dependencies",
+        "name: Install nextest",
         "name: Test --no-default-features --features lang-rust",
     ] {
         let prefix =
@@ -323,7 +338,7 @@ fn rust_step_contract_refuses_missing_guards_and_misplaced_commands() -> TestRes
     }
     for command in [
         "cargo fetch --locked --manifest-path fixtures/owner_return_pin_fallible_literal/input/Cargo.toml",
-        "cargo test -p ripr --locked --no-default-features --features lang-rust --no-fail-fast",
+        "cargo nextest run -p ripr --locked --no-default-features --features lang-rust --no-fail-fast --profile ci",
     ] {
         let moved = source.replacen(
             &format!("        run: {command}"),
@@ -332,6 +347,17 @@ fn rust_step_contract_refuses_missing_guards_and_misplaced_commands() -> TestRes
         ) + &format!("\n      - name: Unrelated step\n        run: {command}\n");
         assert!(verify_guarded_rust_only_steps(&moved).is_err(), "{command}");
     }
+    // Losing the doctest step, or the guard that reports it after a test
+    // failure, is refused.
+    let doctest = "cargo test -p ripr --locked --no-default-features --features lang-rust --no-fail-fast --doc";
+    let dropped = source.replacen(&format!("        run: {doctest}"), "        run: true", 1);
+    assert!(verify_guarded_rust_only_steps(&dropped).is_err());
+    let narrowed = source.replacen(
+        "if: ${{ !cancelled() && steps.surface.outputs.rust == 'true' }}",
+        "if: steps.surface.outputs.rust == 'true'",
+        1,
+    );
+    assert!(verify_guarded_rust_only_steps(&narrowed).is_err());
     Ok(())
 }
 

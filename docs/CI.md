@@ -1604,15 +1604,24 @@ The legacy workflow's `Rust-only feature lane` job (#4252) runs the Rust-only
 feature set (#2400, #3128) on Linux:
 
 ```bash
-cargo test -p ripr --locked --no-default-features --features lang-rust --no-fail-fast
+cargo nextest run -p ripr --locked --no-default-features --features lang-rust --no-fail-fast --profile ci
+cargo test -p ripr --locked --no-default-features --features lang-rust --no-fail-fast --doc
 ```
+
+The doctest step runs even when a test failed, because nextest runs no
+doctests. The job's limit is 60 minutes (#20634): with one test binary at a
+time, run 51703902944 needed 11m49s to build, 5.6 minutes of library tests and
+about 27 minutes of integration targets, and the former 45-minute limit
+cancelled it before the doctests finished. Under nextest, run 51725777519 took
+30.5 minutes; the `ci` profile ends a hung test only after 20 minutes, so the
+limit leaves room for that named diagnostic.
 
 It runs on manual dispatch or a validated frozen-subject call selecting
 `run_rust_only`. It is not a required check. The required run lints the
 Rust-only library with warnings denied (#14263, see
 [Clippy policy](CLIPPY_POLICY.md#required-feature-coverage)); it does not
 run the Rust-only tests. The Windows advisory lane runs the
-same command on Windows. The retained PR diff selector is legacy handling,
+same feature set on Windows with `cargo test`. The retained PR diff selector is legacy handling,
 not an active subscription: callable selection comes from explicit admitted
 inputs, and manual dispatch runs the lane unconditionally.
 The CI workflow also has an explicit MSRV job that sets
