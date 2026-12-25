@@ -950,6 +950,225 @@ fn pass_terminal_generation_rejects_mid_pass_manifest_insert()
     Ok(())
 }
 
+/// A workspace whose package sits under a manifest-less directory, admitted
+/// into a pass once, so a test can change the tree and ask the publication
+/// recapture what it saw.
+#[cfg(unix)]
+struct AdmittedPass {
+    base: PathBuf,
+    root: PathBuf,
+    authority: WorkspaceRootAuthority,
+    pass: EvidencePassFilesystemCurrentness,
+}
+
+#[cfg(unix)]
+impl Drop for AdmittedPass {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.base);
+    }
+}
+
+#[cfg(unix)]
+impl AdmittedPass {
+    fn new(label: &str) -> Result<Self, Box<dyn std::error::Error>> {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "ripr-authority-pass-{label}-{}-{stamp}",
+            std::process::id()
+        ));
+        let root = base.join("root");
+        std::fs::create_dir_all(root.join("crates/pkg/src"))?;
+        std::fs::create_dir_all(root.join("crates/pkg/tests"))?;
+        std::fs::create_dir_all(root.join("target"))?;
+        std::fs::write(
+            root.join("crates/pkg/Cargo.toml"),
+            "[package]\nname = \"pkg\"\n",
+        )?;
+        let sources = [
+            (
+                PathBuf::from("crates/pkg/src/lib.rs"),
+                "pub fn source() -> i32 { 1 }\n",
+            ),
+            (
+                PathBuf::from("crates/pkg/tests/lib.rs"),
+                "#[test]\nfn source_test() { assert_eq!(1, 1); }\n",
+            ),
+        ];
+        for (path, source) in &sources {
+            std::fs::write(root.join(path), source)?;
+        }
+        let root = root.canonicalize()?;
+        let authority = WorkspaceRootAuthority::from_sources(
+            &root,
+            sources.iter().map(|(path, source)| (path, *source)),
+        );
+        let pass = EvidencePassFilesystemCurrentness::new();
+        assert!(authority.validates_target_digest_with_pass(
+            &sources[1].0,
+            &sources[0].0,
+            &source_digest(sources[1].1.as_bytes()),
+            Some(&pass),
+        ));
+        assert!(pass.terminal_generation_matches(&authority));
+        // ctime has nanosecond resolution but may advance per tick; wait one.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        Ok(Self {
+            base,
+            root,
+            authority,
+            pass,
+        })
+    }
+
+    fn still_current(&self) -> bool {
+        self.pass.terminal_generation_matches(&self.authority)
+    }
+}
+
+/// Overwrite `path` with other bytes of the same length and put its mtime back.
+#[cfg(unix)]
+fn rewrite_keeping_size_and_mtime(path: &Path, from: &str, to: &str) -> std::io::Result<()> {
+    let modified = std::fs::metadata(path)?.modified()?;
+    let text = std::fs::read_to_string(path)?.replace(from, to);
+    std::fs::write(path, text)?;
+    std::fs::File::options()
+        .write(true)
+        .open(path)?
+        .set_modified(modified)
+}
+
+/// An entry created or removed beside anything the pass read (a scratch file in
+/// the root, deleting `target/`) moves that directory's ctime and changes
+/// nothing the pass read.
+#[cfg(unix)]
+#[test]
+fn pass_terminal_generation_ignores_sibling_churn_inside_the_root()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = AdmittedPass::new("sibling-churn")?;
+    let root = &fixture.root;
+
+    std::fs::remove_dir(root.join("target"))?;
+    assert!(
+        fixture.still_current(),
+        "removed an unrelated root directory"
+    );
+    for directory in [
+        "",
+        "crates",
+        "crates/pkg",
+        "crates/pkg/src",
+        "crates/pkg/tests",
+    ] {
+        let scratch = root.join(directory).join("notes.tmp");
+        std::fs::write(&scratch, "x")?;
+        assert!(fixture.still_current(), "created a file in {directory:?}");
+        std::fs::remove_file(&scratch)?;
+        std::fs::create_dir(&scratch)?;
+        assert!(
+            fixture.still_current(),
+            "created a directory in {directory:?}"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn pass_terminal_generation_rejects_a_rewrite_in_place() -> Result<(), Box<dyn std::error::Error>> {
+    for (label, path, from, to) in [
+        ("source", "crates/pkg/src/lib.rs", "{ 1 }", "{ 2 }"),
+        ("manifest", "crates/pkg/Cargo.toml", "\"pkg\"", "\"gkp\""),
+    ] {
+        let fixture = AdmittedPass::new(&format!("rewrite-{label}"))?;
+        rewrite_keeping_size_and_mtime(&fixture.root.join(path), from, to)?;
+        assert!(!fixture.still_current(), "{label}");
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn pass_terminal_generation_rejects_a_rename_over() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = AdmittedPass::new("rename-over")?;
+    let source = fixture.root.join("crates/pkg/src/lib.rs");
+    let replacement = fixture.root.join("crates/pkg/src/lib.rs.new");
+    std::fs::copy(&source, &replacement)?;
+    std::fs::File::options()
+        .write(true)
+        .open(&replacement)?
+        .set_modified(std::fs::metadata(&source)?.modified()?)?;
+
+    std::fs::rename(&replacement, &source)?;
+
+    assert!(!fixture.still_current());
+    Ok(())
+}
+
+/// The change lands after indexing but before the pass first looks, so both
+/// captures see the new file and compare equal.
+#[cfg(unix)]
+#[test]
+fn pass_terminal_generation_rejects_a_change_made_before_the_first_admission()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = AdmittedPass::new("changed-before-admission")?;
+    let test = Path::new("crates/pkg/tests/lib.rs");
+    let source = Path::new("crates/pkg/src/lib.rs");
+    let indexed = std::fs::read_to_string(fixture.root.join(test))?;
+    std::fs::write(fixture.root.join(test), format!("{indexed}// edited\n"))?;
+    let pass = EvidencePassFilesystemCurrentness::new();
+
+    assert!(!fixture.authority.validates_target_digest_with_pass(
+        test,
+        source,
+        &source_digest(indexed.as_bytes()),
+        Some(&pass),
+    ));
+
+    assert!(!pass.terminal_generation_matches(&fixture.authority));
+    Ok(())
+}
+
+/// Every file and manifest keeps its own inode and ctime here; only the
+/// directory holding them is another one.
+#[cfg(unix)]
+#[test]
+fn pass_terminal_generation_rejects_a_swapped_parent_directory()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = AdmittedPass::new("swapped-parent")?;
+    let crates = fixture.root.join("crates");
+    let away = fixture.base.join("away");
+
+    std::fs::rename(&crates, &away)?;
+    std::fs::create_dir(&crates)?;
+    std::fs::rename(away.join("pkg"), crates.join("pkg"))?;
+
+    assert!(!fixture.still_current());
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn pass_terminal_generation_rejects_a_parent_replaced_by_a_symlink()
+-> Result<(), Box<dyn std::error::Error>> {
+    for (label, inside_root) in [("outside", false), ("inside", true)] {
+        let fixture = AdmittedPass::new(&format!("symlinked-parent-{label}"))?;
+        let source_directory = fixture.root.join("crates/pkg/src");
+        let away = if inside_root {
+            fixture.root.join("moved-src")
+        } else {
+            fixture.base.join("moved-src")
+        };
+
+        std::fs::rename(&source_directory, &away)?;
+        std::os::unix::fs::symlink(&away, &source_directory)?;
+
+        assert!(!fixture.still_current(), "{label}");
+    }
+    Ok(())
+}
+
 #[test]
 fn source_change_invalidates_cached_currentness() -> Result<(), Box<dyn std::error::Error>> {
     struct FixtureCleanup(PathBuf);

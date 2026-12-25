@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -162,11 +163,23 @@ impl WorkspaceRootAuthority {
             Some(pass) => pass.fingerprint_for(self, path),
             None => filesystem_fingerprint(&self.root, path, observed, true),
         };
+        // A file indexed as admissible that no longer reads as indexed changed
+        // after the pass's input was read, possibly before this pass first
+        // captured it, so the recapture alone would compare equal.
+        let note_change = |valid: bool| {
+            if !valid
+                && authority.valid
+                && let Some(pass) = pass
+            {
+                pass.changed_since_index.store(true, Ordering::Release);
+            }
+            valid
+        };
         if let Ok(cache) = self.current_files.lock()
             && let Some((cached_fingerprint, valid)) = cache.get(path)
             && cached_fingerprint == &fingerprint
         {
-            return *valid;
+            return note_change(*valid);
         }
         let valid = authority.valid
             && self.root.join(path).canonicalize().is_ok_and(|full| {
@@ -193,7 +206,7 @@ impl WorkspaceRootAuthority {
         if let Ok(mut cache) = self.current_files.lock() {
             cache.insert(path.to_path_buf(), (fingerprint, valid));
         }
-        valid
+        note_change(valid)
     }
 }
 
@@ -203,6 +216,7 @@ impl WorkspaceRootAuthority {
 pub(crate) struct EvidencePassFilesystemCurrentness {
     observed: Mutex<ObservedEntries>,
     initial_fingerprints: Mutex<BTreeMap<PathBuf, String>>,
+    changed_since_index: AtomicBool,
 }
 
 impl EvidencePassFilesystemCurrentness {
@@ -210,6 +224,7 @@ impl EvidencePassFilesystemCurrentness {
         Self {
             observed: Mutex::new(ObservedEntries::default()),
             initial_fingerprints: Mutex::new(BTreeMap::new()),
+            changed_since_index: AtomicBool::new(false),
         }
     }
 
@@ -247,6 +262,9 @@ impl EvidencePassFilesystemCurrentness {
     }
 
     pub(crate) fn terminal_generation_matches(&self, authority: &WorkspaceRootAuthority) -> bool {
+        if self.changed_since_index.load(Ordering::Acquire) {
+            return false;
+        }
         let Ok(initial) = self.initial_fingerprints.lock() else {
             return false;
         };
@@ -274,7 +292,9 @@ impl EvidencePassFilesystemCurrentness {
 
 /// Filesystem observations shared by the fingerprints of one admission. A
 /// directory's entry and its `Cargo.toml` are read once per admission instead
-/// of once per file; a later admission observes them afresh. A directory
+/// of once per file; a later admission observes them afresh. One value serves
+/// one kind of capture (see `ancestor_entries` on [`filesystem_fingerprint`]),
+/// since the two record directories differently. A directory
 /// swapped between the test's and the seam's fingerprint goes unseen by this
 /// admission, as one swapped just after it always did, and the next admission
 /// sees it.
@@ -295,6 +315,20 @@ struct ObservedEntries {
 /// editor temp files), which spuriously failed the terminal recapture and
 /// withdrew repair targets. The resolved path still joins the fingerprint, so a
 /// retargeted or renamed ancestor still changes it.
+///
+/// The pass-scoped capture also records no directory ctime inside the root.
+/// Its two captures are compared, and a difference withdraws the pass's
+/// evidence, but a directory's ctime moves whenever any entry is created or
+/// removed in it (a scratch file in the root, deleting `target/`), which
+/// changes nothing the pass read. It records which directory is there (device,
+/// inode, symlink-ness and link target) beside each read file's own entry and
+/// each `Cargo.toml`'s own entry. A file rewritten in place or replaced, a
+/// directory swapped for another or for a symlink, and a manifest added,
+/// removed or replaced still differ. A directory renamed away and back before
+/// the recapture does not: it is the same directory holding the same files.
+///
+/// An admission capture (`ancestor_entries`) keeps directory ctimes: it only
+/// keys the validity cache, where a difference re-reads and re-hashes.
 fn filesystem_fingerprint(
     root: &Path,
     relative: &Path,
@@ -304,7 +338,7 @@ fn filesystem_fingerprint(
     let mut fingerprint = String::new();
     let source = root.join(relative);
     append_metadata_fingerprint(&mut fingerprint, &source);
-    let mut plain = append_entry_fingerprint(&mut fingerprint, &source);
+    let mut plain = append_entry_fingerprint(&mut fingerprint, &source, true);
     let mut directories = String::new();
     let mut cursor = source.parent().map(Path::to_path_buf);
     while let Some(directory) = cursor {
@@ -313,8 +347,14 @@ fn filesystem_fingerprint(
             .entry(directory.clone())
             .or_insert_with(|| {
                 let mut step = String::new();
-                let step_plain = append_entry_fingerprint(&mut step, &directory);
-                append_metadata_fingerprint(&mut step, &directory.join("Cargo.toml"));
+                let step_plain = append_entry_fingerprint(&mut step, &directory, ancestor_entries);
+                let manifest = directory.join("Cargo.toml");
+                append_metadata_fingerprint(&mut step, &manifest);
+                // Without the directory's ctime, only the manifest's own ctime
+                // tells a same-size, same-mtime rewrite or a reused inode apart.
+                if !ancestor_entries {
+                    append_entry_fingerprint(&mut step, &manifest, true);
+                }
                 (step, step_plain)
             });
         directories.push_str(step);
@@ -371,7 +411,7 @@ fn resolves_to_itself<'a>(
         let mut ancestors = String::new();
         let mut ancestors_plain = true;
         for ancestor in root.ancestors().skip(1) {
-            ancestors_plain &= append_entry_fingerprint(&mut ancestors, ancestor);
+            ancestors_plain &= append_entry_fingerprint(&mut ancestors, ancestor, true);
         }
         (ancestors, ancestors_plain)
     });
@@ -416,7 +456,9 @@ fn append_metadata_fingerprint(output: &mut String, path: &Path) {
 }
 
 /// The directory entry itself, not what it points at: whether it is a symlink,
-/// where a symlink points, and on Unix its device, inode and ctime. `metadata`
+/// where a symlink points, and on Unix its device and inode, plus its ctime
+/// when `with_ctime` is set (see [`filesystem_fingerprint`] for when a
+/// directory's ctime must be left out). `metadata`
 /// follows links, so swapping a file or directory for a symlink to same-sized
 /// bytes written within one mtime tick left the followed fingerprint unchanged
 /// and the cache kept admitting a target that now resolves outside the root
@@ -435,7 +477,7 @@ fn append_metadata_fingerprint(output: &mut String, path: &Path) {
 /// stabilizes.
 ///
 /// Returns whether the entry exists and is not a symlink.
-fn append_entry_fingerprint(output: &mut String, path: &Path) -> bool {
+fn append_entry_fingerprint(output: &mut String, path: &Path, with_ctime: bool) -> bool {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) => {
             let is_symlink = metadata.file_type().is_symlink();
@@ -449,14 +491,13 @@ fn append_entry_fingerprint(output: &mut String, path: &Path) -> bool {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::MetadataExt;
-                output.push_str(&format!(
-                    ":{}:{}:{}.{}",
-                    metadata.dev(),
-                    metadata.ino(),
-                    metadata.ctime(),
-                    metadata.ctime_nsec()
-                ));
+                output.push_str(&format!(":{}:{}", metadata.dev(), metadata.ino()));
+                if with_ctime {
+                    output.push_str(&format!(":{}.{}", metadata.ctime(), metadata.ctime_nsec()));
+                }
             }
+            #[cfg(not(unix))]
+            let _ = with_ctime;
             output.push(';');
             !is_symlink
         }

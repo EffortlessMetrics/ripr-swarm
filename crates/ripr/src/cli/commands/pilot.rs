@@ -532,6 +532,9 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
     // #15278: a changed spot the inventory reads as gripped may still hold a
     // gap `ripr check` reports for the changed lines. Check runs only when
     // such a spot exists, inside what is left of pilot's deadline.
+    // The summary reads `status: complete`, so seams withdrawn by a mid-run
+    // change must not reach it as "no detected grip gaps".
+    analysis::refuse_withdrawn_evidence(&classified, "pilot")?;
     let check_reads_open = crate::app::task_first::count_gripped_seams_check_reads_open(
         &classified,
         |entry| current_change.touches(entry),

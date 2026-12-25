@@ -419,6 +419,25 @@ impl ClassifiedSeamsReport {
     }
 }
 
+/// Refuse a consumer whose document has no incomplete state to put a
+/// withdrawal in: seams withdrawn because a read file changed all classify
+/// opaque, which would read as a finished run with nothing to act on.
+pub(crate) fn refuse_withdrawn_evidence(
+    classified: &[ClassifiedSeam],
+    consumer: &str,
+) -> Result<(), String> {
+    if classified
+        .iter()
+        .any(|seam| test_grip_evidence::is_currentness_withdrawn(&seam.evidence))
+    {
+        return Err(format!(
+            "{consumer} refused: {}",
+            test_grip_evidence::FILESYSTEM_CURRENTNESS_WITHDRAWN
+        ));
+    }
+    Ok(())
+}
+
 /// The one refusal text for a consumer that cannot render the pass-wide
 /// `producer_failure` limitation; the full and the scoped inventory share it.
 fn refuse_failed_evidence(
@@ -931,13 +950,14 @@ fn inventory_classified_seams_report_collect(
     // next stable run recomputes instead of replaying this run's timing.
     #[cfg(test)]
     between_passes::run_before_store(root);
-    let store_status = if !evidence_limitations.is_empty() {
-        "skipped_evidence_incomplete".to_owned()
-    } else if classified
+    let withdrawn = classified
         .iter()
-        .any(|seam| test_grip_evidence::is_currentness_withdrawn(&seam.evidence))
-        || !state.corpus_still_reads_as_hashed(pre_read_fingerprint.as_deref())?
-    {
+        .any(|seam| test_grip_evidence::is_currentness_withdrawn(&seam.evidence));
+    let store_status = if withdrawn {
+        "skipped_corpus_changed".to_owned()
+    } else if !evidence_limitations.is_empty() {
+        "skipped_evidence_incomplete".to_owned()
+    } else if !state.corpus_still_reads_as_hashed(pre_read_fingerprint.as_deref())? {
         "skipped_corpus_changed".to_owned()
     } else {
         match cache.store_classified_seams_with_limit_and_fallback(

@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Creating or deleting an unrelated entry in the workspace while ripr ran (a scratch file, deleting `target/`) no longer withdraws all seam evidence and reports a clean "0 actionable" repo badge or pilot result. When a file the run read does change mid-run, the repo badge, exposure summary, seam packets and pilot now refuse, and repo-exposure JSON, Markdown and SARIF report `limited_seam_evidence` instead of a complete result (#20747).

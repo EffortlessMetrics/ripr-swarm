@@ -181,3 +181,62 @@ fn given_config_edit_during_walk_then_portable_identity_describes_the_hashed_tre
     }
     Ok(())
 }
+
+/// A read file that really changed mid-pass withdraws every seam, so the pass
+/// must say the inventory is incomplete. Without the limitation the badge and
+/// pilot read the all-opaque seams as a finished run with nothing to act on.
+#[test]
+fn given_edit_during_pass_then_withdrawal_is_a_pass_limitation() -> Result<(), String> {
+    use crate::analysis_outcome::AnalysisLimitationKind;
+
+    let guard = fixture("withdrawn-limitation")?;
+    let root = guard.0.clone();
+    let files = [
+        PathBuf::from("src/foo.rs"),
+        PathBuf::from("src/lib.rs"),
+        PathBuf::from("tests/foo_test.rs"),
+    ];
+    let index = rust_index::build_index(&root, &files)?;
+    let seams = inventory_seams_from_index(&files[..1], &index);
+    let pass = test_grip_evidence::EvidencePass::new(&index);
+    let mut evidence = pass.evidence_for(&seams);
+    if seams.is_empty() || pass.tracked_path_count() == 0 {
+        return Err("the pass must admit at least one test target".into());
+    }
+    // Control: nothing changed, so nothing is withdrawn or reported.
+    if !pass.finalize_filesystem_currentness() || !pass.limitations()?.is_empty() {
+        return Err("an unchanged tree must not report a limitation".into());
+    }
+
+    write_file(&root.join("tests/foo_test.rs"), STRONG_TEST)?;
+    if pass.finalize_filesystem_currentness() {
+        return Err("the edited test file must fail the recapture".into());
+    }
+    test_grip_evidence::EvidencePass::withdraw_target_bearing_evidence(&mut evidence);
+
+    let limitations = pass.limitations()?;
+    let [limitation] = limitations.as_slice() else {
+        return Err(format!("expected one limitation, got {limitations:?}"));
+    };
+    if limitation.kind != AnalysisLimitationKind::ProducerFailure
+        || limitation.bounded_detail.as_deref()
+            != Some(test_grip_evidence::FILESYSTEM_CURRENTNESS_WITHDRAWN)
+    {
+        return Err(format!(
+            "the limitation must name the withdrawal: {limitation:?}"
+        ));
+    }
+    let classified = classify_seams_retaining(
+        &seams,
+        &evidence,
+        crate::analysis::witness::repo_adapter_input(true),
+    );
+    let refusal = refuse_withdrawn_evidence(&classified, "pilot");
+    if !refusal
+        .as_ref()
+        .is_err_and(|error| error.starts_with("pilot refused: Evidence withdrawn"))
+    {
+        return Err(format!("withdrawn seams must be refused: {refusal:?}"));
+    }
+    Ok(())
+}

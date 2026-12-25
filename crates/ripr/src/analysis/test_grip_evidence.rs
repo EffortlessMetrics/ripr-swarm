@@ -640,6 +640,9 @@ pub(crate) struct EvidencePass<'index> {
     /// pass-wide (the memos are shared), so this is the scope of the pass's
     /// stand-ins, not the file whose input caused the panic.
     incomplete_scope: std::sync::Mutex<IncompleteScope>,
+    /// Set when the publication recapture found a read file changed, so the
+    /// pass reports the withdrawal as a limitation.
+    currentness_withdrawn: std::sync::atomic::AtomicBool,
     /// Evidence records this pass has handed out. Review windows compare it
     /// with what their consumer has observed, so the live-payload trace
     /// counts records the producer issued rather than the caller's own
@@ -699,6 +702,7 @@ impl<'index> EvidencePass<'index> {
             pass_filesystem,
             warm_failed: std::sync::atomic::AtomicBool::new(false),
             incomplete_scope: std::sync::Mutex::new(IncompleteScope::default()),
+            currentness_withdrawn: std::sync::atomic::AtomicBool::new(false),
             issued_evidence: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             inject_warm_panic: std::sync::atomic::AtomicU8::new(
@@ -730,13 +734,37 @@ impl<'index> EvidencePass<'index> {
     pub(crate) fn limitations(
         &self,
     ) -> Result<Vec<crate::analysis_outcome::AnalysisLimitation>, String> {
-        self.pass_failure()
-            .map(|limitation| limitation.into_iter().collect())
-            .map_err(|error| {
-                format!(
-                    "seam evidence pass failure could not be described as a limitation: {error}"
-                )
-            })
+        let describe = |error| {
+            format!("seam evidence pass failure could not be described as a limitation: {error}")
+        };
+        let failure = self.pass_failure().map_err(describe)?;
+        let withdrawal = self.currentness_withdrawal().map_err(describe)?;
+        Ok(failure.into_iter().chain(withdrawal).collect())
+    }
+
+    /// The pass-wide limitation for a pass whose evidence was withdrawn at
+    /// publication, or `None`. Without it a consumer reads the all-opaque
+    /// seams as a finished inventory with nothing to act on.
+    fn currentness_withdrawal(
+        &self,
+    ) -> Result<Option<crate::analysis_outcome::AnalysisLimitation>, String> {
+        use crate::analysis_outcome::{
+            AnalysisLimitation, AnalysisLimitationKind, AnalysisRecovery, AnalysisRecoveryKind,
+            AnalysisStage,
+        };
+        if !self.currentness_withdrawn.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let limitation = AnalysisLimitation::new(
+            AnalysisLimitationKind::ProducerFailure,
+            AnalysisStage::AnalysisPipeline,
+            AnalysisRecovery::new(
+                AnalysisRecoveryKind::Retry,
+                "Re-run ripr once the files it reads stop changing.",
+            )?,
+        )
+        .with_detail(FILESYSTEM_CURRENTNESS_WITHDRAWN)?;
+        Ok(Some(limitation))
     }
 
     /// The single pass-wide `producer_failure` limitation for a pass whose
@@ -950,6 +978,7 @@ impl<'index> EvidencePass<'index> {
                 terminal_started.elapsed(),
             );
         } else {
+            self.currentness_withdrawn.store(true, Ordering::Release);
             trace_latency_phase(
                 "evidence_filesystem_currentness",
                 "stale_generation",
