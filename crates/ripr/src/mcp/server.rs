@@ -1107,8 +1107,8 @@ fn wrong_type_message(name: &str, expected: &str, value: &Value) -> String {
 /// exists and never echoes a host path.
 ///
 /// On Windows the root is the canonical analysis root, which is the verbatim
-/// form `\\?\C:\repo`, while a client sends `C:\repo\src\lib.rs`,
-/// `C:/repo/src/lib.rs` or the lower-case drive a VS Code URI carries. A
+/// (`\\?\`-prefixed) form, while a client sends the plain drive spelling with
+/// either separator, or the lower-case drive a VS Code URI carries. A
 /// component-wise `strip_prefix` rejects all three, so the Windows rule
 /// strips the root as text through the shared verbatim- and case-tolerant
 /// owner, and a relative filter has `\` unified to the `/` item paths use
