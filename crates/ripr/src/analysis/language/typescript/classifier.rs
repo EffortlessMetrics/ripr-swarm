@@ -12887,9 +12887,14 @@ fn classify_resolved_owner_once(
     // The rules above judge the tests that call the owner. A test of one of
     // its callers can notice the edit all the same (`g` returns `f(n) + 1`),
     // and that reach reads unknown, as it does when it is the only one.
+    // A constant has readers, not callers: the test that pins its new value
+    // keeps the remedy that names it.
+    let is_constant = matches!(owner.owner_kind, OwnerKind::ModuleFunction)
+        && super::probe_shape::module_scalar_constant_literal(line_text).is_some();
     let tested_caller_unknown = static_limit.is_none()
         && matches!(verdict.class, ExposureClass::WeaklyExposed)
         && (ladder_exposed || returned_expression_unexercised || literal_already_expected)
+        && !is_constant
         && (!context.tested_callers.is_empty() || context.cross_module_fan_in_limited);
     if tested_caller_unknown {
         verdict.class = ExposureClass::StaticUnknown;

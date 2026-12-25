@@ -493,3 +493,37 @@ fn an_expected_literal_steps_back_for_a_tested_caller() -> Result<(), String> {
         "",
     )
 }
+
+/// A greeting's text, and the function that uses it.
+const GREETING: Edit = Edit {
+    source: r#"export const GREETING = @@;
+export function greet(name: string): string {
+  return `${GREETING}, ${name}`;
+}
+"#,
+    old: "'hello'",
+    new: "'hi'",
+};
+
+/// A constant has readers and no callers: a test that already expects its new
+/// value keeps the gap and the remedy that names the value. The function that
+/// returns a literal, in the test above, reads unknown.
+#[test]
+fn a_pinned_constant_keeps_its_gap_beside_a_tested_reader() -> Result<(), String> {
+    assert_reads(
+        &[(
+            "a constant and a tested reader",
+            &GREETING,
+            r#"import { expect, it } from "vitest";
+import { GREETING, greet } from "./m";
+it("reads", () => {
+  expect(GREETING).toBe("hi");
+  expect(greet("bob")).toContain("bob");
+});
+"#,
+            &[],
+        )],
+        "weakly_exposed",
+        "pin the previous value",
+    )
+}
