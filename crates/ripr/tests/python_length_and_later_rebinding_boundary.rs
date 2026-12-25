@@ -277,6 +277,75 @@ fn a_length_the_owner_can_change_is_not_placed() -> Result<(), String> {
     Ok(())
 }
 
+/// Without an unread row beside them, these inputs are readable list displays
+/// the reader cannot place against the condition's own computation (#20275).
+#[test]
+fn a_readable_list_beside_a_computed_operand_is_not_a_judged_input() -> Result<(), String> {
+    for (name, setup, after, before, argument, result) in [
+        (
+            "a list the owner shortens first",
+            &["xs.pop()"][..],
+            NEW,
+            OLD,
+            FIVE,
+            "small",
+        ),
+        (
+            "a filtered copy",
+            &["ys = [x for x in xs if x > 1]"][..],
+            "if len(ys) >= 5:",
+            "if len(ys) > 5:",
+            FIVE,
+            "small",
+        ),
+        (
+            "an earlier arm over an item",
+            &["if xs[0] == 1:", "    return \"big\""][..],
+            NEW,
+            OLD,
+            FIVE,
+            "big",
+        ),
+        (
+            "a sum",
+            &[][..],
+            "if sum(xs) >= 5:",
+            "if sum(xs) > 5:",
+            "[1, 1]",
+            "small",
+        ),
+        (
+            "a first item",
+            &[][..],
+            "if xs[0] >= 5:",
+            "if xs[0] > 5:",
+            "[1]",
+            "small",
+        ),
+    ] {
+        let found = edited(setup, before, after, &asserts(&[(argument, result)]))?;
+        assert_eq!(class(&found), "weakly_exposed", "{name}: {found}");
+        assert!(
+            missing(&found).contains("compares a computed operand"),
+            "{name}: {found}"
+        );
+        assert_eq!(
+            found["activation"]["missing_discriminators"]
+                .as_array()
+                .map(Vec::len),
+            Some(0),
+            "no input is named for {name}: {found}"
+        );
+    }
+    // The controls: a length the reader places keeps both of its answers.
+    let on = edited(&[], OLD, NEW, &asserts(&[(FIVE, "big")]))?;
+    assert_eq!(class(&on), "exposed", "{on}");
+    let off = edited(&[], OLD, NEW, &asserts(&[(SIX, "big")]))?;
+    assert_eq!(class(&off), "weakly_exposed", "{off}");
+    assert!(!missing(&off).contains("computed operand"), "{off}");
+    Ok(())
+}
+
 #[test]
 fn a_call_that_may_leave_before_the_condition_is_no_witness() -> Result<(), String> {
     for (name, setup) in [
