@@ -1112,7 +1112,18 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
                 Some(self_type) => receiver_call(actual, self_type, &owner.name, constructors)
                     .map(|(receiver, arguments)| (Some(receiver), arguments)),
                 None => owner_call_arguments(actual, &owner.name)
-                    .or_else(|| wrapped_owner_call_arguments(actual, &owner.name))
+                    .or_else(|| {
+                        // #20262: a wrapper may reorder or remap the parts of
+                        // a literal result (`rev(owner(..))[0]`), so a part
+                        // read off the wrapper's value is not the same part
+                        // of the owner's literal. Only an unprojected operand
+                        // keeps the wrapper reading there: equal whole values
+                        // stay equal through the wrapper.
+                        if composite.is_some() && !held.projection.is_empty() {
+                            return None;
+                        }
+                        wrapped_owner_call_arguments(actual, &owner.name)
+                    })
                     .or_else(|| qualified_owner_call_arguments(actual, &owner.name))
                     .map(|arguments| (None, arguments)),
             };

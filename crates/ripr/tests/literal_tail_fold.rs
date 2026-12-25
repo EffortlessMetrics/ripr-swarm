@@ -47,7 +47,8 @@ impl Drop for TempRepo {
 
 const ROW: &str = "#[derive(Debug, PartialEq)]\npub struct Row { pub total: i32, pub id: i32 }\n\
 #[derive(Debug, PartialEq)]\npub enum E { Debit { total: i32 }, Credit { total: i32 } }\n\
-#[derive(Debug, PartialEq)]\npub struct W { pub e: E }\n";
+#[derive(Debug, PartialEq)]\npub struct W { pub e: E }\n\
+pub fn rev(t: [Row; 2]) -> [Row; 2] { let [x, y] = t; [y, x] }\n";
 
 #[derive(Clone, Copy)]
 struct Owner<'a> {
@@ -155,6 +156,10 @@ fn a_test_that_tells_the_returned_literals_apart_stays_exposed() -> Result<(), S
             OPTION,
             "assert_eq!(f(11, 22), Some(Row { total: 33, id: 7 }));",
         ),
+        // A wrapper may move the parts, so a part read off its value is not
+        // that part of the owner's literal.
+        (ARRAY, "assert_eq!(rev(f(11, 22))[0].total, 33);"),
+        (ARRAY, "let v = rev(f(11, 22)); assert_eq!(v[0].total, 33);"),
         // An inline format capture reads the whole binding.
         (
             ARRAY,

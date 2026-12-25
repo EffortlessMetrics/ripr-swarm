@@ -5722,7 +5722,12 @@ way. All of these keep the previous reading:
   the literal);
 - a binding read in part is named anywhere but its `let` and the asserted
   operands, including an inline format capture (`{v}`, `{v:?}`) in any string
-  of the test.
+  of the test;
+- a field or index is read off a call that wraps the owner call
+  (`rev(f(11, 22))[0].total`): the wrapper may move the parts, so the part
+  read is not known to be that part of the owner's literal. An unprojected
+  wrapped call keeps the wrapper reading, since equal whole values stay equal
+  through it.
 
 #### A two-factor product pinned only at a zero factor (#19699)
 
