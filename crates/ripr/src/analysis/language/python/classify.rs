@@ -1993,8 +1993,8 @@ fn classify_change_for_owner_inner<'a>(
     // (`Missing`) or passed test-side inputs the reader cannot see
     // (`UnreadInput`: a `*args` row, a test local, a parametrize row naming a
     // value). `Unresolved` (no recognized owner call, or an operand the owner
-    // rebinds while every call was read) keeps the oracle verdict with its
-    // named limitation.
+    // rebinds while every call was read, none of them a table row passed as
+    // `f(*args)`, #20516) keeps the oracle verdict with its named limitation.
     let boundary_gap: Option<PredicateBoundaryGap> = line_boundary.as_ref().and_then(|evidence| {
         matches!(
             evidence.activation,
