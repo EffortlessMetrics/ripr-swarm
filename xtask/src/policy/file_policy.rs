@@ -654,22 +654,6 @@ fn partition_resolved_in_source(
     (to_list, resolved)
 }
 
-const LIB_TEST_AREAS_ENV: &str = "RIPR_LIB_TEST_AREAS";
-
-/// A partial lib-test build (#17707) would list only some areas' tests, so a
-/// caller's selection is cleared for the covered_by builds. An unset variable
-/// stays unset: `ripr`'s build script watches it, and Cargo reads unset and
-/// empty as different values. Clearing it anyway rebuilt `ripr` and relinked
-/// `xtask` on every switch between these builds and the caller's own, and on
-/// Windows that relink cannot replace the running test executable (#12668).
-fn full_lib_test_build_env(
-    caller: Option<&std::ffi::OsStr>,
-) -> Option<(&'static str, &'static str)> {
-    caller
-        .is_some_and(|value| !value.is_empty())
-        .then_some((LIB_TEST_AREAS_ENV, ""))
-}
-
 fn validate_test_covered_by_recorded(
     path: &str,
     commands: &[FilePolicyTestCommand],
@@ -682,10 +666,10 @@ fn validate_test_covered_by_recorded(
         Some(_) => crate::cargo_job_cap::local_precommit_envs(),
         None => &[],
     };
+    // A partial lib-test build (#17707) would list only some areas' tests;
+    // an empty value is the ordinary build, whatever the caller exported.
     let mut envs = cap.to_vec();
-    envs.extend(full_lib_test_build_env(
-        std::env::var_os(LIB_TEST_AREAS_ENV).as_deref(),
-    ));
+    envs.push(("RIPR_LIB_TEST_AREAS", ""));
     let envs = envs.as_slice();
     validate_test_covered_by_resolved_with(
         path,
@@ -2188,17 +2172,6 @@ mod tests {
             .is_empty(),
             "selectors without -p cannot be merged"
         );
-    }
-
-    #[test]
-    fn covered_by_builds_clear_only_a_selected_lib_test_area() {
-        let env =
-            |caller: Option<&str>| super::full_lib_test_build_env(caller.map(std::ffi::OsStr::new));
-        assert_eq!(env(Some("lsp")), Some(("RIPR_LIB_TEST_AREAS", "")));
-        // The child inherits both of these as they are, so its `ripr` build
-        // has the caller's fingerprint.
-        assert_eq!(env(None), None);
-        assert_eq!(env(Some("")), None);
     }
 
     #[test]
