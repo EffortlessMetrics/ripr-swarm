@@ -1672,7 +1672,9 @@ fn add_language_runtime_probes<F>(
     for (language, tool, hint) in language_runtime_probes_for(root, detected, enabled) {
         let probe_started = std::time::Instant::now();
         let (status, evidence) = if language == "python" && tool == "pytest" {
-            python_pytest_runtime_probe(root, &mut probe)
+            let (status, evidence) = python_pytest_runtime_probe(root, &mut probe);
+            let evidence = with_python_src_layout_note(root, status, evidence);
+            (status, evidence)
         } else if tool == NODE_MODULES_PROBE {
             node_modules_runtime_probe(root)
         } else {
@@ -1701,6 +1703,48 @@ fn add_language_runtime_probes<F>(
             println!("{}", language_runtime_probe_display_line(probe));
         }
     }
+}
+
+/// #17341: on a `src/`-layout project whose package nothing static makes
+/// importable, the printed pytest command fails at import until the project
+/// is installed into the verify interpreter. A passing pytest line names that
+/// step; a failing one already names an install and stays one message.
+fn with_python_src_layout_note(
+    root: &Path,
+    status: output::doctor::DoctorStatus,
+    evidence: String,
+) -> String {
+    #[cfg(feature = "lang-python")]
+    if status == output::doctor::DoctorStatus::Pass
+        && analysis::python_src_layout_needs_install(root)
+    {
+        // Paste from the caller's directory even with `--root` elsewhere.
+        let at_root = root.as_os_str().is_empty() || root == Path::new(".");
+        let quoted = |path: &Path| crate::agent::loop_commands::shell_arg(&path.to_string_lossy());
+        let project = if at_root {
+            ".".to_string()
+        } else {
+            quoted(root)
+        };
+        let venv = analysis::python_env::project_venv_python(root).map(|venv| {
+            if at_root {
+                venv.to_string()
+            } else {
+                quoted(&root.join(venv))
+            }
+        });
+        let install = match (venv, root.join("uv.lock").exists()) {
+            (Some(venv), true) => format!("uv pip install --python {venv} -e {project}"),
+            (Some(venv), false) => format!("{venv} -m pip install -e {project}"),
+            (None, _) => format!("python -m pip install -e {project}"),
+        };
+        return format!(
+            "{evidence}; src layout: install the project into that interpreter before running the printed verify command (`{install}`)"
+        );
+    }
+    #[cfg(not(feature = "lang-python"))]
+    let _ = (root, status);
+    evidence
 }
 
 /// The pytest probe describes the interpreter the printed verify command
