@@ -381,6 +381,92 @@ fn another_packages_path_edge_and_unknown_macros_block_the_orphan_verdict() -> R
 }
 
 #[test]
+fn a_non_utf8_file_in_another_package_leaves_the_orphan_verdict() -> Result<(), String> {
+    // #20777: rustc refuses a source file that is not UTF-8, so `b`'s
+    // broken test declares nothing and cannot compile `a`'s `stray.rs`.
+    // Before the fix the escaping scan read it as unreadable and left every
+    // verdict in the workspace unknown.
+    let root = fixture(
+        "non-utf8-elsewhere",
+        &[
+            ("a/Cargo.toml", MANIFEST),
+            ("a/src/lib.rs", ""),
+            ("a/src/stray.rs", ""),
+            ("b/Cargo.toml", MANIFEST),
+            ("b/src/lib.rs", ""),
+            ("b/tests/t.rs", ""),
+        ],
+    )?;
+    let control = evidence_for(&root, &["a/src/stray.rs"]);
+    assert_eq!(
+        control.module_graph_orphans,
+        BTreeSet::from([PathBuf::from("a/src/stray.rs")]),
+        "fixture control: nothing compiles `a/src/stray.rs`"
+    );
+    std::fs::write(root.join("b/tests/t.rs"), b"\xFF\xFE#[path]")
+        .map_err(|error| error.to_string())?;
+    assert!(
+        matches!(
+            read_source(&root, &lexical(&normalize(&root.join("b/tests/t.rs")))),
+            SourceRead::NotUtf8
+        ),
+        "fixture control: `b/tests/t.rs` reads as not UTF-8"
+    );
+    let context = evidence_for(&root, &["a/src/stray.rs"]);
+    assert_eq!(
+        context.module_graph_orphans,
+        BTreeSet::from([PathBuf::from("a/src/stray.rs")]),
+        "a non-UTF-8 file elsewhere declares nothing"
+    );
+    std::fs::remove_dir_all(root).map_err(|error| error.to_string())
+}
+
+#[test]
+fn a_head_file_deleted_from_the_worktree_is_scanned_from_head() -> Result<(), String> {
+    // #20777: under a committed-source overlay, `b/src/lib.rs` exists at
+    // `HEAD` but was deleted from the working tree. The listing reads it
+    // from `HEAD` instead of refusing every orphan verdict, so its `HEAD`
+    // text decides: a plain lib leaves `a/src/stray.rs` an orphan, and a
+    // lib that mounts it through `#[path]` keeps it compiled.
+    let root = fixture(
+        "deleted-at-head",
+        &[
+            ("a/Cargo.toml", MANIFEST),
+            ("a/src/lib.rs", ""),
+            ("a/src/stray.rs", ""),
+            ("b/Cargo.toml", MANIFEST),
+        ],
+    )?;
+    let committed = |head_lib: &'static [u8]| {
+        let overlay = crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
+            &root,
+            [("b/src/lib.rs", Some(head_lib))],
+        );
+        assert_eq!(
+            overlay.committed_paths_missing_on_disk(),
+            vec!["b/src/lib.rs".to_owned()],
+            "fixture control: `b/src/lib.rs` exists only at `HEAD`"
+        );
+        crate::analysis::committed_source::with_overlay(Some(std::sync::Arc::new(overlay)), || {
+            evidence_for(&root, &["a/src/stray.rs"])
+        })
+    };
+    let plain = committed(b"pub fn f() {}\n");
+    assert_eq!(
+        plain.module_graph_orphans,
+        BTreeSet::from([PathBuf::from("a/src/stray.rs")]),
+        "the deleted `HEAD` lib declares nothing"
+    );
+    let mounting = committed(b"#[path = \"../../a/src/stray.rs\"]\nmod stray;\n");
+    assert!(
+        mounting.module_graph_orphans.is_empty(),
+        "the deleted `HEAD` lib compiles `a/src/stray.rs`: {:?}",
+        mounting.module_graph_orphans
+    );
+    std::fs::remove_dir_all(root).map_err(|error| error.to_string())
+}
+
+#[test]
 fn walk_proves_nothing_without_a_readable_production_root() -> Result<(), String> {
     // No `src/lib.rs`, `src/main.rs` or declared root: the tree is
     // unknown, so a loose `src/` file keeps the layout rule.
