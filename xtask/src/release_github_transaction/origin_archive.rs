@@ -22,7 +22,10 @@ pub(super) fn read(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
     read_with_limits(bytes, [ARCHIVE_BYTES, TOTAL_BYTES, MEMBER_BYTES, MEMBERS])
 }
 
-fn read_with_limits(bytes: &[u8], limits: [usize; 4]) -> Result<BTreeMap<String, Vec<u8>>, String> {
+pub(super) fn read_with_limits(
+    bytes: &[u8],
+    limits: [usize; 4],
+) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let [archive_limit, total_limit, member_limit, member_count] = limits;
     if bytes.len() > archive_limit {
         return Err("retained artifact exceeds the compressed byte bound".into());
@@ -126,20 +129,12 @@ fn read_with_limits(bytes: &[u8], limits: [usize; 4]) -> Result<BTreeMap<String,
             return Err("retained artifact has a short, oversized or duplicated member".into());
         }
     }
-    // zip 9.1.2's strict header check compares indexed entries. Requiring every
-    // byte before the central directory to belong to one indexed local entry
-    // also refuses an unlisted local entry, prefix, gap or overlapping entry.
-    ranges.sort_unstable();
-    let mut next = 0;
-    for (start, end) in ranges {
-        if start != next || end <= start {
-            return Err("retained artifact contains unlisted or overlapping local bytes".into());
-        }
-        next = end;
-    }
-    if next != central {
-        return Err("retained artifact contains unlisted local bytes before its inventory".into());
-    }
+    // The library's strict header check compares the indexed entries and, in
+    // the locked zip release, also refuses a local header the inventory does
+    // not list (zip 9.1.2 did not). Requiring every byte before the central
+    // directory to belong to one indexed local entry is kept as an independent
+    // refusal for an unlisted local entry, prefix, gap or overlapping entry.
+    refuse_unlisted_local_bytes(&mut ranges, central)?;
     for name in captured.keys() {
         let mut parent = name.as_str();
         while let Some((prefix, _)) = parent.rsplit_once('/') {
@@ -150,6 +145,27 @@ fn read_with_limits(bytes: &[u8], limits: [usize; 4]) -> Result<BTreeMap<String,
         }
     }
     Ok(captured)
+}
+
+// Every byte before the central directory must belong to exactly one indexed
+// local entry: no prefix, gap, overlap or unlisted trailing entry. The ranges
+// may arrive in inventory order.
+fn refuse_unlisted_local_bytes(
+    ranges: &mut [(usize, usize)],
+    central: usize,
+) -> Result<(), String> {
+    ranges.sort_unstable();
+    let mut next = 0;
+    for (start, end) in ranges.iter().copied() {
+        if start != next || end <= start {
+            return Err("retained artifact contains unlisted or overlapping local bytes".into());
+        }
+        next = end;
+    }
+    if next != central {
+        return Err("retained artifact contains unlisted local bytes before its inventory".into());
+    }
+    Ok(())
 }
 
 // The library normalizes ZIP64 local and central metadata before comparing

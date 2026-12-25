@@ -76,11 +76,15 @@ struct Catalog {
     commands: BTreeMap<String, CommandRow>,
 }
 
-fn ripr(args: &[&str]) -> Result<String, String> {
-    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+fn ripr_output(args: &[&str]) -> Result<std::process::Output, String> {
+    Command::new(env!("CARGO_BIN_EXE_ripr"))
         .args(args)
         .output()
-        .map_err(|error| format!("failed to run ripr {args:?}: {error}"))?;
+        .map_err(|error| format!("failed to run ripr {args:?}: {error}"))
+}
+
+fn ripr(args: &[&str]) -> Result<String, String> {
+    let output = ripr_output(args)?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let tail: String = stderr
@@ -510,8 +514,35 @@ fn usage_line_flags_are_in_the_catalog_inventory() -> Result<(), String> {
             continue;
         };
         let usage = after.split("\n\n").next().unwrap_or("");
-        checked += 1;
-        for token in usage.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')) {
+        // Bare gate dispatches evaluator flags to the explicit evaluator form.
+        let usage_path = if path == "gate" {
+            "gate evaluate"
+        } else {
+            path
+        };
+        let mut matches_row = false;
+        let mut saw_form = false;
+        let lines = usage.lines().map(str::trim).filter(|line| {
+            if let Some(invocation) = line.strip_prefix("ripr ") {
+                // A help body can show sibling commands and wrapped forms.
+                // Resolve the longest catalog path and retain its continuations.
+                let owner = catalog
+                    .commands
+                    .keys()
+                    .filter(|candidate| {
+                        invocation
+                            .strip_prefix(candidate.as_str())
+                            .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '|']))
+                    })
+                    .max_by_key(|candidate| candidate.len());
+                matches_row = owner.is_some_and(|owner| owner == usage_path);
+                saw_form |= matches_row;
+            }
+            matches_row
+        });
+        for token in
+            lines.flat_map(|line| line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-')))
+        {
             let Some((name, _)) = long_flag(token) else {
                 continue;
             };
@@ -522,6 +553,8 @@ fn usage_line_flags_are_in_the_catalog_inventory() -> Result<(), String> {
                 ));
             }
         }
+        assert!(saw_form, "no usage form for {path} in {usage}");
+        checked += 1;
     }
     assert!(problems.is_empty(), "{}", problems.join("\n"));
     assert!(
@@ -606,6 +639,42 @@ fn docs_name_the_command_the_before_phase_prints() -> Result<(), String> {
     assert!(
         repair_attempt.contains("`ripr continue --root <root> --attempt <repair-attempt-id>`"),
         "docs/REPAIR_ATTEMPT.md names the printed follow-up command"
+    );
+    Ok(())
+}
+
+#[test]
+fn other_editors_lsp_guide_matches_the_lsp_workspace_root_contract() -> Result<(), String> {
+    let guide =
+        std::fs::read_to_string(Path::new(REPO_ROOT).join("docs/interop/other-editors-lsp.md"))
+            .map_err(|error| format!("cannot read docs/interop/other-editors-lsp.md: {error}"))?;
+    for expected in [
+        "single `initialize.workspaceFolders` entry",
+        "`rootUri` when the client sends no folders",
+    ] {
+        assert!(
+            guide.contains(expected),
+            "other-editors LSP guide lost the workspace-root mechanism `{expected}`"
+        );
+    }
+    assert!(
+        !guide.contains("pass `--root <path>`"),
+        "other-editors LSP guide again tells users to pass --root to ripr lsp"
+    );
+    assert!(
+        !ripr(&["lsp", "--help"])?.contains("--root"),
+        "ripr lsp help documents no --root flag"
+    );
+
+    let output = ripr_output(&["lsp", "--stdio", "--root", "/tmp"])?;
+    assert!(
+        !output.status.success(),
+        "ripr lsp unexpectedly accepted --root"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("unknown lsp argument \"--root\""),
+        "ripr lsp --root refusal lost its argument name: {stderr}"
     );
     Ok(())
 }

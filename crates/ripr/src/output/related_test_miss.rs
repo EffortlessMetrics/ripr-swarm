@@ -4,9 +4,9 @@
 //! single place that turns it into prose, so human, JSON, LSP and agent output
 //! say the same thing about the same test.
 
-use crate::domain::{
-    Finding, LanguageId, ProbeFamily, RelatedTest, RelatedTestMiss, RelationReason,
-};
+#[cfg(test)]
+use crate::domain::LanguageId;
+use crate::domain::{Finding, ProbeFamily, RelatedTest, RelatedTestMiss, RelationReason};
 
 /// Why a TypeScript or JavaScript assertion's observation stays unconfirmed.
 const SCRIPT_OBSERVATION_UNCONFIRMED: &str =
@@ -32,15 +32,7 @@ pub(crate) fn strongest_related_test(tests: &[RelatedTest]) -> Option<&RelatedTe
 
 /// The row the human `Related test` headline names for one finding.
 pub(crate) fn headline_related_test_for_finding(finding: &Finding) -> Option<&RelatedTest> {
-    if matches!(
-        finding.language,
-        Some(LanguageId::TypeScript | LanguageId::JavaScript)
-    ) {
-        return typescript_script_preview_related_test(finding);
-    }
-    // #14027: a Python finding prefers a same-strength row in a test file the
-    // diff changed over a later-sorting untouched file; otherwise first row.
-    crate::domain::python_headline_related_test(finding)
+    finding.headline_related_test()
 }
 
 /// Legacy entry point for table tests that only hold related-test rows.

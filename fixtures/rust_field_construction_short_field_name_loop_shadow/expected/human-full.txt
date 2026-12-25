@@ -38,7 +38,6 @@ Evidence
   - discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
   - local flow reaches constructed field: y: 1 (line 8)
   - related test src/lib.rs:16 shift_then_loop uses strong exact value oracle: assert_eq!(p.x, 3); misses: no assertion pins `y: 1`
-  - related test src/lib.rs:16 shift_then_loop uses strong exact value oracle: assert_eq!(p.y, 1); misses
   - source function argument value dx = 3 at line 17
   - source assertion argument value 3 at line 18
   - source assertion argument value 1 at line 20
@@ -79,7 +78,6 @@ Evidence
   - discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
   - local flow reaches returned value: Point { x: dx, y: 1 } (line 8)
   - related test src/lib.rs:16 shift_then_loop uses strong exact value oracle: assert_eq!(p.x, 3); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
-  - related test src/lib.rs:16 shift_then_loop uses strong exact value oracle: assert_eq!(p.y, 1); unconfirmed
   - source function argument value dx = 3 at line 17
   - source assertion argument value 3 at line 18
   - source assertion argument value 1 at line 20

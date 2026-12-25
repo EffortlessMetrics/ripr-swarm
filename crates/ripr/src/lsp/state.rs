@@ -1257,6 +1257,10 @@ pub(super) struct UnavailableAdapterCoverage {
     /// the generic-client notice read this instead of parsing the
     /// limitation's detail text.
     pub(super) languages: Vec<UnavailableLanguage>,
+    /// Nested Python package roots from a not-enabled Python advisory (#13761).
+    pub(super) nested_python_packages: Vec<String>,
+    /// Every changed path of that advisory, for package selection.
+    pub(super) nested_python_changed_paths: Vec<String>,
 }
 
 /// One language whose changed files were skipped because its adapter was
@@ -1274,6 +1278,8 @@ impl UnavailableAdapterCoverage {
         let mut named_paths = Vec::new();
         let mut incomplete_languages = Vec::new();
         let mut languages = Vec::new();
+        let mut nested_python_packages = Vec::new();
+        let mut nested_python_changed_paths = Vec::new();
         for advisory in advisories {
             if advisory.enabled {
                 continue;
@@ -1282,6 +1288,10 @@ impl UnavailableAdapterCoverage {
                 language: advisory.language.clone(),
                 file_count: advisory.file_count,
             });
+            if advisory.language == "python" && nested_python_packages.is_empty() {
+                nested_python_packages = advisory.nested_packages.clone();
+                nested_python_changed_paths = advisory.nested_python_disclosure_paths().to_vec();
+            }
             named_paths.extend(advisory.sample_paths.iter().cloned());
             if advisory.sample_paths.len() < advisory.file_count {
                 incomplete_languages.push(advisory.language.clone());
@@ -1291,7 +1301,30 @@ impl UnavailableAdapterCoverage {
             named_paths,
             incomplete_languages,
             languages,
+            nested_python_packages,
+            nested_python_changed_paths,
         }
+    }
+
+    pub(super) fn nested_python_disclosure(
+        &self,
+        root: &std::path::Path,
+    ) -> Option<crate::output::nested_python_preview::NestedPythonDisclosure> {
+        if self.nested_python_packages.is_empty() {
+            return None;
+        }
+        let file_count = self
+            .languages
+            .iter()
+            .find(|language| language.language == "python")
+            .map(|language| language.file_count)
+            .unwrap_or(self.nested_python_changed_paths.len());
+        Some(crate::output::nested_python_preview::disclosure_from_parts(
+            root,
+            &self.nested_python_packages,
+            &self.nested_python_changed_paths,
+            file_count,
+        ))
     }
 
     /// The routed language of an opened changed document that this coverage
@@ -1652,6 +1685,22 @@ impl AnalysisSnapshot {
             .find(|finding| finding.id == finding_id)
     }
 
+    /// The finding whose published canonical gap id is `gap_id`: the id a
+    /// finding diagnostic carries as `data.diagnostic_id` and
+    /// `data.canonical_gap_id` (#16984). Only an unambiguous match resolves;
+    /// two findings sharing the id resolve to neither, so the caller must
+    /// name one by `finding_id`.
+    pub(super) fn finding_by_canonical_gap_id(&self, gap_id: &str) -> Option<&Finding> {
+        let mut matches = self.findings.iter().filter(|finding| {
+            finding
+                .canonical_gap
+                .as_ref()
+                .is_some_and(|gap| gap.id == gap_id)
+        });
+        let finding = matches.next()?;
+        matches.next().is_none().then_some(finding)
+    }
+
     pub(super) fn finding_for_diagnostic(&self, diagnostic: &Diagnostic) -> Option<&Finding> {
         let finding_id = diagnostic
             .data
@@ -1805,6 +1854,40 @@ pub(super) struct DocumentQuarantine {
     /// True once the withdrawal has been disclosed to the client, so one
     /// quarantine episode emits at most one disclosure.
     pub(super) withdrawal_disclosed: bool,
+    // Retained across reason changes and replaced on exit/re-entry or reopen.
+    // A paused pull holds a clone, so allocation identity cannot be reused.
+    episode: Arc<()>,
+}
+
+impl DocumentQuarantine {
+    fn new(reason: DocumentStalenessReason) -> Self {
+        Self {
+            reason,
+            withdrawal_disclosed: false,
+            episode: Arc::new(()),
+        }
+    }
+}
+
+/// The stored URI may differ from the request's spelling. Keep it with the
+/// episode so disclosure can check one exact entry after rendering resumes.
+pub(super) struct PullQuarantine {
+    stored_uri: Uri,
+    pub(super) path: PathBuf,
+    pub(super) reason: DocumentStalenessReason,
+    episode: Arc<()>,
+}
+
+impl PullQuarantine {
+    pub(super) fn capture(state: &DocumentState) -> Option<Self> {
+        let quarantine = state.quarantine.as_ref()?;
+        Some(Self {
+            stored_uri: state.uri.clone(),
+            path: state.path.clone(),
+            reason: quarantine.reason,
+            episode: quarantine.episode.clone(),
+        })
+    }
 }
 
 /// Owner of the open-document store, per-document save digests and the last
@@ -1875,6 +1958,21 @@ impl QuarantineLedger {
             .ok()?
             .state_or_untracked(uri)
             .map(|state| state.path.clone())
+    }
+
+    /// A superseded pull must leave its successor's one-shot disclosure available.
+    pub(super) fn claim_pull_disclosure(&self, captured: &PullQuarantine) -> bool {
+        let Ok(mut store) = self.documents.lock() else {
+            return false;
+        };
+        let Some(mut state) = store.documents.get_mut(&captured.stored_uri) else {
+            return false;
+        };
+        let Some(live) = state.quarantine.as_mut() else {
+            return false;
+        };
+        Arc::ptr_eq(&live.episode, &captured.episode)
+            && !std::mem::replace(&mut live.withdrawal_disclosed, true)
     }
 
     /// Mark the withdrawal disclosed, returning `(path, reason)` only on the
@@ -2048,6 +2146,14 @@ impl DocumentState {
         }
     }
 
+    fn set_quarantine_reason(&mut self, reason: DocumentStalenessReason) {
+        if let Some(episode) = &mut self.quarantine {
+            episode.reason = reason;
+        } else {
+            self.quarantine = Some(DocumentQuarantine::new(reason));
+        }
+    }
+
     /// Recompute the quarantine state from the current buffer and the
     /// analyzed/saved content identities. A document is quarantined while
     /// its buffer digest differs from the analyzed saved digest. While the
@@ -2059,41 +2165,25 @@ impl DocumentState {
     /// fail-closed state that only a full replacement or client-provided
     /// save text may end.
     pub(super) fn refresh_quarantine(&mut self) -> QuarantineTransition {
+        let prior_reason = self.quarantine.as_ref().map(|q| q.reason);
+        let was_disclosed = self
+            .quarantine
+            .as_ref()
+            .is_some_and(|q| q.withdrawal_disclosed);
         if self.buffer_authority_unknown {
-            let was_quarantined = self.quarantine.is_some();
-            let was_disclosed = self
-                .quarantine
-                .as_ref()
-                .is_some_and(|quarantine| quarantine.withdrawal_disclosed);
-            self.quarantine = Some(DocumentQuarantine {
-                reason: self.authority_loss_reason(),
-                withdrawal_disclosed: was_disclosed,
-            });
-            return if was_quarantined {
+            self.set_quarantine_reason(self.authority_loss_reason());
+            return if prior_reason.is_some() {
                 QuarantineTransition::Unchanged
             } else {
                 QuarantineTransition::Entered
             };
         }
-        let mut next = self
-            .staleness_for_analyzed(self.analyzed_saved_digest.as_ref())
-            .map(|reason| DocumentQuarantine {
-                reason,
-                withdrawal_disclosed: false,
-            });
-        let was_disclosed = self
-            .quarantine
-            .as_ref()
-            .is_some_and(|quarantine| quarantine.withdrawal_disclosed);
-        // Staying quarantined is one episode even when the reason changes;
-        // keep the disclosed marker so the withdrawal is disclosed at most
-        // once per episode.
-        if let (Some(_), Some(next_quarantine)) = (&self.quarantine, &mut next) {
-            next_quarantine.withdrawal_disclosed = was_disclosed;
+        let reason = self.staleness_for_analyzed(self.analyzed_saved_digest.as_ref());
+        if let Some(reason) = reason {
+            self.set_quarantine_reason(reason);
+        } else {
+            self.quarantine = None;
         }
-        let prior_reason = self.quarantine.as_ref().map(|quarantine| quarantine.reason);
-        self.quarantine = next;
-        let reason = self.quarantine.as_ref().map(|quarantine| quarantine.reason);
         match (prior_reason, reason) {
             (None, Some(_)) => QuarantineTransition::Entered,
             (Some(_), None) => QuarantineTransition::Exited { was_disclosed },
@@ -2348,18 +2438,11 @@ fn invalidate_incremental_document_state(state: &mut DocumentState) -> Quarantin
         .quarantine
         .as_ref()
         .map(|quarantine| quarantine.reason);
-    let was_disclosed = state
-        .quarantine
-        .as_ref()
-        .is_some_and(|quarantine| quarantine.withdrawal_disclosed);
     // The retained buffer is no longer a synchronization authority (#1746):
     // later saves and refresh commits must not silently lift this quarantine
     // through the ordinary staleness recomputation.
     state.buffer_authority_unknown = true;
-    state.quarantine = Some(DocumentQuarantine {
-        reason: state.authority_loss_reason(),
-        withdrawal_disclosed: was_disclosed,
-    });
+    state.set_quarantine_reason(state.authority_loss_reason());
     if !was_quarantined {
         QuarantineTransition::Entered
     } else if prior_reason != Some(state.authority_loss_reason()) {
@@ -2765,6 +2848,45 @@ impl DocumentStore {
         state.quarantine.is_none()
     }
 
+    /// Adopt the persisted saved digest as the analyzed identity of a
+    /// just-opened non-Rust document whose buffer equals those saved bytes
+    /// (#18070). This is the basis `pending_analyzed_digests` records for an
+    /// open non-Rust document at refresh time; the caller has already checked
+    /// that a committed snapshot exists and no refresh is in flight. Returns
+    /// `false`, leaving the state untouched, for a Rust path, an unreadable
+    /// saved identity, an unknown buffer authority, a buffer that differs
+    /// from the saved bytes, or a file whose persisted bytes may postdate
+    /// `analysis_started` (created or rewritten on disk after the committed
+    /// analysis began, which that analysis may not have read).
+    pub(super) fn adopt_persisted_non_rust_identity(
+        &mut self,
+        uri: &Uri,
+        input_identity: Option<String>,
+        analysis_started: SystemTime,
+    ) -> bool {
+        let Some(mut state) = self.documents.get_mut(uri) else {
+            return false;
+        };
+        let Some(saved) = state.saved_digest.clone() else {
+            return false;
+        };
+        if state
+            .path
+            .extension()
+            .is_some_and(|extension| extension == "rs")
+            || state.buffer_authority_unknown
+            || state.buffer_digest() != saved
+            || !persisted_file_predates(&state.path, analysis_started)
+        {
+            return false;
+        }
+        state.analyzed_saved_digest = Some(saved);
+        state.saved_after_analysis = false;
+        state.analyzed_input_identity = input_identity;
+        state.refresh_quarantine();
+        state.quarantine.is_none()
+    }
+
     pub(super) fn change(
         &mut self,
         params: DidChangeTextDocumentParams,
@@ -3058,7 +3180,40 @@ impl DocumentStore {
         &self,
         uri: &Uri,
     ) -> Option<std::borrow::Cow<'_, DocumentState>> {
-        if let Some(state) = self.state_for_uri(uri) {
+        self.or_untracked(uri, self.state_for_uri(uri))
+    }
+
+    /// Exact matches need no index. On the first admitted alias miss, index
+    /// the open documents once, retaining the first BTreeMap entry just as
+    /// state_for_uri's ordered fallback does. The borrow pins this batch.
+    pub(super) fn batch_state_lookup<'a>(
+        &'a self,
+    ) -> impl FnMut(&Uri) -> Option<std::borrow::Cow<'a, DocumentState>> {
+        let mut aliases = None;
+        move |uri| {
+            let tracked = self.documents.get(uri).or_else(|| {
+                let key = super::uri::file_uri_lookup_key(uri)?;
+                let aliases = aliases.get_or_insert_with(|| {
+                    let mut index = BTreeMap::new();
+                    for (stored_uri, state) in &self.documents {
+                        if let Some(key) = super::uri::file_uri_lookup_key(stored_uri) {
+                            index.entry(key).or_insert(state);
+                        }
+                    }
+                    index
+                });
+                aliases.get(&key).copied()
+            });
+            self.or_untracked(uri, tracked)
+        }
+    }
+
+    fn or_untracked<'a>(
+        &self,
+        uri: &Uri,
+        tracked: Option<&'a DocumentState>,
+    ) -> Option<std::borrow::Cow<'a, DocumentState>> {
+        if let Some(state) = tracked {
             return Some(std::borrow::Cow::Borrowed(state));
         }
         if !self.untracked_overflow {
@@ -3170,6 +3325,85 @@ pub(super) fn format_duration(duration: Duration) -> String {
         return "1 second".to_string();
     }
     format!("{} seconds", duration.as_secs())
+}
+
+/// Timestamp slack for [`persisted_file_predates`]: a write within this
+/// window of the analysis start may share a coarse filesystem timestamp tick
+/// with it, so it is not treated as older (#18070).
+const PERSISTED_PREDATES_SLACK: Duration = Duration::from_secs(2);
+
+/// Whether the file at `path` was last written, changed and created clearly
+/// before `analysis_started`, so an analysis that began then read its
+/// current bytes. Unreadable metadata, a missing required timestamp, or a
+/// timestamp within [`PERSISTED_PREDATES_SLACK`] of the start returns
+/// `false`, the conservative answer (#18070).
+pub(super) fn persisted_file_predates(path: &Path, analysis_started: SystemTime) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    let changed = {
+        use std::os::unix::fs::MetadataExt;
+        match (
+            u64::try_from(meta.ctime()),
+            u32::try_from(meta.ctime_nsec()),
+        ) {
+            (Ok(secs), Ok(nanos)) => SystemTime::UNIX_EPOCH.checked_add(Duration::new(secs, nanos)),
+            _ => None,
+        }
+    };
+    #[cfg(not(unix))]
+    let changed = None;
+    persisted_timestamps_predate(
+        analysis_started,
+        PersistedTimestamps {
+            modified: meta.modified().ok(),
+            changed,
+            created: meta.created().ok(),
+        },
+    )
+}
+
+/// The persisted-file timestamps [`persisted_file_predates`] weighs.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PersistedTimestamps {
+    /// Last write time. A copy or archive extraction can preserve it, so it
+    /// is never enough alone.
+    pub(super) modified: Option<SystemTime>,
+    /// Inode change time (Unix). No writer can set it back, so a file put in
+    /// place after the analysis started always shows it.
+    pub(super) changed: Option<SystemTime>,
+    /// Creation (birth) time where the platform reports it. On Windows,
+    /// which has no change time in std, an ordinary copy keeps the source's
+    /// write time but gets a new creation time. This is a best-effort
+    /// heuristic there: a same-volume move, or a tool that copies creation
+    /// times too, keeps both old timestamps and is not detected (#18070
+    /// route (a), producer-captured bytes, would close that).
+    pub(super) created: Option<SystemTime>,
+}
+
+/// The decision behind [`persisted_file_predates`]: the write time must
+/// predate the analysis start, every reported change or creation time must
+/// too, and at least one of those two must be reported, because a write
+/// time alone can be preserved by a copy made after the analysis started.
+pub(super) fn persisted_timestamps_predate(
+    analysis_started: SystemTime,
+    timestamps: PersistedTimestamps,
+) -> bool {
+    let predates = |instant: SystemTime| {
+        analysis_started
+            .duration_since(instant)
+            .is_ok_and(|age| age > PERSISTED_PREDATES_SLACK)
+    };
+    let PersistedTimestamps {
+        modified,
+        changed,
+        created,
+    } = timestamps;
+    modified.is_some_and(predates)
+        && (changed.is_some() || created.is_some())
+        && changed.is_none_or(predates)
+        && created.is_none_or(predates)
 }
 
 #[cfg(test)]

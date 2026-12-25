@@ -817,7 +817,7 @@ fn refused_nested_callback_assertion_reads_static_unknown() -> Result<(), String
             finding
                 .recommended_next_step
                 .as_deref()
-                .is_some_and(|step| step.contains("no new assertion is needed")),
+                .is_some_and(|step| step.contains("cannot show whether a new assertion is needed")),
             "{label}: {:?}",
             finding.recommended_next_step
         );

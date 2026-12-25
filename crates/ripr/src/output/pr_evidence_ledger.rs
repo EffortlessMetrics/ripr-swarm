@@ -238,12 +238,13 @@ pub(crate) fn build_pr_evidence_ledger_report(
     let waivers = waiver_records_from_gate(parsed.gate.as_ref(), parsed.history.as_ref());
     let suppressions =
         suppression_records_from_sources(parsed.gate.as_ref(), parsed.baseline_delta.as_ref());
-    let repair_receipts = repair_receipts_from_sources(
+    let mut repair_receipts = repair_receipts_from_sources(
         input.agent_receipt_path.as_deref(),
         parsed.agent_receipt.as_ref(),
         input.recommendation_calibration_path.as_deref(),
         parsed.recommendation_calibration.as_ref(),
     );
+    resolve_receipt_gap_ids_from_ledger(&mut repair_receipts, parsed.gap_ledger.as_ref());
     let coverage_grip_frontier = coverage_frontier(
         input.coverage_path.as_deref(),
         parsed.coverage.as_ref(),
@@ -682,6 +683,19 @@ fn parse_sources(input: &PrEvidenceLedgerInput) -> ParsedSources {
         &input.gap_ledger_json,
         &mut parsed.warnings,
     );
+    // #16512: an unsupported stamped ledger is invalid input; no route or
+    // record is read from it.
+    if let Some(Err(message)) = parsed
+        .gap_ledger
+        .as_ref()
+        .map(crate::output::gap_decision_ledger::validate_stamped_gap_ledger_schema)
+    {
+        let path = input.gap_ledger_path.as_deref().unwrap_or_default();
+        parsed.warnings.push(format!(
+            "optional gap decision ledger input {path} is invalid: {message}"
+        ));
+        parsed.gap_ledger = None;
+    }
     parsed.recommendation_calibration = parse_optional_json(
         "recommendation calibration",
         input.recommendation_calibration_path.as_deref(),
@@ -1594,6 +1608,43 @@ fn string_from_sources(sources: &[(Option<&Value>, &[&str])]) -> Option<String> 
     sources
         .iter()
         .find_map(|(value, path)| value.and_then(|value| string_path(value, path)))
+}
+
+/// A receipt that names only its seam (for example a loop `ripr agent
+/// receipt`) gains the canonical gap id the supplied gap ledger maps that
+/// seam to (#16329 audit row 12). Only an unambiguous mapping counts: a seam
+/// that the ledger maps to several canonical ids, or not at all, keeps the
+/// receipt's id null rather than guessing.
+fn resolve_receipt_gap_ids_from_ledger(receipts: &mut [RepairReceipt], gap_ledger: Option<&Value>) {
+    let Some(gap_ledger) = gap_ledger else {
+        return;
+    };
+    let records = gap_records(gap_ledger);
+    for receipt in receipts
+        .iter_mut()
+        .filter(|receipt| receipt.canonical_gap_id.is_none())
+    {
+        let Some(seam_id) = receipt.seam_id.as_deref() else {
+            continue;
+        };
+        let mut mapped: Vec<String> = records
+            .iter()
+            .filter(|record| {
+                string_from_sources(&[
+                    (Some(**record), &["seam_id"]),
+                    (record.get("anchor"), &["seam_id"]),
+                ])
+                .as_deref()
+                    == Some(seam_id)
+            })
+            .filter_map(|record| string_path(record, &["canonical_gap_id"]))
+            .collect();
+        mapped.sort();
+        mapped.dedup();
+        if let [canonical_gap_id] = mapped.as_slice() {
+            receipt.canonical_gap_id = Some(canonical_gap_id.clone());
+        }
+    }
 }
 
 fn canonical_gap_id_from_value(value: &Value) -> Option<String> {

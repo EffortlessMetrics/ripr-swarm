@@ -34,6 +34,7 @@ pub(super) fn check_output_from_analysis(
         // the force intent-to-add repair instead.
         ignored_working_tree_source_paths: analysis.ignored_source_paths,
         unlinked_python_tests: None,
+        outside_root_changes: None,
         // #13819: producer facts only; `app::check` decides which findings
         // are withheld and adjusts the summary buckets.
         owner_opt_outs: analysis.owner_opt_outs,

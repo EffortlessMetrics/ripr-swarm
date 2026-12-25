@@ -17,18 +17,28 @@ pub(in crate::analysis) use build::manifest_library_name;
 pub(crate) use build::out_of_root_member_dirs;
 #[cfg(test)]
 pub(crate) use build::streamed_source_bytes;
-pub(crate) use build::{RUST_SOURCE_NOT_UTF8_REASON, rust_source_text};
+pub(crate) use build::{RUST_SOURCE_NOT_UTF8_REASON, rust_source_raw_offset, rust_source_text};
+pub(crate) use doctests::NATIVE_HOST_TEST_BUILD;
 pub(crate) use doctests::SYNTHETIC_NAME as DOCTEST_FUNCTION_NAME;
+pub(crate) use doctests::cfg_gate_is_off_on_native_host;
 pub(crate) use doctests::owner_gate_atoms;
 pub(crate) use doctests::test_gate_is_default_enabled;
 pub(crate) use execution_context::ExecutionContext;
+pub(in crate::analysis) use role_composition::resolve_relative as resolve_relative_module_path;
+pub(crate) use role_composition::unindexed_files_in_skipped_targets;
 pub(crate) mod cfg_predicates;
 pub(crate) mod drop_in;
 mod harness_registry;
 mod includes;
 mod index;
+pub(crate) mod inert_attribute;
 mod invisible_owners;
 mod local_test_alias;
+mod macro_generated_owners;
+pub(in crate::analysis) use macro_generated_owners::{
+    GeneratedOwnerChange, generated_owner_change, macro_generated_owner,
+    macro_generated_owner_before,
+};
 mod macro_generated_tests;
 pub(crate) mod macro_visibility;
 pub(crate) mod resource_dependencies;
@@ -60,12 +70,14 @@ pub(crate) fn compose_fixture_source_roles(index: &mut RustIndex, root: &Path) {
     role_composition::compose_index_source_roles(index, root);
 }
 mod quickcheck_generator;
-mod rebound_assertion_roots;
+pub(crate) mod rebound_assertion_roots;
+mod renamed_import_calls;
 pub(crate) use quickcheck_generator::is_generator_subject;
 #[cfg(test)]
 mod quickcheck_generator_tests;
 mod test_helpers;
 mod test_styles;
+pub(crate) mod trybuild_pass;
 pub(crate) use test_styles::BUILT_IN_TEST_ATTRIBUTE_PATHS;
 
 use std::path::{Path, PathBuf};
@@ -80,13 +92,14 @@ pub(crate) fn normalize_reconstructed_source_roles(
     root: &Path,
     registrations: &[TestHarnessRegistration],
 ) -> Result<(), String> {
+    let providers = crate::analysis::workspace::ProviderPass::new(root);
     parameterized_tests::promote_explicit_test_case_functions(index);
     index.refresh_memberships()?;
     test_styles::normalize_index_test_styles(index)?;
     index.refresh_memberships()?;
-    proptest::register_proptest_tests(index, root)?;
+    proptest::register_proptest_tests(index, &providers)?;
     index.refresh_memberships()?;
-    bolero::register_bolero_tests(index, root)?;
+    bolero::register_bolero_tests(index, &providers)?;
     index.refresh_memberships()?;
     harness_registry::apply_registrations(index, root, registrations);
     index.finalize()
@@ -121,12 +134,13 @@ pub fn build_index_with_test_harnesses(
         macro_generated_tests::register_macro_generated_tests(&mut index)?;
         index.refresh_memberships()
     })?;
+    let providers = index.drop_in_manifests.providers_for(root);
     index_phase("index_proptest_tests", || {
-        proptest::register_proptest_tests(&mut index, root)?;
+        proptest::register_proptest_tests(&mut index, &providers)?;
         index.refresh_memberships()
     })?;
     index_phase("index_bolero_tests", || {
-        bolero::register_bolero_tests(&mut index, root)?;
+        bolero::register_bolero_tests(&mut index, &providers)?;
         index.refresh_memberships()
     })?;
     // Composition runs strictly after the normalizer: the normalizer
@@ -150,6 +164,11 @@ pub fn build_index_with_test_harnesses(
     // edges decide which files belong to the library.
     index_phase("index_doctests", || {
         doctests::register_doctests(&mut index);
+        index.refresh_memberships()
+    })?;
+    index_phase("index_trybuild_pass", || {
+        index.trybuild_pass_limitations =
+            trybuild_pass::register_trybuild_pass_tests(&mut index, root)?;
         index.refresh_memberships()
     })?;
     // Helper crediting reads final roles, so it runs after every role
@@ -258,6 +277,17 @@ fn reuse_cached_index(
     registrations: &[TestHarnessRegistration],
     same_run: bool,
 ) -> Result<build::CachedRustIndex, String> {
+    if cached
+        .index
+        .drop_in_manifests
+        .root()
+        .is_some_and(|previous| previous != root)
+    {
+        return fresh_build_keeping_run_stats(cached, root, files, registrations, false);
+    }
+    if !same_run {
+        cached.index.drop_in_manifests = drop_in::DropInManifests::new(root);
+    }
     if same_run && files_match_index(&cached, files) {
         // Invariant: `registrations` is ignored here because the core was
         // built in this run with the same `options.test_harnesses` the
@@ -507,12 +537,13 @@ fn post_process_cached_index(
         macro_generated_tests::register_macro_generated_tests(&mut cached.index)?;
         cached.index.refresh_memberships()
     })?;
+    let providers = cached.index.drop_in_manifests.providers_for(root);
     index_phase("index_proptest_tests", || {
-        proptest::register_proptest_tests(&mut cached.index, root)?;
+        proptest::register_proptest_tests(&mut cached.index, &providers)?;
         cached.index.refresh_memberships()
     })?;
     index_phase("index_bolero_tests", || {
-        bolero::register_bolero_tests(&mut cached.index, root)?;
+        bolero::register_bolero_tests(&mut cached.index, &providers)?;
         cached.index.refresh_memberships()
     })?;
     index_phase("index_role_composition", || {
@@ -533,6 +564,11 @@ fn post_process_cached_index(
     // edges decide which files belong to the library.
     index_phase("index_doctests", || {
         doctests::register_doctests(&mut cached.index);
+        cached.index.refresh_memberships()
+    })?;
+    index_phase("index_trybuild_pass", || {
+        cached.index.trybuild_pass_limitations =
+            trybuild_pass::register_trybuild_pass_tests(&mut cached.index, root)?;
         cached.index.refresh_memberships()
     })?;
     // Helper crediting reads final roles, so it runs after every role
@@ -564,6 +600,7 @@ pub(crate) fn build_index_from_paths_with_cache_and_test_harnesses(
         paths,
         registrations,
         None,
+        std::sync::Arc::new(crate::analysis::workspace::ProviderPass::new(root)),
     )
 }
 
@@ -572,8 +609,9 @@ pub(crate) fn build_index_from_paths_with_cache_and_test_harnesses_and_consumed(
     paths: &[PathBuf],
     registrations: &[TestHarnessRegistration],
     consumed: Option<&mut crate::analysis::consumed_source::ConsumedRustSources>,
+    providers: std::sync::Arc<crate::analysis::workspace::ProviderPass>,
 ) -> Result<build::CachedRustIndex, String> {
-    let cached = index_phase("index_cached_parse", || match consumed {
+    let mut cached = index_phase("index_cached_parse", || match consumed {
         Some(consumed) => build::build_index_from_paths_with_cache_and_consumed(
             root,
             paths,
@@ -582,6 +620,7 @@ pub(crate) fn build_index_from_paths_with_cache_and_test_harnesses_and_consumed(
         ),
         None => build::build_index_from_paths_with_cache(root, paths, MissAttribution::Named),
     })?;
+    cached.index.drop_in_manifests = drop_in::DropInManifests::with_providers(providers);
     post_process_cached_index(cached, root, registrations)
 }
 
@@ -589,7 +628,9 @@ pub(crate) fn build_index_from_paths_with_cache_and_test_harnesses_and_consumed(
 // by every role surface (diff seeding, seam inventory, LSP scope) so a
 // misdeclared registration degrades identically everywhere.
 pub(crate) use harness_registry::validated_file_wide_harness_targets;
-pub(crate) use test_helpers::{expanded_assertion_view, imported_forwarding_calls};
+pub(crate) use test_helpers::{
+    expanded_assertion_view, imported_forwarding_calls, unread_bound_assertion_macro,
+};
 pub(crate) use test_styles::attributes_define_mutants_skip;
 pub(crate) use test_styles::attributes_define_proof_harness;
 pub(crate) use test_styles::attributes_define_test;
@@ -611,6 +652,7 @@ pub use model::{
     SourceRoleProvenanceEdgeKind, SourceText, TestFact, TestSummary, UnresolvedPropertyMacroFact,
 };
 // Hot evidence loops hash each indexed file once and validate by digest.
+pub(crate) use model::EvidencePassFilesystemCurrentness;
 pub(crate) use model::WorkspaceFileAuthority;
 #[cfg(test)]
 pub(crate) use model::WorkspaceRootAuthority;

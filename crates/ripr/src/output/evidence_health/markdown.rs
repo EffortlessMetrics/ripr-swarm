@@ -269,7 +269,7 @@ fn push_calibration_availability(out: &mut String, report: &EvidenceHealthReport
 fn recommended_action(kind: &str) -> Option<&'static str> {
     match kind {
         "uncalibrated_records" => Some(
-            "Consider running `ripr calibrate cargo-mutants --mutants-json PATH --repo-exposure-json PATH` and passing the result to later commands via `--mutation-calibration` (advisory import only; ripr does not run mutation tests).",
+            "Consider running `ripr calibrate cargo-mutants --mutants-json PATH --repo-exposure-json PATH --format json --out PATH` and passing that JSON file to later commands via `--mutation-calibration` (advisory import only; ripr does not run mutation tests).",
         ),
         "missing_discriminators" => Some(
             "Add discriminating assertions for the gaps listed under Missing Discriminators, then rerun `ripr check` on the affected seams (static evidence only).",

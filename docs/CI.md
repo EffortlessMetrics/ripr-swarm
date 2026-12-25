@@ -37,9 +37,16 @@ Opted-in `run-context.txt` declares
 `command_semantics=normalized-test-selection` and
 `native_list_supervision=native-list-v1`. Its `command` is the selected test
 set, not the full argv. The verifier requires the exact scoped configuration
-and NUL-delimited actual argv for the partition list, full list on shard 1, and
-run. Ephemeral configuration paths may differ between shards; each shard must
-use one path consistently. The same four commit-bound input blobs remain
+and a NUL-delimited argv receipt for the partition list, full list on shard 1,
+and run. Each receipt is the step's declaration, written with `printf` just
+before the native call. It is not an observation of the process that ran
+(#17205). The verifier requires each declaration to equal the canonical argv,
+and `xtask/tests/rust_gate_workflow_contract.rs` requires the three native call
+lines in the committed step to be the canonical commands, so the declared and
+executed text agree in the authenticated workflow blob. Nothing in the lane
+records the argv a selection command received; the `discovery/` frames observe
+the listing of each test binary only. Ephemeral configuration paths may differ
+between shards; each shard must use one path consistently. The same four commit-bound input blobs remain
 mandatory. The required verifier caller supplies
 `--require-native-list-supervision`, so removing both mode fields cannot select
 the legacy contract. Unchanged legacy callers keep their original options and
@@ -101,6 +108,12 @@ overbroad policy filter. Enumeration is separate from the step's test execution;
 these source controls do not qualify a built wheel or guard every possible
 zero-test command.
 
+The read-only package-family rehearsal checks the packed npm launcher against the
+selected release. For each of the five targets, `package-qualification-gate`
+compares the install receipt with that launcher and the qualified native payload.
+The [distribution guide](PYPI_NPM_DISTRIBUTION.md#installed-qualification) describes
+the version, target and digest checks.
+
 ## Merge queue request (cutover)
 
 `routed-rust.yml` also subscribes to `merge_group` (`checks_requested`), so the
@@ -118,7 +131,8 @@ PR's own `refs/pull/<n>/head` and required to match the head read from the API).
 A different head, extra content, a merge conflict, a moved PR ref or missing
 history refuses. Admission is per constituent PR in `merge_group.base_sha..merge_group.head_sha` (#8082): every constituent commit must form a linear single-parent squash chain, bind to its live PR head (`git merge-tree --write-tree <prev> <head>`) and `mergeQueueEntry`, pass candidate/cut/review/thread admission, and belong to the base repository before hosted product jobs are allocated. The
 `merge-ready` label request remains the H entrypoint. With the protected-base
-`native-h-admission-v1` capability it produces metadata-only H admission; without
+`native-h-admission-v1` capability it produces H admission (metadata checks plus
+the repository policy preflight, #17438); without
 that capability it retains full PR qualification. G always retains full selected
 qualification. See the [phase contract, rollout and rollback](MERGE_FLOW.md#native-h-admission-and-g-qualification).
 
@@ -126,25 +140,103 @@ Hosted gate and shard jobs recheck their own exact native queue ref before
 their next expensive phase (#16731). The shared `queue-group-current` action
 binds `merge_group/checks_requested`, repository, `main` base, queue ref, event
 SHA, native SHA and actual checkout. Only a complete authenticated HTTP 200
-matching-ref response proving that this exact ref is absent or names a different
-SHA withholds the next phase. Matching prefixes are not exact matches. Another
-live queue group never revokes this one. HTTP errors, unavailable credentials or
-checkout, partial or ambiguous responses, duplicate JSON keys, pagination
-headers and malformed metadata are reported as `unknown` and retain the existing
-proof. The action has no qualification or cancellation authority: a withheld
-phase fails its job, preserving the required Result's refusal of incomplete
-proof. Work already running and diagnostic artifact retention are unchanged.
+queue-ref namespace response proving that this exact ref is absent or names a
+different SHA, followed when necessary by a current-`main` read proving the
+exact ref is a stale descendant of a recomposed group, withholds the next
+phase. Exact-ref identity remains authoritative: absence or a changed SHA is
+always supersession, without depending on the `main` read. In the native event
+`merge_group.base_sha` is this group's first parent—the head of the group
+directly ahead, or `main` for the first group—so the predecessor chain is read
+by walking first parents from this head back to current `main`, not by walking
+`base_sha..head_sha`. Every commit strictly between the head and `main` is the
+head of one group ahead; a group already contained in `main` is not ahead. An
+exact current ref may be recognized earlier as stale only when one of those
+predecessor SHAs is no longer the target of any live queue ref. Matching
+prefixes are not exact matches. Another unrelated live queue group never
+revokes this one. HTTP errors, unavailable credentials or checkout, partial or
+ambiguous responses, duplicate JSON keys, pagination headers, invalid `main`
+metadata, missing history and malformed metadata are reported as `unknown` and
+retain the existing proof. The action has no qualification or cancellation
+authority: a withheld phase fails its job, preserving the required Result's
+refusal of incomplete proof. Work already running and diagnostic artifact
+retention are unchanged.
+
+The docs-only job uses the same check between the Markdown contract tests
+and the full precommit table. This costs at most one namespace read, plus one
+`main` read when the exact ref is current, per docs-only merge group.
+
+Each queue run also starts `cancel-superseded-queue-runs` (#17438), a job that
+checks out nothing and feeds no Result. It lists the other queued and
+in-progress `merge_group` runs of this workflow, every page of both lists, and
+cancels each one whose exact native queue ref now reads back absent (that single
+ref's own response has status 404) or names a different commit, the same
+`superseded` fact the guard proves. A commit counts only when the response body
+names exactly that ref and a commit object with a lowercase 40-hex SHA. It never cancels its own run or a run younger than two
+minutes, whose ref may still be propagating. Staleness needs positive evidence:
+a failed or unparseable run-list page cancels nothing, an exact-ref read that
+fails any other way, returns several frames or answers with another ref or a
+non-commit leaves that run alone, a refused
+cancel is skipped, and nothing is cancelled unless the run's own live ref first
+reads back exactly. Each case still succeeds. A queue edit rebuilds every later
+composition under new refs, so this stops the old compositions' three hosted
+jobs within about a minute instead of at their next guard boundary (3 to 20
+minutes later). The main-health observer accepts the job as optional
+housekeeping, never as proof.
 
 The checks precede gate setup, repository policy, Clippy, verdict corpora and
 PR evidence, each shard's build and tests, and shard 2's post-test Rust-only
 Clippy. Ordinary test failure still reaches that lint; an earlier guard's
 supersession cannot be cleared by a later unknown read. Each invocation makes
-at most one GET, limited to five seconds plus one second of termination grace,
-with no retries. A full two-shard qualification therefore adds at most ten
-reads and 60 raw runner-seconds of API wait; local validation is additional.
-Logs and step summaries report the decision, reason, call count and measured
-API seconds. This is a phase-boundary cost limit; savings require native
-measurement after deployment and are not implied by a passing fixture.
+at most two GETs, each limited to five seconds plus one second of termination
+grace, with no retries. A full two-shard qualification therefore adds at most
+twenty reads and 120 raw runner-seconds of API wait; local validation is
+additional. Logs and step summaries report the decision, reason, call count
+and measured API seconds. This is a phase-boundary cost limit; savings require
+native measurement after deployment and are not implied by a passing fixture.
+
+Result separately distinguishes supersession from genuine exact-tree failure
+(#17183). It reads this run's job/step metadata on merge-group events, counts
+lanes stopped at the queue guard, and reports the measured last-current to
+first-withheld runner-second window. If a non-guard step also failed, the
+ordinary hosted or sharded-test failure remains the primary message and the
+supersession evidence is appended rather than hidden; when only queue guards
+failed, supersession itself is the failure cause. Shard verification uses the
+same narrow evidence to skip artifact download/cover verification only when
+both shards never started after guard failure. A malformed or incomplete jobs
+frame leaves the existing proof in place.
+
+Five of those checkpoints also read the groups ahead (#17438): repository
+policy, goldens and Clippy in the gates job, and the build and the tests in each
+shard. Under the ALLGREEN queue a group that contains a failed entry cannot
+land, yet it used to run for 20 to 40 more minutes: on December 10, 2026, 17
+runs behind an entry refused at admission at 17:46Z ran until 18:06Z to 18:15Z.
+The second step of `queue-group-current`, enabled with `predecessors: 'true'`,
+reads the tip of `main` and lists the first-parent commits between it and the
+group head, each of which is the head of one group ahead, and reads one page of
+the newest `merge_group` runs. `merge_group.base_sha` is only the parent of the
+group (the head of the group directly ahead), so the first version, which
+walked from that base, always reported `no_group_ahead` and stopped nothing
+(read on 60 gate and shard jobs on December 13, 2026). It keeps the newest run of each of those commits,
+and for at most two of them that finished failed or cancelled it reads the
+commit's check runs. It withholds the next phase only
+when the one `Ripr Rust Small Result` check run of that exact commit, produced
+by that exact run, completed with `failure`. A failed or cancelled run whose
+required result is green, cancelled, absent, still running, duplicated or from
+another run does not count, because such a group can still land. A base
+that is not the parent, a `main` that is not among the 65 commits behind the
+head, a failed or partial read and malformed metadata report
+`unknown` and retain the existing proof. The step adds at most two GETs per
+enabled checkpoint and up to two more when a candidate exists, each limited to
+eight seconds plus one second of termination grace, so a two-shard
+qualification adds up to 28 reads; the first group of a window adds one per
+checkpoint and a run whose ref check already failed adds none. It reads only, and like the ref check it
+fails its own job and cancels nothing. The stop rests on two facts about the
+queue. The ruleset groups ALLGREEN; if it moves to a strategy that lands a
+failed group behind a green one, remove the `predecessors` inputs first. And a
+failed `merge_group` run is re-queued, never re-run: "Re-run failed jobs"
+cannot pass the admission binding (#8858), but "Re-run all jobs" mints a new
+admission, and between the failure and that re-run the groups behind would
+already have stopped and failed their own results.
 
 The terminal Result now pins the initially admitted PR/head and native
 run/attempt. After the children finish, it rechecks the open, non-draft,
@@ -172,6 +264,20 @@ The admission job also refuses a `merge-ready` pull-request request whose PR has
 unresolved review threads, naming each thread, so the author learns in seconds
 instead of after the roughly hour-long run. It is an early courtesy only: a read
 failure is a warning, and the late recheck above remains the authority.
+
+When `Admit PR Candidate` fails on a same-repository `merge-ready` request, the
+`Remove merge-ready after an admission refusal` hygiene job in the same run
+removes only the `merge-ready` label from that PR and posts the first refusal
+line as a comment. The structured candidate or hard-cut verdict supplies that
+line when admission recorded one; otherwise the first failure annotation of the
+`Admit PR Candidate` job does (for example the source-review attestation
+refusal). A hidden marker keyed by the requested head and the refusal text
+limits this to one comment per distinct refusal, so repeated events cannot
+spam the PR. This stops a refused request from re-requesting qualification
+every few minutes (PR #19868). The job never adds a label, closes or drafts
+anything, is not in the Result's `needs`, and changes neither admission nor
+queue settings; re-applying `merge-ready` after fixing the refusal remains the
+request route.
 
 Source review disposition (#8157): a `merge-ready` request also needs a current-head
 source review attestation, read by `review_disposition.py` from the immutable trusted
@@ -207,11 +313,14 @@ and a non-positive state token, also states it (`VERDICT: REPAIR_REQUIRED`,
 value under a label (`- **Status:** REVIEW_READY`) is narration, not a refusal.
 A COMMENT whose first line is `VERDICT: APPROVE <full 40-character head SHA>` at
 column zero, with the SHA equal to that review's head and only a blocker-free tail
-after it, is the same attestation in verdict form, and `VERDICT: BLOCK` /
-`VERDICT: BLOCKED <sha>` on that first line is a negative statement; every other
-`VERDICT:` prose is neutral (#8157). This keeps an
-automated verdict review from superseding an earlier marker from the same login as
-neutral chatter.
+after it, is the same attestation in verdict form. `VERDICT: BLOCK` /
+`VERDICT: BLOCKED <sha>` on that first line is a negative statement, as is a
+`Verdict` field whose value is not `APPROVE`-led (`Verdict: REVIEW_READY`
+therefore refuses instead of attesting). An `APPROVE`-led malformed value is
+neutral unless its remainder contradicts or negates approval (#8157, #14592,
+#14603). That malformed-`APPROVE` neutrality only means the verdict is neither
+an attestation nor a negative veto; a separate substantive review containing it
+still supersedes that login's earlier marker under the latest-review rule.
 A state word inside prose, such as a backticked quotation of a marker or "the earlier
 review is superseded", is narration and is not read, because that scan ejected fully
 green queue entries after the whole run (#11566). The PR author can still
@@ -718,6 +827,18 @@ and single-platform CI was the root cause enabling both.
   `cargo xtask` step, `windows-advisory-summary`, which validates the two run
   logs and their captured exit statuses; it is evidence validation, not a test
   gate, and it fails the job when the evidence is missing or unusable.
+- **Case-insensitive host controls (#18027).** Linux CI runs on a
+  case-sensitive filesystem. There the Python control
+  `python_case_variant_sibling` still passes if the analyzer probes the disk
+  instead of reading directory listings (#16385); it fails only where the host
+  ignores letter case. Its proof is this nightly lane, which is advisory and
+  neither a PR trigger nor a required check. The integration jobs run it with
+  `typescript_paths_case_variant`, whose answer does not depend on the host,
+  and the unit job runs the `disk_spelling` and tsconfig library tests, as
+  macOS Advisory does on case-insensitive APFS. To reproduce the host locally,
+  mount a `ciopfs` directory and run the built test executable directly with
+  `TMPDIR` pointing into it: `.cargo/config.toml` forces `TMPDIR=target` for
+  every `cargo test`.
 - **Real-ACL tests.** The three `doctor` cache probes and the xtask
   unreadable-subtree sweep need a real directory deny, which Git for Windows
   bash bypasses (it enables backup and restore privileges). The bash test steps
@@ -729,15 +850,36 @@ and single-platform CI was the root cause enabling both.
   reported spawn status 127, or an expected test is missing, duplicated or
   ignored in the log: a status file alone cannot tell these four tests from a
   renamed filter that matched nothing (#10621).
-- **Retained file-policy evidence.** After the two-run verdict, an isolated
-  `policy_checker_facade_runs_current_repo_checks` run writes the report and
-  subject sidecar, then `cargo xtask windows-advisory-file-policy-evidence`
-  admits `target/ripr/reports/file-policy.md` only when the facade log, cargo
-  status, checkout head, sidecar report-byte SHA-256, and packet oracle agree
-  (#5044). A sidecar from another report cannot qualify changed bytes even when
-  both reports have valid coverage rows. Uploading
+- **Retained file-policy evidence.** Immediately after unit runs 1 and 2, a
+  `cargo test -p xtask --no-run` warm-up step builds the `xtask` package
+  selection; then an isolated `policy_checker_facade_runs_current_repo_checks`
+  run writes the report and subject sidecar, and
+  `cargo xtask windows-advisory-file-policy-evidence` admits
+  `target/ripr/reports/file-policy.md` only when the facade log, cargo status,
+  checkout head, sidecar report-byte SHA-256, and packet oracle agree (#5044).
+  The warm-up has the facade command's Cargo selection: the test-name filter and
+  harness flags after `--` choose tests to run, not what Cargo compiles, and
+  `xtask` has no lib target so there are no doctests. Every `--workspace` step
+  here selects a different test-mode feature graph (for example `tokio`
+  `process` and `test-util` from `ripr` dev-dependencies; #12245), so a cold
+  package selection builds outside the facade's 20-minute wrapper instead of
+  inside the checks' budget. The pair sits after run 2, whose own facade
+  observation ends on that package selection, so the warm-up is usually
+  seconds. The warm-up runs under `!cancelled()` and fails closed: a failure or
+  timeout is visible in the job, and the facade and admission steps still run
+  and refuse missing evidence. The earlier order was warm on run 48935858144
+  (`Finished test profile in 0.49s`, 97 s) and compiled cold inside the wrapper
+  on runs 49071240050 (7m35s build) and 49219291645 (6m08s build); that is an
+  observed difference between runs, not a controlled A/B on the cause, and
+  #12245 stays open until a hosted advisory run shows the facade step green with
+  this order. The warm-up covers the facade invocation's outer build only; the
+  policy checks it runs still spawn their own `covered_by` Cargo builds inside
+  the wrapper. The facade command, its checks, admission, and 20-minute wrapper
+  are unchanged. A sidecar from another report cannot qualify changed bytes even
+  when both reports have valid coverage rows. Uploading
   the path with `if-no-files-found: ignore` is not admission.
-- **`Rust Test Shards`** (`rust-test-shards.yml`, called by `routed-rust.yml`) is the GitHub-hosted route's required test phase (#10507, hash layout #12777): two `cargo nextest run --workspace --profile ci --partition hash:N/2` jobs that start alongside the hosted `rust-gates.yml` job (called with `test-shards: 2`, which runs every other gate) on that job's own condition, so the required context fits inside the merge queue's status-check timeout (#4838; a later gate failure still spends the shard minutes), plus `rust-test-shards-verify`, which runs `cargo xtask verify-test-shards` and fails unless every shard has status 0, a current run context (repository, checkout, run, attempt, profile, partition, exit) and a complete JUnit report whose testcases are exactly its partition list, and the partition lists are a disjoint cover of the workspace list. The verifier parses XML before retaining complete suite elements and anchors each receipt’s four ordered input blobs to `Cargo.lock`, `.config/nextest.toml`, `.github/workflows/rust-gates.yml` and `.github/workflows/rust-test-shards.yml` at the expected checkout commit; malformed or unsupported namespaced XML, unresolved inputs, shared incorrect hashes, duplicate or reserved run-context keys (`shards` and `verified_attempts` are reserved for the combined receipt) and noncanonical artifact attempt suffixes fail closed. A single matched download may extract directly into the destination rather than an artifact-named child directory; the verifier discovers that shard from its unique canonical attempt and partition receipt, then applies the same checks. Mixed flat and artifact-named layouts fail closed, and a present shard never substitutes for missing partitions. It then retains the combined `junit.xml` and `run-context.txt` under the unsharded artifact name. `Ripr Rust Small Result` fails unless it passed; the self-hosted routes keep the single-command step. The shards restore their own `ripr-swarm-rust-shards` cache, restored opportunistically from compatible existing default-branch entries. A miss rebuilds dependencies and all workspace tests; only an already-selected manual main qualification lets shard 1 save. No recurring cache warmer is retained. The shards set `CARGO_PROFILE_DEV_DEBUG=0` for every Cargo call, so their test binaries carry no debug info: generating and linking it for about 345 test executables pushed a 16 GB runner deep into swap and past its build limit (#11566). A failing test still reports its panic location; only backtrace frames lose file and line. Each shard writes its partition list (shard 1 also the workspace list) from the prepared binaries before it runs the tests; listing after the run cost shard 4 four to six minutes on every run (#12915). Shard 1 also uploads the `xtask` binary its workspace test preparation produced (debug sections stripped), and the verify job runs that binary instead of installing a toolchain and compiling xtask again, which took about 2.4 minutes after the last shard finished.
+- **`Rust Test Shards`** (`rust-test-shards.yml`, called by `routed-rust.yml`) is the GitHub-hosted route's required test phase (#10507, hash layout #12777): two `cargo nextest run --workspace --profile ci --partition hash:N/2` jobs that start alongside the hosted `rust-gates.yml` job (called with `test-shards: 2`, which runs every other gate) on that job's own condition, so the required context fits inside the merge queue's status-check timeout (#4838; a later gate failure still spends the shard minutes), plus `rust-test-shards-verify`, which runs `cargo xtask verify-test-shards` and fails unless every shard has status 0, a current run context (repository, checkout, run, attempt, profile, partition, exit) and a complete JUnit report whose testcases are exactly its partition list, and the partition lists are a disjoint cover of the workspace list. The verifier parses XML before retaining complete suite elements and anchors each receipt’s four ordered input blobs to `Cargo.lock`, `.config/nextest.toml`, `.github/workflows/rust-gates.yml` and `.github/workflows/rust-test-shards.yml` at the expected checkout commit; malformed or unsupported namespaced XML, unresolved inputs, shared incorrect hashes, duplicate or reserved run-context keys (`shards` and `verified_attempts` are reserved for the combined receipt) and noncanonical artifact attempt suffixes fail closed. A single matched download may extract directly into the destination rather than an artifact-named child directory; the verifier discovers that shard from its unique canonical attempt and partition receipt, then applies the same checks. Mixed flat and artifact-named layouts fail closed, and a present shard never substitutes for missing partitions. It then retains the combined `junit.xml` and `run-context.txt` under the unsharded artifact name. `Ripr Rust Small Result` fails unless it passed; the self-hosted routes keep the single-command step. In merge-queue runs the shard matrix is fail-fast: a failed shard cancels its sibling, so the routed stop job can cancel the gates and the queue ejects the entry without waiting for the other shard (median 8.3 minutes from the first failed test step to the Result on 2026-12-07/08). PR and manual runs keep both shards for complete diagnostics. The shards restore their own `ripr-swarm-rust-shards` cache, restored opportunistically from compatible existing default-branch entries. A miss rebuilds dependencies and all workspace tests; only an already-selected manual main qualification lets shard 1 save. No recurring cache warmer is retained. The shards set `CARGO_PROFILE_DEV_DEBUG=0` for every Cargo call, so their test binaries carry no debug info: generating and linking it for about 345 test executables pushed a 16 GB runner deep into swap and past its build limit (#11566). A failing test still reports its panic location; only backtrace frames lose file and line. Each shard writes its partition list (shard 1 also the workspace list) from the prepared binaries before it runs the tests; listing after the run cost shard 4 four to six minutes on every run (#12915). Shard 1 also uploads the `xtask` binary its workspace test preparation produced (debug sections stripped), and the verify job runs that binary instead of installing a toolchain and compiling xtask again, which took about 2.4 minutes after the last shard finished. The build step's 45 minute limit and the shard job's 90 minute limit are hang guards set from measurement (#19632): on 2026-12-17, 116 green merge-group builds took 16.6 to 27.8 minutes and green shard jobs up to 59.2, so the former 30 and 60 minute limits ejected an entry whenever a hosted runner was slow. Change the two together.
+  The verifier limits each uncompressed partition or workspace list to 16 MiB and each shard JUnit report to 32 MiB. In [queue run 46728540485, attempt 1](https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/46728540485), the full list was 3,438,007 bytes and the two JUnit reports totaled 6,816,564 bytes. Both limits allow over four times those whole-workspace observations, including when one shard carries the full suite. Run context has an 8 KiB limit (803 bytes observed), including during singleton discovery. Status allows four bytes for a decimal shell exit code and newline. Native argv retains its 32 KiB limit and the tool configuration allows exactly the canonical content. The verifier refuses oversized receipts before parsing them.
   #8194 removes two private workspace builds, preserving complete coverage,
   profile, retries and doctests. Measure total occupancy and the complete critical
   path; fewer workers alone does not prove a shorter qualification.
@@ -763,17 +905,21 @@ and single-platform CI was the root cause enabling both.
   a complete workspace build. The census starts no command, reads no executable
   contents and adds no build or archive. Its helper remains a dependency-seed
   generation input, so changing the diagnostics invalidates the old seed key.
-  The hosted `rust-gates.yml` job adds the same 8 GiB swap file before its two
-  Clippy passes (#15935). The `ripr` lib-test lint unit alone reaches about
-  11 GiB resident and the workspace pass checks `xtask` beside it, which lost
+  The hosted `rust-gates.yml` job adds the same 8 GiB swap file before its
+  repository policy preflight, and so before its two Clippy passes (#15935,
+  #19714). The `ripr` lib-test unit alone reaches about 11 GiB resident. The
+  workspace lint pass checks `xtask` beside it, and the preflight's covered_by
+  combined build compiles it beside the `ripr` integration tests; each lost
   the 16 GiB runner mid-step (exit 143) at three build jobs with only the
-  image's 4 GB swap file. The swap step prints `lint_memory_before_pswpout`
+  image's 4 GB swap file. The `Record lint memory baseline` step prints
+  `lint_memory_before_pswpout`
   and `lint_memory_before_oom_kill` from `/proc/vmstat`, and the
   `Report lint memory pressure` step prints the matching `lint_memory_after_`
   lines, so the difference is what the lint passes cost on a run that
   finished. A lost runner reaches neither report. The scratch route is
   unchanged.
-- **`Linux Nextest Shards`** (`linux-nextest-shards.yml`, manual `workflow_dispatch` only) runs the required Rust test step as four `cargo nextest --partition count:N/4` jobs on hosted 4-core runners and reports each shard's build and run seconds and JUnit test count and checks the four partitions are a disjoint cover of the workspace test list, so the wall-clock of a sharded step can be measured (#10341; the hosted required route now shards, see `Rust Test Shards`). It is advisory, not wired to pull requests, and does not replace `Ripr Rust Small Result`.
+- **`Focused Tests`** (`focused-tests.yml`, manual `workflow_dispatch` only) builds the workspace packages named in its `packages` input and runs `cargo nextest run --profile ci -E <filter>` on hosted runners with the shards' swap headroom and a read-only shard cache. It runs as two jobs, `lib` (library unit tests, built with `--lib`) and `other` (binary and integration tests), selectable with the `legs` input, and a `Focused tests result` job that fails when a leg failed or the filter selected no test (#19693). It is the pre-enqueue way to run `ripr` lib and integration tests that do not build in a 15 GB session container ([Focused tests before enqueue](MERGE_FLOW.md#focused-tests-before-enqueue), #17438). It is advisory development evidence, not wired to pull requests, never saves a cache, and does not replace `Ripr Rust Small Result`.
+- **`Linux Nextest Shards`** (`linux-nextest-shards.yml`, manual `workflow_dispatch` only) runs the required Rust test step as four `cargo nextest --partition count:N/4` jobs on hosted 4-core runners and reports each shard's build and run seconds and JUnit test count and checks the four partitions are a disjoint cover of the workspace test list, so the wall-clock of a sharded step can be measured (#10341; the hosted required route now shards, see `Rust Test Shards`). When a shard uploaded no test list, because it was cancelled by a newer dispatch or lost its runner, `partition-check` names the shards it did not receive and fails with "the partition was not measured" instead of comparing (#17206). It is advisory, not wired to pull requests, and does not replace `Ripr Rust Small Result`.
 - **`Windows Advisory Shards`** (`windows-advisory-shards.yml`, manual `workflow_dispatch` only) runs the same workspace tests as four `cargo nextest --partition count:N/4` jobs plus a doctest job, each with its own log artifact and failure summary, so a Windows test failure is attributable to a shard without a 75-minute single step (#9272). The four tests that need a real directory deny ACL are excluded from those bash partitions and run in a `shell: pwsh` step of shard 1 (20-minute step timeout, own `acl.log` and `acl.status`), because Git for Windows bash enables backup and restore privileges that bypass the deny. Each shard records `JOB_START` at the first step and the nextest watchdog fires at `min(44 min, time left before the 80-minute job cap minus an 8-minute summarize/upload reserve)`, writing a SLOW/TIMEOUT/FAIL heartbeat so a hang that would otherwise be cancelled at the job cap still leaves a named in-flight test, a status, and an `always()` artifact; the shard-1 real-ACL step is skipped once the watchdog fired so it cannot spend that reserve (#12338). It is advisory and does not replace the nightly lane.
 - **`Windows Watchdog Qualification`** (`windows-watchdog-qualification.yml`, manual `workflow_dispatch` only) extracts the shard workflow's shipped test step, shortens only its timer to 12 seconds and runs it against a native fixture process tree in three cells: mapped, a primary-only-kill mutation that must fail the descendant check, and forced-missing mapping. It checks root identity, primary reaping, descendant termination, an unowned sentinel and uploaded receipts. It qualifies only the shortened bound (#9272).
 - **`Pilot Measure`** (`pilot-measure.yml`, manual `workflow_dispatch` only) builds a release `ripr` on a hosted runner, runs `ripr pilot` on this repository with default budgets and reports the byte sizes of `repo-exposure.json`, `agent-seam-packets.json` and the output tree, the exit code and each document's `run_status` in the job summary, then runs `ripr check --format agent --committed` on the pinned humantime commit plus the fortnight gap patch from `docs/AGENT_AS_USER_RUNS.md` and prints whether the terminal state is `open=` or `stop=`. It asserts nothing and never fails on a size or finding; the pilot output uploads as a 7-day `pilot-measure` artifact. It exists so #11951 (packet size target) and #12058 (humantime `open=`) can be confirmed on a current-main release binary.
@@ -972,17 +1118,20 @@ printed commands, so macOS-only dead code behind `cfg(target_os = "linux")`
 gating (#8055, #8060), `/var` -> `/private/var` temp paths and APFS case or
 normalization behavior surfaced only on a maintainer's local run.
 
-- **What runs.** On `macos-15`, three jobs under the same 40-minute limit:
-  `macos-advisory-clippy` (`cargo clippy -p ripr -p xtask --all-targets -- -D
+- **What runs.** On `macos-15`, three jobs: `macos-advisory-clippy` (`cargo clippy -p ripr -p xtask --all-targets -- -D
   warnings`), `macos-advisory-lib-build` (`cargo test -p ripr --lib --no-run`,
   which hands the test executable over as an artifact) and
   `macos-advisory-lib-tests`, which runs that executable from the package
   directory. As steps of one job they were cancelled by the limit every night
   from 2026-11-12, and the library tests did not fit a job of their own
   either: the `ripr` test build takes 24 to 36 minutes (one `rustc` that
-  needs about 14 GB on a 7 GB runner) and the tests about 9 (#8391). Clippy
-  takes 18 to over 34. The clippy and build steps may each run for 37
-  minutes; a slower night fails that job as missing evidence. The integration suites are not part of this lane.
+  needs about 14 GB on a 7 GB runner) and the tests about 9 (#8391). From
+  30 Nov the cold build ran past 37 minutes on three of four nightlies, so
+  its step may now run for 57 minutes. Clippy takes 18 to over 37 minutes
+  (it ran past its former 37-minute step on 4 Dec), so its step may also run
+  for 57. The clippy and build jobs have a 60-minute limit; the test job
+  keeps 40. A slower
+  night fails that job as missing evidence. The integration suites are not part of this lane.
 - **Contract.** Clippy and test outcomes are advisory and appear in the job
   summary. A missing log or exit status, a missing test executable, or a
   library run whose last result line does not account for every test it
@@ -1188,7 +1337,7 @@ docs-only qualification retains its docs gate. Cancellation prevents obsolete
 requests from starting either hosted producer.
 
 For admitted non-docs qualification, the admission job first installs and
-verifies Rust 1.95.0 with rustfmt in its isolated toolchain home, then requires
+verifies Rust 1.100.0 (the build pin) with rustfmt in its isolated toolchain home, then requires
 `cargo fmt --check` on the actual integration checkout (#8198). Formatting
 failure prevents the gate, shard and extension product jobs from allocating.
 H admission and docs-only qualification skip this toolchain and formatting work.
@@ -1207,9 +1356,16 @@ The normal required workflow does not query runner inventory, read
 `EM_RUNNER_READ_TOKEN`, choose private hosts or retry after scratch tempfails
 (#14200). The historical workflow name stays stable for existing check and
 report consumers. Ordinary H admission allocates neither hosted producer, the
-docs gate, nor extension product jobs. Its Result requires current metadata
-verdicts and all those children to be skipped, and reports the `admission` proof
-phase. It carries no product evidence. The trusted-base capability keeps the
+docs gate, nor extension product jobs. It runs one job, `Repository policy
+preflight for the admitted head`, which runs the gates' `xtask ci-policy` on the
+admitted PR preview, deferring only the test-valued `covered_by` build and
+listing to G (enumerated in full on the Rust route; the docs-only route skips
+only an unaffected change set, which now also means one that deletes or renames no path and changes only valid UTF-8 text), so a PR-local policy finding is refused before
+enqueue instead of failing every deeper queue composition (#17438; rationale and
+numbers in [merge flow](MERGE_FLOW.md#native-h-admission-and-g-qualification)).
+Its Result requires current metadata verdicts, that preflight to succeed and all
+product children to be skipped, and reports the `admission` proof phase. Every
+qualification requires the preflight job to be skipped. It carries no product evidence. The trusted-base capability keeps the
 enabling PR on full H proof; all actual G requests remain `qualification`.
 History-sync and manual main qualification also remain full. The native required
 context, permissions and enforcement settings are unchanged (#14500).
@@ -1272,6 +1428,28 @@ Unavailable, failed or skipped provider output remains missing evidence. The
 owner still performs substantive exact-head review and resolves current findings
 before conditional admission. The separately purposed scheduled Droid security
 scan retains its existing safeguards.
+
+For historical ub-review runs and other Actions triage, `cargo xtask ci-budget`
+lists each observed terminal failed or cancelled job with its run, selected
+attempt, head, job ID and evidence. A completed failing routed test, build or
+Clippy step on a job with a recorded runner assignment and start is a
+product-step failure even if a diagnostic mentions shutdown. A shard step counts
+only as a canonical `shard n of total` with `1 <= n <= total`.
+A cancelled check with GitHub's explicit higher-priority-request message reports
+supersession. A shutdown or lost-communication message on a terminal job
+with a recorded runner assignment and start reports an apparent runner interruption. Check annotations do not authenticate
+the emitter or establish provider preemption. A bare exit 143, attempt count,
+nearby push or empty job inventory leaves the cause unknown. A cancelled run
+supplies no passing test result. Use the step, job and queue timestamps for
+different questions; delayed finalization alone does not measure runner work.
+
+Offline `ci-budget --input` accepts the existing run-list JSON with `headSha`
+and `attempt`. Each embedded `jobs` row can include the corresponding Actions
+job REST object in `native_job` and the check-run annotations array in
+`annotations`. The live report obtains these from read-only endpoints for
+terminal failures and cancellations. Missing, inconsistent or ambiguous evidence
+stays visible. A run ID of zero, or two records for the same run, attempt and
+job, leaves every affected row unknown with its diagnostics shown. Supplied snapshots are diagnostic inputs.
 
 The retained `.ub-review.toml` still names `opened`, `synchronize` and `reopened`
 as its publication policy for explicit tool consumers. That configuration does
@@ -1343,10 +1521,17 @@ restore errors remain infrastructure failures.
 Required Rust qualification runs `cargo xtask ci-policy` before product proof.
 It owns dependency, process and network checks once, retaining their original
 diagnostics and failure propagation; the summary reports the grouped outcome.
+Its other policy gates run before `check-file-policy`, whose
+test-valued `covered_by` enumeration builds the `ripr` and xtask test binaries
+(about 11 minutes hosted), so a cheap gate failure ejects a queue entry before
+that build (#17438). Local `precommit` keeps file policy first.
 Promotion honesty remains separate. `goldens check-with-fixtures` evaluates once
 and produces both required reports. The [product-gate plan](ci/PRODUCT_GATE_PLAN.md)
 defines these obligations. Docs-only qualification uses local `precommit`;
 advisory artifacts remain non-blocking and release packaging stays separate.
+The docs gate job may run for 90 minutes: a merge group restores no cache and
+`precommit` builds with one cargo job on the hosted runner, and the earlier 45
+minute limit cancelled a docs-only entry during Clippy (#19791).
 
 The docs gate freezes the fetched protected-main commit, event base and
 checked-out integration before selecting work (#14488, #14644). One shared
@@ -1412,15 +1597,18 @@ run the Rust-only tests. The Windows advisory lane runs the
 same command on Windows. The retained PR diff selector is legacy handling,
 not an active subscription: callable selection comes from explicit admitted
 inputs, and manual dispatch runs the lane unconditionally.
-The CI workflow also has an explicit MSRV job that pins Rust `1.95.0` and runs:
+The CI workflow also has an explicit MSRV job that sets
+`RUSTUP_TOOLCHAIN=1.95.0` and runs:
 
 ```bash
-cargo check --workspace --all-targets
+cargo +1.95.0 check --locked --workspace --all-targets
 ```
 
-The `release-proof` job pins the declared `1.95.0` toolchain; the MSRV job
-duplicates that baseline and runs on manual dispatch or a validated callable
-selection with `run_msrv`. It has no independent PR subscription.
+The `release-proof` and `rust-only-features` jobs select the Rust `1.100.0`
+build/release compiler. The MSRV job checks the retained `1.95` source minimum
+independently of the repository's newer toolchain pin. It runs on manual
+dispatch or a validated callable selection with `run_msrv` and has no
+independent PR subscription.
 
 The legacy workflow's `release-proof`, `rust-only-features`, and `msrv` jobs
 run on `ubuntu-latest`. They carry release-surface and baseline proof and must not
@@ -1590,6 +1778,7 @@ The VS Code workflow currently runs:
 
 ```bash
 cd editors/vscode
+corepack enable npm
 npm ci
 npm run compile
 npm run package
@@ -1598,23 +1787,36 @@ xvfb-run -a npm run test:e2e
 
 The extension e2e (`vscode-e2e.yml`) runs as a job of an admitted `merge-ready` or merge-group routed run when the selected diff changes `editors/vscode/**`, `ci.yml`, `vscode-e2e.yml` or `routed-rust.yml`, or admission supplies the `vscode` or `full-ci` label. PRs use the admitted PR diff. Merge groups compare G with its unique common ancestor with a freshly fetched destination tip, then test the queued composition. The event base may itself be an unlanded lower G, so it is not a complete comparison baseline. A lower prefix landed with the same commit identity becomes part of the destination; unreadable, shallow, disconnected or ambiguous destination history keeps extension proof selected. The `vscode surface` job selects on any classification failure. Other PRs and groups skip it. The legacy `CI` workflow runs it on manual dispatch or a validated frozen-subject call selecting `run_vscode`; its main-push subscription is retired. A skipped selected e2e fails the required routed result (#12122, #8082).
 
+The selector first tries an anonymous, bounded bare fetch of the exact comparison
+commits and their trees from this public repository. It does not need source
+blobs or a working copy. An unavailable or invalid fast-path subject retains the
+original complete checkout. Both paths run the same conservative selector and,
+for merge groups, freshly fetch the protected destination before choosing the
+comparison base. No prior selection result is reused. Local Git controls cover
+blobless transport and full-checkout parity; net hosted runner-time savings
+require a complete native run, including misses and fallback costs.
+
 The `test:e2e` step launches a headless VS Code instance via `@vscode/test-electron`, activates the extension in a fixture Rust workspace, and runs the smoke test suite. `xvfb-run` provides the virtual display required on Linux CI runners. The runner pins host user-data at `target/ripr/vscode-test-user-data` (logs under `logs/`). If the host fails — including before Mocha starts — it copies a size-capped, redacted log subset into `target/ripr/vscode-test-host-diagnostics/`. The vscode job uploads that directory only on `failure()`, with 5-day retention. Diagnostic collection cannot change the original test exit status and is not a root-cause fix.
 
-The VS Code extension build and extension publish workflows use Node 24. This
-is separate from the VS Code extension-host compatibility declared in
-`editors/vscode/package.json`.
+The VS Code extension build and extension publish workflows use Node 24. The
+reusable editor smoke proof also enables the extension package's pinned npm
+package manager before its explicit `npm ci`; the minimum source-build contract
+is Node 24 or later and npm 11 or later. This is separate from the VS Code
+extension-host compatibility declared in `editors/vscode/package.json`.
 
 The coverage workflow currently runs:
 
 ```bash
 cargo llvm-cov clean --workspace
 cargo build -p ripr
-cargo llvm-cov --workspace --all-features --lcov --output-path lcov.info
+RIPR_TEST_BINARY="$PWD/target/llvm-cov-target/debug/ripr" CARGO_PROFILE_TEST_STRIP=debuginfo target/debug/repo-policy run-coverage
 ```
 
-The plain `cargo build -p ripr` comes first because tests that spawn the
-binary resolve a pre-built `target/debug/ripr` and never start a nested build,
-while `cargo llvm-cov` builds into its own target directory.
+The workflow prepares the diagnostic adapter and locked fixtures before these
+steps. The ordinary build serves fixtures that request `target/debug/ripr`.
+The adapter runs `cargo llvm-cov --workspace --all-features --lcov --output-path lcov.info`.
+The four analyzer-spawning xtask harnesses select its instrumented normal
+binary through `RIPR_TEST_BINARY`.
 
 It uploads `lcov.info` as the `rust-lcov` GitHub Actions artifact and uploads
 the same file to Codecov with the `rust` flag and `rust-workspace` upload name.
@@ -1662,6 +1864,8 @@ Test Analytics runs only on explicit manual dispatch. A combine job verifies
 that its four partitions form a disjoint, complete, green cover of the
 all-features workspace (`cargo xtask verify-test-shards --all-features`) before
 publishing the combined `rust-junit` artifact and advisory slow-test report.
+The verifier also requires shard 1’s selected artifact to retain a zero exit
+status from `cargo test --workspace --doc`.
 The Codecov test-results upload also requires a nonempty `CODECOV_TOKEN`.
 The retained fork predicates are dormant because PR events are retired; the
 lane remains advisory and the required shards retain blocking enforcement.
@@ -1741,7 +1945,11 @@ check listing can omit older suites, and an older attempt in the same suite
 can retain its Result. An unreadable or ambiguous read defers the head. When
 preparing a re-apply notice, the watchdog finishes its comment census and final
 eligibility read before publishing the verdict or writing on that head
-(#15577). Mergeability is read once per head and never retried
+(#15577). The sweep stops starting heads after a time budget
+(`WATCHDOG_BUDGET_SECONDS`, default 420 s, under the 10-minute job cap). It
+reports the unreached heads in its totals and a `Partial sweep` warning, and
+it rotates its start by run number so successive sweeps cover different heads
+(#18642). Mergeability is read once per head and never retried
 in-sweep (#14636): `mergeable_state` is not resolved for heads in the merge
 queue, which read `unknown` on repeated polls, and the former in-sweep retry
 spent 10 s of sleep per queued head, which alone exceeded the job cap once most
@@ -1882,6 +2090,14 @@ workflow sources at M. Result owns applicability; hosted two-shard and docs-only
 layouts are supported. Ambiguous, missing, stale, unreadable, incomplete or
 unsupported evidence is **unknown**, fails the monitor and cannot open or heal
 the tracker. G≠M is unknown. A failed unlanded G does not diagnose current main.
+
+A GitHub HTTP 5xx or 429, or a read timeout, is retried inside the same 120 s
+read budget, and the log names only the HTTP status. A fault that outlasts the
+retries stays unknown and fails the monitor. When main has moved past the
+scheduled commit (`main_moved`, unlike an unreadable ref), the subject is
+superseded: the judge posts a notice and passes, the verdict stays unknown, and
+the next run reads the new main. A failed tracker search warns and leaves the
+tracker alone; the judge step already carries a red verdict (#17171).
 
 Green records prior qualification, not fresh execution. Red records an
 authenticated qualification failure, possibly infrastructure rather than product.
@@ -2043,11 +2259,10 @@ establish queue activation, installed runner capacity, or execution within a
 | `security.yml` `dependency-review` | `ubuntu-latest` | Manual dispatch with explicit base/head commit IDs; no PR subscription |
 | `source-of-truth.yml` both jobs | `ubuntu-latest` | Retained schedule or manual dispatch |
 | `badge-endpoints.yml` | `ubuntu-latest` | Manual dispatch only |
-| `droid-security-scan.yml` | Group `em-ci-review`, tier `droid-review` | Retained schedule or manual dispatch |
+| `droid-security-scan.yml` | `ubuntu-latest` | Weekly schedule or manual dispatch |
 
-The separate automatic `droid.yml` reviewer is retired. The retained security
-scan declares `self-hosted`, `Linux`, `X64`, `em-ci`, `trusted-pr` and
-`droid-review` labels; that declaration is not a runtime readiness observation.
+Automatic Droid PR review was retired in #8052. The separate `@droid`
+comment listener was retired in #12973.
 The auxiliary jobs retain their own cache and runner contracts. See the current
 [workflow declarations](../.github/workflows/) for exact job guards and timeouts.
 
@@ -2122,11 +2337,17 @@ Policy modes:
 External repositories can start with a non-blocking pull-request workflow that
 installs `ripr`, runs the defaults-first pilot loop, writes repo report and
 badge artifacts, uploads them for review, and optionally publishes SARIF to
-GitHub code scanning:
+GitHub code scanning. Preview the GitHub template first:
 
 ```bash
-ripr init --ci github
+ripr init --ci github --dry-run
 ```
+
+If the preview calls `ripr reports ci-packet` but pins ripr 0.10.0, keep
+the template out of CI. That release rejects the command. When a compatible
+release is available, preview again. With a compatible pin, generate the
+workflow with `ripr init --ci github`. To refresh an existing workflow, follow
+the [upgrade guide](INSTALL_CHANNELS.md#refresh-generated-ci-without-resetting-configuration).
 
 GitLab merge-request adopters can start with the smaller advisory slice:
 
@@ -2138,9 +2359,7 @@ That writes `.gitlab-ci.yml` with `allow_failure: true`, runs `ripr check` and
 `ripr review-comments` on merge-request pipelines, and uploads `target/ripr/**`
 artifacts. It does not publish MR comments, render SARIF, or configure gate modes.
 
-Copy the generated file, not a workflow from this page. Run
-`ripr init --ci github --dry-run` to print it without writing anything. It
-uploads `target/ripr` (pilot, workflow, agent, report and review artifacts) and `target/ci` as the `ripr-reports` artifact. The official GitHub
+The generated GitHub workflow uploads `target/ripr` (pilot, workflow, agent, report and review artifacts) and `target/ci` as the `ripr-reports` artifact. The official GitHub
 SARIF upload documentation uses `github/codeql-action/upload-sarif@v4`; keep
 the RIPR job, artifact upload, and optional SARIF steps advisory until the
 repository has chosen a baseline policy.
@@ -2272,24 +2491,40 @@ HEAD meets the base, so the diff has a merge base (#14800). A full checkout is
 not touched. An explicit branch `base` (`origin/main` or `main`) or full
 commit SHA is fetched and deepened the same way; a `base` starting with `-` is
 refused with exit 2 (#15399). On a `push` event to the default branch the base
-is the commit before the push, so the pushed commits are what ripr checks; on
-a push to any other branch it is the default branch. Elsewhere, or with a base
-such as a tag or `origin/main~1`, use `fetch-depth: 0`. If history is still
-missing, `ripr check` names the repair.
+is the commit before the push, so the pushed commits are what ripr checks. A
+`merge_group` run compares with the commit the group was built on
+(`merge_group.base_sha`), so a queue that targets a release branch does not
+report commits that branch already had. A
+run on any other ref with no pull request base (a push to another branch, a
+manual `workflow_dispatch` or scheduled run there)
+compares with the default branch, which the Action fetches and deepens the
+same way (#17884). A manual or scheduled run on the default branch itself has
+nothing to compare and reports an empty diff. With a base such as a tag or
+`origin/main~1`, use `fetch-depth: 0`. If history is still missing,
+`ripr check` names the repair.
 
 Inputs: `install-only` (`true` installs ripr onto PATH and skips `ripr check`
-and the cache step; the generated workflow uses this), `version` (default: the release pinned in the Action at that tag; installs that
+and the cache step; the generated workflow uses this), `fetch-base` (`true` with `install-only` still fetches the base branch and deepens a one-commit checkout until the two meet, using the job token for that step when the checkout kept no credential; the generated workflow uses this too), `version` (default: the release pinned in the Action at that tag; installs that
 release's prebuilt archive after checking its published SHA-256, and falls
 back to `cargo install ripr --version <version> --locked` where no archive
 exists), `mode` (`instant`, `draft`, `fast`, `deep`, `ready`), `format` (any `ripr check` format,
 for example `human`, `json`, `sarif` or `github` for file annotations), `base`
 and `cache`. An empty `base` uses the pull request base branch on
-`pull_request` events, the push bases above on `push` events, and ripr's own
-default-branch detection elsewhere.
+`pull_request` events, the bases above on other events, and ripr's own
+default-branch detection where the event names no default branch.
 `cache` (default `true`) restores and saves ripr's analysis cache under the
 runner's temp directory with `actions/cache` pinned to a commit SHA, so later
 pushes re-analyze only changed files. ripr checks each entry against file
 contents, configuration and its own version, so a stale entry is a miss.
+Restore and save are separate steps: the save runs only after a completed
+check that wrote a cache file (newer than the check's start) and when the
+restore was not an exact hit. A ripr that writes no cache (0.10.0 and
+earlier) adds no `actions/cache` warning, and entries restored from an
+earlier commit that the check left untouched are not stored again (#18041).
+A warm run that only refreshes its `.build-use` retention marker saves
+nothing either. As before, a check that could not complete saves nothing. The
+check waits one second before running ripr so coarse file times still order
+its writes.
 
 Output: the report goes to the job log and to a file. A text report also goes
 to the job summary (cut at 60 KB). Step outputs are `exit-code` and `report`
@@ -2351,6 +2586,29 @@ ripr review-comments \
   --check-output target/ripr/pr/check.json \
   --out target/ripr/review/comments.json
 ```
+
+That base/head route projects Rust seams only. When the pull request changed
+only Python, TypeScript or JavaScript files (the report warns
+`preview_language_findings_not_projected` and lists no changed Rust production
+file), `ripr reports ci-packet` renders the same `comments.json` from the pull
+request's own `check.json` through the gap-ledger route, so the summary
+comment, the annotations, the inline-comment plan and the gate read those
+languages' cards (#17926):
+
+```bash
+ripr reports gap-ledger --root . \
+  --check-output target/ripr/pr/check.json \
+  --out target/ripr/pr/gap-decision-ledger.json \
+  --out-md target/ripr/pr/gap-decision-ledger.md
+ripr review-comments --root . --base "origin/$GITHUB_BASE_REF" --head HEAD \
+  --gap-ledger target/ripr/pr/gap-decision-ledger.json \
+  --out target/ripr/review/comments.json
+```
+
+A gap record that gets no card (no repair route, not eligible for a PR comment)
+is reported as a changed-line finding to review by hand, never as a clean
+result. If either command fails, the base/head report is written again. A pull
+request that changed Rust as well keeps the base/head report and its warning.
 
 To honor a repository suppression policy in the gate, add
 `--suppression-policy .ripr/suppressions.toml` here and to the `ripr check`
@@ -2541,9 +2799,14 @@ configure the workflow, so changing a mode never means editing the file:
 - `RIPR_SUMMARY_COMMENT` controls the one summary comment on the pull request
   conversation. `true` (the default) posts a short digest of the changed-behavior
   findings and updates that same comment on every push, so a reviewer sees the
-  result without opening the Actions run; `false` turns it off. A clean pull
-  request gets no comment, and a comment left by an earlier push is updated to
-  say the findings are gone. It is skipped for fork and Dependabot pull
+  result without opening the Actions run; `false` turns it off. Each row names
+  where the change is, the changed code with its function's short name, and
+  what the tests may miss: the missing check when RIPR has one, otherwise the
+  row's reason (#17807). A pull request with nothing to look at on its changed
+  lines gets no comment, and a comment left by an earlier push is updated to
+  say the findings are gone. Spots in unchanged code near the change never
+  post a comment on their own; when the comment is shown they are one line
+  after the findings (#17806). It is skipped for fork and Dependabot pull
   requests, whose token cannot write; those still get the job summary, check
   annotations and SARIF. Only the comment `github-actions[bot]` posted is ever
   updated. When `RIPR_GATE_MODE` lets the gate fail the job (any value other
@@ -2560,6 +2823,19 @@ configure the workflow, so changing a mode never means editing the file:
   stays green: the **Explain failed SARIF upload** step then adds a
   `RIPR SARIF upload failed` warning to the run page. Set `"false"` to stop
   trying; the job summary, annotations and artifacts do not depend on it.
+  When the upload works, GitHub code scanning adds a `ripr` check and turns
+  each diff finding on a changed line into a pull request review comment from
+  `github-advanced-security[bot]`. `RIPR_COMMENT_MODE` does not control those
+  comments; `"false"` here is the switch that stops them. Findings ripr could
+  not judge (`infection_unknown`, `propagation_unknown`, `static_unknown`) are
+  left out of the uploaded file, which records how many in its run property
+  `ripr_omitted_unjudged_findings`; they stay in `target/ripr/pr/check.json`
+  and the `ripr-reports` artifact (#17422). Findings that tests appear to
+  notice (`exposed`) are left out the same way, counted in
+  `ripr_omitted_exposed_findings`, so a code-scanning comment always names a
+  gap and a well-tested changed line gets none (#18963). `ripr check --format
+  sarif` run directly, for example through the `ripr-check` action, still
+  lists both kinds.
 
 Pilot deadline (#11205). Set the optional `RIPR_PILOT_TIMEOUT_MS` repository
 variable (positive milliseconds) when `ripr pilot` stops at its deadline on a
@@ -2582,7 +2858,11 @@ Permissions and job settings:
 - `pull-requests: write` is used by the summary comment and by
   `RIPR_COMMENT_MODE=inline`. If you set `RIPR_SUMMARY_COMMENT` to `false` and
   keep `RIPR_COMMENT_MODE` at `off`, nothing writes to the pull request; set it
-  to `read` then.
+  to `read` then. If it is `read` while a comment step is still on, that step's
+  first write fails with `HTTP 403`: the step prints a
+  `RIPR comment publish failed` warning that names the permission and the two
+  variables, stops, and fails; it is `continue-on-error`, so the job stays
+  green and the warning shows on the run page (#17655).
 - `security-events: write` is used only for the SARIF upload. Remove it and set
   `RIPR_UPLOAD_SARIF` to `"false"` if the repository does not use code
   scanning.
@@ -2658,7 +2938,9 @@ Steps:
 - **Publish RIPR inline comments** runs `ripr pr-comments requests`, which turns
   the publish plan into an ordered list of GitHub API requests (updates first,
   then one review for new cards), and the step sends each one with `gh api`.
-  ripr writes no request when the plan is not safe to publish, and folds CR/LF
+  ripr writes no request when the plan is not safe to publish; when nothing is
+  blocked and nothing is publishable it says there is nothing to post and
+  counts the skipped recommendations by reason (#17809). It folds CR/LF
   in every message it prints so a repository path cannot start a line GitHub
   reads as a workflow command. Like the summary step, it skips fork and
   Dependabot heads, whose token is read-only.
@@ -3318,7 +3600,7 @@ accept explicit `workflow_dispatch` only; their PR, main-push and daily schedule
 are retired. Codecov upload remains non-blocking.
 
 The `future-clippy` job runs on `ubuntu-latest` with installation and invocation
-pinned to Rust `1.95.0`. Selected lint findings remain advisory warnings. A
+pinned to Rust `1.100.0`. Selected lint findings remain advisory warnings. A
 missing component, compilation failure, failed log capture, or absent Cargo
 artifact/completion evidence fails that job instead of appearing as a completed
 scan. Its always-run summary and artifact retain the source SHA, run ID and
@@ -3331,9 +3613,9 @@ recorded in [Clippy policy](CLIPPY_POLICY.md).
 The same workflow's separate `stable-repo-policy` job executes the marked
 [focused toolchain-upgrade recipe](ci/coverage.md#validate-locally) after running
 its workflow controls. It starts with the stable SDK first on `PATH` and an
-absolute stable `RUSTC`, so the recipe must switch to the repository pin and back
-to stable. The recipe explicitly installs the pin, refreshes stable, and selects
-matching LLVM tools. The job requires ordered successful pinned/stable diagnostics,
+absolute stable `RUSTC`, so the recipe must switch to the previous 1.95.0
+baseline and back to stable. The recipe explicitly installs that baseline,
+refreshes stable, and selects matching LLVM tools. The job requires ordered successful baseline/stable diagnostics,
 stable `frontdoor` fixtures and strict package Clippy, with nonempty test summaries,
 genuine profile observations, and completion tied to the current run. Missing or
 malformed recipe boundaries, omitted checks, native failures and stale evidence
@@ -3344,8 +3626,9 @@ The security workflow's hosted `cargo-deny` job installs `cargo-deny` as a
 normal command-line binary before running the check; it does not require Docker. The job also installs the Rust toolchain because `cargo-deny` shells
 out to `cargo metadata` while evaluating the workspace. It uses `deny.toml` to
 enforce RustSec advisories, license policy, banned crates, and approved
-dependency sources. Duplicate dependency findings are warnings while the
-`ra_ap_syntax` dependency graph is being baselined.
+dependency sources. A crate built at two versions fails `bans` unless it is in
+the reasoned `[bans] skip` baseline in `deny.toml` (#17933); the job pins
+cargo-deny 0.20.2.
 
 The security workflow also supplies GitHub Dependency Review for high-severity
 vulnerability alerts and denied license families. These security jobs remain
@@ -3460,6 +3743,79 @@ the PR total minus the listed lines. The generated files among them are exempt
 only after each hand-written file in that group, of any status, is bounded by its
 own line count at the merge base (under its previous name for a rename) plus the
 head; a file or merge base that cannot be read (error, 30 s timeout, over 2 MB, not UTF-8 text) keeps the whole residual counted. The files listing is read after the PR snapshot, so the head is re-read afterward; if it moved or cannot be read, no generated-file discount applies and the full GitHub totals are counted.
+
+### Admission refusal clearing actions
+
+Every refusal must name the action that clears it, not only the measurement that
+caused it. Keep this inventory in sync with `candidate_admission.py`, the
+composite action's `refuse_early` calls, and the hard-cut decision. Reason codes
+and machine-readable fields are stable contracts; new refusals must add their
+clearing action here and in their detail text.
+
+| Reason code | Message | Clearing action |
+| --- | --- | --- |
+| `expected_head_missing` | Expected head is absent or not a full 40-character SHA. | Supply the exact PR head and retry the explicit admission event. |
+| `candidate_head_moved` | Live PR head differs from the requested head. | Refresh the PR evidence, use the current full head, and retry. |
+| `candidate_not_open_ready` | PR is not open and non-draft. | Open the PR and mark Ready before requesting qualification. |
+| `claim_identity_missing` | Governing claim or acceptance delta is missing or a placeholder. | Copy the named PR-template lines into the body with a real claim and acceptance delta. |
+| `competing_candidate` | Trusted candidates share a claim and delta. | Record the accepted winner/losing disposition or a proposed replacement in the winning PR body before qualification. |
+| `generated_scope_oversized` | Declared generated lines exceed 40,000. | Split oversized regeneration from the hand-written change while preserving both caps. |
+| `qualification_scope_oversized` | Counted hand-written files/lines exceed 160/3000. | Shrink or recompose handwritten scope, or add the exact data family declaration to both `.gitattributes` and `GENERATED_DECLARATION_ALLOWED`, validate with `--check-attributes`, and land that policy separately. After green qualification, re-apply `merge-ready` and enqueue through the native queue. |
+| `generated_declaration_invalid` | `.gitattributes` declares an unsupported shape. | Remove the declaration, or add the exact data-only family and producer to `GENERATED_DECLARATION_ALLOWED`; run `--check-attributes` on the corrected file. |
+| `token_missing` | Read-only GitHub token is absent. | Supply the read-only token and retry. |
+| `repository_missing` | Repository identity is absent. | Supply `<owner>/<repository>` and retry. |
+| `base_ref_missing` | PR evidence has no base ref. | Refresh the exact PR evidence with its base ref and retry. |
+| `base_sha_unresolved` | Live base SHA cannot be resolved. | Resolve the tip of the named base and retry with the exact evidence. |
+| `cut_packet_read_failed` | Base hard-cut packet cannot be read except for confirmed absence. | Restore the base packet read and retry; confirmed absence alone uses the inactive template. |
+| `cut_packet_invalid` | Base hard-cut packet or its PR snapshot is invalid. | Repair the base packet with a packet-only control update that lands inactive (`cut_packet_repair`), or correct the PR snapshot/expected head named in the detail, then retry. |
+| `generated_paths_read_failed` | Base `.gitattributes` cannot be read. | Restore that file's read path and retry with exact base evidence. |
+| `base_moved_during_evaluation` | Base moves during admission, except two verified inactive packets. | Re-read the current base and PR head and retry with immutable identities. |
+| `candidate_result_invalid` | Candidate decision is missing or malformed. | Refresh PR/head inputs and retry the explicit event; do not reinterpret the invalid result. |
+| `candidate_status_exit_mismatch` | Candidate status and process exit disagree. | Refresh PR/head inputs and retry the explicit event. |
+| `cut_result_invalid` | Hard-cut decision is missing or malformed. | Refresh the exact base evidence and retry. |
+| `cut_status_exit_mismatch` | Hard-cut status and process exit disagree. | Refresh the exact base evidence and retry. |
+| `cut_packet_transition_invalid` | Proposed packet is malformed or has an invalid cut transition. | Correct the proposed packet to reopen the cut or freeze a new exact-main generation, then retry with a packet-only change. |
+| `cut_candidate_head_moved` | Head differs during a hard-cut evaluation. | Refresh the exact PR/head evidence and retry. |
+| `cut_commit_missing` | Active cut commit cannot be read. | Restore that commit from exact base evidence and retry. |
+| `cut_sha_mismatch` | Packet `observed_main.sha` differs from the read cut commit. | Align `observed_main.sha` with the exact active cut commit and retry. |
+| `cut_tree_mismatch` | Packet `observed_main.tree` differs from the cut tree. | Align `observed_main.tree` with the exact active cut tree and retry. |
+| `cut_main_moved` | Base first parent differs from the active cut. | Reconcile the control history by revert, or reopen and freeze a successor cut (#5114/#2768). |
+| `cut_frozen` | Active freeze blocks ordinary PRs. | Reopen or pin the cut only with a packet-only control update before qualifying. |
+
+`history-sync` uses one `rejected` status rather than separate reason codes. Its
+detail also names the recovery path:
+
+| Rejected condition | Clearing action |
+| --- | --- |
+| Event is not a merge-ready `pull_request` | Apply `history-sync` through that event; the merge queue cannot honor it. |
+| Forked head or base | Put both head and base in this repository. |
+| Missing/malformed body declarations | Supply one exact source and one destination-base line in the required formats. |
+| Wrong source repository | Declare the other repository in the `ripr`/`ripr-swarm` pair. |
+| PR head, number, or live base tip unavailable | Restore the exact PR snapshot and retry; no replacement identity is inferred. |
+| Label events unreadable | Restore API read access to the events and retry. |
+| Latest labeling lacks admin/maintain | An admin or maintainer removes and re-applies the label, or the PR proceeds without history-sync. |
+| Default branch unreadable | Restore that repository read and verify its default branch. |
+| Source is not on its default branch | Point the declaration at the actual source commit on the default branch. |
+| Source is not an ancestor of PR head | Recompose the head to include the declared source. |
+| Destination base is not an ancestor of PR head or live base | Merge the declared base into the branch and verify its ancestry before retrying. |
+| Source is already contained in destination base | Choose an older base lacking the source, or drop history-sync and qualify ordinarily. |
+| Head moves during fact reads | Retry with the refreshed immutable head. |
+
+Workflow notices follow the same rule. `#14567` already owns the dark/conflict
+strings, so this audit does not duplicate those two files.
+
+| Surface | Clearing action |
+| --- | --- |
+| Merge-ready dark/conflict notices | Resolve any conflict, re-apply `merge-ready` for qualification, then enqueue through the native queue (#14567). |
+| Hosted formatting-only re-bless completes | Re-apply `merge-ready` to request admission/qualification on the new head, then enqueue through the native queue. |
+| Judged re-bless refusal | Correct the classified generated outputs with their producer and re-dispatch; nothing is blessed by hand. |
+
+For `qualification_scope_oversized`, the count-only decision cannot identify the
+specific generated-but-undeclared paths. Naming such a file requires the PR file
+inventory with each path and its producer, labeled by the counted family. Until
+that inventory is available, the detail must offer both valid remedies instead
+of prescribing an invented file edit. Read failures likewise require the named
+API evidence to be restored before retrying, not a fabricated replacement.
 
 GitHub-hosted security settings are tracked in
 [Repository settings](REPO_SETTINGS.md). Dependency Graph, Dependabot alerts,
@@ -3666,8 +4022,6 @@ Planned CI work:
 - add README state and Markdown link checks
 - ratchet Codecov project and patch status requirements after the first stable
   coverage baseline
-- decide when duplicate dependency findings should become blocking after the
-  cargo-deny baseline is stable
 - add SARIF schema validation for generated artifacts
 - decide when to promote the opt-in SARIF baseline policy into repository
   workflows
@@ -3687,3 +4041,42 @@ A branch is ready to merge when:
 Local `--allow-dirty` packaging checks are useful during review but are not a
 substitute for plain package and publish dry-run checks on the final committed
 branch.
+
+## Invocation-local policy preparation
+
+The file-policy coverage producer records which explicit `--lib`, `--bin` and
+`--test` selectors belong to each existing package-set combined build. A successful
+combined build supplies preparation for those members during the same
+invocation. Native Cargo listings still execute with the original selector
+arguments, flags and host scope and remain the acceptance evidence. Failed,
+timed-out or unavailable combined builds fall back to individual preparation;
+targetless and unsupported selectors retain their own preparation. This shares
+no executable between jobs, stores no reusable successful result, and changes
+no package grouping, test selection, listing deadline or required test command.
+
+An earlier retained allowlist command trace removes twelve redundant preparation
+invocations (18 to 6) and preserves all 33 ordered listings. Native small-Cargo
+controls establish the three-to-one preparation reduction for two explicit
+integration targets, including missing-subject and compiler-failure refusals.
+These trace and native controls ran against earlier candidates of this change
+and were not re-measured on the current implementation; they do not establish
+Cargo or process execution of the current implementation, product compilation
+savings or complete-lane timing.
+
+Explicit-library follow-through also reuses a library-only selector when that
+library target is in the combined build. A native library/binary/integration-test
+fixture reduces preparation from two invocations to one and retains all three
+original listings. Changing the launch context during preparation or before
+sibling reuse restores individual preparation; missing selectors and compiler
+failures still refuse. Targetless and feature-changing selectors keep their own
+builds. These controls establish eliminated redundant Cargo invocations, not a
+measured whole-repo CPU, memory, storage or wall-time reduction.
+
+The reuse boundary and its test mapping are specified in
+[RIPR-SPEC-0280](specs/RIPR-SPEC-0280-covered-by-instrument-failure-contract.md#invocation-local-preparation-reuse).
+The retained native fixtures use one package; they do not establish freshness
+after cross-package builds or headroom within the five-minute listing budget.
+Package-set isolation remains in place after the Windows rebuild findings in
+#12245. Cargo still checks freshness during every native listing, so matching a
+preparation identity alone is not evidence that the listing performs no
+compilation.

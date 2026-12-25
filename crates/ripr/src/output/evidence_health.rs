@@ -186,6 +186,8 @@ impl EvidenceHealthCalibration {
     pub(crate) fn from_json(source: String, contents: &str) -> Result<Self, String> {
         let value: Value = serde_json::from_str(contents)
             .map_err(|err| format!("failed to parse mutation calibration context: {err}; regenerate the input with the command that wrote it, then rerun"))?;
+        super::mutation_calibration::check_calibration_context_shape(&value)
+            .map_err(|reason| format!("mutation calibration context {source} {reason}"))?;
         Ok(Self {
             status: "loaded".to_string(),
             source: Some(source),

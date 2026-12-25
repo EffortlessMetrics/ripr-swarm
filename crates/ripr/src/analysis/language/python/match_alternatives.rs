@@ -1,8 +1,11 @@
 //! Activation of an edit to a Python literal `case a | b` pattern (#15691).
+mod whole_arm;
+pub(super) use whole_arm::{WholeArmEdit, whole_arm_edits};
+
 use super::approx_band::parse_expression;
 use super::assertion_selection::PythonAssertionFocus;
 use super::boundary::{
-    BoundaryActivation, PythonBoundaryEvidence, strong_owner_call_rows_with_gaps,
+    BoundaryActivation, PythonBoundaryEvidence, strong_owner_call_rows_as_written,
     unrebound_constants,
 };
 use super::module_constants::visit_statements;
@@ -92,26 +95,53 @@ impl Alternative {
     }
 }
 
-fn alternatives(pattern: &Pattern, text: &str) -> Option<Vec<Alternative>> {
+fn pattern_literal(pattern: &Pattern) -> Option<Constant> {
     match pattern {
-        Pattern::MatchOr(or) => {
-            let mut result = Vec::new();
-            for pattern in &or.patterns {
-                result.extend(alternatives(pattern, text)?);
+        Pattern::MatchValue(p) => literal(&p.value),
+        Pattern::MatchSingleton(p) => Some(p.value.clone()),
+        _ => None,
+    }
+}
+
+#[derive(Default)]
+struct Alternatives {
+    literals: Vec<Alternative>,
+    has_nonliteral: bool,
+    unresolved: bool,
+}
+
+impl Alternatives {
+    fn read(pattern: &Pattern, text: &str) -> Self {
+        let mut members = Self::default();
+        members.collect(pattern, text);
+        members
+    }
+
+    fn collect(&mut self, pattern: &Pattern, text: &str) {
+        if let Pattern::MatchOr(or) = pattern {
+            for member in &or.patterns {
+                self.collect(member, text);
             }
-            Some(result)
+            return;
         }
-        leaf => {
-            let value = match leaf {
-                Pattern::MatchValue(p) => literal(&p.value)?,
-                Pattern::MatchSingleton(p) => p.value.clone(),
-                _ => return None,
-            };
-            Some(vec![Alternative {
+        if let Some(value) = pattern_literal(pattern) {
+            self.literals.push(Alternative {
                 value,
-                spelling: text_for_range(text, leaf.range()),
-            }])
+                spelling: text_for_range(text, pattern.range()),
+            });
+        } else {
+            // No built-in scalar read by literal(), including str or bytes,
+            // matches a sequence pattern. Limit the known miss to literal
+            // elements so an invalid binding in an OR never earns credit.
+            let scalar_misses = matches!(pattern, Pattern::MatchSequence(seq)
+                if seq.patterns.iter().all(|p| pattern_literal(p).is_some()));
+            self.unresolved |= !scalar_misses;
+            self.has_nonliteral = true;
         }
+    }
+
+    fn accepts_literal(&self, input: &Constant) -> bool {
+        self.literals.iter().any(|member| member.accepts(input))
     }
 }
 
@@ -119,15 +149,19 @@ struct Case {
     subject: String,
     arm: (usize, usize),
     entered_directly: bool,
-    alternatives: Vec<Alternative>,
+    alternatives: Alternatives,
+    or_pattern: bool,
+    case_count: usize,
     // An earlier nonliteral pattern could already take the row. Even a
     // guarded literal can only be ruled out when its pattern misses.
-    earlier: Vec<Option<Vec<Alternative>>>,
+    earlier: Vec<Alternatives>,
     guarded: bool,
+    whole_returns: Option<whole_arm::Returns>,
 }
 
 enum CaseLocation {
     PatternLine(usize),
+    WholeArm(usize),
     Arm(usize, usize),
 }
 
@@ -163,22 +197,27 @@ fn case_at(owner: &PythonOwner, source: &str, at: CaseLocation) -> Option<Case> 
             let range = case.pattern.range();
             let header = line_for_range_start(&text, stmt.range());
             let selected = match at {
-                CaseLocation::PatternLine(line) => (line_for_range_start(&text, range)
-                    ..=line_for_range_end(&text, range))
-                    .contains(&line),
+                CaseLocation::PatternLine(line) | CaseLocation::WholeArm(line) => {
+                    (line_for_range_start(&text, range)..=line_for_range_end(&text, range))
+                        .contains(&line)
+                }
                 CaseLocation::Arm(h, i) => (header, index) == (h, i),
             };
-            if selected && let Some(members) = alternatives(&case.pattern, source) {
+            if selected {
                 found = Some(Case {
                     arm: (header, index),
                     subject: name.id.to_string(),
                     entered_directly: entry == Some(stmt.range()),
-                    alternatives: members,
+                    alternatives: Alternatives::read(&case.pattern, source),
+                    or_pattern: matches!(case.pattern, Pattern::MatchOr(_)),
+                    case_count: stmt.cases.len(),
                     earlier: stmt.cases[..index]
                         .iter()
-                        .map(|prior| alternatives(&prior.pattern, source))
+                        .map(|prior| Alternatives::read(&prior.pattern, source))
                         .collect(),
                     guarded: case.guard.is_some(),
+                    whole_returns: matches!(at, CaseLocation::WholeArm(_))
+                        .then(|| whole_arm::Returns::read(&stmt.cases[index..], source)),
                 });
             }
         }
@@ -188,16 +227,16 @@ fn case_at(owner: &PythonOwner, source: &str, at: CaseLocation) -> Option<Case> 
 
 impl Case {
     fn selects(&self, input: &Constant) -> bool {
-        self.alternatives.iter().any(|member| member.accepts(input))
+        self.alternatives.accepts_literal(input)
     }
 
     fn reaches(&self, input: &Constant) -> bool {
         !self.guarded
-            && self.earlier.iter().all(|prior| {
-                prior
-                    .as_ref()
-                    .is_some_and(|members| !members.iter().any(|member| member.accepts(input)))
-            })
+            && !self.alternatives.unresolved
+            && self
+                .earlier
+                .iter()
+                .all(|prior| !prior.has_nonliteral && !prior.accepts_literal(input))
     }
 }
 
@@ -245,7 +284,7 @@ fn pinned_input(
     line: usize,
     subject: &str,
     focus: &PythonAssertionFocus,
-) -> Option<PinnedInput> {
+) -> Option<(PinnedInput, Option<Constant>)> {
     let test = candidate.test;
     let source = test.body_text.lines().nth(line.checked_sub(test.line)?)?;
     let assertion = test.assertions.iter().find(|a| {
@@ -301,7 +340,7 @@ fn pinned_input(
             && super::test_local_literal::test_local_literal(test, name, assertion_start).is_none()
             && super::test_local_literal::test_module_constant(test, name).is_none()
         {
-            return Some(PinnedInput::Refused);
+            return Some((PinnedInput::Refused, None));
         }
         // A parametrized expected value the shared reader cannot read in
         // every case (a cell that names another name) collects nowhere.
@@ -313,7 +352,7 @@ fn pinned_input(
                 })
             })
         {
-            return Some(PinnedInput::Refused);
+            return Some((PinnedInput::Refused, None));
         }
     } else if literal(expected).is_none() {
         return None;
@@ -323,7 +362,7 @@ fn pinned_input(
     let literal_or_plain =
         |value: &Expr| super::range_activation::plain_argument(value) || literal(value).is_some();
     if !super::range_activation::valid_owner_call_with(owner, call, literal_or_plain) {
-        return Some(PinnedInput::Refused);
+        return Some((PinnedInput::Refused, None));
     }
     let callee = expr_full_name(&call.func)?;
     let is_owner = owner_module_callees(test, owner).contains(&callee)
@@ -355,7 +394,7 @@ fn pinned_input(
     // literal written directly in the observed call is also native evidence,
     // including byte strings and non-decimal numerals outside that reader,
     // and so is the default the call leaves the subject to.
-    Some(if let Some(argument) = argument {
+    let input = if let Some(argument) = argument {
         if let Some(value) = literal(argument) {
             PinnedInput::Literal(value)
         } else {
@@ -374,54 +413,26 @@ fn pinned_input(
         PinnedInput::Default
     } else {
         PinnedInput::RowBinding { name: None }
-    })
+    };
+    Some((input, literal(expected)))
 }
 
-pub(super) fn missing(
+fn witnessed_inputs(
     owner: &PythonOwner,
-    source: &str,
-    line: usize,
-    counterpart: &str,
-    isolated: bool,
+    subject: &str,
+    eligible: bool,
     candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
-) -> Option<PythonBoundaryEvidence> {
-    let new = case_at(owner, source, CaseLocation::PatternLine(line))?;
-    // A blank counterpart removes one physical alternative line and keeps all
-    // other byte-line coordinates intact. Locate the same arm even when its
-    // shortened pattern now ends before the changed line.
-    let old_source = with_line_replaced(source, line, counterpart)?;
-    let old = case_at(owner, &old_source, CaseLocation::Arm(new.arm.0, new.arm.1))?;
-    if old.subject != new.subject || (old.alternatives.len() < 2 && new.alternatives.len() < 2) {
-        return None;
-    }
-    // An alternative changes while no retained one takes its input: beside
-    // `case 1` a dropped `True` selects nothing new or lost.
-    let changed = |a: &Alternative, other: &Case| {
-        !other.alternatives.iter().any(|kept| kept.accepts(&a.value))
-    };
-    let mut altered = old
-        .alternatives
-        .iter()
-        .filter(|a| changed(a, &new))
-        .chain(new.alternatives.iter().filter(|a| changed(a, &old)))
-        .peekable();
-    let any_change = altered.peek().is_some();
-    if !any_change {
-        // The arm's suite or guard can change on the same line, or a repeated
-        // alternative can be dropped, while the literal values stay the same.
-        // No input selects the arm differently, so the arm's existing gate
-        // owns that edit.
-        return None;
-    }
+    witnesses: impl Fn(&Constant, Option<&Constant>) -> bool,
+) -> Option<Vec<Constant>> {
     let mut inputs = Vec::new();
     // Before this first statement a bare parameter still has its call value
     // and no enclosing guard or early exit can have diverted the call.
-    if isolated && new.entered_directly && old.entered_directly {
+    if eligible {
         let skip = super::range_activation::receiver_skip(owner)?;
         let constants = unrebound_constants(owner, candidates);
         for candidate in candidates {
-            let (rows, gaps) = strong_owner_call_rows_with_gaps(
+            let (rows, gaps) = strong_owner_call_rows_as_written(
                 owner,
                 &constants,
                 std::slice::from_ref(candidate),
@@ -442,23 +453,25 @@ pub(super) fn missing(
                     .parameters
                     .iter()
                     .skip(skip)
-                    .filter(|parameter| parameter.name != new.subject)
+                    .filter(|parameter| parameter.name != subject)
                     .all(|parameter| row.bindings.contains_key(&parameter.name));
-                let pin = observed_lines.entry(row.line).or_insert_with(|| {
-                    pinned_input(owner, candidate, row.line, &new.subject, focus)
-                });
+                let pin = observed_lines
+                    .entry(row.line)
+                    .or_insert_with(|| pinned_input(owner, candidate, row.line, subject, focus));
+                let expected = pin.as_ref().and_then(|(_, expected)| expected.as_ref());
+                let pin = pin.as_ref().map(|(input, _)| input);
                 let bound_local = |name: &str| bound_local(candidate, row.line, name);
                 let value = match pin {
                     Some(PinnedInput::Literal(value)) => Some(value.clone()),
                     Some(PinnedInput::Default) => owner
                         .parameters
                         .iter()
-                        .find(|p| p.name == new.subject)
+                        .find(|p| p.name == subject)
                         .and_then(|p| p.default.as_deref())
                         .and_then(literal_text),
                     Some(PinnedInput::RowBinding { name }) => row
                         .bindings
-                        .get(&new.subject)
+                        .get(subject)
                         .and_then(|binding| literal_text(&binding.value))
                         .or_else(|| name.as_deref().and_then(bound_local)),
                     Some(PinnedInput::Refused) | None => None,
@@ -466,15 +479,13 @@ pub(super) fn missing(
                 runs &= match pin {
                     Some(PinnedInput::Literal(_) | PinnedInput::Default) => true,
                     Some(PinnedInput::RowBinding { .. }) => {
-                        value.is_some() || row.bindings.contains_key(&new.subject)
+                        value.is_some() || row.bindings.contains_key(subject)
                     }
                     Some(PinnedInput::Refused) => false,
-                    None => row.bindings.contains_key(&new.subject),
+                    None => row.bindings.contains_key(subject),
                 };
                 if let Some(value) = value
-                    && new.reaches(&value)
-                    && old.reaches(&value)
-                    && new.selects(&value) != old.selects(&value)
+                    && witnesses(&value, expected)
                 {
                     witnessed.push(value);
                 }
@@ -484,31 +495,109 @@ pub(super) fn missing(
             }
         }
     }
+    Some(inputs)
+}
+
+pub(super) fn missing(
+    owner: &PythonOwner,
+    source: &str,
+    line: usize,
+    counterpart: &str,
+    isolated: bool,
+    candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> Option<PythonBoundaryEvidence> {
+    let new = case_at(owner, source, CaseLocation::PatternLine(line))?;
+    // A blank counterpart removes one physical alternative line and keeps all
+    // other byte-line coordinates intact. Locate the same arm even when its
+    // shortened pattern now ends before the changed line.
+    let old_source = with_line_replaced(source, line, counterpart)?;
+    let old = case_at(owner, &old_source, CaseLocation::Arm(new.arm.0, new.arm.1))?;
+    // For mixed patterns, both sides must contain a structural member and
+    // identify the same arm. A whole case insertion/deletion can leave the
+    // neighboring arm at the old index, even with identical pattern text.
+    if old.subject != new.subject
+        || (!old.or_pattern && !new.or_pattern)
+        || old.alternatives.has_nonliteral != new.alternatives.has_nonliteral
+        || (new.alternatives.has_nonliteral && old.case_count != new.case_count)
+    {
+        return None;
+    }
+    // An alternative changes while no retained one takes its input: beside
+    // `case 1` a dropped `True` selects nothing new or lost.
+    let changed = |a: &Alternative, other: &Case| !other.selects(&a.value);
+    let mut altered = old
+        .alternatives
+        .literals
+        .iter()
+        .filter(|a| changed(a, &new))
+        .chain(
+            new.alternatives
+                .literals
+                .iter()
+                .filter(|a| changed(a, &old)),
+        )
+        .peekable();
+    let any_change = altered.peek().is_some();
+    if !any_change {
+        // The arm's suite or guard can change on the same line, or a repeated
+        // alternative can be dropped, while the literal values stay the same.
+        // No input selects the arm differently, so the arm's existing gate
+        // owns that edit.
+        return None;
+    }
+    let inputs = witnessed_inputs(
+        owner,
+        &new.subject,
+        isolated && new.entered_directly && old.entered_directly,
+        candidates,
+        focus,
+        |value, _| {
+            new.reaches(value) && old.reaches(value) && new.selects(value) != old.selects(value)
+        },
+    )?;
     let missing = altered.find(|a| !inputs.iter().any(|input| a.accepts(input)));
     if any_change && missing.is_none() {
         return None;
     }
-    let discriminator = missing
-        .filter(|a| {
-            old.reaches(&a.value)
-                && new.reaches(&a.value)
-                && old.selects(&a.value) != new.selects(&a.value)
-        })
-        .map(|a| {
-            let op = if matches!(a.value, Constant::Bool(_) | Constant::None) {
-                "is"
-            } else {
-                "=="
-            };
-            format!("{} {op} {}", new.subject, a.spelling)
-        });
-    Some(PythonBoundaryEvidence {
-        activation: BoundaryActivation::Missing,
-        reason: format!(
+    // No test call witnesses the edit, but the owner can run again inside
+    // one with a value no test spells (#19548): nothing to ask a test for.
+    if owner.term_facts.runs_beyond_test_calls() {
+        return None;
+    }
+    let discriminator = missing.filter(|a| {
+        old.reaches(&a.value)
+            && new.reaches(&a.value)
+            && old.selects(&a.value) != new.selects(&a.value)
+    });
+    Some(missing_evidence(
+        &new.subject,
+        discriminator,
+        format!(
             "No strong related test row establishes that this edit changes the arm selected by `match {}`. Check earlier arms and pin the result for a distinguishing input",
             new.subject
         ),
+    ))
+}
+
+fn missing_evidence(
+    subject: &str,
+    missing: Option<&Alternative>,
+    reason: String,
+) -> PythonBoundaryEvidence {
+    let discriminator = missing.map(|a| {
+        let op = if matches!(a.value, Constant::Bool(_) | Constant::None) {
+            "is"
+        } else {
+            "=="
+        };
+        format!("{subject} {op} {}", a.spelling)
+    });
+    PythonBoundaryEvidence {
+        activation: BoundaryActivation::Missing,
+        observed_calls: Default::default(),
+        reason,
         discriminator,
         observed_values: Vec::new(),
-    })
+    }
 }

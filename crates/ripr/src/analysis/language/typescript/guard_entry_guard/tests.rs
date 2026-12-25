@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::*;
 
 const SOURCE: &str = "export function price(qty: number, coupon?: string) {\n  let total = qty * 10;\n  if (coupon === 'HALF') {\n    total = total / 3;\n  } else if (qty > 100) {\n    total = 0;\n  } else {\n    total += 1;\n  }\n  return total;\n}\n";
@@ -111,7 +112,7 @@ fn loose_coercion_and_unreadable_syntax_never_exclude() {
     let defaults = vec![false];
     for (guard, argument) in [
         ("x == 1", "'1'"),
-        ("x.length > 2", "'a'"),
+        ("x.length > 2", "other"),
         ("check(x)", "1"),
         ("x === other", "1"),
         ("x > 'a'", "1"),
@@ -129,6 +130,9 @@ fn loose_coercion_and_unreadable_syntax_never_exclude() {
         let arms = vec![GuardCondition {
             text: guard.to_string(),
             want: true,
+            entry_prefix: None,
+            early_exit: false,
+            ..GuardCondition::default()
         }];
         assert!(!call_excludes_arm(&call, &arms), "{guard} with {argument}");
     }
@@ -138,6 +142,8 @@ fn loose_coercion_and_unreadable_syntax_never_exclude() {
         ("x > 5", "3"),
         ("!x", "1"),
         ("x === 'a' && y", "'b'"),
+        // The length of a text literal argument is read (#17978).
+        ("x.length > 2", "'a'"),
     ] {
         let source = "function f(x) {\n  return x;\n}\n";
         let arguments = vec![argument.to_string()];
@@ -151,6 +157,9 @@ fn loose_coercion_and_unreadable_syntax_never_exclude() {
         let arms = vec![GuardCondition {
             text: guard.to_string(),
             want: true,
+            entry_prefix: None,
+            early_exit: false,
+            ..GuardCondition::default()
         }];
         assert!(call_excludes_arm(&call, &arms), "{guard} with {argument}");
     }
@@ -337,7 +346,10 @@ fn spread_undefined_default_precedence_and_crlf_never_exclude() {
                 &call,
                 &[GuardCondition {
                     text: guard.to_string(),
-                    want: true
+                    want: true,
+                    entry_prefix: None,
+                    early_exit: false,
+                    ..GuardCondition::default()
                 }]
             ),
             "{guard}"
@@ -409,6 +421,9 @@ fn comparison_boundaries_precedence_nullish_and_octal() {
             &[GuardCondition {
                 text: guard.to_string(),
                 want: true,
+                entry_prefix: None,
+                early_exit: false,
+                ..GuardCondition::default()
             }],
         )
     };
@@ -522,7 +537,10 @@ fn deeply_nested_conditions_give_up() {
         &call,
         &[GuardCondition {
             text: nested,
-            want: true
+            want: true,
+            entry_prefix: None,
+            early_exit: false,
+            ..GuardCondition::default()
         }]
     ));
 }
@@ -918,4 +936,184 @@ fn a_reassigned_or_shadowed_option_local_is_not_read() {
     assert!(!excludes(reassigned, 5, "b();", &["[]"]));
     let shadowed = "function run(items, { preserveOrder = true } = {}) {\n  const preserveOrder = items.length;\n  if (preserveOrder) {\n    a();\n  } else {\n    b();\n  }\n}\n";
     assert!(!excludes(shadowed, 5, "b();", &["[]"]));
+}
+
+/// The evaluator reads `undefined` as a literal before it looks up a binding,
+/// so a parameter of that name leaves every guard unread (#17978).
+#[test]
+fn a_parameter_named_like_a_literal_word_never_excludes() {
+    let source = "function f(undefined) {\n  if (undefined !== 0) return undefined;\n  throw new Error('nope');\n}\n";
+    let defaults = vec![false];
+    let arguments = vec!["0".to_string()];
+    for name in ["undefined", "NaN", "Infinity"] {
+        let params = vec![name.to_string()];
+        let call = CallInputs {
+            owner_source: source,
+            params: &params,
+            defaults: &defaults,
+            options: &[],
+            arguments: &arguments,
+        };
+        let arms = vec![GuardCondition {
+            text: format!("{name} !== 0"),
+            want: false,
+            entry_prefix: None,
+            early_exit: true,
+            ..GuardCondition::default()
+        }];
+        assert!(!call_excludes_arm(&call, &arms), "{name}");
+    }
+    // A guard on an ordinary name is read: `0 !== 1` holds, so the call takes
+    // the early exit.
+    let params = vec!["b".to_string()];
+    let call = CallInputs {
+        owner_source: "function f(b) {\n  if (b !== 0) return b;\n  throw new Error('nope');\n}\n",
+        params: &params,
+        defaults: &defaults,
+        options: &[],
+        arguments: &arguments,
+    };
+    let arms = vec![GuardCondition {
+        text: "b !== 1".to_string(),
+        want: false,
+        entry_prefix: None,
+        early_exit: true,
+        ..GuardCondition::default()
+    }];
+    assert!(call_excludes_arm(&call, &arms));
+}
+
+#[test]
+fn a_for_of_head_over_one_identifier_reads_as_a_length_test() {
+    for (head, iterated) in [
+        ("for (const x of xs)", Some("xs")),
+        ("for (let x of xs)", Some("xs")),
+        ("for  ( const  x  of  xs )", Some("xs")),
+        ("for (const [a, b] of xs)", None),
+        ("for (const x of xs.items)", None),
+        ("for (const x of load())", None),
+        ("for (const x in xs)", None),
+        ("for (const x of x)", None),
+        ("for (x of xs)", None),
+        ("for await (const x of xs)", None),
+        ("for (let i = 0; i < xs.length; i++)", None),
+        ("forEach (const x of xs)", None),
+        ("if (xs)", None),
+    ] {
+        assert_eq!(for_of_parameter(head), iterated, "{head}");
+    }
+    let source = "function f(xs) {\n  let t = 0;\n  for (const x of xs) {\n    t += x;\n  }\n  return t;\n}\n";
+    let conditions = enclosing_conditions(source, 1, 4, "    t += x;").unwrap_or_default();
+    let [head] = conditions.as_slice() else {
+        assert_eq!(conditions.len(), 1, "one loop head: {conditions:?}");
+        return;
+    };
+    assert_eq!(head.text, "xs.length > 0");
+    assert_eq!(head.display(), "for (const x of xs)");
+}
+
+#[test]
+fn a_braced_loop_under_a_braceless_if_reads_both_conditions() {
+    // #20152 case 3: the loop is the one statement of a braceless `if`, so
+    // the changed line needs the `if` to hold and the array to be non-empty.
+    for (source, line) in [
+        (
+            "function sum(xs) {\n  let t = 0;\n  if (xs) for (const x of xs) {\n    t += x * 2;\n  }\n  return t;\n}\n",
+            4,
+        ),
+        (
+            "function sum(xs) {\n  let t = 0;\n  if (xs)\n    for (const x of xs) {\n      t += x * 2;\n    }\n  return t;\n}\n",
+            5,
+        ),
+    ] {
+        let text = source.lines().nth(line - 1).unwrap_or_default();
+        let conditions = enclosing_conditions(source, 1, line, text).unwrap_or_default();
+        let texts: Vec<&str> = conditions.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(texts, ["xs", "xs.length > 0"], "{source}");
+        let params = vec!["xs".to_string()];
+        let defaults = vec![false];
+        for (argument, excluded) in [("[]", true), ("[1]", false)] {
+            let arguments = vec![argument.to_string()];
+            let call = CallInputs {
+                owner_source: source,
+                params: &params,
+                defaults: &defaults,
+                options: &[],
+                arguments: &arguments,
+            };
+            assert_eq!(
+                call_excludes_arm(&call, &conditions),
+                excluded,
+                "{argument}"
+            );
+        }
+    }
+    // A non-loop statement after the `if` head is still not read.
+    let source = "function sum(xs) {\n  let t = 0;\n  if (xs) t = 1;\n  return t;\n}\n";
+    let conditions = enclosing_conditions(source, 1, 3, "  if (xs) t = 1;").unwrap_or_default();
+    assert!(conditions.is_empty(), "{conditions:?}");
+}
+
+#[test]
+fn only_object_keys_in_value_position_are_blanked() {
+    for (text, references) in [
+        ("price({ price: 4 })", 1),
+        ("price({ a: 1, price: 4 })", 1),
+        ("price([{ price: 4 }])", 1),
+        ("const o = { price: 4 }; price(o)", 1),
+        ("price({ nested: { price: 4 } })", 1),
+        // A shorthand, a value, a ternary arm, a typed parameter and a
+        // label keep their mention.
+        ("price({ price })", 2),
+        ("price({ f: price })", 2),
+        ("price(c ? price : other)", 2),
+        ("each((a, price: number) => price(a))", 2),
+        ("() => { price: for (;;) { break price; } }", 2),
+        ("c ? { price: 1 } : 2", 1),
+    ] {
+        let blanked = blank_object_keys(text, "price");
+        assert_eq!(blanked.len(), text.len(), "{text}");
+        assert_eq!(
+            owner_reference_count(&blanked, "price"),
+            references,
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_labeled_if_head_reads_its_condition() {
+    // #20152 case 4: `out: if (vip) { return "vip"; }` guards its arm like
+    // the unlabeled `if`.
+    let source = "export function tier(p: number, vip: boolean): string {\n  out: if (vip) {\n    return \"vip\";\n  }\n  return \"base\" + p;\n}\n";
+    let conditions = enclosing_conditions(source, 1, 3, "    return \"vip\";")
+        .map(|c| c.iter().map(GuardCondition::display).collect::<Vec<_>>());
+    assert_eq!(conditions, Some(vec!["vip".to_string()]));
+    // A label on a plain block names no guard.
+    let blocked = "export function tier(p: number, vip: boolean): string {\n  out: {\n    return \"vip\";\n  }\n}\n";
+    assert_eq!(
+        enclosing_conditions(blocked, 1, 3, "    return \"vip\";"),
+        None
+    );
+}
+
+#[test]
+fn only_a_plain_member_read_off_a_parameter_is_blanked() {
+    for (text, references) in [
+        ("return item.price;", 0),
+        ("return item.price * item.count;", 0),
+        ("return other.price;", 1),
+        ("return item.price(null);", 1),
+        ("return a.item.price;", 1),
+        ("return item?.price;", 1),
+        ("return item.prices;", 0),
+        ("return price(item);", 1),
+    ] {
+        let blanked = blank_parameter_members(text, "price", &["item"]);
+        assert_eq!(
+            owner_reference_count(&blanked, "price"),
+            references,
+            "{text}"
+        );
+    }
 }

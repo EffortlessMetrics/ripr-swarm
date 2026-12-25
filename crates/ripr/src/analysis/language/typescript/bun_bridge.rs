@@ -3,6 +3,15 @@
 use super::*;
 use crate::domain::EvidenceState;
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "policy:6489-bun-shadow: consumer cutover follows separately in #6434"
+    )
+)]
+pub(super) mod shadow;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TypeScriptBunArrayBufferFact {
     pub(crate) kind: TypeScriptBunArrayBufferFactKind,
@@ -1368,6 +1377,7 @@ pub(crate) fn bun_cross_language_finding_for_changed_rust_line_with_profile(
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness,
         base_line: None,
     })
@@ -1474,6 +1484,7 @@ fn bridge_confidence_basis(
         &verdict.exposure_class(),
         &crate::domain::ConfidenceBasisInputs {
             has_related_test: true,
+            has_heuristic_related_test: false,
             strong_oracle_present: verdict == TypeScriptBunBridgeVerdict::TsDiscriminated,
             boundary_input_matched: true,
         },

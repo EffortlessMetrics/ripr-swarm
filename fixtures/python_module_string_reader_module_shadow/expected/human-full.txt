@@ -39,16 +39,16 @@ Static exposure
 
 Evidence
   - reach unknown: The preview adapter could not resolve the module string's consumer path
-  - infection unknown: Static limit `missing_import_graph` prevents a safe Python infection claim
-  - propagation unknown: Static limit `missing_import_graph` prevents a safe Python propagation claim
+  - infection unknown: Analysis limit (imports not followed) prevents a safe Python infection claim
+  - propagation unknown: Analysis limit (imports not followed) prevents a safe Python propagation claim
   - observation unknown: Strongest extracted Python oracle kind: `unknown` (rank 0)
-  - discriminator unknown: Static limit `missing_import_graph` prevents a safe Python discriminator claim
+  - discriminator unknown: Analysis limit (imports not followed) prevents a safe Python discriminator claim
   - owner: <module>
   - owner_kind: module_function
   - static_limit missing_import_graph: module string reader path unresolved
 
 Weakness
-  - Static limit `missing_import_graph`: the module string changed, but the preview adapter cannot resolve a reached reader and a deciding assertion under its binding, activation and value limits. The consumer path is unknown
+  - Analysis limit (imports not followed): the module string changed, but the preview adapter cannot resolve a reached reader and a deciding assertion under its binding, activation and value limits. The consumer path is unknown
 
 Stop reasons:
   - ripr could not model this change well enough to classify it (static_probe_unknown)
