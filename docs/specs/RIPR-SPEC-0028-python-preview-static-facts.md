@@ -3017,6 +3017,11 @@ import alias or a module receiver), the edit reads `weakly_exposed` and the
 missing discriminator names that keyword call. A call
 whose arguments the reader cannot account for (`**options`) does not count as
 such a call.
+The same holds for a bare `*` and a `/` that change places, as in
+`def load(fp, *, kind=float)` to `def load(fp, /, kind=float)` (#20977), when
+nothing else in the header differs. A strong related call that passes a
+keyword-only parameter by position also keeps the line's reading there, since
+only the header with `/` accepts it.
 
 Tests: `positional_only_marker_tests.rs::positional_calls_do_not_expose_a_marker_only_edit`,
 `positional_only_marker_tests.rs::a_keyword_call_on_a_moved_parameter_keeps_exposed`,
