@@ -26,6 +26,7 @@
 
 use super::tuple_match::{parsed, same_current_file};
 use crate::analysis::classify::ProbeContext;
+use crate::analysis::facts::TestSummary;
 use crate::analysis::facts::cfg_predicates::{
     attribute_requires_test, attribute_test_build_availability,
 };
@@ -346,7 +347,7 @@ fn unique_function(root: &SyntaxNode, name: &str) -> Option<ast::Fn> {
 /// The changed owner's name, parsed file and source, under the gates both
 /// rules apply: the owner is the probe's own, its name is unique in the
 /// index, and the parsed file is the probe's file as read by the parser.
-fn owner_file(context: &ProbeContext<'_>) -> Option<(String, ast::SourceFile, String)> {
+pub(super) fn owner_file(context: &ProbeContext<'_>) -> Option<(String, ast::SourceFile, String)> {
     let owner = context.owner_fn?;
     if context.probe.owner.as_ref() != Some(&owner.id)
         || context
@@ -384,6 +385,15 @@ fn plain_related_tests<'c>(
     owner: &'c str,
     helper_calls: bool,
 ) -> impl Iterator<Item = ast::Fn> + 'c {
+    plain_tests_with_facts(context, owner, helper_calls).map(|(_, function)| function)
+}
+
+/// [`plain_related_tests`], each beside what the index holds of it.
+pub(super) fn plain_tests_with_facts<'c>(
+    context: &'c ProbeContext<'_>,
+    owner: &'c str,
+    helper_calls: bool,
+) -> impl Iterator<Item = (&'c TestSummary, ast::Fn)> + 'c {
     context
         .related_tests
         .iter()
@@ -420,7 +430,7 @@ fn plain_related_tests<'c>(
             if diverging_call_in_test_code(test_root.syntax(), !shares_owner_file) {
                 return None;
             }
-            unique_function(test_root.syntax(), &test.name)
+            Some((*test, unique_function(test_root.syntax(), &test.name)?))
         })
 }
 
@@ -429,7 +439,7 @@ fn plain_related_tests<'c>(
 /// and 3b: no `return`, closure, nested item, attribute or non-assertion
 /// macro anywhere in the body, no binding of the owner's name, and no
 /// assertion-message token that can leave (`may_leave`).
-fn plain_test_statements(function: &ast::Fn, owner: &str) -> Option<Vec<ast::Expr>> {
+pub(super) fn plain_test_statements(function: &ast::Fn, owner: &str) -> Option<Vec<ast::Expr>> {
     let attributes = function.attrs().collect::<Vec<_>>();
     let [attribute] = attributes.as_slice() else {
         return None;
@@ -438,6 +448,12 @@ fn plain_test_statements(function: &ast::Fn, owner: &str) -> Option<Vec<ast::Exp
         || function.async_token().is_some()
         || function.param_list()?.params().next().is_some()
         || !enclosing_modules_are_test_only(function)
+        // The harness does not run a test written inside a function.
+        || function
+            .syntax()
+            .ancestors()
+            .skip(1)
+            .any(|node| ast::Fn::can_cast(node.kind()))
     {
         return None;
     }

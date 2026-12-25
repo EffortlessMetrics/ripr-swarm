@@ -630,6 +630,8 @@ fn classify_with_owner(
             candidate_index.module_declarations(),
         )
     });
+    context.base_side =
+        changed_file.map(|changed| (changed, candidate_index.module_declarations()));
     context.owner_sole_change = changed_file
         .zip(owner_fn)
         .and_then(|(changed, owner)| owner_sole_change(changed, owner, probe.location.line));

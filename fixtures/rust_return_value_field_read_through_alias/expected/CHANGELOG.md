@@ -23,3 +23,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_return_value_field_read_through_alias (3)
+
+Reason:
+RIPR-SPEC-0197 #21049: running both versions shows the assertion passes on one only
+
+Command:
+`cargo xtask goldens bless rust_return_value_field_read_through_alias --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

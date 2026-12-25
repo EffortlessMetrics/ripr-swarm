@@ -139,6 +139,7 @@ pub(in crate::analysis) fn related_tests_agree(context: &ProbeContext<'_>) -> bo
     )
 }
 
+mod computed_value;
 mod side_flip;
 mod tuple_match;
 mod wrapper_operand;
@@ -3404,6 +3405,34 @@ impl ClassifiedProbeEvidence {
             )
         } else {
             discriminate
+        };
+
+        // #21049: last, on the final stages. Running both versions of the owner
+        // on an asserted call settles every stage at once, so it answers for
+        // the readings above that could not follow a value the owner computes.
+        let separated = old_owner
+            .as_deref()
+            .filter(|_| {
+                context.const_readers.is_empty()
+                    && [&infect, &propagate, &observe, &discriminate]
+                        .iter()
+                        .any(|stage| stage.state != StageState::Yes)
+            })
+            .and_then(|old_owner| computed_value::separating_assertion(context, old_owner));
+        let (reach, infect, propagate, observe, discriminate) = match separated {
+            Some(sentence) => {
+                activation.missing_discriminators.clear();
+                let yes =
+                    |summary: &str| StageEvidence::new(StageState::Yes, Confidence::High, summary);
+                (
+                    yes("A related test calls the changed owner"),
+                    yes("The old and the new owner return different values for a tested call"),
+                    yes("The changed value reaches the owner's result"),
+                    yes("An exact assertion reads the owner's result"),
+                    yes(&sentence),
+                )
+            }
+            None => (reach, infect, propagate, observe, discriminate),
         };
 
         let ripr = RiprEvidence {

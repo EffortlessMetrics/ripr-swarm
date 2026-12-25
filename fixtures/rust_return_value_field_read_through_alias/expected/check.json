@@ -3,7 +3,7 @@
   "tool": "ripr",
   "mode": "fast",
   "root": "fixtures/rust_return_value_field_read_through_alias/input",
-  "summary": {"changed_rust_files":1,"probes":2,"findings":2,"exposed":1,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "summary": {"changed_rust_files":1,"probes":2,"findings":2,"exposed":2,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
   "analysis_outcome": {
     "analysis_complete": true,
     "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:aef59fd3655704e1927172a7ae06297282830ba2d4afc7056d79441015675e9d","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":2,"finding_count":2},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
@@ -23,9 +23,9 @@
         "normalized_discriminator": "lift_1"
 
       },
-      "classification": "weakly_exposed",
-      "severity": "warning",
-      "confidence": 0.92,
+      "classification": "exposed",
+      "severity": "info",
+      "confidence": 1.00,
       "probe": {
         "id": "probe:src_lib.rs:field_construction:95f32f27",
         "family": "field_construction",
@@ -35,25 +35,25 @@
         "expression": "lift: 1"
        },
       "ripr": {
-        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach origin_shift: shift_through_alias"},
-        "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
-        "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches constructed field: lift: 1"},
-        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
-        "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no field-value assertion observes the constructed field"}
+        "reach": {"state":"yes","confidence":"high","summary":"A related test calls the changed owner"},
+        "infect": {"state":"yes","confidence":"high","summary":"The old and the new owner return different values for a tested call"},
+        "propagate": {"state":"yes","confidence":"high","summary":"The changed value reaches the owner's result"},
+        "observe": {"state":"yes","confidence":"high","summary":"An exact assertion reads the owner's result"},
+        "discriminate": {"state":"yes","confidence":"high","summary":"The exact assertion at src/lib.rs:19 tells the two versions of `origin_shift` apart: `0` with the old line and `1` with the new one"}
        },
       "evidence_stages": [
-        {"stage":"reach","state":"yes","confidence":"medium"},
-        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"reach","state":"yes","confidence":"high"},
+        {"stage":"infect","state":"yes","confidence":"high"},
         {"stage":"propagate","state":"yes","confidence":"high"},
-        {"stage":"observe","state":"yes","confidence":"medium"},
-        {"stage":"discriminate","state":"weak","confidence":"medium"}
+        {"stage":"observe","state":"yes","confidence":"high"},
+        {"stage":"discriminate","state":"yes","confidence":"high"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach origin_shift: shift_through_alias", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches constructed field: lift: 1", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no field-value assertion observes the constructed field", "local flow reaches constructed field: lift: 1 (line 8)", "related test src/lib.rs:16 shift_through_alias uses strong exact value oracle: assert_eq!(q.lift, 1);", "source function argument value dx = 3 at line 17", "source assertion argument value 1 at line 19", "missing discriminator lift: 1: No field-value assertion observes the constructed field: lift: 1"],
+      "evidence_path": ["reach yes: A related test calls the changed owner", "infection yes: The old and the new owner return different values for a tested call", "propagation yes: The changed value reaches the owner's result", "observation yes: An exact assertion reads the owner's result", "discriminator yes: The exact assertion at src/lib.rs:19 tells the two versions of `origin_shift` apart: `0` with the old line and `1` with the new one", "local flow reaches constructed field: lift: 1 (line 8)", "related test src/lib.rs:16 shift_through_alias uses strong exact value oracle: assert_eq!(q.lift, 1);", "source function argument value dx = 3 at line 17", "source assertion argument value 1 at line 19"],
       "flow_sinks": [
         {"kind":"struct_field","text":"lift: 1","line":8}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches constructed field: lift: 1", "Discriminator unconfirmed: no field-value assertion observes the constructed field", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach origin_shift: shift_through_alias"],
-      "missing": ["Missing check value: lift: 1", "No strong discriminator was detected"],
+      "evidence": ["A related test calls the changed owner", "An exact assertion reads the owner's result", "The changed value reaches the owner's result", "The exact assertion at src/lib.rs:19 tells the two versions of `origin_shift` apart: `0` with the old line and `1` with the new one", "The old and the new owner return different values for a tested call"],
+      "missing": [],
       "assertion_texts": {
         "17": "let p = origin_shift(3);",
         "19": "assert_eq!(q.lift, 1);"
@@ -72,11 +72,6 @@
           }
         ],
         "missing_discriminators": [
-          {
-            "value": "lift: 1",
-            "reason": "No field-value assertion observes the constructed field: lift: 1",
-            "flow_sink": {"kind":"struct_field","text":"lift: 1","line":8}
-          }
         ]
       },
       "observed_values": [
@@ -92,11 +87,6 @@
         }
       ],
       "missing_discriminators": [
-        {
-          "value": "lift: 1",
-          "reason": "No field-value assertion observes the constructed field: lift: 1",
-          "flow_sink": {"kind":"struct_field","text":"lift: 1","line":8}
-        }
       ],
       "related_tests_total": 1,
       "related_tests": [
@@ -108,16 +98,14 @@
           "oracle_kind": "exact_value",
           "oracle": "assert_eq!(q.lift, 1);",
           "relation_reason": "direct_owner_call",
-          "relation_confidence": "high",
-          "miss": "missing_exact_assertion",
-          "why": "no assertion pins `lift: 1`"
+          "relation_confidence": "high"
         }
       ],
       "stop_reasons": [],
       "oracle_kind": "exact_value",
       "oracle_strength": "strong",
-      "recommended_next_step": "Strengthen the related assertion so it discriminates the changed behavior.",
-      "suggested_next_action": "Strengthen the related assertion so it discriminates the changed behavior.",
+      "recommended_next_step": "",
+      "suggested_next_action": "",
       "language": "rust",
       "source_currentness": "candidate_current"
     },

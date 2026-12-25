@@ -3587,7 +3587,8 @@ mod tuple_pair;
 mod zero_factor;
 pub(in crate::analysis) use branch_line::skipped_branch_change;
 pub(in crate::analysis) use operand_change::{
-    OperandFiles, asserted_operand_hides_change, rebinds_a_read_name, tests_agree_on_the_change,
+    AssertionOnVersions, OperandFiles, SeparatedValues, asserted_operand_hides_change,
+    assertion_on_versions, rebinds_a_read_name, tests_agree_on_the_change,
 };
 use owner_fold::{Folded, OwnerFold, receiver_call};
 pub(in crate::analysis) use tuple_guard::tuple_branch_reached;

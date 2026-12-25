@@ -31,7 +31,7 @@ use ra_ap_syntax::{
     AstNode, ast,
     ast::{ArithOp, BinaryOp, CmpOp, HasArgList, HasGenericArgs, HasName, LogicOp, Ordering},
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -40,6 +40,7 @@ mod body_owner;
 mod constants;
 mod float;
 mod receiver;
+mod witness;
 mod written;
 
 pub(in crate::analysis) use agreement::tests_agree_on_the_change;
@@ -47,6 +48,9 @@ use body_owner::BodyOwner;
 use constants::Constants;
 use float::Float;
 use receiver::Receiver;
+pub(in crate::analysis) use witness::{
+    AssertionOnVersions, SeparatedValues, assertion_on_versions,
+};
 
 /// Local bindings and wrapper calls nested deeper than this are not read.
 const MAX_DEPTH: usize = 8;
@@ -488,6 +492,9 @@ struct Reading<'a> {
     initializers: RefCell<BTreeMap<String, Option<String>>>,
     helper_ignores_argument: &'a dyn Fn(&str) -> bool,
     constants: Rc<Constants>,
+    /// #21049: a computed number had no known type and some integer type
+    /// could not hold it, so the real computation may overflow.
+    may_overflow: Cell<bool>,
 }
 
 impl<'a> Reading<'a> {
@@ -530,6 +537,7 @@ impl<'a> Reading<'a> {
             initializers: RefCell::default(),
             helper_ignores_argument: files.helper_ignores_argument,
             constants: Rc::default(),
+            may_overflow: Cell::default(),
         })
     }
 }
@@ -664,6 +672,37 @@ impl Reading<'_> {
     }
 
     fn eval(
+        &self,
+        expr: &ast::Expr,
+        version: Version,
+        scope: Scope<'_>,
+        depth: usize,
+    ) -> Option<Operand> {
+        let value = self.eval_unchecked(expr, version, scope, depth)?;
+        let computed = match expr {
+            ast::Expr::BinExpr(_)
+            | ast::Expr::MethodCallExpr(_)
+            | ast::Expr::CallExpr(_)
+            | ast::Expr::MacroExpr(_) => true,
+            // `-5` is a literal: it compiles only in a type that holds it.
+            ast::Expr::PrefixExpr(prefix) => !matches!(prefix.expr(), Some(ast::Expr::Literal(_))),
+            _ => false,
+        };
+        if computed {
+            self.note_width(&value);
+        }
+        Some(value)
+    }
+
+    /// Remembers a computed `value` that some integer type cannot hold while
+    /// its own type is not known.
+    fn note_width(&self, value: &Operand) {
+        if matches!(value, Operand::Int { value, ty: None } if !(0..=127).contains(value)) {
+            self.may_overflow.set(true);
+        }
+    }
+
+    fn eval_unchecked(
         &self,
         expr: &ast::Expr,
         version: Version,

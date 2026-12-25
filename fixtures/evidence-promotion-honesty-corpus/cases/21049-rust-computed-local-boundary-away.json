@@ -1,0 +1,24 @@
+{
+  "id": "21049-rust-computed-local-boundary-away",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/computed_local_boundary_away",
+  "vector": "asserted_input_away_from_the_boundary_a_local_is_compared_with",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "infection_unknown"
+    }
+  ]
+}

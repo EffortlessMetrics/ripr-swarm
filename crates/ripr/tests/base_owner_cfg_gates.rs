@@ -867,7 +867,8 @@ fn fake_impl(path: TailPath) -> String {
 fn a_gated_alias_of_the_owners_inline_module_is_a_gate() -> Result<(), String> {
     check(rows! {
         gap("gated alias of the inline module", inline_module(|path| format!("{}#[cfg(not(test))]\npub use real_impl as imp;\n#[cfg(test)]\npub use fake_impl as imp;\n", fake_impl(path)))),
-        row("ungated alias of the inline module", inline_module(|_| "pub use real_impl as imp;\n".to_string()), [W, W]),
+        // Running both versions on the pinned call reads this one (#21049).
+        row("ungated alias of the inline module", inline_module(|_| "pub use real_impl as imp;\n".to_string()), [E, E]),
         gap("gated glob of the inline module", inline_module(|path| format!("{}pub mod imp {{\n    #[cfg(not(test))]\n    pub use crate::real_impl::*;\n    #[cfg(test)]\n    pub use crate::fake_impl::*;\n}}\n", fake_impl(path)))),
         row("ungated glob of the inline module", inline_module(|_| "pub mod imp {\n    pub use crate::real_impl::*;\n}\n".to_string()), [W, W]),
     })
@@ -1176,7 +1177,8 @@ fn a_gated_alias_of_a_facade_gates_its_re_exports() -> Result<(), String> {
         gap("named beside an unrelated glob", through(facades(&format!("{REAL} {HELPERS}"), &format!("{FAKE} {HELPERS}")))),
         gap("glob", through(facades("pub use crate::real::*;", FAKE))),
         gap("facade of a facade", through(format!("mod inner {{ {REAL} }}\n{}", facades("pub use crate::inner::*;", FAKE)))),
-        row("ungated alias", through(beside_the_stand_in(&format!("mod real_api {{ {REAL} }}\nuse real_api as api;\n"))), [W, W]),
+        // Running both versions on the pinned call reads this one (#21049).
+        row("ungated alias", through(beside_the_stand_in(&format!("mod real_api {{ {REAL} }}\nuse real_api as api;\n"))), [E, E]),
     })
 }
 

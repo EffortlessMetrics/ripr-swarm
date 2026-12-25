@@ -102,6 +102,13 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// The verified one-line baseline when all asserted inputs agree (#15272)
     /// or the two literal count ranges themselves are equal (#18534).
     pub owner_baseline: Option<super::OwnerBaseline>,
+    /// #21049: the diff of the owner's file and the workspace's module
+    /// declarations, which establish the base-side owner. `None` when the diff
+    /// is not at hand.
+    pub base_side: Option<(
+        &'a crate::analysis::diff::ChangedFile,
+        &'a crate::analysis::diff::ModuleDeclarations,
+    )>,
     #[cfg(feature = "lang-rust")]
     pub tier_flow: Option<super::TierFlow>,
     /// #14387: the diff's old text of the probe's line when that line is the
@@ -194,6 +201,7 @@ impl<'a> ProbeContext<'a> {
             unary_tail: None,
             literal_condition: None,
             owner_baseline: None,
+            base_side: None,
             #[cfg(feature = "lang-rust")]
             tier_flow: None,
             owner_sole_change: None,

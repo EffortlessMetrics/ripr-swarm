@@ -1,0 +1,46 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/computed_local_boundary_pinned/input
+
+Summary: 1 changed behavior(s) checked: 1 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+INFO ./src/lib.rs:3
+  id: probe:src_lib.rs:predicate:546ee84f
+
+Changed
+  before: text.len() <= 3
+  after:  text.len() < 3
+
+Change type
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
+  owner:  src/lib.rs::label
+  gap id (for scripts): gap:rust:src/lib.rs:label:predicate_boundary:predicate:text.len==3
+
+Static exposure
+  exposed (info, confidence 1.00)
+
+Evidence
+  - reach yes: A related test calls the changed owner
+  - infection yes: The old and the new owner return different values for a tested call
+  - propagation yes: The changed value reaches the owner's result
+  - observation yes: An exact assertion reads the owner's result
+  - discriminator yes: The exact assertion at src/lib.rs:15 tells the two versions of `label` apart: `"short"` with the old line and `"ABC"` with the new one
+  - local flow reaches returned value: "short".to_string() (line 4)
+  - related test src/lib.rs:14 labels_the_text uses strong exact value oracle: assert_eq!(label(" abc "), "short");
+  - source assertion argument value "short" at line 15
+  - source function argument value value = " abc " at line 15
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/computed_local_boundary_pinned/input --diff <cwd>/fixtures/computed_local_boundary_pinned/diff.patch --mode fast probe:src_lib.rs:predicate:546ee84f
+  ripr context --root <cwd>/fixtures/computed_local_boundary_pinned/input --diff <cwd>/fixtures/computed_local_boundary_pinned/diff.patch --mode fast --at probe:src_lib.rs:predicate:546ee84f

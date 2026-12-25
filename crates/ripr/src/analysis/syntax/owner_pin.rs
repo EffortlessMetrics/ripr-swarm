@@ -89,6 +89,12 @@ struct FunctionAssertions {
     tolerance: Option<ToleranceFacts>,
 }
 
+/// Whether a top-level statement of `test` fails whatever the owner returns.
+pub(crate) fn always_failing_test_statement(test: &ast::Fn) -> bool {
+    test.body()
+        .is_some_and(|body| always_failing::always_failing_statement(&body, &[]).is_some())
+}
+
 /// The verified tolerance macro calls of one test function and the gates that
 /// decide whether each runs. The calls are keyed apart from `assertions`: the
 /// macro is no escape only for these calls, and the function-level scan that

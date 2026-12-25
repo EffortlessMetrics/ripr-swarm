@@ -22,10 +22,13 @@ value carries the call's result.
 The predicate finding reads `exposed` with a strong exact-value oracle. This is
 the control for the masked fixtures: the #14206 gate withholds only when the
 owner call's value does not reach the compared operand.
+The return-value finding reads `exposed` too: run on the old and the new owner,
+the assertion compares `Some(false)` and `Some(true)` with `Some(true)`
+(#21049).
 
 ```expected-classes
 probe:src_lib.rs:predicate:63b83c61 -> exposed
-probe:src_lib.rs:return_value:23a22a72 -> weakly_exposed
+probe:src_lib.rs:return_value:23a22a72 -> exposed
 ```
 
 ## Must Not

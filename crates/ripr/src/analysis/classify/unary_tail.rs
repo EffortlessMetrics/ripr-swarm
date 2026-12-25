@@ -267,7 +267,7 @@ pub(super) fn base_item_is_the_restored_owner(
 /// a `macro_rules!` whose body emits a `mod`, a `fn $name` or a `fn` of the
 /// owner's name. A file that matches the lexical prefilter but does not parse
 /// refuses too.
-pub(super) fn another_definition_may_answer_the_name(
+pub(in crate::analysis) fn another_definition_may_answer_the_name(
     owner: &FunctionSummary,
     index: &RustIndex,
 ) -> bool {

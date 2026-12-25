@@ -615,6 +615,7 @@ fn write(
                     Some(op) => binary_value(BinaryOp::ArithOp(op), held.clone(), given)?,
                     None => given,
                 };
+                reading.note_width(&value);
                 Some((place, typed_like(&held, value)?))
             };
             let Some(read) = read() else {

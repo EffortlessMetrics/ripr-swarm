@@ -44,6 +44,7 @@ pub(crate) use owner_pin::COMPARISON_NESTED_MACROS;
 #[cfg(test)]
 pub(crate) use owner_pin::CORE_PRELUDE_MACROS;
 pub(crate) use owner_pin::LEVELED_LOGGING_MACROS;
+pub(crate) use owner_pin::always_failing_test_statement;
 pub(crate) use owner_pin::cfg_if_module_name;
 pub(crate) use owner_pin::debug_assert_eq_calls;
 pub(crate) use owner_pin::dereferenced_identifier;
