@@ -135,7 +135,7 @@ fn json_value_expression(mut text: &str) -> &str {
 /// tuple whose elements are such values or literals, with at least one
 /// owner value. A projection such as `% 2` or `.len()` stays unread.
 fn whole_json_value(masked: &str, owner: &str, bound: &dyn Fn(&str) -> bool) -> bool {
-    let value = json_value_expression(strip_value_endings(json_value_expression(masked)));
+    let value = whole_operand(masked);
     if whole_owner_call(value, owner) || (plain_identifier(value) && bound(value)) {
         return true;
     }
@@ -151,6 +151,22 @@ fn whole_json_value(masked: &str, owner: &str, bound: &dyn Fn(&str) -> bool) -> 
         }
     }
     owner_seen
+}
+
+/// `text` without grouping, value endings and field reads. A field read of the
+/// result (`record.items`) keeps the credit it had before the projection rule:
+/// which field changed is decided on the field's own seam.
+fn whole_operand(text: &str) -> &str {
+    let mut text = json_value_expression(strip_value_endings(json_value_expression(text)));
+    while let Some((base, field)) = text.rsplit_once('.') {
+        let field = field.trim();
+        let index = !field.is_empty() && field.bytes().all(|b| b.is_ascii_digit());
+        if base.trim().is_empty() || !(index || plain_identifier(field)) {
+            break;
+        }
+        text = json_value_expression(strip_value_endings(json_value_expression(base)));
+    }
+    text
 }
 
 /// `text` masked, with each terminated string's delimiter quotes restored.
