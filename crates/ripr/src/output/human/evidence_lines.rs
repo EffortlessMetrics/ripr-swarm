@@ -339,17 +339,27 @@ pub(super) fn evidence_path_lines(finding: &Finding, wording: JsonPointerWording
     evidence_path_lines_with_files(finding, wording, None)
 }
 
+/// The files of the source values a finding's block shows, in value order.
+/// `None` when the run recorded no unambiguous files for this finding.
+pub(crate) fn shown_value_files<'a>(
+    origins: &'a crate::value_origins::ValueOrigins,
+    finding: &Finding,
+) -> Option<Vec<Option<&'a std::path::Path>>> {
+    origins.leading_files(finding, MAX_OBSERVED_VALUES_SHOWN)
+}
+
+/// `files` holds one entry per shown source value, from [`shown_value_files`].
 pub(super) fn evidence_path_lines_with_files(
     finding: &Finding,
     wording: JsonPointerWording,
-    files: Option<&[Option<std::path::PathBuf>]>,
+    files: Option<&[Option<&std::path::Path>]>,
 ) -> Vec<String> {
     evidence_path(finding, wording, files, |text, _| text)
 }
 pub(super) fn evidence_path_entries(
     finding: &Finding,
     with_keys: bool,
-    files: Option<&[Option<std::path::PathBuf>]>,
+    files: Option<&[Option<&std::path::Path>]>,
 ) -> Vec<EvidenceEntry> {
     evidence_path(
         finding,
@@ -374,7 +384,7 @@ pub(super) fn evidence_path_entries(
 fn evidence_path<T>(
     finding: &Finding,
     wording: JsonPointerWording,
-    files: Option<&[Option<std::path::PathBuf>]>,
+    files: Option<&[Option<&std::path::Path>]>,
     mut project: impl FnMut(String, EvidenceSource<'_>) -> T,
 ) -> Vec<T> {
     let mut lines = vec![
@@ -580,18 +590,13 @@ fn evidence_path<T>(
         .collect::<Vec<_>>();
     // #8389: a bare `at line N` is only ambiguous when the shown window mixes
     // facts from more than one test file; then each line names its file.
-    let files = files.filter(|files| files.len() == observed_values_total);
+    let files = files.unwrap_or_default();
     let name_files = files
-        .map(|files| {
-            files
-                .iter()
-                .take(MAX_OBSERVED_VALUES_SHOWN)
-                .filter_map(|file| file.as_deref())
-                .collect::<std::collections::BTreeSet<_>>()
-                .len()
-                > 1
-        })
-        .unwrap_or(false);
+        .iter()
+        .flatten()
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+        > 1;
     // #15421: `ripr explain` prints the Weakness reason's `observed <name>
     // values: ...` right below, so a function-argument row it already lists is
     // the same fact twice. Skipped only in explain wording and only while the
@@ -608,7 +613,7 @@ fn evidence_path<T>(
             skipped_restated = true;
             continue;
         }
-        let file = files.and_then(|files| files[index].as_deref());
+        let file = files.get(index).copied().flatten();
         lines.push(project(
             if name_files {
                 crate::output::observed_values::source_value_evidence_line_with_file(value, file)

@@ -1281,7 +1281,7 @@ const MESSAGE: &str = "def parse(text):\n    if not text:\n        raise KeyErro
 const MESSAGE_OLD: &str = "        raise KeyError(\"empty\")";
 
 fn message_class(body: &str) -> Result<ExposureClass, String> {
-    classify(
+    classify_with_owner_source(
         MESSAGE,
         3,
         MESSAGE_OLD,
@@ -1296,6 +1296,487 @@ fn unittest_message_class(body: &str) -> Result<ExposureClass, String> {
     message_class(&format!(
         "class ParseTest(unittest.TestCase):\n    def test_parse(self):\n{body}\n"
     ))
+}
+
+/// The class of `raise <exception>("old")` changed to `<new>` in `f`, whose
+/// module goes on with `rest`, under one test module.
+fn raised_text_class(
+    exception: &str,
+    new: &str,
+    rest: &str,
+    tests: &str,
+) -> Result<ExposureClass, String> {
+    classify_with_owner_source(
+        &format!("def f(x):\n    if x < 0:\n        raise {exception}({new})\n{rest}"),
+        3,
+        &format!("        raise {exception}(\"old\")"),
+        &format!(
+            "import unittest\nfrom io import StringIO\n\nimport pytest\n\nfrom src import shop\nfrom src.shop import f, g\n\n\n{tests}"
+        ),
+    )
+}
+
+/// A `pytest.raises` test whose `with` body is `call`, then `check`.
+fn raises_test(call: &str, check: &str) -> String {
+    format!(
+        "def test_f():\n    with pytest.raises((ValueError, KeyError)) as err:\n        {call}\n    {check}\n"
+    )
+}
+
+#[test]
+fn a_membership_check_another_raise_may_pass_is_no_pin() -> Result<(), String> {
+    // #17436 review: a pass on ("old", "big") may have seen the other raise.
+    let alone = "    return x\n\n\ndef g(x):\n    return x\n";
+    let sibling = |raised: &str| {
+        format!("    if x > 5:\n        {raised}\n    return x\n\n\ndef g(x):\n    return x\n")
+    };
+    let pair = "assert str(err.value) in (\"old\", \"big\")";
+    let kept = [
+        ("alone", alone.to_string(), raises_test("f(-1)", pair)),
+        (
+            "module path",
+            alone.to_string(),
+            raises_test("shop.f(-1)", pair),
+        ),
+        (
+            "literal stream",
+            alone.to_string(),
+            raises_test("f(StringIO(\"x\"))", pair),
+        ),
+        (
+            "other text",
+            sibling("raise ValueError(\"small\")"),
+            raises_test("f(-1)", pair),
+        ),
+        (
+            "other key",
+            sibling("raise KeyError(\"big\")"),
+            raises_test("f(-1)", pair),
+        ),
+        (
+            "one member",
+            sibling("raise ValueError(\"big\")"),
+            raises_test("f(-1)", "assert str(err.value) in (\"old\",)"),
+        ),
+        (
+            "one member, any call",
+            alone.to_string(),
+            raises_test("f(g(-1))", "assert str(err.value) in (\"old\",)"),
+        ),
+    ];
+    for (label, rest, tests) in &kept {
+        assert_eq!(
+            raised_text_class("ValueError", "\"new\"", rest, tests)?,
+            ExposureClass::Exposed,
+            "{label}"
+        );
+    }
+    let unittest = "class T(unittest.TestCase):\n    def test_f(self):\n        with self.assertRaises(ValueError) as err:\n            f(9)\n        self.assertIn(str(err.exception), (\"old\", \"big\"))\n";
+    let parametrized = format!(
+        "@pytest.mark.parametrize(\"x\", [7, 9])\n{}",
+        raises_test("f(x)", pair).replace("test_f()", "test_f(x)")
+    );
+    let big = "raise ValueError(\"big\")";
+    let refused = [
+        ("another raise", sibling(big), raises_test("f(9)", pair)),
+        (
+            "same text",
+            sibling("raise ValueError(\"old\")"),
+            raises_test("f(9)", pair),
+        ),
+        (
+            "same text, one member",
+            sibling("raise ValueError(\"old\")"),
+            raises_test("f(9)", "assert str(err.value) in (\"old\",)"),
+        ),
+        (
+            "another raise, unittest",
+            sibling(big),
+            unittest.to_string(),
+        ),
+        ("another raise, parametrized", sibling(big), parametrized),
+        (
+            "another class",
+            sibling("raise KeyError(\"big\")"),
+            raises_test("f(9)", "assert str(err.value) in (\"old\", \"'big'\")"),
+        ),
+        (
+            "computed text",
+            sibling("raise ValueError(str(x))"),
+            raises_test("f(9)", pair),
+        ),
+        (
+            "project class",
+            sibling("raise Big()"),
+            raises_test("f(9)", pair),
+        ),
+        (
+            "raise in another function",
+            format!("    return x\n\n\ndef g(x):\n    {big}\n"),
+            raises_test("g(f(1))", pair),
+        ),
+        (
+            "argument call",
+            alone.to_string(),
+            raises_test("f(g(1))", pair),
+        ),
+        (
+            "owner not called",
+            alone.to_string(),
+            raises_test("g(f)", pair),
+        ),
+        (
+            "two statements",
+            alone.to_string(),
+            raises_test("f(1)\n        g(1)", pair),
+        ),
+        (
+            "test's own str",
+            alone.to_string(),
+            format!(
+                "def str(v):\n    return \"old\"\n\n\n{}",
+                raises_test("f(-1)", "assert str(err.value) in (\"old\",)")
+            ),
+        ),
+        (
+            "own class",
+            format!("{alone}\n\nclass ValueError(Exception):\n    pass\n"),
+            raises_test("f(-1)", "assert str(err.value) in (\"old\",)"),
+        ),
+        (
+            "other object's assertIn",
+            alone.to_string(),
+            raises_test("f(-1)", "shop.assertIn(str(err.value), (\"old\",))"),
+        ),
+        (
+            "test-side raise",
+            alone.to_string(),
+            format!(
+                "def boom():\n    raise ValueError(\"big\")\n\n\n{}",
+                raises_test("f(boom)", pair)
+            ),
+        ),
+        (
+            "both messages",
+            alone.to_string(),
+            raises_test("f(-1)", "assert str(err.value) in (\"old\", \"new\")"),
+        ),
+    ];
+    for (label, rest, tests) in &refused {
+        assert_eq!(
+            raised_text_class("ValueError", "\"new\"", rest, tests)?,
+            ExposureClass::WeaklyExposed,
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_membership_check_an_error_from_a_call_may_pass_is_no_pin() -> Result<(), String> {
+    // #17436 second review: `int("z")` raises a text no statement spells.
+    let class = |owner: &str, call: &str, other: &str| {
+        let line = owner
+            .lines()
+            .position(|line| line.contains("(\"new\")"))
+            .ok_or_else(|| format!("no changed line in {owner}"))?;
+        let old = owner
+            .lines()
+            .nth(line)
+            .unwrap_or_default()
+            .replace("new", "old");
+        classify_with_owner_source(
+            owner,
+            line + 1,
+            &old,
+            &test_module(
+                "import pytest\n\nfrom src.shop import f",
+                &raises_test(
+                    call,
+                    &format!("assert str(err.value) in (\"old\", \"{other}\")"),
+                ),
+            ),
+        )
+    };
+    let guard = "    if x == 0:\n        raise ValueError(\"new\")\n";
+    let handler = |caught: &str| {
+        format!(
+            "def f(x):\n    try:\n        n = int(x)\n    except {caught}:\n        raise ValueError(\"new\")\n    return n\n"
+        )
+    };
+    let kept = [
+        ("call after a taken guard", format!("def f(x):\n{guard}    return int(x)\n"), "f(0)"),
+        ("handler takes both classes", handler("Exception"), "f(\"z\")"),
+        ("type guard", "def f(x):\n    if not isinstance(x, str):\n        raise ValueError(\"new\")\n    return x\n".to_string(), "f(0)"),
+    ];
+    for (label, owner, call) in &kept {
+        assert_eq!(
+            class(owner, call, "other")?,
+            ExposureClass::Exposed,
+            "{label}"
+        );
+    }
+    let body = |before: &str| format!("def f(x):\n    {before}\n{guard}    return x\n");
+    let refused = [
+        (
+            "helper of another module",
+            body("check(x)"),
+            "f(\"z\")",
+            "other",
+        ),
+        ("conversion", body("n = int(x)"), "f(\"z\")", "other"),
+        ("lookup", body("n = TABLE[x]"), "f(\"z\")", "other"),
+        ("unpacking", body("a, b = x"), "f(\"z\")", "other"),
+        ("arithmetic", body("n = x + 1"), "f(\"z\")", "other"),
+        ("with", body("with x: pass"), "f(\"z\")", "other"),
+        (
+            "call after an undecided guard",
+            format!("def f(x):\n{guard}    return int(x)\n"),
+            "f(VALUE)",
+            "other",
+        ),
+        (
+            "handler takes another class",
+            handler("TypeError"),
+            "f(\"z\")",
+            "other",
+        ),
+        (
+            "parameter rebound",
+            format!(
+                "def f(x):\n    if x == \"z\":\n        x = \"zz\"\n{guard}    return int(x)\n"
+            ),
+            "f(\"z\")",
+            "other",
+        ),
+        (
+            "missing argument",
+            format!("def f(x, y):\n{guard}    return x\n"),
+            "f(0)",
+            "other",
+        ),
+        (
+            "comparison error",
+            body("n = x < 1"),
+            "f(\"z\")",
+            "'<' not supported between instances of 'str' and 'int'",
+        ),
+    ];
+    for (label, owner, call, other) in &refused {
+        assert_eq!(
+            class(owner, call, other)?,
+            ExposureClass::WeaklyExposed,
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_membership_check_python_itself_may_pass_is_no_pin() -> Result<(), String> {
+    // #17436 third review: Python words these errors, not a `raise`.
+    let class = |owner: &str, exception: &str, call: &str| {
+        let line = owner
+            .lines()
+            .position(|line| line.contains("(\"new\")"))
+            .ok_or_else(|| format!("no changed line in {owner}"))?;
+        let old = owner
+            .lines()
+            .nth(line)
+            .unwrap_or_default()
+            .replace("new", "old");
+        let check = raises_test(call, "assert str(err.value) in (\"old\", \"other\")");
+        let expected = "raises((ValueError, KeyError))";
+        assert!(check.contains(expected), "{check}");
+        classify_with_owner_source(
+            owner,
+            line + 1,
+            &old,
+            &test_module(
+                "import pytest\nfrom io import StringIO\n\nfrom src.shop import f",
+                &check.replace(expected, &format!("raises({exception})")),
+            ),
+        )
+    };
+    let guarded = |signature: &str, before: &str, rest: &str| {
+        format!(
+            "def f({signature}):\n{before}    if x == 0:\n        raise ValueError(\"new\")\n{rest}"
+        )
+    };
+    let handler = |call: &str, caught: &str, raised: &str| {
+        format!(
+            "def f(x):\n    try:\n        n = {call}\n    except {caught}:\n        raise {raised}(\"new\")\n    return n\n"
+        )
+    };
+    let limit = guarded("x", "", "    return LIMIT\n");
+    let one_arm = "    if x == 3:\n        y = 1\n";
+    let both_arms = "    if x == 3:\n        y = 1\n    else:\n        y = 2\n";
+    let returns = "    return x\n";
+    let type_guard = "    if isinstance(x, str):\n        return x\n";
+    let value = "ValueError";
+    let kept = [
+        (
+            "method of None",
+            handler("x.read()", "AttributeError", value),
+            value,
+            "f(None)",
+        ),
+        (
+            "module name",
+            format!("LIMIT = 3\n\n\n{limit}"),
+            value,
+            "f(0)",
+        ),
+        (
+            "decoding under a test it does not pass",
+            handler("x.decode()", "AttributeError", "TypeError"),
+            "TypeError",
+            "f(3)",
+        ),
+        (
+            "both arms bind",
+            guarded("x", both_arms, "    return y\n"),
+            value,
+            "f(0)",
+        ),
+        (
+            "keyword argument",
+            guarded("x, y=1", "", returns),
+            value,
+            "f(x=0)",
+        ),
+        (
+            "builtin type guard",
+            guarded("x", type_guard, returns),
+            value,
+            "f(0)",
+        ),
+    ];
+    for (label, owner, exception, call) in &kept {
+        assert_eq!(
+            class(owner, exception, call)?,
+            ExposureClass::Exposed,
+            "{label}"
+        );
+    }
+    let refused = [
+        (
+            "method of None the handler lets through",
+            handler("x.read()", value, "AttributeError"),
+            "AttributeError",
+            "f(None)",
+        ),
+        (
+            "test expects a parent of AttributeError",
+            handler("x.read()", value, "AttributeError"),
+            "Exception",
+            "f(None)",
+        ),
+        (
+            "decoding under a test a UnicodeError passes",
+            handler("x.decode()", "AttributeError", value),
+            value,
+            "f(b\"z\")",
+        ),
+        (
+            "method that takes an argument",
+            handler("x.index()", "AttributeError", value),
+            value,
+            "f(\"z\")",
+        ),
+        ("name nothing binds", limit.clone(), value, "f(\"z\")"),
+        (
+            "name one arm of the module binds",
+            format!("if FLAG:\n    LIMIT = 3\n\n\n{limit}"),
+            value,
+            "f(\"z\")",
+        ),
+        (
+            "name one arm binds",
+            guarded("x", one_arm, "    return y\n"),
+            value,
+            "f(\"z\")",
+        ),
+        (
+            "name a stopped try body binds",
+            "def f(x):\n    try:\n        x.read()\n        y = 1\n    except AttributeError:\n        pass\n    except KeyError:\n        raise ValueError(\"new\")\n    return y\n".to_string(),
+            value,
+            "f(None)",
+        ),
+        (
+            "stream a try body closes",
+            "def f(x):\n    try:\n        x.close()\n    except ValueError:\n        raise ValueError(\"new\")\n    return x.read()\n".to_string(),
+            value,
+            "f(StringIO(\"z\"))",
+        ),
+        (
+            "positional-only parameter by keyword",
+            guarded("x, /, y=1", "", returns),
+            value,
+            "f(x=\"z\")",
+        ),
+        (
+            "class name a parameter binds",
+            guarded("x, str=3", type_guard, returns),
+            value,
+            "f(\"z\")",
+        ),
+        (
+            "class name the module binds",
+            format!("str = 3\n\n\n{}", guarded("x", type_guard, returns)),
+            value,
+            "f(\"z\")",
+        ),
+        (
+            "isinstance a parameter binds",
+            guarded("x, isinstance=3", type_guard, returns),
+            value,
+            "f(\"z\")",
+        ),
+        (
+            "owner wrapped after its definition",
+            format!("{}\n\nf = wrap(f)\n", guarded("x", "", returns)),
+            value,
+            "f(\"z\")",
+        ),
+        ("sign on a text", guarded("x", "", returns), value, "f(-\"z\")"),
+        (
+            "handler that names no class",
+            "def f(x, kind=3):\n    try:\n        x.read()\n    except kind:\n        pass\n    except AttributeError:\n        raise ValueError(\"new\")\n    return x\n".to_string(),
+            value,
+            "f(None)",
+        ),
+    ];
+    for (label, owner, exception, call) in &refused {
+        assert_eq!(
+            class(owner, exception, call)?,
+            ExposureClass::WeaklyExposed,
+            "{label}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_key_error_membership_reads_only_a_plain_repr() -> Result<(), String> {
+    // `str(KeyError("it's"))` is `"it's"` in double quotes.
+    let rest = "    return x\n\n\ndef g(x):\n    return x\n";
+    for (new, member, class) in [
+        ("\"new\"", "x", ExposureClass::Exposed),
+        ("\"it's\"", "\\\"it's\\\"", ExposureClass::WeaklyExposed),
+        ("\"a\\nb\"", "'a\\\\nb'", ExposureClass::WeaklyExposed),
+    ] {
+        let tests = raises_test(
+            "f(-1)",
+            &format!("assert str(err.value) in (\"'old'\", \"{member}\")"),
+        );
+        assert_eq!(
+            raised_text_class("KeyError", new, rest, &tests)?,
+            class,
+            "{new}"
+        );
+    }
+    Ok(())
 }
 
 #[test]
@@ -1345,6 +1826,8 @@ fn a_bound_exception_compared_by_value_pins_the_error() -> Result<(), String> {
         "class ParseTest(unittest.TestCase):\n    def test_parse(self):\n        with self.assertRaisesRegex(KeyError, \"e\") as cm:\n            parse(\"\")\n        self.assertEqual(repr(cm.exception), \"KeyError('empty')\")\n",
         "class ParseTest(unittest.TestCase):\n    def test_parse(self):\n        with cls.assertRaises(KeyError) as cm:\n            parse(\"\")\n        self.assertEqual(str(cm.exception), \"'empty'\")\n",
         "class ParseTest(unittest.TestCase):\n    def test_parse(self):\n        with super().assertRaisesRegex(KeyError, \"e\") as cm:\n            parse(\"\")\n        self.assertEqual(repr(cm.exception), \"KeyError('empty')\")\n",
+        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    assert str(exc.value) in (\"'empty'\", \"'missing'\")\n",
+        "class ParseTest(unittest.TestCase):\n    def test_parse(self):\n        with self.assertRaises(KeyError) as cm:\n            parse(\"\")\n        self.assertIn(str(cm.exception), (\"'empty'\", \"'missing'\"))\n",
     ] {
         assert_eq!(message_class(body)?, ExposureClass::Exposed, "{body}");
     }
@@ -3120,6 +3603,54 @@ fn a_shadowed_module_constant_boundary_is_not_exposed() -> Result<(), String> {
         module_constant_boundary_class(&[owner, "svc/b/src/pricing.py", rival_test], rival_test)?,
         ExposureClass::Exposed
     );
+    Ok(())
+}
+
+/// #20167 item 3: a constructor that rebinds its receiver after the store
+/// (`import defaults as self`, a nested `def self` or `class self`, an
+/// `except ... as self`) makes the guard's `self.retries` read another
+/// object, so the call's arguments are not the guard's input and the
+/// constructor rows must not credit the boundary call.
+#[test]
+fn a_rebound_constructor_receiver_gets_no_constructor_rows() -> Result<(), String> {
+    let old = "        if self.retries < 0:";
+    let imports = "import pytest\n\nfrom src.shop import Config";
+    let tests = "def test_negative():\n    with pytest.raises(ValueError, match=\"retries must be non-negative\"):\n        Config(retries=-1)\n\n\ndef test_kept():\n    assert Config(retries=2).retries == 2\n\n\ndef test_zero():\n    assert Config(retries=0).retries == 0\n";
+    let owner = |rebinding: &str| {
+        format!(
+            "class Config:\n    def __init__(self, retries=3):\n        self.retries = retries\n{rebinding}        if self.retries <= 0:\n            raise ValueError(\"retries must be non-negative\")\n"
+        )
+    };
+    // Control: the receiver kept, the on-boundary call is credited.
+    let plain = owner("");
+    let finding = classify_finding_with_source(
+        &plain,
+        4,
+        old,
+        &test_module(imports, tests),
+        false,
+        Some(&plain),
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    for rebinding in [
+        "        import defaults as self\n",
+        "        from src import defaults as self\n",
+        "        def self():\n            return None\n",
+        "        class self:\n            retries = 5\n",
+        "        try:\n            pass\n        except ValueError as self:\n            pass\n",
+    ] {
+        let source = owner(rebinding);
+        let line = 4 + rebinding.lines().count();
+        let finding = classify_finding_with_source(
+            &source,
+            line,
+            old,
+            &test_module(imports, tests),
+            false,
+            Some(&source),
+        )?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{source}");
+    }
     Ok(())
 }
 

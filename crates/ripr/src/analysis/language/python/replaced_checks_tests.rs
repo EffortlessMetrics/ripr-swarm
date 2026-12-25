@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! A test whose class replaces the check or run method, or whose module no
 //! runner collects (#20122), established end to end through `analyze_diff`.
 //! Each row's verdict was measured with `python -m unittest discover` and
