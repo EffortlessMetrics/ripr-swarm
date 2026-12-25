@@ -15,7 +15,7 @@
 use super::Operand;
 use super::float::{Float, Width};
 use super::{
-    BodyOwner, Constants, OperandFiles, Reading, Receiver, baseline_text, invisibility_operands,
+    BodyOwner, Constants, OperandFiles, Reading, Receiver, baseline_text, compared_operands,
     mask_comments_and_strings, parse_clean_source_file_memoized, versions,
 };
 use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
@@ -86,7 +86,7 @@ impl<'a> RelatedTests<'a> {
                 ) else {
                     continue;
                 };
-                let operands = invisibility_operands(&assertion.text, reading.test_body);
+                let operands = compared_operands(&assertion.text, reading.test_body);
                 let holds_call = reading.call_tokens(&mask_comments_and_strings(&assertion.text))
                     > 0
                     || operands.iter().any(|operand| {

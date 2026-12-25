@@ -6502,6 +6502,36 @@ credit. A closure or an arm that reads another local is not evaluated.
 
 The tests are `crates/ripr/tests/hidden_result_same_value_21262.rs`.
 
+### An old expression that names another function (#21318)
+
+`helper(n)` replaced by `n * 3` gives 12 at 4 on both versions when `helper(4)`
+is 12, so `assert_eq!(f(4), 12)` reads `weakly_exposed`. To see that, a version
+runs the functions it calls. A function is run when the owner's file declares its
+name once, at the top, in a module that stands there (`limits::raised(n)`) or in
+an inherent `impl` (`Rate::of(n)`), when the diff leaves its lines alone, and when
+its body is one the evaluation reads. It takes no type parameter, writes nothing
+its caller sees and has no attribute that may remove it. Calls nest at most eight
+deep. Constants are read in the same three places, `i64::from(n)` keeps the
+value, and an `unsafe` block gives the value of its tail.
+
+An old expression that is not worked out keeps the credit, since a real
+replacement of `old_helper(n)` is noticed by its tests. So does one that equals
+the new one at every tried input (`n.wrapping_mul(3)` for `n * 3`): no test can
+notice that rewrite (#20831).
+
+The tests are `crates/ripr/tests/old_expression_same_value_21318.rs`.
+
+### The condition of a bare `assert!` (#21370)
+
+`assert!(!f(0, false))` compares its condition with `true`, so the condition is
+evaluated on both versions like a side of an equality. Beside `x > 100 && flag`
+changed to `x > 100 || flag` both operands are false at that input, both versions
+return `false`, and the assertion reads `weakly_exposed`. `assert!(f(0, true))`
+keeps its credit: the operators differ where exactly one operand is true. A
+condition that is not worked out keeps its reading.
+
+The tests are `crates/ripr/tests/connective_same_value_21370.rs`.
+
 ### An asserted operand that reads the owner's value through other code (#17872)
 
 For a changed comparison, an equality whose operand holds the owner call

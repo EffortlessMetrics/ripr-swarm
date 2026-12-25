@@ -17,7 +17,7 @@ use super::float::Width;
 use super::receiver::Shape;
 use super::{
     BTreeMap, Operand, Reading, Scalar, Scope, Version, binary_value, integer, literal_value,
-    parse_clean_source_file_memoized, parse_operand, shared_type,
+    parse_clean_source_file_memoized, parse_operand, runs_in_place, shared_type,
 };
 use ra_ap_syntax::{
     AstNode, ast,
@@ -512,7 +512,7 @@ fn run_statements(
     names: &mut BTreeMap<String, Operand>,
     hidden: &mut Vec<(String, Option<Operand>)>,
 ) -> Option<Exit> {
-    if block.modifier().is_some() {
+    if !runs_in_place(block) {
         return None;
     }
     let statements = block.stmt_list()?;

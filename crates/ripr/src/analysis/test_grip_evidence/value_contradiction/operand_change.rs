@@ -38,6 +38,7 @@ use std::rc::Rc;
 mod agreement;
 mod body_owner;
 mod constants;
+mod file_functions;
 mod float;
 mod receiver;
 mod written;
@@ -47,6 +48,7 @@ pub(in crate::analysis) use agreement::{
 };
 use body_owner::BodyOwner;
 use constants::Constants;
+use file_functions::{Calls, FileFunctions};
 use float::Float;
 use receiver::Receiver;
 
@@ -106,7 +108,7 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
     };
     // A bare local stays a name here, so its binding is read by the rule
     // every other local follows.
-    let operands = invisibility_operands(oracle_text, reading.test_body);
+    let operands = compared_operands(oracle_text, reading.test_body);
     let current = owner.body.as_str();
     let baseline = baseline_text(current, change, files.old_owner);
     if files.returned_value_change
@@ -503,6 +505,7 @@ struct Reading<'a> {
     initializers: RefCell<BTreeMap<String, Option<String>>>,
     helper_ignores_argument: &'a dyn Fn(&str) -> bool,
     constants: Rc<Constants>,
+    calls: Calls,
 }
 
 impl<'a> Reading<'a> {
@@ -545,6 +548,13 @@ impl<'a> Reading<'a> {
             initializers: RefCell::default(),
             helper_ignores_argument: files.helper_ignores_argument,
             constants: Rc::default(),
+            calls: Calls::of(
+                files
+                    .owner_source
+                    .zip(files.owner_file_changed_lines)
+                    .map(|(source, changed)| FileFunctions::of(source, changed)),
+                (test.file != owner.file).then(|| test.body.as_str().to_string()),
+            ),
         })
     }
 }
@@ -701,6 +711,13 @@ impl Reading<'_> {
             return None;
         }
         let eval = |expr: Option<ast::Expr>| self.eval(&expr?, version, scope, depth + 1);
+        if let (Scope::Owner(_), ast::Expr::PathExpr(path)) = (scope, expr)
+            && self.body_owner.is_some()
+            && path.path().is_some_and(|path| path.qualifier().is_some())
+            && let Some(value) = self.constant(&path.syntax().text().to_string(), version, depth)
+        {
+            return Some(value);
+        }
         if self.body_owner.is_some()
             && let Some(value) = body_owner::standard_value(expr, &eval)
         {
@@ -929,6 +946,11 @@ impl Reading<'_> {
                 {
                     return Some(value);
                 }
+                if let Scope::Owner(names) = scope
+                    && let Some(value) = self.of_file(&call.expr()?, names, version, &arguments)
+                {
+                    return value;
+                }
                 standard_call(call, &arguments).or_else(|| {
                     self.body_owner.as_ref()?;
                     body_owner::tuple_struct(call, arguments)
@@ -997,6 +1019,18 @@ impl Reading<'_> {
     }
 }
 
+/// What an assertion compares: the two sides of an equality, or the condition of
+/// a bare `assert!(!f(0, false))`, which is compared with `true` (#21370).
+fn compared_operands(oracle_text: &str, test_body: &str) -> Vec<super::ResolvedOperand> {
+    let operands = invisibility_operands(oracle_text, test_body);
+    if !operands.is_empty() {
+        return operands;
+    }
+    crate::analysis::extract::outer_assertion_condition(oracle_text)
+        .map(|condition| super::resolve_operands(vec![condition], oracle_text, test_body))
+        .unwrap_or_default()
+}
+
 fn parse_operand(text: &str) -> Option<ast::Expr> {
     let expr = ast::Expr::parse(text.trim(), ra_ap_syntax::Edition::CURRENT)
         .ok()
@@ -1013,8 +1047,17 @@ fn local_reads(expr: &ast::Expr) -> impl Iterator<Item = String> {
 }
 
 /// The value of a plain block that only holds one expression.
+/// Whether the block is a plain or an `unsafe` one, which gives the value of
+/// its tail.
+fn runs_in_place(block: &ast::BlockExpr) -> bool {
+    matches!(
+        block.modifier(),
+        None | Some(ast::BlockModifier::Unsafe { .. })
+    )
+}
+
 fn block_tail(block: &ast::BlockExpr) -> Option<ast::Expr> {
-    if block.modifier().is_some() {
+    if !runs_in_place(block) {
         return None;
     }
     let statements = block.stmt_list()?;
@@ -1233,6 +1276,10 @@ fn standard_call(call: &ast::CallExpr, arguments: &[Operand]) -> Option<Operand>
     let receiver = match scope {
         "std::cmp" | "core::cmp" if matches!(name, "min" | "max") => receiver.clone(),
         _ => match Scalar::named(scope)? {
+            // `i64::from(n)` compiles only where every value fits.
+            Scalar::Int(named) if name == "from" && rest.is_empty() => {
+                return integer(value, Some(named));
+            }
             Scalar::Int(named) => integer(value, shared_type(ty, Some(named))?)?,
             Scalar::Bool => return None,
         },

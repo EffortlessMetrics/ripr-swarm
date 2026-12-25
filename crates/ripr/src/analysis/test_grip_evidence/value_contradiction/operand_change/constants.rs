@@ -13,16 +13,18 @@ use super::{
 use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
 use ra_ap_syntax::{
     AstNode, SyntaxNode, SyntaxToken, ast,
-    ast::{HasAttrs, HasName},
+    ast::{HasAttrs, HasGenericParams, HasName},
 };
 
-/// The constants an evaluation may read, by name.
+/// The constants an evaluation may read, by the path that names them: `LIMIT`,
+/// `limits::LIMIT` for one in a module of the file, or `Rate::LIMIT` for one in
+/// an `impl` of the file.
 #[derive(Default)]
 pub(super) struct Constants(BTreeMap<String, (Declared, ast::Expr)>);
 
 impl Constants {
-    /// The constants that `test` and `owner`, whose old text is `baseline`,
-    /// name.
+    /// The constants of the owner's file, which a function it calls may name
+    /// too, and those that `test` declares. `baseline` is the owner's old text.
     pub(super) fn read(
         owner: &FunctionSummary,
         baseline: &str,
@@ -36,15 +38,15 @@ impl Constants {
             && let Some(parse) = parse_clean_source_file_memoized(source)
         {
             let file = parse.tree();
-            for (name, declared, value, item) in declared_once(file.syntax()) {
+            let file = file.syntax();
+            for (name, declared, value, item) in declared_once(file) {
                 // The name in another file may be another constant.
                 let one_meaning = test.file == owner.file || !in_test(&name);
                 if one_meaning
-                    && (in_owner(&name) || in_test(&name))
-                    && item.parent().as_ref() == Some(file.syntax())
+                    && let Some(path) = path_of(&item, &name, file)
                     && !touches(source, &item, changed)
                 {
-                    read.0.insert(name, (declared, value));
+                    read.0.insert(path, (declared, value));
                 }
             }
         }
@@ -87,9 +89,40 @@ fn declared_once(
         })
 }
 
+/// The path the top of `file` names `item` by: `name` for an item there,
+/// `limits::name` in a module that stands there and `Rate::name` in an inherent
+/// `impl` of a type of the file. `None` for any other place, and where the name
+/// before the `::` may mean something else.
+pub(super) fn path_of(item: &SyntaxNode, name: &str, file: &SyntaxNode) -> Option<String> {
+    let around = item.parent()?;
+    if around == *file {
+        return Some(name.to_string());
+    }
+    let around = around.parent()?;
+    if around.parent()? != *file {
+        return None;
+    }
+    let of = if let Some(module) = ast::Module::cast(around.clone()) {
+        module
+            .attrs()
+            .next()
+            .is_none()
+            .then(|| module.name())??
+            .text()
+            .to_string()
+    } else {
+        let of = ast::Impl::cast(around)?;
+        let plain = of.attrs().next().is_none()
+            && of.trait_().is_none()
+            && of.generic_param_list().is_none();
+        plain.then(|| of.self_ty())??.syntax().text().to_string()
+    };
+    has_one_meaning(file, &of).then(|| format!("{of}::{name}"))
+}
+
 /// Whether `root` declares `name` once, and imports it only from the module
 /// above (`use super::LIMIT;`). A macro that spells it may declare it too.
-fn has_one_meaning(root: &SyntaxNode, name: &str) -> bool {
+pub(super) fn has_one_meaning(root: &SyntaxNode, name: &str) -> bool {
     let mut declarations = 0;
     for token in root
         .descendants_with_tokens()
@@ -127,7 +160,7 @@ fn may_mean_the_one(token: &SyntaxToken) -> bool {
 }
 
 /// Whether the diff changes a line of `item`.
-fn touches(source: &str, item: &SyntaxNode, changed: &[usize]) -> bool {
+pub(super) fn touches(source: &str, item: &SyntaxNode, changed: &[usize]) -> bool {
     let line = |offset| {
         source
             .get(..usize::from(offset))
