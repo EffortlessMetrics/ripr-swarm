@@ -10970,11 +10970,30 @@ pub(crate) struct OwnerLineContext<'a> {
     /// #18940: the owner read once as a lookup collection, for the rows that
     /// name a member no source spells.
     pub(crate) collection_member_scan: CollectionMemberScan,
-    /// A test loads modules by a computed path and a module it may load
-    /// imports the owner (#18359): the `missing` line a `no_static_path`
-    /// finding reads as unknown instead.
-    pub(crate) computed_module_load: Option<String>,
+    /// A test may reach the owner by a route ripr does not trace; a
+    /// `no_static_path` finding reads as unknown instead.
+    pub(crate) untraced_reach: Option<UntracedReach>,
     pub(super) named_object_sites: Vec<super::named_object_calls::Site>,
+}
+
+/// A route from a test to an owner no test is related to. Each variant
+/// carries the finding's `missing` line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum UntracedReach {
+    /// A test loads modules by a computed path and a module it may load
+    /// imports the owner (#18359).
+    ComputedLoad(String),
+    /// A test loads a component file ripr does not read (`.vue`, `.svelte`)
+    /// and that component reaches the owner (#20700).
+    Component(String),
+}
+
+impl UntracedReach {
+    fn missing(&self) -> &str {
+        match self {
+            Self::ComputedLoad(missing) | Self::Component(missing) => missing,
+        }
+    }
 }
 
 pub(crate) fn owner_line_context<'a>(
@@ -11024,7 +11043,7 @@ pub(crate) fn owner_line_context<'a>(
         removed_throw_candidates: Vec::new(),
         cross_module_fan_in_limited: false,
         collection_member_scan: CollectionMemberScan::default(),
-        computed_module_load: None,
+        untraced_reach: None,
         named_object_sites: Vec::new(),
     }
 }
@@ -12435,18 +12454,19 @@ fn classify_resolved_owner_once(
             )],
         )
     } else if related.is_empty()
-        && let Some(missing) = &context.computed_module_load
+        && let Some(reach) = &context.untraced_reach
     {
-        // #18359: a test loads modules by a computed path, and one of the
-        // modules it may load imports the owner. An empty relation set says
-        // nothing about whether that test reaches it. Unknown, not the
-        // confident negative `no_static_path` would be.
+        // #18359, #20700: a test loads modules by a computed path, or loads a
+        // component file ripr does not read, and a module on that route
+        // imports the owner. An empty relation set says nothing about whether
+        // that test reaches it. Unknown, not the confident negative
+        // `no_static_path` would be.
         (
             ExposureClass::StaticUnknown,
             StageState::Unknown,
             StageState::Unknown,
             StageState::Unknown,
-            vec![missing.clone()],
+            vec![reach.missing().to_string()],
         )
     } else if related.is_empty() {
         if let Some(gap) = alias_gap.as_ref() {
@@ -12756,18 +12776,19 @@ fn classify_resolved_owner_once(
         && !private_member_unknown
         && related.is_empty()
         && context.cross_module_fan_in_limited;
-    // #18359: the computed-module-load arm, an empty-relation unknown too.
-    let computed_load_unknown = ladder_unresolved_unknown
-        && !private_member_unknown
-        && named_object_site.is_none()
-        && !fan_in_limited_unknown
-        && side_effect_module_load.is_none()
-        && related.is_empty()
-        && context.computed_module_load.is_some();
+    // #18359, #20700: the untraced-reach arm, an empty-relation unknown too.
+    let untraced_reach = context.untraced_reach.as_ref().filter(|_| {
+        ladder_unresolved_unknown
+            && !private_member_unknown
+            && named_object_site.is_none()
+            && !fan_in_limited_unknown
+            && side_effect_module_load.is_none()
+            && related.is_empty()
+    });
     let conditional_registration_unknown = ladder_unresolved_unknown
         && !private_member_unknown
         && !fan_in_limited_unknown
-        && !computed_load_unknown
+        && untraced_reach.is_none()
         && only_conditionally_registered_tests(related_candidates);
     let post_ladder_context = TsPostLadderContext {
         single_line_replacement: context.single_line_replacement,
@@ -13162,12 +13183,13 @@ fn classify_resolved_owner_once(
     let named_member_reach_unknown =
         matches!(class, ExposureClass::StaticUnknown) && named_object_site.is_some();
     // #18359: so is reach through modules a test loads by a computed path.
+    // #20700: and reach through a component file ripr does not read.
     // #18376: and reach through more cross-module importers than ripr follows.
     let private_reach_unknown = matches!(class, ExposureClass::StaticUnknown)
-        && (private_member_unknown || computed_load_unknown || fan_in_limited_unknown);
+        && (private_member_unknown || untraced_reach.is_some() || fan_in_limited_unknown);
     let unresolved_callback_unknown = matches!(class, ExposureClass::StaticUnknown)
         && !private_member_unknown
-        && !computed_load_unknown
+        && untraced_reach.is_none()
         && !fan_in_limited_unknown
         && (ladder_unresolved_unknown || hook_owner_unknown);
     let entry_reach_unknown = matches!(class, ExposureClass::StaticUnknown) && ladder_entry_unknown;
@@ -13513,8 +13535,10 @@ fn classify_resolved_owner_once(
         format!(
             "TypeScript preview adapter: more than {MAX_CROSS_MODULE_ENTRIES} exported functions of other modules import and call the changed owner, past the limit ripr follows, so reach through them was not checked; discriminate unknown (RIPR-SPEC-0243)."
         )
-    } else if computed_load_unknown {
+    } else if let Some(UntracedReach::ComputedLoad(_)) = untraced_reach {
         "TypeScript preview adapter: a test loads modules by a computed path and one of the modules it may load imports the changed owner; which modules it loads is not modeled, so reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
+    } else if let Some(UntracedReach::Component(_)) = untraced_reach {
+        "TypeScript preview adapter: a test loads a component file ripr does not read, and the changed owner is reached from that component, so reach and discriminate are unknown (RIPR-SPEC-0243).".to_string()
     } else if conditional_registration_unknown {
         "TypeScript preview adapter: every related test is registered under a condition or loop static analysis cannot evaluate; discriminate unknown (RIPR-SPEC-0243).".to_string()
     } else if unresolved_default_object {
@@ -13667,7 +13691,12 @@ fn classify_resolved_owner_once(
                 "TypeScript preview advisory: more than {MAX_CROSS_MODULE_ENTRIES} exported functions of other modules import and call the changed owner, so reach through them was not checked; that evidence cannot show whether a new assertion is needed, so check it by hand. No repair packet is emitted."
             )
         }
-        ExposureClass::StaticUnknown if computed_load_unknown => {
+        ExposureClass::StaticUnknown
+            if matches!(untraced_reach, Some(UntracedReach::Component(_))) =>
+        {
+            "TypeScript preview advisory: tests may reach this change through a component file ripr does not read. Check by hand whether a test that renders that component asserts what this change affects, before adding a test. No repair packet is emitted.".to_string()
+        }
+        ExposureClass::StaticUnknown if untraced_reach.is_some() => {
             "TypeScript preview advisory: a test loads modules by a computed path (for example `import(resolve(dir, name))` over a directory listing), and a module it may load imports the changed owner; check by hand whether that test observes the change. No repair packet is emitted.".to_string()
         }
         ExposureClass::StaticUnknown if conditional_registration_unknown => {

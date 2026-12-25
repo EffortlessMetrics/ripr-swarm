@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a changed `.ts` or `.js` function that tests reach only through a Vue or Svelte component no longer reads `no_static_path` on a complete run with advice to add a test. ripr follows the tests' imports through `.vue` and `.svelte` files, reads the finding `static_unknown`, names the component and marks the analysis incomplete, because it does not read component files and the mounted tests may already notice the change (#20700).
