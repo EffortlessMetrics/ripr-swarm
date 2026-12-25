@@ -8,6 +8,7 @@ mod workflow_contracts {
     mod hosted_cache_continuity;
     mod inventory_contract;
     mod runner_inventory_diagnostics;
+    mod source_only_contract;
     mod unlocked_install;
     mod wheel_trap_markers;
     mod workflow_action_pins;
