@@ -55,6 +55,7 @@ Linked issues:
 - #16366 (a function beside a one-identifier CommonJS whole export; rule 19)
 - #19166 (chai chains on Vitest's `expect`; recogniser order step 1)
 - #16369 (a CommonJS export reaches the private helper it calls; rule 19)
+- #20960 (a function attached to a top-level function is a node of the entry graph; rule 2)
 - #17783 (an inline CommonJS function export is an entry; `let`/`var` values; rule 19)
 - #17992 (an export name bound to another value is no relation to the same-named declaration; rule 19)
 - #16370 (runner loaded with TypeScript `import x = require()`)
@@ -1926,6 +1927,18 @@ Candidates come from the first non-empty tier:
    it reaches once, so per-line classification does not rescan them. The importer's calls ride in the per-file export facts
    (file-fact schema 8), so resolution never re-parses an importer, and run
    only for owners of changed files.
+   **Functions attached to a function (#20960).** `fn.member = (...) => ...`
+   (or a function expression) at the top level, on a function this module
+   declares, is a node of the same graph, and `fn.member(...)` is an edge to
+   it, so `export const match = (glob) => match.makeRe(glob)` with
+   `match.makeRe = (glob) => parse(glob)` reaches `parse` in two edges. The
+   property must be written exactly once in the module and never deleted; the
+   module may use `fn` only by calling it, naming its properties and exporting
+   it (`Object.assign(fn, x)`, `patch(fn)` and `fn[key] = x` could replace the
+   property), and never assigns it again; the calling function must not bind
+   the name itself. A mention that names a property of a function
+   (`parse.fast(input)`) no longer hides a bare call of it in the same scope.
+   The hop bounds and the ceiling of an entry relation are unchanged.
    **Unmentioned collection member (#18940).** When the owner reached only
    through callers is a module-level `const` array or `Set` literal opened
    on its first row (`const reserved = new Set([`) and only closed on its
