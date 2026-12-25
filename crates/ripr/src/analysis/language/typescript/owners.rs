@@ -1143,6 +1143,70 @@ fn mark_commonjs_default_binding(
     }
 }
 
+/// The value a CommonJS module hands out whole, for the factory relation
+/// (#20493): the right side of the one top-level `module.exports = <value>`,
+/// or the name in `export = <name>`. It passes the same file-level gates as
+/// [`mark_commonjs_default_binding`]. A file that also has an ES export
+/// statement, or names `__esModule` (a default import then reads `.default`),
+/// yields nothing.
+pub(super) fn sole_whole_export_value<'a>(
+    program: &'a oxc_ast::ast::Program<'a>,
+) -> Option<WholeExport<'a>> {
+    let mut value: Option<WholeExport<'a>> = None;
+    let mut module_writes = 0usize;
+    for stmt in &program.body {
+        match stmt {
+            Statement::ExportNamedDeclaration(_)
+            | Statement::ExportDefaultDeclaration(_)
+            | Statement::ExportAllDeclaration(_) => return None,
+            Statement::ExpressionStatement(expression) => {
+                if let Expression::AssignmentExpression(assign) = &expression.expression
+                    && assign.operator == AssignmentOperator::Assign
+                    && let AssignmentTarget::StaticMemberExpression(member) = &assign.left
+                    && is_module_exports(member)
+                {
+                    module_writes += 1;
+                    value = Some(WholeExport::Value(&assign.right));
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(name) = super::export_equals::export_equals_target(program) {
+        if module_writes != 0 {
+            return None;
+        }
+        value = Some(WholeExport::Name(name));
+    } else if module_writes != 1 {
+        return None;
+    }
+    let source = program.source_text;
+    let comments: Vec<std::ops::Range<usize>> = program
+        .comments
+        .iter()
+        .map(|comment| comment.span.start as usize..comment.span.end as usize)
+        .collect();
+    let visible = super::tests_extract::blank_ranges(source, &comments);
+    let gates = |mask: Option<String>| {
+        mask.is_some_and(|code| commonjs_default_gate(&code, module_writes))
+    };
+    (gates(super::tests_extract::byte_preserving_code_mask(source))
+        && gates(super::tests_extract::byte_preserving_division_mask(source))
+        && commonjs_visible_text_gate(&visible, module_writes)
+        && !names_the_module_object_in_text(source)
+        && !visible.contains("__esModule"))
+    .then_some(value)
+    .flatten()
+}
+
+/// What [`sole_whole_export_value`] found.
+pub(super) enum WholeExport<'a> {
+    /// `export = name;`
+    Name(&'a str),
+    /// `module.exports = <value>;`
+    Value(&'a Expression<'a>),
+}
+
 /// The module-object checks of [`commonjs_default_gate`] on text where only
 /// comments are blanked: strings, templates and regex literals stay visible,
 /// so a mis-lexed delimiter cannot hide a write. `eval` and `with` count

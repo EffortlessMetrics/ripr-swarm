@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_default_export_factory.rs::default_and_whole_exported_factories_relate",
+  "crates/ripr/tests/typescript_default_export_factory.rs::a_module_that_can_hand_back_something_else_stays_unreached",
+  "crates/ripr/tests/typescript_default_export_factory.rs::a_test_local_that_is_not_the_module_export_stays_unreached",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/instance_factories.rs",
+  "crates/ripr/src/analysis/language/typescript/owners.rs",
+  "crates/ripr/src/analysis/language/typescript/related_tests.rs",
+]

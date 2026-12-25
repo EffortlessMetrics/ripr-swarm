@@ -4355,6 +4355,18 @@ the masker.
     `delete` or `Reflect.deleteProperty` (including an owner-side
     `delete (Cached as any).prototype.value`), and rebinds spelled through
     `eval`.
+    Default and whole exports (2026-12-25, #20493): the factory may also be an
+    anonymous default export (`export default v => new Class(v)` or `export
+    default function (v) {...}`), or a CommonJS module's one whole export
+    (`module.exports = factory;`, `module.exports = v => new Class(v)`, or
+    TypeScript `export = factory;`). The whole export passes the file-level
+    `module.exports` gates of rule 19, sits in a file with no ES export
+    statement and no `__esModule` mention, and is reached by a default import
+    or by a whole-module `require` local that the test file never writes,
+    binds to nothing else and does not shadow. A named `require` destructure,
+    `module.exports = { factory }` and a default export re-exported through
+    another module are not followed. A method called directly on the factory
+    call (`factory(x).method()`) is not covered by this rule.
     A bodiless class method (a TypeScript overload signature, an `abstract`
     method, or a `declare class` member) defines nothing at runtime and is
     not an owner (#18442). The overloaded implementation is then the only

@@ -5353,6 +5353,9 @@ fn factory_built_receivers(
     // The names the test binds the owner's own class under, for a static
     // factory; computed only when the owner has one.
     let mut class_names: Option<Vec<String>> = None;
+    // Locals bound by a whole-module `require` (#20493): that declaration is
+    // itself a file-level scope binding, so only an enclosing one shadows it.
+    let mut required: Vec<String> = Vec::new();
     for factory in &factories {
         // Any spy, mock or assignment naming the factory refuses it, not only
         // the fabrication shapes (`mockReturnValueOnce` and kin replace the
@@ -5381,7 +5384,19 @@ fn factory_built_receivers(
             if !import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root) {
                 continue;
             }
-            if import.namespace {
+            if factory.commonjs_whole && import.namespace {
+                // `const box = require('./box')`: the module's one whole
+                // export (#20493). The local must hold that module only.
+                if import.imported.as_deref() == Some("default")
+                    && !test.written_locals_in_file.contains(&import.local)
+                    && !test
+                        .imports_in_file
+                        .iter()
+                        .any(|other| other.local == import.local && other != import)
+                {
+                    push_unique_string(&mut required, import.local.clone());
+                }
+            } else if import.namespace {
                 if !factory.exported_as_default {
                     push_unique_string(&mut callees, format!("{}.{}", import.local, factory.name));
                 }
@@ -5401,6 +5416,14 @@ fn factory_built_receivers(
             .any(|binding| binding.name == root)
             && !local_identifier_declared_in_test_body(&test.body_text, root)
     });
+    required.retain(|local| {
+        !enclosing_scope_shadows(test, local)
+            && !local_identifier_declared_in_test_body(&test.body_text, local)
+            && !local_destructured_in_test_body(&test.body_text, local)
+    });
+    for local in required {
+        push_unique_string(&mut callees, local);
+    }
     if callees.is_empty() {
         return Vec::new();
     }
