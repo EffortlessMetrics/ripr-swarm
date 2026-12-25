@@ -1230,7 +1230,11 @@ impl OwnerPinSyntax {
                 Some("assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne")
             )
         {
-            return self.rebound_assertion_macro_refusal(test, assertion, index);
+            return self
+                .rebound_assertion_macro_refusal(test, assertion, index)
+                .or_else(|| {
+                    self.match_arm_macro_identity_refusal(test, assertion, index, matches_context)
+                });
         }
         let refusal = if matches_context {
             self.context_refusal(test, assertion, index, true)
@@ -1362,7 +1366,6 @@ impl OwnerPinSyntax {
                     | ProbeFamily::Predicate
                     | ProbeFamily::SideEffect
                     | ProbeFamily::CallDeletion
-                    | ProbeFamily::MatchArm
             ),
             // #19988: a changed condition's bare `assert!` takes the same
             // run-context gate as its `assert_eq!`, so an assertion an
@@ -1396,30 +1399,16 @@ impl OwnerPinSyntax {
         let bare_predicate = family == ProbeFamily::Predicate
             && !matches_context
             && matches!(outer.as_deref(), Some("assert" | "debug_assert"));
-        // #5429: a match arm's equality asks only whether `assert_eq!` is the
-        // standard macro. A Cargo rename can put another crate's macro behind
-        // `pretty_assertions` (`package = "fake-assertions"`), and that
-        // macro may assert nothing, so the macro-binding refusal (the drop-in
-        // manifest proof included) withholds credit as it does for a returned
-        // value. A crate-qualified spelling (`pretty_assertions::assert_eq!`,
-        // `std::assert_eq!`) whose root proof fails is refused the same way.
-        // The rest of the execution-context reading keeps the arm's earlier
-        // admission.
+        // #5429: a match arm's equality has already been reduced to its
+        // macro-identity refusals (`assertion_family_refusal`), so any refusal
+        // left withholds credit.
         if family == ProbeFamily::MatchArm
             && matches!(
                 outer.as_deref(),
                 Some("assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne")
             )
         {
-            return match &refusal {
-                Some(AssertionRefusal::Syntax(AssertionContextRefusal::MacroBinding(_))) => false,
-                Some(AssertionRefusal::Syntax(AssertionContextRefusal::OpaqueMacro(path))) => {
-                    !path.rsplit_once("::").is_some_and(|(_, leaf)| {
-                        ADMITTED_ASSERTION_MACROS.contains(&leaf.trim_start_matches("r#"))
-                    })
-                }
-                _ => true,
-            };
+            return refusal.is_none();
         }
         match refusal {
             None => true,
@@ -1531,6 +1520,58 @@ impl OwnerPinSyntax {
             name: name.to_owned(),
             site: Some(site),
             placement_include: None,
+        })
+    }
+
+    /// #5429: a match arm's equality asks only whether `assert_eq!` is the
+    /// standard macro. A Cargo rename can put another crate's macro behind
+    /// `pretty_assertions` (`package = "fake-assertions"`), and that macro may
+    /// assert nothing, so the macro-binding refusal (the drop-in manifest proof
+    /// included) withholds credit as it does for a returned value. A
+    /// crate-qualified spelling (`pretty_assertions::assert_eq!`,
+    /// `std::assert_eq!`) whose root proof fails is refused the same way. Every
+    /// other execution-context refusal keeps the arm's earlier admission.
+    fn match_arm_macro_identity_refusal(
+        &self,
+        test: &TestSummary,
+        assertion: &OracleFact,
+        index: &RustIndex,
+        matches_context: bool,
+    ) -> Option<AssertionRefusal> {
+        let refusal = if matches_context {
+            self.context_refusal(test, assertion, index, true)
+        } else {
+            self.refusal(test, assertion, index)
+        };
+        refusal.filter(|refusal| match refusal {
+            // A `macro_rules!` defined after the assertion does not rebind
+            // it, and only the rebound check above reads textual order. Keep
+            // its admission when that late definition is the only covering
+            // site (#18471).
+            AssertionRefusal::Syntax(AssertionContextRefusal::MacroBinding(name)) => {
+                // The binding refusal reads the whole test body. A
+                // crate-qualified call (`::std::assert_eq!`) beside a bare
+                // rebound one is decided by its own path below.
+                if outer_macro_path(&assertion.text)
+                    .is_none_or(|path| path.strip_prefix("r#").unwrap_or(&path) != name)
+                {
+                    return false;
+                }
+                let in_scope = |site: &MacroBindingSite| !defined_after(site, assertion.line);
+                let only_late_definition = self
+                    .macro_binding_site_accepting(test, assertion.line, name, index, &in_scope)
+                    .is_none()
+                    && self
+                        .macro_binding_site_accepting(test, assertion.line, name, index, &|_| true)
+                        .is_some_and(|(_, site)| defined_after(&site, assertion.line));
+                !only_late_definition
+            }
+            AssertionRefusal::Syntax(AssertionContextRefusal::OpaqueMacro(path)) => {
+                path.rsplit_once("::").is_some_and(|(_, leaf)| {
+                    ADMITTED_ASSERTION_MACROS.contains(&leaf.trim_start_matches("r#"))
+                })
+            }
+            _ => false,
         })
     }
 
