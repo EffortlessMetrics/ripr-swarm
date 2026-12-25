@@ -3188,6 +3188,27 @@ Tests: `call_variant_tests.rs::inputs_without_trailing_whitespace_do_not_expose_
 `call_variant_tests.rs::a_held_key_is_read_whatever_the_dict_key_order`,
 `call_variant_tests.rs::a_parametrized_dict_keeps_a_get_fallback_change_exposed`.
 
+The same gate reads a one-line edit that changes only the string key of
+`<name>.get(<key>)`, `<name>.get(<key>, <fallback>)` or
+`<name>.pop(<key>, <fallback>)` (#20684): the result differs only when the
+mapping holds one of the two keys. `<name>` is either a parameter, read under
+the conditions of the fallback edit above, or the owner's `**` parameter. For
+the latter, the keys are the keywords a call passes beyond the named
+parameters, so a parametrized call is read too; the owner must have no
+decorator other than `@classmethod` or `@staticmethod` and no nested
+definition or lambda, and its body may only read the mapping, take keys out
+of it, unpack it with `**`, or test it. When no strong related call supplies
+either key, the edit reads `weakly_exposed` and the missing discriminator
+names both keys. A call that hides its keywords (`f(1, **opts)`) leaves the
+reading to the other rules. Known gaps, still `exposed`: a call that passes
+the old key with the value the lookup falls back to, and a dict the test
+binds to a name first.
+
+Tests: `changed_key_tests.rs::a_key_no_call_supplies_is_not_exposed`,
+`changed_key_tests.rs::a_call_that_supplies_either_key_keeps_the_credit`,
+`changed_key_tests.rs::a_key_the_reader_cannot_place_keeps_the_credit`,
+`changed_key_tests.rs::only_a_lone_string_key_of_a_lookup_with_a_fallback_is_read`.
+
 The same gate reads a one-line edit that drops the default of a whole-line
 `next(<iterator>, <literal>)` statement, to `next(<iterator>)` or
 `next(<iterator>, )` (#18201). The result differs only once the iterator is

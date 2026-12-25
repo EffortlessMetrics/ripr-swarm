@@ -69,6 +69,11 @@ use std::collections::BTreeMap;
 
 mod guarded_rebinding;
 
+/// The [`CallRow::dict_keys`] entry holding the keywords a call passes beyond
+/// the named parameters, spelled as string literals: the keys of the owner's
+/// `**kwargs` (#20684). No parameter can carry this name.
+pub(super) const CAPTURED_KEYWORDS: &str = "**";
+
 /// One strong related call to the owner with the literal value each bound
 /// parameter takes (an explicit argument or a literal default).
 pub(super) struct PythonOwnerCallValues {
@@ -2832,7 +2837,8 @@ fn bind_call_arguments(
     let mut bound_names = Vec::new();
     let mut bindings = BTreeMap::new();
     let mut elements = BTreeMap::new();
-    let mut dict_keys = BTreeMap::new();
+    let mut dict_keys: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    dict_keys.insert(CAPTURED_KEYWORDS.to_string(), Vec::new());
     let mut case_arguments = Vec::new();
     let mut unread_name = false;
     let mut loop_arguments = Vec::new();
@@ -2872,6 +2878,10 @@ fn bind_call_arguments(
             .any(|parameter| parameter.name == name && !parameter.positional_only)
             && keyword_segment(segment)
         {
+            dict_keys
+                .entry(CAPTURED_KEYWORDS.to_string())
+                .or_default()
+                .push(format!("'{name}'"));
             continue;
         }
         bound_names.push(name.clone());

@@ -1,0 +1,7 @@
+diff --git a/shift.py b/shift.py
+--- a/shift.py
++++ b/shift.py
+@@ -1,2 +1,2 @@
+ def shift(x, **kwargs):
+-    return x + kwargs.get('pad', 0)
++    return x + kwargs.get('margin', 0)
