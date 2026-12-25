@@ -1,12 +1,14 @@
 //! POSIX-style command-word tokenizer shared by the TypeScript package
 //! reader and the first-PR output (#17146).
 //!
-//! It lives here rather than in `loop_commands` because that file is
-//! path-included into unpublished xtask, which does not tokenize commands and
-//! would see these items as dead code under its strict Clippy.
+//! It is a module of its own rather than part of `ripr`'s
+//! `agent::loop_commands` because that file is path-included into unpublished
+//! xtask, which does not tokenize commands and would see these items as dead
+//! code under its strict Clippy. It sits in this crate so the TypeScript
+//! adapter can read it without the `ripr` facade (#14199).
 
 /// A POSIX-style shell word and whether any segment was quoted.
-pub(crate) type CommandWord = (String, bool);
+pub type CommandWord = (String, bool);
 
 /// Split at selected unquoted separators, including those adjacent to words.
 /// The rejection predicate also receives whether the character starts a word.
@@ -15,7 +17,7 @@ pub(crate) type CommandWord = (String, bool);
 /// quotes and inside double quotes. An `&` that belongs to a redirection
 /// (`2>&1`, `0<&0`, `&>out`) stays in its word and is never offered to
 /// `separator`: the command it sits in still receives an appended argument.
-pub(crate) fn tokenize_command_words(
+pub fn tokenize_command_words(
     command: &str,
     reject_unquoted: impl Fn(char, bool) -> bool,
     separator: impl Fn(char) -> bool,

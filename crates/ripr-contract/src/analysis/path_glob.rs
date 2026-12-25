@@ -17,12 +17,12 @@
 
 // Test-only observation of actual matcher state transitions. This excludes
 // normalization/allocation and does not estimate elapsed time.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-fixtures"))]
 thread_local! {
     static MATCHER_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-fixtures"))]
 fn count_matcher_step() {
     MATCHER_STEPS.with(|steps| {
         let before = steps.get();
@@ -31,8 +31,9 @@ fn count_matcher_step() {
     });
 }
 
-#[cfg(test)]
-pub(crate) fn matcher_steps(work: impl FnOnce()) -> usize {
+/// Matcher state transitions `work` performed on this thread.
+#[cfg(any(test, feature = "test-fixtures"))]
+pub fn matcher_steps(work: impl FnOnce()) -> usize {
     MATCHER_STEPS.with(|steps| {
         let before = steps.get();
         work();
@@ -41,7 +42,7 @@ pub(crate) fn matcher_steps(work: impl FnOnce()) -> usize {
 }
 
 /// Returns whether `path` matches the `/`-separated glob `pattern`.
-pub(crate) fn path_glob_matches(pattern: &str, path: &str) -> bool {
+pub fn path_glob_matches(pattern: &str, path: &str) -> bool {
     let pattern_segments: Vec<Vec<char>> = normalized_segments(pattern)
         .map(|segment| segment.chars().collect())
         .collect();
@@ -53,7 +54,7 @@ pub(crate) fn path_glob_matches(pattern: &str, path: &str) -> bool {
 
 /// Returns whether one path segment (for example a file name) matches a
 /// single-segment glob using `*` and `?`.
-pub(crate) fn segment_glob_matches(pattern: &str, segment: &str) -> bool {
+pub fn segment_glob_matches(pattern: &str, segment: &str) -> bool {
     let pattern: Vec<char> = pattern.chars().collect();
     let segment: Vec<char> = segment.chars().collect();
     chars_match(&pattern, &segment)
@@ -72,7 +73,7 @@ fn segments_match(pattern: &[Vec<char>], path: &[Vec<char>]) -> bool {
     // (pattern index just after the latest `**`, path index it resumes at)
     let mut backtrack: Option<(usize, usize)> = None;
     while path_index < path.len() {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-fixtures"))]
         count_matcher_step();
         match pattern.get(pattern_index) {
             Some(segment) if is_double_star(segment) => {
@@ -105,7 +106,7 @@ fn chars_match(pattern: &[char], segment: &[char]) -> bool {
     // (pattern index just after the latest `*`, segment index it resumes at)
     let mut backtrack: Option<(usize, usize)> = None;
     while let Some(&actual) = segment.get(segment_index) {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-fixtures"))]
         count_matcher_step();
         match pattern.get(pattern_index) {
             Some('*') => {

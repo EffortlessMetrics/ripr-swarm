@@ -25,7 +25,7 @@ use crate::analysis_outcome::{
 /// bounded in precisely the large-workspace case the read caps exist for
 /// (#5022), and an operator-tunable disclosure cap would recreate the
 /// unbounded-output problem under a different default.
-pub(crate) const MAX_READ_LIMIT_SAMPLE_PATHS: usize = 8;
+pub const MAX_READ_LIMIT_SAMPLE_PATHS: usize = 8;
 
 /// Fold capped-read refusals into a bounded limitation disclosure.
 ///
@@ -45,7 +45,7 @@ pub(crate) const MAX_READ_LIMIT_SAMPLE_PATHS: usize = 8;
 /// true refused count; its detail names the sample bound and states that the
 /// full per-file list is not materialized in output (the refusals live only
 /// in memory for the run; output is the only durable record).
-pub(crate) fn bounded_read_limit_limitations(
+pub fn bounded_read_limit_limitations(
     adapter: &str,
     mut refusals: Vec<(String, String)>,
     recovery_detail: &str,

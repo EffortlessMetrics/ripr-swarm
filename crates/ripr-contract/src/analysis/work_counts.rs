@@ -10,7 +10,7 @@
 //! These are relaxed atomic counters at each language's parse choke point.
 //! They change no analysis, no output and no exit code. They are printed only
 //! as one end-of-run `ripr_work_counts` stderr line, and only when the opt-in
-//! [`LATENCY_TRACE_ENV`](super::resource_cost::LATENCY_TRACE_ENV) family is
+//! [`LATENCY_TRACE_ENV`](super::trace_env::LATENCY_TRACE_ENV) family is
 //! enabled, beside the `ripr_resource_cost_receipt` line.
 //!
 //! What is counted, and what is not:
@@ -48,10 +48,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::Serialize;
 
 /// Prefix of the single-line work-count receipt on stderr.
-pub(crate) const WORK_COUNTS_PREFIX: &str = "ripr_work_counts ";
+pub const WORK_COUNTS_PREFIX: &str = "ripr_work_counts ";
 
 /// Schema version of the emitted work-count line.
-pub(crate) const WORK_COUNTS_SCHEMA_VERSION: &str = "0.1";
+pub const WORK_COUNTS_SCHEMA_VERSION: &str = "0.1";
 
 static RUST_FILE_PARSES: AtomicU64 = AtomicU64::new(0);
 static RUST_SYNTAX_PARSES: AtomicU64 = AtomicU64::new(0);
@@ -69,43 +69,43 @@ fn bump(counter: &AtomicU64) {
 }
 
 /// One call reached the uncached Rust file parse.
-pub(crate) fn record_rust_file_parse() {
+pub fn record_rust_file_parse() {
     bump(&RUST_FILE_PARSES);
 }
 
 /// One rust-analyzer `SourceFile::parse` ran inside the uncached parse.
-pub(crate) fn record_rust_syntax_parse() {
+pub fn record_rust_syntax_parse() {
     bump(&RUST_SYNTAX_PARSES);
 }
 
 /// One TypeScript parse job passed the nesting budget and will run.
 #[cfg(feature = "lang-typescript")]
-pub(crate) fn record_typescript_parse_job() {
+pub fn record_typescript_parse_job() {
     bump(&TYPESCRIPT_PARSE_JOBS);
 }
 
 /// One TypeScript parse worker thread was started.
 #[cfg(feature = "lang-typescript")]
-pub(crate) fn record_typescript_parse_worker_started() {
+pub fn record_typescript_parse_worker_started() {
     bump(&TYPESCRIPT_PARSE_WORKERS_STARTED);
 }
 
 /// One Python module parse missed or bypassed the memo, passed the nesting
 /// budget and ran.
 #[cfg(feature = "lang-python")]
-pub(crate) fn record_python_module_parse() {
+pub fn record_python_module_parse() {
     bump(&PYTHON_MODULE_PARSES);
 }
 
 /// `n` seams were handed to one test-grip evidence pass.
-pub(crate) fn record_evidence_seams_evaluated(n: usize) {
+pub fn record_evidence_seams_evaluated(n: usize) {
     EVIDENCE_SEAMS_EVALUATED.fetch_add(u64::try_from(n).unwrap_or(u64::MAX), Ordering::Relaxed);
 }
 
 /// One seam was classified by the compact (badge/count) evidence path,
 /// which runs without an `EvidencePass` and so is not in
 /// `evidence_seams_evaluated`.
-pub(crate) fn record_compact_evidence_seam_evaluated() {
+pub fn record_compact_evidence_seam_evaluated() {
     bump(&COMPACT_EVIDENCE_SEAMS_EVALUATED);
 }
 
@@ -113,7 +113,7 @@ pub(crate) fn record_compact_evidence_seam_evaluated() {
 /// the built-in default cut was lifted because the total sits within the
 /// repair ceiling (#17051). Lets a test prove its subject is in that band
 /// from the producer instead of from its own arithmetic.
-pub(crate) fn record_repo_seam_limit_fact(total: usize, lifted: bool) {
+pub fn record_repo_seam_limit_fact(total: usize, lifted: bool) {
     REPO_SEAM_TOTAL_MAX.fetch_max(u64::try_from(total).unwrap_or(u64::MAX), Ordering::Relaxed);
     if lifted {
         bump(&REPO_SEAM_CUTS_LIFTED);
@@ -122,21 +122,32 @@ pub(crate) fn record_repo_seam_limit_fact(total: usize, lifted: bool) {
 
 /// The counts so far in this process.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct WorkCounts {
-    pub(crate) schema_version: &'static str,
-    pub(crate) rust_file_parses: u64,
-    pub(crate) rust_syntax_parses: u64,
-    pub(crate) typescript_parse_jobs: u64,
-    pub(crate) typescript_parse_workers_started: u64,
-    pub(crate) python_module_parses: u64,
-    pub(crate) evidence_seams_evaluated: u64,
-    pub(crate) compact_evidence_seams_evaluated: u64,
-    pub(crate) repo_seam_cuts_lifted: u64,
-    pub(crate) repo_seam_total_max: u64,
+pub struct WorkCounts {
+    /// Schema version of the emitted line.
+    pub schema_version: &'static str,
+    /// Uncached rust-analyzer file parses.
+    pub rust_file_parses: u64,
+    /// Edition parses those file parses ran.
+    pub rust_syntax_parses: u64,
+    /// TypeScript parse jobs past the nesting budget.
+    pub typescript_parse_jobs: u64,
+    /// Large-stack TypeScript parse worker threads started.
+    pub typescript_parse_workers_started: u64,
+    /// Python module parses that missed or bypassed the memo.
+    pub python_module_parses: u64,
+    /// Seams handed to a test-grip evidence pass, summed over passes.
+    pub evidence_seams_evaluated: u64,
+    /// Seams classified by the compact path.
+    pub compact_evidence_seams_evaluated: u64,
+    /// Repository seam-limit facts whose default cut was lifted.
+    pub repo_seam_cuts_lifted: u64,
+    /// Largest unique seam total such a fact recorded.
+    pub repo_seam_total_max: u64,
 }
 
 impl WorkCounts {
-    pub(crate) fn observe() -> Self {
+    /// Read every counter as it stands now.
+    pub fn observe() -> Self {
         let read = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
         Self {
             schema_version: WORK_COUNTS_SCHEMA_VERSION,
@@ -168,13 +179,13 @@ impl WorkCounts {
 /// With the trace unset this prints nothing, so default output is unchanged.
 /// At most one line per process: `ripr mcp` reached through the CLI shell
 /// passes both the MCP and the CLI emit points.
-pub(crate) fn emit_run_work_counts() {
-    if !super::resource_cost::latency_trace_enabled() || EMITTED.swap(true, Ordering::Relaxed) {
+pub fn emit_run_work_counts() {
+    if !super::trace_env::latency_trace_enabled() || EMITTED.swap(true, Ordering::Relaxed) {
         return;
     }
     eprintln!(
         "{}{}",
-        super::resource_cost::authenticated_receipt_prefix(WORK_COUNTS_PREFIX),
+        super::trace_env::authenticated_receipt_prefix(WORK_COUNTS_PREFIX),
         WorkCounts::observe().body()
     );
 }

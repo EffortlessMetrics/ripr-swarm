@@ -23,7 +23,7 @@
 //! `parse-work-budget` lines.
 //!
 //! Not covered: snippet parses outside each language's shared parser (see
-//! `analysis/work_counts.rs`), time inside one parse, and large inputs, which
+//! `ripr-contract` `analysis/work_counts.rs`), time inside one parse, and large inputs, which
 //! the nightly size-scaling lane judges.
 use super::run_command_with_env;
 use std::path::Path;

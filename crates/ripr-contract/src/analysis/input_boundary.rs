@@ -14,10 +14,13 @@ struct State {
     escaped: AtomicBool,
 }
 
-pub(crate) struct Boundary(Arc<State>);
+/// One run's filesystem boundary: module reads observed while it is alive
+/// are checked against its root.
+pub struct Boundary(Arc<State>);
 
 impl Boundary {
-    pub(crate) fn new(root: &Path) -> Result<Self, String> {
+    /// Starts observing module reads against `root`.
+    pub fn new(root: &Path) -> Result<Self, String> {
         let state = Arc::new(State {
             root: root.canonicalize().map_err(|e| e.to_string())?,
             requested_root: std::path::absolute(root).map_err(|e| e.to_string())?,
@@ -32,7 +35,9 @@ impl Boundary {
         Ok(Self(state))
     }
 
-    pub(crate) fn verify(&self) -> Result<(), String> {
+    /// Fails when an observed module read left the root or entered an
+    /// excluded directory.
+    pub fn verify(&self) -> Result<(), String> {
         if self.0.escaped.load(Ordering::SeqCst) {
             Err("--output-dir cannot bind module reads outside the root or under Git metadata/Cargo target directories; use standalone formats for this input".into())
         } else {
@@ -49,7 +54,7 @@ impl Drop for Boundary {
 
 /// Called by the existing module-read owner, including Rayon workers and
 /// absent-file probes. No parallel syntax scan or semantic decision is added.
-pub(crate) fn observe_module_read(root: &Path, file: &Path, outside: bool) {
+pub fn observe_module_read(root: &Path, file: &Path, outside: bool) {
     if ACTIVE.load(Ordering::SeqCst) == 0 {
         return;
     }
