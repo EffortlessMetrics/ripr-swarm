@@ -3343,7 +3343,9 @@ thread_local! {
 /// and build mode equal the stored one, so it evaluates against the same
 /// immutable index it would have built; the shared index's own memos are
 /// pure in their keys, as in the multi-scope rerun (#3862). The preparation
-/// is dropped when `body` returns. A nested call joins the open scope.
+/// is dropped when `body` returns. A nested call joins the open scope. The
+/// indexes the lookups build overlap, so their per-source syntax products are
+/// kept for the pass too (#20592).
 pub(crate) fn with_shared_complete_preparation<T>(body: impl FnOnce() -> T) -> T {
     struct Close;
     impl Drop for Close {
@@ -3362,6 +3364,7 @@ pub(crate) fn with_shared_complete_preparation<T>(body: impl FnOnce() -> T) -> T
     // `then`, not `then_some`: an eagerly built guard for a nested call would
     // be dropped at once and clear the outer scope's preparation.
     let _close = opened.then(|| Close);
+    let _syntax_memo = crate::analysis::syntax::run_memo::enter();
     body()
 }
 
