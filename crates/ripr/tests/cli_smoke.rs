@@ -40326,6 +40326,8 @@ fn doctor_names_config_enabled_languages_when_the_root_scan_finds_none() -> Resu
     // Control: with no crate to credit, nothing is detected.
     let empty = unique_temp_workspace("doctor-no-languages");
     std::fs::create_dir_all(&empty).map_err(|e| e.to_string())?;
+    // Its own Git root, so the enclosing checkout's config is not read.
+    init_git_fixture_repo(&empty).map_err(|e| e.to_string())?;
     let none = run_ripr(&["doctor", "--root", &empty.display().to_string()]);
     let _ = std::fs::remove_dir_all(&empty);
     assert_eq!(
