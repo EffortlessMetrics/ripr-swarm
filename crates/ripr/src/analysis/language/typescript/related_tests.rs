@@ -9968,6 +9968,11 @@ struct RunResolverCache {
     /// `MAX_RUN_SHADOW_INDEXES`; past it bodies fall back to the exact
     /// per-identifier path.
     shadow_indexes: HashMap<String, std::rc::Rc<super::shadow_index::BodyShadowIndex>>,
+    /// Masked texts (#11613), keyed by the text itself so a hit can never
+    /// answer for different source. Bounded by `MAX_RUN_MASK_BYTES`; past it
+    /// a new text is masked on every call.
+    masks: HashMap<String, std::rc::Rc<str>>,
+    mask_bytes: usize,
     /// Resolved import modules (#14364), one table per (alias map, root)
     /// pair the run used, keyed inside by importer path then specifier.
     import_modules: Vec<ImportModuleTable>,
@@ -9987,6 +9992,9 @@ type NestedAliasVerdict = Option<std::rc::Rc<TsAliasMap>>;
 
 const MAX_RUN_SHADOW_INDEXES: usize = 4096;
 
+/// Bytes of text and mask one run may keep.
+const MAX_RUN_MASK_BYTES: usize = 32 * 1024 * 1024;
+
 #[cfg(test)]
 thread_local! {
     /// Alias-map resolutions actually computed (not served from the run memo).
@@ -9994,6 +10002,9 @@ thread_local! {
         const { std::cell::Cell::new(0) };
     /// Import modules actually resolved (not served from the run memo).
     pub(crate) static IMPORT_MODULES_COMPUTED: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
+    /// Texts actually masked (not served from the run memo).
+    pub(crate) static MASKS_COMPUTED: std::cell::Cell<usize> =
         const { std::cell::Cell::new(0) };
 }
 
@@ -10040,6 +10051,35 @@ fn run_cached_shadow_index(
             .insert(body_text.to_string(), std::rc::Rc::clone(&index));
         Some(index)
     })
+}
+
+/// `mask(text)`, computed once per text and analysis run (#11613). Outside a
+/// [`DirectoryModuleCacheScope`] or past the byte bound nothing is stored.
+pub(super) fn run_cached_mask(text: &str, mask: impl FnOnce(&str) -> String) -> String {
+    let cached = RUN_RESOLVER_CACHE.with(|cache| {
+        let cache = cache.try_borrow().ok()?;
+        cache.as_ref()?.masks.get(text).cloned()
+    });
+    if let Some(masked) = cached {
+        return masked.to_string();
+    }
+    #[cfg(test)]
+    MASKS_COMPUTED.with(|count| count.set(count.get() + 1));
+    let masked = mask(text);
+    RUN_RESOLVER_CACHE.with(|cache| {
+        if let Ok(mut cache) = cache.try_borrow_mut()
+            && let Some(cache) = cache.as_mut()
+        {
+            let bytes = text.len() + masked.len();
+            if cache.mask_bytes + bytes <= MAX_RUN_MASK_BYTES {
+                cache.mask_bytes += bytes;
+                cache
+                    .masks
+                    .insert(text.to_string(), std::rc::Rc::from(masked.as_str()));
+            }
+        }
+    });
+    masked
 }
 
 /// Memoize `compute` for one analysis run, keyed by `key`, in the field
