@@ -237,7 +237,8 @@ remainder that does not exist:
   print one row per file and class, with every line and no kind or reason:
   `./src/set.rs:972, 999, 1001 (weak)`. At most five rows print, best first in
   the shared check-JSON priority order. Below the rows, one line says that
-  `ripr explain FILE:LINE` gives the reason. The `Not listed:` line then counts
+  the `explain` command above, with `FILE:LINE` in place of the finding id,
+  gives the reason; it repeats no flag, so the analyzed range cannot be lost. The `Not listed:` line then counts
   everything else by kind: possible gaps past the fifth row, changes ripr
   could not judge, changes the tests appear to notice, old code, and changes
   ripr could not tie to current code. The numbers on the rows and on this line

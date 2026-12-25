@@ -54,7 +54,7 @@ Hidden:
     - src/pricing.ts:2-3 (weak)
     - src/profile.ts:4-5 (weak)
     - src/view.jsx:2 (weak)
-  For the reason behind a row: `ripr explain FILE:LINE`, with the flags shown above
+  For the reason behind a row: run the `explain` command above with FILE:LINE in place of the finding id
   Not listed: 2 more possible gaps
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check

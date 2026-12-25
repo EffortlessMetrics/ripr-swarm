@@ -15,7 +15,7 @@ fn an_old_block_is_rebuilt_from_its_own_rows() {
     let new = compact(&old(ROWS)).unwrap_or_default();
     assert!(
         new.ends_with(&format!(
-            "edit targets).\n    - ./b.rs:1 (unrevealed)\n    - ./a.rs:3, 7-8, 12 (weak)\n  For the reason behind a row: `ripr explain FILE:LINE`, with the flags shown above\n  Not listed: 1 ripr could not judge, 1 the tests appear to notice, 1 in old code (not an edit target)\n  Hidden classes:\n    weak = W\n    unrevealed = U\n{TAIL}"
+            "edit targets).\n    - ./b.rs:1 (unrevealed)\n    - ./a.rs:3, 7-8, 12 (weak)\n  For the reason behind a row: run the `explain` command above with FILE:LINE in place of the finding id\n  Not listed: 1 ripr could not judge, 1 the tests appear to notice, 1 in old code (not an edit target)\n  Hidden classes:\n    weak = W\n    unrevealed = U\n{TAIL}"
         )),
         "{new}"
     );

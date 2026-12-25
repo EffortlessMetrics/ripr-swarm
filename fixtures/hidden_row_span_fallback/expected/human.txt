@@ -51,7 +51,7 @@ Next: drill into the top finding:
 Hidden:
   11 lower-priority finding(s) omitted from default human output (TypeScript preview: 11).
     - src/limits.ts:6, 9, 12, 15, 18, 21, 24, 27, 30, 33, 36 (no path)
-  For the reason behind a row: `ripr explain FILE:LINE`, with the flags shown above
+  For the reason behind a row: run the `explain` command above with FILE:LINE in place of the finding id
   Hidden classes:
     no path = no test path was found
   More: rerun with --format human-full (full evidence) or --format json (machine data)

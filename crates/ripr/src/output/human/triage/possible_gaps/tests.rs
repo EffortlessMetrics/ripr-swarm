@@ -43,7 +43,7 @@ fn possible_gaps_share_a_row_per_file_and_class_and_the_rest_is_counted() {
     assert!(lines[0].ends_with("src/b.rs:6 (unrevealed)"), "{text}");
     assert!(lines[1].ends_with("src/a.rs:4-5, 9 (weak)"), "{text}");
     assert!(lines[2].ends_with("src/b.rs:5 (no path)"), "{text}");
-    assert!(lines[3].contains("`ripr explain FILE:LINE`"), "{text}");
+    assert!(lines[3].contains("FILE:LINE"), "{text}");
     assert_eq!(
         lines[4],
         "  Not listed: 2 ripr could not judge, 1 the tests appear to notice, 1 in old code (not an edit target)"

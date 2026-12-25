@@ -55,7 +55,7 @@ Hidden:
     - src/letConstant.ts:2 (weak)
     - src/mutatedConstant.ts:2 (weak)
     - src/nestedClosureConstant.ts:2 (weak)
-  For the reason behind a row: `ripr explain FILE:LINE`, with the flags shown above
+  For the reason behind a row: run the `explain` command above with FILE:LINE in place of the finding id
   Not listed: 4 more possible gaps
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check

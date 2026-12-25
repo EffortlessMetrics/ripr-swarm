@@ -13,8 +13,7 @@
 use std::collections::BTreeSet;
 
 const CLASSES: &str = "  Hidden classes:";
-const HINT: &str =
-    "  For the reason behind a row: `ripr explain FILE:LINE`, with the flags shown above";
+const HINT: &str = "  For the reason behind a row: run the `explain` command above with FILE:LINE in place of the finding id";
 const ROWS_LISTED: usize = 5;
 const RUNS_LISTED: usize = 12;
 

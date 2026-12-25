@@ -118,7 +118,7 @@ pub(super) fn block(root: &Path, findings: &[&Finding], commands_shown: bool) ->
     }
     if commands_shown && !rows.is_empty() {
         text.push_str(
-            "  For the reason behind a row: `ripr explain FILE:LINE`, with the flags shown above\n",
+            "  For the reason behind a row: run the `explain` command above with FILE:LINE in place of the finding id\n",
         );
     }
     let mut rest: Vec<String> = Vec::new();

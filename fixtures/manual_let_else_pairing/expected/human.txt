@@ -47,7 +47,7 @@ Hidden:
   25 finding(s) omitted: 10 lower-priority, 15 base-side evidence (not candidate edit targets).
     - ./build.rs:8 (no path)
     - ./src/display.rs:125 (no path)
-  For the reason behind a row: `ripr explain FILE:LINE`, with the flags shown above
+  For the reason behind a row: run the `explain` command above with FILE:LINE in place of the finding id
   Not listed: 8 ripr could not judge, 15 in old code (not an edit target)
   Hidden classes:
     no path = no test path was found
