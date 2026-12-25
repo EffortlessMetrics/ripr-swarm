@@ -1,0 +1,14 @@
+# Literal built-in macros in a proximity test are transparent for reach only
+# while the workspace does not rebind them (#20861).
+[[extend]]
+id = "RIPR-SPEC-0117"
+tests = [
+  "crates/ripr/src/analysis/classify/reach/tests.rs::a_literal_builtin_macro_is_transparent_only_while_the_workspace_does_not_rebind_it",
+  "crates/ripr/src/analysis/classify/reach/tests.rs::given_a_proximity_test_using_cfg_when_reading_reach_then_a_rebound_cfg_keeps_reach_weak",
+  "crates/ripr/src/analysis/classify/reach/tests.rs::a_workspace_macro_rules_named_like_a_literal_builtin_is_a_rebinding",
+]
+code = [
+  "crates/ripr/src/analysis/classify/reach.rs",
+  "crates/ripr/src/analysis/classifier/evidence.rs",
+  "crates/ripr/src/analysis/test_grip_evidence.rs",
+]

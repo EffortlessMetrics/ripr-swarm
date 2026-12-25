@@ -81,9 +81,9 @@ use super::classify::{
     calls_only_a_module_function, direct_collection_mutation_receiver, free_function_call_text,
     is_ignored, observed_owner_call_rows_on_line, owner_call_text, predicate_line_arms_all_agree,
     predicate_line_bool_guards, qualified_owner_calls_resolve,
-    reach_evidence as classify_reach_evidence, related_tests_reach_owner_indirectly,
-    relation_establishes_reach, test_calls_free_function, test_count_pins_pushed_collection,
-    test_counts_pushed_collection_argument, whole_signature_parameters,
+    related_tests_reach_owner_indirectly, relation_establishes_reach, test_calls_free_function,
+    test_count_pins_pushed_collection, test_counts_pushed_collection_argument,
+    whole_signature_parameters,
 };
 use super::facts::{CallFact, FunctionImplContext};
 use super::new_test_target::{self, NewTestTargetAdmission};
@@ -3561,9 +3561,17 @@ fn reach_evidence(
         .iter()
         .any(|(_, reason)| relation_establishes_reach(*reason, owner_fn.is_some()));
     if !reaches {
-        let shared = classify_reach_evidence(related, owner_fn, || {
-            owner_fn.is_none_or(|owner| context.unseen_reach_names().may_reach_unseen(owner))
-        });
+        // #20861: a literal built-in or listed test macro is transparent
+        // only where the workspace does not rebind it.
+        let rebound =
+            |name: &str| crate::analysis::classify::macro_names_rebound(context.index, &[name]);
+        let shared = crate::analysis::classify::reach_evidence_reading_macros(
+            related,
+            owner_fn,
+            None,
+            crate::analysis::classify::ProximityMacros(&rebound),
+            || owner_fn.is_none_or(|owner| context.unseen_reach_names().may_reach_unseen(owner)),
+        );
         if shared.state != StageState::No {
             return shared;
         }
