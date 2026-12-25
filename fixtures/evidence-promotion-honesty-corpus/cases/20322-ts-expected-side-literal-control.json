@@ -1,0 +1,21 @@
+{
+  "id": "ts_expected_side_literal_control",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_expected_side_literal_control",
+  "vector": "an_exact_assertion_against_a_local_that_holds_a_literal_keeps_its_credit",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}
