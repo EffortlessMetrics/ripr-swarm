@@ -47,6 +47,7 @@ pub(crate) mod repair_card_handoff;
 /// real-opportunity accounting that back the versioned decision receipt.
 pub mod repair_card_usability;
 pub(crate) mod review_comments_receipt;
+pub(crate) mod review_config_scope;
 pub(crate) mod ripr_plus;
 mod running_binary;
 pub(crate) mod subcommand;
