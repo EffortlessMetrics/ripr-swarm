@@ -139,6 +139,12 @@ but retains actual missing discriminators and independent limitations. Blocked,
 unsupported, or stale-source findings retain their original missing entries.
 The projection does not infer a verdict from RIPR stage states or execute tests.
 
+The preview card's fixed `limits` line names no test runner (#19729): it
+reads "test runtime", never "Jest/Vitest runtime", so a `node:test`, Mocha
+or AVA project is not told the preview lacks a runtime it never claimed to
+run. Runner-specific wording belongs to runner-derived fields, not to the
+fixed card limits.
+
 ### Human output (explain + check human)
 
 For an **actionable** TypeScript finding (`repair_packet_ready: true`):

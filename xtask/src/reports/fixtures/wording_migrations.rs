@@ -84,6 +84,13 @@ pub(super) const WORDING_MIGRATIONS: &[WordingMigration] = &[
         old: "(transitive_reach_unresolved)\n    Next: Call the changed owner directly from a test if tests can name it; if it is private or reached only through private helpers, ripr cannot finish the call chain, so the edge can stay unresolved even with an exact assertion.\n",
         new: "(transitive_reach_unresolved)\n",
     },
+    // #19729: the TypeScript preview card's fixed limits line names no
+    // runner, so non-Jest/Vitest projects are not told otherwise.
+    WordingMigration {
+        issue: 19729,
+        old: "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+        new: "No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+    },
     // #18347: a finding with no test path asks for inspection of existing test
     // calls first, as its Next step does.
     WordingMigration {
