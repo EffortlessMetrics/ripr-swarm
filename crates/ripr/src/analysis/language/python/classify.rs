@@ -1171,6 +1171,16 @@ fn classify_change_for_owner_inner<'a>(
     ) && owner_source.is_some_and(|source| {
         super::owner_method_result::changed_line_feeds_return(source, owner, line)
     });
+    // #20314: a changed constructor argument that the returned class leaves
+    // out of `==` is invisible to a whole-object comparison.
+    let equality_blind = owner_source.is_some_and(|source| {
+        super::sink_alignment::equality_blind::only_uncompared_arguments_changed(
+            source,
+            owner,
+            line_text,
+            old_line_text,
+        )
+    });
     let result_unread_effect = owner_source.is_some_and(|source| {
         effect_alignment::result_cannot_read_effect(owner, source, line, line_text, old_line_text)
     });
@@ -1188,6 +1198,7 @@ fn classify_change_for_owner_inner<'a>(
             .filter(|store| store.unseen_by(&related_candidates, all_tests, owner))
     });
     let line_facts = ChangedLineFacts {
+        equality_blind,
         guard_entered,
         result_unread_effect,
         changed_local_unread,

@@ -3088,6 +3088,19 @@ mutant calibrates the rule; ripr reports only the static shape.
     so withdrawing credit for every edit would mark a discriminating test
     weak. Reading which indices or digits an edit touches is left open on
     #17968.
+    A whole-object `==` is coarse when the changed line is a one-line
+    `return C(...)` whose changed arguments bind only fields that the
+    equality of `C` leaves out (#20314): `field(compare=False)` in a plain
+    `@dataclass`, or a field that a hand-written `__eq__` never reads. It
+    applies to `assert f(x) == C(...)` and `assertEqual(f(x), C(...))` over
+    the owner call itself, in either order. `C` is a class of the owner's
+    file, bound once, without bases, a construction or attribute hook, or
+    `__post_init__`; a hand-written `__init__` stores the parameter in one
+    field and uses neither again; and `__eq__` reads its operands only
+    through those fields, `isinstance` or `type`. A changed argument that may
+    newly raise (`token + ".1"` to `token + 1`), a read of the field, a
+    result or expected value held in a local, and any other assertion keep
+    their verdict.
     `list(...)`, `tuple(...)`, `sorted(...)`, `set(...)` and `frozenset(...)`
     directly over the owner's result are coarse when the edit changes only
     the container type of the whole returned value (#17642): it adds, removes
