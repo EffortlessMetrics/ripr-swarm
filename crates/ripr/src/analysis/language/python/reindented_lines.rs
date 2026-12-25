@@ -8,8 +8,8 @@
 //! In Python the indentation is the block, so a line whose text is unchanged
 //! can still have moved into or out of one. The blocks around each line are
 //! therefore read from the token stream of both versions. A finding is
-//! dropped only when every block and bracket around the line is the same
-//! statement on both sides, or was added or removed as a whole by this diff
+//! dropped only when the diff purely wrapped or purely unwrapped the line, and
+//! every block and bracket it entered or left was added or removed as a whole
 //! and has a finding of its own. A line that leaves an `if` that stays keeps
 //! its finding, and so does every line of a file that cannot be read.
 
@@ -124,9 +124,15 @@ fn reindented_lines(
             let (Some(here), Some(there)) = (new.around(*new_line), old.around(*old_line)) else {
                 return false;
             };
+            let entered = own_openers(here, there, old_of);
+            let left = own_openers(there, here, new_of);
+            // A line that left one block and entered another may run under
+            // other conditions than before, so only a pure wrap or unwrap is
+            // quiet.
             !carries_other_change(*new_line, *old_line)
-                && new.accounted_for(here, there, old_of, reported_new)
-                && old.accounted_for(there, here, new_of, reported_old)
+                && (entered.is_empty() || left.is_empty())
+                && new.accounted_for(&entered, old_of, reported_new)
+                && old.accounted_for(&left, new_of, reported_old)
         })
         .collect()
 }
@@ -240,26 +246,40 @@ impl Side {
         self.around.get(&line).map(Vec::as_slice)
     }
 
-    /// Whether each of `here` either encloses the line on the other side too
-    /// (`there`), or is a statement this diff added or removed that has a
-    /// finding.
+    /// Whether each opener belongs to a statement this diff added or removed
+    /// that has a finding.
     fn accounted_for(
         &self,
-        here: &[Opener],
-        there: &[Opener],
+        openers: &[Opener],
         counterpart: impl Fn(usize) -> Option<usize>,
         reported: &BTreeSet<usize>,
     ) -> bool {
-        here.iter().all(|opener| match counterpart(opener.line) {
-            Some(line) => there.iter().any(|opener| opener.line == line),
-            None => match opener.statement {
-                None => reported.contains(&opener.line),
-                Some(statement) => self.statements[statement].iter().any(|(start, end)| {
-                    counterpart(*start).is_none() && reported.range(*start..=*end).next().is_some()
-                }),
-            },
+        openers.iter().all(|opener| {
+            counterpart(opener.line).is_none()
+                && match opener.statement {
+                    None => reported.contains(&opener.line),
+                    Some(statement) => self.statements[statement].iter().any(|(start, end)| {
+                        counterpart(*start).is_none()
+                            && reported.range(*start..=*end).next().is_some()
+                    }),
+                }
         })
     }
+}
+
+/// The openers of `here` that do not enclose the line on the other side.
+fn own_openers(
+    here: &[Opener],
+    there: &[Opener],
+    counterpart: impl Fn(usize) -> Option<usize>,
+) -> Vec<Opener> {
+    here.iter()
+        .filter(|opener| {
+            !counterpart(opener.line)
+                .is_some_and(|line| there.iter().any(|other| other.line == line))
+        })
+        .copied()
+        .collect()
 }
 
 #[cfg(test)]

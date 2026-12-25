@@ -280,11 +280,12 @@ text alone never shows that a line still runs under the same conditions. The
 adapter drops the finding on a re-indented line only when all of these hold:
 
 - the line pairs with an old line as in Rule 7;
-- every block and bracket that encloses it on either side encloses it on the
-  other side too, or belongs to a statement this diff added or removed that has
-  a finding of its own. A finding on any line of any header the diff added to a
-  compound statement answers for all of it, so the `except` line answers for
-  the body of a new `try:`;
+- the diff purely wrapped or purely unwrapped it: the line did not leave one
+  block and enter another;
+- every block and bracket it entered or left belongs to a statement this diff
+  added or removed that has a finding of its own. A finding on any line of any
+  header the diff added to a compound statement answers for all of it, so the
+  `except` line answers for the body of a new `try:`;
 - the line does not sit inside a string that crosses a line break and does not
   follow a backslash;
 - both files can be read, and the old file can be rebuilt from the diff.

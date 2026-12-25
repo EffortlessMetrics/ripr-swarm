@@ -121,6 +121,20 @@ fn a_try_is_reported_through_any_of_its_headers() -> Result<(), String> {
 }
 
 #[test]
+fn a_line_that_left_one_block_for_another_keeps_its_finding() -> Result<(), String> {
+    let rows = [
+        " def load(path, ready):",
+        "-    if ready:",
+        "-        return read(path)",
+        "+    size = measure(path)",
+        "+    while size:",
+        "+        return read(path)",
+    ];
+    assert_eq!(quiet(&rows, &[2, 3, 4], &[2, 3])?, Vec::<usize>::new());
+    Ok(())
+}
+
+#[test]
 fn every_added_block_around_a_line_needs_a_finding() -> Result<(), String> {
     let rows = [
         " def load(paths, ready):",

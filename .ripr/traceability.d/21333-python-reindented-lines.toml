@@ -8,6 +8,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/reindented_lines/tests.rs::a_line_that_leaves_an_if_that_stays_keeps_its_finding",
   "crates/ripr/src/analysis/language/python/reindented_lines/tests.rs::a_line_that_moves_into_another_branch_keeps_its_finding",
   "crates/ripr/src/analysis/language/python/reindented_lines/tests.rs::a_try_is_reported_through_any_of_its_headers",
+  "crates/ripr/src/analysis/language/python/reindented_lines/tests.rs::a_line_that_left_one_block_for_another_keeps_its_finding",
   "crates/ripr/src/analysis/language/python/reindented_lines/tests.rs::every_added_block_around_a_line_needs_a_finding",
   "crates/ripr/src/analysis/language/python/reindented_lines/tests.rs::a_call_argument_that_moves_into_another_call_keeps_its_finding",
   "crates/ripr/src/analysis/language/python/reindented_lines/tests.rs::text_inside_a_string_keeps_its_finding",
