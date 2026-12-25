@@ -401,6 +401,10 @@ pub(crate) struct ClassifiedSeamsReport {
     /// Rust files a parse limit declined (#9308). Their seams are
     /// under-credited, so a consumer must not read the run as complete.
     pub(crate) declined_rust_files: Vec<rust_index::DeclinedRustFile>,
+    /// Every Rust file read by the lexical fallback: the declined files and
+    /// the files with a syntax error. They emit no seams, so a zero count over
+    /// them is not a clean result (#20380).
+    pub(crate) lexical_fallback_files: Vec<PathBuf>,
     /// The evidence pass's own limitations (#13340): the one pass-wide
     /// `producer_failure` when its shared-table warm panicked and every seam
     /// carries the opaque stand-in. Empty for a healthy walk and for a cached
@@ -716,6 +720,7 @@ fn inventory_classified_seams_report_collect(
                         root,
                         &lexical_fallback_files,
                     ),
+                    lexical_fallback_files,
                     evidence_limitations: unreadable_limitations,
                 });
             }
@@ -844,6 +849,7 @@ fn inventory_classified_seams_report_collect(
                         root,
                         &lexical_fallback_files,
                     ),
+                    lexical_fallback_files,
                     evidence_limitations: unreadable_limitations,
                 });
             }
@@ -987,6 +993,7 @@ fn inventory_classified_seams_report_collect(
         skipped_generated,
         naming_only_skips,
         declined_rust_files: rust_index::declined_rust_files_at(root, &lexical_fallback_files),
+        lexical_fallback_files,
         evidence_limitations: evidence_limitations
             .into_iter()
             .chain(unreadable_limitations)

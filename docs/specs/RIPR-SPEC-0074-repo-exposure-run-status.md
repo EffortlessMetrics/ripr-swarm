@@ -231,6 +231,14 @@ repo-exposure repair route. When the evidence pass also failed, its
 error: the run executed and its results are valid, matching the diff-scoped
 incomplete-analysis notification (#17337).
 
+The diff-first language entries (`typescript_diff_first`, `python_diff_first`)
+reach SARIF too (#20511): the same categories in
+`runs[0].properties.limitations[]`, and one warning-level entry per language
+under `tool.driver.notifications[].id = "language_diff_first"`. `run_status`
+stays `complete`, as in JSON. Without them a Python root uploads a run that
+code scanning shows as clean. A root that holds Rust source carries neither
+entry.
+
 `ripr agent status` (the pilot withheld-every-seam stop) reads the retained
 pilot `repo-exposure.json` by `limitations[]` category as well as `run_status`.
 A pass-wide `producer_failure` (or `limited_seam_evidence`) replaces the
