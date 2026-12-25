@@ -586,7 +586,7 @@ pub(super) fn render_finding(
     let mut out = explain_header(finding);
     let weak_row = triage::weak_assertion_row(finding);
     let currentness = finding.source_currentness_disclosure();
-    let edge_stop = unresolved_edge_stop(finding);
+    let edge_stop = unresolved_edge_stop(finding).or_else(|| unreported_gap_stop(finding));
     let (terminal, test) = if suppressed {
         // A policy-suppressed finding is never an actionable gap or a
         // `done=` claim; `check` drops it from triage the same way.
@@ -1382,6 +1382,7 @@ fn terminal_line(
             // bounded records above carry the locations.
             match shared_computed_arm_stop(triage.selected, output)
                 .or_else(|| triage.selected.and_then(unresolved_edge_stop))
+                .or_else(|| triage.selected.and_then(unreported_gap_stop))
             {
                 Some(stop) => format!("{stop}\n"),
                 None => UNTRACED_LIMIT_STOP.to_string(),
@@ -1857,6 +1858,25 @@ fn unresolved_edge_stop(finding: &Finding) -> Option<String> {
         "stop={}; static advisory, not runtime proof",
         field(guidance.trim_end_matches('.'))
     ))
+}
+
+/// The agent `stop=` line for a current finding the producer did not report as
+/// a gap (`gap_evidence_unresolved`) because it could not follow an existing
+/// test's check: the producer's own step, which names the assertion to check
+/// first (#20570).
+fn unreported_gap_stop(finding: &Finding) -> Option<String> {
+    let withheld = finding.is_candidate_actionable()
+        && finding.class != ExposureClass::Exposed
+        && finding
+            .stop_reasons
+            .contains(&crate::domain::StopReason::GapEvidenceUnresolved);
+    let step = withheld.then(|| crate::output::next_step::reconcile_next_step(finding))?;
+    (!step.trim().is_empty()).then(|| {
+        format!(
+            "stop={}; static advisory, not runtime proof",
+            field(step.trim_end_matches('.'))
+        )
+    })
 }
 
 /// One line, `|`-safe: whitespace collapses and the field separator is

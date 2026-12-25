@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Agents: the block `ripr init --agents` writes now runs the project's tests on the change before the loop starts, and stops when one already fails, because that test already notices the change. For a Rust finding that ripr does not report as a gap because it could not follow an existing test's check, the `stop=` line of `ripr check` and `ripr explain --format agent` names the assertion to check first instead of asking for another test (#20570).
