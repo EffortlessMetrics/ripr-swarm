@@ -3945,6 +3945,10 @@ JSON fields:
   `discount(50, 100)`). Without the evidence, or when either argument is not
   an integer literal, a plain-identifier boundary fails closed with the
   boundary placeholder instead of reusing the observed input.
+  Computed-local boundary (#20482): `typescript_boundary_local: <name>` says
+  the compared value is a local the owner sets itself. A call argument equal
+  to the boundary literal is then not shown to hit it, so the packet fails
+  closed with the boundary placeholder.
 - `perl_preview_card` is an additive optional object for Perl preview findings
   that already have strict fact-packet evidence, canonical gap identity,
   related-test evidence, missing discriminator evidence, verify-command

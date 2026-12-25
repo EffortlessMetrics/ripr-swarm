@@ -2230,3 +2230,30 @@ fn malformed_parameter_pair_facts_do_not_parse() {
         .push(boundary_parameters_fact("amount", 0, "threshold", 1));
     assert!(typescript_boundary_parameters_fact(&finding).is_none());
 }
+
+/// #20482: `login('abc')` has the boundary's length, but the changed
+/// comparison reads a local `login` computes itself, so the packet that
+/// [`observed_input_hitting_boundary_keeps_observed_shape_and_validator_pass`]
+/// accepts is refused.
+#[test]
+fn a_boundary_on_a_computed_local_is_not_hit_by_an_equal_argument() -> Result<(), String> {
+    let mut finding = boundary_finding("login('abc')", "'session-for-alice'", "user.length == 3");
+    finding
+        .evidence
+        .push("typescript_boundary_local: user".to_string());
+    let record =
+        typescript_gap_record_for(&finding).ok_or_else(|| "record must project".to_string())?;
+    let shape = record
+        .repair_route
+        .as_ref()
+        .and_then(|route| route.assertion_shape.as_deref());
+    assert_eq!(
+        shape,
+        Some("expect(login(/* boundary input for user.length == 3 */)).toBe(expected)")
+    );
+    match validate_agent_gap_record_packet(&record) {
+        Ok(()) => Err("a computed local must fail the packet closed".to_string()),
+        Err(error) if error.contains("boundary operand `user`") => Ok(()),
+        Err(error) => Err(format!("the reason must name the local: {error}")),
+    }
+}

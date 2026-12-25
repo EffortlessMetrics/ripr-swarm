@@ -44,6 +44,11 @@ impl LocalComparison {
         })
     }
 
+    /// The fact the repair-packet projection reads.
+    pub(crate) fn evidence_line(&self) -> String {
+        format!("typescript_boundary_local: {}", self.local)
+    }
+
     /// The missing line.
     pub(crate) fn limitation(&self, owner_name: &str) -> String {
         let local = &self.local;

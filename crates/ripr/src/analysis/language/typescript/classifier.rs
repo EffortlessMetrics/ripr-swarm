@@ -13964,6 +13964,13 @@ fn classify_resolved_owner_once(
     {
         evidence.extend(named_limit.evidence_lines());
     }
+    // The packet projection must not read a call argument as the value of a
+    // local the owner computes (#20482).
+    if class == ExposureClass::WeaklyExposed
+        && let Some(comparison) = &boundary_on_local
+    {
+        evidence.push(comparison.evidence_line());
+    }
     // Emit additive oracle metadata evidence lines (RIPR-SPEC-0085 §PR5).
     // ADDITIVE: oracle_kind, oracle_strength, static_limit_kind, and
     // repair_packet_ready are unchanged. These lines surface the structured
