@@ -26,6 +26,7 @@ mod reach_kind;
 use crate::analysis::classify::call_identity::{
     path_qualified_call_types, production_text_calls_owner, shared_owner_call_identity,
 };
+use crate::analysis::classify::related_tests::DependentPackageAdmission;
 use crate::analysis::facts::{
     CallFact, FunctionContainer, FunctionSummary, OracleFact, RustIndex, TestFact,
 };
@@ -164,30 +165,34 @@ pub(in crate::analysis) struct TransitiveReachIndex<'a> {
 /// of that owner.
 type ReachingSlot<'a> = Arc<OnceLock<Arc<HashSet<&'a str>>>>;
 
-/// Per-owner-name answers of the two transitive witness searches.
+/// Per-owner answers of the transitive witness searches.
 #[derive(Default)]
 struct WitnessMemo {
     bounded: Mutex<HashMap<String, Option<TransitiveWitness>>>,
     deep: Mutex<HashMap<String, Option<TransitiveWitness>>>,
-    /// Searches actually run, across both memos (test builds only).
+    /// The admitted twins of the two maps above, by owner id: the admission
+    /// rule reads the owner's own package, which its name does not settle.
+    bounded_from_dependents: Mutex<HashMap<String, Option<TransitiveWitness>>>,
+    deep_from_dependents: Mutex<HashMap<String, Option<TransitiveWitness>>>,
+    /// Searches actually run, across every memo (test builds only).
     #[cfg(test)]
     computed: std::sync::atomic::AtomicUsize,
 }
 
 impl WitnessMemo {
-    /// The memoized answer for `owner_name`, computed without holding the
+    /// The memoized answer for `owner`, computed without holding the
     /// lock: the search is pure, so a racing worker can only insert the same
     /// value, and a nested search never waits on this memo.
     fn get_or_compute(
         &self,
         memo: &Mutex<HashMap<String, Option<TransitiveWitness>>>,
-        owner_name: &str,
+        owner: &str,
         compute: impl FnOnce() -> Option<TransitiveWitness>,
     ) -> Option<TransitiveWitness> {
         if let Some(answer) = memo
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(owner_name)
+            .get(owner)
         {
             return answer.clone();
         }
@@ -197,7 +202,7 @@ impl WitnessMemo {
         let answer = compute();
         memo.lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .entry(owner_name.to_string())
+            .entry(owner.to_string())
             .or_insert(answer)
             .clone()
     }
@@ -2465,6 +2470,14 @@ impl<'a> TransitiveReachIndex<'a> {
         }
     }
 
+    /// Witness searches run so far, across every owner memo.
+    #[cfg(test)]
+    pub(in crate::analysis) fn witness_searches(&self) -> usize {
+        self.witnesses
+            .computed
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn graph(&self) -> &ReachGraph<'a> {
         self.graph.get_or_init(|| ReachGraph::build(self.index))
     }
@@ -2607,7 +2620,7 @@ impl<'a> TransitiveReachIndex<'a> {
     /// eligibility rule (#10127's cross-package admission) asks this instead
     /// of filtering the single best witness, so a nearer ineligible witness
     /// cannot hide an eligible one (#14970). Not memoized: the predicate is
-    /// the caller's.
+    /// the caller's ([`Self::witness_from_dependents`] memoizes that rule).
     pub(in crate::analysis) fn transitive_witness_admitted(
         &self,
         owner_name: &str,
@@ -2636,6 +2649,42 @@ impl<'a> TransitiveReachIndex<'a> {
         self.graph().walk_past_bound(owner_name, |deeper| {
             self.witness_through(owner_name, deeper, admit)
         })
+    }
+
+    /// [`Self::transitive_witness_admitted`] under the #10127 dependent-package
+    /// rule, or [`Self::deep_transitive_witness_admitted`] past the bound.
+    /// Memoized by owner id: the index, the graph and `admission`'s dependency
+    /// context stay fixed for a run, so every probe of one changed function
+    /// has the same answer. When no test sits in a package the rule admits,
+    /// every candidate would be refused, so nothing is walked.
+    pub(in crate::analysis) fn witness_from_dependents(
+        &self,
+        owner_name: &str,
+        admission: &DependentPackageAdmission<'_, '_>,
+        past_bound: bool,
+    ) -> Option<TransitiveWitness> {
+        let memo = if past_bound {
+            &self.witnesses.deep_from_dependents
+        } else {
+            &self.witnesses.bounded_from_dependents
+        };
+        self.witnesses
+            .get_or_compute(memo, &admission.owner_id().0, || {
+                if !self
+                    .graph()
+                    .all_tests
+                    .iter()
+                    .any(|test| admission.admits_package_of(&test.file))
+                {
+                    return None;
+                }
+                let admits = |file: &Path, entry: &str| admission.admits(file, entry);
+                if past_bound {
+                    self.deep_transitive_witness_admitted(owner_name, &admits)
+                } else {
+                    self.transitive_witness_admitted(owner_name, &admits)
+                }
+            })
     }
 
     /// Trait-dispatch ambiguity for `owner_name` (RIPR-SPEC-0114, #11719): the

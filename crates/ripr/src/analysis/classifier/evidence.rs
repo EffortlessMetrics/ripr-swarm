@@ -1527,6 +1527,7 @@ impl ClassifiedProbeEvidence {
         // consumed-result and empty-start rules cover that. A
         // parameter the owner rebinds in its body (`let sku = "LAST"`) may
         // not be what a later use of its name holds, so it keys nothing.
+        let free_fn_owner = std::cell::OnceCell::<bool>::new();
         let constructor_memo: RefCell<BTreeMap<(String, String, String), bool>> =
             RefCell::new(BTreeMap::new());
         let owner_argument_names: Vec<String> = context
@@ -2384,10 +2385,18 @@ impl ClassifiedProbeEvidence {
                         None => (None, None, name),
                     };
                     let module_suffix = module.map(|path| format!("::{path}::{name}"));
+                    let functions = context.index.functions();
+                    // Asked for every name a test calls, so the functions of
+                    // that name come from the shared lookup, not a scan.
                     context
                         .index
-                        .functions()
+                        .call_identity_memos
+                        .function_positions_named(
+                            context.index,
+                            name.strip_prefix("r#").unwrap_or(name),
+                        )
                         .iter()
+                        .filter_map(|&position| functions.get(position))
                         .filter(|function| function.name == name)
                         .filter(|function| {
                             impl_type.is_none_or(|ty| {
@@ -2446,12 +2455,16 @@ impl ClassifiedProbeEvidence {
                     let Some(owner_id) = context.probe.owner.as_ref() else {
                         return false;
                     };
-                    let free_fn_owner = context.index.functions().iter().any(|function| {
-                        function.id == *owner_id
-                            && function.impl_context
-                                == crate::analysis::facts::FunctionImplContext::Free
+                    // Asked for every related assertion with one answer per
+                    // probe, so the index is searched once.
+                    let is_free_fn = free_fn_owner.get_or_init(|| {
+                        context.index.functions().iter().any(|function| {
+                            function.id == *owner_id
+                                && function.impl_context
+                                    == crate::analysis::facts::FunctionImplContext::Free
+                        })
                     });
-                    if !free_fn_owner {
+                    if !is_free_fn {
                         return false;
                     }
                     let Some(owner) = owner_id
