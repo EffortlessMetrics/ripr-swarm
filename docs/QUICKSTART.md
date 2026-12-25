@@ -120,8 +120,15 @@ project):
 
 ```bash
 uv tool install ripr-rs     # or: pipx install ripr-rs
-ripr --version
+"$(uv tool dir --bin)/ripr" --version
 ```
+
+uv installs the executable into its tool directory, which may not be on your
+PATH, so a bare `ripr` can be missing or can be another program. Either keep
+the full path above for every command below (including the follow-up commands
+`ripr check` prints, which start with a bare `ripr`), or run
+`uv tool update-shell` once and open a new shell; it does not change the
+current one. After `pipx install ripr-rs`, `pipx ensurepath` does the same job.
 
 JavaScript or TypeScript, as a project dev dependency:
 
