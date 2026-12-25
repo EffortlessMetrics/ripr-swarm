@@ -17,6 +17,12 @@ impl Drop for ScratchDir {
 
 /// Exit code and stderr of `config validate` on one `ripr.toml`.
 fn validate(toml: &str) -> Result<(Option<i32>, String), String> {
+    run(toml, &["config", "validate", "--root", "."]).map(|(code, _, stderr)| (code, stderr))
+}
+
+/// Exit code, stdout and stderr of `ripr <args>` in a scratch dir holding one
+/// `ripr.toml`.
+fn run(toml: &str, args: &[&str]) -> Result<(Option<i32>, String, String), String> {
     let dir = std::env::temp_dir().join(format!(
         "ripr-config-all-errors-{}-{}",
         std::process::id(),
@@ -28,11 +34,12 @@ fn validate(toml: &str) -> Result<(Option<i32>, String), String> {
         .map_err(|error| format!("write ripr.toml: {error}"))?;
     let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
         .current_dir(&dir)
-        .args(["config", "validate", "--root", "."])
+        .args(args)
         .output()
         .map_err(|error| format!("spawn ripr: {error}"))?;
     Ok((
         output.status.code(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
         String::from_utf8_lossy(&output.stderr).into_owned(),
     ))
 }
@@ -138,14 +145,61 @@ fn a_mistyped_override_keeps_later_table_errors() -> Result<(), String> {
 #[test]
 fn a_single_error_keeps_its_text() -> Result<(), String> {
     let (code, stderr) = validate("[analysis]\nseam_diagnostics = true\n")?;
-    let expected = "invalid ripr.toml: TOML parse error at line 2, column 1\n  |\n2 | seam_diagnostics = true\n  | ^^^^^^^^^^^^^^^^\nunknown field `seam_diagnostics`, expected one of `mode`, `include_unchanged_tests`, `production_like_targets`, `test_harnesses`\n\n`seam_diagnostics` is a valid key, but it belongs under [lsp]\nFix the error above in ripr.toml and rerun;";
-    if code != Some(2) || !stderr.contains(expected) {
+    // The parser's list of expected fields grows as keys are added, so the
+    // text around it is pinned instead of the list itself.
+    let head = "invalid ripr.toml: TOML parse error at line 2, column 1\n  |\n2 | seam_diagnostics = true\n  | ^^^^^^^^^^^^^^^^\nunknown field `seam_diagnostics`, expected one of ";
+    let tail = "\n\n`seam_diagnostics` is a valid key, but it belongs under [lsp]\nFix the error above in ripr.toml and rerun;";
+    let ordered = stderr.find(head).is_some_and(|at| {
+        let rest = &stderr[at + head.len()..];
+        rest.find(tail).is_some_and(|end| {
+            let fields = &rest[..end];
+            !fields.contains('\n')
+                && fields.contains("`mode`")
+                && fields.contains("`test_harnesses`")
+        })
+    });
+    if code != Some(2) || !ordered {
         return Err(format!(
             "single-error text changed (exit {code:?}):\n{stderr}"
         ));
     }
     if stderr.contains("errors, listed above") || stderr.matches("TOML parse error").count() != 1 {
         return Err(format!("single error grew extra output:\n{stderr}"));
+    }
+    Ok(())
+}
+
+/// A wrong-typed array element is removed on its own, so the elements after
+/// it are still checked and the count is exact.
+#[test]
+fn a_bad_array_element_keeps_the_count_exact() -> Result<(), String> {
+    let (code, stderr) = validate("bogus = 1\n\n[languages]\nenabled = [\"rust\", 1, 2]\n")?;
+    if code != Some(2) {
+        return Err(format!("expected exit 2, got {code:?}:\n{stderr}"));
+    }
+    position(&stderr, "unknown field `bogus`")?;
+    position(
+        &stderr,
+        "ripr.toml has 3 errors, listed above in file order",
+    )?;
+    Ok(())
+}
+
+/// A quoted key that decodes to the error separator cannot make doctor's
+/// source-free summary read a file-written reason as ripr's own text.
+#[test]
+fn a_key_holding_the_separator_keeps_the_summary_source_free() -> Result<(), String> {
+    let (_, stdout, stderr) = run(
+        "\"x`, expected one of `planted_field`\\n\\ninvalid ripr.toml: \" = 1\nbogus = 2\n",
+        &["doctor", "--json", "--root", "."],
+    )?;
+    if !stdout.contains("TOML parse error at line 1, column 1") {
+        return Err(format!(
+            "doctor did not report the config error:\n{stdout}\n{stderr}"
+        ));
+    }
+    if stdout.contains("planted_field") {
+        return Err(format!("file text reached the summary:\n{stdout}"));
     }
     Ok(())
 }

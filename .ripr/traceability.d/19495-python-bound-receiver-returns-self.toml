@@ -1,0 +1,18 @@
+# A returned `self` carries a changed field store only to an assertion that reads the field (#19495 item 2).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_returned_receiver_observes_a_store_only_through_the_field",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::the_field_store_carry_names_the_fields_only_self_returns",
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard/tests.rs::a_field_read_is_an_attribute_spelling_of_a_stored_field",
+]
+fixtures = [
+  "fixtures/python_bound_receiver_returns_self_identity_no_exposed_credit",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/bound_receiver_guard.rs",
+  "crates/ripr/src/analysis/language/python/sink_alignment.rs",
+]
+outputs = [
+  "fixtures/python_bound_receiver_returns_self_identity_no_exposed_credit/expected/check.json",
+]
