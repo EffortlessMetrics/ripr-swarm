@@ -174,7 +174,6 @@ mod hook_require;
 #[cfg(test)]
 mod identifier_write_scale_tests;
 mod ignored_emit;
-mod inert_new_lines;
 mod infection_shape;
 #[cfg(test)]
 mod infection_shape_tests;
@@ -326,6 +325,7 @@ mod boolean_projection_guard_tests;
 mod close_to_guard;
 mod default_parameter_witness;
 mod implementation_tables;
+mod inert_new_lines;
 #[cfg(test)]
 mod issue16244_masker_tests;
 #[cfg(test)]
