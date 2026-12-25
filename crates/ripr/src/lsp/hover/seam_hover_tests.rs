@@ -538,22 +538,6 @@ pub(super) fn unique_hover_root(label: &str) -> Result<PathBuf, String> {
 }
 
 fn write_first_action_report(root: &Path, report_root: &str, seam_id: &str) -> Result<(), String> {
-    write_first_action_report_with_commands(
-        root,
-        report_root,
-        seam_id,
-        "ripr agent verify --root . --json",
-        "ripr agent receipt --root . --json",
-    )
-}
-
-fn write_first_action_report_with_commands(
-    root: &Path,
-    report_root: &str,
-    seam_id: &str,
-    verify: &str,
-    receipt: &str,
-) -> Result<(), String> {
     let report_path = root.join(DEFAULT_FIRST_USEFUL_ACTION_OUT);
     let parent = report_path
         .parent()
@@ -579,8 +563,8 @@ fn write_first_action_report_with_commands(
             "related_test": "tests/pricing.rs::below_threshold_has_no_discount"
         },
         "commands": {
-            "verify": verify,
-            "receipt": receipt
+            "verify": "ripr agent verify --root . --json",
+            "receipt": "ripr agent receipt --root . --json"
         },
         "warnings": []
     });
@@ -953,6 +937,24 @@ fn first_action_command_that_cannot_be_bound_is_withheld() -> Result<(), String>
     }
     fs::remove_dir_all(root).map_err(|err| format!("remove temp hover root: {err}"))?;
     Ok(())
+}
+
+/// [`write_first_action_report`] with other recorded commands.
+fn write_first_action_report_with_commands(
+    root: &Path,
+    report_root: &str,
+    seam_id: &str,
+    verify: &str,
+    receipt: &str,
+) -> Result<(), String> {
+    write_first_action_report(root, report_root, seam_id)?;
+    let report_path = root.join(DEFAULT_FIRST_USEFUL_ACTION_OUT);
+    let text = fs::read_to_string(&report_path).map_err(|err| format!("read report: {err}"))?;
+    let mut report: Value =
+        serde_json::from_str(&text).map_err(|err| format!("parse report: {err}"))?;
+    report["commands"]["verify"] = Value::String(verify.to_string());
+    report["commands"]["receipt"] = Value::String(receipt.to_string());
+    fs::write(&report_path, report.to_string()).map_err(|err| format!("write report: {err}"))
 }
 
 #[test]
