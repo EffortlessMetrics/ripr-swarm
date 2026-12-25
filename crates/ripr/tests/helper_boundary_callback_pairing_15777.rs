@@ -18,6 +18,21 @@ index 1111111..2222222 100644
  }
 ";
 
+/// The checkout's `target/`, where Cargo's fallback temp directory has always
+/// put these fixtures. Cargo now honours a caller's own temp directory
+/// (#13964), which can sit outside every Git work tree, and these fixtures
+/// analyze their root as a repository.
+fn checkout_temp_dir() -> PathBuf {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let checkout = manifest
+        .parent()
+        .and_then(std::path::Path::parent)
+        .unwrap_or(manifest);
+    let dir = checkout.join("target");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
 struct TempRepo {
     root: PathBuf,
 }
@@ -25,7 +40,7 @@ struct TempRepo {
 impl TempRepo {
     fn create(helper: &str, test_body: &str, test_name: &str) -> Result<Self, String> {
         static SEQ: AtomicU64 = AtomicU64::new(0);
-        let root = std::env::temp_dir().join(format!(
+        let root = checkout_temp_dir().join(format!(
             "ripr-15777-{}-{}",
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
