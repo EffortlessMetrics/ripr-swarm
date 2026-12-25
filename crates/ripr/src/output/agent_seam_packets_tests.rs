@@ -5717,3 +5717,26 @@ fn rust_insertion_focus_and_discriminator_lines_fence_backtick_text() -> Result<
     }
     Ok(())
 }
+
+/// #21103: a test matched only by a shared assertion word is a form to copy,
+/// not a test of the changed function, and the packet says so.
+#[test]
+fn packet_says_when_the_test_to_imitate_does_not_call_the_changed_function() -> Result<(), String> {
+    use crate::analysis::test_grip_evidence::RelationReason;
+    let warning = "ripr did not see it call the changed function, so copy only the form";
+    let mut entry = weakly_gripped_classified();
+    let called = render_agent_seam_packets_json(&[entry.clone()], None);
+    if called.contains(warning) {
+        return Err(format!("a direct caller was called unrelated: {called}"));
+    }
+    for test in &mut entry.evidence.related_tests {
+        std::sync::Arc::make_mut(test).relation_reason = RelationReason::AssertionTargetAffinity;
+    }
+    let unrelated = render_agent_seam_packets_json(&[entry], None);
+    if !unrelated.contains(warning) {
+        return Err(format!(
+            "the unrelated test carries no warning: {unrelated}"
+        ));
+    }
+    Ok(())
+}
