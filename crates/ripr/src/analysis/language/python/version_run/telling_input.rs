@@ -50,9 +50,14 @@ pub(super) fn telling_input(
                     .cloned(),
             );
         }
+        // The test does not spell `self`.
+        let object = usize::from(start.object.is_some());
         for at in 0..positional.len() + keywords.len() {
             let (name, tested) = match at.checked_sub(positional.len()) {
-                None => (owner.parameters.get(at)?.name.as_str(), positional.get(at)?),
+                None => (
+                    owner.parameters.get(at + object)?.name.as_str(),
+                    positional.get(at)?,
+                ),
                 Some(at) => {
                     let (name, value) = keywords.get(at)?;
                     (name.as_str(), value)
