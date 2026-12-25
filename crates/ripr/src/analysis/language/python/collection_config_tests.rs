@@ -551,6 +551,7 @@ fn a_path_in_addopts_is_a_collection_root() -> Result<(), String> {
         "--cov other tests",
         "--cov other",
         "--tb short",
+        "--pdb --setup-show tests",
     ] {
         let files = files(addopts);
         let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
@@ -560,7 +561,16 @@ fn a_path_in_addopts_is_a_collection_root() -> Result<(), String> {
         ("other", "pytest.collection(addopts path)"),
         ("-q other/", "pytest.collection(addopts path)"),
         ("--maxfail 1 other", "pytest.collection(addopts path)"),
+        ("--pdb other", "pytest.collection(addopts path)"),
+        ("--noconftest other", "pytest.collection(addopts path)"),
         ("other/test_other.py", "pytest.collection(addopts path)"),
+        // No test runs, or the word is a package name.
+        (
+            "--collect-only tests",
+            "pytest.collection(unevaluated config)",
+        ),
+        ("--setup-only", "pytest.collection(unevaluated config)"),
+        ("--pyargs tests", "pytest.collection(unevaluated config)"),
         ("tests missing", "pytest.collection(unevaluated config)"),
         (
             "tests/test_calc.py::test_other",

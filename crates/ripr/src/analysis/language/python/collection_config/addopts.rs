@@ -67,6 +67,11 @@ const FLAG_OPTIONS: &[&str] = &[
     "--no-header",
     "--no-summary",
     "--showlocals",
+    "--no-showlocals",
+    "--noconftest",
+    "--pdb",
+    "--setup-show",
+    "--trace-config",
     "--exitfirst",
     "--verbose",
     "--quiet",
@@ -81,6 +86,17 @@ const FLAG_OPTIONS: &[&str] = &[
     "--no-cov-on-fail",
     "--cov-branch",
     "--cov-append",
+];
+
+/// Options after which a run executes no test (`--collect-only`), or reads a
+/// positional word as a package name instead of a path (`--pyargs`).
+const UNREAD_FLAGS: &[&str] = &[
+    "--co",
+    "--collect-only",
+    "--collectonly",
+    "--pyargs",
+    "--setup-only",
+    "--setup-plan",
 ];
 
 /// One-letter options that take no value and may share a dash (`-xvs`).
@@ -170,6 +186,9 @@ impl IniRules {
                     index = skip_value(words, index);
                     settled = true;
                 } else if FLAG_OPTIONS.contains(&name.as_str()) {
+                    settled = true;
+                } else if UNREAD_FLAGS.contains(&name.as_str()) {
+                    self.unevaluated = true;
                     settled = true;
                 } else if ["--ov", "--ro", "--confc", "--config"]
                     .iter()

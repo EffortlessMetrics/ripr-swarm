@@ -2480,7 +2480,9 @@ mutant calibrates the rule; ripr reports only the static shape.
     not. A word counts as a path when it comes first, or follows a flag, an
     inline value or a value that a listed option takes (`--maxfail 1 tests/`).
     A path-like word after an option the adapter does not know, a node id
-    (`test_a.py::test_b`) and a path that does not exist withhold credit.
+    (`test_a.py::test_b`), a path that does not exist, `--pyargs` and an option
+    that runs no test (`--collect-only`, `--setup-only`, `--setup-plan`)
+    withhold credit.
     With no `python_files` option, the module's own name decides (#20122):
     pytest selects `test_*.py` and `*_test.py`, and unittest also selects a
     class in `test*.py` or a package's `__init__.py`, unless every base of
