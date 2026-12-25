@@ -6,7 +6,7 @@ use super::model::{
 use super::{LIMITS_NOTE, SCHEMA_VERSION};
 use crate::app::causal_projection::insert_canonical_delta_fields;
 use crate::output::first_pr::{ProofPathLabels, REPAIR_AFTER_PHASE_LABEL, REPAIR_AFTER_PHASE_STEP};
-use crate::output::markdown::{code_span, inline_prose};
+use crate::output::markdown::{code_span, inline_prose, table_cell_text};
 use crate::output::review_comments::LLM_PROMPT_VERIFY_SENTENCE;
 use serde_json::{Value, json};
 use std::fmt::Write as _;
@@ -136,6 +136,25 @@ pub(crate) fn render_gate_decision_markdown(report: &GateDecisionReport) -> Stri
     out.push_str(&format!("Blocking: {}\n", report.summary.blocking));
     out.push_str(&format!("Acknowledged: {}\n", report.summary.acknowledged));
     out.push_str(&format!("Advisory: {}\n\n", report.summary.advisory));
+    if let Some(counts) = report
+        .analysis_scope
+        .as_ref()
+        .and_then(|scope| scope.get("diff_review_file_counts"))
+        .and_then(Value::as_object)
+    {
+        out.push_str("| Diff review language | Changed production files reviewed | Changed files without an adapter |\n");
+        out.push_str("| --- | ---: | ---: |\n");
+        for (language, row) in counts {
+            if let (Some(reviewed), Some(unsupported)) = (
+                row["reviewed_changed_production_files"].as_u64(),
+                row["unsupported_changed_files"].as_u64(),
+            ) {
+                let label = table_cell_text(&code_span(language));
+                let _ = writeln!(out, "| {label} | {reviewed} | {unsupported} |");
+            }
+        }
+        out.push('\n');
+    }
     if super::advisory_from_visible_only_posture_alone(report) {
         out.push_str(VISIBLE_ONLY_POSTURE_NOTE);
         out.push_str("\n\n");

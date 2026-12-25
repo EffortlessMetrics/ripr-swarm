@@ -61,6 +61,10 @@ pub(in crate::analysis) use value_contradiction::{
 pub(in crate::analysis) use value_contradiction::FoldHelpers;
 use whole_value_field_pin::WholeValueFieldPin;
 
+pub(in crate::analysis) use value_contradiction::{
+    OperandFiles, asserted_operand_hides_change, rebinds_a_read_name,
+};
+
 pub(crate) use related_tests::CompactGripContext;
 use related_tests::{
     CompactTest, PoolDirectCalls, assertion_target_tokens, call_text_contains_named_call,
@@ -6471,7 +6475,10 @@ fn effective_oracle_strength(
     // `macro_rules! assert_eq`) may compare nothing, so its extracted strength
     // is not evidence. Read it as unknown, never above what was extracted, and
     // before any rule below could grade it up.
-    if pin_syntax.assertion_macro_rebound(test, oracle, index) {
+    if pin_syntax
+        .rebound_assertion_macro_refusal(test, oracle, index)
+        .is_some()
+    {
         let withheld = if oracle.strength.rank() < OracleStrength::Unknown.rank() {
             oracle.strength.clone()
         } else {
