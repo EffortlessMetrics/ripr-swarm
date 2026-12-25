@@ -456,6 +456,9 @@ mod parser_state {
         non_deletion_section_count: usize,
         deleted_paths: Vec<PathBuf>,
         binary_paths: Vec<PathBuf>,
+        /// The members of `binary_paths`, so a patch of many binary sections
+        /// is not searched once per section (#20745).
+        binary_path_set: std::collections::BTreeSet<PathBuf>,
         submodule_section: bool,
         submodule_counted: bool,
         submodule_new_file: bool,
@@ -519,6 +522,10 @@ mod parser_state {
         /// (an mbox `From <object id>` line or a `git log` `commit <object id>`
         /// header).
         edited_before_commit_boundary: std::collections::BTreeSet<PathBuf>,
+        /// Paths whose first recorded line arrived after that boundary. The
+        /// next boundary moves them into the set above, so a long history
+        /// does not revisit every edited file at every commit (#20745).
+        edited_since_commit_boundary: Vec<PathBuf>,
         /// The old blob id from the current section's `index <old>..<new>`
         /// line, and the first one seen for each path. `git log -p --oneline`
         /// and custom formats write no `commit` header, but a later commit's
@@ -1000,7 +1007,7 @@ mod parser_state {
                         .and_then(|header| parse_prefixless_binary_path(header, raw))
                 });
             if let Some(path) = path
-                && !self.binary_paths.contains(&path)
+                && self.binary_path_set.insert(path.clone())
             {
                 self.binary_paths.push(path);
             }
@@ -1063,15 +1070,9 @@ mod parser_state {
 
         /// A commit boundary: every path edited so far belongs to an earlier
         /// version of the tree than any section that follows.
-        fn note_commit_boundary(&mut self, files: &BTreeMap<PathBuf, ChangedFile>) {
-            self.edited_before_commit_boundary.extend(
-                files
-                    .iter()
-                    .filter(|(_, file)| {
-                        !file.added_lines.is_empty() || !file.removed_lines.is_empty()
-                    })
-                    .map(|(path, _)| path.clone()),
-            );
+        fn note_commit_boundary(&mut self) {
+            self.edited_before_commit_boundary
+                .extend(self.edited_since_commit_boundary.drain(..));
         }
 
         /// Paths whose lines came from more than one file section (#15268).
@@ -1383,7 +1384,7 @@ mod parser_state {
         ) {
             if !self.in_hunk {
                 if is_mail_patch_boundary(raw) || is_log_commit_header(raw) {
-                    self.note_commit_boundary(files);
+                    self.note_commit_boundary();
                 }
                 self.saw_old_path_marker = false;
                 return;
@@ -1404,7 +1405,7 @@ mod parser_state {
                 // like the mbox line it ends the previous commit's patch.
                 if is_mail_patch_boundary(raw) || is_log_commit_header(raw) {
                     self.close_hunk();
-                    self.note_commit_boundary(files);
+                    self.note_commit_boundary();
                     return;
                 }
             }
@@ -1483,6 +1484,18 @@ mod parser_state {
                     || raw.is_empty();
             if validated_body {
                 self.mark_section_body_seen();
+            }
+
+            // A file's first recorded line queues it for the next commit
+            // boundary; a file that already holds lines is queued or noted.
+            if file.added_lines.is_empty()
+                && file.removed_lines.is_empty()
+                && matches!(
+                    step,
+                    Some(HunkStep::Added { .. } | HunkStep::Removed { .. })
+                )
+            {
+                self.edited_since_commit_boundary.push(path.clone());
             }
 
             // `Added`/`Removed` steps come only from a `+`/`-` first byte, so
