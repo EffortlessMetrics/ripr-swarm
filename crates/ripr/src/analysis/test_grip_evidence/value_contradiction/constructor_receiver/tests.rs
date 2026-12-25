@@ -394,6 +394,7 @@ impl std::ops::Add for Money {
         let receiver = ReceiverReadings {
             discriminants: None,
             constructors: constructors.as_ref(),
+            helpers: None,
         };
         assert_eq!(
             change_is_invisible_at_receiver(
