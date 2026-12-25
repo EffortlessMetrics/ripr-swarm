@@ -946,12 +946,13 @@ pub(crate) fn check_artifact_config_identity_hash(config: &RiprConfig) -> String
 }
 
 /// The config identity published in the diff-check outcome identity block
-/// (#5988): the fingerprint of the `ripr.toml` text loaded for the run (line
-/// endings aside, see [`config_text_identity`]), so any change to the loaded config — finding-affecting allowlist fields,
-/// but also the mode / unchanged-test / enabled-language settings the
-/// check-artifact identity records in separate fields — moves the identity
-/// block agents compare (#6777 review: the finding-affecting allowlist alone
-/// let finding-changing settings share one block). `Some` exactly when a
+/// (#5988): the fingerprint of the `ripr.toml` text loaded for the run, read
+/// with LF line endings ([`config_text_identity`]), so any change to the
+/// loaded config — finding-affecting allowlist fields, but also the mode /
+/// unchanged-test / enabled-language settings the check-artifact identity
+/// records in separate fields — moves the identity block agents compare
+/// (#6777 review: the finding-affecting allowlist alone let
+/// finding-changing settings share one block). `Some` exactly when a
 /// `ripr.toml` was actually loaded ([`RiprConfig::source_text`] is present);
 /// a defaults-only run — no config file, or a bound Git-candidate subject
 /// that must ignore the worktree config — keeps `null`.
