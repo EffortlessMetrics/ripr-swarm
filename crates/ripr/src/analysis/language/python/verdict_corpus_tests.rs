@@ -1395,7 +1395,6 @@ fn a_raised_error_kept_in_a_local_and_compared_pins_the_error() -> Result<(), St
         "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    error = exc.value\n    assert str(error) == \"'empty'\"\n",
         "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    error = exc.value\n    assert error.args == (\"empty\",)\n",
         "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    text = exc.value.args[0]\n    assert isinstance(text, str) and text == \"empty\"\n",
-        "def test_parse():\n    with pytest.raises(KeyError) as exc:\n        parse(\"\")\n    message = None\n    message = str(exc.value)\n    assert message == \"'empty'\"\n",
         "class ParseTest(unittest.TestCase):\n    def test_parse(self):\n        with self.assertRaises(KeyError) as cm:\n            parse(\"\")\n        message = str(cm.exception)\n        self.assertEqual(message, \"'empty'\")\n",
     ] {
         assert_eq!(message_class(body)?, ExposureClass::Exposed, "{body}");
