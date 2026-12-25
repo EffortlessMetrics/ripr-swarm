@@ -355,20 +355,6 @@ suite('RiprClientController crash recovery (#1744)', () => {
     assert.ok((controllerStatus(h.controller).nextStep ?? '').includes(SERVER_CRASH_RESTART_ACTION));
   });
 
-  test('a refresh after the server stopped names Restart Server (#21109)', async () => {
-    const h = simpleRecoveryHarness();
-    await h.controller.start();
-    await h.controller.refreshDiagnostics();
-    assert.deepStrictEqual(h.requests, ['workspace/executeCommand']);
-    assert.strictEqual(h.warnings.length, 0);
-
-    h.stopped();
-    await h.controller.refreshDiagnostics();
-    assert.strictEqual(h.requests.length, 1, 'a stopped server must get no request');
-    assert.strictEqual(h.warnings.length, 1);
-    assert.ok(h.warnings[0].includes('Run ripr: Restart Server'), h.warnings[0]);
-  });
-
   test('a crash retry starts no server once the workspace is not trusted (#4001)', async () => {
     let trusted = true;
     const h = recoveryHarness(() => trusted);
@@ -394,5 +380,19 @@ suite('RiprClientController crash recovery (#1744)', () => {
     h.pendingRetries[0]?.();
     await new Promise((resolve) => setTimeout(resolve, 0));
     assert.notStrictEqual(controllerStatus(h.controller).kind, 'circuitOpen');
+  });
+
+  test('a refresh after the server stopped names Restart Server (#21109)', async () => {
+    const h = simpleRecoveryHarness();
+    await h.controller.start();
+    await h.controller.refreshDiagnostics();
+    assert.deepStrictEqual(h.requests, ['workspace/executeCommand']);
+    assert.strictEqual(h.warnings.length, 0);
+
+    h.stopped();
+    await h.controller.refreshDiagnostics();
+    assert.strictEqual(h.requests.length, 1, 'a stopped server must get no request');
+    assert.strictEqual(h.warnings.length, 1);
+    assert.ok(h.warnings[0].includes('Run ripr: Restart Server'), h.warnings[0]);
   });
 });
