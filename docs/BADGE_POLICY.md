@@ -366,8 +366,9 @@ public-projection fields:
 ```
 
 `kind` is `ripr` or `ripr_plus`. Diff-scoped badges use the same native schema,
-carry their typed analysis outcome and completeness state, and omit the
-repo-only public projection.
+omit the repo-only public projection and, when measured, carry their typed
+analysis outcome and completeness state. The neutral `needs test-efficiency`
+`ripr_plus` badge has both set to `null`.
 
 The closed public-projection states are:
 
