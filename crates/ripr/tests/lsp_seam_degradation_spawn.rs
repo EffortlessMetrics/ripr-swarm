@@ -1086,7 +1086,7 @@ fn spawned_server_refresh_recovery_requires_negotiated_command() -> Result<(), S
     let fixture = seeded_git_fixture_root("refresh-capability-negotiation")?;
     let root_uri = file_uri_for_fixture(&fixture.path)?;
     let server_recovery = "retry ripr.refresh (workspace/executeCommand)";
-    let editor_recovery = "retry ripr.refreshDiagnostics";
+    let editor_recovery = "retry \"ripr: Refresh Full Analysis\"";
     let cases = [
         ("absent", serde_json::json!({}), server_recovery),
         (

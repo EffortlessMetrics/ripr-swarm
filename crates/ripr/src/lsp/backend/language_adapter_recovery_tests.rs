@@ -13,7 +13,11 @@ fn compiled_in_preview_recovery_names_languages_enabled() -> Result<(), String> 
         return Ok(());
     };
     let recovery = language_adapter_not_enabled_recovery(language, None, 1);
-    for needle in ["[languages] enabled", "restart", language.as_str()] {
+    for needle in [
+        "[languages] enabled in ripr.toml and save it",
+        "restart the language server only if nothing changes",
+        language.as_str(),
+    ] {
         if !recovery.contains(needle) {
             return Err(format!(
                 "compiled-in recovery must name {needle:?}: {recovery}"

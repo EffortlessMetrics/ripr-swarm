@@ -26,11 +26,25 @@ use super::client_features::ClientFeatureProfile;
 /// The VS Code palette command the stored recovery routes name. It exists
 /// only when the client explicitly advertised it in `riprEditor.commands`
 /// (#9895, RIPR-SPEC-0129/0143: absence never implies support).
-const EDITOR_REFRESH_COMMAND: &str = "ripr.refreshDiagnostics";
+pub(super) const EDITOR_REFRESH_COMMAND: &str = "ripr.refreshDiagnostics";
 
 /// The route every other client can act on: the server-executed refresh
 /// command registered in `executeCommandProvider` for all clients.
 const SERVER_REFRESH_ROUTE: &str = "ripr.refresh (workspace/executeCommand)";
+
+/// How a marker, hover or message names the full refresh: the palette title
+/// VS Code shows, then the command every other client can execute. A command
+/// id alone is not something a VS Code user can type into the palette. A macro
+/// so `const` sentences can compose it with `concat!`.
+macro_rules! refresh_action {
+    () => {
+        "\"ripr: Refresh Full Analysis\" (LSP command `ripr.refresh`)"
+    };
+}
+pub(super) use refresh_action;
+
+/// The palette title of [`EDITOR_REFRESH_COMMAND`] (editors/vscode/package.json).
+const EDITOR_REFRESH_TITLE: &str = "\"ripr: Refresh Full Analysis\"";
 
 /// One optional analysis component whose outcome is recorded per refresh.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -221,9 +235,10 @@ impl ComponentOutcome {
     }
 
     /// The recovery route as this client can act on it (#9895). The stored
-    /// route names the VS Code palette command `ripr.refreshDiagnostics`,
-    /// which only exists when the client explicitly advertised it in its
-    /// `riprEditor.commands` list. A version-only, empty-commands or
+    /// route names `ripr.refreshDiagnostics`, a VS Code command that only
+    /// exists when the client explicitly advertised it in its
+    /// `riprEditor.commands` list; such a client is told the palette title,
+    /// because the id is not something the palette finds. A version-only, empty-commands or
     /// unrelated-commands block does not qualify. Every other LSP client is
     /// pointed at the server-executed `ripr.refresh` command instead, which
     /// the server registers for all clients. Capability absence never implies
@@ -232,7 +247,7 @@ impl ComponentOutcome {
     fn recovery_for_client(&self, client: &ClientFeatureProfile) -> Option<String> {
         let recovery = self.recovery?;
         if client.supports_client_command(EDITOR_REFRESH_COMMAND) {
-            return Some(recovery.to_string());
+            return Some(recovery.replace(EDITOR_REFRESH_COMMAND, EDITOR_REFRESH_TITLE));
         }
         Some(recovery.replace(EDITOR_REFRESH_COMMAND, SERVER_REFRESH_ROUTE))
     }
@@ -331,7 +346,7 @@ pub(super) fn bounded_message_with_recovery(recovery: &str, message: &str) -> St
 /// When the redacted text exceeds the bound, the result ends with `…` and
 /// still fits in the 240-character budget (#8584).
 pub(super) fn bounded_message(message: &str) -> String {
-    let normalized = message
+    let normalized = without_trailing_root_sentence(message)
         .chars()
         .map(|character| match character {
             '\r' | '\n' | '\t' => ' ',
@@ -352,6 +367,21 @@ pub(super) fn bounded_message(message: &str) -> String {
         .collect::<String>();
     bounded.push('…');
     bounded
+}
+
+/// Drop a closing ``Root: `…`.`` sentence before redaction. The redaction
+/// would turn it into the literal placeholder ``Root: `<path>`.`` (or, for a
+/// path with spaces, into a fragment of the path), which tells the reader
+/// nothing: the editor already has the workspace open. The server log keeps
+/// the unredacted message.
+fn without_trailing_root_sentence(message: &str) -> &str {
+    let trimmed = message.trim_end();
+    if !(trimmed.ends_with("`.") || trimmed.ends_with('`')) {
+        return message;
+    }
+    trimmed
+        .rsplit_once(" Root: `")
+        .map_or(message, |(head, _)| head)
 }
 
 /// Quote, backtick, and bracket wrappers that can hide an absolute path

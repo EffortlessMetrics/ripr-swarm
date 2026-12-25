@@ -2355,11 +2355,29 @@ fn seam_not_enabled_outcome_names_the_enable_route() -> Result<(), String> {
         .unwrap_or_default()
         .to_string();
     if repo_recovery
-        != "set [lsp] diagnostic_profile = \"full\" in ripr.toml, then run ripr.refresh"
+        != "set [lsp] diagnostic_profile = \"full\" in ripr.toml, then run ripr.refresh (workspace/executeCommand)"
     {
         return Err(format!(
             "a ripr.toml profile must route to ripr.toml only: {repo_recovery}"
         ));
+    }
+    // VS Code is told the palette title, not a command id it cannot type.
+    let editor = crate::lsp::client_features::ClientFeatureProfile::from_initialize_params(
+        &serde_json::from_value(
+            serde_json::json!({"capabilities": {"experimental": {"riprEditor":
+            {"version": "0.1", "commands": ["ripr.refreshDiagnostics"]}}}}),
+        )
+        .map_err(|err| err.to_string())?,
+    );
+    let editor_recovery = seam_inventory_not_enabled_outcome(&repo_profile)
+        .status_payload(Some("snapshot:1"), &editor)["recovery"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    if editor_recovery
+        != "set [lsp] diagnostic_profile = \"full\" in ripr.toml, then run \"ripr: Refresh Full Analysis\""
+    {
+        return Err(format!("editor recovery: {editor_recovery}"));
     }
     if payload["message"].as_str()
         != Some(

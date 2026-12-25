@@ -1138,11 +1138,19 @@ pub(super) fn quarantine_withdrawal_diagnostic(reason: DocumentStalenessReason) 
         ),
         DocumentStalenessReason::NoAnalyzedSavedContent => (
             "save_then_refresh",
-            "Save the file if it is new, then refresh (`ripr.refresh`) so ripr can restore them.",
+            concat!(
+                "Save the file if it is new, then run ",
+                super::component_outcome::refresh_action!(),
+                " so ripr can restore them."
+            ),
         ),
         DocumentStalenessReason::SavedContentNotYetAnalyzed => (
             "await_analysis_or_refresh",
-            "They return when ripr analyzes the saved file; run `ripr.refresh` if they do not.",
+            concat!(
+                "They return when ripr analyzes the saved file; run ",
+                super::component_outcome::refresh_action!(),
+                " if they do not."
+            ),
         ),
         DocumentStalenessReason::OutsideAnalyzedRoot => (
             "open_repository_in_own_session",
@@ -1187,6 +1195,10 @@ pub(super) enum AnalysisPendingRecovery {
     /// Configuration invalid: `refresh_diagnostics` returns before
     /// analysis until the configuration is repaired.
     FixConfiguration,
+    /// `ripr.toml` cannot be used. `error` is the source-free summary of why
+    /// ([`crate::config::config_error_summary`], RIPR-SPEC-0007), `None` when
+    /// the load failure is not a diagnostic of the file's content.
+    FixRiprToml { error: Option<String> },
     /// The root authority blocks analysis; carries the authority's own
     /// recovery route (`refresh` or `use_single_workspace_root_and_restart`).
     RootBlocked(&'static str),
@@ -1206,7 +1218,7 @@ impl AnalysisPendingRecovery {
         match self {
             Self::SaveOrRefresh => "save_or_refresh",
             Self::AnalysisRunning => "analysis_running",
-            Self::FixConfiguration => "fix_configuration",
+            Self::FixConfiguration | Self::FixRiprToml { .. } => "fix_configuration",
             Self::RootBlocked(route) => route,
             Self::AnalysisFailed { .. } => "fix_failure_then_refresh",
         }
@@ -1225,18 +1237,41 @@ impl AnalysisPendingRecovery {
                     [kind.as_str(), detail.as_str()]
                 )
             ),
+            Self::FixRiprToml { error: Some(error) } => format!(
+                "{}:{}",
+                self.recovery_id(),
+                stable_diagnostic_id("ripr-toml-marker-v1", [error.as_str()])
+            ),
             _ => self.recovery_id().to_string(),
         }
     }
 
     fn route_text(&self) -> String {
         let route = match self {
-            Self::SaveOrRefresh => "Save a file or run `ripr.refresh` to start analysis.",
+            Self::SaveOrRefresh => concat!(
+                "Save a file or run ",
+                super::component_outcome::refresh_action!(),
+                " to start analysis."
+            ),
             Self::AnalysisRunning => "Results replace this marker when it finishes.",
             Self::FixConfiguration => {
-                "Fix the workspace configuration and reload it; analysis cannot start until the configuration is valid."
+                "Restart the language server; analysis cannot start in this session."
             }
-            Self::RootBlocked("refresh") => "Run `ripr.refresh` to analyze the workspace.",
+            Self::FixRiprToml { error } => {
+                let cause = error
+                    .as_deref()
+                    .map_or_else(String::new, |error| format!(" ({error})"));
+                return format!(
+                    "`ripr.toml` cannot be used{cause}. Fix it and save it; analysis cannot \
+                     start until it is valid. If nothing changes after saving, restart the \
+                     language server."
+                );
+            }
+            Self::RootBlocked("refresh") => concat!(
+                "Run ",
+                super::component_outcome::refresh_action!(),
+                " to analyze the workspace."
+            ),
             Self::RootBlocked(_) => {
                 "Select a single workspace root and restart the language server."
             }
@@ -1248,7 +1283,8 @@ impl AnalysisPendingRecovery {
                     ". "
                 };
                 return format!(
-                    "The last analysis attempt failed: {detail}{separator}Fix that cause, then save a file or run `ripr.refresh` to analyze again."
+                    "The last analysis attempt failed: {detail}{separator}Fix that cause, then save a file or run {} to analyze again.",
+                    super::component_outcome::refresh_action!()
                 );
             }
         };
@@ -1671,7 +1707,7 @@ fn seam_inventory_not_enabled_outcome(config: &LspAnalysisConfig) -> ComponentOu
                     config.diagnostic_profile.as_str()
                 ),
                 "set the diagnosticProfile session setting (VS Code setting \
-                 ripr.diagnosticProfile) to full, then run ripr.refresh",
+                 ripr.diagnosticProfile) to full, then run ripr.refreshDiagnostics",
             )
         } else {
             (
@@ -1684,10 +1720,10 @@ fn seam_inventory_not_enabled_outcome(config: &LspAnalysisConfig) -> ComponentOu
                 // well as ripr.toml; an explicit ripr.toml value names only
                 // ripr.toml.
                 if source_of("diagnostic_profile") == Some("repo") {
-                    "set [lsp] diagnostic_profile = \"full\" in ripr.toml, then run ripr.refresh"
+                    "set [lsp] diagnostic_profile = \"full\" in ripr.toml, then run ripr.refreshDiagnostics"
                 } else {
                     "set the diagnostic profile to full (VS Code setting ripr.diagnosticProfile, \
-                     or [lsp] diagnostic_profile = \"full\" in ripr.toml), then run ripr.refresh"
+                     or [lsp] diagnostic_profile = \"full\" in ripr.toml), then run ripr.refreshDiagnostics"
                 },
             )
         };
@@ -1702,12 +1738,12 @@ fn seam_inventory_not_enabled_outcome(config: &LspAnalysisConfig) -> ComponentOu
             (
                 "repo-wide spot diagnostics are disabled by a session setting",
                 "set the seamDiagnostics session setting (VS Code setting \
-                 ripr.seamDiagnostics) to true, then run ripr.refresh",
+                 ripr.seamDiagnostics) to true, then run ripr.refreshDiagnostics",
             )
         } else {
             (
                 "repo-wide spot diagnostics are disabled by configuration",
-                "set [lsp] seam_diagnostics = true in ripr.toml, then run ripr.refresh",
+                "set [lsp] seam_diagnostics = true in ripr.toml, then run ripr.refreshDiagnostics",
             )
         };
         ComponentOutcome::unavailable_recoverable(
@@ -1721,7 +1757,7 @@ fn seam_inventory_not_enabled_outcome(config: &LspAnalysisConfig) -> ComponentOu
             AnalysisComponent::SeamInventory,
             "seam_diagnostics_not_enabled",
             "repo-wide spot diagnostics require the rust language to be enabled",
-            "enable the rust language in the [languages] configuration, then run ripr.refresh",
+            "enable the rust language in the [languages] configuration, then run ripr.refreshDiagnostics",
         )
     }
 }

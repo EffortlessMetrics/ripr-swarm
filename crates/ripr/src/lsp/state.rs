@@ -524,6 +524,9 @@ impl AnalysisFailureKind {
 pub(super) struct AnalysisFailure {
     pub(super) kind: AnalysisFailureKind,
     pub(super) message: String,
+    /// For an unusable `ripr.toml`: the source-free reason the pending marker
+    /// shows. `None` for every other failure.
+    pub(super) ripr_toml_error: Option<String>,
 }
 
 /// Startup-window and lifecycle state of the server-originated

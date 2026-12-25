@@ -119,19 +119,35 @@ pub(super) fn classify_unanalyzed_file(
 pub(super) fn unanalyzed_file_hover_route(cause: UnanalyzedFileCause) -> &'static str {
     match cause {
         UnanalyzedFileCause::NotOnDisk => {
-            "this file is not on disk, so ripr has no saved content to analyze; save it, then refresh (`ripr.refresh`)."
+            concat!(
+                "this file is not on disk, so ripr has no saved content to analyze; save it, then run ",
+                super::component_outcome::refresh_action!(),
+                "."
+            )
         }
         UnanalyzedFileCause::AttemptInProgress => {
             "an analysis attempt is already queued or running; whether it covers this file is not yet known."
         }
         UnanalyzedFileCause::SnapshotDidNotRecordFile => {
-            "the latest committed analysis did not record this file's saved content; refresh (`ripr.refresh`) to ask again. ripr does not know why it was not recorded."
+            concat!(
+                "the latest committed analysis did not record this file's saved content; run ",
+                super::component_outcome::refresh_action!(),
+                " to ask again. ripr does not know why it was not recorded."
+            )
         }
         UnanalyzedFileCause::LatestAttemptFailed => {
-            "the latest analysis attempt failed and no analysis has committed; resolve the reported failure, then refresh (`ripr.refresh`)."
+            concat!(
+                "the latest analysis attempt failed and no analysis has committed; resolve the reported failure, then run ",
+                super::component_outcome::refresh_action!(),
+                "."
+            )
         }
         UnanalyzedFileCause::NoCommittedAnalysis => {
-            "no analysis has committed for this workspace, so ripr has not analyzed this file's saved content; refresh (`ripr.refresh`)."
+            concat!(
+                "no analysis has committed for this workspace, so ripr has not analyzed this file's saved content; run ",
+                super::component_outcome::refresh_action!(),
+                "."
+            )
         }
     }
 }
@@ -191,7 +207,8 @@ pub(super) fn hover_response_without_evidence(
             "**ripr** analysis is in progress. ripr estimates static RIPR exposure for changed {language_text} behavior, and the result will appear here when the analysis completes (the first analysis of a large repository can take a while). No action is needed."
         ),
         NoEvidenceState::NotAnalyzed => format!(
-            "ripr estimates static RIPR exposure for changed {language_text} behavior, but has not analyzed this workspace yet. Run the `ripr.refresh` editor command (or `ripr check --format json`) to obtain findings."
+            "ripr estimates static RIPR exposure for changed {language_text} behavior, but has not analyzed this workspace yet. Run {} (or `ripr check --format json`) to obtain findings.",
+            super::component_outcome::refresh_action!()
         ),
     };
     markdown_hover(value)
@@ -399,7 +416,11 @@ pub(super) fn hover_with_analysis_health(
         ) {
             "Wait for saved-workspace analysis to complete."
         } else {
-            "Resolve any reported analysis failure, then run `ripr.refresh` to obtain current saved-workspace evidence."
+            concat!(
+                "Resolve any reported analysis failure, then run ",
+                super::component_outcome::refresh_action!(),
+                " to obtain current saved-workspace evidence."
+            )
         };
         content.value = format!(
             "**ripr retained evidence is not current** (latest attempt: `{}`, run status: `{}`). \

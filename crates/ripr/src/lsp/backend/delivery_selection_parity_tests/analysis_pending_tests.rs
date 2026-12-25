@@ -515,7 +515,7 @@ fn assert_withdrawal_marker(items: &serde_json::Value) -> Result<(), String> {
             "marker must refuse the clean-workspace claim: {message}"
         ));
     }
-    if !message.contains("Fix the workspace configuration") {
+    if !message.contains("`ripr.toml` cannot be used") {
         return Err(format!(
             "marker must name the actual recovery route: {message}"
         ));

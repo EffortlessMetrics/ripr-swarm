@@ -1851,3 +1851,52 @@ fn nested_python_gap_clipboard_runs_from_the_project_directory() -> Result<(), S
         .map_err(|err| format!("remove temp root {} failed: {err}", root.display()))?;
     result
 }
+
+/// Every marker that asks for a full refresh names the palette title VS Code
+/// shows and the command other clients execute; an id alone is not something
+/// a VS Code user can type into the palette.
+#[test]
+fn refresh_markers_name_the_palette_title_and_the_command() {
+    let route = "run \"ripr: Refresh Full Analysis\" (LSP command `ripr.refresh`)";
+    for marker in [
+        analysis_pending_diagnostic(AnalysisPendingRecovery::SaveOrRefresh),
+        analysis_pending_diagnostic(AnalysisPendingRecovery::AnalysisFailed {
+            kind: AnalysisFailureKind::AnalysisError,
+            detail: "not inside a Git work tree".to_string(),
+        }),
+        quarantine_withdrawal_diagnostic(DocumentStalenessReason::NoAnalyzedSavedContent),
+        quarantine_withdrawal_diagnostic(DocumentStalenessReason::SavedContentNotYetAnalyzed),
+    ] {
+        assert!(marker.message.contains(route), "{}", marker.message);
+    }
+    let blocked = analysis_pending_diagnostic(AnalysisPendingRecovery::RootBlocked("refresh"));
+    assert!(
+        blocked
+            .message
+            .contains("Run \"ripr: Refresh Full Analysis\" (LSP command `ripr.refresh`)"),
+        "{}",
+        blocked.message
+    );
+}
+
+/// The unusable-`ripr.toml` marker names the file and the source-free error,
+/// and a different error is a different served payload.
+#[test]
+fn ripr_toml_marker_names_the_file_and_the_error() {
+    let recovery = |error: &str| AnalysisPendingRecovery::FixRiprToml {
+        error: Some(error.to_string()),
+    };
+    let first = recovery("TOML parse error at line 1, column 11");
+    assert_eq!(first.recovery_id(), "fix_configuration");
+    assert_ne!(
+        first.payload_identity(),
+        recovery("TOML parse error at line 2, column 1").payload_identity()
+    );
+    let message = analysis_pending_diagnostic(first).message;
+    assert!(
+        message.contains(
+            "`ripr.toml` cannot be used (TOML parse error at line 1, column 11). Fix it and save it"
+        ),
+        "{message}"
+    );
+}

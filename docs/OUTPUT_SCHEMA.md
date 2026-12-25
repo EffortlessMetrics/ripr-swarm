@@ -11655,7 +11655,8 @@ Success payload (200-level result object, no `protocol_version`,
   zero canonical items), one human sentence carrying the same
   not-all-clear fact and cause wording as MCP's generic `empty_scope_hint`
   plus the editor set-a-base recovery route (the `baseRef` initialization
-  option; in VS Code, the `ripr.baseRef` setting; then `ripr.refresh`;
+  option; in VS Code, the `ripr.baseRef` setting; then "ripr: Refresh Full
+  Analysis", LSP command `ripr.refresh`;
   `ripr.toml` has no base key). When the saved diff only deleted files
   (`no_scope`, zero changed files, no other file section; the gate of MCP's
   deletion-only cause, #16977), the sentence instead names the deleted

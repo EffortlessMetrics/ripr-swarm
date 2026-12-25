@@ -26823,7 +26823,9 @@ async fn hover_without_evidence_routes_an_unanalyzed_file_to_refresh() -> Result
         other => return Err(format!("expected a markdown hover, got {other:?}")),
     };
     if !text.contains("is not on disk")
-        || !text.contains("save it, then refresh (`ripr.refresh`)")
+        || !text.contains(
+            "save it, then run \"ripr: Refresh Full Analysis\" (LSP command `ripr.refresh`)",
+        )
         || text.contains("save the file to refresh")
         || text.contains("in this session")
     {
@@ -35778,7 +35780,7 @@ fn framed_lsp_recovery_hint_follows_negotiated_client() -> Result<(), String> {
         let cases = [
             (
                 serde_json::json!({"riprEditor": {"version": "0.1", "commands": ["ripr.refreshDiagnostics"]}}),
-                "retry ripr.refreshDiagnostics",
+                "retry \"ripr: Refresh Full Analysis\"",
             ),
             (
                 serde_json::json!({}),

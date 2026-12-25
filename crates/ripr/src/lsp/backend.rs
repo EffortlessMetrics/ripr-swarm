@@ -1669,6 +1669,7 @@ impl Backend {
             let failure = AnalysisFailure {
                 kind,
                 message: bounded_failure_message(message),
+                ripr_toml_error: None,
             };
             self.latch_base_withdrawal(&failure);
             health.failure = Some(failure);
@@ -1860,6 +1861,7 @@ impl Backend {
         let failure = AnalysisFailure {
             kind,
             message: bounded_failure_message(message),
+            ripr_toml_error: None,
         };
         self.latch_base_withdrawal(&failure);
         health.failure = Some(failure);
@@ -1960,6 +1962,7 @@ impl Backend {
                     message: bounded_failure_message(&deadline_exceeded_log_message(
                         refresh_deadline_ms(request.config.refresh_deadline),
                     )),
+                    ripr_toml_error: None,
                 });
             }
             RefreshAttemptOutcome::Superseded => health.state = AnalysisAttemptState::Superseded,
@@ -2442,7 +2445,8 @@ impl Backend {
             Some(serde_json::json!({
                 "kind": "increase_configured_limit",
                 "detail": format!(
-                    "ripr.refresh re-runs the identical limited partition and cannot widen it; {}",
+                    "{} re-runs the identical limited partition and cannot widen it; {}",
+                    super::component_outcome::refresh_action!(),
                     detail
                 ),
             }))
@@ -2805,9 +2809,14 @@ impl Backend {
     /// analysis health so the status payload discloses it instead of
     /// presenting an internally inconsistent session as normal.
     fn record_blocking_failure(&self, kind: AnalysisFailureKind, message: impl Into<String>) {
+        let message = message.into();
         let failure = AnalysisFailure {
             kind,
-            message: bounded_failure_message(&message.into()),
+            message: bounded_failure_message(&message),
+            // Summarized from the whole error: bounding joins its lines.
+            ripr_toml_error: (kind == AnalysisFailureKind::ConfigInvalid)
+                .then(|| ripr_toml_marker_error(&message))
+                .flatten(),
         };
         if let Ok(mut current) = self.configuration_failure.lock() {
             *current = Some(failure.clone());
@@ -2853,8 +2862,8 @@ impl Backend {
     /// The latch holds while a retry is queued or running, so the retained
     /// findings do not reappear between two failures.
     fn retained_evidence_withdrawal(&self) -> Option<AnalysisPendingRecovery> {
-        if self.configuration_failure().is_some() {
-            return Some(AnalysisPendingRecovery::FixConfiguration);
+        if let Some(failure) = self.configuration_failure() {
+            return Some(configuration_recovery(&failure));
         }
         self.base_withdrawal
             .lock()
@@ -3212,8 +3221,7 @@ impl Backend {
                     kind: AnalysisFailureKind::ConfigPullFailed,
                     message: bounded_failure_message(&format!(
                         "workspace/configuration scope URI for the selected root is invalid: {error}"
-                    )),
-                }));
+                    )), ripr_toml_error: None }));
                 self.publish_analysis_status().await;
                 return;
             }
@@ -3242,6 +3250,7 @@ impl Backend {
                     self.set_config_pull_state(ConfigPullState::Failed(AnalysisFailure {
                         kind: AnalysisFailureKind::ConfigPullInvalid,
                         message: bounded_failure_message(&pulled_rejection_summary(&rejections)),
+                        ripr_toml_error: None,
                     }));
                     self.publish_analysis_status().await;
                     // #15312: the typed state lives only in
@@ -3270,6 +3279,7 @@ impl Backend {
                     message: bounded_failure_message(&format!(
                         "workspace/configuration request failed: {error}"
                     )),
+                    ripr_toml_error: None,
                 }));
                 self.publish_analysis_status().await;
             }
@@ -3721,7 +3731,11 @@ impl Backend {
                     unanalyzed_file_hover_route(self.unanalyzed_file_cause(uri))
                 }
                 DocumentStalenessReason::SavedContentNotYetAnalyzed => {
-                    "Saving again cannot change this; the evidence returns when ripr analyzes the saved file. Run `ripr.refresh` if it does not."
+                    concat!(
+                        "Saving again cannot change this; the evidence returns when ripr analyzes the saved file. Run ",
+                        super::component_outcome::refresh_action!(),
+                        " if it does not."
+                    )
                 }
                 DocumentStalenessReason::OutsideAnalyzedRoot => {
                     super::diagnostics::OUTSIDE_ANALYZED_ROOT_ROUTE
@@ -3734,7 +3748,7 @@ impl Backend {
         }
         // #9604 finding 32: the generic fallback is state- and
         // language-aware — before the first analysis the recovery is the
-        // `ripr.refresh` editor command, and the language list comes from
+        // full refresh, and the language list comes from
         // the session configuration instead of a hardcoded `Rust`.
         hover_response_without_evidence(
             self.no_evidence_state(),
@@ -5380,7 +5394,11 @@ pub(super) fn refresh_failed_log_message(message: &str, duration: Duration) -> S
 /// The base is a session setting only: `ripr.toml` has no base key (its
 /// `[lsp]` table rejects `base_ref`, and a rejected `ripr.toml` pauses all
 /// analysis), so the route must not name one.
-pub(super) const EMPTY_SCOPE_LSP_RETRY_ROUTE: &str = "Set the analysis base to the revision your change branches from (the `baseRef` initialization option; in VS Code, the `ripr.baseRef` setting) and run ripr.refresh to re-analyze.";
+pub(super) const EMPTY_SCOPE_LSP_RETRY_ROUTE: &str = concat!(
+    "Set the analysis base to the revision your change branches from (the `baseRef` initialization option; in VS Code, the `ripr.baseRef` setting) and run ",
+    super::component_outcome::refresh_action!(),
+    " to re-analyze."
+);
 
 /// #12416: the not-all-clear scope sentence for an empty-scope snapshot,
 /// `Some` exactly under the MCP `empty_scope_hint` gate: an empty-scope
@@ -5478,8 +5496,11 @@ pub(super) fn deletion_only_scope_disclosure(
 
 /// The recovery for a deletion-only saved diff (#16992): nothing to retry,
 /// the next saved edit to a file ripr reads is analyzed on refresh.
-pub(super) const EMPTY_SCOPE_LSP_DELETION_ROUTE: &str =
-    "Save a change to a file ripr reads and run ripr.refresh to analyze it.";
+pub(super) const EMPTY_SCOPE_LSP_DELETION_ROUTE: &str = concat!(
+    "Save a change to a file ripr reads and run ",
+    super::component_outcome::refresh_action!(),
+    " to analyze it."
+);
 
 pub(super) fn deadline_exceeded_log_message(deadline_ms: u64) -> String {
     format!(
@@ -7055,14 +7076,16 @@ fn context_target_not_found(command: &str, key: &str, id: &str) -> LspError {
             "`{command}`: `gap_id` `{echoed}` is not in the gap ledger (`gap_ledger`, default \
 target/ripr/reports/gap-decision-ledger.json) and is not the canonical gap id of exactly one \
 finding in the current analysis snapshot (searched only when no `gap_ledger` is named); retry with the diagnostic data's `finding_id` as \
-{{\"finding_id\": \"probe:...\"}}, or run `ripr.refresh` first if no analysis snapshot is \
-available yet"
+{{\"finding_id\": \"probe:...\"}}, or run {} first if no analysis snapshot is \
+available yet",
+            super::component_outcome::refresh_action!()
         ));
     }
     let source = "the current analysis snapshot";
     LspError::invalid_params(format!(
         "`{command}`: `{key}` `{echoed}` is not in {source}, or no analysis snapshot is \
-available yet; run `ripr.refresh` and retry with an id from a current ripr diagnostic's data"
+available yet; run {} and retry with an id from a current ripr diagnostic's data",
+        super::component_outcome::refresh_action!()
     ))
 }
 
@@ -8541,13 +8564,35 @@ fn analysis_pending_recovery_for(
     configuration_failure: Option<&AnalysisFailure>,
     authority: &WorkspaceRootAuthority,
 ) -> AnalysisPendingRecovery {
-    if configuration_failure.is_some() {
-        return AnalysisPendingRecovery::FixConfiguration;
+    if let Some(failure) = configuration_failure {
+        return configuration_recovery(failure);
     }
     if authority.effective_root.is_none() || !authority.allows_analysis() {
         return AnalysisPendingRecovery::RootBlocked(root_recovery_route(&authority.state));
     }
     AnalysisPendingRecovery::SaveOrRefresh
+}
+
+/// The marker route for a latched blocking failure.
+fn configuration_recovery(failure: &AnalysisFailure) -> AnalysisPendingRecovery {
+    if failure.kind == AnalysisFailureKind::ConfigInvalid {
+        AnalysisPendingRecovery::FixRiprToml {
+            error: failure.ripr_toml_error.clone(),
+        }
+    } else {
+        AnalysisPendingRecovery::FixConfiguration
+    }
+}
+
+/// The part of a `ripr.toml` load error a marker may carry: the same filtered
+/// summary the on-screen notice shows ([`config_failure_notice`],
+/// RIPR-SPEC-0007: no source excerpt), without the path, which the marker
+/// already names by file. `None` for a failure that does not name the file.
+fn ripr_toml_marker_error(error: &str) -> Option<String> {
+    let summary = crate::config::config_error_summary(error);
+    let (_, reason) = summary.split_once("ripr.toml: ")?;
+    let reason = reason.strip_prefix("invalid ripr.toml: ").unwrap_or(reason);
+    Some(bounded_failure_message(reason))
 }
 
 /// The pre-analysis document pull report (#7774): one Information marker
@@ -8685,10 +8730,17 @@ fn quarantine_withdrawal_log_message(path: &Path, reason: DocumentStalenessReaso
             "close other open files, then reopen this file so ripr can track it"
         }
         DocumentStalenessReason::NoAnalyzedSavedContent => {
-            "save the file if it is new, then refresh (`ripr.refresh`)"
+            concat!(
+                "save the file if it is new, then run ",
+                super::component_outcome::refresh_action!()
+            )
         }
         DocumentStalenessReason::SavedContentNotYetAnalyzed => {
-            "they return when ripr analyzes the saved file; run `ripr.refresh` if they do not"
+            concat!(
+                "they return when ripr analyzes the saved file; run ",
+                super::component_outcome::refresh_action!(),
+                " if they do not"
+            )
         }
         DocumentStalenessReason::OutsideAnalyzedRoot => {
             "open this file's repository in its own editor window or session; saving or refreshing analyzes only the selected workspace root"
@@ -8955,8 +9007,8 @@ fn lsp_recovery_from_availability_report(
         return language.unavailable_adapter_recovery();
     }
     let mut recovery = format!(
-        "add \"{}\" to [languages] enabled in ripr.toml, then restart the language server \
-         so the enabled adapter is read",
+        "add \"{}\" to [languages] enabled in ripr.toml and save it; ripr then analyzes again \
+         (restart the language server only if nothing changes)",
         language.as_str()
     );
     if let Some(prerequisite) = language.enable_prerequisite() {

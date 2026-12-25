@@ -423,7 +423,8 @@ fn editor_only_refresh_command_is_not_named_to_generic_clients() -> Result<(), S
     let editor_recovery = deferred.status_payload(Some("s:1"), &editor)["recovery"]
         .as_str()
         .map(str::to_string);
-    if editor_recovery.as_deref() != Some("run ripr.refreshDiagnostics for the full spot inventory")
+    if editor_recovery.as_deref()
+        != Some("run \"ripr: Refresh Full Analysis\" for the full spot inventory")
     {
         return Err(format!("editor deferred recovery: {editor_recovery:?}"));
     }
@@ -440,7 +441,7 @@ fn editor_only_refresh_command_is_not_named_to_generic_clients() -> Result<(), S
     }
     let editor_log = super::degradation_log_message(&outcomes, &editor)
         .ok_or_else(|| "failed outcome must log".to_string())?;
-    if !editor_log.contains("retry ripr.refreshDiagnostics") {
+    if !editor_log.contains("retry \"ripr: Refresh Full Analysis\"") {
         return Err(format!("editor log lost the palette command: {editor_log}"));
     }
     Ok(())
@@ -460,7 +461,7 @@ fn palette_route_requires_explicit_refresh_command_advertisement() -> Result<(),
         "retry ripr.refreshDiagnostics",
     );
     let generic = Some("retry ripr.refresh (workspace/executeCommand)");
-    let editor = Some("retry ripr.refreshDiagnostics");
+    let editor = Some("retry \"ripr: Refresh Full Analysis\"");
     let cases = [
         ("absent experimental", serde_json::json!({}), generic),
         (

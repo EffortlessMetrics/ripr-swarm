@@ -2858,7 +2858,7 @@ suite('Extension Smoke', () => {
           {
             language: 'python',
             file_count: 2,
-            recovery: 'add "python" to [languages] enabled in ripr.toml, then restart the language server'
+            recovery: 'add "python" to [languages] enabled in ripr.toml and save it; ripr then analyzes again (restart the language server only if nothing changes)'
           }
         ]
       });
@@ -2960,7 +2960,7 @@ suite('Extension Smoke', () => {
             kind: 'git_invocation_timeout',
             message: 'git diff timed out',
             findings_trustworthy: false,
-            recovery: 'retry ripr.refreshDiagnostics',
+            recovery: 'retry "ripr: Refresh Full Analysis"',
             snapshot_identity: 'snapshot:run-git-timeout'
           }
         ]
@@ -2976,7 +2976,7 @@ suite('Extension Smoke', () => {
         ),
         tooltip
       );
-      assert.ok(tooltip.includes('Next safe action: Retry ripr.refreshDiagnostics'), tooltip);
+      assert.ok(tooltip.includes('Next safe action: Retry "ripr: Refresh Full Analysis"'), tooltip);
     } finally {
       await context.dispose();
     }
@@ -3002,7 +3002,7 @@ suite('Extension Smoke', () => {
             kind: 'interactive_refresh_deferral',
             message: null,
             findings_trustworthy: true,
-            recovery: 'run ripr.refreshDiagnostics for the full seam inventory',
+            recovery: 'run "ripr: Refresh Full Analysis" for the full seam inventory',
             snapshot_identity: 'snapshot:run-no-recovery'
           },
           {
@@ -3193,14 +3193,14 @@ suite('Extension Smoke', () => {
         retry_command: null,
         retry_recovery: {
           kind: 'increase_configured_limit',
-          detail: 'ripr.refresh re-runs the identical limited partition and cannot widen it; raise RIPR_PARTIAL_DIFF_FILE_BUDGET to at least 2, then restart the language server so the raised environment is read; raise further if this document is still reported not_analyzed'
+          detail: '"ripr: Refresh Full Analysis" (LSP command `ripr.refresh`) re-runs the identical limited partition and cannot widen it; raise RIPR_PARTIAL_DIFF_FILE_BUDGET to at least 2, then restart the language server so the raised environment is read; raise further if this document is still reported not_analyzed'
         }
       });
 
       assert.ok(context.status.text.includes('$(warning) ripr: limited'), context.status.text);
       const tooltip = String(context.status.tooltip);
       assert.ok(
-        tooltip.includes('Next safe action: ripr.refresh re-runs the identical limited partition and cannot widen it; raise RIPR_PARTIAL_DIFF_FILE_BUDGET to at least 2, then restart the language server'),
+        tooltip.includes('Next safe action: "ripr: Refresh Full Analysis" (LSP command `ripr.refresh`) re-runs the identical limited partition and cannot widen it; raise RIPR_PARTIAL_DIFF_FILE_BUDGET to at least 2, then restart the language server'),
         tooltip
       );
       // The canned tail prescribes a refresh after raising the budget; the

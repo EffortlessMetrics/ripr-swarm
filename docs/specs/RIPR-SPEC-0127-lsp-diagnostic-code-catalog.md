@@ -273,6 +273,12 @@ the failure, so a different failure re-renders. Blocked states keep their own
 recovery routes. A pull client is
 asked to re-pull only when the served recovery route changes.
 
+While an unusable `ripr.toml` pauses analysis, the marker (recovery
+`fix_configuration`) names `ripr.toml` and, when the load error names the
+file, the same filtered summary the on-screen notice shows, without the path
+(RIPR-SPEC-0007). The file's source excerpt never appears. A different error
+is a different result id.
+
 When a snapshot is committed and an attempt then fails because the requested
 base does not resolve (`failure_kind` `base_unresolvable`), the retained
 findings answer an earlier base, so they are withdrawn from service (#15312).
