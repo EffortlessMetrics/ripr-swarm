@@ -1712,9 +1712,17 @@ exit 66
         let mut fixture = setup("managed-overlap")?;
         let config = fixture.root.join("ripr.toml");
         let configured = fs::read_to_string(&config).map_err(|error| error.to_string())?;
+        // Both attempts share one config, because the exporter budget is part
+        // of the packet key this test compares. The sibling starts 4.5 s into
+        // the first attempt's 6 s budget, so it stays live for 4.5 s after the
+        // first attempt times out. The first attempt has to finish its
+        // analysis and be checked inside that time. With a 3 s budget and a
+        // 1.5 s start, a host with four busy processes missed it on every run
+        // (#21003). The exporter's own 8 s safety exit still bounds a broken
+        // timeout.
         write(
             &config,
-            &configured.replace("timeout_ms = 1000", "timeout_ms = 3000"),
+            &configured.replace("timeout_ms = 1000", "timeout_ms = 6000"),
         )?;
         let cold = attempt(&fixture, "cold", "healthy")?;
         healthy(&cold)?;
@@ -1723,7 +1731,7 @@ exit 66
 
         let mut timed = start_attempt(&fixture, "timeout", "partial")?;
         let (_, timed_tmp) = timed.wait_ready(&fixture)?;
-        std::thread::sleep(Duration::from_millis(1500));
+        std::thread::sleep(Duration::from_millis(4500));
         if timed
             .child
             .try_wait()
