@@ -1,0 +1,2 @@
+crates/ripr/tests/limit_call_21263.rs|Command::new|1|cli-tests|Runs the built ripr binary (`check --diff --format json`) against an isolated temp package to prove a call that only sets a limit is not credited by a whole-struct equality. No shell, network, or user-repository mutation.
+crates/ripr/tests/limit_call_21263.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.

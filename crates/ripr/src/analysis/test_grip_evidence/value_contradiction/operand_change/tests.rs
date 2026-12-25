@@ -271,6 +271,24 @@ fn methods_hold_their_results_to_the_receivers_type() {
     assert_eq!(one("div_euclid", int(-128, "i8"), -1), None);
     // The width of a pointer-sized type is not known here.
     assert_eq!(one("wrapping_sub", int(5, "usize"), 9), None);
+    // It does not matter where every width gives one result.
+    let usize = |value| int(value, "usize");
+    assert_eq!(one("saturating_mul", usize(5), 9), Some(usize(45)));
+    assert_eq!(
+        one("wrapping_add", int(5, "isize"), 9),
+        Some(int(14, "isize"))
+    );
+    assert_eq!(one("saturating_sub", usize(5), 9), Some(usize(0)));
+    assert_eq!(one("checked_sub", usize(5), 9), Some(Operand::Maybe(None)));
+    assert_eq!(one("saturating_mul", usize(4_000_000_000), 9), None);
+    assert_eq!(
+        one(
+            "saturating_sub",
+            int(-2_000_000_000, "isize"),
+            2_000_000_000
+        ),
+        None
+    );
     assert_eq!(method_value("signum", int(5, "u8"), &[]), None);
     assert_eq!(
         method_value("signum", int(-5, "i8"), &[]),

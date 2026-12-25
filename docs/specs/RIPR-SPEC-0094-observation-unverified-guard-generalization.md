@@ -554,6 +554,59 @@ honesty-corpus cases).
 Proof: `effect_carrier/tests.rs` (`receiver_free_fn::*`) and the
 `rust_effect_receiver_*` fixtures.
 
+### A call that only sets a limit (#21263)
+
+```rust
+let max = v
+    .len()
+    .saturating_mul(64);
+if v.len() > max { return None; }
+```
+
+A `call_deletion` probe on `.saturating_mul(64)` has no effect to capture: the
+call gives a number, and the number is only compared. A whole-object equality
+does not confirm such a probe, and it reads `weakly_exposed`. The rule applies
+when all of these hold:
+
+- the changed line is one link of the method chain that initializes a plain
+  `let`, and that link and every later one is a method that gives a value and
+  writes nothing (`len`, `min`, `saturating_mul`, `checked_add`, ..);
+- the function mentions the local only as a side of a comparison in an `if` or
+  `while` condition, or as the capacity of a new standard collection;
+- no assertion of a related test has another value without the call, or may
+  have one. The function is run with and without it, as RIPR-SPEC-0197 does for
+  a changed value. An exact assertion that calls the function and that ripr
+  cannot run keeps the credit; one that never calls it does not, whatever names
+  it shares with the changed line.
+
+`list.reserve(9);`, `reserve_exact`, `shrink_to_fit` and `shrink_to` follow the
+same rule when `list` is a standard collection the function itself made
+(`Vec::new()`, `vec![..]`, `items.to_vec()`): the capacity is not part of a
+comparison. For these calls, and for a local that is nothing but a capacity, no
+test is run. They keep the credit when the function's file or a related test's
+file reads `capacity()` or declares a type under a collection's name. On any other
+receiver, where `reserve` may book a seat, Part C stands.
+
+A local that also reaches the returned value (`S { a: max }`) keeps the Part C
+reading. The same `let` on one line reads `infection_unknown` (#3294).
+
+The tests are `crates/ripr/tests/limit_call_21263.rs`.
+
+### A change that only moves a capacity (#21272)
+
+`Vec::with_capacity(n)` changed to `Vec::with_capacity(n + 1)` gives a
+collection that equals the old one, so no assertion confirms the change and the
+finding reads `weakly_exposed`. The rule applies to the first argument of
+`with_capacity` and `with_capacity_and_hasher` of the standard collections and
+of `BytesMut`, `IndexMap`, `IndexSet` and `SmallVec`, when the function's two
+versions differ in nothing else. The old and the new argument are sums and
+products of names, numbers and methods such as `len` and `max`: `n - 1` panics
+for zero, which a test can notice. Credit stays when the function's file or a
+related test's file reads `capacity()` or declares a type under one of these
+names.
+
+The tests are `crates/ripr/tests/capacity_change_21272.rs`.
+
 ## Name-only relations cannot supply the oracle (#4486)
 
 A related test whose only tie to the owner is its name has no evidence of

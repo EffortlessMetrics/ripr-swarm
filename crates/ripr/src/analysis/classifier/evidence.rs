@@ -97,6 +97,64 @@ pub(in crate::analysis) fn related_tests_agree(context: &ProbeContext<'_>) -> bo
     }) else {
         return false;
     };
+    let old_owner = old_owner_text(context);
+    ask_the_related_tests(context, owner, old_owner.as_deref(), |question| {
+        let change = probe_change(context, old_owner.as_deref(), true);
+        crate::analysis::test_grip_evidence::tests_agree_on_the_change(change, question)
+    })
+}
+
+/// #21263: whether the deleted call only sets a limit, and no related test may
+/// give another value without it.
+pub(in crate::analysis) fn limit_call_unseen(context: &ProbeContext<'_>) -> bool {
+    let Some(owner) = context.owner_fn else {
+        return false;
+    };
+    let Some(call) = crate::analysis::classify::limit_call(context.probe, owner) else {
+        return false;
+    };
+    if call.room_only {
+        return no_file_reads_a_capacity(context, owner);
+    }
+    !ask_the_related_tests(context, owner, Some(&call.without), |question| {
+        crate::analysis::test_grip_evidence::a_test_may_tell_apart(&call.without, question)
+    })
+}
+
+/// #21272: whether the change only moves the capacity of a collection, and
+/// neither the owner's file nor a related test's reads one.
+pub(in crate::analysis) fn capacity_change_unseen(context: &ProbeContext<'_>) -> bool {
+    let Some((owner, before)) = context.owner_fn.zip(old_owner_text(context)) else {
+        return false;
+    };
+    crate::analysis::classify::only_a_capacity_changes(&before, &owner.body)
+        && no_file_reads_a_capacity(context, owner)
+}
+
+/// Whether neither the owner's file nor a related test's reads a capacity or
+/// declares a type under a collection's name.
+fn no_file_reads_a_capacity(context: &ProbeContext<'_>, owner: &FunctionSummary) -> bool {
+    context
+        .related_tests
+        .iter()
+        .map(|(test, _)| &test.file)
+        .chain([&owner.file])
+        .all(|file| {
+            context.index.files().get(file).is_some_and(|facts| {
+                let source = mask_comments_and_strings(facts.data().source.as_ref());
+                !source.contains("capacity()")
+                    && !crate::analysis::classify::declares_a_collection(&source)
+            })
+        })
+}
+
+/// Put a question to the assertions of the tests related to `owner`.
+fn ask_the_related_tests(
+    context: &ProbeContext<'_>,
+    owner: &FunctionSummary,
+    old_owner: Option<&str>,
+    ask: impl FnOnce(&crate::analysis::test_grip_evidence::RelatedTests<'_>) -> bool,
+) -> bool {
     let forwarders: Vec<&FunctionSummary> = context
         .helper_chain
         .as_ref()
@@ -117,18 +175,16 @@ pub(in crate::analysis) fn related_tests_agree(context: &ProbeContext<'_>) -> bo
         .into_iter()
         .filter_map(|file| Some(context.index.files().get(file)?.data().source.as_ref()))
         .collect();
-    let old_owner = old_owner_text(context);
-    crate::analysis::test_grip_evidence::tests_agree_on_the_change(
+    ask(&crate::analysis::test_grip_evidence::RelatedTests {
         owner,
-        &forwarders,
-        probe_change(context, old_owner.as_deref(), true),
-        &tests,
-        &sources,
-        crate::analysis::test_grip_evidence::OperandFiles {
+        forwarders: &forwarders,
+        tests: &tests,
+        sources: &sources,
+        files: crate::analysis::test_grip_evidence::OperandFiles {
             helper_ignores_argument: &|_| false,
             rebind_a_read_name: &|_| false,
             returned_value_change: true,
-            old_owner: old_owner.as_deref(),
+            old_owner,
             owner_source: context
                 .index
                 .files()
@@ -136,7 +192,7 @@ pub(in crate::analysis) fn related_tests_agree(context: &ProbeContext<'_>) -> bo
                 .map(|facts| facts.data().source.as_ref()),
             owner_file_changed_lines: context.owner_file_changed_lines.as_deref(),
         },
-    )
+    })
 }
 
 mod side_flip;
@@ -2307,6 +2363,9 @@ impl ClassifiedProbeEvidence {
                 owner_parameters: &owner_parameters,
                 owner_value_helper_ignores_argument: &helper_ignores_argument,
                 asserted_operand_collapses_change: &|test, assertion| {
+                    if context.change_unseen {
+                        return true;
+                    }
                     let Some(owner) = context.owner_fn else {
                         return false;
                     };

@@ -15,10 +15,11 @@
 use super::Operand;
 use super::float::{Float, Width};
 use super::{
-    Constants, OperandFiles, Reading, Receiver, baseline_text, invisibility_operands,
+    BodyOwner, Constants, OperandFiles, Reading, Receiver, baseline_text, invisibility_operands,
     mask_comments_and_strings, parse_clean_source_file_memoized, versions,
 };
 use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
+use crate::domain::OracleStrength;
 use ra_ap_syntax::{
     AstNode, AstToken, SyntaxKind, SyntaxNode, SyntaxToken, ast,
     ast::{HasAttrs, HasName},
@@ -31,62 +32,160 @@ const MAX_INPUTS: usize = 512;
 /// How many numbers and how many texts an input is made from.
 const MAX_SEEDS: usize = 48;
 
-/// Whether some assertion of `tests` calls the owner or a forwarder, none of
-/// them tells the versions apart or may do so, and another input does.
-/// `sources` are the owner's file and the files of the tests.
-pub(in crate::analysis) fn tests_agree_on_the_change<'a>(
-    owner: &'a FunctionSummary,
-    forwarders: &[&'a FunctionSummary],
-    change: Option<(&str, &str)>,
-    tests: &[&'a TestSummary],
-    sources: &[&str],
-    files: OperandFiles<'a>,
+/// The tests a question about a change is put to.
+pub(in crate::analysis) struct RelatedTests<'a> {
+    pub(in crate::analysis) owner: &'a FunctionSummary,
+    pub(in crate::analysis) forwarders: &'a [&'a FunctionSummary],
+    pub(in crate::analysis) tests: &'a [&'a TestSummary],
+    /// The owner's file and the files of the tests.
+    pub(in crate::analysis) sources: &'a [&'a str],
+    pub(in crate::analysis) files: OperandFiles<'a>,
+}
+
+/// What one assertion on the owner sees of a change.
+struct Seen {
+    /// Whether it has one value on both versions, a call that is not read
+    /// counting as two. `None` when another part of it is not read.
+    agrees: Option<bool>,
+    /// Whether it is read and has two values.
+    apart: bool,
+    /// Whether it is an assertion that credits a change.
+    strong: bool,
+}
+
+impl<'a> RelatedTests<'a> {
+    /// The owner's body on both versions, when it is read.
+    fn versions(&self, baseline: &str) -> Option<(Option<Rc<Receiver>>, Rc<BodyOwner>)> {
+        let receiver = self
+            .files
+            .owner_source
+            .and_then(|source| Receiver::read(self.owner, source))
+            .map(Rc::new);
+        let body = versions(receiver.as_deref(), self.owner.body.as_str(), baseline)?;
+        Some((receiver, body))
+    }
+
+    /// Hand `judge` what each assertion on the owner sees of the change, until
+    /// `judge` returns `false`. `both` is `None` when the owner's body is not
+    /// read, and then no assertion is.
+    fn each_assertion(
+        &self,
+        baseline: &str,
+        both: Option<&(Option<Rc<Receiver>>, Rc<BodyOwner>)>,
+        mut judge: impl FnMut(Seen, Reading<'a>) -> bool,
+    ) {
+        for test in self.tests {
+            // Read with the first assertion that needs them.
+            let constants = OnceCell::new();
+            for assertion in &test.assertions {
+                let Some(mut reading) = Reading::of(
+                    self.owner,
+                    self.forwarders,
+                    test,
+                    &assertion.text,
+                    self.files,
+                ) else {
+                    continue;
+                };
+                let operands = invisibility_operands(&assertion.text, reading.test_body);
+                let holds_call = reading.call_tokens(&mask_comments_and_strings(&assertion.text))
+                    > 0
+                    || operands.iter().any(|operand| {
+                        reading
+                            .may_hold_call(operand.binding.as_deref().unwrap_or(&operand.text), 0)
+                    });
+                let strong = assertion.strength == OracleStrength::Strong;
+                let Some((receiver, body)) = both else {
+                    let unread = Seen {
+                        agrees: None,
+                        apart: false,
+                        strong,
+                    };
+                    if (holds_call || reading.call_tokens(&test.body) > 0)
+                        && !judge(unread, reading)
+                    {
+                        return;
+                    }
+                    continue;
+                };
+                // #20986: an assertion after the call reads what the owner wrote.
+                if !holds_call && (!body.writes_any() || reading.call_tokens(&test.body) == 0) {
+                    continue;
+                }
+                reading.body_owner = Some(Rc::clone(body));
+                reading.receiver = receiver.clone();
+                reading.constants = Rc::clone(constants.get_or_init(|| {
+                    Rc::new(Constants::read(self.owner, baseline, test, self.files))
+                }));
+                let seen = if holds_call {
+                    Seen {
+                        agrees: reading.agree(&operands).filter(|_| !operands.is_empty()),
+                        apart: reading.tells_apart(&operands),
+                        strong,
+                    }
+                } else {
+                    let agrees = reading.leaves_one_value(&operands);
+                    Seen {
+                        agrees,
+                        apart: agrees == Some(false),
+                        strong,
+                    }
+                };
+                if !judge(seen, reading) {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// #21263: whether some assertion on the owner has another value with
+/// `baseline` as the owner's text. A strong one that is not read may have.
+pub(in crate::analysis) fn a_test_may_tell_apart(
+    baseline: &str,
+    related: &RelatedTests<'_>,
 ) -> bool {
+    let both = related.versions(baseline);
+    let mut apart = false;
+    related.each_assertion(baseline, both.as_ref(), |seen, _| {
+        apart = seen.apart || (seen.strong && seen.agrees != Some(true));
+        !apart
+    });
+    apart
+}
+
+/// Whether some assertion of the tests calls the owner or a forwarder, none of
+/// them tells the versions apart or may do so, and another input does.
+pub(in crate::analysis) fn tests_agree_on_the_change(
+    change: Option<(&str, &str)>,
+    related: &RelatedTests<'_>,
+) -> bool {
+    let RelatedTests {
+        owner,
+        forwarders,
+        tests,
+        sources,
+        files,
+    } = *related;
     let current = owner.body.as_str();
     let Some(baseline) = baseline_text(current, change, files.old_owner) else {
         return false;
     };
-    let receiver = files
-        .owner_source
-        .and_then(|source| Receiver::read(owner, source))
-        .map(Rc::new);
-    let Some(body) = versions(receiver.as_deref(), current, &baseline) else {
+    let Some(both) = related.versions(&baseline) else {
         return false;
     };
+    let body = &both.1;
     let mut agreeing = None;
-    for test in tests {
-        // Read with the first assertion that needs them.
-        let constants = OnceCell::new();
-        for assertion in &test.assertions {
-            let Some(mut reading) = Reading::of(owner, forwarders, test, &assertion.text, files)
-            else {
-                continue;
-            };
-            let operands = invisibility_operands(&assertion.text, reading.test_body);
-            let holds_call = reading.call_tokens(&mask_comments_and_strings(&assertion.text)) > 0
-                || operands.iter().any(|operand| {
-                    reading.may_hold_call(operand.binding.as_deref().unwrap_or(&operand.text), 0)
-                });
-            // #20986: an assertion after the call reads what the owner wrote.
-            if !holds_call && (!body.writes_any() || reading.call_tokens(&test.body) == 0) {
-                continue;
-            }
-            reading.body_owner = Some(Rc::clone(&body));
-            reading.receiver = receiver.clone();
-            reading.constants = Rc::clone(
-                constants.get_or_init(|| Rc::new(Constants::read(owner, &baseline, test, files))),
-            );
-            let agrees = if holds_call {
-                reading.agree(&operands).filter(|_| !operands.is_empty())
-            } else {
-                reading.leaves_one_value(&operands)
-            };
-            match agrees {
-                Some(true) => agreeing = Some(reading),
-                Some(false) => return false,
-                None => return false,
-            }
+    let mut all_agree = true;
+    related.each_assertion(&baseline, Some(&both), |seen, reading| {
+        all_agree = seen.agrees == Some(true);
+        if all_agree {
+            agreeing = Some(reading);
         }
+        all_agree
+    });
+    if !all_agree {
+        return false;
     }
     let names: Vec<&str> = std::iter::once(owner)
         .chain(forwarders.iter().copied())

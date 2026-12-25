@@ -1,0 +1,19 @@
+{
+  "id": "21263-rust-limit-call-separating",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/limit_call_separating",
+  "vector": "whole_struct_equality_holds_the_value_of_the_added_call",
+  "control": "must_stay_exposed",
+  "probe_family": "call_deletion",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

@@ -42,7 +42,9 @@ mod float;
 mod receiver;
 mod written;
 
-pub(in crate::analysis) use agreement::tests_agree_on_the_change;
+pub(in crate::analysis) use agreement::{
+    RelatedTests, a_test_may_tell_apart, tests_agree_on_the_change,
+};
 use body_owner::BodyOwner;
 use constants::Constants;
 use float::Float;
@@ -403,6 +405,17 @@ enum Operand {
 }
 
 impl Operand {
+    /// Whether no part of the value is one a call left unread.
+    fn is_read(&self) -> bool {
+        match self {
+            Self::Unread(_) => false,
+            Self::Maybe(Some(held)) | Self::Outcome(Ok(held) | Err(held)) => held.is_read(),
+            Self::List(held) | Self::Vector(held) => held.iter().all(Self::is_read),
+            Self::Record(_, fields) => fields.values().all(Self::is_read),
+            _ => true,
+        }
+    }
+
     /// Whether two results of one expression are the same value. An
     /// unsuffixed literal takes the type of the value it stands beside
     /// (`Some(5).unwrap_or(5)`), so an unknown type agrees with a known one.
@@ -546,6 +559,18 @@ impl Reading<'_> {
             let operand = parse_operand(operand.binding.as_deref().unwrap_or(&operand.text))?;
             let (changed, unchanged) = self.on_both(&operand)?;
             Some(alike && changed.same(&unchanged))
+        })
+    }
+
+    /// Whether one of `operands` is read and has two values. A call that is not
+    /// read may have one.
+    fn tells_apart(&self, operands: &[super::ResolvedOperand]) -> bool {
+        operands.iter().any(|operand| {
+            parse_operand(operand.binding.as_deref().unwrap_or(&operand.text))
+                .and_then(|operand| self.on_both(&operand))
+                .is_some_and(|(changed, unchanged)| {
+                    changed.is_read() && unchanged.is_read() && !changed.same(&unchanged)
+                })
         })
     }
 
@@ -1300,7 +1325,10 @@ fn method_value(name: &str, receiver: Operand, arguments: &[Operand]) -> Option<
                 "div" if rounding == "checked" => value.checked_div(*other)?,
                 _ => return None,
             };
-            let (low, high) = exact_range(ty)?;
+            let (low, high) = match exact_range(ty) {
+                Some(range) => range,
+                None => pointer_sized_range(ty?, rounding, exact)?,
+            };
             match rounding {
                 "saturating" => integer(exact.clamp(low, high), ty),
                 "wrapping" => integer(wrap_to_width(exact, low, high), ty),
@@ -1310,6 +1338,15 @@ fn method_value(name: &str, receiver: Operand, arguments: &[Operand]) -> Option<
         }
         _ => None,
     }
+}
+
+/// The range to round `exact` to for `usize` or `isize`, when every target
+/// gives the same result: `exact` fits a 32-bit target, or it is below zero for
+/// a `usize`, whose lowest value is the same on all of them.
+fn pointer_sized_range(ty: &str, rounding: &str, exact: i128) -> Option<(i128, i128)> {
+    let (low, high) = readable_range(ty)?;
+    ((low..=high).contains(&exact) || (ty == "usize" && exact < 0 && rounding != "wrapping"))
+        .then_some((low, high))
 }
 
 /// Whether an attribute in `body` may compile a statement out. `#[r#cfg(..)]`
