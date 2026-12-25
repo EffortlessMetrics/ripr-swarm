@@ -12,8 +12,12 @@
 //!   (the constructor rows' own reading, [`init_inputs`]);
 //! - no other method of the class stores the field, lets `self` escape, or
 //!   the class binds the field at class scope (a class attribute, property
-//!   or descriptor), and the module names no `setattr`, `__dict__` or
-//!   `vars(`;
+//!   or descriptor), no statement of the module writes an attribute through
+//!   the class name (`Account.__init__ = _init`), and the module names no
+//!   `setattr`, `__dict__` or `vars(`;
+//! - the test runs under no code that substitutes an imported name (a
+//!   conftest's `p.m.Account.__init__ = _init`, `fixture_substitution`), and
+//!   its file writes no dunder or same-named attribute;
 //! - the test builds the class exactly once, with arguments the constructor
 //!   rows read whole, and every call of the method in the test is on that
 //!   object: inline (`Account(100).can_withdraw(..)`) or through one local
@@ -101,14 +105,30 @@ pub(in crate::analysis::language::python) fn bind_receiver_fields(
     stand_in.parameters = parameters;
     for candidate in strong_candidates {
         let test = candidate.test;
+        // Code the test runs under (a conftest, its module's top level, a
+        // fixture) that patches an imported name, or a write from the test's
+        // file on a dunder or on the field, may change the class after its
+        // block: `p.m.Account.__init__ = _init` in a conftest.
+        let rebinding = &test.constant_rebinding;
+        if rebinding.fixture_substitution
+            || rebinding.assigns_dunder_attribute()
+            || fields
+                .iter()
+                .any(|field| rebinding.assigns_attribute(field))
+        {
+            continue;
+        }
         // The receiver is built in the test body, or handed to it by a
         // fixture whose whole body is `return Class(<literals>)`: the build
         // is then read from that fixture as if the test spelled it.
         let fixture_build;
+        let from_fixture;
         let build_test = if let Some(built) = fixture_built_receiver(test, owner) {
             fixture_build = built;
+            from_fixture = true;
             &fixture_build
         } else {
+            from_fixture = false;
             let names = owner_call_names(&stand_in, test, false);
             if names.is_empty()
                 || !calls_only_on_the_one_build(&test.body_text, &names, &owner.name)
@@ -121,7 +141,10 @@ pub(in crate::analysis::language::python) fn bind_receiver_fields(
         if names.is_empty()
             || may_build_otherwise(build_test, &names)
             || reads_value_built_elsewhere(build_test, &names)
-            || file_names_class_outside_tests(build_test, class, &names)
+            // The fixture itself names the class outside the tests; every
+            // call of the method here is on its parameter, so no other build
+            // in the file can be this test's receiver.
+            || (!from_fixture && file_names_class_outside_tests(build_test, class, &names))
             || imports_class_from_elsewhere(build_test, &stand_in, class)
             || !imports_class_from_owner_module(build_test, &stand_in, class)
         {
@@ -285,6 +308,7 @@ fn class_leaves_field_alone(
         .iter()
         .any(|marker| owner_source.contains(marker))
         || class_scope_bindings(&module, class, field) != 0
+        || module_writes_through_class(&module, class)
     {
         return false;
     }
@@ -309,6 +333,79 @@ fn class_leaves_field_alone(
         }
     }
     true
+}
+
+/// Whether any statement of the owner's module, at any depth, assigns,
+/// augments or deletes an attribute reached through the class name
+/// (`Account.__init__ = _init`, `Account.balance = property(..)`,
+/// `m.Account.x += 1`, `del Account.balance`). Such a write after the class
+/// block can change what the constructor stores or what the field reads.
+fn module_writes_through_class(module: &rustpython_parser::ast::Mod, class: &str) -> bool {
+    let rustpython_parser::ast::Mod::Module(module) = module else {
+        return true;
+    };
+    let mut writes = false;
+    crate::analysis::language::python::module_constants::visit_statements(
+        &module.body,
+        &mut |statement| {
+            writes |= match statement {
+                Stmt::Assign(assign) => assign
+                    .targets
+                    .iter()
+                    .any(|target| target_reaches_class(target, class)),
+                Stmt::AugAssign(assign) => target_reaches_class(&assign.target, class),
+                Stmt::AnnAssign(assign) => target_reaches_class(&assign.target, class),
+                Stmt::Delete(delete) => delete
+                    .targets
+                    .iter()
+                    .any(|target| target_reaches_class(target, class)),
+                Stmt::For(for_statement) => target_reaches_class(&for_statement.target, class),
+                Stmt::AsyncFor(for_statement) => target_reaches_class(&for_statement.target, class),
+                Stmt::With(with) => with.items.iter().any(|item| {
+                    item.optional_vars
+                        .as_deref()
+                        .is_some_and(|target| target_reaches_class(target, class))
+                }),
+                Stmt::AsyncWith(with) => with.items.iter().any(|item| {
+                    item.optional_vars
+                        .as_deref()
+                        .is_some_and(|target| target_reaches_class(target, class))
+                }),
+                _ => false,
+            };
+        },
+    );
+    writes
+}
+
+/// Whether a store target is an attribute or item of an object reached
+/// through the class name: `Account.x`, `m.Account.x`, `Account.x.y`,
+/// `Account.table[k]`, including inside a tuple or starred target.
+fn target_reaches_class(target: &Expr, class: &str) -> bool {
+    fn names_class(expression: &Expr, class: &str) -> bool {
+        match expression {
+            Expr::Name(name) => name.id.as_str() == class,
+            Expr::Attribute(attribute) => {
+                attribute.attr.as_str() == class || names_class(&attribute.value, class)
+            }
+            Expr::Subscript(subscript) => names_class(&subscript.value, class),
+            _ => false,
+        }
+    }
+    match target {
+        Expr::Attribute(attribute) => names_class(&attribute.value, class),
+        Expr::Subscript(subscript) => names_class(&subscript.value, class),
+        Expr::Tuple(tuple) => tuple
+            .elts
+            .iter()
+            .any(|element| target_reaches_class(element, class)),
+        Expr::List(list) => list
+            .elts
+            .iter()
+            .any(|element| target_reaches_class(element, class)),
+        Expr::Starred(starred) => target_reaches_class(&starred.value, class),
+        _ => false,
+    }
 }
 
 /// Whether the test body builds the class once (a call through one of

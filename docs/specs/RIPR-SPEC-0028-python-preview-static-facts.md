@@ -1486,8 +1486,13 @@ A method owner's comparison that reads a field through `self`
 the receiver when the constructor decides it (#21435). The owner is a plain
 method of a top-level class whose `__init__` stores the parameter unchanged,
 as the constructor rows (#17850) read it; no other method stores the field or
-lets `self` escape, the class scope does not bind the name, and the module
-names no `setattr`, `__dict__` or `vars(`. The test imports the class from
+lets `self` escape, the class scope does not bind the name, no statement of
+the module assigns, augments or deletes an attribute reached through the
+class name (`Account.__init__ = _init`, `Account.balance = property(..)`),
+and the module names no `setattr`, `__dict__` or `vars(`. The test runs under
+no fixture, hook, conftest or module code that substitutes an imported name
+(`fixture_substitution`), and its file writes no dunder or same-named
+attribute. The test imports the class from
 the owner's module, builds it exactly once with arguments the constructor
 rows read whole, and calls the method only on that object: inline
 (`Account(100).can_withdraw(100)`) or through one local bound once to the
