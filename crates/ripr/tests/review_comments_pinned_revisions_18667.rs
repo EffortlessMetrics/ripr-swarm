@@ -350,3 +350,41 @@ fn head_moved_during_the_run_keeps_every_stage_on_the_first_commit() -> Result<(
     );
     Ok(())
 }
+
+/// The diff loader reads commit ids, but its refusal must name `--base` and
+/// `--head` as they were typed: nobody recognizes an id they did not write.
+#[test]
+fn unrelated_histories_are_refused_under_the_names_as_given() -> Result<(), String> {
+    let fixture = Fixture::create()?;
+    git(&fixture.repo, &["checkout", "-q", "--orphan", "island"])?;
+    git(
+        &fixture.repo,
+        &["commit", "-q", "--no-gpg-sign", "-m", "unrelated root"],
+    )?;
+    let island = git_stdout(&fixture.repo, &["rev-parse", "HEAD"])?;
+
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(&fixture.repo)
+        .args(["review-comments", "--root", ".", "--base", BASE_BRANCH])
+        .args(["--head", "island"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    let receipt = std::fs::read_to_string(fixture.repo.join("target/ripr/review/run-receipt.json"))
+        .map_err(|e| format!("read run receipt: {e}"))?;
+    let document: serde_json::Value =
+        serde_json::from_str(&receipt).map_err(|e| format!("parse run receipt: {e}"))?;
+    // The receipt still records the commits; only the message uses names.
+    assert_eq!(document["base_sha"], fixture.base.as_str(), "{receipt}");
+    assert_eq!(document["head_sha"], island.as_str(), "{receipt}");
+    assert!(
+        stderr.contains("for a ref on `island`'s history"),
+        "{stderr}"
+    );
+    assert!(stderr.contains(&format!("`{BASE_BRANCH}`")), "{stderr}");
+    for id in [&fixture.base, &island] {
+        assert!(!stderr.contains(id.as_str()), "names the id {id}: {stderr}");
+    }
+    Ok(())
+}

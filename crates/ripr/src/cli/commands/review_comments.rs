@@ -851,7 +851,12 @@ fn review_comments_with_admission(
         {
             record_review_comments_timeout(&mut receipt, &receipt_path, "diff_discovery")
         } else {
-            let message = error.to_string();
+            // The loader read the pinned commits, but the person typed these
+            // names, so the message must use them (#18667).
+            let message = error
+                .to_string()
+                .replace(&pinned_base, &options.base)
+                .replace(&pinned_head, &options.head);
             if message.starts_with(REVIEW_GUIDANCE_OVERSIZED_PREFIX) {
                 record_review_comments_oversized(
                     &mut receipt,
