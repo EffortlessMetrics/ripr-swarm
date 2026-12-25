@@ -2479,8 +2479,8 @@ fn needs_static_unknown_reach_limit(finding: &Finding) -> bool {
 
 /// Whether a `weakly_exposed`, `reachable_unrevealed` or `infection_unknown`
 /// (#11481) finding's only reach is proximity: every
-/// related test shares the owner's file, module or a name token (an
-/// owner-named test counts only for `infection_unknown`). With reach
+/// related test shares the owner's file, module or a name token, or (except
+/// for `reachable_unrevealed`) only names the owner. With reach
 /// `weak`, the reach stage has already found no test calling the owner, so
 /// the weak reach rests on ripr not tracing a path, the same unresolved
 /// negative a `no_static_path` finding has, and a transitive or macro witness
@@ -2503,14 +2503,29 @@ fn needs_proximity_reach_limit(finding: &Finding) -> bool {
                     // #11481: a test related to an `infection_unknown`
                     // finding only by naming the owner never has to call it
                     // (RelationReason::establishes_reach is false), so it is
-                    // as unresolved as a shared file or token. Only that
-                    // class: a `weakly_exposed` owner-named test holds a real
-                    // weak assertion the repo-wide witness cannot replace
-                    // (decided under #11481).
-                    || (finding.class == ExposureClass::InfectionUnknown
-                        && reason == crate::domain::RelationReason::OwnerNamedTest)
+                    // as unresolved as a shared file or token. A
+                    // `weakly_exposed` finding is admitted too, under the
+                    // rule of `needs_witness_beyond_owner_named`.
+                    || (matches!(
+                        finding.class,
+                        ExposureClass::InfectionUnknown | ExposureClass::WeaklyExposed
+                    ) && reason == crate::domain::RelationReason::OwnerNamedTest)
             })
         })
+}
+
+/// Whether a witness must be a test that does not name the owner. A
+/// `weakly_exposed` finding with an owner-named test claims its gap from that
+/// test's weak assertion. While only such tests reach the owner, the gap is
+/// about them and stays. Once another test reaches it, that test may already
+/// check the change, so the finding must not claim a gap, whichever of them
+/// sorts first (#11481).
+fn needs_witness_beyond_owner_named(finding: &Finding) -> bool {
+    finding.class == ExposureClass::WeaklyExposed
+        && finding
+            .related_tests
+            .iter()
+            .any(|test| test.relation_reason == Some(crate::domain::RelationReason::OwnerNamedTest))
 }
 
 /// A recognized weak direct oracle does not rule out an opaque macro path.
@@ -2535,6 +2550,10 @@ fn apply_rust_no_static_path_limit(
     transitive_reach: &classify::TransitiveReachIndex<'_>,
     dependency_edges: Option<&classify::DependencyEdgeContext<'_>>,
 ) {
+    if needs_proximity_reach_limit(finding) && needs_witness_beyond_owner_named(finding) {
+        apply_rust_reach_limit_beyond_owner_named(finding, probe, transitive_reach);
+        return;
+    }
     if needs_proximity_reach_limit(finding) {
         apply_rust_proximity_reach_limit(finding, probe, index, transitive_reach, dependency_edges);
         return;
@@ -2778,6 +2797,56 @@ fn apply_rust_proximity_reach_limit(
     } else {
         transitive_reach.deep_transitive_witness(&owner_name)
     } {
+        apply_rust_transitive_reach_limit(finding, &owner_name, &witness, transitive_reach);
+        unresolved_reach_next_step(
+            finding,
+            &witness.test_name,
+            &witness.entry_symbol,
+            &owner_name,
+        );
+    }
+}
+
+/// [`apply_rust_proximity_reach_limit`] for a finding
+/// [`needs_witness_beyond_owner_named`] selects: the same three searches in the
+/// same order, naming only tests that do not name the owner.
+fn apply_rust_reach_limit_beyond_owner_named(
+    finding: &mut Finding,
+    probe: &Probe,
+    transitive_reach: &classify::TransitiveReachIndex<'_>,
+) {
+    let Some(owner_name) = owner_name_from_id(&probe.owner, &probe.location.file) else {
+        return;
+    };
+    // The same containment that relates a test as `owner_named_test`.
+    let owner_in_name = owner_name.to_ascii_lowercase();
+    let names_other = |test_name: &str| !test_name.to_ascii_lowercase().contains(&owner_in_name);
+    // The memoized witness answers unless it is an owner-named test.
+    let bounded = match transitive_reach.transitive_witness(&owner_name) {
+        Some(witness) if !names_other(&witness.test_name) => {
+            transitive_reach.transitive_witness_named(&owner_name, &names_other)
+        }
+        settled => settled,
+    };
+    if bounded.is_none()
+        && let Some(witness) = transitive_reach.macro_reach_witness_named(&owner_name, &names_other)
+    {
+        apply_rust_macro_reach_limit(finding, &owner_name, &witness);
+        unresolved_reach_next_step(
+            finding,
+            &witness.test_name,
+            &witness.entry_symbol,
+            &owner_name,
+        );
+        return;
+    }
+    let deep = || match transitive_reach.deep_transitive_witness(&owner_name) {
+        Some(witness) if !names_other(&witness.test_name) => {
+            transitive_reach.deep_transitive_witness_named(&owner_name, &names_other)
+        }
+        settled => settled,
+    };
+    if let Some(witness) = bounded.or_else(deep) {
         apply_rust_transitive_reach_limit(finding, &owner_name, &witness, transitive_reach);
         unresolved_reach_next_step(
             finding,
