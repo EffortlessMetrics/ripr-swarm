@@ -7,8 +7,8 @@
 //! peak) and the next was stopped (13.6 GB). Only one job keeps the large
 //! units apart.
 //!
-//! Local `precommit` therefore sets `CARGO_BUILD_JOBS=1` for the Clippy and
-//! enumeration children it starts when the host has less memory than
+//! Local `precommit` therefore sets `CARGO_BUILD_JOBS=1` for the Clippy,
+//! enumeration and contract-test children it starts when the host has less memory than
 //! [`LOW_MEMORY_BYTES`] and more than one CPU. An explicit `CARGO_BUILD_JOBS`
 //! always wins, a host whose memory cannot be read is left alone, and hosted
 //! `ci-policy` never uses this.
