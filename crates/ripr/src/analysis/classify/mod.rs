@@ -264,10 +264,6 @@ pub(in crate::analysis) use owner_value_sink::{
     owner_record_read_masked_anywhere, owner_tuple_component_read_masked_anywhere,
     same_file_super_glob, use_may_rebind_owner,
 };
-pub(in crate::analysis) use sealed_assertion::compares_only_the_tests_own_values;
-pub(in crate::analysis) use test_fallback::expects_the_tests_own_fallback;
-pub(in crate::analysis) use unmoved_argument::CleanedArgument;
-pub(in crate::analysis) use zero_factor::ChangedFactor;
 pub(in crate::analysis) use pinned_shape::{
     withhold_pinned_shape_gap, withhold_result_collect_err_pin,
 };
@@ -319,6 +315,10 @@ pub(in crate::analysis) use related_tests::{
 #[cfg(feature = "lang-rust")]
 pub(in crate::analysis) use reveal::RELATED_TESTS_RENDER_CAP;
 pub(in crate::analysis) use reveal::assertion_comparison_operands;
+pub(in crate::analysis) use sealed_assertion::compares_only_the_tests_own_values;
+pub(in crate::analysis) use test_fallback::expects_the_tests_own_fallback;
+pub(in crate::analysis) use unmoved_argument::CleanedArgument;
+pub(in crate::analysis) use zero_factor::ChangedFactor;
 // #13037: the row-miss wording reads the same self-comparison rule that caps
 // the strength, so the two cannot disagree.
 pub(in crate::analysis) use macro_item_names::macro_may_define_item_named;
