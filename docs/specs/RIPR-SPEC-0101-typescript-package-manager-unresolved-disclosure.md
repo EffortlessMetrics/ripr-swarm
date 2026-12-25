@@ -119,7 +119,7 @@ Wire names and prose use only allowed static-language terms: `unresolved`,
 ## Required Evidence
 
 Unit tests in
-`crates/ripr/src/analysis/language/typescript/package.rs::tests`:
+`crates/ripr/src/analysis/language/typescript/package/tests.rs`:
 
 1. `gap3_vitest_no_lockfile_emits_package_manager_unresolved_not_runner_unresolved`
    — Control 1 (the repro): vitest devDep, no lockfile → framework=Vitest,

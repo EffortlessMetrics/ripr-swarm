@@ -75,9 +75,9 @@ cannot tell which file governed (#7536).
 
 ## Test Mapping
 
-- `crates/ripr/src/output/human.rs::tests::header_names_the_loaded_config_path`
-- `crates/ripr/src/output/human.rs::tests::render_includes_summary_counts_and_empty_findings_message`
-- `crates/ripr/src/output/json/report.rs::harness_projection_tests::config_path_names_the_loaded_file_and_defaults_omit_it`
+- `crates/ripr/src/output/human/tests.rs::header_names_the_loaded_config_path`
+- `crates/ripr/src/output/human/tests.rs::render_includes_summary_counts_and_empty_findings_message`
+- `crates/ripr/src/output/json/report/harness_projection_tests.rs::config_path_names_the_loaded_file_and_defaults_omit_it`
 
 ## Implementation Mapping
 

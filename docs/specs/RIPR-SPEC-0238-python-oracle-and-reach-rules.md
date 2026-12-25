@@ -269,9 +269,16 @@ one changed raise only (#12952); the general class-only table row stays weak.
    path, and the file alone cannot tell them apart. The bound name must be bound once in the file, with
    no rebinding, no function or class body binding the same name and no
    assignment to an `ANY` attribute. An enum member or project constant named
-   `ANY`, a conditional or function-local import, a hand-written matcher
-   object and a display that mixes `ANY` with pinned values keep the exact
-   reading. A comparison chain that mixes `==` with any
+   `ANY`, a conditional or function-local import and a display that mixes
+   `ANY` with pinned values keep the exact reading. A hand-written matcher
+   object reads the same way as `ANY` only when the test file itself proves
+   it permissive: a module-level class bound once, with no nested scope
+   binding the same name, whose single `__eq__` body is exactly
+   `return True` or `return isinstance(other, ...)`, used directly
+   (`f(2) == Anything()`) or through a module name bound once to an instance
+   of it (`IS_INT = IsInt()`). An imported matcher, a value-comparing or
+   multi-statement `__eq__`, a class with no `__eq__`, and a rebound matcher
+   class or instance name keep the exact reading. A comparison chain that mixes `==` with any
    other operator (`int('1') == 1 < parse('x')`) also assigns
    `relational_check` / weak: the operand the owner result sits in may be
    compared only by the other operator.
@@ -1843,7 +1850,39 @@ the rule; ripr still reports only what the static shape shows.
     or as its `.args` or a literal index of `.args`, and whose other operand
     does not name `N` (`str(N.value) == repr(N.value)` holds for any
     message). A coarser read such
-    as `len(str(N.value))` or `type(N.value)` does not promote. No
+    as `len(str(N.value))` or `type(N.value)` does not promote. The same
+    promotion, under the same no-rebind rules, applies to a membership check
+    whose needle is such a value-preserving read and whose container is a
+    non-empty tuple, list or set of string literals only, when a
+    message-only raise edit is readable and the old message is one member
+    while the new message is not (`assert str(N.value) in ("old", "other")`
+    or `self.assertIn(str(N.exception), ("old", "other"))`, #17436). When
+    both messages appear among those literals, when neither does, when the
+    container has any non-literal element, or when the needle is not the
+    bound exception, membership does not promote. A container with a member
+    besides the old message promotes only when a pass must have seen the
+    changed raise: the `with` body is one direct call of the changed owner
+    whose arguments cannot raise (literals, names, and `io.StringIO` or
+    `io.BytesIO` over a literal), no test-side code may translate the error,
+    and no other `raise` or `assert` in the owner's module can give one of
+    the members. One whose message is not a plain literal, or whose
+    class is not a builtin exception, counts as one that can. For `KeyError`,
+    which shows its argument's `repr`, a message with a quote, a backslash or
+    a non-printable character does not promote. The owner
+    must also run nothing else that can raise. Its body is followed from the
+    first statement, taking one arm of an `if` when the call's literal
+    arguments decide it, and any other call, subscript, attribute read,
+    arithmetic, unpacking, loop, `with` or decorator refuses. The body of the
+    `try` whose handler holds the changed raise is exempt when that handler
+    takes every class the test expects; otherwise, when the test expects no
+    class an `AttributeError` is, it may call a method without arguments on
+    `None`, or a plain read, text or (where a `UnicodeError` would not pass
+    either) codec method on another value built from
+    literals. A name also refuses unless every path so far binds it, one
+    top-level statement of the module binds it, or it is a builtin; so do a
+    call that does not fit the signature, an `isinstance` whose class name
+    the module or the owner binds, and an owner its module binds twice. A
+    single-member container needs none of this and follows `==`. No
     statement in between may assign `N`, or an attribute or subscript
     reached through it (`N.value.args = ('blank',)`), alone or in a tuple,
     list or starred target or by a walrus, or call a method on `N` or on
@@ -2469,7 +2508,29 @@ mutant calibrates the rule; ripr reports only the static shape.
     `python_functions` (pytest-style tests), `testpaths`, `norecursedirs`
     and `--ignore` / `--ignore-glob` in `addopts`, read from `pytest.ini`,
     `.pytest.ini`, `tox.ini`, `setup.cfg`, `pyproject.toml`
-    `pytest.toml` and `.pytest.toml` on the test file's directory chain. The read is
+    `pytest.toml` and `.pytest.toml` on the test file's directory chain. A discovered
+    conftest can also filter the session's items, including siblings. In
+    an unadorned, uniquely named `pytest_collection_modifyitems`, the
+    adapter recognizes a single `items[:] = [i for i in items if ...]`
+    with `i.path.name != 'file.py'` or `'mark' not in i.keywords`. The
+    first form withholds only matching basenames. The second withholds
+    only a test that may carry the keyword: a mark on the test, its class,
+    a base class or its module, a mark called on the test after its
+    definition, a marked parametrize row or one whose id is the keyword, a
+    marker or base class from a project module, also star-imported, that has
+    the keyword or that this read cannot follow, the test's, class's, file's
+    or a folder's own name, or a conftest or project plugin whose
+    `add_marker` may add it. A filter applies only to tests under the same
+    pytest configuration folder, and only when `testpaths`, `norecursedirs`
+    and `--ignore` let pytest load its conftest. A test folder with its own
+    configuration file is therefore not covered by a filter above it, though
+    pytest run from the outer folder does apply that filter. Keywords an
+    installed plugin or a third-party decorator adds, marks and ids on rows
+    of an imported parametrize table, and parameter ids of a conftest
+    fixture are not read.
+    Reordering the list or notifying `pytest_deselected` alone leaves
+    credit intact. Other mutations and dynamic hook registration are
+    outside this read (#15635). The read is
     parse-everything-or-refuse: a collection form the adapter cannot
     evaluate (a computed `collect_ignore`, a collection hook, a character
     class, an unparsable or unreadable file, `-o`, `-c` or `--rootdir` in
@@ -2731,7 +2792,13 @@ mutant calibrates the rule; ripr reports only the static shape.
     run.** `numpy.testing.assert_array_equal(a, b)`,
     `numpy.testing.assert_equal(a, b)` and
     `assertpy.assert_that(a).is_equal_to(b)` fail exactly when the two
-    operands differ, like `assert a == b`. Extraction still assigns them
+    operands differ, like `assert a == b`. Diff analysis and complete native repo
+    analysis use the same helper proof. Comparing a result to another value derived
+    from the same owner remains a relational observation (rule 25). This includes
+    a local alias of the callable, a value written to the expected container
+    entry, and a forwarder that imports the owner under an alias. In a literal
+    tuple or list assignment, each target takes its corresponding value.
+    Extraction still assigns these helpers
     `unknown`, `unknown_custom_helper` (rule 3), because the name alone does
     not say whose helper it is. A pass over the test file then reads such a
     call as `assert a == b`, `exact_value` / strong, only when all of these
@@ -2743,7 +2810,11 @@ mutant calibrates the rule; ripr reports only the static shape.
     `from numpy.testing import` / `from assertpy import` of the same file,
     to that library's function, and is bound exactly once in the file;
     relative and star imports and a second import of the name resolve
-    nothing. No name after the head (`np.testing = fake`) and no
+    nothing. Both analysis modes also check the project, test collection and
+    configured pytest import roots. A local module or package that could supply
+    the library leaves this helper unknown, including when the test file's facts
+    were cached before the local module appeared. No name after the head
+    (`np.testing = fake`) and no
     `is_equal_to` is bound anywhere in the file. The head is otherwise used
     only as `head.` (a module alias) or `head(` (an imported callable), so
     it is never stored or passed along, and `np.testing` is only dotted
@@ -3132,14 +3203,21 @@ mutant calibrates the rule; ripr reports only the static shape.
     table, `HTTPStatus.X`, an imported builder, a computed value), the change
     reads `weakly_exposed` and no member is named. When every altered member
     is spelled the rule does not engage, so writing the advised case clears
-    the finding (#17706). Not engaged, so the existing verdict stands:
+    the finding (#17706). A subject that is a plain attribute of an owner
+    parameter other than `self`/`cls` (`response.status_code`) takes its
+    value from the object a test builds and is read the same way. Its member
+    is named only when every owner call builds the object in place from a
+    class of the owner's module that stores one constructor argument in the
+    attribute; for any other object the change reads `weakly_exposed` and no
+    member is named (#17686). Not engaged, so the existing verdict stands:
     a whole-collection replacement (no member kept) with nothing else on the
     line changed, a non-literal or computed display (`TRUTHY + ("t",)`, a
     named constant), a binding whose right-hand side can select a value
     other than the environment read (`os.getenv("X") if from_env else
     supplied`, `or`, an operator), a subject that is not a parameter, such an
-    environment-read local, or one of the transforms above (an alias bound from the parameter, `self.attr`,
-    `cfg["key"]`), and an owner source that does not parse. The membership
+    environment-read local or such a parameter attribute, or one of the
+    transforms above (an alias bound from the parameter, `self.attr`,
+    `p.a.b`, `cfg["key"]`), and an owner source that does not parse. The membership
     rule does not govern `match` arm patterns. See RIPR-SPEC-0260 and #15691
     for match-arm evidence.
     A computed left operand (`value % 100 in (11, 12, 13)`; #18094) engages
@@ -3197,6 +3275,22 @@ mutant calibrates the rule; ripr reports only the static shape.
     blocks nothing, so a module that writes only its own instance
     attributes and never imports the class keeps the card. The finding
     stays `weakly_exposed`; only the repair placement is withheld.
+
+35. **A literal environment fallback depends on a known key state** (#13723).
+    For a single changed string default returned by `os.environ.get`, a test
+    that supplies the same key with the built-in `monkeypatch.setenv` may
+    pass the same exact return assertion before and after the edit. The
+    finding is `weakly_exposed` and names the absent key as the missing
+    input. A test that explicitly removes the key with
+    `monkeypatch.delenv(key, raising=False)` earns `exposed` when its exact
+    assertion distinguishes the two returns. The read accepts a direct
+    lookup or one unformatted lookup surrounded by constant f-string text.
+    It requires a single related test, a literal key and values, an
+    unshadowed fixture, and a direct zero-argument call to an owner that
+    does nothing besides return the value. Other keys, ambient environment
+    values, configured plugins, uncertain fixture registrations, rebound
+    owner names and non-discriminating absent-key pins keep
+    the imported-name limitation.
 
 ### Verdict ladder
 
@@ -3892,7 +3986,7 @@ and the test is `tests/test_subject.py`, which imports each owner from
   `py-shapes-decorator-loop-bound-slack` (`cargo xtask verdict-corpus
   check --language python`): Decision 16's negatives, which must never
   read `exposed`.
-- Existing: `crates/ripr/src/analysis/language/python/doctest_eval.rs`
+- Existing: `crates/ripr/src/analysis/language/python/doctest_eval/tests.rs`
   `floor_division_and_modulo_follow_the_divisor_sign`,
   `slices_normalize_indexes_like_python`,
   `integer_overflow_and_bool_int_confusion_decide_nothing`,

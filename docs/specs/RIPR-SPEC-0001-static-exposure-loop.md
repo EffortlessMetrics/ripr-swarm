@@ -1145,7 +1145,41 @@ below. Then:
   with `express = true`, a row neither version tells apart;
 - when a conjunction includes an unreadable guard such as `ready()`,
   the caller's arguments cannot establish activation;
-- other compound shapes such as `||` and two comparisons retain their existing reading.
+- a condition joined by top-level `||` only (`member || price >= 100`,
+  #20206) keeps the reading it had, with one withholding rule on top. The
+  comparison decides the result only when every other operand is false, so
+  a boundary call that makes another operand true takes the branch on both
+  versions. When some call passes the boundary value and no call of the owner
+  makes the comparison decide, the boundary is unresolved
+  (`infection unknown`) with the guards named. When the related tests
+  lack the boundary value, the missing boundary test is reported as before,
+  whatever a comment or production code passes. The
+  rule acts only on what it reads in full: the changed line is
+  `if <operands> {`, the owner's first decision, in a function without
+  `self`; every other operand is a plain parameter or its negation that the
+  body does not mention earlier; the comparison is between a parameter and a
+  plain decimal number; the edit moved only the operator between the strict
+  and the inclusive form of one direction; and every mention of the owner's
+  name in the workspace is its one definition, a plain `use`, or a call that
+  spells each guard as `true` or `false` and the compared argument as a
+  plain decimal number, with nothing in the argument list but names,
+  numbers and commas, and the compared literal fitting the parameter's
+  integer type. The rule runs only on a complete workspace index, and an
+  indexed file that spells `include`, carries a `path` attribute, declares
+  a `mod` whose file is not indexed beside it, or defines a macro beside a
+  mention of the owner also stops it, because a call may sit where the
+  index does not reach. Any other shape, a single call it cannot read, or a
+  call that does hold every guard on the boundary leaves the reading as it
+  was, so the rule never adds credit and never touches a call it has not
+  read. Like every reading, it sees only indexed files: a test target in a
+  file the workspace walk leaves out (a generated file, a configured
+  exclusion, an ignored directory such as `tests/fixtures/`, a symlink, a
+  path outside the packages) is not seen, nor is a macro defined in another
+  file that rewrites the arguments of a call spelled inside its invocation,
+  and a second hunk that changes the same function is judged by its own
+  finding;
+- other compound shapes, such as `&&` mixed with `||` and two comparisons,
+  retain their existing reading.
 
 Fixture `fixtures/rust_guarded_boundary_guard_missing` and honesty-corpus
 case `rust_guarded_boundary_guard_missing_not_promoted` pin the guard-missing

@@ -140,24 +140,24 @@ custom targets, and attributed dependents still add their packages.
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/workspace/select.rs::tests::draft_and_fast_keep_workspace_root_multi_target_package_together`
+- `crates/ripr/src/analysis/workspace/select/tests.rs::draft_and_fast_keep_workspace_root_multi_target_package_together`
   pins the package-together baseline; removing package narrowing loses
   `tests/it.rs`.
-- `crates/ripr/src/analysis/workspace/select.rs::tests::draft_and_fast_keep_nested_multi_target_crate_together`
+- `crates/ripr/src/analysis/workspace/select/tests.rs::draft_and_fast_keep_nested_multi_target_crate_together`
   pins per-crate separation for nested multi-target crates.
-- `crates/ripr/src/analysis/workspace/select.rs::tests::instant_selection_leaves_integration_tests_behind_for_bin_only_change`
+- `crates/ripr/src/analysis/workspace/select/tests.rs::instant_selection_leaves_integration_tests_behind_for_bin_only_change`
   is the load-bearing control: the changed-files-plus-parents path omits
   `tests/it.rs`, proving the package edge carries it.
-- `crates/ripr/src/analysis/workspace/select.rs::tests::module_closure_brings_lib_sibling_for_bin_only_change`
+- `crates/ripr/src/analysis/workspace/select/tests.rs::module_closure_brings_lib_sibling_for_bin_only_change`
   pins the module-parent edge for the binary shape directly.
-- `crates/ripr/src/analysis/workspace/select.rs::tests::custom_target_change_keeps_its_manifest_package_together`
+- `crates/ripr/src/analysis/workspace/select/tests.rs::custom_target_change_keeps_its_manifest_package_together`
   pins custom-path ownership by nearest manifest, including the
   nested-package boundary.
-- `crates/ripr/src/analysis/workspace/select.rs::tests::dependent_custom_target_files_enter_selection_by_root_prefix`
+- `crates/ripr/src/analysis/workspace/select/tests.rs::dependent_custom_target_files_enter_selection_by_root_prefix`
   and `nested_crate_inside_dependent_stays_out_unless_itself_dependent`
   (existing) pin the dependent-prefix edge and the nested-crate
   non-leak clause.
-- `crates/ripr/src/analysis/workspace/select.rs::tests::dependent_packages_enter_draft_and_fast_selection`
+- `crates/ripr/src/analysis/workspace/select/tests.rs::dependent_packages_enter_draft_and_fast_selection`
   (existing) pins the reverse-dependent clause with direction
   discrimination.
 
