@@ -6,6 +6,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/reexports/importing_module_tests.rs::a_module_that_may_bind_the_name_to_something_else_does_not",
   "crates/ripr/src/analysis/language/python/reexports/importing_module_tests.rs::a_package_that_may_replace_the_module_is_not_followed",
   "crates/ripr/src/analysis/language/python/reexports/importing_module_tests.rs::a_name_the_owner_file_or_the_test_binds_twice_is_not_followed",
+  "crates/ripr/src/analysis/language/python/reexports/importing_module_tests.rs::a_name_another_module_writes_on_an_object_is_not_followed",
   "crates/ripr/src/analysis/language/python/reexports/importing_module_tests.rs::a_method_is_reached_through_the_class_the_module_imports",
   "crates/ripr/src/analysis/language/python/same_class_caller_reach_tests.rs::given_a_plain_mock_import_when_the_body_names_another_caller_then_the_reach_stays",
 ]

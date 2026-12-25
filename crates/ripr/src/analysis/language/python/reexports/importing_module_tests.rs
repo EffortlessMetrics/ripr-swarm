@@ -105,6 +105,45 @@ fn a_package_that_may_replace_the_module_is_not_followed() -> Result<(), String>
 }
 
 #[test]
+fn a_name_another_module_writes_on_an_object_is_not_followed() -> Result<(), String> {
+    for (extra, class) in [
+        (
+            "from . import http\n\nhttp.delta = str\n",
+            ExposureClass::NoStaticPath,
+        ),
+        (
+            "from . import http as h\n\nh.delta, h.other = str, 1\n",
+            ExposureClass::NoStaticPath,
+        ),
+        (
+            "from . import http\n\nsetattr(http, \"delta\", str)\n",
+            ExposureClass::NoStaticPath,
+        ),
+        // A call with a keyword, a comparison and an instance attribute write
+        // nothing on the module.
+        (
+            "from . import http\n\nvalue = http.delta(minutes=1)\nsame = http.delta == value\n\n\nclass Box:\n    def __init__(self):\n        self.delta = 1\n",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let finding = analyze_one_line(
+            "importing-module-written",
+            &[
+                ("app/__init__.py", ""),
+                ("app/time.py", TIME),
+                ("app/extra.py", extra),
+                ("app/http.py", "from .time import delta\n"),
+                ("tests/test_http.py", TEST),
+            ],
+            "app/time.py",
+            2,
+        )?;
+        assert_eq!(finding.class, class, "{extra}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_name_the_owner_file_or_the_test_binds_twice_is_not_followed() -> Result<(), String> {
     let twice = format!("{TIME}\n\ndelta = str\n");
     let two_imports = TEST.replace(

@@ -259,6 +259,7 @@ fn apply_with<'s>(
         .filter(|exporter| exporter.is_init)
         .filter_map(|exporter| Some((exporter.file.parent()?, exporter)))
         .collect();
+    let stored = stored_attributes(exporters.iter().filter_map(|exporter| exporter.source));
     for owner in owners.iter_mut() {
         owner.star_exported = !owner.name.starts_with('_')
             && !owner.is_module_owner()
@@ -281,6 +282,7 @@ fn apply_with<'s>(
             .filter(|exporter| {
                 exporter.is_init
                     || (star_exports.binds_once(&owner.file, &owner.name)
+                        && !stored.contains(owner.name.as_str())
                         && !replaced_in_package(exporter, &initializers))
             })
             .collect();
@@ -311,6 +313,37 @@ fn replaced_in_package(
         .parent()
         .and_then(|directory| initializers.get(directory))
         .is_some_and(|initializer| initializer.may_replace_submodule(module))
+}
+
+/// Attribute names some module writes on another object: `api.total = fake`,
+/// or a string beside `setattr`. Such a write can replace what a plain module
+/// imported, so its name is not followed there. A write on `self` or `cls`
+/// changes an instance.
+fn stored_attributes<'s>(sources: impl Iterator<Item = &'s str>) -> HashSet<&'s str> {
+    let word = |character: char| !(character.is_alphanumeric() || character == '_');
+    let mut stored = HashSet::new();
+    for line in sources.flat_map(str::lines) {
+        if line.contains("setattr") {
+            stored.extend(line.split(['"', '\'']).skip(1).step_by(2));
+        }
+        for (dot, _) in line.match_indices('.') {
+            let (Some(before), Some(after)) = (line.get(..dot), line.get(dot + 1..)) else {
+                continue;
+            };
+            let name = after.split(word).next().unwrap_or_default();
+            let rest = after.get(name.len()..).unwrap_or_default().trim_start();
+            // `a.x = v`, or an unbracketed `a.x, b = v` and `a.x: T = v`.
+            let written = (rest.starts_with('=') && !rest.starts_with("=="))
+                || (rest.starts_with([',', ':'])
+                    && rest.contains('=')
+                    && !before.contains(['(', '[', '{', '=']));
+            let receiver = before.rsplit(word).next().unwrap_or_default();
+            if written && !name.is_empty() && !matches!(receiver, "self" | "cls") {
+                stored.insert(name);
+            }
+        }
+    }
+    stored
 }
 
 /// Whether a `:=` anywhere in `body` binds `name`.

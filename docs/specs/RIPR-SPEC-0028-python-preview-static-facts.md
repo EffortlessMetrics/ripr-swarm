@@ -781,7 +781,9 @@ import inside a function and a module that may write to its own namespace
 (`globals()`, `locals()`, `setattr`) are not followed. Nor is a name the
 owner's file binds more than once, nor a module whose package `__init__.py`
 binds the module's own name to something else, assigns to its attributes
-(`http.Writer = Fake`), writes to `sys.modules` or has a star import. Test
+(`http.Writer = Fake`), writes to `sys.modules` or has a star import. Nor is a
+name that some module writes on another object (`api.total = fake`, or a string
+beside `setattr`). Test
 files are never followed. For packages and modules alike, a `:=`, a `case`
 capture or a `global` declaration of the name counts as another binding, and
 an alias that two imports of the test bind to different things names neither.
