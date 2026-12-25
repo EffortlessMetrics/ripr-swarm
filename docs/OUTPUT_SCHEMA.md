@@ -126,7 +126,7 @@ map is:
 | `ripr agent packet` and `ripr check --format agent-seam-packets-json` | `schema_version` | `0.5` |
 | `ripr agent brief` | `schema_version` | `0.2` |
 | `ripr agent receipt` (published as `schemas/ripr/agent-receipt.schema.json`) | `schema_version` | `0.5` |
-| `ripr agent verify` | `schema_version` | `0.3` |
+| `ripr agent verify` (published as `schemas/ripr/agent-verify.schema.json`) | `schema_version` | `0.3` |
 | `ripr agent repair --seam-id <id> --phase before --json` and `ripr repair --json` (#11584) start stdout (`agent-packet.schema.json#/$defs/repair_start`) | `schema_version` | `0.5` |
 | `ripr agent repair --gap-id <id> --phase before --json` gap-bound start stdout (`agent-gap-packet.schema.json#/$defs/gap_repair_start`; #17044) | `schema_version` | `0.5` |
 | `ripr agent repair --phase after --json` and `ripr continue --json` (#11584) success stdout | `schema_version` | `0.1` |
@@ -175,6 +175,7 @@ records that distinction.
 
 | Published schema | Current version | Version owner and rationale |
 | --- | --- | --- |
+| `schemas/ripr/agent-verify.schema.json` | `0.3` | `crates/ripr/src/output/outcome/mod.rs` (`AGENT_VERIFY_SCHEMA_VERSION`); the `ripr agent verify --json` stdout document, also written to `target/ripr/workflow/agent-verify.json` by the after phase of `ripr agent repair`. A verify refusal writes no stdout, so it has no schema |
 | `schemas/ripr/agent-receipt.schema.json` | `0.5` | `crates/ripr/src/output/agent_receipt.rs` (`AGENT_RECEIPT_SCHEMA_VERSION`); agent receipt (`ripr agent receipt --json` and the `target/ripr/reports/agent-receipt.json` the after phase of `ripr agent repair` writes), including the seam and gap-bound repair-attempt members
 | `schemas/ripr/agent-status.schema.json` | `0.1` | `crates/ripr/src/app/agent_status.rs`; agent status inventory (`ripr agent status --json`; the `--attempt` document is separate) |
 | `schemas/ripr/repo-exposure-summary.schema.json` | `0.1` | `crates/ripr/src/output/repo_exposure.rs` (`REPO_EXPOSURE_SUMMARY_SCHEMA_VERSION`); bounded repository summary (`ripr check --format repo-exposure-summary-json`) and its refusal form |
@@ -10906,6 +10907,9 @@ root-mismatched, revision-invalid, or content-tampered artifacts fail before
 movement is calculated. This is static artifact integrity/currentness
 validation; it does not execute tests or runtime mutation testing.
 
+The document is published as
+[`schemas/ripr/agent-verify.schema.json`](../schemas/ripr/agent-verify.schema.json).
+
 JSON shape:
 
 ```json
@@ -11054,6 +11058,12 @@ Field contract:
   movement, related-test count movement, `gap_movement`,
   `no_movement_reason`, `after_missing_discriminators`,
   `after_discriminate_state`, and `after_open_legs`.
+- `changed_seams[].gap_movement` / `unchanged_seams[].gap_movement` - whether
+  the seam needs review attention before and after: `closed` (it no longer
+  does), `opened` (it now does), `improved` or `regressed` (it still does, with
+  a better or worse class), `changed`, or `unchanged`. A `closed` movement
+  reads `improved` while the after evidence still has a statically
+  contradicted related test.
 - `new_gaps[]` / `resolved_gaps[]` - seam identity and static class for seam IDs
   present in only one snapshot.
 
