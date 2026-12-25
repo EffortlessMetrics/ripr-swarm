@@ -16583,6 +16583,199 @@ fn a_tail_if_err_arm_is_pinned_when_the_other_arm_cannot_build_its_variant() {
     }
 }
 
+/// #15274: an exit that ends in `map_err`, `ok_or` or `ok_or_else` builds
+/// `Ok(..)` or the one variant its argument spells, so it leaves the changed
+/// early return the owner's only source of its own variant.
+#[test]
+fn an_exit_that_converts_to_another_variant_leaves_the_early_error_return_pinned() {
+    let changed = "return Err(E::Invalid(0));";
+    let reads = |tail: &str| {
+        let body = format!(
+            "fn f(s: &str) -> Result<u32, E> {{\n    if s.starts_with('-') {{\n        {changed}\n    }}\n    {tail}\n}}"
+        );
+        matches!(
+            return_path_gate(&body, changed, 2),
+            Some(ReturnPathGate::ErrVariant { qualifier, variant, siblings, converters, .. })
+                if qualifier == "E"
+                    && variant == "Invalid"
+                    && siblings == ["Other"]
+                    && converters.len() == 1
+        )
+    };
+    for tail in [
+        "s.parse().map_err(|_| E::Other)",
+        "s.parse::<u32>().map_err(move |_e: ParseIntError| E::Other)",
+        "s.trim()\n        .parse()\n        .map_err(|e| E::Other(format!(\"{e}\")))",
+        "s.trim_end().parse().map_err(E::Other)",
+        "s.parse().ok().ok_or(E::Other)",
+        "s.find('x').ok_or_else(|| E::Other { at: s.len() })",
+        "s.parse().map_err(|_| crate::E::Other)",
+        "s.parse() // Any text.\n        .map_err(|_| E::Other) // Not a number.",
+    ] {
+        assert!(reads(tail), "{tail}");
+    }
+    for tail in [
+        // The conversion builds the changed variant.
+        "s.parse().map_err(|_| E::Invalid(0))",
+        "s.parse().map_err(E::Invalid)",
+        "s.find('x').ok_or(E::Invalid(0))",
+        // The converted value is not one spelled variant.
+        "s.parse().map_err(convert)",
+        "s.parse().map_err(|_| convert())",
+        "s.parse().map_err(|_| other)",
+        "s.parse().map_err(|_| E::Other.or(E::Invalid(0)))",
+        "s.parse().map_err(|_| { E::Other })",
+        "s.parse().map_err(|_| if s.is_empty() { E::Other } else { E::Invalid(0) })",
+        "s.parse().map_err(|_| external::E::Other)",
+        "s.parse().map_err(|_| F::Other)",
+        // The conversion is not the whole exit, also below a comment.
+        "s.parse().map_err(|_| E::Other) // fallback\n        .map_err(|_| E::Invalid(0))",
+        "s.parse().map_err(|_| E::Other) // fallback\n        .or(Err(E::Invalid(0)))",
+        "Err(E::Other) // fallback\n        .or(Err(E::Invalid(0)))",
+        "s.parse().map_err(|_| E::Other).or(retry(s))",
+        "s.parse().map_err(|_| E::Other) | retry(s)",
+        "retry(s.parse().map_err(|_| E::Other))",
+        "Digits { map_err: E::Other }.read()",
+        // Other shapes of the three calls.
+        "s.parse().or_else(|_| E::Other)",
+        "s.parse().map_err::<E, _>(|_| E::Other)",
+        "s.parse().map_err(|_, _| E::Other)",
+        "s.find('x').ok_or_else(|_| E::Other)",
+        "s.find('x').ok_or(|| E::Other)",
+        "s.parse().map_err(async |_| E::Other)",
+        "s.parse().map_err(#[cfg(a)] |_| E::Other)",
+        "map_err(|_| E::Other)",
+        // The receiver is not a standard `Result` or `Option` by its calls.
+        "read(s).map_err(E::Other)",
+        "self.read(s).map_err(E::Other)",
+        "Digits(s).map_err(|_| E::Other)",
+        "s.read().map_err(|_| E::Other)",
+        "s.map_err(|_| E::Other)",
+        "s.parse().ok_or(E::Other)",
+        "s.find('x').map_err(|_| E::Other)",
+        "s.find(pick(s)).ok_or(E::Other)",
+        "s.find('x').map(size).ok_or(E::Other)",
+        "crate::S.parse().map_err(|_| E::Other)",
+        // The receiver may leave with another error.
+        "read(s)?.map_err(|_| E::Other)",
+    ] {
+        assert!(!reads(tail), "{tail}");
+    }
+}
+
+/// #15274: a converted exit is read in the new owner only, so a diff that
+/// touches one of its lines, or no diff at all, leaves it unestablished.
+#[test]
+fn a_converted_exit_the_diff_touches_is_not_established() -> Result<(), String> {
+    let lib = "pub fn f(s: &str) -> Result<u32, E> {\n    if s.is_empty() {\n        return Err(E::Invalid(0));\n    }\n    s.parse()\n        .map_err(|_| E::Other)\n}\n";
+    let index = index(&[(LIB, lib)]);
+    let owner = index
+        .functions()
+        .iter()
+        .find(|owner| owner.name == "f")
+        .ok_or("owner")?;
+    let exit = [converting_exit::ConvertedExit {
+        receiver: "s".to_string(),
+        lines: 4..=5,
+    }];
+    let established = |changed| converting_exit::exits_established(&exit, owner, changed, &index);
+    assert!(established(Some(&[2, 3, 4])));
+    assert!(!established(Some(&[2, 3, 4, 6])));
+    assert!(!established(Some(&[5])));
+    assert!(!established(None));
+    assert!(converting_exit::exits_established(&[], owner, None, &index));
+    // An added comment delimiter may have uncovered the untouched exit.
+    let toggled = FunctionSummary {
+        body: owner
+            .body
+            .replace("is_empty() {", "is_empty() { /* */")
+            .into(),
+        ..owner.clone()
+    };
+    assert!(!converting_exit::exits_established(
+        &exit,
+        &toggled,
+        Some(&[2]),
+        &index
+    ));
+    assert!(converting_exit::exits_established(
+        &exit,
+        &toggled,
+        Some(&[3]),
+        &index
+    ));
+    Ok(())
+}
+
+/// #15274: the parameter's `str` is the primitive only while nothing in the
+/// scopes around the owner takes that name.
+#[test]
+fn a_converted_exit_needs_the_primitive_str() -> Result<(), String> {
+    use crate::analysis::classify::operand_pin::signature_leaves_primitive_name;
+    let plain = "pub fn f(s: &str) -> u8 { 1 }\n";
+    let generic = "pub fn f<str: Tr>(s: &str) -> u8 { 1 }\n";
+    for (lib, expected) in [
+        (plain.to_string(), true),
+        (
+            format!("#[derive(Debug, Other)]\npub enum E {{ A }}\n{plain}"),
+            true,
+        ),
+        (format!("{plain}mod tests {{ use super::*; }}\n"), true),
+        (format!("impl<T> W<T> {{ {plain} }}\n"), true),
+        (generic.to_string(), false),
+        (format!("impl<str> W<str> {{ {plain} }}\n"), false),
+        (format!("struct str;\n{plain}"), false),
+        (format!("type r#str = D;\n{plain}"), false),
+        (format!("use a::D as str;\n{plain}"), false),
+        (format!("use a::*;\n{plain}"), false),
+        (format!("declare!();\n{plain}"), false),
+    ] {
+        let index = index(&[(LIB, lib.as_str())]);
+        let owner = index
+            .functions()
+            .iter()
+            .find(|owner| owner.name == "f")
+            .ok_or("owner")?;
+        assert_eq!(
+            signature_leaves_primitive_name("str", owner, &index),
+            expected,
+            "{lib}"
+        );
+    }
+    Ok(())
+}
+
+/// #15274: the receiver's name must be a `&str` parameter wherever the owner
+/// uses it, since `parse` and the rest are standard only on that type.
+#[test]
+fn a_converted_exit_starts_from_a_str_parameter_bound_once() {
+    let reads = |text: &str| converting_exit::names_only_a_str_parameter(text, "s");
+    for text in [
+        "pub fn f(s: &str) -> u8 { s.len() }",
+        "fn f<'a>(n: u8, s: &'a str) -> u8 { debug!(\"{s}\"); n }",
+        "fn f(&self, mut s: &str) -> u8 { s = s.trim(); 1 }",
+    ] {
+        assert!(reads(text), "{text}");
+    }
+    for text in [
+        "fn f(s: Digits) -> u8 { 1 }",
+        "fn f(s: &Digits) -> u8 { 1 }",
+        "fn f(s: String) -> u8 { 1 }",
+        "fn f(s: &mut str) -> u8 { 1 }",
+        "fn f(s: &my::str) -> u8 { 1 }",
+        "fn f(s: &&str) -> u8 { 1 }",
+        "fn f(t: &str) -> u8 { s.len() }",
+        "fn f(s: &str) -> u8 { let s = Digits(s); 1 }",
+        "fn f(s: &str) -> u8 { match g() { Some(s) => 1, None => 2 } }",
+        "fn f(s: &str) -> u8 { bind!(s); 1 }",
+        "fn f(s: &str) -> u8 { let r#s = Digits; 1 }",
+        "fn f(s: &str) -> u8 { bind!(r#s); 1 }",
+        "fn f(s: &str) -> u8 { struct Digits; 1 }",
+    ] {
+        assert!(!reads(text), "{text}");
+    }
+}
+
 /// #15274: the propagation witness reads a guard `return <lit>;` beside a
 /// parameter tail through the closed subset, which needs the diff's old line.
 #[test]
