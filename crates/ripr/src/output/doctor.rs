@@ -20,7 +20,7 @@
 //! `root_directory` evidence, skip reasons, and MissingRoot guidance cannot
 //! claim an existing file does not exist (#5101).
 
-use crate::analysis::{NoDefaultBaseStep, no_default_base_step};
+use crate::analysis::NoDefaultBaseStep;
 use crate::config::{CONFIG_FILE_NAME, ConfigValidationMachine, RiprConfig, load_for_root_failure};
 use crate::domain::NextActionDoctorRecovery;
 use crate::domain::{
@@ -370,7 +370,7 @@ impl DoctorFirstCommand {
             Self::SavedDiff => Some(Self::SAVED_DIFF_LINE),
             Self::Worktree => Some(Self::WORKTREE_LINE),
             Self::DefaultCheck => Some(Self::DEFAULT_LINE),
-            // Depends on the repository; see `command_line_for_root`.
+            // Depends on the repository; see `command_line_for_report`.
             Self::NoDefaultBase
             | Self::MissingRoot
             | Self::OutsideGit
@@ -388,7 +388,7 @@ impl DoctorFirstCommand {
     fn no_default_base_line(step: &NoDefaultBaseStep) -> String {
         use crate::agent::loop_commands::shell_arg;
         match step {
-            NoDefaultBaseStep::OtherBranch(name) => {
+            NoDefaultBaseStep::OtherBranch { name, .. } => {
                 format!("ripr check --base {}", shell_arg(name))
             }
             NoDefaultBaseStep::LastCommit => "ripr check --base HEAD~1".to_string(),
@@ -401,18 +401,21 @@ impl DoctorFirstCommand {
 
     /// The `NoDefaultBase` recommendation: the command and what it compares,
     /// or the repair to make before there is one.
-    fn no_default_base_lines(self, root: &Path) -> Vec<String> {
-        let step = no_default_base_step(root, Some(DOCTOR_TOOL_TIMEOUT));
-        let note = match &step {
-            NoDefaultBaseStep::OtherBranch(_) => {
-                "- Base note: there is no default base here; this branch shares history with HEAD. Pass another branch or commit to `--base` if this work started elsewhere."
+    fn no_default_base_lines(self, step: &NoDefaultBaseStep, root: &Path) -> Vec<String> {
+        let note = match step {
+            NoDefaultBaseStep::OtherBranch { name, commits } => {
+                let plural = if *commits == 1 { "" } else { "s" };
+                format!(
+                    "- Base note: no default base here; `{name}` lacks {commits} commit{plural} of HEAD, which this compares. Pass another `--base` if the work started elsewhere."
+                )
             }
             NoDefaultBaseStep::LastCommit => {
-                "- Base note: there is no default base here; this compares the last commit, plus any uncommitted tracked edits. Pass an older commit to `--base` if this work has more than one."
+                "- Base note: there is no default base here; this compares the last commit, plus any uncommitted tracked edits. Pass an older commit to `--base` if this work has more than one.".to_string()
             }
-            NoDefaultBaseStep::FirstCommit => {
-                "- Base note: this branch has one commit, so there is no earlier commit to compare. Edit a tracked file (or `git add` a new one) and this command reads the uncommitted change; after committing it, run `ripr check --base HEAD~1`."
-            }
+            NoDefaultBaseStep::FirstCommit => format!(
+                "- Base note: this branch has one commit, so there is no earlier commit to compare. Edit a tracked file (or `git add` a new one) and this command reads the uncommitted change{}.",
+                self.after_first_commit_clause(root)
+            ),
             NoDefaultBaseStep::ShallowClone => {
                 return vec![
                     "- Recommended first command: this is a shallow clone, so fetch the base branch as the Git check above says, then rerun `ripr doctor`"
@@ -432,10 +435,54 @@ impl DoctorFirstCommand {
                 ];
             }
         };
-        let command = self.bind_command_line(&Self::no_default_base_line(&step), root);
+        let command = self.bind_command_line(&Self::no_default_base_line(step), root);
         let mut lines = Self::recommendation_lines(command);
-        lines.push(note.to_string());
+        lines.push(note);
         lines
+    }
+
+    /// The first-commit note's follow-up command, bound to `root` like the
+    /// recommendation. Empty when the root cannot be bound, which the
+    /// recommendation line already reports.
+    fn after_first_commit_clause(self, root: &Path) -> String {
+        let Ok(command) = self.bind_command_line("ripr check --base HEAD~1", root) else {
+            return String::new();
+        };
+        let powershell = match crate::output::markdown::powershell_form(&command) {
+            crate::output::markdown::PowershellForm::Translated(powershell) => {
+                format!(" (PowerShell: `{powershell}`)")
+            }
+            _ => String::new(),
+        };
+        format!("; after committing it, run `{command}`{powershell}")
+    }
+
+    /// `command_line_for_root`, plus the `NoDefaultBase` command from the step
+    /// the report recorded. Rendering never runs Git for it.
+    pub(crate) fn command_line_for_report(
+        self,
+        report: &DoctorReport,
+        root: &Path,
+    ) -> Result<String, String> {
+        match (self, report.no_default_base.as_ref()) {
+            (Self::NoDefaultBase, Some(step)) => {
+                self.bind_command_line(&Self::no_default_base_line(step), root)
+            }
+            _ => self.command_line_for_root(root),
+        }
+    }
+
+    /// `recommendation_lines_for`, plus the `NoDefaultBase` lines from the
+    /// step the report recorded.
+    pub(crate) fn recommendation_lines_for_report(
+        self,
+        report: &DoctorReport,
+        root: &Path,
+    ) -> Vec<String> {
+        match (self, report.no_default_base.as_ref()) {
+            (Self::NoDefaultBase, Some(step)) => self.no_default_base_lines(step, root),
+            _ => self.recommendation_lines_for(root),
+        }
     }
 
     /// `command_line` for the diagnosed `root`. `ripr check` defaults to
@@ -447,10 +494,6 @@ impl DoctorFirstCommand {
     /// Empty for the state variant; render that through
     /// `recommendation_lines_for`.
     pub(crate) fn command_line_for_root(self, root: &Path) -> Result<String, String> {
-        if self == Self::NoDefaultBase {
-            let step = no_default_base_step(root, Some(DOCTOR_TOOL_TIMEOUT));
-            return self.bind_command_line(&Self::no_default_base_line(&step), root);
-        }
         match self.command_line() {
             Some(line) => self.bind_command_line(line, root),
             None => Ok(String::new()),
@@ -592,7 +635,8 @@ impl DoctorFirstCommand {
                     Err(error) => Self::recommendation_lines(Err(error)),
                 }
             }
-            Self::NoDefaultBase => self.no_default_base_lines(root),
+            // Without a recorded step no base is established.
+            Self::NoDefaultBase => self.no_default_base_lines(&NoDefaultBaseStep::Unknown, root),
             Self::SavedDiff | Self::Worktree | Self::DefaultCheck => {
                 Self::recommendation_lines(self.command_line_for_root(root))
             }
@@ -1267,6 +1311,10 @@ pub(crate) struct DoctorReport {
     /// `--timings` restores it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) segments: Vec<DoctorSegmentTiming>,
+    /// The next step when no default base exists, probed once by the command
+    /// adapter for the human screen. In memory only; never serialized.
+    #[serde(skip)]
+    pub(crate) no_default_base: Option<NoDefaultBaseStep>,
 }
 
 impl DoctorReport {
@@ -1295,6 +1343,7 @@ impl DoctorReport {
             canonical_next_action: None,
             elapsed_ms: None,
             segments: Vec::new(),
+            no_default_base: None,
         }
     }
 

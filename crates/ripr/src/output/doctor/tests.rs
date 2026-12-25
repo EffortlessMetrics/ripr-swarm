@@ -3899,8 +3899,14 @@ fn shallow_checkout_without_a_base_branch_is_advised() -> Result<(), String> {
 #[test]
 fn no_default_base_recommendation_names_explicit_base_bound_to_root() -> Result<(), String> {
     let root = committed_fixture("no-default-base-rec", "trunk")?;
-    let first_commit = DoctorFirstCommand::NoDefaultBase.command_line_for_root(&root);
-    let first_commit_lines = DoctorFirstCommand::NoDefaultBase.recommendation_lines_for(&root);
+    let mut report = DoctorReport::new(&root.display().to_string());
+    report.no_default_base = Some(crate::analysis::no_default_base_step(
+        &root,
+        Some(FIXTURE_GIT_DEADLINE),
+    ));
+    let first_commit = DoctorFirstCommand::NoDefaultBase.command_line_for_report(&report, &root);
+    let first_commit_lines =
+        DoctorFirstCommand::NoDefaultBase.recommendation_lines_for_report(&report, &root);
     let default = DoctorFirstCommand::DefaultCheck.command_line_for_root(&root);
     let _ = std::fs::remove_dir_all(&root);
     let (first_commit, default) = (first_commit?, default?);
@@ -3915,11 +3921,25 @@ fn no_default_base_recommendation_names_explicit_base_bound_to_root() -> Result<
         ));
     }
     if first_commit_lines.first() != Some(&format!("- Recommended first command: {first_commit}"))
-        || !first_commit_lines
-            .iter()
-            .any(|line| line.contains("this branch has one commit"))
+        || !first_commit_lines.iter().any(|line| {
+            line.contains("this branch has one commit")
+                && line.contains(&format!("run `{default} --base HEAD~1`"))
+        })
     {
         return Err(format!("unexpected recommendation: {first_commit_lines:?}"));
+    }
+    Ok(())
+}
+
+/// The stored step never reaches the JSON document.
+#[test]
+fn no_default_base_step_is_not_serialized() -> Result<(), String> {
+    let mut report = DoctorReport::new(".");
+    let without = report.render_json()?;
+    report.no_default_base = Some(crate::analysis::NoDefaultBaseStep::LastCommit);
+    let with = report.render_json()?;
+    if with != without {
+        return Err(format!("JSON changed: {with}"));
     }
     Ok(())
 }
@@ -3928,9 +3948,16 @@ fn no_default_base_recommendation_names_explicit_base_bound_to_root() -> Result<
 /// printed and the line points at the check above.
 #[test]
 fn no_default_base_without_an_established_base_names_no_command() -> Result<(), String> {
-    let root = doctor_scope_root("no-default-base-unknown", &[])?.join("absent");
-    let command = DoctorFirstCommand::NoDefaultBase.command_line_for_root(&root);
-    let lines = DoctorFirstCommand::NoDefaultBase.recommendation_lines_for(&root);
+    let fixture = doctor_scope_root("no-default-base-unknown", &[])?;
+    let root = fixture.join("absent");
+    let mut report = DoctorReport::new(&root.display().to_string());
+    report.no_default_base = Some(crate::analysis::no_default_base_step(
+        &root,
+        Some(FIXTURE_GIT_DEADLINE),
+    ));
+    let command = DoctorFirstCommand::NoDefaultBase.command_line_for_report(&report, &root);
+    let lines = DoctorFirstCommand::NoDefaultBase.recommendation_lines_for_report(&report, &root);
+    let _ = std::fs::remove_dir_all(&fixture);
     let command = command?;
     if !command.is_empty() {
         return Err(format!("no base is established: {command:?}"));

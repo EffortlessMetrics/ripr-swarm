@@ -1931,10 +1931,11 @@ fn base_branches(root: &Path, git_timeout: Option<Duration>) -> BaseBranches {
 
 /// What can be run next when no default base resolves (#17363 item 10), so
 /// a recommendation never carries a placeholder base.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum NoDefaultBaseStep {
-    /// Another branch shares history with `HEAD` and lacks some of it.
-    OtherBranch(String),
+    /// Another branch shares history with `HEAD` and lacks `commits` of it:
+    /// the current branch's upstream, else the closest such branch.
+    OtherBranch { name: String, commits: u64 },
     /// No such branch; `HEAD` has a parent commit.
     LastCommit,
     /// `HEAD` is the first commit: only uncommitted edits can be compared.
@@ -1945,6 +1946,44 @@ pub(crate) enum NoDefaultBaseStep {
     ConfiguredBase,
     /// Git did not answer, so no command is established.
     Unknown,
+}
+
+/// The branch to compare `HEAD` with, and how many commits of `HEAD` it
+/// lacks. A branch lacking none contains `HEAD`, so `name...HEAD` is empty and
+/// it is no first command even though `ripr check` accepts it.
+///
+/// The current branch's upstream wins when it qualifies. Otherwise the
+/// candidate lacking the fewest commits wins, ties kept in candidate order:
+/// a long-merged leftover branch loses to any closer one. When the closest
+/// branch is several commits back it is still the answer, since comparing with
+/// a branch is what `ripr check` does with a default base; doctor says how
+/// many commits that covers.
+fn base_branch_for_head(root: &Path, git_timeout: Option<Duration>) -> Option<(String, u64)> {
+    let git_line = |args: &[&str]| -> Option<String> {
+        let output = crate::git::run_git_output_with_deadline(root, args, git_timeout).ok()?;
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+    };
+    let commits_lacking = |name: &str| -> Option<u64> {
+        git_line(&["rev-list", "--count", &format!("{name}..HEAD")])?
+            .parse()
+            .ok()
+            .filter(|commits| *commits > 0)
+    };
+    // Exits non-zero with no upstream or a detached `HEAD`.
+    if let Some(upstream) = git_line(&["rev-parse", "--abbrev-ref", "@{upstream}"])
+        && git_line(&["merge-base", &upstream, "HEAD"]).is_some()
+        && let Some(commits) = commits_lacking(&upstream)
+    {
+        return Some((upstream, commits));
+    }
+    base_branches(root, git_timeout)
+        .related
+        .into_iter()
+        .filter_map(|name| commits_lacking(&name).map(|commits| (name, commits)))
+        .min_by_key(|(_, commits)| *commits)
 }
 
 /// Classify the next step from the same facts `ripr check`'s refusal reports.
@@ -1964,22 +2003,8 @@ pub(crate) fn no_default_base_step(
     if is_shallow_repository(root, git_timeout) {
         return NoDefaultBaseStep::ShallowClone;
     }
-    // A branch that already contains `HEAD` gives an empty `name...HEAD`
-    // range, so it is no first command even though `ripr check` accepts it.
-    let contains_head = |name: &str| {
-        crate::git::run_git_output_with_deadline(
-            root,
-            &["merge-base", "--is-ancestor", "HEAD", name],
-            git_timeout,
-        )
-        .map_or(true, |output| output.status.code() != Some(1))
-    };
-    if let Some(name) = base_branches(root, git_timeout)
-        .related
-        .into_iter()
-        .find(|name| !contains_head(name))
-    {
-        return NoDefaultBaseStep::OtherBranch(name);
+    if let Some((name, commits)) = base_branch_for_head(root, git_timeout) {
+        return NoDefaultBaseStep::OtherBranch { name, commits };
     }
     // `--verify --quiet` exits 1 for a parent that does not exist; only that
     // answer establishes a first commit.

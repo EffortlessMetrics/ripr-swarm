@@ -278,6 +278,15 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
         false,
         probe_runtime,
     );
+    // Probed once, so every line of the screen reads the same answer.
+    if output::doctor::DoctorFirstCommand::resolve_for_report(&report, || false)
+        == output::doctor::DoctorFirstCommand::NoDefaultBase
+    {
+        report.no_default_base = Some(analysis::no_default_base_step(
+            &root,
+            Some(output::doctor::DOCTOR_TOOL_TIMEOUT),
+        ));
+    }
     check_doctor_cancelled()?;
     for name in ["root_directory", "cargo_toml", "git_repository"] {
         if check_named(&report, name).is_none() {
@@ -1251,7 +1260,7 @@ Point RIPR_CACHE_DIR at a writable directory.",
             // still fits 80x24 (#8168).
             if passed && packet.is_file() {
                 lines.extend(doctor_packet_status_lines(root));
-            } else if let Err(error) = first.command_line_for_root(root) {
+            } else if let Err(error) = first.command_line_for_report(report, root) {
                 lines.push(format!(
                     "- Safe next action: {error}; restore access or select a lossless root alias, then rerun doctor."
                 ));
@@ -1261,7 +1270,7 @@ Point RIPR_CACHE_DIR at a writable directory.",
             {
                 lines.push(line.to_string());
             }
-            lines.extend(first.recommendation_lines_for(root));
+            lines.extend(first.recommendation_lines_for_report(report, root));
             if matches!(first, output::doctor::DoctorFirstCommand::Worktree) {
                 lines.push(
                     "- Scope note: `--worktree` analyzes staged and unstaged tracked edits; untracked files remain out of scope until staged or supplied through `--diff`."
@@ -1474,7 +1483,7 @@ fn doctor_start_here_lines(
     let first = output::doctor::DoctorFirstCommand::resolve_for_report(report, || {
         analysis::working_tree_has_tracked_changes(root)
     });
-    let recommendation = first.command_line_for_root(root);
+    let recommendation = first.command_line_for_report(report, root);
     // The safe next action follows the packet's freshness, because `first-pr`
     // composes the packet out of artifacts `ripr check` produces -- it runs no
     // analysis of its own (the boundary `help --all` states). Recommending it
@@ -1561,7 +1570,7 @@ fn doctor_start_here_lines(
     // Git will not read (#4531) cannot run the diff-scoped first command, and
     // probing its working tree only prints a raw git failure for a problem the
     // checks above already name.
-    lines.extend(first.recommendation_lines_for(root));
+    lines.extend(first.recommendation_lines_for_report(report, root));
     match first {
         output::doctor::DoctorFirstCommand::Worktree => {
             lines.push(

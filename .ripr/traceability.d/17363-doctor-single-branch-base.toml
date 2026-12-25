@@ -8,4 +8,9 @@ tests = [
   "crates/ripr/tests/doctor_single_branch_base.rs::a_branch_with_work_of_its_own_names_the_other_branch",
   "crates/ripr/tests/doctor_single_branch_base.rs::a_branch_that_contains_head_is_not_recommended",
   "crates/ripr/tests/doctor_single_branch_base.rs::a_shallow_clone_names_the_fetch_instead_of_a_command",
+  "crates/ripr/tests/doctor_single_branch_base.rs::the_closest_branch_beats_a_merged_leftover",
+  "crates/ripr/tests/doctor_single_branch_base.rs::the_upstream_branch_is_preferred",
+  "crates/ripr/tests/doctor_single_branch_base.rs::another_root_is_bound_into_both_commands",
+  "crates/ripr/tests/doctor_single_branch_base.rs::an_unresolvable_configured_base_names_the_repair",
+  "crates/ripr/src/output/doctor/tests.rs::no_default_base_step_is_not_serialized",
 ]

@@ -153,7 +153,10 @@ fn a_branch_with_work_of_its_own_names_the_other_branch() -> Result<(), String> 
     let root = repository("feature-branch", "trunk")?;
     git(&root, &["checkout", "-qb", "feature"])?;
     second_commit(&root)?;
-    let (_, check) = recommended_runs(&root, "ripr check --base trunk")?;
+    let (doctor, check) = recommended_runs(&root, "ripr check --base trunk")?;
+    if !doctor.contains("`trunk` lacks 1 commit of HEAD") {
+        return Err(format!("the chosen branch is not named: {doctor}"));
+    }
     if !check.contains("1 changed file(s)") {
         return Err(format!("the branch's change was not read: {check}"));
     }
@@ -169,6 +172,106 @@ fn a_branch_that_contains_head_is_not_recommended() -> Result<(), String> {
     let (_, check) = recommended_runs(&root, "ripr check --base HEAD~1")?;
     if !check.contains("1 changed file(s)") {
         return Err(format!("the last commit was not read: {check}"));
+    }
+    cleanup(&root)
+}
+
+fn empty_commit(root: &Path) -> Result<(), String> {
+    git(root, &["commit", "-qm", "more", "--allow-empty"])
+}
+
+/// A merged leftover branch loses to a closer one. Alone, it is still the
+/// recommendation, and the note says how many commits that covers.
+#[test]
+fn the_closest_branch_beats_a_merged_leftover() -> Result<(), String> {
+    let root = repository("leftover", "trunk")?;
+    git(&root, &["branch", "aaa"])?;
+    second_commit(&root)?;
+    empty_commit(&root)?;
+    let (doctor, _) = recommended_runs(&root, "ripr check --base aaa")?;
+    if !doctor.contains("`aaa` lacks 2 commits of HEAD") {
+        return Err(format!("the covered commits are not stated: {doctor}"));
+    }
+    git(&root, &["branch", "zzz", "HEAD~1"])?;
+    let (doctor, _) = recommended_runs(&root, "ripr check --base zzz")?;
+    if !doctor.contains("`zzz` lacks 1 commit of HEAD") {
+        return Err(format!("the closest branch is not named: {doctor}"));
+    }
+    cleanup(&root)
+}
+
+/// The current branch's upstream is preferred, even over a closer branch.
+#[test]
+fn the_upstream_branch_is_preferred() -> Result<(), String> {
+    let root = repository("upstream", "trunk")?;
+    git(&root, &["remote", "add", "origin", "../nowhere"])?;
+    git(&root, &["update-ref", "refs/remotes/origin/trunk", "HEAD"])?;
+    git(&root, &["branch", "-q", "--set-upstream-to=origin/trunk"])?;
+    second_commit(&root)?;
+    git(&root, &["branch", "aaa"])?;
+    empty_commit(&root)?;
+    let (doctor, _) = recommended_runs(&root, "ripr check --base origin/trunk")?;
+    if !doctor.contains("`origin/trunk` lacks 2 commits of HEAD") {
+        return Err(format!("the upstream is not named: {doctor}"));
+    }
+    cleanup(&root)
+}
+
+/// Both commands on the screen name the diagnosed root when run from outside.
+#[test]
+fn another_root_is_bound_into_both_commands() -> Result<(), String> {
+    let root = repository("other-root", "trunk")?;
+    let outside = fresh_dir("other-root-cwd")?;
+    let target = root.display().to_string();
+    for args in [
+        &["doctor", "--root", &target][..],
+        &["doctor", "-v", "--root", &target],
+    ] {
+        let (code, doctor, stderr) = ripr(&outside, args)?;
+        if code != Some(0) {
+            return Err(format!("{args:?} exited {code:?}: {doctor}{stderr}"));
+        }
+        let command = doctor
+            .lines()
+            .find_map(|line| line.strip_prefix(FIRST_COMMAND))
+            .ok_or_else(|| format!("{args:?} recommended nothing: {doctor}"))?;
+        let bound = command
+            .strip_suffix(" --base HEAD --worktree")
+            .filter(|bound| bound.starts_with("ripr check --root "))
+            .ok_or_else(|| format!("{args:?} did not bind the root: {command:?}"))?;
+        if !doctor.contains(&format!("run `{bound} --base HEAD~1`")) {
+            return Err(format!("{args:?} follow-up is not bound: {doctor}"));
+        }
+    }
+    cleanup(&outside)?;
+    cleanup(&root)
+}
+
+/// An unresolvable `analysis.base_ref` is repaired, never worked around with
+/// an invented command.
+#[test]
+fn an_unresolvable_configured_base_names_the_repair() -> Result<(), String> {
+    let root = repository("configured-base", "trunk")?;
+    write(&root, "ripr.toml", "[analysis]\nbase_ref = \"absent\"\n")?;
+    second_commit(&root)?;
+    for args in [&["doctor"][..], &["doctor", "-v"]] {
+        let (code, doctor, stderr) = ripr(&root, args)?;
+        if code != Some(0) {
+            return Err(format!("{args:?} exited {code:?}: {doctor}{stderr}"));
+        }
+        let line = doctor
+            .lines()
+            .find_map(|line| line.strip_prefix(FIRST_COMMAND))
+            .ok_or_else(|| format!("{args:?} recommended nothing: {doctor}"))?;
+        if !line.starts_with("correct `analysis.base_ref` in ripr.toml")
+            || line.contains("ripr check")
+            || doctor.contains("Base note")
+        {
+            return Err(format!("{args:?} unexpected recommendation: {doctor}"));
+        }
+        if args.contains(&"-v") && !doctor.contains("repair the comparison base first") {
+            return Err(format!("{args:?} next action is not the repair: {doctor}"));
+        }
     }
     cleanup(&root)
 }
