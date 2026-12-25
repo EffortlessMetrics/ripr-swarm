@@ -52,7 +52,7 @@ Runs when the operator selects an additional evidence family:
 
 ```text
 coverage label
-  + cargo llvm-cov --workspace --all-features
+  + cargo llvm-cov nextest --workspace --all-features --profile ci
 
 full-ci label
   + coverage

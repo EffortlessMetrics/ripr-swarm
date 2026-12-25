@@ -1814,7 +1814,7 @@ RIPR_TEST_BINARY="$PWD/target/llvm-cov-target/debug/ripr" CARGO_PROFILE_TEST_STR
 
 The workflow prepares the diagnostic adapter and locked fixtures before these
 steps. The ordinary build serves fixtures that request `target/debug/ripr`.
-The adapter runs `cargo llvm-cov --workspace --all-features --lcov --output-path lcov.info`.
+The adapter runs `cargo llvm-cov nextest --workspace --all-features --profile ci --lcov --output-path lcov.info`.
 The four analyzer-spawning xtask harnesses select its instrumented normal
 binary through `RIPR_TEST_BINARY`.
 

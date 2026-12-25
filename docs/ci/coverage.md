@@ -107,8 +107,8 @@ upload because repository secrets are unavailable.
 ### Storage observations during coverage
 
 The Linux workflow invokes the prebuilt repo-policy run-coverage adapter. It
-runs exactly cargo llvm-cov --workspace --all-features --lcov --output-path
-lcov.info with inherited stdin, stdout, stderr and environment. The native
+runs exactly cargo llvm-cov nextest --workspace --all-features --profile ci
+--lcov --output-path lcov.info with inherited stdin, stdout, stderr and environment. The native
 exit code is preserved; a signal is recorded and returned as shell status
 128 plus that signal. Observation errors and sampling limits do not stop
 Cargo. The existing 45-minute workflow timeout remains the execution limit.
