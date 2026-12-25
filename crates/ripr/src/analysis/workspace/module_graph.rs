@@ -658,7 +658,7 @@ fn symlink_is_inert_for_rust_targets(
 /// Whether `path` is named like a package manifest or a Rust source. ASCII
 /// case is ignored, because a case-insensitive file system opens
 /// `cargo.toml` as `Cargo.toml`.
-fn names_manifest_or_rust_source(path: &Path) -> bool {
+pub(crate) fn names_manifest_or_rust_source(path: &Path) -> bool {
     path.file_name()
         .is_none_or(|name| name.eq_ignore_ascii_case("Cargo.toml"))
         || path

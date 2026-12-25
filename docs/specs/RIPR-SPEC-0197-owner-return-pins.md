@@ -4475,7 +4475,9 @@ hand-written function with the same tails does.
   link nor the target is named `Cargo.toml` or `*.rs`, ASCII case ignored
   (#20685: rust-url's `url/LICENSE-MIT -> ../LICENSE-MIT`). The names matter
   because a file link's own name decides what Cargo reads through it
-  (`sub/Cargo.toml -> ../tmpl/sub.toml` is a manifest). A declared `[lib] path` whose `..` steps
+  (`sub/Cargo.toml -> ../tmpl/sub.toml` is a manifest). The same kind of file
+  link does not stop the reading of a workspace member outside the index,
+  which decides whether that member may compile an indexed file. A declared `[lib] path` whose `..` steps
   back out of a symlink leaves the library-root inventory incomplete, since
   its lexical spelling would name another file than the one Cargo opens. A composition (`#[path]`, `include!`)
   of a withheld binary from any admitted file, nested packages included,
