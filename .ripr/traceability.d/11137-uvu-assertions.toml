@@ -3,7 +3,11 @@ id = "RIPR-SPEC-0243"
 tests = [
   "crates/ripr/src/analysis/language/typescript/assertion_library_tests.rs::direct_uvu_tests_distinguish_identity_deep_equality_and_truthiness",
   "crates/ripr/src/analysis/language/typescript/assertion_library_tests.rs::uvu_assertions_need_real_bindings_and_a_run_after_the_test",
+  "crates/ripr/src/analysis/language/typescript/assertion_library_tests.rs::a_uvu_suite_registers_like_the_test_import",
+  "crates/ripr/src/analysis/language/typescript/assertion_library_tests.rs::a_uvu_suite_needs_its_own_run_after_the_test",
+  "crates/ripr/tests/typescript_uvu_suites.rs::a_test_in_a_uvu_suite_reaches_the_owner",
+  "crates/ripr/tests/typescript_uvu_suites.rs::a_uvu_suite_that_does_not_run_earns_no_credit",
 ]
 code = [
-  "crates/ripr/src/analysis/language/typescript/oracle.rs::runs_uvu_tests",
+  "crates/ripr/src/analysis/language/typescript/uvu_suites.rs::run_suites",
 ]

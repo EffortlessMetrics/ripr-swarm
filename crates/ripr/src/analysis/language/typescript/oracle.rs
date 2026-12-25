@@ -1366,7 +1366,7 @@ fn callback_is_expression_arrow(callback: &oxc_ast::ast::Argument<'_>) -> bool {
 }
 
 /// `true` for a generator (or async generator) function callback.
-fn callback_is_generator(callback: &oxc_ast::ast::Argument<'_>) -> bool {
+pub(super) fn callback_is_generator(callback: &oxc_ast::ast::Argument<'_>) -> bool {
     matches!(
         callback,
         oxc_ast::ast::Argument::FunctionExpression(function) if function.generator
@@ -2058,86 +2058,6 @@ fn deno_assert_method(export: &str) -> Option<&'static str> {
     }
 }
 
-/// Direct uvu tests are collected until `test.run()` snapshots the list.
-/// Only accept the flat file form with a final run and no other registration
-/// path. In particular, `test.only` can prevent ordinary tests from running.
-fn runs_uvu_tests(statements: &[Statement<'_>]) -> bool {
-    let [before @ .., Statement::ExpressionStatement(last)] = statements else {
-        return false;
-    };
-    let Expression::CallExpression(run) = &last.expression else {
-        return false;
-    };
-    let Expression::StaticMemberExpression(member) = &run.callee else {
-        return false;
-    };
-    if run.optional
-        || !run.arguments.is_empty()
-        || member.optional
-        || member.property.name != "run"
-        || !matches!(&member.object, Expression::Identifier(id) if id.name == "test")
-    {
-        return false;
-    }
-
-    let mut imported = false;
-    for statement in before {
-        match statement {
-            Statement::ImportDeclaration(import) => {
-                if import.source.value == "uvu"
-                    && import.import_kind != ImportOrExportKind::Type
-                    && let Some(specifiers) = &import.specifiers
-                {
-                    imported |= specifiers.iter().any(|specifier| {
-                        matches!(specifier, ImportDeclarationSpecifier::ImportSpecifier(named)
-                            if named.import_kind != ImportOrExportKind::Type
-                                && named.local.name == "test"
-                                && super::owners::module_export_name_text(&named.imported).as_deref() == Some("test"))
-                    });
-                }
-            }
-            Statement::EmptyStatement(_) => {}
-            // clsx binds the implementation with `const fn = mod.default`.
-            Statement::VariableDeclaration(decl) => {
-                if decl.kind != oxc_ast::ast::VariableDeclarationKind::Const {
-                    return false;
-                }
-                for binding in &decl.declarations {
-                    let Some(Expression::StaticMemberExpression(access)) = &binding.init else {
-                        return false;
-                    };
-                    if !matches!(binding.id, BindingPattern::BindingIdentifier(_))
-                        || !matches!(&access.object, Expression::Identifier(_))
-                    {
-                        return false;
-                    }
-                }
-            }
-            Statement::ExpressionStatement(expression) => {
-                let Expression::CallExpression(call) = &expression.expression else {
-                    return false;
-                };
-                let [Argument::StringLiteral(_), callback] = call.arguments.as_slice() else {
-                    return false;
-                };
-                if call.optional
-                    || !matches!(&call.callee, Expression::Identifier(id) if id.name == "test")
-                    || !matches!(
-                        callback,
-                        Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_)
-                    )
-                    // uvu awaits the handler result, but never iterates it.
-                    || callback_is_generator(callback)
-                {
-                    return false;
-                }
-            }
-            _ => return false,
-        }
-    }
-    imported
-}
-
 /// The chai module specifier.
 const CHAI_MODULE: &str = "chai";
 
@@ -2311,7 +2231,7 @@ impl TypeScriptAssertionBindings {
                 if import.source.value == "uvu/assert"
                     && import.import_kind != ImportOrExportKind::Type
                     && let Some(specifiers) = &import.specifiers
-                    && runs_uvu_tests(statements)
+                    && super::uvu_suites::run_suites(statements).is_some()
                 {
                     for specifier in specifiers {
                         match specifier {

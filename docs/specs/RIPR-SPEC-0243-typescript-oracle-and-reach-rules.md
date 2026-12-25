@@ -1274,6 +1274,15 @@ call keeps its plain truthiness reading, `smoke_only` / smoke.
   Plain `ok` and `not` check truthiness and falsiness and carry smoke
   strength. An explicit strict equality in `ok` follows the existing
   equality rule. Shadowed imports and unknown methods do not qualify.
+- A uvu suite registers like that `test` (#11137): `suite` is a named import
+  from `uvu`, `const Dates = suite("Date")` stands at the top level, and
+  `Dates("title", callback)` is a test when a later `Dates.run()` follows.
+  Each collector of the file needs its own run after its last registration;
+  one that lacks it withholds every suite and every `uvu/assert` credit in the
+  file. The flat file can also hold functions and constants that evaluate
+  without a call, as long as none of them, and no callback, names a collector.
+  `only`, `skip`, hooks, a suite built in a loop and any other top-level
+  statement leave the suites unread.
 - `node:assert` / chai `assert`: `strictEqual` and `deepStrictEqual` are
   `exact_value` / strong; `equal` is strong only under a strict module or
   the `strict` export; `deepEqual` is strong unless the module is legacy
