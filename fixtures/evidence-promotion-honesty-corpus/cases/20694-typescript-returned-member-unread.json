@@ -1,0 +1,28 @@
+{
+  "id": "typescript_returned_member_unread",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_returned_member_unread",
+  "vector": "exact_assertion_on_a_result_member_the_deleted_call_cannot_change",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "expected_oracle",
+      "kind": "exact_value",
+      "strength": "strong"
+    }
+  ]
+}
