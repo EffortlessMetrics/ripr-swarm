@@ -28,7 +28,17 @@ fn analysis_sources() -> Result<Vec<(PathBuf, String)>, String> {
 /// StopReason::X)` still counts; a match-arm or or-pattern use (followed by
 /// `=>` or `|`) only reads the value and is not an emission.
 fn emission_sites(source: &str, token: &str) -> usize {
-    let compact: String = source.split_whitespace().collect();
+    emission_sites_in_compact(&without_whitespace(source), token)
+}
+
+/// `source` with every whitespace character removed.
+fn without_whitespace(source: &str) -> String {
+    source.split_whitespace().collect()
+}
+
+/// [`emission_sites`] over text [`without_whitespace`] already compacted, so
+/// one compaction of a file serves every token looked for in it.
+fn emission_sites_in_compact(compact: &str, token: &str) -> usize {
     compact
         .match_indices(token)
         .filter(|(at, _)| {
@@ -108,6 +118,11 @@ fn reserved_wire_stop_reasons_have_no_production_push_sites() -> Result<(), Stri
             sources.len()
         ));
     }
+    // Compacted once per file, not once per file and reserved reason.
+    let sources: Vec<(PathBuf, String)> = sources
+        .into_iter()
+        .map(|(path, source)| (path, without_whitespace(&source)))
+        .collect();
     for entry in STOP_REASON_CONTRACT {
         if entry.role != StopReasonEmissionRole::ReservedWire {
             continue;
@@ -119,7 +134,7 @@ fn reserved_wire_stop_reasons_have_no_production_push_sites() -> Result<(), Stri
             {
                 continue;
             }
-            if emission_sites(source, token) != 0 {
+            if emission_sites_in_compact(source, token) != 0 {
                 return Err(format!(
                     "{} must stay reserved but {} builds or pushes it",
                     entry.reason.as_str(),
