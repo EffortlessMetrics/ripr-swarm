@@ -1,0 +1,10 @@
+# Registers credit for throw assertions (#21437) and changed constants (#21439) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_computed_value.rs::a_throw_assertion_that_only_one_version_meets_is_credited",
+  "crates/ripr/tests/typescript_computed_value.rs::a_throw_assertion_that_both_versions_meet_is_left_alone",
+  "crates/ripr/tests/typescript_computed_value.rs::the_finding_says_which_version_throws",
+  "crates/ripr/tests/typescript_computed_value.rs::a_test_of_the_changed_table_entry_is_credited",
+  "crates/ripr/tests/typescript_computed_value.rs::a_test_that_reads_past_the_changed_constant_is_left_alone",
+]
