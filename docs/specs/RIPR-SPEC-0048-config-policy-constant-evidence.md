@@ -227,8 +227,17 @@ evaluates the test's assertion on each result.
   a literal, with the call's arguments literals. A non-literal expected value
   (the constant itself, a value computed from it, a binding) makes it
   unevaluable.
-- An assertion that does not hold on the old initializer is stale or
-  misread; the flow is unevaluable rather than credited.
+- A test passes with an initializer when every one of its evaluated assertions
+  holds with it. A test that passes with neither initializer is stale or
+  misread; the flow is unevaluable rather than credited. That includes a test
+  with one assertion for the old value and one for the new.
+- Every assertion that calls a reader must surely run whenever its test does,
+  under the admission RIPR-SPEC-0096 and RIPR-SPEC-0197 share. One in an
+  uncalled closure, a block that may be skipped, after a `return`, in an ignored
+  or `should_panic` test, or behind a rebound macro makes the flow unevaluable,
+  and so does a test that binds the reader's name.
+- A test's direct check of the constant (`assert_eq!(LIMIT, 10)`) counts when
+  deciding which initializer the test passes with, but is not evidence itself.
 - Integer arithmetic stays inside the declared type and `i64`; an overflow,
   underflow or division by zero makes the flow unevaluable.
 - Each comparison in the assertion has a literal-only side written in the test.
@@ -245,7 +254,7 @@ Outcomes, over every related test that calls a reader:
 
 | Evaluation | Class |
 | --- | --- |
-| Some assertion holds on the old initializer and fails on the new | `exposed` (credited); the test discriminates the changed value |
+| Some test passes with exactly one of the two initializers, whether it was written for the old value or for the new one (#21255) | `exposed` (credited); the test discriminates the changed value |
 | Every related test is evaluated and every assertion holds on both | `weakly_exposed` (gap); the tests reach the reader and cannot tell the values apart |
 | A value-keeping rewrite | decided by the neighbour rule below |
 | Anything else: a test, assertion or reader that is unevaluable, no related test calls a reader | unchanged: `static_unknown` with reach `weak` |

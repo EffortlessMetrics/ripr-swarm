@@ -450,6 +450,14 @@ fn classify_with_owner(
                             )
                         },
                         assoc_type.as_deref(),
+                        &|test, oracle| {
+                            binding_return_assertion_runs(
+                                candidate_index.owner_pin_syntax(),
+                                test,
+                                oracle,
+                                index,
+                            )
+                        },
                     )
                 });
         }

@@ -468,6 +468,7 @@ fn decide(tests: &str, old: &str, new: &str) -> Result<Option<super::ConstFlow>,
         &related,
         &|name| facts.functions.iter().filter(|f| f.name == name).count(),
         None,
+        &|_, _| true,
     ))
 }
 
@@ -528,6 +529,57 @@ fn a_changed_value_is_discriminated_or_indistinguishable_by_the_pins() -> Result
     Ok(())
 }
 
+/// #21255: a test written for the new value holds with it and fails with the
+/// old one, so it tells the two apart as a test of the old value does.
+#[test]
+fn a_test_written_for_the_new_value_discriminates_it() -> Result<(), String> {
+    let new = "pub const LIMIT: u32 = 11;";
+    let updated = "#[test]\nfn pins() { assert!(within(11)); assert!(!within(12)); }";
+    let Some(super::ConstFlow::Discriminated(detail)) = decide(updated, OLD, new)? else {
+        return Err("the updated test was not credited".to_string());
+    };
+    assert!(detail.holds_on_new);
+    assert_eq!(detail.assertion, "assert!(within(11));");
+    assert_eq!(
+        (detail.old_result.as_str(), detail.new_result.as_str()),
+        ("false", "true")
+    );
+    let outdated = "#[test]\nfn pins() { assert!(!within(11)); }";
+    let Some(super::ConstFlow::Discriminated(detail)) = decide(outdated, OLD, new)? else {
+        return Err("the outdated test was not credited".to_string());
+    };
+    assert!(!detail.holds_on_new);
+    Ok(())
+}
+
+#[test]
+fn a_test_that_fails_with_both_values_decides_nothing() -> Result<(), String> {
+    let new = "pub const LIMIT: u32 = 12;";
+    for tests in [
+        // One assertion for each value.
+        "#[test]\nfn mixed() { assert!(within(11)); assert!(!within(12)); }",
+        "#[test]\nfn mixed() { assert!(!within(12)); assert!(within(11)); }",
+        // The test's own check of the constant is the outdated one.
+        "#[test]\nfn mixed() { assert_eq!(LIMIT, 10); assert!(within(11)); }",
+        // The call is the test's own closure.
+        "#[test]\nfn local() { let within = |n: u32| n <= 11; assert!(within(11)); }",
+        // Holds with neither.
+        "#[test]\nfn wrong() { assert!(within(20)); }",
+        // A test nobody could pass beside one written for the new value.
+        "#[test]\nfn pins() { assert!(within(11)); }\n#[test]\nfn wrong() { assert!(within(20)); }",
+    ] {
+        assert_eq!(decide(tests, OLD, new)?, None, "{tests}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_rewrite_is_not_credited_by_a_test_that_fails_with_its_value() -> Result<(), String> {
+    let tests = "#[test]\nfn pins() { assert!(!within(10)); assert!(within(11)); }";
+    assert_eq!(decide(tests, OLD, "pub const LIMIT: u32 = 5 + 5;")?, None);
+    Ok(())
+}
+
 const TRAIT_SOURCE: &str = "pub trait Limits {\n    const MAX: u32;\n\n    fn clamp(v: u32) -> u32 {\n        if v > Self::MAX { Self::MAX } else { v }\n    }\n}\n\npub struct Small;\npub struct Wide;\n";
 
 /// Run the associated-constant decision on a one-file crate: `imp` holds the
@@ -562,6 +614,7 @@ fn decide_assoc(
         &related,
         &|name| facts.functions.iter().filter(|f| f.name == name).count(),
         Some(&binding.self_type),
+        &|_, _| true,
     ))
 }
 
@@ -674,6 +727,7 @@ fn a_trait_with_a_default_constant_or_a_helper_condition_is_not_evaluated() -> R
                         &related,
                         &|name| facts.functions.iter().filter(|f| f.name == name).count(),
                         Some(&binding.self_type),
+                        &|_, _| true,
                     )
                 },
             ),

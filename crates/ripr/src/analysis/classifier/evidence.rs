@@ -3837,9 +3837,14 @@ impl ClassifiedProbeEvidence {
                         detail.neighbour_breaks.join("; ")
                     )
                 } else {
+                    let (holds_with, fails_with) = if detail.holds_on_new {
+                        (&detail.new_value, &detail.old_value)
+                    } else {
+                        (&detail.old_value, &detail.new_value)
+                    };
                     format!(
                         "{} holds with {} = {} and fails with {}",
-                        call, detail.constant, detail.old_value, detail.new_value
+                        call, detail.constant, holds_with, fails_with
                     )
                 },
             );

@@ -958,3 +958,51 @@ fn test_that_keeps_the_readers_own_output_as_expected_keeps_the_declaration() ->
     )?;
     assert_declaration_kept("reader output as expected", &repo)
 }
+
+const SCALE_OLD: &str =
+    "pub const FACTOR: u32 = 3;\n\npub fn scale(n: u32) -> u32 {\n    n * FACTOR\n}\n";
+const SCALE_NEW: &str =
+    "pub const FACTOR: u32 = 5;\n\npub fn scale(n: u32) -> u32 {\n    n * FACTOR\n}\n";
+
+/// The `ripr check` summary counts for `FACTOR` 3 to 5 under a test `body`.
+fn scale_check(body: &str) -> Result<String, String> {
+    let test = format!("use fx::scale;\n\n#[test]\nfn scales() {{\n    {body}\n}}\n");
+    let repo = Repo::create(SCALE_OLD, SCALE_NEW, &test)?;
+    Ok(text(&repo.ripr(&[
+        "check",
+        "--base",
+        "main",
+        "--format",
+        "human-full",
+    ])?))
+}
+
+/// #21255: the test written for the new value is the correct one, and it
+/// clears the constant.
+#[test]
+fn a_test_of_the_new_value_clears_the_constant() -> Result<(), String> {
+    let check = scale_check("assert_eq!(scale(2), 10);")?;
+    assert!(check.contains("1 exposed"), "{check}");
+    assert!(
+        check.contains("`assert_eq!(scale(2), 10);` holds with FACTOR = 5 and fails with 3"),
+        "{check}"
+    );
+    Ok(())
+}
+
+/// The same assertion where the test's result does not depend on it.
+#[test]
+fn a_test_with_one_result_for_both_values_does_not_clear_the_constant() -> Result<(), String> {
+    for body in [
+        "if scale(0) == 1 { assert_eq!(scale(2), 10); }",
+        "let _later = || { assert_eq!(scale(2), 10); };",
+        "let scale = |n: u32| n * 5;\n    assert_eq!(scale(2), 10);",
+        "assert!(false);\n    assert_eq!(scale(2), 10);",
+        "assert_eq!(scale(0), 0);",
+    ] {
+        let check = scale_check(body)?;
+        assert!(check.contains("0 exposed"), "{body}\n{check}");
+        assert!(check.contains("1 changed behavior(s)"), "{body}\n{check}");
+    }
+    Ok(())
+}
