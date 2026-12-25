@@ -157,3 +157,71 @@ fn decorators_and_unreadable_files_keep_every_finding() {
     assert!(inert_new_lines(Path::new("a.ts"), source, lines.clone(), true).is_empty());
     assert!(inert_new_lines(Path::new("a.ts"), "function (", lines, false).is_empty());
 }
+
+/// #21378 review: the opening line is the only sign that old code moved.
+#[test]
+fn an_opening_line_around_old_code_keeps_its_finding() {
+    let moved = r#"export function run(a) {
+  if (a) {
+    one();
++  } else {
++    // otherwise
+    two();
++  }
+}
+"#;
+    assert_eq!(inert("a.ts", moved), ["// otherwise", "}"]);
+    for gap in ["", ";", "type Seen = string;", "/* later */"] {
+        let moved = format!(
+            "export function run(a) {{\n  if (a) {{\n    one();\n+  }} else {{\n+    {gap}\n    two();\n+  }}\n}}\n"
+        );
+        assert!(
+            !inert("a.ts", &moved).contains(&"} else {".to_string()),
+            "{moved}"
+        );
+    }
+    for opening in ["return (", "const total =", "if ("] {
+        let close = if opening == "if (" { ") {}" } else { "" };
+        let end = if opening == "return (" { ");" } else { ";" };
+        let end = if close.is_empty() { end } else { close };
+        let moved = format!(
+            "export function run(a) {{\n+  {opening}\n+    // why\n    a + 1\n+  {end}\n}}\n"
+        );
+        assert!(
+            !inert("a.ts", &moved).contains(&opening.to_string()),
+            "{moved}"
+        );
+    }
+    let callback = r#"export function run(a) {
++  wrap(
++    () => {
+      a();
++    },
++  );
+}
+"#;
+    assert_eq!(inert("a.ts", callback), ["},", ");"]);
+}
+
+#[test]
+fn an_opening_line_before_new_code_past_a_comment_is_inert() {
+    let marked = r#"export function run(a) {
+  if (a) {
+    one();
++  } else {
++    // otherwise
++
++    two();
++  }
+}
+"#;
+    assert_eq!(inert("a.ts", marked), ["} else {", "// otherwise", "", "}"]);
+}
+
+#[test]
+fn an_empty_value_is_not_an_opening_line() {
+    for value in ["() => [],", "() => ({}),", "() => {},", "[],", "{},"] {
+        let marked = format!("export const value = make(\n  first,\n+  {value}\n+  second,\n);\n");
+        assert_eq!(inert("a.ts", &marked), Vec::<String>::new(), "{value}");
+    }
+}

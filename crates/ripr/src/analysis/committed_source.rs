@@ -984,11 +984,8 @@ fn is_cargo_build_output(root: &Path, path: &str) -> bool {
 /// tests rebuild `playwright/.cache/` on every run, and `.next/`, `.nuxt/`,
 /// `.svelte-kit/`, `.turbo/`, `.parcel-cache/`, `.vite/` and `.angular/`
 /// hold framework bundles, so advising `git add -f` on them is wrong too.
-/// Coverage reports (#20706) hold the scripts of an HTML page:
-/// `coverage/lcov-report/` (Jest, nyc), `htmlcov/` (coverage.py), and the
-/// three Istanbul scripts written straight into `coverage/` by Vitest.
 fn is_vendored_dependency_path(path: &str) -> bool {
-    const ANYWHERE: [&str; 16] = [
+    const ANYWHERE: [&str; 14] = [
         "node_modules",
         ".venv",
         "venv",
@@ -1003,15 +1000,7 @@ fn is_vendored_dependency_path(path: &str) -> bool {
         ".parcel-cache",
         ".vite",
         ".angular",
-        "lcov-report",
-        "htmlcov",
     ];
-    const ISTANBUL_SCRIPTS: [&str; 3] = ["block-navigation.js", "prettify.js", "sorter.js"];
-    if path.rsplit_once('/').is_some_and(|(directory, file)| {
-        ISTANBUL_SCRIPTS.contains(&file) && directory.split('/').any(|part| part == "coverage")
-    }) {
-        return true;
-    }
     let mut components = path.split('/').filter(|part| !part.is_empty());
     if let Some(first) = components.clone().next()
         && (first == "dist" || first == "build")

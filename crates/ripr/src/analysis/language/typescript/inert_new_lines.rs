@@ -47,6 +47,8 @@ pub(crate) fn inert_new_lines(
             spans: Vec::new(),
         };
         reader.visit_program(&parsed.program);
+        let comments = parsed.program.comments.iter();
+        reader.spans.extend(comments.map(|comment| comment.span));
         reader.inert_lines(source)
     })
     .unwrap_or_default()
@@ -113,21 +115,36 @@ impl InertSpans<'_> {
             }
         }
         let text = String::from_utf8_lossy(&text);
-        text.lines()
+        let lines: Vec<&str> = text.lines().collect();
+        // An opening line stands for the code it opens. When that code is
+        // old, the new line moved it under a condition or into a call, and no
+        // other added line reports the change.
+        let opens_new_code = |index: usize| {
+            lines
+                .iter()
+                .enumerate()
+                .skip(index + 1)
+                .find(|(_, rest)| !is_brackets(rest))
+                .is_some_and(|(next, _)| self.new_lines.contains(&(next + 1)))
+        };
+        lines
+            .iter()
             .enumerate()
-            .map(|(index, rest)| (index + 1, rest))
-            .filter(|(line, _)| self.new_lines.contains(line))
-            .filter(|(line, rest)| {
-                is_brackets(rest) || (opens_next_line(rest) && self.new_lines.contains(&(line + 1)))
+            .filter(|(index, _)| self.new_lines.contains(&(index + 1)))
+            .filter(|(index, rest)| {
+                is_brackets(rest) || (opens_next_line(rest) && opens_new_code(*index))
             })
-            .map(|(line, _)| line)
+            .map(|(index, _)| index + 1)
             .collect()
     }
 }
 
+/// Whether what is left of a line is only punctuation. An empty pair such as
+/// `[]` is a value.
 fn is_brackets(text: &str) -> bool {
-    text.chars()
-        .all(|ch| ch.is_whitespace() || "{}()[];,".contains(ch))
+    let kept: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
+    kept.chars().all(|ch| "{}()[];,".contains(ch))
+        && !["{}", "[]"].iter().any(|pair| kept.contains(pair))
 }
 
 /// Whether what is left of a line only opens a construct whose content sits on
@@ -150,7 +167,14 @@ fn opens_next_line(text: &str) -> bool {
             .chars()
             .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '$'));
     }
-    text.contains("=>") && is_brackets(&text.replace("=>", ""))
+    // The body of an arrow must start here and hold nothing yet: `() => [],`
+    // is a whole value.
+    text.rsplit_once("=>").is_some_and(|(before, body)| {
+        is_brackets(before)
+            && body
+                .chars()
+                .all(|ch| ch.is_whitespace() || "{([".contains(ch))
+    })
 }
 
 impl<'a> Visit<'a> for InertSpans<'_> {

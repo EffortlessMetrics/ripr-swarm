@@ -542,8 +542,10 @@ holds is one of these (#21212):
   these findings, because decorator metadata can emit types;
 - static JSX (tags, text and literal attributes) below the first line of an
   element whose first line is also new;
-- the opening of a statement whose content starts on the next line, when that
-  line is new too: `return (`, `const total =`, `} else {`, `=> {`.
+- the opening of a statement whose content starts on a later line, when the
+  next line that still holds code is new too: `return (`, `const total =`,
+  `} else {`, `=> {`. When that code is old, the new line moved it, and keeps
+  its finding. An empty value (`[]`, `{}`, `() => []`) is not an opening.
 
 The first line of a new element, every line with an expression or a spread
 attribute, and every added parameter keep their finding. A file that does not
