@@ -5904,6 +5904,60 @@ call in a row is admitted only when its same-scope helper takes no arguments
 and has a literal tail with no statements. An earlier macro that may rebind
 an immutable input leaves that input unread.
 
+#### Through std methods and `format!` (#20337)
+
+The integer fold reads no slice, text or `Option`, so a changed literal in a
+std method argument kept `yes` whatever the input: `take(2)` raised to
+`take(3)` under `assert_eq!(f(&[1]), vec![1])`, `replace('x', "")` changed to
+`replace('y', "")` under `f("a")`, `{n:>3}` widened to `{n:>4}` under
+`f(12345)`. When no reading above answers, the owner's body is run on the
+values the test spells, once per version. The stage reads `weak`, with the
+equal-value summary, when all of the following hold:
+
+1. The owner is a free or associated function without a receiver, not `async`
+   and without type parameters. Its parameters are integers up to 64 bits,
+   `bool`, `char`, `str`, `String`, and slices, arrays, `Vec` or `Option` of
+   those, by value or by shared reference. An array type keeps its length,
+   which must be a literal. The return type decides what a bare `collect()`
+   builds. A target other than `Vec` or `String` is compared by its items.
+2. Its body is plain immutable `let` statements and a tail made of literals,
+   comparisons, `Some`/`Ok`/`Err`, `String::from`, `vec!`, `format!`,
+   one-parameter closures and a listed set of integer, `char`, text, slice,
+   iterator and `Option` methods
+   (`test_grip_evidence/value_contradiction/evaluated_std_call/methods.rs`),
+   each only on a receiver std gives it to: `skip` on an iterator is read,
+   `skip` on a slice is some trait's own and is not.
+   At least one version calls a method or a macro: a change to a plain
+   comparison or constant is left to the readings above.
+   `format!` reads literal fill, alignment, sign, zero flag, width and
+   precision, and the `x`, `X`, `o` and `b` types; not `{:?}`, `#` or a `$`
+   width.
+3. Every mention of the owner in the code of every related test that names it
+   is a call whose arguments are literals, `vec!` or array expressions,
+   listed conversions, or names one immutable `let` binds to such a value.
+   An attribute on any part of an argument or of the owner's body stops the
+   reading, since `#[cfg]` can take that part out.
+4. Both versions return the same value at each of those calls.
+5. A sample input, built from the parameter types and from the lengths,
+   characters and texts both versions spell, makes them return different
+   values. An equivalent rewrite (`{:4}` to `{:>4}` for an integer) has none
+   and keeps its reading. For a `collect` whose target is not read, the values
+   must differ in a set or a map of the items too.
+6. Neither the owner's file nor a file of those tests redefines a name the
+   reading takes from std, uses `#[macro_use]`, or declares a trait with a
+   method the owner's or the test's body calls.
+
+A value that may panic or overflow, at any step of a `sum` or `product` too, a
+float, a pointer-sized integer outside
+the range a 32-bit target holds, and any other method or expression leave the
+finding as it was. A trait from another file that gives a type a method std
+already gives it is not looked for. Conditions 2 and 5 of the reading above
+apply unchanged. Like the rest of this section, this only downgrades.
+
+Proof: `crates/ripr/tests/std_call_change_20337.rs`, the unit rows in
+`value_contradiction/evaluated_std_call/tests.rs`, and the
+`invisible_change_iterator_take` and `invisible_change_format_width` fixtures.
+
 #### Through one forwarding wrapper (#15034)
 
 Condition 2 declines whenever another function holds the owner, because that

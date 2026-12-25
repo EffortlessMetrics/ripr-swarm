@@ -3597,12 +3597,14 @@ mod call_wrapper_peel;
 mod const_argument;
 mod constructor_receiver;
 mod enum_cast_receiver;
+mod evaluated_std_call;
 mod file_shadow;
 #[cfg(test)]
 mod file_shadow_tests;
 mod helper_call;
 pub(in crate::analysis) use constructor_receiver::ReceiverConstructors;
 pub(in crate::analysis) use enum_cast_receiver::ReceiverDiscriminants;
+pub(in crate::analysis) use evaluated_std_call::std_call_change_is_invisible;
 pub(in crate::analysis) use helper_call::FoldHelpers;
 mod let_bound_argument;
 mod literal_range_input;
