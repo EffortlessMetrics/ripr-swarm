@@ -390,7 +390,7 @@ fn plain_message(payload: &ast::Expr) -> Option<String> {
                 .arg_list()
                 .is_some_and(|list| list.args().next().is_none())
                 && call.name_ref().is_some_and(|name| {
-                    matches!(name.text().as_ref(), "to_string" | "to_owned" | "into")
+                    matches!(name.text(), "to_string" | "to_owned" | "into")
                 }) =>
         {
             call.receiver()?
