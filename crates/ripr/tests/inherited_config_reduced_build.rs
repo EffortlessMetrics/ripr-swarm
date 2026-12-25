@@ -307,6 +307,30 @@ fn doctor_without_a_config_names_the_missing_feature_not_an_invalid_file() -> Re
     Ok(())
 }
 
+/// A Python-only root: the Rust checks are skipped, and the reason must not
+/// blame a `ripr.toml` that is not there.
+#[cfg(not(feature = "lang-python"))]
+#[test]
+fn doctor_without_a_config_skips_rust_checks_without_blaming_a_file() -> Result<(), String> {
+    let repo = Repo::new()?;
+    let member = mixed_member_without_config(&repo)?;
+    std::fs::remove_file(member.join("Cargo.toml")).map_err(|error| error.to_string())?;
+    std::fs::remove_dir_all(member.join("src")).map_err(|error| error.to_string())?;
+    let human = doctor(&member, &[])?;
+    assert!(
+        human.contains("! Config: this ripr binary was built without Cargo feature `lang-python`"),
+        "{human}"
+    );
+    assert!(
+        human.contains(
+            "Rust not detected at this root (no Cargo.toml or .rs files); detected: python"
+        ),
+        "{human}"
+    );
+    assert!(!human.contains("ripr.toml could not be read"), "{human}");
+    Ok(())
+}
+
 /// The alternate: a `ripr.toml` that does not parse is still the file's fault,
 /// in every build.
 #[test]
