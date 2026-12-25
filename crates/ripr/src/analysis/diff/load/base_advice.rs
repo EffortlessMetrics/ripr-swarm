@@ -81,8 +81,8 @@ pub(super) fn non_branch_advice(
     match kind {
         NonBranchRef::CommitId { full: true } if shallow => format!(
             "`{missing_ref}` is a commit id and this is a shallow clone: fetch the full history \
-             with `git fetch --unshallow{remote}`, or fetch that commit alone with `git \
-             fetch{remote} {missing_ref}`"
+             with `git fetch --unshallow{remote}`, and if that does not bring the commit in, \
+             fetch it by id as well with `git fetch{remote} {missing_ref}`"
         ),
         NonBranchRef::CommitId { full: true } => format!(
             "`{missing_ref}` is a commit id, which a branch fetch does not bring in: fetch it by \
@@ -90,8 +90,9 @@ pub(super) fn non_branch_advice(
         ),
         NonBranchRef::CommitId { full: false } if shallow => format!(
             "`{missing_ref}` looks like an abbreviated commit id and this is a shallow clone: \
-             fetch the full history with `git fetch --unshallow{remote}`, or fetch that commit by \
-             its full id with `git fetch{remote} <full commit id>`"
+             fetch the full history with `git fetch --unshallow{remote}`, and if that does not \
+             bring the commit in, fetch it by its full id as well with `git fetch{remote} \
+             <full commit id>`"
         ),
         NonBranchRef::CommitId { full: false } => format!(
             "`{missing_ref}` looks like an abbreviated commit id, which a branch fetch does not \
