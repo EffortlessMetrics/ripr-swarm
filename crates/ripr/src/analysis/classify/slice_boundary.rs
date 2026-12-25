@@ -116,6 +116,9 @@ fn boundary_values(
     let mut lengths = Vec::new();
     let mut witness = None;
     let mut admitted_calls = 0usize;
+    // Whether no indexed file rebinds each spelling: a workspace scan, so
+    // answered at most once per spelling.
+    let (mut new_unbound, mut macro_unbound) = (None, None);
     let mut vec_macro_argument = false;
     for (test, reason) in &context.related_tests {
         if !relation_establishes_reach(*reason, true) {
@@ -204,9 +207,16 @@ fn boundary_values(
             let length = match literal_slice_length(&cell) {
                 Some(length) => length,
                 None => {
-                    let Some(spelling) = empty_vec_argument(context, &cell) else {
+                    let Some(spelling) = empty_vec_spelling(&cell) else {
                         return Some(Err(unresolved()));
                     };
+                    let unbound = match spelling {
+                        EmptyVec::New => &mut new_unbound,
+                        EmptyVec::Macro => &mut macro_unbound,
+                    };
+                    if !*unbound.get_or_insert_with(|| no_file_rebinds(context, spelling)) {
+                        return Some(Err(unresolved()));
+                    }
                     vec_macro_argument |= matches!(spelling, EmptyVec::Macro);
                     0
                 }
@@ -396,16 +406,14 @@ pub(super) fn literal_slice_length(text: &str) -> Option<usize> {
     .then_some(elements.len())
 }
 
-/// The `&Vec::new()` or `&vec![]` spelling of `text` when no indexed file
-/// declares a name that could make it mean something else (#6501).
-fn empty_vec_argument(context: &ProbeContext<'_>, text: &str) -> Option<EmptyVec> {
-    let spelling = empty_vec_spelling(text)?;
+/// Whether no indexed file declares a name that could make `spelling` mean
+/// something other than the empty vector (#6501).
+fn no_file_rebinds(context: &ProbeContext<'_>, spelling: EmptyVec) -> bool {
     context
         .index
         .files()
         .values()
         .all(|facts| !may_rebind_empty_vec(&facts.source, spelling))
-        .then_some(spelling)
 }
 
 fn empty_vec_spelling(text: &str) -> Option<EmptyVec> {
@@ -421,10 +429,13 @@ fn empty_vec_spelling(text: &str) -> Option<EmptyVec> {
     empty_vec_reference(&binding.initializer()?)
 }
 
-/// Whether `argument` is an empty-vector spelling in the one family whose
-/// activation [`refine_slice_boundary`] decides, shadowing included: an
-/// immutable slice parameter's `.len()` against a plain integer. Pairing only
-/// reads the spelling; it mints no activation of its own.
+/// Whether `argument` is an empty-vector spelling and `expression` compares an
+/// immutable slice parameter's `.len()` with a plain integer. Shape only: no
+/// rebinding check and no argument position, and it mints no activation. On
+/// the check path [`refine_slice_boundary`] decides this family's activation,
+/// rebinding included. The repo seam path does not activate a slice `.len()`
+/// operand, so this admission alone credits nothing there; a producer that
+/// starts to must check rebinding itself.
 pub(super) fn pairs_empty_vec_argument(
     owner: &FunctionSummary,
     expression: &str,

@@ -314,6 +314,8 @@ fn a_rebound_or_built_vector_is_not_read_as_empty() -> Result<(), String> {
         ("", "&mut Vec::new()"),
         ("use other::empty as vec;\n", "&vec![]"),
         ("#[macro_use]\nmod macros;\n", "&vec![]"),
+        // Setting `vec` aside must not set the other trusted names aside.
+        ("macro_rules! format { () => {} }\n", "&vec![]"),
     ];
     for (extra, argument) in refused {
         let body = format!("        assert_eq!(average({argument}), 0);\n{other}");
