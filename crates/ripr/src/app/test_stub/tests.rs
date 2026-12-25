@@ -340,6 +340,42 @@ fn stub_route_seam_choice_names_the_changed_field_on_an_ambiguous_line() -> Resu
     std::fs::remove_dir_all(&root).map_err(|error| error.to_string())
 }
 
+/// #11978: the MCP stub route prints the finding's line, which `--at` now
+/// refuses when it holds no seam, so the route names the seam's line.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn stub_route_seam_choice_names_the_seam_line_for_an_off_line_finding() -> Result<(), String> {
+    let root = scratch_stub_crate(
+        "route-seam-line",
+        "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n",
+    )?;
+    let diff = root.join("change.patch");
+    std::fs::write(
+        &diff,
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -2 +2 @@\n-    if x > 100 { 0 } else { x }\n+    if x >= 100 { 0 } else { x }\n",
+    )
+    .map_err(|error| error.to_string())?;
+    let output = crate::app::check_workspace(crate::app::CheckInput {
+        root: root.clone(),
+        diff_file: Some(diff),
+        ..Default::default()
+    })?;
+    let finding = output
+        .findings
+        .iter()
+        .find(|finding| {
+            stub_route_location(finding, &root).is_some_and(|(_, _, kind)| kind == "predicate")
+        })
+        .ok_or("no predicate stub-routed finding")?;
+    let mut off_line = finding.clone();
+    off_line.probe.location.line = 3;
+    assert_eq!(
+        stub_route_seam_choice(&root, &off_line),
+        StubRouteSeamChoice::Line(2)
+    );
+    std::fs::remove_dir_all(&root).map_err(|error| error.to_string())
+}
+
 /// #10710: the narrowed seam is only offered when `ripr agent stub
 /// --seam-id` itself produces a stub. Here the changed field's seam is
 /// already strongly gripped by a whole-value assertion, so the classified
@@ -1679,6 +1715,8 @@ impl Size {
         substituted.at_note.is_some(),
         "predicate still discloses nearest-gap substitution"
     );
+    assert!(substituted.at_off_target);
+    assert!(!exact.at_off_target);
     if substituted.outcome.is_err() {
         return Err(format!(
             "predicate off-line still stubs: {:?}",
@@ -2110,6 +2148,7 @@ fn write_test_stub_refuses_symlinked_tests_dir() -> Result<(), String> {
         outcome: Ok(stub.clone()),
         grip_class: None,
         at_note: None,
+        at_off_target: false,
         next_repair: None,
         seam_line: 1,
         weak_oracle_guidance: None,

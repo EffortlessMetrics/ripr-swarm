@@ -82,6 +82,15 @@ fn stub_write(root: &Path, at: &str, kind: Option<&str>, json: bool) -> Result<O
         .map_err(|error| format!("spawn ripr agent stub --write: {error}"))
 }
 
+fn stub_with(root: &Path, args: &[&str]) -> Result<Output, String> {
+    ripr_command()
+        .args(["agent", "stub", "--root"])
+        .arg(root)
+        .args(args)
+        .output()
+        .map_err(|error| format!("spawn ripr agent stub: {error}"))
+}
+
 fn split_refusal_envelope<'a>(
     stdout: &str,
     stderr: &'a str,
@@ -159,7 +168,7 @@ fn non_rust_paths_refuse_before_rust_analysis_and_never_write() -> Result<(), St
                             document["refusal"]["kind"], "unsupported_language",
                             "{file}: {document}"
                         );
-                        assert_eq!(document["schema_version"], "0.4");
+                        assert_eq!(document["schema_version"], "0.5");
                         assert_eq!(document["kind"], "rust_test_stub");
                         assert_eq!(document["state"], "refused");
                         for field in ["seam_id", "owner", "grip_class", "classification"] {
@@ -411,7 +420,17 @@ const ASYNC_PREDICATE: &str =
 #[test]
 fn off_line_predicate_note_precedes_the_grip_class_warning() -> Result<(), String> {
     let scratch = Scratch::create("gripped-predicate", GRIPPED_PREDICATE)?;
-    let json = stub(&scratch.0, "src/lib.rs:3", Some("predicate"), true)?;
+    let json = stub_with(
+        &scratch.0,
+        &[
+            "--at",
+            "src/lib.rs:3",
+            "--kind",
+            "predicate",
+            "--nearest",
+            "--json",
+        ],
+    )?;
     let stdout = String::from_utf8_lossy(&json.stdout).to_string();
     let stderr = String::from_utf8_lossy(&json.stderr).to_string();
     if !json.status.success() {
@@ -454,7 +473,10 @@ fn off_line_predicate_note_precedes_the_grip_class_warning() -> Result<(), Strin
         ));
     }
 
-    let human = stub(&scratch.0, "src/lib.rs:3", Some("predicate"), false)?;
+    let human = stub_with(
+        &scratch.0,
+        &["--at", "src/lib.rs:3", "--kind", "predicate", "--nearest"],
+    )?;
     let human_out = String::from_utf8_lossy(&human.stdout).to_string();
     if !human.status.success() {
         return Err(format!(
@@ -475,7 +497,17 @@ fn off_line_predicate_note_precedes_the_grip_class_warning() -> Result<(), Strin
 #[test]
 fn off_line_at_that_refuses_keeps_the_note_first_in_json_warnings() -> Result<(), String> {
     let scratch = Scratch::create("async-predicate", ASYNC_PREDICATE)?;
-    let json = stub(&scratch.0, "src/lib.rs:3", Some("predicate"), true)?;
+    let json = stub_with(
+        &scratch.0,
+        &[
+            "--at",
+            "src/lib.rs:3",
+            "--kind",
+            "predicate",
+            "--nearest",
+            "--json",
+        ],
+    )?;
     let stdout = String::from_utf8_lossy(&json.stdout).to_string();
     let stderr = String::from_utf8_lossy(&json.stderr).to_string();
     if json.status.code() != Some(3) {
@@ -509,6 +541,87 @@ fn off_line_at_that_refuses_keeps_the_note_first_in_json_warnings() -> Result<()
     if !prose.contains("owner_async") {
         return Err(format!("human tail must still name the refusal: {prose}"));
     }
+    Ok(())
+}
+
+const OFF_LINE: &str = "pub fn clamp_to(x: i32) -> i32 {\n    if x >= 100 { 0 } else { x }\n}\n";
+
+/// #11978: `--at` on a line with no gap must not hand over, or write, a stub
+/// for another line. The refusal names both lines in typed fields, and only
+/// `--nearest` accepts the other target.
+#[test]
+fn off_line_at_is_refused_as_no_gap_at_line_unless_nearest() -> Result<(), String> {
+    let scratch = Scratch::create("no-gap-at-line", OFF_LINE)?;
+    let root = &scratch.0;
+    let base = ["--at", "src/lib.rs:3", "--kind", "predicate", "--write"];
+    let read_lib =
+        || std::fs::read_to_string(root.join("src/lib.rs")).map_err(|error| error.to_string());
+
+    let json = stub_with(root, &[&base[..], &["--json"]].concat())?;
+    assert_eq!(json.status.code(), Some(3), "{json:?}");
+    let document: serde_json::Value =
+        serde_json::from_slice(&json.stdout).map_err(|error| format!("refusal JSON: {error}"))?;
+    assert_eq!(document["state"], "refused");
+    assert_eq!(document["refusal"]["kind"], "no_gap_at_line");
+    assert!(document["seam_id"].is_null(), "{document}");
+    assert_eq!(document["at_target"]["file"], "src/lib.rs");
+    assert_eq!(document["at_target"]["requested_line"], 3);
+    assert_eq!(document["at_target"]["nearest_line"], 2);
+    assert!(document["at_target"]["nearest_seam_id"].is_string());
+
+    let human = stub_with(root, &base)?;
+    assert_eq!(human.status.code(), Some(3), "{human:?}");
+    assert!(human.stdout.is_empty(), "no stub text: {human:?}");
+    let stderr = String::from_utf8_lossy(&human.stderr);
+    for expected in [
+        "ripr: agent stub: no_gap_at_line: src/lib.rs:3 ",
+        "src/lib.rs:2 ",
+        "--nearest",
+    ] {
+        assert!(stderr.contains(expected), "missing {expected:?}: {stderr}");
+    }
+    assert_eq!(read_lib()?, OFF_LINE, "a refusal must not write");
+
+    let accepted = stub_with(root, &[&base[..], &["--nearest", "--json"]].concat())?;
+    assert_eq!(accepted.status.code(), Some(0), "{accepted:?}");
+    let document: serde_json::Value =
+        serde_json::from_slice(&accepted.stdout).map_err(|error| format!("ready JSON: {error}"))?;
+    assert_eq!(document["state"], "ready");
+    assert_eq!(document["written"], true);
+    assert_eq!(document["at_target"]["requested_line"], 3);
+    assert_eq!(document["at_target"]["nearest_line"], 2);
+    assert_ne!(read_lib()?, OFF_LINE);
+    Ok(())
+}
+
+/// The preview under `--nearest` repeats the flag in its `Write it:` command,
+/// and a multi-line condition that contains the named line is that line's own
+/// gap, not another target.
+#[test]
+fn nearest_write_command_and_a_containing_condition() -> Result<(), String> {
+    let scratch = Scratch::create("nearest-replay", OFF_LINE)?;
+    let preview = stub_with(
+        &scratch.0,
+        &["--at", "src/lib.rs:3", "--kind", "predicate", "--nearest"],
+    )?;
+    let stdout = String::from_utf8_lossy(&preview.stdout);
+    let write = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("Write it: "))
+        .ok_or_else(|| format!("no write command: {stdout}"))?;
+    assert!(write.ends_with(" --write --nearest"), "{write}");
+
+    const MULTI: &str = "pub fn both(a: u32, b: bool) -> u32 {\n    if a > 10\n        && b\n    {\n        1\n    } else {\n        2\n    }\n}\n";
+    let multi = Scratch::create("containing-condition", MULTI)?;
+    let contained = stub_with(
+        &multi.0,
+        &["--at", "src/lib.rs:3", "--kind", "predicate", "--json"],
+    )?;
+    let document: serde_json::Value = serde_json::from_slice(&contained.stdout)
+        .map_err(|error| format!("containing JSON: {error}: {contained:?}"))?;
+    assert_ne!(document["refusal"]["kind"], "no_gap_at_line", "{document}");
+    assert!(document["at_target"].is_null(), "{document}");
+    assert!(document["seam_id"].is_string(), "{document}");
     Ok(())
 }
 

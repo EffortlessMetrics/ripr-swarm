@@ -146,7 +146,7 @@ Editor & Agent:
   ripr agent brief --root PATH (--diff PATH|--base REV|--files PATHS|--seam-id ID) --json [options]   [advanced]
   ripr agent packet --root PATH (--seam-id ID | --gap-ledger PATH --gap-id ID) --json   [advanced]
   ripr agent card --root PATH --seam-id ID [--json]   [advanced]
-  ripr agent stub --root PATH (--seam-id ID | --at FILE:LINE [--kind FAMILY]) [--write] [--json]   [advanced]
+  ripr agent stub --root PATH (--seam-id ID | --at FILE:LINE [--kind FAMILY] [--nearest]) [--write] [--json]   [advanced]
   ripr agent verify --root PATH --before PATH --after PATH [--gap-id ID] --json   [advanced]
   ripr agent verify-execute --root PATH --packet PATH --result-json PATH --authorize [--cancel-after-ms MS] --json   [advanced]
   ripr agent receipt --root PATH --verify-json PATH --seam-id ID --json [options]   [advanced]

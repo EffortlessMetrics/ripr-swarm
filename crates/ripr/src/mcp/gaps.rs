@@ -677,6 +677,9 @@ impl GapItem {
             ) {
             match crate::app::test_stub::stub_route_seam_choice(root, finding) {
                 crate::app::test_stub::StubRouteSeamChoice::Location => (stub_route, None),
+                crate::app::test_stub::StubRouteSeamChoice::Line(line) => {
+                    (stub_route.map(|(file, _, kind)| (file, line, kind)), None)
+                }
                 crate::app::test_stub::StubRouteSeamChoice::SeamId(id) => (stub_route, Some(id)),
                 crate::app::test_stub::StubRouteSeamChoice::Unrunnable => (None, None),
             }

@@ -66,7 +66,7 @@ fn not_found_refusal_renders_the_typed_envelope() -> Result<(), String> {
     .map_err(|error| format!("envelope render refused: {error:?}"))?;
     let document: serde_json::Value = serde_json::from_str(&rendered)
         .map_err(|error| format!("envelope was not parseable JSON: {error}"))?;
-    assert_eq!(document["schema_version"], "0.4");
+    assert_eq!(document["schema_version"], "0.5");
     assert_eq!(document["kind"], "rust_test_stub");
     assert_eq!(document["seam_id"], "no-such-seam");
     assert_eq!(document["state"], "refused");
@@ -314,6 +314,7 @@ fn stub_at(root: &std::path::Path, at: &str, kind: &str) -> Result<(), CommandEr
         root_explicit: true,
         selector,
         write: false,
+        nearest: false,
         json: false,
     })
 }
@@ -327,6 +328,21 @@ fn stub_write_at(root: &std::path::Path, at: &str, kind: &str) -> Result<(), Com
         root_explicit: true,
         selector,
         write: true,
+        nearest: false,
+        json: false,
+    })
+}
+
+fn stub_nearest_at(root: &std::path::Path, at: &str, kind: &str) -> Result<(), CommandError> {
+    let selector = TestStubSelector::parse_at(at)
+        .and_then(|selector| selector.with_kind(kind))
+        .map_err(CommandError::Failure)?;
+    run_agent_stub(AgentStubOptions {
+        root: root.to_path_buf(),
+        root_explicit: true,
+        selector,
+        write: false,
+        nearest: true,
         json: false,
     })
 }
@@ -503,9 +519,16 @@ const ASYNC_PREDICATE: &str =
 #[test]
 fn off_line_predicate_at_on_a_gripped_gap_stays_ready() -> Result<(), String> {
     let root = scratch_crate("gripped-predicate", GRIPPED_PREDICATE)?;
-    let result = stub_at(&root, "src/lib.rs:3", "predicate");
+    let refused = stub_at(&root, "src/lib.rs:3", "predicate");
+    let result = stub_nearest_at(&root, "src/lib.rs:3", "predicate");
     let _ = std::fs::remove_dir_all(&root);
-    result.map_err(|error| format!("off-line --at must still stub the nearest predicate: {error}"))
+    let Err(CommandError::Decision(message)) = refused else {
+        return Err(format!("off-line --at must refuse, got {refused:?}"));
+    };
+    if !message.contains("no_gap_at_line") {
+        return Err(format!("refusal must be typed: {message}"));
+    }
+    result.map_err(|error| format!("--nearest must stub the nearest predicate: {error}"))
 }
 
 /// #8444 item 3: an off-line `--at` whose nearest gap then refuses is a
@@ -516,7 +539,7 @@ fn off_line_predicate_at_on_a_gripped_gap_stays_ready() -> Result<(), String> {
 #[test]
 fn off_line_at_that_ends_in_a_refusal_names_the_nearest_seam() -> Result<(), String> {
     let root = scratch_crate("async-predicate", ASYNC_PREDICATE)?;
-    let result = stub_at(&root, "src/lib.rs:3", "predicate");
+    let result = stub_nearest_at(&root, "src/lib.rs:3", "predicate");
     let _ = std::fs::remove_dir_all(&root);
     let Err(CommandError::Decision(message)) = result else {
         return Err(format!(

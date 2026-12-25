@@ -113,6 +113,11 @@ pub(crate) struct TestStubResolution {
     /// `return_value` never substitutes (#8444 item 2); this note is for
     /// other `--kind` families only.
     pub(crate) at_note: Option<String>,
+    /// Set when the substituted seam does not cover the requested `--at`
+    /// line at all, so the stub is for another target. The CLI refuses it as
+    /// `no_gap_at_line` unless `--nearest` was passed (#11978). A multi-line
+    /// seam containing the requested line is not off target.
+    pub(crate) at_off_target: bool,
     /// The repair journey this stub feeds (#8727): the documented
     /// `ripr agent repair` start for the same seam plus the repair packet's
     /// admitted edit surface, projected from the classified entry that
@@ -259,8 +264,10 @@ fn reuse_classified_at_entry(
     // (#13383). A refused shape must not become a ready stub.
     if kind.is_some() && resolution.outcome.is_ok() && entry.class.is_headline_eligible() {
         let at_note = resolution.at_note.take();
+        let at_off_target = resolution.at_off_target;
         resolution = resolution_for(root, config, &entry, resolution.source);
         resolution.at_note = at_note;
+        resolution.at_off_target = at_off_target;
     } else {
         if kind.is_some() && resolution.outcome.is_ok() {
             // An earlier write can strengthen the seam. Keep the classified
@@ -408,6 +415,7 @@ impl<'a> AtCandidate<'a> {
                     outcome,
                     grip_class: None,
                     at_note: None,
+                    at_off_target: false,
                     // A file-parse selection carries no classified entry, so
                     // the repair packet's surface cannot be established; no
                     // route is invented (#8727).
@@ -857,6 +865,9 @@ pub(crate) fn stub_selector(
 pub(crate) enum StubRouteSeamChoice {
     /// `--at FILE:LINE --kind FAMILY` picks one seam.
     Location,
+    /// The finding's line holds no seam of its own: `--at` must name this
+    /// line, the one `ripr check` prints (#11978).
+    Line(usize),
     /// `--at` would refuse as ambiguous; exactly one seam on the line produces
     /// a stub (`StubRouteDecision::SeamStub`, the route `ripr check` renders),
     /// so the command names `--seam-id ID`.
@@ -879,6 +890,11 @@ pub(crate) fn stub_route_seam_choice(root: &Path, finding: &Finding) -> StubRout
         Some(StubRouteDecision::Ambiguous { .. } | StubRouteDecision::Withheld { .. }) => {
             StubRouteSeamChoice::Unrunnable
         }
+        Some(StubRouteDecision::Stub { line, .. })
+            if stub_route_location(finding, root).is_some_and(|(_, at, _)| at != line) =>
+        {
+            StubRouteSeamChoice::Line(line)
+        }
         Some(
             StubRouteDecision::Stub { .. }
             | StubRouteDecision::Refused { .. }
@@ -888,13 +904,17 @@ pub(crate) fn stub_route_seam_choice(root: &Path, finding: &Finding) -> StubRout
             // A refused or weak-oracle fold, and a route the resolver could
             // not build (an ambiguity that names no seam ids), can also come
             // from an ambiguous line; re-ask the `--at` resolver.
-            let ambiguous = stub_route_location(finding, root).is_some_and(|(file, line, kind)| {
-                matches!(
-                    resolve_at_location(root, &config, &file, line, Some(kind), &mut index),
-                    Err(TestStubError::Ambiguous { .. })
-                )
-            });
-            if ambiguous {
+            // A stub for another target that no other line reproduces is
+            // refused by the command too (#11978).
+            let unrunnable =
+                stub_route_location(finding, root).is_some_and(|(file, line, kind)| {
+                    match resolve_at_location(root, &config, &file, line, Some(kind), &mut index) {
+                        Err(TestStubError::Ambiguous { .. }) => true,
+                        Ok(resolution) => resolution.at_off_target && resolution.outcome.is_ok(),
+                        Err(_) => false,
+                    }
+                });
+            if unrunnable {
                 StubRouteSeamChoice::Unrunnable
             } else {
                 StubRouteSeamChoice::Location
@@ -1530,6 +1550,7 @@ fn return_value_direct_at_probe_line(
         outcome,
         grip_class: None,
         at_note: None,
+        at_off_target: false,
         next_repair: None,
         seam_line: line,
         weak_oracle_guidance: None,
@@ -1713,6 +1734,7 @@ fn resolve_at(
                 "note: {file}:{line} has no stubbable gap; this stub is for the nearest one in `{}`, {file}:{seam_line}",
                 resolution.owner
             ));
+            resolution.at_off_target = !contains_named_line(&candidate);
         }
         // An exact predicate selector has enough evidence to explain why its
         // input cannot distinguish the operators. A different line's stub
@@ -1812,6 +1834,7 @@ fn resolution_for(
         outcome,
         grip_class: Some(entry.class),
         at_note: None,
+        at_off_target: false,
         next_repair,
         seam_line: entry.seam.display_line(),
         weak_oracle_guidance: super::task_first::weak_oracle_guidance(entry),

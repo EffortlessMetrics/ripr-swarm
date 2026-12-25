@@ -90,6 +90,8 @@ pub(super) struct AgentStubOptions {
     pub(super) selector: crate::app::test_stub::TestStubSelector,
     /// Apply the stub to the working tree instead of only printing it.
     pub(super) write: bool,
+    /// Accept the nearest gap when none is at the `--at` line (#11978).
+    pub(super) nearest: bool,
     pub(super) json: bool,
 }
 
@@ -1169,6 +1171,7 @@ pub(super) fn parse_agent_stub_options(args: &[String]) -> Result<AgentStubOptio
     let mut selector: Option<TestStubSelector> = None;
     let mut kind: Option<String> = None;
     let mut write = false;
+    let mut nearest = false;
     let mut json = false;
 
     let mut i = 0usize;
@@ -1214,6 +1217,7 @@ pub(super) fn parse_agent_stub_options(args: &[String]) -> Result<AgentStubOptio
                 });
             }
             "--write" => write = true,
+            "--nearest" => nearest = true,
             "--json" => json = true,
             other => return Err(unknown_argument("agent stub", other)),
         }
@@ -1230,11 +1234,15 @@ pub(super) fn parse_agent_stub_options(args: &[String]) -> Result<AgentStubOptio
         Some(kind) => selector.with_kind(&kind)?,
         None => selector,
     };
+    if nearest && !matches!(selector, TestStubSelector::At { .. }) {
+        return Err("agent stub --nearest applies to --at only".to_string());
+    }
     Ok(AgentStubOptions {
         root,
         root_explicit,
         selector,
         write,
+        nearest,
         json,
     })
 }

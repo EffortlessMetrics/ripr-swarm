@@ -701,8 +701,8 @@ Examples:
 Write a compiling Rust test stub for one gap, ready to fill and run (Rust files only).
 
 Usage: ripr agent stub [--root PATH]
-                       (--seam-id ID | --at FILE:LINE [--kind FAMILY]) [--write]
-                       [--json]
+                       (--seam-id ID | --at FILE:LINE [--kind FAMILY]) [--nearest]
+                       [--write] [--json]
 
 Options:
   --root PATH      Workspace root. Defaults to the current directory, then
@@ -710,6 +710,11 @@ Options:
                    top level; `--root .` pins this directory.
   --seam-id ID     Select one visible seam by ID.
   --at FILE:LINE   Select the gap at a `ripr check` finding location.
+  --nearest        With --at: when no stubbable gap is at FILE:LINE, stub
+                   the nearest one in the same function instead. Without it
+                   that case is refused as `no_gap_at_line` (exit `3`),
+                   naming the nearest gap, and nothing is written. The
+                   commands `ripr check` prints never need it.
   --kind FAMILY    With --at: the finding's probe family (`predicate`,
                    `return_value`, `error_path`, `match_arm`,
                    `call_deletion`, `field_construction`, `side_effect`).
@@ -728,7 +733,7 @@ Options:
                    second --write for the same seam reports the stub already
                    written instead of suffixing a `_2` duplicate.
   --json           Emit one `rust_test_stub` JSON document (schema_version
-                   `0.4`) with the placement, test name, exact text, the
+                   `0.5`) with the placement, test name, exact text, the
                    `todo!()` fill-ins, derived inputs, run command, and
                    inventory `grip_class` plus check `classification`
                    when known. A strongly_gripped seam stays `state:

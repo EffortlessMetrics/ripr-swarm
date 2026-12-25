@@ -290,7 +290,8 @@ reached the caller.
   (`unsupported_language`, exit `3`; a `.py` or `.ts` path prints `stub
   generation supports Rust files only`: follow any check-provided test
   guidance, edit and run the test by hand, then refresh the finding), or the selector names no
-  reported gap (`seam_not_found`), or the location selector
+  reported gap (`seam_not_found`), or the `--at` line has no stubbable gap of
+  its own and `--nearest` was not passed (`no_gap_at_line`, #11978), or the location selector
   matches several files or tied disjoint seams (`selector_ambiguous`: choose
   a specific path or one of the suggested seam IDs), or a single related
   test already reaches the changed predicate boundary and only its assertion
@@ -299,7 +300,7 @@ reached the caller.
   refusal: among those gated by plain `cfg(test)`, the stub goes into the
   one that already names the owner, else the nearest one after it, else the
   nearest one before it. The named reason is on stderr; under `--json` a
-  `rust_test_stub` schema `0.4` `state: refused` envelope is the stdout
+  `rust_test_stub` schema `0.5` `state: refused` envelope is the stdout
   document. A failed read, analysis, or `--write` stays exit `2`.
 - **Typed agent card refusal**: `ripr agent card` reached a deliberate named
   refusal of the default handoff — the seam id names no seam

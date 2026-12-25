@@ -11,9 +11,10 @@ use crate::analysis::test_stub::TestStubPlacement;
 use crate::app::agent_brief::AgentBriefPolicy;
 use crate::app::test_stub::{
     AlreadyPresentRevalidation, StubNextRepair, StubPlacementDivergence, TargetLookup,
-    TestStubError, TestStubSelector, TestTargetRegistration, integration_target_lookup,
-    line_of_offset, package_manifest_for, package_outside_default_members, resolve_test_stub,
-    revalidate_already_present_stub, run_command, test_target_registration, write_test_stub,
+    TestStubError, TestStubResolution, TestStubSelector, TestTargetRegistration,
+    integration_target_lookup, line_of_offset, package_manifest_for,
+    package_outside_default_members, resolve_test_stub, revalidate_already_present_stub,
+    run_command, test_target_registration, write_test_stub,
 };
 use crate::cli::CommandError;
 use crate::cli::agent::AgentStubOptions;
@@ -22,7 +23,7 @@ use crate::config::{RiprConfig, load_for_root};
 use crate::output::gap_vocabulary::exposure_counterpart;
 
 /// Schema version of the `rust_test_stub` JSON document.
-const RUST_TEST_STUB_SCHEMA_VERSION: &str = "0.4";
+const RUST_TEST_STUB_SCHEMA_VERSION: &str = "0.5";
 
 pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), CommandError> {
     // #8767: same implicit root `ripr check` uses; `--root .` opts out.
@@ -75,6 +76,25 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
             return Err(CommandError::Decision(message));
         }
     };
+    // #11978: a stub for a gap elsewhere must not be taken for the one the
+    // caller named. Refuse before any disclosure or write.
+    let at_target = off_target_json(&options.selector, &resolution);
+    if let Some(at_target) = &at_target
+        && !options.nearest
+    {
+        let message = off_target_message(&options, &resolution);
+        if options.json {
+            let rendered =
+                render_selector_refusal_document(&options.selector, "no_gap_at_line", &message)?;
+            let mut document: serde_json::Value =
+                serde_json::from_str(&rendered).map_err(|error| {
+                    CommandError::Failure(format!("reread agent stub refusal failed: {error}"))
+                })?;
+            document["at_target"] = at_target.clone();
+            write_stdout_refusal_json(render(&document)?).map_err(CommandError::Failure)?;
+        }
+        return Err(CommandError::Decision(format!("agent stub: {message}")));
+    }
     // #8990 review X3: `already_present` was read from the placement file
     // before this moment; a concurrent edit can add or remove the stub in
     // between. Re-resolve from current bytes before the write gate trusts
@@ -122,7 +142,7 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
         };
     if let Some((kind, reason)) = refusal {
         if options.json {
-            let document = serde_json::json!({
+            let mut document = serde_json::json!({
                 "schema_version": RUST_TEST_STUB_SCHEMA_VERSION,
                 "kind": "rust_test_stub",
                 "seam_id": resolution.seam_id,
@@ -137,6 +157,9 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
                 "classification": disclosure.classification,
                 "warnings": disclosure.warnings,
             });
+            if let Some(at_target) = &at_target {
+                document["at_target"] = at_target.clone();
+            }
             // A JSON document, not report text: keep it parseable (#6309).
             write_stdout_refusal_json(render(&document)?).map_err(CommandError::Failure)?;
         }
@@ -261,6 +284,9 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
         if let Some(next_repair) = &resolution.next_repair {
             document["next_repair"] = next_repair_json(next_repair);
         }
+        if let Some(at_target) = &at_target {
+            document["at_target"] = at_target.clone();
+        }
         println!("{}", render(&document)?);
         return Ok(());
     }
@@ -299,7 +325,12 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
         println!("{detail}");
     }
     if written.is_none() && !stub.already_present {
-        println!("Write it: {}", write_command(&options));
+        let nearest = if at_target.is_some() {
+            " --nearest"
+        } else {
+            ""
+        };
+        println!("Write it: {}{nearest}", write_command(&options));
     }
     println!(
         "{}",
@@ -454,6 +485,38 @@ fn write_command(options: &AgentStubOptions) -> String {
         }
     };
     format!("ripr agent stub --root {root} {selector} --write")
+}
+
+/// The `at_target` block: the `--at` line asked for and the other gap the
+/// resolver found instead (#11978). `None` when the stub is for the line.
+fn off_target_json(
+    selector: &TestStubSelector,
+    resolution: &TestStubResolution,
+) -> Option<serde_json::Value> {
+    let TestStubSelector::At { file, line, .. } = selector else {
+        return None;
+    };
+    resolution.at_off_target.then(|| {
+        serde_json::json!({
+            "file": file,
+            "requested_line": line,
+            "nearest_line": resolution.seam_line,
+            "nearest_seam_id": resolution.seam_id,
+        })
+    })
+}
+
+fn off_target_message(options: &AgentStubOptions, resolution: &TestStubResolution) -> String {
+    let TestStubSelector::At { file, line, .. } = &options.selector else {
+        return "no_gap_at_line".to_string();
+    };
+    // `write_command` ends in ` --write`; the offered rerun previews first.
+    let command = write_command(options);
+    let command = command.strip_suffix(" --write").unwrap_or(&command);
+    format!(
+        "no_gap_at_line: {file}:{line} has no stubbable gap, so no stub was produced or written. The nearest gap is in `{}` at {file}:{} (seam {}). To stub that one instead, run `{command} --nearest`",
+        resolution.owner, resolution.seam_line, resolution.seam_id
+    )
 }
 
 fn render(document: &serde_json::Value) -> Result<String, CommandError> {

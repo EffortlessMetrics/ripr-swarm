@@ -594,12 +594,15 @@ whose probe family is `predicate`, `return_value`, `error_path`, or
 #5471), where `<family>` is the finding's probe family. That command
 resolves the finding location to the gap in the same function and prints a
 compiling test stub, or a named refusal. When the finding line holds no seam
-of its own, `--at` stubs the nearest gap, so the printed `<line>` is that
-seam's own line rather than the finding line, and only when asking for that
+of its own, the resolver finds the nearest gap, which `ripr agent stub`
+refuses as `no_gap_at_line` unless `--nearest` is passed (#11978), so the
+printed `<line>` is that seam's own line rather than the finding line, and only when asking for that
 line resolves to the same seam with no substitution note; otherwise no route
 is printed. For `--kind return_value` only, a finding line with no
 return-value gap gets a direct stub for that line's return probe or a named
 refusal instead of substituting the nearest return-value gap (#8444 item 2).
+The MCP `stub_route` command follows the same line rule. A seam whose span
+contains the requested line is that line's own gap and is not refused.
 A changed constant routed through a consuming function follows the
 same rule for the consumer's seam line (#8444). Side-effect, call-deletion,
 field-construction, and static-unknown families never get the block, because

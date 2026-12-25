@@ -152,7 +152,7 @@ map is:
 | `ripr agent card --json` and the `RepairCardV1` DTO (RIPR-SPEC-0192, RIPR-SPEC-0194; `ripr agent card` is the default CLI handoff, #4667) | `schema_version` | `repair_card.v1` |
 | `RepairCardV1` detail references and overflow disclosure (RIPR-SPEC-0193, #4666) | `budget_version` | `repair-card-budget-v1` |
 | `ripr agent card --json` refusal stdout envelope (`agent_card_refusal`; RIPR-SPEC-0202, #5007) | `schema_version` | `0.1` |
-| `ripr agent stub --json` document and its refusal stdout envelope (`kind: rust_test_stub`, `state: ready` or `refused`; `next_repair` added in `0.3`, #8727; `unsupported_language` refusal added in `0.4`, #10716) | `schema_version` | `0.4` |
+| `ripr agent stub --json` document and its refusal stdout envelope (`kind: rust_test_stub`, `state: ready` or `refused`; `next_repair` added in `0.3`, #8727; `unsupported_language` refusal added in `0.4`, #10716; `no_gap_at_line` refusal and `at_target` added in `0.5`, #11978) | `schema_version` | `0.5` |
 
 The MCP tool envelopes carry the schema-versioned document as
 `structuredContent` in every successful response; a result whose complete
@@ -682,7 +682,7 @@ no witness-producing finding still renders its card with the `unavailable`
 instruction (RIPR-SPEC-0194 acceptance) — that in-band card state is typed
 already and is not a refusal.
 
-## Agent stub (`rust_test_stub`, schema `0.4`)
+## Agent stub (`rust_test_stub`, schema `0.5`)
 
 `ripr agent stub --json` emits one `rust_test_stub` document on stdout when
 the producer yields a stub (`state: ready`, exit 0). A producer refusal
@@ -699,6 +699,17 @@ paths or seam IDs to choose; the unresolved identity and disclosure fields
 stay `null` and `warnings` stays `[]`. Both selector refusals keep exit 3,
 the JSON on stdout, and the human decision prose on stderr. If the stdout
 write itself fails, no document was delivered and the command exits `2`.
+
+Schema `0.5` adds the refusal `no_gap_at_line` and the `at_target` object
+(#11978). `--at FILE:LINE` on a line with no stubbable gap of its own, where
+the resolver found another gap in the same function, is refused unless
+`--nearest` is passed: exit `3`, nothing written (including under `--write`),
+`seam_id`, `owner`, `grip_class` and `classification` `null`. Under `--json`
+the envelope carries `at_target`: `{ "file", "requested_line",
+"nearest_line", "nearest_seam_id" }`. With `--nearest` the document for the
+other gap (ready or refused) carries the same `at_target`, and the first
+`warnings` entry states the substitution. `at_target` is absent when the stub
+is for the requested line, including a multi-line seam that contains it.
 
 Schema `0.4` keeps the existing field set and adds the selector refusal
 `unsupported_language` (#10716). An `--at` path that does not route to Rust

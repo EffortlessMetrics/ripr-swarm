@@ -36,7 +36,7 @@ Support-tier impact:
 Policy impact:
 
 - The `next_repair` block was added in schema `0.3`, additive on `0.2`.
-  Current `rust_test_stub` documents use `0.4`; its language-refusal addition
+  Current `rust_test_stub` documents use `0.5`; its language-refusal addition
   is governed by [RIPR-SPEC-0122](RIPR-SPEC-0122-bounded-human-check-output.md).
   `docs/OUTPUT_SCHEMA.md`, `docs/EXIT_CODES.md`, `docs/AGENT_WORKFLOWS.md`,
   and the `ripr agent stub --help` text carry the current literal.
@@ -70,7 +70,7 @@ surface) with a message that never mentions the stub.
 ### `next_repair` on the ready document (#8727)
 
 The `next_repair` block was introduced in schema `0.3` and is retained in
-current schema `0.4`: the ready document may carry that block, and refused
+current schema `0.5`: the ready document may carry that block, and refused
 envelopes keep the `0.2` field set. The block states, for the same seam:
 
 - `start_command`: the documented repair transaction start,
@@ -178,13 +178,13 @@ refusal is the honest resolution.
 
 ## Acceptance Examples
 
-Ready document, schema `0.4`, for a seam whose producer target selection
+Ready document, schema `0.5`, for a seam whose producer target selection
 proposes `tests/clamp_tests.rs` while the stub lands inline in
 `src/clamp.rs`:
 
 ```json
 {
-  "schema_version": "0.4",
+  "schema_version": "0.5",
   "kind": "rust_test_stub",
   "state": "ready",
   "next_repair": {
@@ -207,7 +207,7 @@ Next repair: ripr agent repair --root . --seam-id 8f7fa8644fd12280 --phase befor
 Warning: this stub lands in src/clamp.rs, but the repair packet admits only tests/clamp_tests.rs as its edit surface. Write the test in tests/clamp_tests.rs instead, then run the repair; writing the stub to src/clamp.rs makes the repair's before phase refuse the edit.
 ```
 
-A `--at --kind` ready document carries schema `0.4` and gains `next_repair`
+A `--at --kind` ready document carries schema `0.5` and gains `next_repair`
 when the exact classified entry establishes the route. Without that entry
 or an eligible route, the key stays absent and human output stops after
 the `Run it:` line.
@@ -234,7 +234,7 @@ the `Run it:` line.
   is the file the before-phase cage actually admits.
 - `crates/ripr/src/cli/commands/agent_stub.rs` renders the conditional
   `next_repair` JSON block in the ready `rust_test_stub` document (schema
-  `0.4`) and the `Next repair:` / divergence warning lines on
+  `0.5`) and the `Next repair:` / divergence warning lines on
   the human surface; `RUST_TEST_STUB_SCHEMA_VERSION` feeds both paths.
 - `crates/ripr/src/cli/help/agent.rs` documents the block and the
   omission rule beside the existing strongly_gripped guidance;
