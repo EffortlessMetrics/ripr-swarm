@@ -3403,6 +3403,10 @@ fn preemptive_artifact_ignore(
         .filter(|relative| {
             analysis::artifact_root_pathspec(relative) != crate::atomic_file::DEFAULT_OUTPUT_ROOT
         })
+        // #20604: nothing can be written under a path that runs through a
+        // file (`RIPR_CACHE_DIR` naming a file), so there is nothing to
+        // ignore; the cache note says what is wrong instead.
+        .filter(|relative| !runs_through_a_file(root, relative))
         .cloned()
         .collect();
     if relocated.is_empty() {
@@ -3423,6 +3427,17 @@ fn preemptive_artifact_ignore(
             artifact_gitignore_advice(&uncovered),
         ),
     }
+}
+
+/// True when `relative` or one of its ancestors below `root` exists and is
+/// not a directory, so no file can ever be created under it.
+fn runs_through_a_file(root: &Path, relative: &Path) -> bool {
+    relative
+        .ancestors()
+        .filter(|ancestor| !ancestor.as_os_str().is_empty())
+        .any(|ancestor| {
+            std::fs::metadata(root.join(ancestor)).is_ok_and(|metadata| !metadata.is_dir())
+        })
 }
 
 /// The one ignore verdict doctor and the first-`check` note share. Existing
