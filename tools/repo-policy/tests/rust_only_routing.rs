@@ -254,10 +254,7 @@ fn verify_guarded_rust_only_steps(source: &str) -> TestResult {
                 "cargo fetch --locked --manifest-path fixtures/owner_return_pin_fallible_literal/input/Cargo.toml",
             ),
         ),
-        (
-            "name: Install nextest",
-            None,
-        ),
+        ("name: Install nextest", None),
         (
             "name: Test --no-default-features --features lang-rust",
             Some(
