@@ -1040,6 +1040,50 @@ pub(super) fn constant_closure(expr: &ast::Expr) -> Option<ast::Expr> {
         .filter(|body| matches!(body, ast::Expr::Literal(_)))
 }
 
+/// Whether std gives this method to an iterator and not to a slice or a vector.
+pub(super) fn only_iterators_have(method: &str) -> bool {
+    matches!(
+        method,
+        "rev"
+            | "skip"
+            | "take"
+            | "map"
+            | "filter"
+            | "any"
+            | "all"
+            | "copied"
+            | "cloned"
+            | "collect"
+            | "count"
+            | "sum"
+            | "product"
+    )
+}
+
+/// Whether the call that produced a held vector returns an iterator over it.
+/// A binding does not say, so it is not one.
+pub(super) fn is_iterator_call(receiver: &ast::Expr) -> bool {
+    match receiver {
+        ast::Expr::ParenExpr(inner) => inner.expr().is_some_and(|inner| is_iterator_call(&inner)),
+        ast::Expr::MethodCallExpr(call) => call.name_ref().is_some_and(|name| {
+            matches!(
+                name.text(),
+                "iter"
+                    | "into_iter"
+                    | "chars"
+                    | "rev"
+                    | "skip"
+                    | "take"
+                    | "map"
+                    | "filter"
+                    | "copied"
+                    | "cloned"
+            )
+        }),
+        _ => false,
+    }
+}
+
 /// An inherent method of a string, a vector, an `Option` or a `Result`.
 pub(super) fn container_method(
     name: &str,

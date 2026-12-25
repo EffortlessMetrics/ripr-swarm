@@ -155,6 +155,28 @@ const ROWS: &[Row] = &[
         ["n * 2", "n + 2"],
         "const STEP: u64 = 5;\n        assert_eq!(F(STEP), 10);",
     ),
+    // The crate's own `skip` on a slice, not the one of an iterator.
+    (
+        Apart,
+        "(v: &[i32]) -> Vec<i32>",
+        "@",
+        ["v.skip(1)", "v.skip(2)"],
+        "assert_eq!(F(&[]), vec![2]);",
+    ),
+    (
+        Apart,
+        "(v: &[i32]) -> Vec<i32>",
+        "v.iter().@.copied().collect()",
+        ["skip(1)", "skip(2)"],
+        "assert_eq!(F(&[4, 5]), vec![]);",
+    ),
+    (
+        Alike,
+        "(v: &[i32]) -> Vec<i32>",
+        "v.iter().@.copied().collect()",
+        ["take(2)", "take(3)"],
+        "assert_eq!(F(&[4]), vec![4]);",
+    ),
 ];
 
 const CONSTANTS: &str = "pub const TWO: u64 = 2;
@@ -162,6 +184,14 @@ pub const STEP: u64 = 3;
 pub const LIMIT: u64 = 5;
 pub const LEN: &str = \"ab\";
 pub const PRE: &str = \"x\";
+pub trait Rows {
+    fn skip(&self, count: usize) -> Vec<i32>;
+}
+impl Rows for [i32] {
+    fn skip(&self, count: usize) -> Vec<i32> {
+        vec![count as i32]
+    }
+}
 ";
 
 fn library(version: usize) -> String {

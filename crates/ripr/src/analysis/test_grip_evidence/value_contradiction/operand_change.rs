@@ -793,6 +793,13 @@ impl Reading<'_> {
                     Some(_) => return None,
                 };
                 let receiver = eval(call.receiver())?;
+                // A slice has no such method, so a crate trait answers there.
+                if matches!(receiver, Operand::Vector(_) | Operand::List(_))
+                    && body_owner::only_iterators_have(name.text())
+                    && !body_owner::is_iterator_call(&call.receiver()?)
+                {
+                    return None;
+                }
                 if let Scope::Owner(names) = scope
                     && let Some(ast::Expr::ClosureExpr(closure)) = call.arg_list()?.args().next()
                     && let Some(run) = body_owner::OneArgument::read(&closure, names)
