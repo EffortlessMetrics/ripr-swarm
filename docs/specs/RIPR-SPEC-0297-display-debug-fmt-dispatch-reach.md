@@ -163,9 +163,10 @@ changed message read "No reachable tests were found". The pin is credited, as
   did, the text does not say which line the test needs, and none is credited.
 - Guard. A `predicate` finding on the line keeps its own reading when the branch's
   conditions or format arguments changed too: the text shows which branch wrote
-  it, not where a changed condition turns. A widened pattern on
-  a reworded line has no finding of its own, so that line's credit is silent
-  about the added alternative.
+  it, not where a changed condition turns. A
+  widened pattern, a guard without a comparison or a changed format argument on a
+  reworded line has no finding of its own, so that line's credit says nothing
+  about it.
 - Producer. The value is the `Err` of a direct call: `f(..).unwrap_err()`,
   `f(..).expect_err(..)`, `f(..).err().unwrap()`, or the test's only binding of a
   name to one of those. `f` is a free function declared in the same item list as

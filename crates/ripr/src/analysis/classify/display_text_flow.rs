@@ -113,10 +113,15 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
 
     let source = parse_clean_source_file(&facts.source)?;
     let file = source.tree();
+    let (error_type, scope) = display_impl(&file, owner, &facts.source)?;
+    // The checks after this one read the whole workspace.
+    let producers = producers(&error_type, &scope, owner, index);
+    if producers.is_empty() {
+        return None;
+    }
     if macro_binding_candidates(&file).may_bind("write") || workspace_defines_write(index) {
         return None;
     }
-    let (error_type, scope) = display_impl(&file, owner, &facts.source)?;
     // A macro in the item list, or in a module that the list globs, could
     // declare the module's own `Result`.
     let macro_items = scope.children().any(|item| {
@@ -130,13 +135,10 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
     {
         return None;
     }
-    let producers = producers(&error_type, &scope, owner, index);
-    if producers.is_empty() {
-        return None;
-    }
 
     let mut found: Option<DisplayTextFlow> = None;
     let mut tests = Vec::new();
+    let mut std_format = std::collections::BTreeMap::new();
     for test in index.tests() {
         if !(test.body.contains("_err") || test.body.contains(".err()"))
             || test.generated.is_some()
@@ -149,7 +151,12 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
             continue;
         };
         for oracle in &test.assertions {
-            let Some((producer, qualifier, text)) = body.pinned_error_text(oracle, test, index)
+            let Some(PinnedText {
+                producer,
+                qualifier,
+                text,
+                by_format,
+            }) = body.pinned_error_text(oracle)
             else {
                 continue;
             };
@@ -177,6 +184,11 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
                 index,
                 syntax,
             ) || !syntax.admits_tier_return_assertion(test, oracle, index)
+                // Reads the whole test file, so it comes last.
+                || (by_format
+                    && !*std_format
+                        .entry(test.file.as_path())
+                        .or_insert_with(|| format_is_std(&test.file, index)))
             {
                 continue;
             }
@@ -801,6 +813,17 @@ fn plain_test_attribute(attr: &str) -> bool {
     attr == "#[test]" || attr.starts_with("#[allow(") || attr.starts_with("#[doc")
 }
 
+/// What `assert_eq!(<error>.to_string(), "text")` pins.
+struct PinnedText {
+    /// The function whose error it is, and its path qualifier.
+    producer: String,
+    qualifier: Option<String>,
+    /// The whole expected text.
+    text: String,
+    /// The error is printed by a `format!` whose binding is not read yet.
+    by_format: bool,
+}
+
 /// The top-level statements of one test.
 struct TestBody {
     function: ast::Fn,
@@ -826,14 +849,8 @@ impl TestBody {
         Some(Self { function })
     }
 
-    /// The error-producing call, its path qualifier, and the whole expected
-    /// text of `assert_eq!(<error>.to_string(), "text")`.
-    fn pinned_error_text(
-        &self,
-        oracle: &OracleFact,
-        test: &TestSummary,
-        index: &RustIndex,
-    ) -> Option<(String, Option<String>, String)> {
+    /// Read `assert_eq!(<error>.to_string(), "text")`.
+    fn pinned_error_text(&self, oracle: &OracleFact) -> Option<PinnedText> {
         if !matches!(
             oracle.kind,
             OracleKind::ExactValue | OracleKind::WholeObjectEquality
@@ -853,7 +870,7 @@ impl TestBody {
         if let Some(name) = bare_name(&formatted) {
             formatted = self.sole_binding(&name, false)?;
         }
-        let value = formatted_value(&formatted, test, index)?;
+        let value = formatted_value(&formatted)?;
         let call = match bare_name(&value) {
             // Any other error put in a `mut` binding has the same type.
             Some(name) => error_call(&self.sole_binding(&name, true)?)?,
@@ -870,12 +887,14 @@ impl TestBody {
         {
             return None;
         }
-        Some((
-            path.segment()?.name_ref()?.text().to_string(),
-            path.qualifier()
+        Some(PinnedText {
+            producer: path.segment()?.name_ref()?.text().to_string(),
+            qualifier: path
+                .qualifier()
                 .map(|qualifier| qualifier.syntax().text().to_string()),
             text,
-        ))
+            by_format: matches!(formatted, ast::Expr::MacroExpr(_)),
+        })
     }
 
     /// The assertion is a statement of the test's own body, exactly once.
@@ -1001,11 +1020,7 @@ fn expected_text(operand: &str) -> Option<String> {
 
 /// The value whose whole `Display` text the operand is: `v.to_string()`,
 /// `format!("{}", v)` or `format!("{v}")`.
-fn formatted_value(
-    operand: &ast::Expr,
-    test: &TestSummary,
-    index: &RustIndex,
-) -> Option<ast::Expr> {
+fn formatted_value(operand: &ast::Expr) -> Option<ast::Expr> {
     match operand {
         ast::Expr::MethodCallExpr(call) => {
             if call.name_ref()?.text() != "to_string"
@@ -1024,11 +1039,6 @@ fn formatted_value(
             if call.path()?.syntax().text() != "format" {
                 return None;
             }
-            let facts = find_file_facts(index, &test.file)?;
-            let source = parse_clean_source_file(&facts.source)?;
-            if macro_binding_candidates(&source.tree()).may_bind("format") {
-                return None;
-            }
             let arguments = call.token_tree()?.syntax().text().to_string();
             let inner = arguments.strip_prefix('(')?.strip_suffix(')')?;
             if let Some(value) = inner.trim_start().strip_prefix("\"{}\"") {
@@ -1042,6 +1052,13 @@ fn formatted_value(
         }
         _ => None,
     }
+}
+
+/// Whether `format!` in the file is the standard macro.
+fn format_is_std(file: &std::path::Path, index: &RustIndex) -> bool {
+    find_file_facts(index, file)
+        .and_then(|facts| parse_clean_source_file(&facts.source))
+        .is_some_and(|source| !macro_binding_candidates(&source.tree()).may_bind("format"))
 }
 
 /// The call whose `Err` value `expr` is: `f(..).unwrap_err()`,

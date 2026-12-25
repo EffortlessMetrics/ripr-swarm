@@ -182,6 +182,11 @@ fn a_pin_of_the_whole_changed_error_text_is_exposed() -> Result<(), String> {
             ..ROW
         },
         Row {
+            name: "text bound from format!",
+            body: r#"let err = parse("").unwrap_err(); let text = format!("{err}"); assert_eq!(text, "duration was empty");"#,
+            ..ROW
+        },
+        Row {
             name: "the second line of a literal",
             empty: "write!(f, \"input \\\n                 TEXT\")",
             body: r#"assert_eq!(parse("").unwrap_err().to_string(), "input duration was empty");"#,
@@ -308,6 +313,12 @@ fn a_text_the_changed_line_may_not_have_written_is_not_exposed() -> Result<(), S
         Row {
             name: "a method declared through another name of the type",
             extra: r#"pub type Failure = Error; impl Failure { pub fn to_string(&self) -> String { "duration was empty".into() } }"#,
+            ..ROW
+        },
+        Row {
+            name: "another format!",
+            extra: r#"macro_rules! format { ($($t:tt)*) => { String::from("duration was empty") }; }"#,
+            body: r#"let err = parse("").unwrap_err(); let text = format!("{err}"); assert_eq!(text, "duration was empty");"#,
             ..ROW
         },
         Row {
