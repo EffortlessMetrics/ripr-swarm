@@ -12987,6 +12987,10 @@ fn classify_resolved_owner_once(
     // and that reach reads unknown, as it does when it is the only one.
     let callers_may_notice =
         !context.tested_callers.is_empty() || context.cross_module_fan_in_limited;
+    // A constant has readers, not callers: the test that pins its new value
+    // keeps the remedy that names it.
+    let pinned_constant =
+        literal_already_expected && matches!(owner.owner_kind, OwnerKind::ModuleFunction);
     let mut tested_caller_unknown = static_limit.is_none()
         && matches!(verdict.class, ExposureClass::WeaklyExposed)
         && (ladder_exposed
@@ -12996,6 +13000,7 @@ fn classify_resolved_owner_once(
             || !loose_demoted.is_empty()
             || !binding_demoted.tests.is_empty()
             || error_facts.reads_moved_error_keys())
+        && !pinned_constant
         && callers_may_notice;
     if tested_caller_unknown {
         ts_leave_to_tested_callers(&mut verdict, &owner.name, &context.tested_callers);
