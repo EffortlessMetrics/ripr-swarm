@@ -782,202 +782,8 @@ fn gap_bound_verify_refuses_valid_repo_exposure_snapshots() -> Result<(), String
     result
 }
 
-/// #20524/#20525: the commands the editor offers for a seam run as pasted when
-/// `target/ripr/agent/` does not exist, and the after snapshot compares with
-/// the before snapshot `ripr pilot` wrote. The unit test
-/// `editor_agent_commands_write_through_out_and_compare_with_the_pilot_snapshot`
-/// pins the same strings.
-#[test]
-fn editor_commands_run_without_an_agent_directory() -> Result<(), String> {
-    let base = unique_temp_workspace("editor-commands");
-    let root = base.join("workspace");
-    let result = (|| -> Result<(), String> {
-        init_producer_fixture_repo(&root)?;
-        let launch = foreign_launch_dir(&base)?;
-        let root_arg = root_arg_of(&root);
-        let run = |label: &str, args: &[&str]| -> Result<Output, String> {
-            let output = run_ripr(&launch, args)?;
-            assert_success(&output, label)?;
-            Ok(output)
-        };
-        run("pilot", &["pilot", "--root", &root_arg, "--mode", "draft"])?;
-        let before = "target/ripr/pilot/repo-exposure.json";
-        let after = "target/ripr/pilot/after.repo-exposure.json";
-        let seam_id = first_snapshot_seam_id(&root.join(before))?;
-        let agent_dir = root.join("target/ripr/agent");
-        if agent_dir.exists() {
-            return Err("pilot created target/ripr/agent; this test needs it missing".to_string());
-        }
-
-        for document in ["packet", "brief"] {
-            let out = format!("target/ripr/agent/agent-{document}.json");
-            let args = [
-                "agent",
-                document,
-                "--root",
-                &root_arg,
-                "--seam-id",
-                &seam_id,
-                "--json",
-                "--out",
-                &out,
-            ];
-            let output = run(document, &args)?;
-            if !output.stdout.is_empty() {
-                return Err(format!("agent {document} --out also printed the document"));
-            }
-            // The file carries exactly what stdout carries without `--out`.
-            let printed = run(document, &args[..args.len() - 2])?;
-            let file = std::fs::read(root.join(&out)).map_err(|error| error.to_string())?;
-            if file != printed.stdout {
-                return Err(format!("agent {document} --out differs from its stdout"));
-            }
-            std::fs::remove_dir_all(&agent_dir).map_err(|error| error.to_string())?;
-        }
-
-        advance_fixture_head(&root, "move past the pilot snapshot")?;
-        let snapshot = run(
-            "after snapshot",
-            &[
-                "check",
-                "--root",
-                &root_arg,
-                "--mode",
-                "draft",
-                "--format",
-                "repo-exposure-json",
-            ],
-        )?;
-        std::fs::write(root.join(after), &snapshot.stdout).map_err(|error| error.to_string())?;
-
-        let verify_out = "target/ripr/agent/agent-verify.json";
-        let verify = |out: &str| {
-            run_ripr(
-                &launch,
-                &[
-                    "agent", "verify", "--root", &root_arg, "--before", before, "--after", after,
-                    "--json", "--out", out,
-                ],
-            )
-        };
-        // Neither compared snapshot can be the output file.
-        for (flag, input) in [("--before", before), ("--after", after)] {
-            let bytes = std::fs::read(root.join(input)).map_err(|error| error.to_string())?;
-            let refused = verify(input)?;
-            let stderr = String::from_utf8_lossy(&refused.stderr);
-            if refused.status.success()
-                || !stderr.contains(&format!("names the same file as {flag}"))
-                || std::fs::read(root.join(input)).map_err(|error| error.to_string())? != bytes
-            {
-                return Err(format!(
-                    "verify --out over {flag} was not refused: {stderr}"
-                ));
-            }
-        }
-        assert_success(&verify(verify_out)?, "verify")?;
-        read_json(&root.join(verify_out))?;
-        run(
-            "receipt",
-            &[
-                "agent",
-                "receipt",
-                "--root",
-                &root_arg,
-                "--verify-json",
-                verify_out,
-                "--seam-id",
-                &seam_id,
-                "--json",
-                "--out",
-                "target/ripr/agent/agent-receipt.json",
-            ],
-        )?;
-        let receipt = read_json(&root.join("target/ripr/agent/agent-receipt.json"))?;
-        if !receipt.to_string().contains(&seam_id) {
-            return Err(format!("receipt does not name the seam {seam_id}"));
-        }
-        // Nothing resolved against the directory the commands were pasted in.
-        if launch.join("target").exists() {
-            return Err("an editor command wrote under the launch directory".to_string());
-        }
-        Ok(())
-    })();
-    cleanup(&base);
-    result
-}
-
 /// #7289: each artifact command in a brief must prepare its own redirect,
 /// even when pasted before the before-snapshot command from a foreign cwd.
-/// `--out` on `agent brief` and `agent packet` refuses to replace the file the
-/// document is made from, and leaves its bytes alone. Another path still works.
-#[test]
-fn agent_documents_refuse_to_replace_their_own_input() -> Result<(), String> {
-    let base = unique_temp_workspace("agent-out-input");
-    let root = base.join("workspace");
-    let result = (|| -> Result<(), String> {
-        init_producer_fixture_repo(&root)?;
-        let root_arg = root_arg_of(&root);
-        let source = std::fs::read_dir(root.join("src"))
-            .map_err(|error| error.to_string())?
-            .filter_map(Result::ok)
-            .map(|entry| format!("src/{}", entry.file_name().to_string_lossy()))
-            .min()
-            .ok_or("fixture has no source file")?;
-        std::fs::write(
-            root.join("change.patch"),
-            format!("--- a/{source}\n+++ b/{source}\n@@ -1,0 +1,1 @@\n+// a comment\n"),
-        )
-        .map_err(|error| error.to_string())?;
-        std::fs::write(root.join("ledger.json"), "{}\n").map_err(|error| error.to_string())?;
-
-        for (document, flag, input, extra) in [
-            ("brief", "--diff", "change.patch", None),
-            ("brief", "--files", source.as_str(), None),
-            ("packet", "--gap-ledger", "ledger.json", Some("gap:any")),
-        ] {
-            let path = root.join(input);
-            let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
-            let absolute = path.to_string_lossy().into_owned();
-            for out in [input, absolute.as_str()] {
-                let mut args = vec!["agent", document, "--root", &root_arg, flag, input];
-                if let Some(gap_id) = extra {
-                    args.extend(["--gap-id", gap_id]);
-                }
-                args.extend(["--json", "--out", out]);
-                let refused = run_ripr(&root, &args)?;
-                let stderr = String::from_utf8_lossy(&refused.stderr);
-                if refused.status.success()
-                    || !stderr.contains(&format!("names the same file as {flag}"))
-                {
-                    return Err(format!("{document} --out over {flag} ran: {stderr}"));
-                }
-                if std::fs::read(&path).map_err(|error| error.to_string())? != bytes {
-                    return Err(format!("{document} --out replaced its {flag} input"));
-                }
-            }
-        }
-        let other = run_ripr(
-            &root,
-            &[
-                "agent",
-                "brief",
-                "--root",
-                &root_arg,
-                "--diff",
-                "change.patch",
-                "--json",
-                "--out",
-                "brief.json",
-            ],
-        )?;
-        assert_success(&other, "brief to another path")?;
-        read_json(&root.join("brief.json"))?;
-        Ok(())
-    })();
-    cleanup(&base);
-    result
-}
-
 #[test]
 fn brief_artifact_command_inspect_packet_prepares_its_directory() -> Result<(), String> {
     brief_artifact_command_journey("/next/inspect_packet", "agent-seam-packets.json", "packets")
@@ -2345,4 +2151,198 @@ fn before_phase_emits_persist_trace_when_enabled(base: &Path, bash: &Path) -> Re
         ));
     }
     Ok(())
+}
+
+/// #20524/#20525: the commands the editor offers for a seam run as pasted when
+/// `target/ripr/agent/` does not exist, and the after snapshot compares with
+/// the before snapshot `ripr pilot` wrote. The unit test
+/// `editor_agent_commands_write_through_out_and_compare_with_the_pilot_snapshot`
+/// pins the same strings.
+#[test]
+fn editor_commands_run_without_an_agent_directory() -> Result<(), String> {
+    let base = unique_temp_workspace("editor-commands");
+    let root = base.join("workspace");
+    let result = (|| -> Result<(), String> {
+        init_producer_fixture_repo(&root)?;
+        let launch = foreign_launch_dir(&base)?;
+        let root_arg = root_arg_of(&root);
+        let run = |label: &str, args: &[&str]| -> Result<Output, String> {
+            let output = run_ripr(&launch, args)?;
+            assert_success(&output, label)?;
+            Ok(output)
+        };
+        run("pilot", &["pilot", "--root", &root_arg, "--mode", "draft"])?;
+        let before = "target/ripr/pilot/repo-exposure.json";
+        let after = "target/ripr/pilot/after.repo-exposure.json";
+        let seam_id = first_snapshot_seam_id(&root.join(before))?;
+        let agent_dir = root.join("target/ripr/agent");
+        if agent_dir.exists() {
+            return Err("pilot created target/ripr/agent; this test needs it missing".to_string());
+        }
+
+        for document in ["packet", "brief"] {
+            let out = format!("target/ripr/agent/agent-{document}.json");
+            let args = [
+                "agent",
+                document,
+                "--root",
+                &root_arg,
+                "--seam-id",
+                &seam_id,
+                "--json",
+                "--out",
+                &out,
+            ];
+            let output = run(document, &args)?;
+            if !output.stdout.is_empty() {
+                return Err(format!("agent {document} --out also printed the document"));
+            }
+            // The file carries exactly what stdout carries without `--out`.
+            let printed = run(document, &args[..args.len() - 2])?;
+            let file = std::fs::read(root.join(&out)).map_err(|error| error.to_string())?;
+            if file != printed.stdout {
+                return Err(format!("agent {document} --out differs from its stdout"));
+            }
+            std::fs::remove_dir_all(&agent_dir).map_err(|error| error.to_string())?;
+        }
+
+        advance_fixture_head(&root, "move past the pilot snapshot")?;
+        let snapshot = run(
+            "after snapshot",
+            &[
+                "check",
+                "--root",
+                &root_arg,
+                "--mode",
+                "draft",
+                "--format",
+                "repo-exposure-json",
+            ],
+        )?;
+        std::fs::write(root.join(after), &snapshot.stdout).map_err(|error| error.to_string())?;
+
+        let verify_out = "target/ripr/agent/agent-verify.json";
+        let verify = |out: &str| {
+            run_ripr(
+                &launch,
+                &[
+                    "agent", "verify", "--root", &root_arg, "--before", before, "--after", after,
+                    "--json", "--out", out,
+                ],
+            )
+        };
+        // Neither compared snapshot can be the output file.
+        for (flag, input) in [("--before", before), ("--after", after)] {
+            let bytes = std::fs::read(root.join(input)).map_err(|error| error.to_string())?;
+            let refused = verify(input)?;
+            let stderr = String::from_utf8_lossy(&refused.stderr);
+            if refused.status.success()
+                || !stderr.contains(&format!("names the same file as {flag}"))
+                || std::fs::read(root.join(input)).map_err(|error| error.to_string())? != bytes
+            {
+                return Err(format!(
+                    "verify --out over {flag} was not refused: {stderr}"
+                ));
+            }
+        }
+        assert_success(&verify(verify_out)?, "verify")?;
+        read_json(&root.join(verify_out))?;
+        run(
+            "receipt",
+            &[
+                "agent",
+                "receipt",
+                "--root",
+                &root_arg,
+                "--verify-json",
+                verify_out,
+                "--seam-id",
+                &seam_id,
+                "--json",
+                "--out",
+                "target/ripr/agent/agent-receipt.json",
+            ],
+        )?;
+        let receipt = read_json(&root.join("target/ripr/agent/agent-receipt.json"))?;
+        if !receipt.to_string().contains(&seam_id) {
+            return Err(format!("receipt does not name the seam {seam_id}"));
+        }
+        // Nothing resolved against the directory the commands were pasted in.
+        if launch.join("target").exists() {
+            return Err("an editor command wrote under the launch directory".to_string());
+        }
+        Ok(())
+    })();
+    cleanup(&base);
+    result
+}
+
+/// `--out` on `agent brief` and `agent packet` refuses to replace the file the
+/// document is made from, and leaves its bytes alone. Another path still works.
+#[test]
+fn agent_documents_refuse_to_replace_their_own_input() -> Result<(), String> {
+    let base = unique_temp_workspace("agent-out-input");
+    let root = base.join("workspace");
+    let result = (|| -> Result<(), String> {
+        init_producer_fixture_repo(&root)?;
+        let root_arg = root_arg_of(&root);
+        let source = std::fs::read_dir(root.join("src"))
+            .map_err(|error| error.to_string())?
+            .filter_map(Result::ok)
+            .map(|entry| format!("src/{}", entry.file_name().to_string_lossy()))
+            .min()
+            .ok_or("fixture has no source file")?;
+        std::fs::write(
+            root.join("change.patch"),
+            format!("--- a/{source}\n+++ b/{source}\n@@ -1,0 +1,1 @@\n+// a comment\n"),
+        )
+        .map_err(|error| error.to_string())?;
+        std::fs::write(root.join("ledger.json"), "{}\n").map_err(|error| error.to_string())?;
+
+        for (document, flag, input, extra) in [
+            ("brief", "--diff", "change.patch", None),
+            ("brief", "--files", source.as_str(), None),
+            ("packet", "--gap-ledger", "ledger.json", Some("gap:any")),
+        ] {
+            let path = root.join(input);
+            let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
+            let absolute = path.to_string_lossy().into_owned();
+            for out in [input, absolute.as_str()] {
+                let mut args = vec!["agent", document, "--root", &root_arg, flag, input];
+                if let Some(gap_id) = extra {
+                    args.extend(["--gap-id", gap_id]);
+                }
+                args.extend(["--json", "--out", out]);
+                let refused = run_ripr(&root, &args)?;
+                let stderr = String::from_utf8_lossy(&refused.stderr);
+                if refused.status.success()
+                    || !stderr.contains(&format!("names the same file as {flag}"))
+                {
+                    return Err(format!("{document} --out over {flag} ran: {stderr}"));
+                }
+                if std::fs::read(&path).map_err(|error| error.to_string())? != bytes {
+                    return Err(format!("{document} --out replaced its {flag} input"));
+                }
+            }
+        }
+        let other = run_ripr(
+            &root,
+            &[
+                "agent",
+                "brief",
+                "--root",
+                &root_arg,
+                "--diff",
+                "change.patch",
+                "--json",
+                "--out",
+                "brief.json",
+            ],
+        )?;
+        assert_success(&other, "brief to another path")?;
+        read_json(&root.join("brief.json"))?;
+        Ok(())
+    })();
+    cleanup(&base);
+    result
 }
