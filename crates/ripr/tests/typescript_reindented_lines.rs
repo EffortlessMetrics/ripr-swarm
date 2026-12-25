@@ -262,3 +262,39 @@ fn reindented_template_text_keeps_its_finding() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn a_line_in_a_replaced_handler_keeps_its_finding() -> Result<(), String> {
+    // From zustand pull request 3583 (#21212): the handler was rewritten, and
+    // no test there catches a change to its condition.
+    let before = "export function send(items: string[], ready: boolean): Promise<void> {
+  return Promise.resolve()
+    .then(() => track(items))
+    .catch((error: Error) => {
+      if (ready) {
+        return;
+      }
+      report(error);
+    });
+}
+";
+    let after = "export function send(items: string[], ready: boolean): Promise<void> {
+  return Promise.resolve()
+    .then(() => track(items))
+    .then(
+      () => undefined,
+      (error: unknown) => {
+        if (ready) {
+          return;
+        }
+        report(error);
+      },
+    );
+}
+";
+    let found = findings(before, after)?;
+    for kept in ["if (ready) {", "report(error);"] {
+        assert!(found.contains(&kept.to_string()), "{kept}: {found:?}");
+    }
+    Ok(())
+}

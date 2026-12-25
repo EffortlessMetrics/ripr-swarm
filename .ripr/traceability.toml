@@ -23889,6 +23889,7 @@ tests = [
   "crates/ripr/tests/typescript_reindented_lines.rs::a_line_that_moves_between_unreported_blocks_keeps_its_finding",
   "crates/ripr/tests/typescript_reindented_lines.rs::a_new_else_answers_for_the_line_it_took",
   "crates/ripr/tests/typescript_reindented_lines.rs::reindented_template_text_keeps_its_finding",
+  "crates/ripr/tests/typescript_reindented_lines.rs::a_line_in_a_replaced_handler_keeps_its_finding",
 ]
 fixtures = []
 code = [

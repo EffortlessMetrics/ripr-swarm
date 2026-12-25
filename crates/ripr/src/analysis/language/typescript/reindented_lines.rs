@@ -8,7 +8,9 @@
 //! The rule fails closed. The line's text apart from its indentation must be
 //! unchanged and must keep its place among the lines around it. Every block
 //! that encloses it on one side only must have a finding of its own, so a
-//! line that moved into a block ripr says nothing about keeps its finding. A
+//! line that moved into a block ripr says nothing about keeps its finding.
+//! Only wrapping or unwrapping counts: a line that left one block and entered
+//! another keeps its finding. A
 //! line inside a construct whose indentation is content (a template literal)
 //! keeps its finding too, and so does every line of a file that does not
 //! parse.
@@ -73,10 +75,15 @@ pub(super) fn drop_reindented_line_findings(
         )
         .collect();
     let unchanged = |new_line: usize, old_line: usize| {
-        !new.indentation_is_content(new_line)
-            && !old.indentation_is_content(old_line)
-            && new.surroundings_match(new_line, &old_line_of, &reported_new, &old, old_line)
-            && old.surroundings_match(old_line, &new_line_of, &reported_old, &new, new_line)
+        if new.indentation_is_content(new_line) || old.indentation_is_content(old_line) {
+            return false;
+        }
+        let entered = new.own_blocks(new_line, &old_line_of, &reported_new, &old, old_line);
+        let left = old.own_blocks(old_line, &new_line_of, &reported_old, &new, new_line);
+        // Entering blocks is wrapping and leaving them is unwrapping. Both at
+        // once is a rewrite (`.catch((e) => {` became `.then(ok, (e) => {`),
+        // and the line now answers to other callers.
+        matches!((entered, left), (Some(0), Some(_)) | (Some(_), Some(0)))
     };
     let mut kept = Vec::with_capacity(findings.len());
     let mut position = 0;
@@ -157,36 +164,40 @@ impl<'a> Side<'a> {
             .any(|(start, end)| (*start..=*end).contains(&line))
     }
 
-    /// Whether everything that decides if `line` runs is the same around
-    /// `other_line` on the `other` side, or is itself reported on this side.
-    fn surroundings_match(
+    /// How many blocks enclose `line` here but not `other_line` on the `other`
+    /// side. `None` when one of them, or the line before, decides whether
+    /// `line` runs and has no finding of its own.
+    fn own_blocks(
         &self,
         line: usize,
         other_line_of: &HashMap<usize, usize>,
         reported: &BTreeSet<usize>,
         other: &Side<'_>,
         other_line: usize,
-    ) -> bool {
-        let (Some(here), Some(there)) = (
-            self.enclosing.get(line - 1),
-            other.enclosing.get(other_line - 1),
-        ) else {
-            return false;
-        };
-        let blocks_match = here.iter().all(|opener| {
-            other_line_of
+    ) -> Option<usize> {
+        let here = self.enclosing.get(line - 1)?;
+        let there = other.enclosing.get(other_line - 1)?;
+        let mut own = 0;
+        for opener in here {
+            let shared = other_line_of
                 .get(opener)
-                .is_some_and(|counterpart| there.contains(counterpart))
-                || self.is_reported(*opener, other_line_of, reported)
+                .is_some_and(|counterpart| there.contains(counterpart));
+            if shared {
+                continue;
+            }
+            if !self.is_reported(*opener, other_line_of, reported) {
+                return None;
+            }
+            own += 1;
+        }
+        let before_is_harmless = self.line_before(line).is_none_or(|before| {
+            other_line_of
+                .get(&before)
+                .is_some_and(|counterpart| other.line_before(other_line) == Some(*counterpart))
+                || !governs_next_line(&self.code[before - 1])
+                || self.is_reported(before, other_line_of, reported)
         });
-        blocks_match
-            && self.line_before(line).is_none_or(|before| {
-                other_line_of
-                    .get(&before)
-                    .is_some_and(|counterpart| other.line_before(other_line) == Some(*counterpart))
-                    || !governs_next_line(&self.code[before - 1])
-                    || self.is_reported(before, other_line_of, reported)
-            })
+        before_is_harmless.then_some(own)
     }
 
     /// Whether the changed line `opener`, or the wrapped header it ends, has
