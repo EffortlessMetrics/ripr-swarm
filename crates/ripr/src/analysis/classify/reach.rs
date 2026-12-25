@@ -246,28 +246,6 @@ pub(super) fn owner_attribute_is_inert(path: &str) -> bool {
     INERT_OWNER_ATTRS.contains(&path)
 }
 
-/// Whether every attribute on `owner` and on its `impl` is one of
-/// [`INERT_OWNER_ATTRS`] or a comment.
-pub(super) fn attributes_are_inert(owner: &FunctionSummary) -> bool {
-    let inert = |attr: &String| {
-        if attr.trim_start().starts_with("//") {
-            return true;
-        }
-        let inner = attr
-            .trim()
-            .trim_start_matches("#!")
-            .trim_start_matches('#')
-            .trim_start_matches('[')
-            .trim_start();
-        let name: String = inner
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ':')
-            .collect();
-        INERT_OWNER_ATTRS.contains(&name.as_str())
-    };
-    owner.attrs.iter().all(inert) && owner.impl_attrs.iter().all(inert)
-}
-
 /// RIPR-SPEC-0219: whether a ruled-out owner may be reported as
 /// `(unreferenced in workspace)`. Stricter than
 /// [`owner_may_be_reached_unseen`], and fail closed: the owner's file was
@@ -319,6 +297,28 @@ pub(in crate::analysis) fn owner_unreferenced_in_workspace(
         }
     }
     own_file_seen
+}
+
+/// Whether every attribute on `owner` and on its `impl` is one of
+/// [`INERT_OWNER_ATTRS`] or a comment.
+pub(super) fn attributes_are_inert(owner: &FunctionSummary) -> bool {
+    let inert = |attr: &String| {
+        if attr.trim_start().starts_with("//") {
+            return true;
+        }
+        let inner = attr
+            .trim()
+            .trim_start_matches("#!")
+            .trim_start_matches('#')
+            .trim_start_matches('[')
+            .trim_start();
+        let name: String = inner
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ':')
+            .collect();
+        INERT_OWNER_ATTRS.contains(&name.as_str())
+    };
+    owner.attrs.iter().all(inert) && owner.impl_attrs.iter().all(inert)
 }
 
 fn contains_word(line: &str, word: &str) -> bool {

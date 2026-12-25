@@ -234,7 +234,7 @@
         "expression": "s.to_uppercase()"
        },
       "ripr": {
-        "reach": {"state":"no","confidence":"medium","summary":"No static test path found for the changed owner"},
+        "reach": {"state":"no","confidence":"medium","summary":"No static test path found for the changed owner. Only functions that no test runs call it; a test can reach it through shout_unused"},
         "infect": {"state":"unknown","confidence":"low","summary":"No reachable tests were found, so infection cannot be established"},
         "propagate": {"state":"yes","confidence":"medium","summary":"Changed behavior appears to influence call effect: s.to_uppercase()"},
         "observe": {"state":"no","confidence":"medium","summary":"No reachable test oracle found"},
@@ -247,11 +247,11 @@
         {"stage":"observe","state":"no","confidence":"medium"},
         {"stage":"discriminate","state":"no","confidence":"medium"}
       ],
-      "evidence_path": ["reach no: No static test path found for the changed owner", "infection unknown: No reachable tests were found, so infection cannot be established", "propagation yes: Changed behavior appears to influence call effect: s.to_uppercase()", "observation no: No reachable test oracle found", "discriminator no: No assertion can discriminate the changed behavior without a reachable test", "local flow reaches call effect: s.to_uppercase() (line 8)"],
+      "evidence_path": ["reach no: No static test path found for the changed owner. Only functions that no test runs call it; a test can reach it through shout_unused", "infection unknown: No reachable tests were found, so infection cannot be established", "propagation yes: Changed behavior appears to influence call effect: s.to_uppercase()", "observation no: No reachable test oracle found", "discriminator no: No assertion can discriminate the changed behavior without a reachable test", "local flow reaches call effect: s.to_uppercase() (line 8)"],
       "flow_sinks": [
         {"kind":"call_effect","text":"s.to_uppercase()","line":8}
       ],
-      "evidence": ["Changed behavior appears to influence call effect: s.to_uppercase()", "No assertion can discriminate the changed behavior without a reachable test", "No reachable test oracle found", "No reachable tests were found, so infection cannot be established", "No static test path found for the changed owner"],
+      "evidence": ["Changed behavior appears to influence call effect: s.to_uppercase()", "No assertion can discriminate the changed behavior without a reachable test", "No reachable test oracle found", "No reachable tests were found, so infection cannot be established", "No static test path found for the changed owner. Only functions that no test runs call it; a test can reach it through shout_unused"],
       "missing": ["No relevant oracle was detected", "No static test path reaches the changed owner", "No strong discriminator was detected"],
       "assertion_texts": {
       },
@@ -303,7 +303,7 @@
         "expression": "s.to_lowercase()"
        },
       "ripr": {
-        "reach": {"state":"no","confidence":"medium","summary":"No static test path found for the changed owner"},
+        "reach": {"state":"no","confidence":"medium","summary":"No static test path found for the changed owner. Only functions that no test runs call it; a test can reach it through shout_unused"},
         "infect": {"state":"unknown","confidence":"low","summary":"No reachable tests were found, so infection cannot be established"},
         "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches returned value: s.to_lowercase()"},
         "observe": {"state":"no","confidence":"medium","summary":"No reachable test oracle found"},
@@ -316,11 +316,11 @@
         {"stage":"observe","state":"no","confidence":"medium"},
         {"stage":"discriminate","state":"no","confidence":"medium"}
       ],
-      "evidence_path": ["reach no: No static test path found for the changed owner", "infection unknown: No reachable tests were found, so infection cannot be established", "propagation yes: Complete propagation witness reaches returned value: s.to_lowercase()", "observation no: No reachable test oracle found", "discriminator no: No assertion can discriminate the changed behavior without a reachable test", "local flow reaches returned value: s.to_lowercase() (line 8)"],
+      "evidence_path": ["reach no: No static test path found for the changed owner. Only functions that no test runs call it; a test can reach it through shout_unused", "infection unknown: No reachable tests were found, so infection cannot be established", "propagation yes: Complete propagation witness reaches returned value: s.to_lowercase()", "observation no: No reachable test oracle found", "discriminator no: No assertion can discriminate the changed behavior without a reachable test", "local flow reaches returned value: s.to_lowercase() (line 8)"],
       "flow_sinks": [
         {"kind":"return_value","text":"s.to_lowercase()","line":8}
       ],
-      "evidence": ["Complete propagation witness reaches returned value: s.to_lowercase()", "No assertion can discriminate the changed behavior without a reachable test", "No reachable test oracle found", "No reachable tests were found, so infection cannot be established", "No static test path found for the changed owner"],
+      "evidence": ["Complete propagation witness reaches returned value: s.to_lowercase()", "No assertion can discriminate the changed behavior without a reachable test", "No reachable test oracle found", "No reachable tests were found, so infection cannot be established", "No static test path found for the changed owner. Only functions that no test runs call it; a test can reach it through shout_unused"],
       "missing": ["No relevant oracle was detected", "No static test path reaches the changed owner", "No strong discriminator was detected"],
       "assertion_texts": {
       },
