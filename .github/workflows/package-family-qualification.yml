@@ -24,6 +24,9 @@ jobs:
     name: build PyPI and npm packages from the qualified archives
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      candidate_tree: ${{ steps.subject.outputs.tree }}
+      cargo_lock_sha256: ${{ steps.subject.outputs.lock }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -44,7 +47,15 @@ jobs:
           path: ${{ runner.temp }}/archive-artifacts
 
       - name: Wrap every target's payload as a wheel and a native npm package
-        run: cargo xtask release-server-archive --packages-from "${{ runner.temp }}/archive-artifacts" --out-dir "${{ runner.temp }}/packages"
+        id: subject
+        shell: bash
+        run: |
+          set -euo pipefail
+          tree=$(git rev-parse "${GITHUB_SHA}^{tree}")
+          lock=$(git cat-file blob "${GITHUB_SHA}:Cargo.lock" | sha256sum | cut -d ' ' -f 1)
+          echo "tree=$tree" >> "$GITHUB_OUTPUT"
+          echo "lock=$lock" >> "$GITHUB_OUTPUT"
+          cargo xtask release-server-archive --packages-from "${{ runner.temp }}/archive-artifacts" --out-dir "${{ runner.temp }}/packages"
 
       - name: Stage the installed-wheel verifier
         run: |
@@ -109,6 +120,8 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
           CANDIDATE_SHA: ${{ github.sha }}
+          CANDIDATE_TREE: ${{ needs.build.outputs.candidate_tree }}
+          CARGO_LOCK_SHA256: ${{ needs.build.outputs.cargo_lock_sha256 }}
           TARGET: ${{ matrix.target }}
           WHEEL_TAG: ${{ matrix.wheel_tag }}
           NPM_PACKAGE: ${{ matrix.npm_package }}
