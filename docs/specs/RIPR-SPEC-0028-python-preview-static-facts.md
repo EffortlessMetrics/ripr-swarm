@@ -1905,7 +1905,20 @@ of the test mentions, and a call inside a weaker assertion
 (`assertIsNotNone(cache.expire(3, 3))`) place the boundary input without
 observing what the owner returns there. Only statements of the test body
 itself are read this way: a call nested in a `with pytest.raises(...)`, a
-loop or another block, and any other statement shape, keeps the call. Literal owner arguments, and the
+loop or another block, and any other statement shape, keeps the call.
+A bound name whose every other line only repeats what all results of the owner
+have in common is not read either (#20311). `assert r is not None` (or
+`!= None`) says nothing once every `return` holds a literal, an f-string, a
+display or a comprehension; `assert r` once each of those is also true
+whatever its operands hold; `assert isinstance(r, T)` once all of them have one
+builtin type; and the `assertIsNotNone`, `assertTrue` and `assertIsInstance`
+forms likewise. The owner must return or raise at its end, carry no decorator
+other than `staticmethod` or `classmethod`, and hold no `yield`. A `return` of
+a name, a call or `None` keeps the read, since the check may then tell the two
+branches apart. `print(...)` of the result is not a read unless the test takes
+a fixture or names a capture of the output. An assertion with a failure
+message, and a boundary call written inside such a message, keep the call.
+Literal owner arguments, and the
 boundary equality when observed, are recorded in `observed_values`. Otherwise
 the finding fails closed to `weakly_exposed` and the infection stage reads
 `weak`. A rewrite that keeps the predicate true on exactly the same integers

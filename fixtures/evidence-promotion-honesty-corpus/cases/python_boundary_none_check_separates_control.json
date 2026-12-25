@@ -1,0 +1,20 @@
+{
+  "id": "python_boundary_none_check_separates_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_boundary_none_check_separates_control",
+  "vector": "boundary_call_result_read_by_a_none_check_that_separates_the_results_keeps_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}
