@@ -4348,6 +4348,46 @@ fn worktree_commit_match_tells_the_head_commit_from_every_other_tracked_state()
     Ok(())
 }
 
+/// #19665: under `core.autocrlf=true` (the Windows Git default) git warns on
+/// stderr that an edited LF file will be converted. The probe must still read
+/// the edit as a difference, and a CRLF or LF restore as a match, instead of
+/// turning the warning into Unverified.
+#[test]
+fn worktree_commit_match_reads_through_autocrlf_conversion_warnings() -> std::io::Result<()> {
+    let dir = unique_fixture_root("worktree-commit-match-autocrlf")?;
+    ignore_remove_dir_all(&dir);
+    init_git_repo(&dir, "main")?;
+    run_git_checked(&dir, &["config", "core.autocrlf", "true"])?;
+    fs::write(dir.join("README"), "second\n")?;
+    run_git_checked(&dir, &["commit", "-am", "second"])?;
+    let out = git_ref_output(&dir, "HEAD", None).ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::NotFound, "HEAD was not resolved")
+    })?;
+    let head = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let probe = || worktree_tracked_content_matches_commit(&dir, &head, None);
+
+    fs::write(dir.join("README"), "edited\n")?;
+    // The fixture reaches the warning path: plain git reports it on stderr.
+    let warned = crate::git::run_git_output_with_deadline(
+        &dir,
+        &["diff", "--quiet", &head, "--", "."],
+        None,
+    )
+    .map_err(|err| std::io::Error::other(err.to_string()))?;
+    assert!(
+        String::from_utf8_lossy(&warned.stderr).contains("CRLF"),
+        "fixture must make git warn about CRLF conversion"
+    );
+    assert_eq!(probe(), WorktreeCommitMatch::Differs);
+
+    fs::write(dir.join("README"), "second\r\n")?;
+    assert_eq!(probe(), WorktreeCommitMatch::Matches);
+    fs::write(dir.join("README"), "second\n")?;
+    assert_eq!(probe(), WorktreeCommitMatch::Matches);
+    ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
 /// RIPR-SPEC-0116 amendment: the dirty-tree default counts a staged or
 /// unstaged edit of any tracked file, and no untracked file, routed or
 /// not: the working-tree diff cannot contain an untracked file.
