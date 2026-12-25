@@ -1389,6 +1389,8 @@ pub(crate) struct ChangedLineOwner {
     pub(crate) file: PathBuf,
     pub(crate) line: usize,
     pub(crate) owner: String,
+    /// First and last line of the owner function's span.
+    pub(crate) owner_lines: (usize, usize),
 }
 
 pub(crate) fn owner_symbols_for_lines(
@@ -1436,6 +1438,7 @@ pub(crate) fn changed_line_ownership_for_lines(
                 file: file.clone(),
                 line: *line,
                 owner: function.id.to_string(),
+                owner_lines: (function.start_line, function.end_line),
             })
         })
         .collect::<Vec<_>>();
@@ -1447,6 +1450,7 @@ pub(crate) fn changed_line_ownership_for_lines(
                     file: file.clone(),
                     line: *line,
                     owner: function.id.to_string(),
+                    owner_lines: (function.start_line, function.end_line),
                 }
             })
         })

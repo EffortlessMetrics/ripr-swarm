@@ -56,6 +56,9 @@ pub(crate) struct AgentBriefChangedOwner {
     pub(crate) file: PathBuf,
     pub(crate) line: usize,
     pub(crate) owner: String,
+    /// First and last line of the owner function's span; `None` when it was
+    /// not resolved.
+    pub(crate) owner_lines: Option<(usize, usize)>,
 }
 
 impl AgentBriefChangedOwner {
@@ -64,7 +67,13 @@ impl AgentBriefChangedOwner {
             file: file.into(),
             line,
             owner: owner.into(),
+            owner_lines: None,
         }
+    }
+
+    pub(crate) fn with_owner_lines(mut self, lines: (usize, usize)) -> Self {
+        self.owner_lines = Some(lines);
+        self
     }
 }
 
@@ -310,6 +319,61 @@ pub(crate) struct AgentBriefSelection<'a> {
     /// line or in a changed owner and were withheld as static limitations,
     /// itemized so PR guidance discloses each one by name (#13892).
     pub(crate) withheld_changed_gaps: Vec<AgentBriefWithheldChangedGap>,
+    /// The changed functions no seam of `omitted_static_limited` sits in
+    /// (#20321). A consumer reading an absent gap in one of them does not
+    /// have to refuse on that count, which covers the whole diff scope.
+    pub(crate) fully_judged_changed_functions: Vec<AgentBriefJudgedFunction>,
+}
+
+/// A changed function and its span (#20321).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct AgentBriefJudgedFunction {
+    pub(crate) file: String,
+    pub(crate) start_line: usize,
+    pub(crate) end_line: usize,
+    pub(crate) owner: String,
+}
+
+/// The functions the diff changed whose span holds none of `unjudged` (the
+/// normalized file and line of every static-limited omission).
+///
+/// Fail closed: an owner with no resolved span is left out, and so is a
+/// function whose span overlaps one that holds an unjudged seam. A card for a
+/// nested function's seam can sit on its outer function's changed line and the
+/// other way round, so neither of the two may vouch for a comment.
+fn fully_judged_changed_functions(
+    working_set: &AgentBriefResolvedWorkingSet,
+    unjudged: &BTreeSet<(String, usize)>,
+) -> Vec<AgentBriefJudgedFunction> {
+    let functions = working_set
+        .enclosing_owners
+        .iter()
+        .filter_map(|owner| {
+            let (start_line, end_line) = owner.owner_lines?;
+            Some(AgentBriefJudgedFunction {
+                file: normalized_path(&owner.file),
+                start_line,
+                end_line,
+                owner: owner.owner.clone(),
+            })
+        })
+        .collect::<BTreeSet<_>>();
+    let (unclear, clear): (Vec<_>, Vec<_>) = functions.into_iter().partition(|function| {
+        unjudged
+            .range((function.file.clone(), function.start_line)..)
+            .next()
+            .is_some_and(|(file, line)| *file == function.file && *line <= function.end_line)
+    });
+    clear
+        .into_iter()
+        .filter(|function| {
+            !unclear.iter().any(|other| {
+                other.file == function.file
+                    && other.start_line <= function.end_line
+                    && function.start_line <= other.end_line
+            })
+        })
+        .collect()
 }
 
 impl AgentBriefSelection<'_> {
@@ -511,6 +575,10 @@ pub(crate) fn select_agent_brief_seams<'a>(
         omitted_by_cap,
         omitted_by_policy: direct.omitted_by_policy,
         withheld_changed_gaps: direct.withheld_changed_gaps,
+        fully_judged_changed_functions: fully_judged_changed_functions(
+            working_set,
+            &direct.unjudged_lines,
+        ),
         omitted_static_limited: direct.omitted_static_limited,
         omitted_strongly_gripped: direct.omitted_strongly_gripped,
         omitted_unresolved_owners: direct.omitted_unresolved_owners,
@@ -642,6 +710,8 @@ struct AgentBriefCandidateSelection<'a> {
     omitted_static_limited: usize,
     omitted_strongly_gripped: usize,
     omitted_unresolved_owners: BTreeMap<String, usize>,
+    /// Normalized file and line of each static-limited omission.
+    unjudged_lines: BTreeSet<(String, usize)>,
 }
 
 fn direct_candidates<'a>(
@@ -659,6 +729,7 @@ fn direct_candidates<'a>(
             omitted_static_limited: 0,
             omitted_strongly_gripped: 0,
             omitted_unresolved_owners: BTreeMap::new(),
+            unjudged_lines: BTreeSet::new(),
         };
     }
 
@@ -670,6 +741,7 @@ fn direct_candidates<'a>(
     let mut omitted_static_limited = 0usize;
     let mut omitted_strongly_gripped = 0usize;
     let mut omitted_unresolved_owners = BTreeMap::new();
+    let mut unjudged_lines = BTreeSet::new();
     let mut more_omissions: Vec<(AgentBriefOmission, usize)> = Vec::new();
     let mut named_groups: Vec<(AgentBriefOmission, String)> = Vec::new();
     let normalized_working_set = NormalizedAgentBriefWorkingSet::new(working_set);
@@ -685,7 +757,10 @@ fn direct_candidates<'a>(
                 &normalized_working_set,
                 omission,
             ));
-            omitted_static_limited += usize::from(omission.is_static_limited());
+            if omission.is_static_limited() {
+                omitted_static_limited += 1;
+                unjudged_lines.insert(seam_line_key(&entry.seam));
+            }
             omitted_strongly_gripped += usize::from(omission.is_strongly_gripped());
             count_unresolved_owner(&mut omitted_unresolved_owners, entry, omission);
             // A large diff can match thousands of hidden seams; name
@@ -728,6 +803,7 @@ fn direct_candidates<'a>(
         withheld_changed_gaps,
         omitted_static_limited,
         omitted_strongly_gripped,
+        unjudged_lines,
         omitted_unresolved_owners,
     }
 }
@@ -742,6 +818,10 @@ fn count_unresolved_owner(
     if !omission.is_strongly_gripped() {
         *owners.entry(entry.seam.owner().to_string()).or_default() += 1;
     }
+}
+
+fn seam_line_key(seam: &RepoSeam) -> (String, usize) {
+    (normalized_path(seam.file()), seam.display_line())
 }
 
 fn explicit_seam_candidate<'a>(

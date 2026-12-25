@@ -253,6 +253,53 @@ fn rows_are_capped_and_the_rest_is_counted() -> Result<(), String> {
     Ok(())
 }
 
+/// #20325: 15 changed boundaries, 10 listed. The comment must not present the
+/// 10 it lists as the total.
+#[test]
+fn findings_past_the_item_limit_are_counted_apart_from_the_listed_ones() -> Result<(), String> {
+    let mut capped = guidance((1..=10).map(|n| row("src/lib.rs", n)).collect());
+    capped["analysis_scope"] = json!({"cap_omitted_seams": 5,
+        "cap_omitted_seams_may_include_changed_lines": true});
+    let state = GateState::default();
+    let body = body_for(&capped, &state)?;
+    assert!(
+        body.contains("RIPR reached its item limit: 5 more findings for this change are neither here nor in the full report, so this list may be incomplete."),
+        "{body}"
+    );
+    assert!(
+        body.contains("\nAt least 10 changed-behavior spots where"),
+        "{body}"
+    );
+    assert!(body.contains("…and 5 more in the full report."), "{body}");
+
+    // A count that stopped short is a minimum.
+    capped["analysis_scope"]["unevaluated_seams"] = json!(3);
+    let body = body_for(&capped, &state)?;
+    assert!(
+        body.contains("limit: at least 5 more findings for"),
+        "{body}"
+    );
+
+    // Seams never evaluated have no finding count to state.
+    capped["analysis_scope"] = json!({"unevaluated_seams": 3});
+    let body = body_for(&capped, &state)?;
+    assert!(body.contains("\nAt least 10 changed-behavior"), "{body}");
+    assert!(!body.contains("reached its item limit"), "{body}");
+    assert!(body.contains("may be incomplete"), "{body}");
+
+    // Control: a whole report, and a cap that dropped only unchanged code.
+    for scope in [
+        json!({"cap_omitted_seams": 0}),
+        json!({"cap_omitted_seams": 5, "cap_omitted_seams_may_include_changed_lines": false}),
+    ] {
+        capped["analysis_scope"] = scope;
+        let body = body_for(&capped, &state)?;
+        assert!(body.contains("\n10 changed-behavior spots where"), "{body}");
+        assert!(!body.contains("item limit"), "{body}");
+    }
+    Ok(())
+}
+
 #[test]
 fn text_from_the_analyzed_change_cannot_inject_markup_or_mentions() -> Result<(), String> {
     let mut hostile = row("a|b`.rs", 1);
@@ -776,6 +823,127 @@ fn a_gap_ledger_report_without_an_outcome_is_not_clean() -> Result<(), String> {
         .ok_or("object")?
         .remove("analysis_outcome");
     let body = gap_body(&guidance).ok_or("expected a comment")?;
-    assert!(body.contains("did not complete"), "{body}");
+    assert!(
+        body.contains("does not record whether the analysis completed"),
+        "{body}"
+    );
+    // The ledger supplies a gap-ledger report's outcome, not `--check-output`.
+    assert!(!body.contains("--check-output"), "{body}");
+    assert!(!body.contains("found no weak-evidence"), "{body}");
+    Ok(())
+}
+
+/// A card as `review-comments` writes it for a changed line it has no test
+/// to suggest for: a present, non-actionable `gap_state` (#20318).
+fn no_suggestion_row(line: u64) -> Value {
+    let mut card = limitation_row();
+    card["seam"]["line"] = json!(line);
+    card["placement"]["line"] = json!(line);
+    card["gap_state"] = json!("static_limitation");
+    card["missing_discriminator"] = json!("\"ab\" (equality boundary)");
+    card
+}
+
+#[test]
+fn a_card_with_no_test_to_suggest_is_not_counted_as_a_weak_spot() -> Result<(), String> {
+    // #20318: one weak spot and one static limitation on the same change.
+    let mut weak = row("src/lib.rs", 3);
+    weak["gap_state"] = json!("actionable");
+    let body = body_of(vec![weak, no_suggestion_row(12), no_suggestion_row(14)])?;
+    assert!(
+        body.contains("\n1 changed-behavior spot where the tests may not notice a wrong result."),
+        "{body}"
+    );
+    assert!(
+        body.contains("\nRIPR has no test to suggest for 2 changed-behavior spots. First: `src/parse.rs:12` — "),
+        "{body}"
+    );
+    // The limitation gets no table row and no missing check.
+    assert_eq!(body.matches("| `src/").count(), 1, "{body}");
+    assert!(!body.contains("\"ab\""), "{body}");
+    Ok(())
+}
+
+#[test]
+fn only_cards_with_no_test_to_suggest_is_neither_weak_nor_clean() -> Result<(), String> {
+    let body = body_of(vec![no_suggestion_row(12)])?;
+    assert!(
+        body.contains(
+            "RIPR has no test to suggest for 1 changed-behavior spot. First: `src/parse.rs:12`"
+        ),
+        "{body}"
+    );
+    assert!(!body.contains("may not notice a wrong result"), "{body}");
+    assert!(!body.contains("| Where |"), "{body}");
+    assert!(!body.contains("found no weak-evidence"), "{body}");
+    assert!(!body.contains("Start the top repair"), "{body}");
+    Ok(())
+}
+
+#[test]
+fn a_report_without_an_analysis_outcome_is_not_called_incomplete() -> Result<(), String> {
+    // #20520: `review-comments` without `--check-output` records no outcome.
+    // That is not an analysis that did not complete, and not an unreadable report.
+    let mut unrecorded = guidance(vec![row("src/lib.rs", 3)]);
+    unrecorded
+        .as_object_mut()
+        .ok_or("guidance object")?
+        .remove("analysis_outcome");
+    let body = summary_request(
+        &unrecorded,
+        &json!([]),
+        "7",
+        "ab",
+        RUN,
+        &GateState::default(),
+    )
+    .ok_or("expected a request")?
+    .payload["body"]
+        .as_str()
+        .ok_or("body")?
+        .to_string();
+    assert!(
+        body.contains("does not record whether the analysis completed")
+            && body.contains("`--check-output`"),
+        "{body}"
+    );
+    assert!(
+        !body.contains("did not complete") && !body.contains("unreadable"),
+        "{body}"
+    );
+    assert!(!body.contains("found no weak-evidence"), "{body}");
+
+    let stopped = json!({ "comments": [], "summary": { "summary_only": 0 }, "analysis_outcome": { "analysis_complete": false } });
+    let body = summary_request(&stopped, &json!([]), "7", "ab", RUN, &GateState::default())
+        .ok_or("expected a request")?
+        .payload["body"]
+        .as_str()
+        .ok_or("body")?
+        .to_string();
+    assert!(
+        body.contains("The analysis did not complete for this revision")
+            && !body.contains("unreadable"),
+        "{body}"
+    );
+
+    let unreadable =
+        json!({ "comments": "none", "analysis_outcome": { "analysis_complete": true } });
+    let body = summary_request(
+        &unreadable,
+        &json!([]),
+        "7",
+        "ab",
+        RUN,
+        &GateState::default(),
+    )
+    .ok_or("expected a request")?
+    .payload["body"]
+        .as_str()
+        .ok_or("body")?
+        .to_string();
+    assert!(
+        body.contains("The analysis report is unreadable for this revision"),
+        "{body}"
+    );
     Ok(())
 }
