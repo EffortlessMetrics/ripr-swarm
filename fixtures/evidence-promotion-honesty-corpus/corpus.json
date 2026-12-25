@@ -11165,6 +11165,57 @@
       ]
     },
     {
+      "id": "typescript_destructured_class_shadow",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_destructured_class_shadow",
+      "vector": "body_destructure_shadows_the_imported_owner_class",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "no_static_path"
+        }
+      ]
+    },
+    {
+      "id": "typescript_destructured_class_shadow_control",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_destructured_class_shadow_control",
+      "vector": "body_destructure_of_the_owner_module_keeps_its_credit",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "exposed"
+        },
+        {
+          "type": "expected_oracle",
+          "kind": "exact_value",
+          "strength": "strong"
+        }
+      ]
+    },
+    {
       "id": "ts_same_method_other_class",
       "language": "typescript",
       "tier": "pure",
@@ -24605,6 +24656,30 @@
       "tier": "pure",
       "source_fixture": "fixtures/rust_guarded_boundary_guard_missing",
       "vector": "boundary_row_that_misses_its_bool_guard_cannot_credit_the_guarded_comparison",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "infection_unknown"
+        }
+      ]
+    },
+    {
+      "id": "rust_guarded_disjunction_other_operand_not_promoted",
+      "language": "rust",
+      "tier": "pure",
+      "source_fixture": "fixtures/rust_guarded_disjunction_other_operand",
+      "vector": "boundary_row_another_disjunction_operand_decides_cannot_credit_the_comparison",
       "probe_family": "predicate",
       "assertions": [
         {
