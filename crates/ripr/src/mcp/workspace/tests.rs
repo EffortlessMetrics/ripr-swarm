@@ -1721,13 +1721,28 @@ fn check_failure_recovery_follows_the_cause_not_a_generic_retry() -> Result<(), 
         "{}",
         failure.recovery
     );
-    // A typed kind wins over the shallow clone.
-    let typed = check_failure(
-        &CoreError::base_unresolvable("no such base"),
-        &dir,
-        Some("gone"),
-        RefreshSource::Committed,
+    // A typed kind wins over the shallow clone. With no commit yet no `base`
+    // can resolve, so none is asked for (#20434).
+    let unresolved = CoreError::base_unresolvable("no such base");
+    let unborn = check_failure(&unresolved, &dir, Some("gone"), RefreshSource::Committed);
+    assert!(
+        unborn.recovery.contains("no commit yet"),
+        "{}",
+        unborn.recovery
     );
+    std::fs::remove_file(dir.join(".git").join("shallow")).map_err(|error| error.to_string())?;
+    git(&[
+        "-c",
+        "user.name=ripr fixture",
+        "-c",
+        "user.email=fixture@ripr.invalid",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "first",
+    ])?;
+    let typed = check_failure(&unresolved, &dir, Some("gone"), RefreshSource::Committed);
     assert!(
         typed.recovery.contains("different `base`"),
         "{}",

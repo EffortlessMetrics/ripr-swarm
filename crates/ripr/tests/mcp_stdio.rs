@@ -2515,7 +2515,12 @@ fn unavailable_workspace_evidence_names_restart_before_any_refresh() -> Result<(
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
-    let temp = std::env::temp_dir();
+    // Outside every work tree, so the root is plainly marker-less (#20434).
+    let temp = if cfg!(unix) {
+        PathBuf::from("/tmp")
+    } else {
+        std::env::temp_dir()
+    };
     std::fs::create_dir_all(&temp).map_err(|error| format!("create temp root: {error}"))?;
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
