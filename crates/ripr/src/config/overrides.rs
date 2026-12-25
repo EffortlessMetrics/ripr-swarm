@@ -44,6 +44,11 @@ pub(crate) struct ConfigOverride {
     /// Package directories nested under this crate. Path-only matching must
     /// not apply a parent crate overlay to a child package.
     pub nested_package_dirs: Vec<String>,
+    /// Slash-normalized spellings of the analysis root this row's paths are
+    /// relative to (#20659). Finding files are `root.join(path)`, so with an
+    /// absolute root (`--root "$PWD"`, a subdirectory run, an editor) they
+    /// carry this prefix, which matching strips first.
+    pub anchor_roots: Vec<String>,
 }
 
 /// Workspace package identity used to resolve `crate = "..."` selectors.
@@ -196,6 +201,7 @@ fn assign_optional<T: Copy>(slot: &mut T, value: Option<T>) {
 
 impl ConfigOverride {
     fn matches(&self, crate_name: Option<&str>, path: &str) -> bool {
+        let path = root_relative(&self.anchor_roots, path);
         match &self.selector {
             OverrideSelector::Crate(name) => {
                 if let Some(crate_name) = crate_name {
@@ -255,6 +261,20 @@ pub(crate) fn normalize_repo_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
+/// `path` relative to the first of `roots` it sits under, without a
+/// leading `./`; `path` itself when it is under none of them.
+fn root_relative<'a>(roots: &[String], path: &'a str) -> &'a str {
+    let path = roots
+        .iter()
+        .filter(|root| !root.is_empty())
+        .find_map(|root| {
+            path.strip_prefix(root.trim_end_matches('/'))
+                .and_then(|rest| rest.strip_prefix('/'))
+        })
+        .unwrap_or(path);
+    path.strip_prefix("./").unwrap_or(path)
+}
+
 fn crate_name_for_path<'a>(crates: &'a [WorkspaceCrate], path: &str) -> Option<&'a str> {
     crates
         .iter()
@@ -291,7 +311,33 @@ impl RiprConfig {
 
     pub(crate) fn severity_for_file(&self, file: &Path) -> SeverityConfig {
         let path = normalize_repo_path(file);
-        self.severity_for(crate_name_for_path(&self.workspace_crates, &path), &path)
+        let roots = self
+            .overrides
+            .first()
+            .map(|row| row.anchor_roots.as_slice())
+            .unwrap_or_default();
+        let path = root_relative(roots, &path);
+        self.severity_for(crate_name_for_path(&self.workspace_crates, path), path)
+    }
+
+    /// Anchor every `[[overrides]]` row at the analysis `root` (#20659), so
+    /// a finding file spelled `root.join(path)` matches `path = "src/**"`
+    /// and `crate = ".."` rows whether the root is relative or absolute.
+    pub(crate) fn anchor_overrides_at(&mut self, root: &Path) {
+        if self.overrides.is_empty() {
+            return;
+        }
+        let mut roots = vec![normalize_repo_path(root)];
+        if let Ok(canonical) = fs::canonicalize(root) {
+            let canonical = normalize_repo_path(&canonical);
+            if !roots.contains(&canonical) {
+                roots.push(canonical);
+            }
+        }
+        for row in &mut self.overrides {
+            row.anchor_roots.clone_from(&roots);
+        }
+        sync_compiled_overlays(self);
     }
 
     pub(crate) fn severity_for(&self, crate_name: Option<&str>, path: &str) -> SeverityConfig {
