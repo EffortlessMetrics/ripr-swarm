@@ -1918,7 +1918,7 @@ impl FromStr for Version {
 }
 impl Version {
     pub fn parse(text: &str) -> Result<Self, String> {
-        <Self as FromStr>::from_str(text)
+        Version::from_str(text)
     }
 }
 #[cfg(test)]
@@ -1976,11 +1976,12 @@ fn weak_bound_row(finding: &Finding) -> Option<&crate::domain::RelatedTest> {
 }
 
 fn assert_crowded_premises(finding: &Finding, proximity_tests: usize) {
-    // Fixture construction: the producer emits the owner-named relation behind
-    // the transitive-reach limit, and every other row is file proximity.
+    // Fixture construction: the producer emits the owner-named relation, its
+    // test reaches the owner through `Version::parse` (#21301), and every
+    // other row is file proximity.
     assert_eq!(
-        finding.static_limit_kind,
-        Some(StaticLimitKind::RustTransitiveReachUnresolved),
+        (finding.ripr.reach.state, finding.static_limit_kind),
+        (StageState::Yes, None),
         "{:?}",
         finding.evidence
     );

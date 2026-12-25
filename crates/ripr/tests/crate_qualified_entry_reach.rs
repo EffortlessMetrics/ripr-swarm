@@ -312,8 +312,8 @@ fn a_workspace_member_does_not_link() -> Result<(), String> {
     // check (`target_root` must be the root `src/lib.rs`, and neither path
     // may carry a package prefix) is what refuses it.
     // Control: the member's files are indexed and its tests are related (a
-    // unit test beside the member's library is related by file proximity; the
-    // helper chain is not built for a member, so it is not `helper_owner_call`).
+    // unit test beside the member's library reaches the owner through its
+    // caller, #21287).
     let indexed = Package {
         files: vec![
             ("src/lib.rs", "pub fn root() {}\n".to_string()),
@@ -328,7 +328,7 @@ fn a_workspace_member_does_not_link() -> Result<(), String> {
         ],
         ..member(String::new())
     };
-    assert_eq!(indexed.relation()?.as_deref(), Some("same_test_file"));
+    assert_eq!(indexed.relation()?.as_deref(), Some("helper_owner_call"));
     // The member's own name and the root package's name are both refused.
     for name in ["inner", "qual_reach"] {
         let tests = test_file(&qualified(name));
