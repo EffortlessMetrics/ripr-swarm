@@ -138,7 +138,14 @@ pub fn violations(
         }
         let requests = automatic.iter().any(|event| REQUEST_EVENTS.contains(event));
         let source_only = path.starts_with(SOURCE_ONLY_PREFIX);
-        for job in jobs(text) {
+        let jobs = jobs(text);
+        if jobs.is_empty() {
+            violations.push(format!(
+                "{path}: starts on {} but no job could be read, so its repository guard is unchecked",
+                automatic.join(", ")
+            ));
+        }
+        for job in jobs {
             let condition = job.condition.as_deref().map(normalize);
             let swarm_guarded = condition
                 .as_deref()
@@ -233,11 +240,16 @@ fn unquote(value: &str) -> String {
 }
 
 /// Jobs under the top-level `jobs:` mapping, with their `name:` and `if:`.
-/// A block scalar `if:` (`>-`, `>`, `|`, `|-`) is joined with spaces.
+/// A block scalar `if:` (`>-`, `>`, `|`, `|-`) is joined with spaces. Every
+/// key line at job depth counts as a job, whatever follows the colon, so a
+/// trailing comment or an inline mapping cannot hide a job from the check.
 pub fn jobs(text: &str) -> Vec<Job> {
     let lines: Vec<&str> = text.lines().collect();
     let mut found = Vec::new();
-    let Some(start) = lines.iter().position(|line| line.trim_end() == "jobs:") else {
+    let Some(start) = lines.iter().position(|line| {
+        line.strip_prefix("jobs:")
+            .is_some_and(|rest| rest.trim().is_empty() || rest.trim_start().starts_with('#'))
+    }) else {
         return found;
     };
     let mut index = start + 1;
@@ -246,15 +258,12 @@ pub fn jobs(text: &str) -> Vec<Job> {
         if !line.trim().is_empty() && indent(line) == 0 && !line.starts_with('#') {
             break;
         }
-        let is_job = indent(line) == 2
-            && !line.trim_start().starts_with('#')
-            && line.trim_end().ends_with(':')
-            && !line.trim().contains(' ');
+        let is_job = indent(line) == 2 && !line.trim_start().starts_with('#') && line.contains(':');
         if !is_job {
             index += 1;
             continue;
         }
-        let id = line.trim().trim_end_matches(':').to_string();
+        let id = unquote(line.trim().split(':').next().unwrap_or_default());
         let mut job = Job {
             id,
             name: None,
@@ -400,6 +409,38 @@ mod tests {
                 "{why}: {found:#?}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_job_the_reader_could_miss_is_refused() -> Result<(), String> {
+        let ledger = ledger("")?;
+        for job in [
+            "  job: # nightly\n    runs-on: x\n",
+            "  \"job\":\n    runs-on: x\n",
+            "  job: { runs-on: x }\n",
+        ] {
+            let guarded = format!("  first:\n    if: {GUARD}\n    runs-on: x\n{job}");
+            let found = check(&ledger, PATH, &workflow(SCHEDULE, &guarded));
+            assert!(
+                matches!(found.as_slice(), [only] if only.contains("job `job`")),
+                "{job}: {found:#?}"
+            );
+        }
+        let commented =
+            workflow(SCHEDULE, "  job:\n    runs-on: x\n").replace("\njobs:\n", "\njobs: # all\n");
+        assert!(
+            check(&ledger, PATH, &commented)
+                .iter()
+                .any(|v| v.contains("job `job`"))
+        );
+        // Jobs at another depth are not read, so the file is refused whole.
+        let deeper = workflow(SCHEDULE, "    job:\n      runs-on: x\n");
+        assert!(
+            check(&ledger, PATH, &deeper)
+                .iter()
+                .any(|v| v.contains("no job could be read"))
+        );
         Ok(())
     }
 
