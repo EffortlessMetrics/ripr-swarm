@@ -284,7 +284,7 @@ Updated:
 ## Pending — inherent_receiver_macro_discard (24)
 
 Reason:
-RIPR-SPEC-0197: a match arm's assert_eq! asks the drop-in question too, so a local macro that discards its operands is not an exact-value oracle for the changed arm (#5429)
+RIPR-SPEC-0229: report the discarded equality as inert in the match-arm finding while preserving both classes (#18471).
 
 Command:
 `cargo xtask goldens bless inherent_receiver_macro_discard --reason "..."`
