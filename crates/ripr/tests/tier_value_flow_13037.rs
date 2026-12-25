@@ -350,6 +350,71 @@ fn distinct_assertions_remain_distinct_in_the_evidence() -> Result<(), String> {
     Ok(())
 }
 
+/// The credit belongs to the assertion that was replayed. A same-named test
+/// with the same assertion behind an opaque call, and a test of the other
+/// tier, stay listed as they were.
+#[test]
+fn only_the_replayed_assertion_is_listed_as_strong() -> Result<(), String> {
+    let after = "pub fn tier(weight: u32) -> u32 {\n    let base = if weight <= 10 {\n        6\n    } else {\n        20\n    };\n    base\n}";
+    let before = after.replace("        6\n", "        9\n");
+    let tests = "    use super::*;
+    fn setup() {}
+    mod opaque {
+        use super::*;
+        #[test]
+        fn pins() {
+            setup();
+            assert_eq!(tier(4), 6);
+        }
+    }
+    #[test]
+    fn other_tier() {
+        assert_eq!(tier(11), 20);
+    }
+    #[test]
+    fn pins() {
+        assert_eq!(tier(4), 6);
+    }
+";
+    let source = format!("{after}\n#[cfg(test)]\nmod tests {{\n{tests}}}\n");
+    let witness_line = source
+        .lines()
+        .position(|line| line == "    fn pins() {")
+        .ok_or("setup: no witness test")?
+        + 1;
+    let findings = TempRepo::create(&source, &fn_diff(&before, after))?.findings()?;
+    require_exposed(&findings, 3, "6")?;
+    let finding = findings
+        .iter()
+        .find(|finding| finding.probe.location.line == 3)
+        .ok_or("missing changed tier")?;
+    let rows: Vec<_> = finding
+        .related_tests
+        .iter()
+        .map(|row| {
+            (
+                row.name.as_str(),
+                row.line,
+                row.oracle.as_deref(),
+                row.oracle_strength == ripr::domain::OracleStrength::Strong,
+            )
+        })
+        .collect();
+    assert_eq!(rows.len(), 3, "premise: every test is listed: {rows:?}");
+    let strong: Vec<_> = rows.iter().filter(|row| row.3).collect();
+    assert_eq!(
+        strong,
+        [&("pins", witness_line, Some("assert_eq!(tier(4), 6);"), true)],
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.0 == "other_tier" && row.2 == Some("assert_eq!(tier(11), 20);")),
+        "{rows:?}"
+    );
+    Ok(())
+}
+
 #[test]
 fn shipping_tier_witness_adds_its_own_counted_assertion_row() -> Result<(), String> {
     let constant = "pub const FREE_OVER: u32 = 5_000;";

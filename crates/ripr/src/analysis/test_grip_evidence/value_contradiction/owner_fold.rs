@@ -101,6 +101,11 @@ pub(super) struct OwnerFold {
 }
 
 impl OwnerFold {
+    /// The owner as the free function that the fold evaluates.
+    pub(super) fn text(&self) -> &str {
+        &self.text
+    }
+
     /// `None` when the text is not one cleanly parsed function, or when a
     /// receiver is used as anything but the base of a plain field read.
     pub(super) fn read(body: &str) -> Option<Self> {
