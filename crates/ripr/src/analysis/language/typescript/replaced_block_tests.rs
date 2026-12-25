@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! A message-only `throw` change on a later line of a multi-line
 //! replacement reads its own old line, so the RIPR-SPEC-0243 rule 4 guard
 //! sees both messages (#7524). Before, only the first added line of a
@@ -51,6 +52,8 @@ fn finding_on(
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };

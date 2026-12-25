@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::extract"))]
 use super::*;
 
 /// The quote-free shortcut in `scan` reads exactly what the state
@@ -187,6 +188,35 @@ fn escaped_char_literals_still_mask() {
 }
 
 #[test]
+fn underscore_padded_unicode_char_literals_mask_their_braces() {
+    // #20160: Rust allows underscores inside a `\u{..}` escape, so a
+    // valid literal can exceed the old 13-byte escape window. Giving up
+    // on it paired its closing quote with the next literal's opening
+    // quote and leaked the braces into masked text.
+    let padded = r"'\u{7b__________}'";
+    assert_eq!(
+        char_literal_close(padded.as_bytes(), 0),
+        Some(padded.len() - 1),
+        "{padded}"
+    );
+    let text = r"let a = '\u{7b__________}'; let b = '{'; let c = '}'; live();";
+    let masked = mask_comments_and_strings(text);
+    assert!(!masked.contains('{'), "{masked}");
+    assert!(!masked.contains('}'), "{masked}");
+    assert!(masked.contains("live();"), "{masked}");
+    // Malformed unicode escapes stay unrecognized, so their text
+    // remains code rather than being masked as a literal.
+    for malformed in [r"'\u{}'", r"'\u{zz}'", r"'\u{7b__________}"] {
+        assert_eq!(
+            char_literal_close(malformed.as_bytes(), 0),
+            None,
+            "{malformed}"
+        );
+    }
+    assert_eq!(char_literal_close(b"'\\u{7b\n}'", 0), None);
+}
+
+#[test]
 fn raw_string_termination_keeps_surplus_hashes_as_code() -> Result<(), String> {
     for prefix in ["r", "br", "cr"] {
         for count in [0, 1, 3] {
@@ -306,4 +336,19 @@ fn line_comment_starts_name_only_actual_line_comments() {
         .collect::<Vec<_>>();
     assert_eq!(tails, ["// one", "// two // still two", "// three"]);
     assert!(line_comment_starts("let a = b / c;").is_empty());
+}
+
+/// A fragment cut out of a larger text masks only when it leaves no string or
+/// block comment open: an unclosed opening would hide the rest of it (#19606).
+#[test]
+fn a_closed_fragment_masks_and_an_open_one_is_left_to_the_caller() {
+    let masked = mask_closed_fragment("(\"as\", x as u32).1").unwrap_or_default();
+    assert_eq!(masked.len(), "(\"as\", x as u32).1".len());
+    assert!(!masked.contains("\"as\""));
+    assert!(masked.contains("x as u32"));
+    assert!(mask_closed_fragment("/* as */ x as u32").is_some());
+    assert!(mask_closed_fragment("x as u32 // as").is_some());
+    assert!(mask_closed_fragment("/* , as").is_none());
+    assert!(mask_closed_fragment("\"as, x as u32").is_none());
+    assert!(mask_closed_fragment("r#\"as").is_none());
 }

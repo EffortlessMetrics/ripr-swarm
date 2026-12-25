@@ -1369,6 +1369,52 @@ class NativeFactsControls(SourceFixture):
         with self.assertRaisesRegex(ValueError, "no_recent_landed_seed_hint"):
             SEED.eligible_artifact(api, KEY)
 
+    def test_post_download_recheck_receipt(self):
+        api, artifact, archive, sha, anchor = self.native()
+        original = copy.deepcopy(api.facts)
+        shutil.rmtree(self.target)
+        receipt = self.root / "restore.json"
+        argv = ["seed", "restore", "--root", str(self.root), "--receipt", str(receipt)]
+        for change in ("anchor", "identity", "both", "metadata", "stable"):
+            with self.subTest(change=change):
+                api.facts = copy.deepcopy(original)
+                after = "9" * 40 if change in ("anchor", "both") else anchor
+
+                def download(_artifact, destination, _deadline):
+                    shutil.copyfile(archive, destination)
+                    if after != anchor:
+                        api.facts[NATIVE_FIXTURES.MAIN]["object"]["sha"] = after
+                        api.facts[f"compare/{sha}...{after}?per_page=1"] = {
+                            "status": "ahead", "base_commit": {"sha": sha}, "merge_base_commit": {"sha": sha}}
+                    if change in ("identity", "both"):
+                        for run in NATIVE_FIXTURES.all_runs(api.facts):
+                            run["run_number"] += 1
+                    if change == "metadata":
+                        api.facts["actions/artifacts/901"] = {**artifact, "expired": True}
+
+                with mock.patch.dict(os.environ, {"RUNNER_TEMP": str(self.root)}), \
+                     mock.patch.object(sys, "argv", argv), \
+                     mock.patch.object(SEED, "compatibility", return_value=KEY), \
+                     mock.patch.object(SEED, "api_reader", return_value=api), \
+                     mock.patch.object(SEED, "download_artifact", side_effect=download), \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(SEED.main(), 0)
+                observed = json.loads(receipt.read_bytes())
+                self.assertEqual(observed["status"], "hit" if change == "stable" else "miss")
+                self.assertEqual(self.target.exists(), change == "stable")
+                self.assertEqual(list(self.root.glob(".ripr-dep-stage-*")), [])
+                self.assertNotIn("rejected_artifact", observed)
+                if change in ("anchor", "identity", "both"):
+                    self.assertEqual(observed["reason"], "producer_superseded_after_download")
+                    self.assertEqual(observed["producer_recheck"], {
+                        "artifact_id": artifact["id"], "run_id": NATIVE_FIXTURES.RUN,
+                        "main_anchor_before": anchor, "main_anchor_after": after,
+                        "run_identity_matches": change == "anchor", "main_anchor_matches": change == "identity"})
+                else:
+                    self.assertNotIn("producer_recheck", observed)
+                    self.assertEqual(observed["reason"], "validated_landed_dependency_seed" if change == "stable"
+                                     else "artifact_changed_after_download")
+
     def test_validated_download_restores_only_dependencies_and_fences_late_change(self):
         api, _, archive, _, _ = self.native()
         shutil.rmtree(self.target)
@@ -1394,6 +1440,18 @@ class NativeCargoFreshness(unittest.TestCase):
         # This class is required by its Rust integration test. Missing Cargo is
         # a failure, never a skipped test or a stand-in freshness claim.
         self.assertIsNotNone(shutil.which("cargo"), "native Cargo is required for dependency freshness")
+        # The probe runs in a temporary directory that the repository's
+        # rust-toolchain.toml does not govern, so resolve the pinned cargo and
+        # rustc here and use that one pair for every build (#20010).
+        channel = tomllib.loads((ROOT / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
+        self.assertIsNotNone(shutil.which("rustup"), "rustup is required to resolve the pinned toolchain")
+        def pinned(tool):
+            found = subprocess.run(["rustup", "which", "--toolchain", channel, tool], cwd=ROOT,
+                                   capture_output=True, text=True, check=False, timeout=60)
+            self.assertEqual(found.returncode, 0, f"pinned toolchain {channel} has no {tool}: {found.stderr}")
+            return Path(found.stdout.strip()).resolve()
+        pinned_cargo, pinned_rustc = pinned("cargo"), pinned("rustc")
+        self.assertEqual(pinned_cargo.parent, pinned_rustc.parent, "cargo and rustc must come from one toolchain")
         lock = tomllib.loads((ROOT / "Cargo.lock").read_text())
         versions = {}
         for name in ("itoa", "proc-macro2", "unicode-ident"):
@@ -1409,11 +1467,12 @@ class NativeCargoFreshness(unittest.TestCase):
             target = root / "target"
             environment = SEED.clean_environment({**os.environ, "CARGO_TARGET_DIR": str(target),
                                                    "CARGO_BUILD_BUILD_DIR": str(target),
-                                                   "CARGO_BUILD_JOBS": "1", "CARGO_PROFILE_DEV_DEBUG": "0"})
+                                                   "CARGO_BUILD_JOBS": "1", "CARGO_PROFILE_DEV_DEBUG": "0",
+                                                   "RUSTC": str(pinned_rustc), "RUSTUP_TOOLCHAIN": channel})
             def cargo(*args):
                 self.assertEqual(environment.get("CARGO_HOME"), str(home))
                 self.assertTrue((home / "registry/cache").is_dir(), "seed private home before every Cargo invocation")
-                result = subprocess.run(["cargo", *args], cwd=root, env=environment,
+                result = subprocess.run([str(pinned_cargo), *args], cwd=root, env=environment,
                                         capture_output=True, check=False, timeout=90)
                 self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
                 return result.stdout
@@ -1448,7 +1507,7 @@ class NativeCargoFreshness(unittest.TestCase):
                 self.assertFalse((home / "registry/src").exists())
             fresh_home()
             environment["CARGO_HOME"] = str(home)
-            self.assertTrue(cargo("--version").startswith(b"cargo 1.100.0 "))
+            self.assertTrue(cargo("--version").startswith(f"cargo {channel} ".encode()))
             cargo("generate-lockfile", "--offline")
             first = root / "first.jsonl"
             first.write_bytes(cargo("build", "--locked", "--offline", "--message-format=json-render-diagnostics"))

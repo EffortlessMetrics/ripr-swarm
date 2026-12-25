@@ -1,0 +1,8 @@
+[package]
+name = "owner_result_plain_binding_control_fixture"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "owner_result_plain_binding_control_fixture"
+path = "src/lib.rs"

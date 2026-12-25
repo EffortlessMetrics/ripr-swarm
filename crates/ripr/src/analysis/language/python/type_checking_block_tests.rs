@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Tests for type-checking-only blocks (#14156): a changed line in the body
 //! of `if TYPE_CHECKING:` never runs, so it is not a behavior probe.
 
@@ -73,6 +74,8 @@ fn analyze_with(
         test_harnesses: Vec::new(),
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     };
     let mut added_lines = Vec::new();
     for number in added {

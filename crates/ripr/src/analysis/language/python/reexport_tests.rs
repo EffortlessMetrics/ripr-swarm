@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Package re-export reach (`reexports.rs`), established end to end through
 //! `analyze_diff` on on-disk workspaces shaped like the real projects that
 //! exposed the false `no_static_path`: `humanize` (`import humanize` +
@@ -60,6 +61,8 @@ pub(super) fn analyze_one_line(
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };

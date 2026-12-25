@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classifier"))]
 use super::*;
 use crate::analysis::facts::FunctionSourceRole;
 use crate::analysis::rust_index::FunctionFact;
@@ -162,4 +163,120 @@ fn large_uncached_index_keeps_exact_owner_among_same_named_functions() {
         resolve_owner_function(&probe, &index).map(|function| function.id.0.as_str()),
         Some(r"src\lib.rs::impl Parser::clamp")
     );
+}
+
+fn spans(source: &str) -> Vec<(usize, usize)> {
+    parse_bodied_function_line_spans(source)
+        .into_iter()
+        .map(|span| (*span.start(), *span.end()))
+        .collect()
+}
+
+#[test]
+fn a_function_span_runs_from_its_first_attribute_or_keyword_to_its_brace() {
+    // The parser hands the comments before a function to its node, and the
+    // trailing comment of the row above is one of them.
+    let source = "const ROW: u32 = 250; // ms\n/// Keeps.\n#[inline]\npub fn keep() -> u32 {\n    1\n}\nconst AFTER: u32 = 2;\n";
+    assert_eq!(spans(source), vec![(3, 6)]);
+}
+
+#[test]
+fn a_bodiless_declaration_is_not_a_function_span() {
+    let source = "trait Lookup {\n    fn required(&self) -> u32;\n    fn provided(&self) -> u32 {\n        0\n    }\n}\n";
+    assert_eq!(spans(source), vec![(3, 5)]);
+}
+
+#[test]
+fn a_function_inside_a_one_line_impl_spans_that_line() {
+    let source = "struct V;\nimpl V { fn visit(&self) -> u32 { 1 } }\n";
+    assert_eq!(spans(source), vec![(2, 2)]);
+}
+
+fn removed_probe(line: usize, text: &str) -> Probe {
+    Probe {
+        before_condition: None,
+        id: ProbeId("probe:removed".to_string()),
+        location: SourceLocation::new("src/lib.rs", line, 1),
+        owner: None,
+        family: ProbeFamily::CallDeletion,
+        delta: DeltaKind::Unknown,
+        before: Some(text.to_string()),
+        after: None,
+        expression: text.to_string(),
+        expected_sinks: Vec::new(),
+        required_oracles: Vec::new(),
+    }
+}
+
+fn removed_file(lines: &[(usize, &str)]) -> crate::analysis::diff::ChangedFile {
+    crate::analysis::diff::ChangedFile {
+        path: PathBuf::from("src/lib.rs"),
+        added_lines: Vec::new(),
+        removed_lines: lines
+            .iter()
+            .map(|(line, text)| crate::analysis::diff::ChangedLine {
+                line: *line,
+                text: (*text).to_string(),
+                new_side_line: 1,
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn without_an_old_file_the_removed_run_is_read_alone() {
+    // No old source: the run of consecutive removed lines stands in for it.
+    let changed = removed_file(&[
+        (4, "const ROW: u32 = 250;"),
+        (5, "fn visit(text: &str) -> Result<u32, ()> {"),
+        (6, "    text.parse().map_err(drop)"),
+        (7, "}"),
+        (9, "const LATER: u32 = 7;"),
+    ]);
+    let inside = removed_probe(1, "text.parse().map_err(drop)");
+    assert!(removed_function_body_line(&inside, Some(&changed), None));
+    for row in ["const ROW: u32 = 250;", "const LATER: u32 = 7;"] {
+        let probe = removed_probe(1, row);
+        assert!(
+            !removed_function_body_line(&probe, Some(&changed), None),
+            "{row}"
+        );
+    }
+}
+
+#[test]
+fn the_old_file_decides_when_it_is_available() {
+    // A kept line splits the function's removed lines into two runs; only
+    // the old file shows the second run is still inside the function.
+    let old = "fn visit(text: &str) -> Result<u32, ()> {\n    let _n = 1;\n\n    text.parse().map_err(drop)\n}\nconst ROW: u32 = 250;\n";
+    let changed = removed_file(&[
+        (1, "fn visit(text: &str) -> Result<u32, ()> {"),
+        (2, "    let _n = 1;"),
+        (4, "    text.parse().map_err(drop)"),
+        (5, "}"),
+        (6, "const ROW: u32 = 250;"),
+    ]);
+    let inside = removed_probe(1, "text.parse().map_err(drop)");
+    assert!(removed_function_body_line(
+        &inside,
+        Some(&changed),
+        Some(old)
+    ));
+    let row = removed_probe(1, "const ROW: u32 = 250;");
+    assert!(!removed_function_body_line(&row, Some(&changed), Some(old)));
+    // An added or edited line, or a line with an owner, is never asked.
+    let mut owned = inside.clone();
+    owned.owner = Some(SymbolId("src/lib.rs::visit".to_string()));
+    assert!(!removed_function_body_line(
+        &owned,
+        Some(&changed),
+        Some(old)
+    ));
+    let mut edited = inside;
+    edited.after = Some("text.trim().parse().map_err(drop)".to_string());
+    assert!(!removed_function_body_line(
+        &edited,
+        Some(&changed),
+        Some(old)
+    ));
 }

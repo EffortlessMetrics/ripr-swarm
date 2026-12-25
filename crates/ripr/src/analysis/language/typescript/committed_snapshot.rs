@@ -16,7 +16,7 @@ use super::*;
 mod config_admission;
 
 /// Text after skipping whitespace, `/* */` comments and `//` line comments.
-fn skip_trivia(mut text: &str) -> &str {
+pub(super) fn skip_trivia(mut text: &str) -> &str {
     loop {
         text = text.trim_start();
         if let Some(inner) = text.strip_prefix("//") {
@@ -308,7 +308,7 @@ fn committed_snapshot_file(root: &Path, test_file: &Path) -> Option<CommittedSna
         return None;
     }
     let path = root.join(&snapshots).join(format!("{name}.snap"));
-    let text = read_config_capped(&path).ok()?;
+    let text = read_config_capped(root, &path).ok()?;
     let header = text.lines().next()?;
     let (separator, runner) = if header.starts_with("// Jest Snapshot v1") {
         (" ", SnapshotRunner::Jest)
@@ -586,6 +586,18 @@ fn is_known_non_relocating_preset(name: &str) -> bool {
             || name
                 .strip_prefix("ts-jest/presets/")
                 .is_some_and(|rest| !rest.is_empty() && !rest.contains(['/', '.'])))
+}
+
+fn json_preset_is_unread(preset: Option<&serde_json::Value>) -> bool {
+    preset.is_some_and(|value| !value.as_str().is_some_and(is_known_non_relocating_preset))
+}
+
+/// An escaped JSON property name can still decode to `jest`.
+fn manifest_preset_is_unread(text: &str) -> bool {
+    (text.contains("jest") || text.contains("\\u"))
+        && serde_json::from_str::<serde_json::Value>(text).is_ok_and(|manifest| {
+            json_preset_is_unread(manifest.get("jest").and_then(|config| config.get("preset")))
+        })
 }
 
 /// JS line terminators: LF, CR, U+2028 and U+2029 (#8895).
@@ -879,8 +891,11 @@ fn root_inherits_unread_keys(text: &str) -> bool {
 /// not read. A Jest config whose only such key is a plain inline `projects`
 /// array (#10139) does not: the walk reads that array itself.
 fn delegates_beyond_plain_projects(file_name: &str, text: &str) -> bool {
-    if config_admission::exported_config_is_unread(text) {
-        return true;
+    use config_admission::RootScan;
+    match config_admission::exported_config(text, file_name) {
+        RootScan::Refuse => return true,
+        RootScan::DeclarationsOnly => return false,
+        RootScan::Inspect => {}
     }
     if let Some(rest) = file_name
         .starts_with("jest")
@@ -984,7 +999,7 @@ const CONFIG_FLAGS: [&str; 7] = [
 /// `"projects"` / `"rootDir"` key under the `jest` key. Either way the
 /// config the runner uses may be one the directory walk does not read.
 /// Over-matching (a `node -r` preload) only refuses.
-fn passes_config_by_path(text: &str) -> bool {
+pub(super) fn passes_config_by_path(text: &str) -> bool {
     text.contains("\"projects\"")
         || text.contains("\"rootDir\"")
         || unescape_json_command_text(text)
@@ -1006,12 +1021,13 @@ fn passes_config_by_path(text: &str) -> bool {
 /// The verdict is memoized per analysis run (#7708): every test file under
 /// the same ancestors shares one read of each directory.
 fn scan_config_directory(
+    workspace_root: &Path,
     directory: &Path,
     allow_symlink: bool,
     configs: &mut RunnerConfigs,
 ) -> Option<()> {
     let mentions_vitest = run_cached_config_directory(directory, allow_symlink, || {
-        scan_config_directory_uncached(directory, allow_symlink)
+        scan_config_directory_uncached(workspace_root, directory, allow_symlink)
     })?;
     configs.mentions_vitest |= mentions_vitest;
     Some(())
@@ -1019,7 +1035,11 @@ fn scan_config_directory(
 
 /// One uncached read of `directory`'s configs: `Some(mentions_vitest)` when
 /// every one is clean, `None` when any refuses.
-fn scan_config_directory_uncached(directory: &Path, allow_symlink: bool) -> Option<bool> {
+fn scan_config_directory_uncached(
+    workspace_root: &Path,
+    directory: &Path,
+    allow_symlink: bool,
+) -> Option<bool> {
     // `read_dir` follows a symlinked directory, so a link could point at a
     // tree this reader never judged; `read_config_capped` already refuses a
     // symlinked file.
@@ -1043,7 +1063,7 @@ fn scan_config_directory_uncached(directory: &Path, allow_symlink: bool) -> Opti
         if !is_config {
             continue;
         }
-        let text = read_config_capped(&entry.path()).ok()?;
+        let text = read_config_capped(workspace_root, &entry.path()).ok()?;
         if SNAPSHOT_OVERRIDES
             .iter()
             .any(|override_text| text.contains(override_text))
@@ -1051,7 +1071,8 @@ fn scan_config_directory_uncached(directory: &Path, allow_symlink: bool) -> Opti
             // Vitest reads `update` from its own config only; a
             // `package.json` script may be named `update`.
             || (file_name != "package.json" && mentions_update_key(&text))
-            || (file_name == "package.json" && passes_config_by_path(&text))
+            || (file_name == "package.json"
+                && (passes_config_by_path(&text) || manifest_preset_is_unread(&text)))
             // A Jest/Vitest config that names other configs is not walked.
             || (file_name != "package.json" && delegates_beyond_plain_projects(file_name, &text))
         {
@@ -1061,10 +1082,6 @@ fn scan_config_directory_uncached(directory: &Path, allow_symlink: bool) -> Opti
     }
     Some(mentions_vitest)
 }
-
-/// How many directories above `root` the walk reads while it looks for the
-/// repository boundary.
-const ABOVE_ROOT_LIMIT: usize = 16;
 
 /// The directories above `root` to read, or `None` when the repository
 /// boundary cannot be established.
@@ -1233,7 +1250,11 @@ fn registered_worktree_pointer(marker: &Path, target: &Path) -> bool {
 /// a committed-history run) differs from `HEAD`, or the boundary is not
 /// found within reach.
 fn runner_configs(root: &Path, directory: &Path) -> Option<RunnerConfigs> {
-    runner_configs_within(root, directory, ABOVE_ROOT_LIMIT)
+    runner_configs_within(
+        root,
+        directory,
+        crate::analysis::committed_source::SNAPSHOT_PARENT_LIMIT,
+    )
 }
 
 /// [`runner_configs`] with an explicit look-up limit above the root.
@@ -1251,6 +1272,7 @@ pub(super) fn runner_configs_within(
             return None;
         }
         scan_config_directory(
+            root,
             &root.join(relative),
             relative.as_os_str().is_empty(),
             &mut configs,
@@ -1258,7 +1280,7 @@ pub(super) fn runner_configs_within(
         current = relative.parent();
     }
     for dir in directories_above_root(root, above_root_limit)? {
-        scan_config_directory(&dir, false, &mut configs)?;
+        scan_config_directory(root, &dir, false, &mut configs)?;
     }
     Some(configs)
 }

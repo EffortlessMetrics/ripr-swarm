@@ -96,6 +96,9 @@ fn given_edit_undone_during_walk_then_result_is_not_cached() -> Result<(), Strin
 
 #[test]
 fn given_withdrawn_entry_when_inventory_loads_then_it_is_a_miss() -> Result<(), String> {
+    // The key embeds the process-wide seam limit; hold its mutators so a
+    // concurrent pilot test cannot move it between the reads (#12421).
+    let _seam_limit_mutators = hold_seam_limit_mutators();
     let guard = fixture("withdrawn-entry")?;
     let root = guard.0.clone();
     let key = workspace_cache_key_at_with_config(&root, &RiprConfig::default())?;
@@ -142,4 +145,42 @@ fn given_withdrawn_entry_when_inventory_loads_then_it_is_a_miss() -> Result<(), 
         CacheLoad::Hit((seams, ..)) if seams.len() == healthy.len() => Ok(()),
         _ => Err("the recomputed entry must hit".into()),
     }
+}
+
+/// #10166: the portable workspace identity is folded beside the key, before
+/// the classification walk, so an in-root Cargo configuration edit during the
+/// walk cannot make the identity describe a newer tree than the one hashed.
+#[test]
+fn given_config_edit_during_walk_then_portable_identity_describes_the_hashed_tree()
+-> Result<(), String> {
+    let guard = fixture("portable-identity-mid-walk")?;
+    let root = guard.0.clone();
+    // Self-contained Cargo inputs, so the identity is described, not withheld.
+    write_file(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+    )?;
+    write_file(&root.join("Cargo.lock"), "# lock\n")?;
+    write_file(&root.join(".cargo/config.toml"), "[env]\nBEFORE = \"1\"\n")?;
+    let config = RiprConfig::default();
+    let rust_config = &config.languages().rust;
+    let before = crate::analysis::seam_cache::portable_workspace_identity(&root, rust_config)
+        .ok_or("a self-contained tree has an identity before the walk")?;
+    let edited = root.join(".cargo/config.toml");
+    between_passes::install_before_store(&root, move || {
+        let _ = std::fs::write(&edited, "[env]\nDURING_THE_WALK = \"1\"\n");
+    });
+    let report = inventory_classified_seams_report_at_with_config(&root, &config)?;
+    let after = crate::analysis::seam_cache::portable_workspace_identity(&root, rust_config)
+        .ok_or("a self-contained tree has an identity after the edit")?;
+    if before == after {
+        return Err("the hook's configuration edit must move the identity".into());
+    }
+    if report.portable_workspace_identity.as_deref() != Some(before.as_str()) {
+        return Err(format!(
+            "the identity must describe the tree hashed before the walk, got {:?}",
+            report.portable_workspace_identity
+        ));
+    }
+    Ok(())
 }

@@ -1,0 +1,18 @@
+{
+  "id": "python_string_transform_discriminating_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_string_transform_discriminating_control",
+  "vector": "string_literal_change_in_method_chain_separated_by_one_related_input",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

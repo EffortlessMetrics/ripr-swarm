@@ -80,7 +80,7 @@ path = "src/retry.rs"
 function = "retry_allowed"
 reason = "Retry policy is covered by the integration suite."
 owner = "team-retry"
-expires = "2026-12-31"
+expires = "2027-12-31"
 ```
 
 The default file is never applied implicitly. Pass it to every step that
