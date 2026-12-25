@@ -3544,6 +3544,28 @@ fn module_entry_candidates<'a>(
         .collect()
 }
 
+/// Whether the assertion may depend on a call of its test: it names
+/// something, be it the call, a local, or state that the call may have
+/// changed (`g(5); expect(store.total).toBe(11)`). `expect(1 + 1).toBe(2)`
+/// holds whatever the call did.
+fn may_read_a_call(assertion: &TypeScriptAssertion) -> bool {
+    let Some(observed) = assertion.observed_expression.as_deref() else {
+        return true;
+    };
+    [Some(observed), assertion.dynamic_expected_text.as_deref()]
+        .into_iter()
+        .flatten()
+        .any(|text| {
+            text.contains("${")
+                || mask_comments_and_strings_text(text)
+                    .split(|c: char| !super::mock_payload_guard::is_identifier_part(c))
+                    .any(|word| {
+                        word.starts_with(|c: char| !c.is_ascii_digit())
+                            && !matches!(word, "true" | "false" | "null" | "undefined" | "NaN")
+                    })
+        })
+}
+
 /// Exports that call `owner` and that a test calls and asserts on, beside
 /// the tests that call the owner itself. `candidates` holds only the latter
 /// when there are any, so a rule that finds them blind to an edit reads this
@@ -3572,7 +3594,7 @@ pub(crate) fn tested_callers(
         relation_index,
     )
     .iter()
-    .filter(|candidate| !candidate.test.assertions.is_empty())
+    .filter(|candidate| candidate.test.assertions.iter().any(may_read_a_call))
     .flat_map(|candidate| {
         candidate_reached_entries(candidate, owner, reexport_index, alias_map, workspace_root)
     })

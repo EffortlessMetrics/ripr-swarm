@@ -328,6 +328,24 @@ it("g", () => {
                 ],
             ),
             (
+                "a caller test whose assertion names nothing",
+                &DOUBLE,
+                BLIND,
+                &[
+                    ("src/g.ts", CALLER),
+                    (
+                        "src/g.test.ts",
+                        r#"import { expect, it } from "vitest";
+import { g } from "./g";
+it("g", () => {
+  g(5);
+  expect(1 + 1).toBe(2);
+});
+"#,
+                    ),
+                ],
+            ),
+            (
                 "a caller test that replaces the owner's module",
                 &DOUBLE,
                 BLIND,
@@ -378,6 +396,100 @@ it("f", () => {
             &[("src/g.ts", CALLER), ("src/g.test.ts", CALLER_TEST)],
         )],
         "exposed",
+        "",
+    )
+}
+
+/// A caller's test can read the edit through the state the caller leaves.
+#[test]
+fn a_caller_test_that_reads_state_makes_the_gap_unknown() -> Result<(), String> {
+    assert_reads(
+        &[(
+            "a total the caller adds to",
+            &DOUBLE,
+            BLIND,
+            &[
+                (
+                    "src/g.ts",
+                    r#"import { f } from "./m";
+export const totals = { sum: 0 };
+export function g(n: number): void {
+  totals.sum = f(n) + 1;
+}
+"#,
+                ),
+                (
+                    "src/g.test.ts",
+                    r#"import { expect, it } from "vitest";
+import { g, totals } from "./g";
+it("g", () => {
+  g(5);
+  expect(totals.sum).toBe(11);
+});
+"#,
+                ),
+            ],
+        )],
+        "static_unknown",
+        "through its callers (`g`)",
+    )
+}
+
+/// A returned comparison replaced by the literal that the assertion expects.
+const PINNED: Edit = Edit {
+    source: r#"export function f(n: number): boolean {
+  return @@;
+}
+"#,
+    old: "n > 0",
+    new: "true",
+};
+
+const PINNED_TEST: &str = r#"import { expect, it } from "vitest";
+import { f } from "./m";
+it("f", () => {
+  expect(f(5)).toBe(true);
+});
+"#;
+
+const PINNED_CALLER: &str = r#"import { f } from "./m";
+export function g(n: number): string {
+  return f(n) ? "up" : "down";
+}
+"#;
+
+const PINNED_CALLER_TEST: &str = r#"import { expect, it } from "vitest";
+import { g } from "./g";
+it("g", () => {
+  expect(g(-1)).toBe("down");
+});
+"#;
+
+/// The reading of a returned literal that every assertion expects (#18936)
+/// comes first, and a tested caller makes it unknown.
+#[test]
+fn an_expected_literal_steps_back_for_a_tested_caller() -> Result<(), String> {
+    assert_reads(
+        &[(
+            "a caller tested at an input that differs",
+            &PINNED,
+            PINNED_TEST,
+            &[
+                ("src/g.ts", PINNED_CALLER),
+                ("src/g.test.ts", PINNED_CALLER_TEST),
+            ],
+        )],
+        "static_unknown",
+        "through its callers (`g`)",
+    )?;
+    assert_reads(
+        &[(
+            "no tested caller",
+            &PINNED,
+            PINNED_TEST,
+            &[("src/g.ts", PINNED_CALLER)],
+        )],
+        "weakly_exposed",
         "",
     )
 }
@@ -490,53 +602,5 @@ it("g", () => {
         ],
         "static_unknown",
         "through its callers (`g`)",
-    )
-}
-
-/// A returned comparison replaced by the literal that the assertion expects.
-const PINNED: Edit = Edit {
-    source: r#"export function f(n: number): boolean {
-  return @@;
-}
-"#,
-    old: "n > 0",
-    new: "true",
-};
-
-/// The reading of a returned literal that every assertion expects (#18936)
-/// comes first, and a tested caller makes it unknown.
-#[test]
-fn an_expected_literal_steps_back_for_a_tested_caller() -> Result<(), String> {
-    let test = r#"import { expect, it } from "vitest";
-import { f } from "./m";
-it("f", () => {
-  expect(f(5)).toBe(true);
-});
-"#;
-    let caller = r#"import { f } from "./m";
-export function g(n: number): string {
-  return f(n) ? "up" : "down";
-}
-"#;
-    let caller_test = r#"import { expect, it } from "vitest";
-import { g } from "./g";
-it("g", () => {
-  expect(g(-1)).toBe("down");
-});
-"#;
-    assert_reads(
-        &[(
-            "a caller tested at an input that differs",
-            &PINNED,
-            test,
-            &[("src/g.ts", caller), ("src/g.test.ts", caller_test)],
-        )],
-        "static_unknown",
-        "through its callers (`g`)",
-    )?;
-    assert_reads(
-        &[("no tested caller", &PINNED, test, &[("src/g.ts", caller)])],
-        "weakly_exposed",
-        "",
     )
 }
