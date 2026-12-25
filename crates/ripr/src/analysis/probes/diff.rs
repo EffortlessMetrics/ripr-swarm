@@ -1212,6 +1212,11 @@ pub(crate) fn probes_for_file_with_relations(
             .collect();
     }
 
+    // Read before the #21212 fold below: a removed line whose replacement is
+    // a folded `let` is still represented by it, so the old line does not
+    // come back as a removed-code finding of its own.
+    let represented_short_lines = represented_short_replacements(changed, &probes);
+    let represented_value_lines = represented_value_replacements(changed, &probes);
     // #21212: a changed `let` read only on changed lines that carry their own
     // classified probes is covered by those findings; its generic
     // `static_unknown` probe would only lead with an analyzer limit.
@@ -1258,8 +1263,6 @@ pub(crate) fn probes_for_file_with_relations(
             .filter_map(|(probe, folded)| (!folded).then_some(probe))
             .collect();
     }
-    let represented_short_lines = represented_short_replacements(changed, &probes);
-    let represented_value_lines = represented_value_replacements(changed, &probes);
     for (removed_index, removed) in changed.removed_lines.iter().enumerate() {
         if crate::analysis::cancellation::checkpoint().is_err() {
             break;
