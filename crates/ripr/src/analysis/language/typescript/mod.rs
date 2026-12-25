@@ -1641,10 +1641,15 @@ impl TypeScriptAdapter {
             // an owner shape the extractor does not index produces NO finding
             // below, so this bounded disclosure is the only honest signal.
             if let Some(source) = source_by_normalized.get(&normalized_path(&changed.path)) {
+                // An edited trailing comment runs identically (#10706), so it
+                // is no unread behavior either (#20705).
+                let comment_only =
+                    comment_whitespace_only::trailing_comment_only_lines(changed, source);
                 let changed_lines: Vec<usize> = changed
                     .added_lines
                     .iter()
                     .map(|added| added.line)
+                    .filter(|line| !comment_only.contains(line))
                     .chain(
                         changed
                             .removed_lines
@@ -2459,7 +2464,7 @@ impl TypeScriptAdapter {
                     AnalysisLimitationKind::LanguageScopeUnsupported,
                     AnalysisStage::LanguageAdapter,
                     AnalysisRecovery::new(
-                        AnalysisRecoveryKind::Retry,
+                        AnalysisRecoveryKind::VerifySeparately,
                         static_limit::owner_extraction_partial_recovery(gap.shape),
                     )?,
                 )

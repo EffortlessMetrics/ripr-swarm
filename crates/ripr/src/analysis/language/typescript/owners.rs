@@ -2862,6 +2862,8 @@ pub(crate) fn module_export_name_text(name: &ModuleExportName<'_>) -> Option<Str
 /// separate backlog item; this lane only discloses them):
 ///
 /// - `class C { f = (a) => {...} }` — arrow-function class fields.
+/// - `class C { limit = a > 1 ? 10 : 20 }` — class field initializers
+///   (#20705).
 /// - `class C { #adjust(a) {...} }` (also string/numeric/computed keys) —
 ///   class methods whose key the extractor cannot name.
 /// - `class C { static {...} }` — class static blocks.
@@ -3017,12 +3019,13 @@ pub(crate) struct GapShape {
 /// Closed label table mirrored from the extractor sites in this file.
 /// Unknown labels are a cache-integrity failure, not a new shape:
 /// deserializing them must error so the entry is discarded.
-const GAP_SHAPE_LABELS: [&str; 9] = [
+const GAP_SHAPE_LABELS: [&str; 10] = [
     "enum declaration",
     "module/namespace declaration",
     "member-assigned function",
     "function inside a top-level call",
     "arrow-function class field",
+    "class field initializer",
     "class static block",
     "accessor auto-accessor",
     "class method with unsupported key",
@@ -3947,17 +3950,20 @@ fn collect_class_element_shapes(
     for element in &class.body.body {
         let (shape, span) = match element {
             ClassElement::PropertyDefinition(prop) => {
-                // Only function-valued fields are owner-shaped; a plain data
-                // field change is not an extracted-owner regression.
-                let is_function_init = matches!(
-                    prop.value.as_ref(),
-                    Some(Expression::ArrowFunctionExpression(_))
-                        | Some(Expression::FunctionExpression(_))
-                );
-                if !is_function_init {
+                // A field without a value is a type-only declaration.
+                let Some(value) = prop.value.as_ref() else {
                     continue;
+                };
+                if matches!(
+                    value,
+                    Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+                ) {
+                    ("arrow-function class field", prop.span)
+                } else {
+                    // `limit = this.log.length > 1 ? 10 : 20` runs at
+                    // construction, and no owner covers it (#20705).
+                    ("class field initializer", value.span())
                 }
-                ("arrow-function class field", prop.span)
             }
             ClassElement::StaticBlock(block) => ("class static block", block.span),
             ClassElement::AccessorProperty(accessor) => ("accessor auto-accessor", accessor.span),
