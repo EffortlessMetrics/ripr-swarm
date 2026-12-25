@@ -627,6 +627,81 @@ fn a_record_literal_of_another_type_is_not_read_as_the_receiver() -> Result<(), 
     Ok(())
 }
 
+// #20204: a path-qualified owner call reads like the imported one.
+
+const CUT: &str = "pub fn cut(price: u32) -> u32 {\n    if price >= 100 { 1 } else { 2 }\n}\n\npub fn tail() {}\n";
+const AT_100: &str = "#[test]\nfn at_100() {\n    assert_eq!(cut(100), 1);\n}\n";
+const AT_5: &str = "#[test]\nfn at_5() {\n    assert_eq!(cut(5), 2);\n}\n";
+
+/// The predicate finding under `test`, whose calls spell the owner by its
+/// path or, when `imported`, through a `use`.
+fn cut_predicate(old: &str, test: &str, imported: bool) -> Result<Finding, String> {
+    let test = if imported {
+        format!("use invisible::cut;\n\n{test}")
+    } else {
+        test.replace("cut(", "invisible::cut(")
+    };
+    of_family(&findings(CUT, old, &test)?, "predicate").cloned()
+}
+
+#[test]
+fn a_path_qualified_call_at_which_both_versions_agree_is_not_a_discriminator() -> Result<(), String>
+{
+    // Each old condition is already true at 100 and differs elsewhere.
+    for old in ["true", "price < 200", "price % 2 == 0"] {
+        let old = format!("    if {old} {{ 1 }} else {{ 2 }}");
+        for imported in [true, false] {
+            let finding = cut_predicate(&old, AT_100, imported)?;
+            assert_eq!(
+                finding.class,
+                ExposureClass::WeaklyExposed,
+                "{old}, imported {imported}: {finding:?}"
+            );
+            assert!(reads_same_value(&finding), "{old}: {finding:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_path_qualified_call_that_separates_the_versions_keeps_the_credit() -> Result<(), String> {
+    // Controls: `>` and `>=` differ at 100, and a second test at 5 fails on
+    // the old always-true condition.
+    let operator = "    if price > 100 { 1 } else { 2 }";
+    let forced = "    if true { 1 } else { 2 }";
+    for (old, test) in [
+        (operator, AT_100.to_string()),
+        (forced, format!("{AT_100}\n{AT_5}")),
+    ] {
+        for imported in [true, false] {
+            let finding = cut_predicate(old, &test, imported)?;
+            assert_eq!(
+                finding.class,
+                ExposureClass::Exposed,
+                "{old}, imported {imported}: {finding:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_path_qualified_returned_comparison_reads_the_agreeing_input() -> Result<(), String> {
+    let lib = "pub fn cut(price: u32) -> bool {\n    price >= 100\n}\n\npub fn tail() {}\n";
+    let test = "#[test]\nfn at_100() {\n    assert!(invisible::cut(100));\n}\n";
+    for (old, class) in [
+        ("    price > 50", ExposureClass::WeaklyExposed),
+        ("    price > 100", ExposureClass::Exposed),
+        // No input separates an equivalent rewrite, so its reading stays.
+        ("    100 <= price", ExposureClass::Exposed),
+    ] {
+        let findings = findings(lib, old, test)?;
+        let finding = return_value(&findings)?;
+        assert_eq!(finding.class, class, "{old}: {finding:?}");
+    }
+    Ok(())
+}
+
 // #19009: a tuple field read (`self.0`) on a tuple-struct literal receiver.
 
 const TUPLE_DOUBLE: &str = "pub struct Unicode(pub u32);\n\nimpl Unicode {\n    pub fn doubled(&self) -> u32 {\n        self.0 + 2\n    }\n}\n";
