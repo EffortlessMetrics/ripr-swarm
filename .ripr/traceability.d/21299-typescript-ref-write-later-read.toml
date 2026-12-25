@@ -1,0 +1,12 @@
+# A write to an owner-local Vue ref is credited only by a test that reads it afterwards (#21299).
+[[extend]]
+id = "RIPR-SPEC-0246"
+tests = [
+  "crates/ripr/tests/typescript_ref_write_later_read.rs::a_write_no_test_reads_afterwards_is_not_observed",
+  "crates/ripr/tests/typescript_ref_write_later_read.rs::a_test_that_may_read_the_ref_afterwards_keeps_its_credit",
+  "crates/ripr/tests/typescript_ref_write_later_read.rs::the_missing_line_names_the_call_and_the_member_to_read",
+]
+fixtures = [
+  "fixtures/typescript_ref_write_unread",
+  "fixtures/typescript_ref_write_read",
+]

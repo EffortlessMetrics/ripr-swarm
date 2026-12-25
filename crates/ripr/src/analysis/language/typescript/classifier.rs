@@ -14871,7 +14871,8 @@ fn ts_unread_returned_member(
     context: &TsPostLadderContext<'_>,
 ) -> Option<super::returned_member_effect::EffectScope> {
     use super::returned_member_effect::{
-        ChangedText, EffectScope, OwnerPlace, effect_scopes, may_observe_teardown, tested_members,
+        ChangedText, EffectScope, OwnerPlace, effect_scopes, may_observe_teardown,
+        names_owner_outside_tests, tested_members,
     };
     let owner = context.owner;
     let root = context.workspace_root?;
@@ -14941,6 +14942,20 @@ fn ts_unread_returned_member(
             }
             EffectScope::ReturnedClosure { keys, .. } => (keys, false),
             EffectScope::ReturnedValue { keys, renders, .. } => (keys, *renders),
+            EffectScope::LaterRead { scope, .. } => {
+                return tested_members(&test.file, &test.body_text, &owner_names)
+                    .and_then(|members| scope.read_by(&members))
+                    == Some(false)
+                    && test.imports_in_file.iter().all(|import| {
+                        super::returned_member_effect::is_test_library(&import.source)
+                            || owner_names.contains(&import.local.as_str())
+                    })
+                    && !test
+                        .mocks_in_file
+                        .iter()
+                        .any(|mock| mock.specifier.contains("vue"))
+                    && !names_owner_outside_tests(&test.file, &test_source, &owner_names);
+            }
         };
         let Some(members) = tested_members(&test.file, &test.body_text, &owner_names) else {
             return false;

@@ -697,6 +697,32 @@ Known limits: a state value handed to another project hook
 function (`register(cb)`) still read as before, because the effect may flow
 back into an asserted member.
 
+**Rule 13b. A write to an owner-local Vue ref needs a later read.** (Added
+2026-12-25, #21299.) Naming the member is not enough when the write runs only
+through a returned function: `toggle(); expect(query.value).toBe('true')`
+beside `expect(useSidebar().sidebar.value).toBe(true)` passes with
+`sidebar.value = value` deleted from `toggle`. An `exposed` ladder result reads
+`weakly_exposed` when the changed statement assigns a plain value to
+`name.value` and all of this holds:
+
+- `name` is `ref(literal)` or `shallowRef(literal)` in the owner's body, or a
+  `computed({ get, set })` whose setter only assigns such refs;
+- the owner uses the ref, and every closure and `computed` that reads it, only
+  as `.value`, as a call, or as a key of its one returned object;
+- no function that runs the write mentions any of them after it, in a nested
+  function, or in a loop;
+- every related test with an exact, mock or snapshot assertion uses the
+  result's members only as `.value` or a call, all at the level of the test
+  body, and after the first call that runs the write uses no member that shows
+  the ref;
+- the test file names the owner only in its imports and its test callbacks,
+  imports nothing else from the project, and mocks no Vue module.
+
+A second call of the same function counts as a later read, because it may
+start from the written value. The rule fails open: a watcher, an alias, a
+`ref(argument)`, a write whose value calls something, a member used inside a
+callback, and a helper all keep the ladder result.
+
 ### Decisions
 
 The owner delegated these choices on 2026-10-04 ("make reasonable
