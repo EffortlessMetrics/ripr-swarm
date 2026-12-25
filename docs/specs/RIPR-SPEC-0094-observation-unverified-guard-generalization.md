@@ -334,6 +334,10 @@ name on the way to it, opens only the tests with that macro on their own path
 a function its body declares around the mention. A body that declares a
 language-dispatched method there, or a `fn` whose name the invocation supplies,
 still opens every test, and so does a chain past the transitive depth.
+A constant's initializer is not followed (a known limit): a test that reads a
+`const`, `static`, associated constant or `LazyLock` whose value the macro
+computes is not on the macro's path, as it is not for the same constant without
+a macro.
 Direct and helper effect observers retain credit. Indexed implicit
 trait dispatch retains the established effect-observer reading (#7820): owners
 reachable from known trait methods such as `Iterator::next` and `Add::add`
