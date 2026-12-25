@@ -371,6 +371,19 @@ fn receipt_revision_probes_respect_the_caller_budget() -> Result<(), String> {
             resolved.base_sha
         ));
     }
+    // #18667: the resolved commits are the range and the canonical-delta
+    // subject every later stage reads.
+    let pinned = (resolved.base_sha.clone(), resolved.head_sha.clone());
+    if resolved.pinned_range("HEAD", "HEAD") != pinned {
+        return Err("a resolved run must hand out its commits, not the names".to_string());
+    }
+    let expected_subject = CausalDeltaSubject::new(pinned.1.clone(), Some(pinned.0.clone()));
+    if resolved.causal_subject() != Some(&expected_subject) {
+        return Err(format!(
+            "the delta subject must be the receipt's commits, got {:?}",
+            resolved.causal_subject()
+        ));
+    }
     let skipped = ReviewCommentsReceiptRun::new(
         &dir,
         "HEAD",
@@ -384,6 +397,12 @@ fn receipt_revision_probes_respect_the_caller_budget() -> Result<(), String> {
             "an exhausted budget must skip both probes and fall back to the raw revision, got base={:?} head={:?}",
             skipped.base_sha, skipped.head_sha
         ));
+    }
+    // With no commit known, the names pass through and no delta applies.
+    if skipped.causal_subject().is_some()
+        || skipped.pinned_range("HEAD", "HEAD") != ("HEAD".to_string(), "HEAD".to_string())
+    {
+        return Err("an unresolved run must pin nothing".to_string());
     }
     let ceiling = ReviewCommentsReceiptRun::new(&dir, "HEAD", "HEAD", 30_000, &artifacts, None);
     if ceiling.base_sha != resolved.base_sha {
