@@ -342,7 +342,9 @@ fn parenthesized_owner_calls_bind_only_the_whole_result() -> Result<(), String> 
         (ASYNC_CALC, "", "(discount(200))", false),
         (CALC, "", "((discount(200)))", true),
         (CALC, "", "(discount(200),)", false),
-        (CALC, "", "(discount(200) or 190)", false),
+        // Not the owner's bare result, but it is 190 on the old version only:
+        // the new one gives a truthy 195 (#21049).
+        (CALC, "", "(discount(200) or 190)", true),
         (
             CALC,
             "@pytest.mark.asyncio\nasync ",
