@@ -700,6 +700,34 @@ boundary without changing the guards (#4104 E):
   result. A write to a different object's same-named property leaves
   the binding intact. Comments inside a call do not change the input
   that the assertion observes (#19354).
+- **Grouped local calls** (#19354). Parentheses can enclose an entire
+  direct call or the bare name being called, as in `const r = (pick(2))`
+  or `const r = (pick)(2)`. The parser must identify the same bare
+  callee and the entire argument list. A comma expression, optional
+  call or expression that transforms the result gets no credit from
+  this rule. The same scope, write and input checks apply.
+- **Wrapped generic calls in local initializers** (#19354). An assertion
+  on a single, unchanged local may establish a direct TypeScript call
+  relation when the first input resolves to an integer. In
+  `const r = pick<number>(2)`, the value arguments may wrap across lines.
+  The name, type arguments and opening parenthesis normally share a
+  line. One observed local may use an LF or CRLF break among these
+  tokens when the type argument is exactly `number`. The text between
+  the bare name and `(` must fit in 512 bytes and contain only
+  `<number>` and ordinary whitespace. The call must have one safe
+  decimal integer literal, optionally asserted as `number` below.
+  The general generic call scan retains its single-line restriction.
+  Parentheses may group the whole generic call, as in
+  `const r = (pick<number>(2))`. The bounded scan and the parser must
+  agree on where the value arguments start. The parser must confirm
+  that the whole initializer calls the owner. Existing import, shadow
+  and boundary checks still apply.
+- **Numeric input to an observed local call** (#19354). Both `pick(2 as
+  number)` and `pick<number>(2 as number)` supply the same boundary
+  input as `pick(2)`. The parser must confirm the whole initializer is a
+  direct call with one argument. The assertion must wrap a decimal
+  integer within JavaScript's safe range.
+  This rule does not evaluate expressions or convert strings to numbers.
 - **Operand shapes the comparison parser previously rejected**: `?.`
   normalizes to member access and `??` reads as the nullish boundary
   comparison (quote-aware, so literal contents never normalize â€” and a
