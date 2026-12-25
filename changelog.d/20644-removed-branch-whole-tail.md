@@ -4,4 +4,5 @@
   `let` from that function. The old function may have returned the same
   value at the test's input, so the finding now reads `propagation_unknown`
   and says why. A deleted comment, blank line, print or unused `let` keeps
-  the credit, and so does a wrapped tail put on one line (#20644).
+  the credit when the old and new returned values differ at the test's
+  input, and so does a wrapped tail put on one line (#20644).

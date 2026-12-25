@@ -135,6 +135,89 @@ const REMOVED_INERT_LINES: [(&str, &str); 5] = [
     ),
 ];
 
+/// An old tail over several lines, or beside a removed comment, that returns
+/// `true` at 10 as the new tail does, with what the reading must be.
+const OLD_TAIL_AGREES_AT_TEN: [(&str, &str, ExposureClass); 5] = [
+    (
+        "comment and signature change above an agreeing tail",
+        "diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -3,4 +3,3 @@ impl N {
+-    pub fn big(self: &Self) -> bool {
+-        // More than nine.
+-        self.0 > 9
++    pub fn big(&self) -> bool {
++        self.0 >= 10
+     }
+",
+        ExposureClass::PropagationUnknown,
+    ),
+    (
+        "comment above an agreeing tail",
+        "diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -3,4 +3,3 @@ impl N {
+     pub fn big(&self) -> bool {
+-        // More than nine.
+-        self.0 > 9
++        self.0 >= 10
+     }
+",
+        ExposureClass::WeaklyExposed,
+    ),
+    (
+        "if over lines",
+        "diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -3,7 +3,3 @@ impl N {
+     pub fn big(&self) -> bool {
+-        if self.0 == 10 {
+-            true
+-        } else {
+-            self.0 > 10
+-        }
++        self.0 >= 10
+     }
+",
+        ExposureClass::PropagationUnknown,
+    ),
+    (
+        "match over lines",
+        "diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -3,6 +3,3 @@ impl N {
+     pub fn big(&self) -> bool {
+-        match self.0 {
+-            10 => true,
+-            _ => self.0 > 10,
+-        }
++        self.0 >= 10
+     }
+",
+        ExposureClass::PropagationUnknown,
+    ),
+    (
+        "block over lines",
+        "diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -3,6 +3,3 @@ impl N {
+     pub fn big(&self) -> bool {
+-        {
+-            let q = self.0 + 1;
+-            q > 10
+-        }
++        self.0 >= 10
+     }
+",
+        ExposureClass::PropagationUnknown,
+    ),
+];
+
 struct TempRepo {
     root: PathBuf,
 }
@@ -236,6 +319,18 @@ fn a_tail_change_beside_removed_lines_that_cannot_return_keeps_its_credit() -> R
             class,
             ExposureClass::Exposed,
             "{label}: the old owner returned its old tail: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_old_tail_that_agrees_at_the_tested_input_is_not_exposed() -> Result<(), String> {
+    for (label, patch, expected) in OLD_TAIL_AGREES_AT_TEN {
+        let (class, finding) = class_of(patch)?;
+        assert_eq!(
+            class, expected,
+            "{label}: the test passes on both versions: {finding:?}"
         );
     }
     Ok(())

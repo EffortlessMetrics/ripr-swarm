@@ -249,6 +249,16 @@ fn classify_with_owner(
         read_trace.finish();
         return (test_input_generator::finding(probe), None);
     }
+    // #20644: a one-line tail that replaces its old tail and lines that could
+    // not decide the old return is read as the one-line change it is, so the
+    // readers below compare the old tail with the new one.
+    let one_line_change = owner_fn
+        .zip(changed_file)
+        .and_then(|(owner, changed)| super::classify::one_line_tail_change(probe, owner, changed));
+    let (probe, changed_file) = match &one_line_change {
+        Some((probe, changed)) => (probe, Some(changed)),
+        None => (probe, changed_file),
+    };
     // #3296: one chain resolution per probe, shared by the relation
     // stage and the activation rows (single authority, single scan).
     // Empty-hop chains stay off the relation/activation path (fail closed)

@@ -4,21 +4,77 @@
 //! A whole-body tail is read from the new owner alone, so a deleted early
 //! return, or a deleted `let` the old tail read, leaves the old return
 //! unknown. A deleted comment, print or unused `let` does not: the old owner
-//! returned its old tail, and the change is still that tail.
+//! returned its old tail. That old tail may still agree with the new one at
+//! every tested input, so [`one_line_tail_change`] hands the change to the
+//! readers that compare the two versions of a one-line change.
 
 use super::propagation_witness::changes_whole_body_tail;
-use crate::analysis::diff::ChangedFile;
+use crate::analysis::diff::{ChangedFile, ChangedLine};
 use crate::analysis::facts::FunctionSummary;
 use crate::analysis::syntax::parse_clean_source_file;
-use crate::domain::Probe;
-use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, SyntaxToken, ast, ast::HasName};
+use crate::domain::{Probe, ProbeFamily};
+use ra_ap_syntax::{AstNode, AstToken, SyntaxKind, SyntaxNode, SyntaxToken, ast, ast::HasName};
 
 const PRINT_MACROS: [&str; 4] = ["println", "eprintln", "print", "eprint"];
 const LEVEL_MACROS: [&str; 5] = ["trace", "debug", "info", "warn", "error"];
 
+/// `probe` and `changed` with the change of `owner`'s whole-body tail written
+/// as the one-line replacement it is: the removed lines that cannot decide
+/// the old return are left out, and a wrapped old tail is put on one line.
+/// The readers of a one-line change then compare the old and new tails.
+///
+/// `None` when the diff already replaces one line, adds another line inside
+/// the owner, or removes a line that may have decided the old return.
+pub(in crate::analysis) fn one_line_tail_change(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    changed: &ChangedFile,
+) -> Option<(Probe, ChangedFile)> {
+    if probe.family != ProbeFamily::ReturnValue || probe.location.line <= owner.start_line {
+        return None;
+    }
+    let inside =
+        |line: &ChangedLine| (owner.start_line..=owner.end_line).contains(&line.new_side_line);
+    let mut added = changed.added_lines.iter().filter(|line| inside(line));
+    let (Some(new_line), None) = (added.next(), added.next()) else {
+        return None;
+    };
+    let removed: Vec<&ChangedLine> = changed
+        .removed_lines
+        .iter()
+        .filter(|line| inside(line))
+        .collect();
+    let last = *removed.last()?;
+    if new_line.new_side_line != probe.location.line
+        || removed.len() < 2
+        || removed
+            .iter()
+            .any(|line| line.new_side_line == owner.start_line)
+        || !changes_whole_body_tail(probe, owner)
+    {
+        return None;
+    }
+    let texts: Vec<&str> = removed.iter().map(|line| line.text.as_str()).collect();
+    let old_tail = one_line_text(&old_tail_after_inert_lines(&texts, &owner.body)?)?;
+    let indent_end = new_line.text.len() - new_line.text.trim_start().len();
+    let old_line = ChangedLine {
+        line: last.line,
+        text: format!("{}{old_tail}", new_line.text.get(..indent_end)?),
+        new_side_line: new_line.new_side_line,
+    };
+    let mut one_line = changed.clone();
+    let at = one_line.removed_lines.iter().position(&inside)?;
+    one_line.removed_lines.retain(|line| !inside(line));
+    one_line.removed_lines.insert(at, old_line);
+    let mut probe = probe.clone();
+    probe.before = Some(old_tail);
+    Some((probe, one_line))
+}
+
 /// Whether `probe` changes a tail that is the whole body of `owner` while the
 /// diff also removes a line of `owner` that could have decided its old
-/// return.
+/// return, or leaves the old tail uncompared. `changed` is the change
+/// [`one_line_tail_change`] answers, when it answers one.
 ///
 /// A removed line counts only strictly inside the owner's body: a removed
 /// line placed at the owner's first line may belong to the item before it (a
@@ -40,35 +96,78 @@ pub(in crate::analysis) fn whole_body_tail_lost_its_old_return(
         })
         .map(|removed| removed.text.as_str())
         .collect();
-    !removed.is_empty() && !removes_only_inert_lines(&removed, &owner.body)
+    // Several removed lines that [`one_line_tail_change`] did not write as one
+    // (the new tail is wrapped too, or the signature changed with it) leave
+    // the old tail compared with nothing.
+    match removed.as_slice() {
+        [] => false,
+        [old] => old_tail_after_inert_lines(&[old], &owner.body).is_none(),
+        _ => true,
+    }
 }
 
-/// Whether `removed`, the lines the diff removes inside an owner whose new
-/// body is one tail, are an old tail with nothing before it that could
-/// return, end or change that tail's value. Lines that do not read as whole
-/// statements and one tail are not established, and answer `false`.
+/// The old tail when `removed`, the lines the diff removes inside an owner
+/// whose new body is one tail, are that tail with nothing before it that
+/// could return, end or change its value. Lines that do not read as whole
+/// statements and one tail are not established, and answer `None`.
 /// `owner` is the new owner's text: a line of a wrapped tail that the diff
 /// keeps is not in `removed`, and may read a removed `let`.
-fn removes_only_inert_lines(removed: &[&str], owner: &str) -> bool {
+fn old_tail_after_inert_lines(removed: &[&str], owner: &str) -> Option<SyntaxNode> {
     let source = format!("fn old() {{\n{}\n}}\n", removed.join("\n"));
-    let Some(parse) = parse_clean_source_file(&source) else {
-        return false;
-    };
+    let parse = parse_clean_source_file(&source)?;
     let mut items = parse.tree().syntax().children();
     let (Some(item), None) = (items.next(), items.next()) else {
-        return false;
+        return None;
     };
-    let Some(list) = ast::Fn::cast(item)
-        .and_then(|function| function.body())
-        .and_then(|body| body.stmt_list())
-    else {
-        return false;
-    };
-    let Some(tail) = list.tail_expr() else {
-        return false;
-    };
+    let list = ast::Fn::cast(item)?.body()?.stmt_list()?;
+    let tail = list.tail_expr()?.syntax().clone();
+    if tail.descendants().any(|node| hides_its_value(&node)) {
+        return None;
+    }
     list.statements()
-        .all(|statement| statement_is_inert(&statement, tail.syntax(), owner))
+        .all(|statement| statement_is_inert(&statement, &tail, owner))
+        .then_some(tail)
+}
+
+/// An expression whose value the readers of a one-line change do not
+/// evaluate for every owner: it picks a branch, runs statements or leaves early, so it may
+/// return the new tail's value at a tested input.
+fn hides_its_value(node: &SyntaxNode) -> bool {
+    match node.kind() {
+        SyntaxKind::IF_EXPR
+        | SyntaxKind::MATCH_EXPR
+        | SyntaxKind::CLOSURE_EXPR
+        | SyntaxKind::RETURN_EXPR
+        | SyntaxKind::LOOP_EXPR
+        | SyntaxKind::WHILE_EXPR
+        | SyntaxKind::FOR_EXPR => true,
+        _ => {
+            ast::StmtList::cast(node.clone()).is_some_and(|list| list.statements().next().is_some())
+        }
+    }
+}
+
+/// `tail` on one line, without its comments. `None` when a token itself spans
+/// lines (a string literal), whose text one line cannot hold.
+fn one_line_text(tail: &SyntaxNode) -> Option<String> {
+    let mut text = String::new();
+    let mut gap = false;
+    for token in tokens(tail) {
+        if ast::Comment::can_cast(token.kind()) || token.kind() == SyntaxKind::WHITESPACE {
+            gap = true;
+            continue;
+        }
+        if token.text().contains('\n') {
+            return None;
+        }
+        // A wrapped method chain is written `value.method()` on one line.
+        if gap && token.kind() != SyntaxKind::DOT {
+            text.push(' ');
+        }
+        gap = false;
+        text.push_str(token.text());
+    }
+    Some(text)
 }
 
 fn statement_is_inert(statement: &ast::Stmt, tail: &SyntaxNode, owner: &str) -> bool {
