@@ -179,7 +179,7 @@ fn wrapper_error_retains_specific_guidance_for_proximity_reach() -> Result<(), S
         assert_eq!(
             finding.recommended_next_step.as_deref(),
             Some(
-                "Typed static limitation (wrapper_error_binding_unresolved): ripr cannot statically establish that this boxed wrapper conversion carries the callee's error variant, so an existing exact downcast witness is not statically creditable. Verify via real mutation testing or deeper conversion modeling."
+                "Typed static limitation (wrapper_error_binding_unresolved): ripr cannot statically establish which error variant this error conversion carries, so an existing exact downcast witness is not statically creditable. Verify via real mutation testing or deeper conversion modeling."
             )
         );
     }
