@@ -11,7 +11,8 @@
 //! workspace has the imported name, and defines the function once at its top
 //! level without a decorator. Its body may only set attributes of the
 //! function, other than the double-underscore ones that hold its code and its
-//! defaults, store it in a table or a list, and return it.
+//! defaults, store it in a table or a list, and return it. Nothing else in the
+//! file may bind the name of the decorated function.
 
 use super::forwarding_decorator::{decorated_by_call, forwarding_definition_in};
 use super::module_constants::{ModuleBindingFacts, visit_exprs_in_statements, visit_statements};
@@ -30,6 +31,19 @@ pub(super) fn mark_returned_functions(
     sources: &HashMap<PathBuf, String>,
     may_rebind: &dyn Fn(&Path, &str) -> bool,
 ) {
+    if !owners
+        .iter()
+        .any(|owner| owner.file == file && !owner.decorators.is_empty())
+    {
+        return;
+    }
+    let module = sources.get(file).and_then(|source| {
+        let Ok(Mod::Module(module)) = parse_module_result(file, source) else {
+            return None;
+        };
+        let facts = ModuleBindingFacts::of(source, &module.body);
+        Some((module.body, facts))
+    });
     let mut read: BTreeMap<String, bool> = BTreeMap::new();
     // A function that a later one of its name replaces answers no call.
     let mut definitions: BTreeMap<(String, String), usize> = BTreeMap::new();
@@ -52,8 +66,49 @@ pub(super) fn mark_returned_functions(
             })
             .cloned()
             .collect();
-        owner.returned_by_decorators = decorators;
+        if decorators.is_empty() {
+            continue;
+        }
+        let Some((body, facts)) = &module else {
+            return;
+        };
+        if definition_stays_bound(owner, body, facts) {
+            owner.returned_by_decorators = decorators;
+        }
     }
+}
+
+/// Whether nothing in the file binds the owner's name beside its definition. A
+/// later `f = trace(f)`, an import of `f` or a second `def` under `if` leaves
+/// calls of `f` with another function.
+fn definition_stays_bound(
+    owner: &PythonOwner,
+    statements: &[Stmt],
+    facts: &ModuleBindingFacts,
+) -> bool {
+    let mut path = owner.qualified_name.split('.');
+    let Some(leading) = path.next() else {
+        return false;
+    };
+    if !facts.bound_once(leading) {
+        return false;
+    }
+    let mut body = statements;
+    let mut enclosing = leading;
+    for name in path {
+        let Some(class) = body.iter().find_map(|statement| match statement {
+            Stmt::ClassDef(class) if class.name.as_str() == enclosing => Some(class),
+            _ => None,
+        }) else {
+            return false;
+        };
+        body = class.body.as_slice();
+        if bindings_in_any_scope(body, name) != 1 || facts.may_assign_attribute(name) {
+            return false;
+        }
+        enclosing = name;
+    }
+    true
 }
 
 fn hands_function_back(

@@ -86,6 +86,36 @@ fn a_decorator_that_may_replace_the_function_keeps_the_limit() {
     ] {
         assert!(!handed_back(MARKS, &calc, false), "{calc}");
     }
+    // The decorated function's own name is bound again, so another function
+    // may answer the calls.
+    for rebinding in [
+        "try:\n    from _fast import price\nexcept ImportError:\n    pass\n",
+        "from pkg.other import price\n",
+        "from pkg.other import *\n",
+        "price = trace(price)\n",
+        "if FAST:\n    price = trace(price)\n",
+        "if FAST:\n    def price(x):\n        return 4\n",
+        "for price in HANDLERS:\n    pass\n",
+        "def boot():\n    global price\n    price = trace(price)\n",
+    ] {
+        let calc = format!("{CALC}\n\n{rebinding}");
+        assert!(!handed_back(MARKS, &calc, false), "{calc}");
+    }
+    const SHOP: &str = "from pkg.marks import mark\n\n\nclass Shop:\n    @mark\n    def price(self, x):\n        return x * 2\n";
+    for rebinding in [
+        "\n    price = trace(price)\n",
+        "\n    if FAST:\n        from pkg.other import price\n",
+        "\n\nShop.price = trace(Shop.price)\n",
+        "\n\nShop = trace(Shop)\n",
+    ] {
+        let calc = format!("{SHOP}{rebinding}");
+        assert!(!handed_back(MARKS, &calc, false), "{calc}");
+    }
+    let local = format!("{CALC}\n\ndef total(xs):\n    price = 1\n    return price\n");
+    assert!(
+        handed_back(MARKS, &local, false),
+        "a local of another function"
+    );
     assert!(
         !handed_back(MARKS, CALC, true),
         "a file rebinds the decorator"

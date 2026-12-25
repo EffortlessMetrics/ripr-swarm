@@ -2401,14 +2401,16 @@ can show:
   `f`. A forwarding wrapper is read the same way when it is imported or stands
   on a method. The owner's file binds the bare name once in any scope, one
   workspace module has the imported name, no other file writes to the
-  decorator, and no later definition replaces the owner. Any other form keeps
+  decorator, and nothing else in the owner's file binds the owner's name (a
+  later import, assignment, loop target or `global`). Any other form keeps
   the limit.
 - a changed line of an `@overload` stub yields no finding
   (`overload_stub.rs`, #21265), like a line under `if TYPE_CHECKING:`
   (#14156). `overload` is imported once from `typing` or
   `typing_extensions`, the stub's body is a docstring, `...` or `pass`, its
   defaults are constants, and the next definitions of the same name follow
-  directly.
+  directly. A test that reads the stubs through `typing.get_overloads` could
+  see the edit; the reading does not look for one.
 - a corpus row (`py-shapes-decorator-wrapped-return`) and unit tests proving a
   workspace-local forwarding decorator does not emit `decorator_indirection`
   (#9619). Accepted: a bare `@name` over a module-level `def name(fn)` bound
