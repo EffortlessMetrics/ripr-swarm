@@ -12,6 +12,14 @@
 //! [`LOW_MEMORY_BYTES`] and more than one CPU. An explicit `CARGO_BUILD_JOBS`
 //! always wins, a host whose memory cannot be read is left alone, and hosted
 //! `ci-policy` never uses this.
+//!
+//! One kind of child has a single large unit and is not held to one job
+//! (#14201): a `covered_by` build or listing that selects only small
+//! integration-test targets of `ripr`. Those programs depend on the `ripr`
+//! library, so they start only once its metadata is written, and the library
+//! may generate code in parallel. A host with less than 12 GiB keeps one job
+//! for that child too. See
+//! [`selects_only_small_integration_tests`] and RIPR-SPEC-0280 Rule 8.
 
 use std::sync::OnceLock;
 
@@ -20,6 +28,247 @@ use std::sync::OnceLock;
 pub(crate) const LOW_MEMORY_BYTES: u64 = 24 * 1024 * 1024 * 1024;
 const CAPPED_JOBS: &str = "1";
 const JOBS_VARIABLE: &str = "CARGO_BUILD_JOBS";
+
+/// Packages whose `--test` targets may build above one job, with the
+/// directory holding each target's root source. `xtask` is absent on purpose:
+/// its integration tests build the large `xtask` binary, and no such build
+/// has been measured above one job.
+const SMALL_INTEGRATION_TEST_PACKAGES: &[(&str, &str)] = &[("ripr", "crates/ripr/tests")];
+
+/// A `--test` target whose source is larger than this keeps the one-job cap.
+/// The source is the root file plus the files it mounts
+/// ([`test_program_source_bytes`]). The largest program in the measured build
+/// is `mcp_stdio`, 0.46 MB; `cli_smoke`, 3.1 MB, is over the limit.
+pub(crate) const SMALL_TEST_SOURCE_BYTES: u64 = 2 * 1024 * 1024;
+
+/// The widest job count measured for the small-integration-test exception.
+const SMALL_TEST_JOBS_CEILING: usize = 4;
+
+/// Below this much memory the exception does not apply. It was measured on a
+/// 15 GB host, where the build peaked at 10.1 GB with four jobs against
+/// 8.9 GB with one. A smaller host can have room for the one-job build only.
+const SMALL_TEST_MIN_MEMORY_BYTES: u64 = 12 * 1024 * 1024 * 1024;
+
+type JobEnv = (&'static str, &'static str);
+
+/// The two environments local `precommit` gives its Cargo children.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct JobEnvs {
+    /// For any child that may build two large units: one job, or nothing.
+    capped: Vec<JobEnv>,
+    /// For a child that builds only small integration tests beside one large
+    /// unit: up to [`SMALL_TEST_JOBS_CEILING`] jobs, or nothing.
+    small_tests: Vec<JobEnv>,
+}
+
+impl JobEnvs {
+    /// The one-job environment, for every child without a narrower decision.
+    pub(crate) fn capped(&self) -> &[JobEnv] {
+        &self.capped
+    }
+
+    /// The environment for a `cargo` child with this argv. `source_bytes`
+    /// reads the size of a repository-relative file, or `None`.
+    pub(crate) fn for_cargo_args(
+        &self,
+        args: &[String],
+        source_bytes: &dyn Fn(&str) -> Option<u64>,
+    ) -> &[JobEnv] {
+        if selects_only_small_integration_tests(args, source_bytes) {
+            &self.small_tests
+        } else {
+            &self.capped
+        }
+    }
+}
+
+/// The root sources of the integration tests a `cargo test` argv selects,
+/// when the argv selects nothing else: exactly one package, listed in
+/// [`SMALL_INTEGRATION_TEST_PACKAGES`], and one or more `--test NAME`.
+///
+/// Anything this does not recognize returns `None`, which keeps the cap:
+/// `--lib`, `--bin`, `--bins`, `--tests`, `--benches`, `--examples`,
+/// `--all-targets`, `--doc`, `--workspace`, a feature or profile flag, an
+/// `--option=value` spelling, a second package, a name that is not a plain
+/// identifier, and an argv with no `--test` (Cargo's default target set
+/// includes the library unit tests). Positional words before `--` only
+/// filter test names; words after `--` go to the test program.
+fn integration_test_only_sources(args: &[String]) -> Option<Vec<String>> {
+    let mut words = args.iter().map(String::as_str);
+    if words.next() != Some("test") {
+        return None;
+    }
+    let mut package = None;
+    let mut tests = Vec::new();
+    while let Some(word) = words.next() {
+        match word {
+            "--" => break,
+            "-p" | "--package" => {
+                if package.replace(words.next()?).is_some() {
+                    return None;
+                }
+            }
+            "--test" => tests.push(words.next()?),
+            "--no-run" | "--locked" | "--offline" => {}
+            word if word.is_empty() || word.starts_with('-') => return None,
+            _ => {}
+        }
+    }
+    let package = package?;
+    let (_, directory) = SMALL_INTEGRATION_TEST_PACKAGES
+        .iter()
+        .find(|(name, _)| *name == package)?;
+    let plain = |name: &&str| {
+        !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            && !name.starts_with('-')
+    };
+    if tests.is_empty() || !tests.iter().all(plain) {
+        return None;
+    }
+    Some(
+        tests
+            .iter()
+            .map(|name| format!("{directory}/{name}.rs"))
+            .collect(),
+    )
+}
+
+/// The source size of one integration-test program: its root file plus every
+/// file the root mounts, one level deep. `read` returns the text of a
+/// repository-relative file, or `None`.
+///
+/// The root is read line by line, as text. A mount is a `#[path = "…"]`
+/// attribute at the start of a line, read relative to the root's directory,
+/// or a `mod name;` item at the start of a line (after attributes and a
+/// visibility) that no path attribute precedes, read as `name.rs` or
+/// `name/mod.rs` beside the root. Text after `//` is dropped, so a literal
+/// inside a string or a comment is not a mount unless it starts its line.
+///
+/// A mount that cannot be read, a path attribute or `mod` name this cannot
+/// read, a `cfg_attr` that names `path` or does not end on its line, and a
+/// line that starts with `include!` make the whole size `None`, which keeps
+/// the cap. Not followed: files the
+/// mounted files mount themselves, a `mod` item a macro writes, and the
+/// directory an inline module gives its children.
+pub(crate) fn test_program_source_bytes(
+    root: &str,
+    read: &dyn Fn(&str) -> Option<String>,
+) -> Option<u64> {
+    let text = read(root)?;
+    let directory = root.rsplit_once('/').map_or("", |(directory, _)| directory);
+    let size = |relative: &str| {
+        read(&format!("{directory}/{relative}")).and_then(|text| u64::try_from(text.len()).ok())
+    };
+    let mut total = u64::try_from(text.len()).ok()?;
+    // A path attribute has been counted and its `mod` item has not been seen.
+    let mut path_pending = false;
+    for line in text.lines() {
+        let mut rest = line.split_once("//").map_or(line, |(code, _)| code).trim();
+        if rest.starts_with("include!") {
+            return None;
+        }
+        // A conditional path may sit on a later line of the attribute.
+        if rest.starts_with("#[cfg_attr") && (rest.contains("path") || !rest.contains(']')) {
+            return None;
+        }
+        while let Some((attribute, after)) = rest
+            .strip_prefix("#[")
+            .and_then(|attribute| attribute.split_once(']'))
+        {
+            let attribute = attribute.trim();
+            if let Some(value) = attribute.strip_prefix("path") {
+                let literal = value.trim_start().strip_prefix('=')?.trim();
+                total = total.saturating_add(size(literal.strip_prefix('"')?.strip_suffix('"')?)?);
+                path_pending = true;
+            } else if attribute.starts_with("cfg_attr") && attribute.contains("path") {
+                return None;
+            }
+            rest = after.trim_start();
+        }
+        if rest.is_empty() || rest.starts_with("#[") {
+            continue;
+        }
+        for item in rest.split_inclusive(';') {
+            let Some(item) = item.trim().strip_suffix(';') else {
+                continue;
+            };
+            let item = match item.strip_prefix("pub") {
+                Some(scoped) if scoped.starts_with('(') => {
+                    scoped.split_once(')').map_or(item, |(_, item)| item)
+                }
+                Some(public) => public,
+                None => item,
+            };
+            let Some(name) = item.trim_start().strip_prefix("mod ").map(str::trim) else {
+                continue;
+            };
+            // An inline module mounts nothing by itself.
+            if name.contains('{') {
+                continue;
+            }
+            // A raw identifier or a comment inside the item is not read.
+            if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                return None;
+            }
+            if std::mem::take(&mut path_pending) {
+                continue;
+            }
+            let file = size(&format!("{name}.rs"));
+            total = total.saturating_add(file.or_else(|| size(&format!("{name}/mod.rs")))?);
+        }
+        path_pending = false;
+    }
+    Some(total)
+}
+
+/// Whether a `cargo` argv builds only small integration-test programs beside
+/// their package's library, so that no second large unit can run next to it.
+/// True only when [`integration_test_only_sources`] recognizes the argv and
+/// `source_bytes` gives every selected root a size no larger than
+/// [`SMALL_TEST_SOURCE_BYTES`].
+pub(crate) fn selects_only_small_integration_tests(
+    args: &[String],
+    source_bytes: &dyn Fn(&str) -> Option<u64>,
+) -> bool {
+    integration_test_only_sources(args).is_some_and(|sources| {
+        sources.iter().all(|source| {
+            source_bytes(source).is_some_and(|bytes| bytes <= SMALL_TEST_SOURCE_BYTES)
+        })
+    })
+}
+
+/// The job count for the small-integration-test exception on a host with
+/// this many CPUs: Cargo's own default, held to the measured ceiling.
+fn small_test_jobs(cpus: usize) -> &'static str {
+    match cpus.min(SMALL_TEST_JOBS_CEILING) {
+        0 | 1 => "1",
+        2 => "2",
+        3 => "3",
+        _ => "4",
+    }
+}
+
+/// Both environments for this host. Empty when the cap does not apply.
+pub(crate) fn job_envs(
+    explicit_jobs: bool,
+    memory_bytes: Option<u64>,
+    cpus: Option<usize>,
+) -> JobEnvs {
+    match (capped_jobs(explicit_jobs, memory_bytes, cpus), cpus) {
+        (Some(jobs), Some(cpus)) => {
+            let roomy = memory_bytes.is_some_and(|bytes| bytes >= SMALL_TEST_MIN_MEMORY_BYTES);
+            let small = if roomy { small_test_jobs(cpus) } else { jobs };
+            JobEnvs {
+                capped: vec![(JOBS_VARIABLE, jobs)],
+                small_tests: vec![(JOBS_VARIABLE, small)],
+            }
+        }
+        _ => JobEnvs::default(),
+    }
+}
 
 /// The job count to impose, or `None` to leave Cargo's own choice.
 fn capped_jobs(
@@ -283,33 +532,47 @@ pub(crate) fn host_memory_bytes() -> Option<u64> {
     *MEMORY_BYTES.get_or_init(detect_host_memory_bytes)
 }
 
-/// Environment for the Cargo children of a local `precommit`: empty, or the
-/// job cap. Decided once per process and announced on stderr when it applies.
-pub(crate) fn local_precommit_envs() -> &'static [(&'static str, &'static str)] {
-    static ENVS: OnceLock<Vec<(&'static str, &'static str)>> = OnceLock::new();
+/// Environments for the Cargo children of a local `precommit`: empty, or the
+/// job caps. Decided once per process and announced on stderr when it applies.
+pub(crate) fn local_precommit_job_envs() -> &'static JobEnvs {
+    static ENVS: OnceLock<JobEnvs> = OnceLock::new();
     ENVS.get_or_init(|| {
         let memory = host_memory_bytes();
         let cpus = std::thread::available_parallelism()
             .ok()
             .map(std::num::NonZeroUsize::get);
         let explicit = std::env::var_os(JOBS_VARIABLE).is_some();
-        match capped_jobs(explicit, memory, cpus) {
-            Some(jobs) => {
-                eprintln!(
-                    "precommit: host memory is below 24 GiB; running cargo with {JOBS_VARIABLE}={jobs} (set {JOBS_VARIABLE} to override)"
-                );
-                vec![(JOBS_VARIABLE, jobs)]
-            }
-            None => Vec::new(),
+        let envs = job_envs(explicit, memory, cpus);
+        if let (Some((_, jobs)), Some((_, small))) = (envs.capped.first(), envs.small_tests.first())
+        {
+            let exception = if small == jobs {
+                String::new()
+            } else {
+                format!(
+                    ", or {small} for a covered_by build or listing of only small ripr integration tests"
+                )
+            };
+            eprintln!(
+                "precommit: host memory is below 24 GiB; running cargo with {JOBS_VARIABLE}={jobs}{exception} (set {JOBS_VARIABLE} to override)"
+            );
         }
+        envs
     })
+}
+
+/// Environment for a Cargo child of a local `precommit` that may build two
+/// large units: empty, or the one-job cap.
+pub(crate) fn local_precommit_envs() -> &'static [(&'static str, &'static str)] {
+    local_precommit_job_envs().capped()
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        LOW_MEMORY_BYTES, WINDOWS_PROBE_REMOVED_ENVS, WindowsMemoryUnit, capped_jobs,
-        cgroup_limit_bytes, meminfo_total_bytes, parse_windows_memory, smallest_memory_bound,
+        JobEnvs, LOW_MEMORY_BYTES, SMALL_TEST_MIN_MEMORY_BYTES, SMALL_TEST_SOURCE_BYTES,
+        WINDOWS_PROBE_REMOVED_ENVS, WindowsMemoryUnit, capped_jobs, cgroup_limit_bytes,
+        integration_test_only_sources, job_envs, meminfo_total_bytes, parse_windows_memory,
+        selects_only_small_integration_tests, smallest_memory_bound, test_program_source_bytes,
         windows_memory_bytes_with,
     };
     use std::cell::RefCell;
@@ -433,6 +696,302 @@ mod tests {
             None,
             "unreadable CPU count"
         );
+    }
+
+    fn argv(command: &str) -> Vec<String> {
+        command.split_whitespace().map(str::to_owned).collect()
+    }
+
+    /// #14201: only an argv that selects nothing but `--test` targets of
+    /// `ripr` is recognized; every other shape keeps the one-job cap.
+    #[test]
+    fn only_integration_test_selections_of_ripr_are_recognized() -> Result<(), String> {
+        let combined = argv("test --no-run -p ripr --test mcp_stdio --test npm_consumer");
+        assert_eq!(
+            integration_test_only_sources(&combined),
+            Some(vec![
+                "crates/ripr/tests/mcp_stdio.rs".to_string(),
+                "crates/ripr/tests/npm_consumer.rs".to_string(),
+            ])
+        );
+        for recognized in [
+            "test -p ripr --test mcp_stdio --no-run",
+            "test --package ripr --test mcp_stdio --locked --offline",
+            // A positional word filters test names; it does not change the build.
+            "test -p ripr --test mcp_stdio some_filter -- --list",
+            // Words after `--` go to the test program, whatever they are.
+            "test -p ripr --test mcp_stdio -- --lib --ignored",
+        ] {
+            let sources = integration_test_only_sources(&argv(recognized))
+                .ok_or_else(|| format!("not recognized: {recognized}"))?;
+            assert_eq!(sources, ["crates/ripr/tests/mcp_stdio.rs"], "{recognized}");
+        }
+        for kept in [
+            // Could build the `ripr` library unit tests.
+            "test -p ripr",
+            "test -p ripr some_filter",
+            "test -p ripr --lib",
+            "test -p ripr --lib --test mcp_stdio",
+            "test -p ripr --tests",
+            "test -p ripr --all-targets",
+            "test -p ripr --test mcp_stdio --all-targets",
+            "test -p ripr --test mcp_stdio --bins",
+            "test -p ripr --test mcp_stdio --bin ripr",
+            "test -p ripr --test mcp_stdio --benches",
+            "test -p ripr --test mcp_stdio --examples",
+            "test -p ripr --test mcp_stdio --doc",
+            "test --doc -p ripr",
+            // Another package, or more than one.
+            "test -p xtask --test file_policy_packet_acceptance",
+            "test -p xtask --bin xtask --test file_policy_packet_acceptance",
+            "test -p ripr -p xtask --test mcp_stdio",
+            "test -p xtask -p ripr --test mcp_stdio",
+            "test -p ripr --workspace --test mcp_stdio",
+            "test --test mcp_stdio",
+            // Spellings and flags this does not read.
+            "test --package=ripr --test mcp_stdio",
+            "test -pripr --test mcp_stdio",
+            "test -p ripr --test=mcp_stdio",
+            "test -p ripr --test mcp_stdio --features x",
+            "test -p ripr --test mcp_stdio --release",
+            "test -p ripr --test mcp_stdio --profile test",
+            "test -p ripr --test mcp_stdio -j 8",
+            "test -p ripr --test mcp_stdio --manifest-path Cargo.toml",
+            // A name that is a pattern, a path or missing.
+            "test -p ripr --test mcp_*",
+            "test -p ripr --test ../../../xtask/src/main",
+            "test -p ripr --test --no-run",
+            "test -p ripr --test",
+            "test -p",
+            // Not `cargo test`.
+            "clippy -p ripr --test mcp_stdio",
+            "build -p ripr --test mcp_stdio",
+            "",
+        ] {
+            assert_eq!(
+                integration_test_only_sources(&argv(kept)),
+                None,
+                "must keep the cap: {kept:?}"
+            );
+        }
+        Ok(())
+    }
+
+    /// #14201: a test program is sized with the files its root mounts, so a
+    /// small root over large members is not small, and a mount that cannot
+    /// be read gives no size at all.
+    #[test]
+    fn a_test_program_is_sized_with_the_files_its_root_mounts() {
+        let files = |root: &'static str| {
+            move |path: &str| match path {
+                "crates/ripr/tests/suite.rs" => Some(root.to_string()),
+                "crates/ripr/tests/one.rs" => Some("1".repeat(10)),
+                "crates/ripr/tests/support/two.rs" => Some("2".repeat(200)),
+                "crates/ripr/tests/common/mod.rs" => Some("3".repeat(3000)),
+                "crates/ripr/tests/../src/shared.rs" => Some("4".repeat(40_000)),
+                _ => None,
+            }
+        };
+        let sized = |root: &'static str| {
+            test_program_source_bytes("crates/ripr/tests/suite.rs", &files(root))
+                .and_then(|total| usize::try_from(total).ok())
+                .map(|total| total - root.len())
+        };
+        assert_eq!(sized("fn alone() {}\n"), Some(0));
+        assert_eq!(sized("#[path = \"one.rs\"]\nmod first;\n"), Some(10));
+        assert_eq!(sized("#[path = \"one.rs\"] mod first;\n"), Some(10));
+        assert_eq!(
+            sized("#[cfg(unix)]\n#[path=\"support/two.rs\"]\n\npub(crate) mod second;\n"),
+            Some(200)
+        );
+        assert_eq!(sized("mod one;\npub mod common;\n"), Some(3010));
+        assert_eq!(sized("#[cfg(test)] mod one;\n"), Some(10));
+        assert_eq!(
+            sized("#[path = \"../src/shared.rs\"]\nmod shared;\nmod one;\n"),
+            Some(40_010)
+        );
+        // Inline modules and comments mount nothing.
+        assert_eq!(
+            sized("mod inline {\n    fn f() {}\n}\n// mod absent;\n"),
+            Some(0)
+        );
+        // A mount that cannot be read, or a path attribute this cannot read.
+        assert_eq!(sized("mod absent;\n"), None);
+        assert_eq!(sized("#[path = \"absent.rs\"]\nmod one;\n"), None);
+        assert_eq!(sized("#[path(\"one.rs\")]\nmod one;\n"), None);
+        assert_eq!(
+            sized("#[cfg_attr(unix, path = \"one.rs\")]\nmod one;\n"),
+            None
+        );
+        assert_eq!(sized("include!(\"one.rs\");\n"), None);
+        assert_eq!(
+            sized("#[cfg_attr(\n    unix,\n    path = \"one.rs\"\n)]\nmod common;\n"),
+            None
+        );
+        assert_eq!(sized("mod r#one;\n"), None);
+        // Attributes between the path and its item, and a trailing comment.
+        assert_eq!(
+            sized("#[path = \"one.rs\"]\n#[cfg(unix)]\nmod absent;\n"),
+            Some(10)
+        );
+        assert_eq!(sized("mod one; // helpers\n"), Some(10));
+        assert_eq!(sized("mod one; mod common;\n"), Some(3010));
+        assert_eq!(
+            sized("#[path = \"one.rs\"] mod first;\nmod common;\n"),
+            Some(3010)
+        );
+        // A literal inside a string is not a mount unless it starts its line.
+        assert_eq!(
+            sized("    \"#[path = \\\"absent.rs\\\"]\\npub mod absent;\\n\",\n"),
+            Some(0)
+        );
+        assert_eq!(
+            sized("    write(path, \"pub mod absent;\\n\")?;\n"),
+            Some(0)
+        );
+        assert_eq!(
+            test_program_source_bytes("crates/ripr/tests/absent.rs", &files("")),
+            None
+        );
+    }
+
+    /// #14201: on the real tree, the nine targets RIPR-SPEC-0280 Rule 8 was
+    /// measured with are sized and small, and `cli_smoke` is sized and over
+    /// the limit. A scan that tripped on a string literal in one of them
+    /// would put the whole combined build back to one job.
+    #[test]
+    fn the_measured_targets_are_sized_on_the_real_tree() -> Result<(), String> {
+        let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .ok_or("xtask has no parent directory")?;
+        let read = |path: &str| std::fs::read_to_string(repository.join(path)).ok();
+        let sized = |name: &str| {
+            test_program_source_bytes(&format!("crates/ripr/tests/{name}.rs"), &read)
+                .ok_or_else(|| format!("{name} has no size"))
+        };
+        for name in [
+            "causal_delta_fixture",
+            "cross_crate_reach",
+            "kani_report_cli",
+            "mcp_stdio",
+            "npm_consumer",
+            "portable_consumer_packet",
+            "related_window_near_owner",
+            "starter_examples",
+            "uncertain_delivery_helper",
+        ] {
+            let bytes = sized(name)?;
+            assert!(bytes <= SMALL_TEST_SOURCE_BYTES, "{name}: {bytes}");
+        }
+        let root_only = read("crates/ripr/tests/mcp_stdio.rs").map_or(0, |text| text.len());
+        assert!(
+            sized("mcp_stdio")? > u64::try_from(root_only).map_err(|error| error.to_string())?,
+            "the files mcp_stdio mounts are counted"
+        );
+        let cli_smoke = sized("cli_smoke")?;
+        assert!(
+            cli_smoke > SMALL_TEST_SOURCE_BYTES,
+            "cli_smoke: {cli_smoke}"
+        );
+        Ok(())
+    }
+
+    /// #14201: a recognized selection is small only when every root source is
+    /// readable and within the size limit.
+    #[test]
+    fn a_large_or_unreadable_integration_test_keeps_the_cap() {
+        let args = argv("test --no-run -p ripr --test mcp_stdio --test grown");
+        let sizes = |grown: Option<u64>| {
+            move |path: &str| match path {
+                "crates/ripr/tests/mcp_stdio.rs" => Some(430_416),
+                "crates/ripr/tests/grown.rs" => grown,
+                _ => None,
+            }
+        };
+        assert!(selects_only_small_integration_tests(
+            &args,
+            &sizes(Some(SMALL_TEST_SOURCE_BYTES))
+        ));
+        assert!(
+            !selects_only_small_integration_tests(&args, &sizes(Some(SMALL_TEST_SOURCE_BYTES + 1))),
+            "one large target keeps the cap for the whole build"
+        );
+        assert!(
+            !selects_only_small_integration_tests(&args, &sizes(None)),
+            "an unreadable source keeps the cap"
+        );
+        assert!(
+            !selects_only_small_integration_tests(&argv("test -p ripr --lib"), &|_| Some(1)),
+            "size is consulted only for a recognized selection"
+        );
+    }
+
+    /// #14201: the two environments follow the cap decision together, and the
+    /// exception never exceeds the CPU count or the measured four jobs.
+    #[test]
+    fn job_envs_pair_the_cap_with_a_bounded_small_test_count() {
+        let small = Some(15 * GIB);
+        let small_source = |_: &str| Some(1_u64);
+        let tests_only = argv("test --no-run -p ripr --test mcp_stdio --test npm_consumer");
+        let with_lib = argv("test --no-run -p ripr --lib --test mcp_stdio");
+        let xtask = argv("test --no-run -p xtask --bin xtask --test one");
+        for (cpus, expected) in [(2, "2"), (3, "3"), (4, "4"), (16, "4")] {
+            let envs = job_envs(false, small, Some(cpus));
+            assert_eq!(envs.capped(), [("CARGO_BUILD_JOBS", "1")], "{cpus} CPUs");
+            assert_eq!(
+                envs.for_cargo_args(&tests_only, &small_source),
+                [("CARGO_BUILD_JOBS", expected)],
+                "{cpus} CPUs"
+            );
+            for capped in [&with_lib, &xtask] {
+                assert_eq!(
+                    envs.for_cargo_args(capped, &small_source),
+                    [("CARGO_BUILD_JOBS", "1")],
+                    "{cpus} CPUs: {capped:?}"
+                );
+            }
+            assert_eq!(
+                envs.for_cargo_args(&tests_only, &|_| None),
+                [("CARGO_BUILD_JOBS", "1")],
+                "unreadable sources keep one job"
+            );
+        }
+        // Under the memory the exception was measured with, the same argv
+        // keeps one job: the one-job build may be the only one that fits.
+        for (memory, expected) in [
+            (SMALL_TEST_MIN_MEMORY_BYTES - 1, "1"),
+            (8 * GIB, "1"),
+            (SMALL_TEST_MIN_MEMORY_BYTES, "4"),
+        ] {
+            let envs = job_envs(false, Some(memory), Some(4));
+            assert_eq!(envs.capped(), [("CARGO_BUILD_JOBS", "1")], "{memory}");
+            assert_eq!(
+                envs.for_cargo_args(&tests_only, &small_source),
+                [("CARGO_BUILD_JOBS", expected)],
+                "{memory} bytes"
+            );
+        }
+        // No cap, no exception: nothing is imposed for any argv.
+        for unconstrained in [
+            job_envs(true, small, Some(4)),
+            job_envs(false, Some(LOW_MEMORY_BYTES), Some(4)),
+            job_envs(false, None, Some(4)),
+            job_envs(false, small, Some(1)),
+            job_envs(false, small, None),
+        ] {
+            assert_eq!(unconstrained, JobEnvs::default());
+            assert!(unconstrained.capped().is_empty());
+            assert!(
+                unconstrained
+                    .for_cargo_args(&tests_only, &small_source)
+                    .is_empty()
+            );
+            assert!(
+                unconstrained
+                    .for_cargo_args(&with_lib, &small_source)
+                    .is_empty()
+            );
+        }
     }
 
     #[test]
