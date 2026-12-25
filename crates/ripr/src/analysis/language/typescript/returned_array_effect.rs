@@ -362,7 +362,7 @@ fn arrow_function<'p, 'a>(
         return None;
     };
     if declaration.kind != VariableDeclarationKind::Const
-        || super::owners::binding_identifier_name(&declarator.id).as_deref() != Some(name)
+        || super::owners::binding_identifier_name(&declarator.id) != Some(name)
     {
         return None;
     }
@@ -399,7 +399,7 @@ fn changes_returned_array(function: &Function<'_, '_>, start: usize, end: usize)
         };
         declaration.kind == VariableDeclarationKind::Const
             && declaration.declarations.iter().any(|declarator| {
-                super::owners::binding_identifier_name(&declarator.id).as_deref() == Some(returned)
+                super::owners::binding_identifier_name(&declarator.id) == Some(returned)
                     && matches!(declarator.init, Some(Expression::ArrayExpression(_)))
             })
     });
