@@ -560,3 +560,29 @@ fn a_file_name_cannot_close_the_dedupe_marker() -> Result<(), String> {
     assert!(plain.contains("<!-- ripr:dedupe=ripr:s:src/a b%25.rs:3 presentation="));
     Ok(())
 }
+
+/// Request messages and notes are printed to the job log.
+#[test]
+fn control_characters_in_a_key_reach_the_log_escaped() {
+    let plan = json!({
+        "summary": {"safe_to_publish": true, "publishable": 2},
+        "operations": [
+            {"operation": "update", "safe_to_publish": true, "existing_comment_id": 9,
+             "dedupe_key": "a\u{1b}[2K\u{202e}b", "body": "card"},
+            {"operation": "update", "safe_to_publish": true,
+             "dedupe_key": "c\u{1b}[2K", "body": "card"}
+        ]
+    });
+    let requests = publish_requests(&plan, "7", "abc");
+    assert_eq!(
+        requests.requests[0].message,
+        "Updated RIPR inline comment: a\\u{1b}[2K\\u{202e}b"
+    );
+    assert_eq!(
+        requests.notes,
+        vec![
+            "Skipped a RIPR inline comment update without a numeric comment id: c\\u{1b}[2K"
+                .to_string()
+        ]
+    );
+}
