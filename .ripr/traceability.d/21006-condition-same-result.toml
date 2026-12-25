@@ -1,0 +1,17 @@
+# A comparison after which both versions agree (#21006).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/condition_same_result_21006.rs::a_condition_both_versions_agree_after_is_not_credited",
+]
+fixtures = [
+  "fixtures/condition_agreeing_receiver",
+  "fixtures/condition_separating_receiver",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/condition_agreeing_receiver",
+  "fixtures/condition_separating_receiver",
+]

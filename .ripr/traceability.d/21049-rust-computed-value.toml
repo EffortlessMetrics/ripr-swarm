@@ -1,0 +1,23 @@
+# Credit through values the owner computes (#21049).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/computed_value_21049.rs::an_assertion_that_states_one_versions_value_is_credited",
+  "crates/ripr/tests/computed_value_21049.rs::an_assertion_that_does_not_is_left_alone",
+  "crates/ripr/tests/computed_value_21049.rs::the_finding_names_the_assertion_and_both_results",
+]
+fixtures = [
+  "fixtures/computed_local_boundary_pinned",
+  "fixtures/computed_local_boundary_away",
+]
+code = [
+  "crates/ripr/src/analysis/classifier/evidence/computed_value.rs",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/operand_change/witness.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/computed_local_boundary_pinned",
+  "fixtures/computed_local_boundary_away",
+]

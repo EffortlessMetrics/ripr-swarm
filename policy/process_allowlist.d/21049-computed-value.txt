@@ -1,0 +1,2 @@
+crates/ripr/tests/computed_value_21049.rs|Command::new|1|cli-tests|Runs the built ripr binary (`check --diff --format json`) against an isolated temp package to prove an assertion that states one version's value is credited and others are not. No shell, network, or user-repository mutation.
+crates/ripr/tests/computed_value_21049.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.
