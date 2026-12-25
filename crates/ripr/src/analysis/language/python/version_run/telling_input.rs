@@ -16,6 +16,8 @@ pub(super) type Arguments = (Vec<Value>, Vec<(String, Value)>);
 /// Tested calls the search starts from, and calls it runs in all.
 const MAX_STARTS: usize = 8;
 const MAX_RUNS: usize = 600;
+/// Calls that may give no answer: a loop that never ends costs a whole run.
+const MAX_UNREAD: usize = 60;
 /// Lists inside lists that are varied.
 const MAX_DEPTH: usize = 3;
 /// The longest input or value a message shows.
@@ -37,6 +39,7 @@ pub(super) fn telling_input(
 ) -> Option<TellingInput> {
     let literals = literals(changed_lines);
     let mut runs = 0;
+    let mut unread = 0;
     for (positional, keywords) in given.iter().take(MAX_STARTS) {
         for at in 0..positional.len() + keywords.len() {
             let (name, tested) = match at.checked_sub(positional.len()) {
@@ -60,6 +63,10 @@ pub(super) fn telling_input(
                     Run::new(module, None).call(&owner.name, positional.clone(), keywords.clone())
                 };
                 let (Some(before), Some(after)) = (answer(old), answer(new)) else {
+                    unread += 1;
+                    if unread > MAX_UNREAD {
+                        return None;
+                    }
                     continue;
                 };
                 if before.equals(&after) != Some(false) {

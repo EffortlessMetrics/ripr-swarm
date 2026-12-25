@@ -226,6 +226,54 @@ pub(super) fn range(bounds: &[Value]) -> Option<Vec<Value>> {
     Some(items)
 }
 
+/// The items of `enumerate(...)`, `zip(...)` and `reversed(...)`.
+pub(super) fn paired(name: &str, walked: Vec<Value>) -> Option<Vec<Value>> {
+    let items = |value: Value| match value {
+        Value::List(items) | Value::Tuple(items) => Some(items),
+        Value::Str(text) => Some(letters(&text)),
+        Value::Dict(entries) => Some(entries.into_iter().map(|(key, _)| key).collect()),
+        _ => None,
+    };
+    match name {
+        "enumerate" => {
+            let mut walked = walked.into_iter();
+            let each = items(walked.next()?)?;
+            let first = match (walked.next(), walked.next()) {
+                (None, _) => 0,
+                (Some(Value::Int(first)), None) => first,
+                _ => return None,
+            };
+            (first..)
+                .zip(each)
+                .map(|(at, item)| Some(Value::Tuple(vec![Value::Int(at), item])))
+                .collect()
+        }
+        "zip" => {
+            let columns = walked.into_iter().map(items).collect::<Option<Vec<_>>>()?;
+            let rows = columns.iter().map(Vec::len).min().unwrap_or(0);
+            Some(
+                (0..rows)
+                    .map(|row| {
+                        Value::Tuple(
+                            columns
+                                .iter()
+                                .filter_map(|column| column.get(row).cloned())
+                                .collect(),
+                        )
+                    })
+                    .collect(),
+            )
+        }
+        "reversed" => {
+            let [value]: [Value; 1] = walked.try_into().ok()?;
+            let mut each = items(value)?;
+            each.reverse();
+            Some(each)
+        }
+        _ => None,
+    }
+}
+
 /// A call of a built-in function.
 pub(super) fn function(name: &str, arguments: &[Value]) -> Option<Value> {
     match (name, arguments) {

@@ -7,7 +7,7 @@ use std::path::Path;
 
 /// The module every row's function `f` stands in.
 const MODULE: &str =
-    "LIMIT = 5\n\n\ndef helper(value, by=10):\n    return value * by\n\n\ndef f():\n";
+    "LIMIT = 5\nSHARED = [1]\n\n\ndef helper(value, by=10):\n    return value * by\n\n\ndef same(value):\n    return value\n\n\ndef f():\n";
 
 /// Expressions and their `repr`, printed by Python 3.13.
 const EXPRESSIONS: &[(&str, &str)] = &[
@@ -201,14 +201,115 @@ const BODIES: &[(&str, &str)] = &[
     ("return LIMIT + 1", "6"),
     (r#""""Say.""""#, "None"),
     ("a = b = 2\nreturn a * b", "4"),
+    // Loops.
+    ("for x in [1]:\n    return x\nreturn 2", "1"),
+    ("while False:\n    pass\nreturn 1", "1"),
+    (
+        "total = 0\nfor x in (1, 2, 3):\n    total += x\nreturn total",
+        "6",
+    ),
+    (
+        "total = 0\nfor at in range(5):\n    if at == 1:\n        continue\n    if at == 4:\n        break\n    total += at\nreturn (total, at)",
+        "(5, 4)",
+    ),
+    (
+        "for x in []:\n    pass\nelse:\n    return \"none\"\nreturn \"some\"",
+        "'none'",
+    ),
+    (
+        "for x in [1]:\n    break\nelse:\n    return \"none\"\nreturn \"some\"",
+        "'some'",
+    ),
+    (
+        "text = \"\"\nfor letter in \"abc\":\n    text = letter + text\nreturn text",
+        "'cba'",
+    ),
+    (
+        "keys = \"\"\nfor key, value in {\"a\": 1, \"b\": 2}.items():\n    keys += key * value\nreturn keys",
+        "'abb'",
+    ),
+    (
+        "out = \"\"\nfor at, letter in enumerate(\"ab\", 1):\n    out += letter * at\nreturn out",
+        "'abb'",
+    ),
+    ("return list(enumerate([5]))", "[(0, 5)]"),
+    (
+        "return list(zip([1, 2, 3], \"ab\"))",
+        "[(1, 'a'), (2, 'b')]",
+    ),
+    ("return list(reversed(range(3)))", "[2, 1, 0]"),
+    (
+        "n = 10\nsteps = 0\nwhile n > 1:\n    n = n // 2 if n % 2 == 0 else 3 * n + 1\n    steps += 1\nreturn steps",
+        "6",
+    ),
+    (
+        "while True:\n    if LIMIT == 5:\n        break\nelse:\n    return 1\nreturn 2",
+        "2",
+    ),
+    // Lists and dicts the function owns.
+    ("items = [1]\nitems += [2]\nreturn items", "[1, 2]"),
+    ("items = [1]\nitems.append(2)\nreturn items", "[1, 2]"),
+    (
+        "items = []\nitems.extend(\"ab\")\nitems.append(items[0])\nreturn items",
+        "['a', 'b', 'a']",
+    ),
+    (
+        "items = [3, 1, 2]\nitems.sort()\nitems.reverse()\nreturn items",
+        "[3, 2, 1]",
+    ),
+    (
+        "items = [1, 2]\nitems[-1] = 5\nitems[0] += 1\nreturn items",
+        "[2, 5]",
+    ),
+    (
+        "held = {}\nfor letter in \"aba\":\n    held[letter] = held.get(letter, 0) + 1\nreturn held",
+        "{'a': 2, 'b': 1}",
+    ),
+    (
+        "held = {\"a\": 1}\nheld[\"a\"] += 2\nreturn held[\"a\"]",
+        "3",
+    ),
+    (
+        "rows = []\nfor at in range(2):\n    row = [at]\n    rows.append(row + [9])\n    row.append(7)\nreturn rows",
+        "[[0, 9], [1, 9]]",
+    ),
+    (
+        "a, b = [], []\na.append(1)\nb.append(2)\nreturn a + b",
+        "[1, 2]",
+    ),
+    (
+        "parts = \"a b\".split()\nparts.append(\"c\")\nreturn \"-\".join(parts)",
+        "'a-b-c'",
+    ),
 ];
 
 const UNREAD_BODIES: &[&str] = &[
-    "for x in [1]:\n    return x\nreturn 2",
-    "while False:\n    pass\nreturn 1",
+    // Runs that do not end, or would hold too much.
+    "while True:\n    pass\nreturn 1",
+    "text = \"ab\"\nfor _ in range(60):\n    text += text\nreturn len(text)",
+    "held = [1]\nfor _ in range(60):\n    held = [held, held]\nreturn len(held)",
+    "for x in range(100000):\n    pass\nreturn x",
+    // The loop's list changes under it, or its generator reads a later value.
+    "items = [1, 2]\nfor x in items:\n    if x == 1:\n        items.append(3)\nreturn items",
+    "k = 1\nout = 0\nfor x in (y * k for y in [1, 2]):\n    k += 1\n    out += x\nreturn out",
+    "return list(reversed(enumerate([1])))",
+    // Another name may hold the same list.
+    "items = [1]\nother = items\nitems.append(2)\nreturn other",
+    "items = other = [1]\nitems.append(2)\nreturn other",
+    "items = [1]\nheld = [items]\nitems.append(2)\nreturn held",
+    "items = [1]\nheld = []\nheld.append(items)\nitems.append(2)\nreturn held",
+    "items = [1]\nheld = {}\nheld[\"a\"] = items\nitems.append(2)\nreturn held",
+    "items = [1]\nother = items or [2]\nitems.append(2)\nreturn other",
+    "items = [1]\nother = same(items)\nitems.append(2)\nreturn other",
+    "items = [1]\nother = max(items, [0])\nitems.append(2)\nreturn other",
+    "items = [1]\nother = {}.get(\"a\", items)\nitems.append(2)\nreturn other",
+    "items = [1]\nfor other in [items]:\n    items.append(2)\nreturn other",
+    "rows = [[1]]\nfor row in rows:\n    row.append(2)\nreturn rows",
+    "rows = [[1]]\nrows[0].append(2)\nreturn rows",
+    "SHARED.append(2)\nreturn SHARED",
+    "items = SHARED\nitems += [2]\nreturn items",
+    "items = [1]\nitems.pop()\nreturn items",
     "try:\n    return 1\nexcept ValueError:\n    return 2",
-    "items = [1]\nitems += [2]\nreturn items",
-    "items = [1]\nitems.append(2)\nreturn items",
     "if LIMIT > 9:\n    late = 1\nreturn late",
     "LIMIT = LIMIT + 1\nreturn LIMIT",
     "global LIMIT\nreturn LIMIT",
