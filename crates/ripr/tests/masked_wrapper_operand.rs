@@ -154,17 +154,7 @@ fn a_wrapper_result_that_keeps_the_versions_apart_stays_exposed() -> Result<(), 
     }
     assert_eq!(
         under_credited,
-        [
-            "assert_eq!(checkout(100) as u8, 90);",
-            "assert_eq!(checkout(100).min(95), 90);",
-            "assert_eq!(checkout(100).clamp(1, 95), 90);",
-            "assert_eq!(std::cmp::min(checkout(100), 95), 90);",
-            "assert_eq!(std::cmp::max(checkout(100), 95), 95);",
-            "assert_eq!(u32::min(checkout(100), 95), 90);",
-            "assert_eq!(u32::clamp(checkout(100), 1, 500), 90);",
-            "assert_eq!(u32::wrapping_add(checkout(100), 5), 95);",
-            "assert_eq!(vec![checkout(100), 1].iter().sum::<u32>(), 91);"
-        ]
+        ["assert_eq!(vec![checkout(100), 1].iter().sum::<u32>(), 91);"]
     );
     Ok(())
 }
@@ -210,10 +200,6 @@ fn a_masked_local_or_a_rebound_name_does_not_hide_a_call_that_shows_the_change()
     assert_eq!(
         under_credited,
         [
-            "let low = checkout(100).min(1);\n    assert_eq!(low + checkout(100), 91);",
-            "let low = discount(100).min(1);\n    assert_eq!(low + discount(100), 91);",
-            "let low = checkout(100).min(1);\n    assert_eq!(checkout(100) - low, 89);",
-            "let low = discount(100).min(1);\n    assert_eq!(discount(100) - low, 89);",
             "type u8 = u16;\n    assert_eq!((checkout(100) as u8).wrapping_add(166).max(10), 256);",
             "type u8 = u16;\n    assert_eq!((discount(100) as u8).wrapping_add(166).max(10), 256);"
         ]
@@ -223,7 +209,6 @@ fn a_masked_local_or_a_rebound_name_does_not_hide_a_call_that_shows_the_change()
 
 #[test]
 fn a_direct_call_reads_a_local_a_cast_and_a_rendered_value() -> Result<(), String> {
-    let mut under_credited = Vec::new();
     for (body, expected) in [
         (
             "let got = discount(100).min(1); assert_eq!(got, 1);",
@@ -246,13 +231,8 @@ fn a_direct_call_reads_a_local_a_cast_and_a_rendered_value() -> Result<(), Strin
             ExposureClass::Exposed,
         ),
     ] {
-        let actual = class_through("", body)?;
-        reading(&mut under_credited, actual, &expected, body)?;
+        assert_eq!(class_through("", body)?, expected, "{body}");
     }
-    assert_eq!(
-        under_credited,
-        ["assert_eq!((discount(100) as i32 - 95).signum(), -1);"]
-    );
     Ok(())
 }
 
@@ -271,7 +251,6 @@ fn a_masked_wrapper_result_reads_like_the_masked_direct_call() -> Result<(), Str
 
 #[test]
 fn every_forwarding_wrapper_shape_is_read_through() -> Result<(), String> {
-    let mut under_credited = Vec::new();
     let two_hops = "fn inner(price: u32) -> u32 {\n    discount(price)\n}\npub fn checkout(price: u32) -> u32 {\n    inner(price)\n}\n";
     let computed = "pub fn checkout(price: u32) -> u32 {\n    discount(price * 2)\n}\n";
     let commented =
@@ -286,27 +265,24 @@ fn every_forwarding_wrapper_shape_is_read_through() -> Result<(), String> {
             ExposureClass::WeaklyExposed,
             "{wrapper}"
         );
-        let actual = class_through(wrapper, &format!("assert_eq!({call}.min(95), 90);"))?;
-        reading(
-            &mut under_credited,
-            actual,
-            &ExposureClass::Exposed,
-            wrapper,
-        )?;
+        assert_eq!(
+            class_through(wrapper, &format!("assert_eq!({call}.min(95), 90);"))?,
+            ExposureClass::Exposed,
+            "{wrapper}"
+        );
     }
-    assert_eq!(under_credited, [two_hops, computed, commented]);
     Ok(())
 }
 
 #[test]
 fn a_wrapper_in_another_package_reads_the_same() -> Result<(), String> {
-    let class = |assertion: &str| {
-        let test = format!("use app::checkout;\n\n#[test]\nfn pays() {{\n    {assertion}\n}}\n");
+    let class = |import: &str, assertion: &str| {
+        let test = format!("use {import};\n\n#[test]\nfn pays() {{\n    {assertion}\n}}\n");
         class_in(
             &[
                 (
                     "Cargo.toml",
-                    "[workspace]\nmembers = [\"wscore\", \"app\"]\nresolver = \"2\"\n",
+                    "[workspace]\nmembers = [\"wscore\", \"app\", \"rival\"]\nresolver = \"2\"\n",
                 ),
                 (
                     "wscore/Cargo.toml",
@@ -315,11 +291,19 @@ fn a_wrapper_in_another_package_reads_the_same() -> Result<(), String> {
                 ("wscore/src/lib.rs", OWNER),
                 (
                     "app/Cargo.toml",
-                    "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nwscore = { path = \"../wscore\" }\n",
+                    "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\nwscore = { path = \"../wscore\" }\nrival = { path = \"../rival\" }\n",
                 ),
                 (
                     "app/src/lib.rs",
                     "pub fn checkout(price: u32) -> u32 {\n    wscore::discount(price)\n}\n",
+                ),
+                (
+                    "rival/Cargo.toml",
+                    "[package]\nname = \"rival\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+                ),
+                (
+                    "rival/src/lib.rs",
+                    "pub fn charge(price: u32) -> u32 {\n    price - 10\n}\n",
                 ),
                 ("app/tests/pays.rs", &test),
             ],
@@ -327,13 +311,27 @@ fn a_wrapper_in_another_package_reads_the_same() -> Result<(), String> {
         )
     };
     assert_eq!(
-        class("assert_eq!(checkout(100).min(1), 1);")?,
+        class("app::checkout", "assert_eq!(checkout(100).min(1), 1);")?,
         ExposureClass::WeaklyExposed
     );
-    // History-sync join (#17712): main reads this row exposed.
-    assert_eq!(
-        class("assert_eq!(checkout(100).min(95), 90);")?,
-        ExposureClass::WeaklyExposed
-    );
+    for shown in ["checkout(100).min(95), 90", "Some(checkout(100)), Some(90)"] {
+        assert_eq!(
+            class("app::checkout", &format!("assert_eq!({shown});"))?,
+            ExposureClass::Exposed,
+            "{shown}"
+        );
+    }
+    // Another package's function under the wrapper's name returns 90 on both
+    // versions.
+    for hidden in ["checkout(100).min(95), 90", "Some(checkout(100)), Some(90)"] {
+        assert_ne!(
+            class(
+                "rival::charge as checkout",
+                &format!("let _ = app::checkout(100);\n    assert_eq!({hidden});")
+            )?,
+            ExposureClass::Exposed,
+            "{hidden}"
+        );
+    }
     Ok(())
 }

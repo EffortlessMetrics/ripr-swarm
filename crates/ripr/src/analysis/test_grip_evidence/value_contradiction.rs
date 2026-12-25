@@ -3593,7 +3593,7 @@ mod tuple_pair;
 mod zero_factor;
 pub(in crate::analysis) use branch_line::skipped_branch_change;
 pub(in crate::analysis) use operand_change::{
-    OperandFiles, asserted_operand_hides_change, rebinds_a_read_name,
+    OperandFiles, asserted_operand_hides_change, asserted_operand_keeps_change, rebinds_a_read_name,
 };
 use owner_fold::{Folded, OwnerFold, receiver_call};
 pub(in crate::analysis) use tuple_guard::tuple_branch_reached;

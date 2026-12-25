@@ -69,6 +69,44 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
     oracle_text: &str,
     files: OperandFiles<'_>,
 ) -> bool {
+    read_asserted_operand(owner, forwarders, change, test, oracle_text, files)
+        == Some(AssertedOperand::Hides)
+}
+
+/// #17712: whether the same operand is shown to keep the change: it is
+/// evaluated on both versions and has two values, so an assertion that pins it
+/// passes on one of them only. `assert_eq!(checkout(100).min(95), 90)` notices
+/// a `discount(100)` that moves from 100 to 90.
+///
+/// Not the negation of [`asserted_operand_hides_change`]: an operand that is
+/// not read, or whose call has no value here, answers `false` to both.
+pub(in crate::analysis) fn asserted_operand_keeps_change(
+    owner: &FunctionSummary,
+    forwarders: &[&FunctionSummary],
+    change: Option<(&str, &str)>,
+    test: &TestSummary,
+    oracle_text: &str,
+    files: OperandFiles<'_>,
+) -> bool {
+    read_asserted_operand(owner, forwarders, change, test, oracle_text, files)
+        == Some(AssertedOperand::Keeps)
+}
+
+/// What the versions' values say about an operand that was read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AssertedOperand {
+    Hides,
+    Keeps,
+}
+
+fn read_asserted_operand(
+    owner: &FunctionSummary,
+    forwarders: &[&FunctionSummary],
+    change: Option<(&str, &str)>,
+    test: &TestSummary,
+    oracle_text: &str,
+    files: OperandFiles<'_>,
+) -> Option<AssertedOperand> {
     let names: Vec<&str> = std::iter::once(owner)
         .chain(forwarders.iter().copied())
         .map(|function| function.name.as_str())
@@ -82,7 +120,7 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
                 || super::body_imports_same_name(test, name)
         })
     {
-        return false;
+        return None;
     }
     let mut reading = Reading {
         names,
@@ -104,7 +142,7 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
         .map(|operand| operand.binding.as_deref().unwrap_or(&operand.text))
         .filter(|operand| reading.may_hold_call(operand, 0));
     let (Some(operand), None) = (holding.next(), holding.next()) else {
-        return false;
+        return None;
     };
     let current = owner.body.as_str();
     reading.owner = change
@@ -112,8 +150,17 @@ pub(in crate::analysis) fn asserted_operand_hides_change(
         .and_then(|(before, after)| {
             OwnerVersions::read(current, &current.replacen(after, before, 1))
         });
-    parse_operand(operand).and_then(|operand| reading.collapses(&operand, 0)) == Some(true)
-        && !(files.rebind_a_read_name)()
+    let operand = parse_operand(operand)?;
+    let answer = if reading.collapses(&operand, 0)? {
+        AssertedOperand::Hides
+    } else {
+        let (changed, unchanged) = reading.on_both(&operand)?;
+        if changed == unchanged || !changed.is_evaluated() || !unchanged.is_evaluated() {
+            return None;
+        }
+        AssertedOperand::Keeps
+    };
+    (!(files.rebind_a_read_name)()).then_some(answer)
 }
 
 /// Whether `source` declares or imports something under a name the evaluation
@@ -299,6 +346,19 @@ enum Operand {
     Constant(String),
     /// What the call returns on one version, where its value is not evaluated.
     Unread(Version),
+}
+
+impl Operand {
+    /// Whether the value is known, rather than one the call is only assumed to
+    /// return.
+    fn is_evaluated(&self) -> bool {
+        match self {
+            Self::Int { .. } | Self::Bool(_) | Self::Text(_) | Self::Constant(_) => true,
+            Self::Maybe(payload) => payload.as_deref().is_none_or(Self::is_evaluated),
+            Self::List(elements) => elements.iter().all(Self::is_evaluated),
+            Self::Unread(_) => false,
+        }
+    }
 }
 
 /// `value` as an integer of `ty`, when the type holds it.

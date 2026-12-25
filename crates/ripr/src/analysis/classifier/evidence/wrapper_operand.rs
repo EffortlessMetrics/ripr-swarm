@@ -16,7 +16,9 @@
 use crate::analysis::classify::{HelperChain, chain_forwards_owner_result};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionContainer, FunctionSummary, OracleFact, TestSummary};
-use crate::analysis::test_grip_evidence::{OperandFiles, asserted_operand_hides_change};
+use crate::analysis::test_grip_evidence::{
+    OperandFiles, asserted_operand_hides_change, asserted_operand_keeps_change,
+};
 
 /// Whether `assertion` compares the result of a wrapper on `chain` only after
 /// dropping it or mapping both versions to one value. `change` is the
@@ -37,6 +39,26 @@ pub(super) fn wrapper_result_is_masked(
     }
     let wrappers: Vec<&FunctionSummary> = chain.hops.iter().map(|hop| &hop.caller).collect();
     asserted_operand_hides_change(owner, &wrappers, change, test, &assertion.text, files)
+}
+
+/// #17712: whether the compared operand of `assertion`, evaluated on both
+/// versions, still has two values. `chain` is given when the assertion calls a
+/// wrapper on it, which has to hand the owner's result back.
+pub(super) fn operand_keeps_change(
+    owner: &FunctionSummary,
+    chain: Option<&HelperChain>,
+    change: Option<(&str, &str)>,
+    (test, assertion): (&TestSummary, &OracleFact),
+    files: OperandFiles<'_>,
+) -> bool {
+    if chain.is_some_and(|chain| !chain_forwards_owner_result(&owner.name, chain)) {
+        return false;
+    }
+    let wrappers: Vec<&FunctionSummary> = chain
+        .into_iter()
+        .flat_map(|chain| chain.hops.iter().map(|hop| &hop.caller))
+        .collect();
+    asserted_operand_keeps_change(owner, &wrappers, change, test, &assertion.text, files)
 }
 
 /// #17712: the callers on `chain` whose own result is the owner's, handed back

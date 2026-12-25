@@ -1133,6 +1133,9 @@ pub(super) struct CarriedValue<'a> {
     /// Whether the test's file or the workspace may give a constructor or type
     /// of this name another meaning (`fn Some(..)`, `use i16 as u8;`).
     pub(super) rebinds: &'a dyn Fn(&str) -> bool,
+    /// Whether the test's file computes a constant of this name with a call
+    /// ([`file_computes_constant`]).
+    pub(super) computes_constant: &'a dyn Fn(&str) -> bool,
     /// Whether a bare one-argument call of this name runs a helper that hands
     /// its argument on ([`helper_forwards_its_argument`]).
     pub(super) helper_forwards: &'a dyn Fn(&str) -> bool,
@@ -1332,7 +1335,7 @@ impl CarriedValue<'_> {
                 let name = path.syntax().text().to_string();
                 let last = name.rsplit("::").next().unwrap_or_default().trim();
                 if last.starts_with(|first: char| first.is_ascii_uppercase()) {
-                    return true;
+                    return !(self.computes_constant)(last);
                 }
                 match self.visible(&name, path.syntax()) {
                     Some(VisibleBinding::Let(binding)) => {
@@ -1347,6 +1350,40 @@ impl CarriedValue<'_> {
                 }
             }
             _ => false,
+        }
+    }
+
+    /// Whether `operand`, what the assertion expects, is the same on both
+    /// versions: a steady value ([`Self::is_steady`]), or a tuple, an array,
+    /// an option or a string of them. An unread one, such as a helper's result
+    /// or a loop-filled local, may move with the change.
+    pub(super) fn expects_a_steady_value(&self, operand: &str) -> bool {
+        ast::Expr::parse(operand.trim(), ra_ap_syntax::Edition::CURRENT)
+            .ok()
+            .is_ok_and(|expr| self.is_steady_expectation(&expr, 0))
+    }
+
+    fn is_steady_expectation(&self, expr: &ast::Expr, depth: usize) -> bool {
+        let steady = |inner: ast::Expr| depth < 8 && self.is_steady_expectation(&inner, depth + 1);
+        match expr {
+            ast::Expr::ParenExpr(inner) => inner.expr().is_some_and(steady),
+            ast::Expr::RefExpr(inner) => inner.expr().is_some_and(steady),
+            ast::Expr::TupleExpr(tuple) => tuple.fields().all(steady),
+            ast::Expr::ArrayExpr(array) => match array.kind() {
+                ast::ArrayExprKind::ElementList(mut elements) => elements.all(steady),
+                ast::ArrayExprKind::Repeat { .. } => false,
+            },
+            ast::Expr::CallExpr(call) => {
+                let callee = call.expr().map(|callee| callee.syntax().text().to_string());
+                matches!(callee.as_deref(), Some("Some" | "String::from"))
+                    && call.arg_list().is_some_and(|list| list.args().all(steady))
+            }
+            ast::Expr::MethodCallExpr(call) => {
+                call.name_ref()
+                    .is_some_and(|name| matches!(name.text(), "to_string" | "to_owned"))
+                    && call.receiver().is_some_and(steady)
+            }
+            _ => self.is_steady(expr, depth),
         }
     }
 
@@ -2849,6 +2886,29 @@ impl Reader<'_> {
     }
 }
 
+/// Whether the file holds a constant or a static of this name whose value is
+/// computed by a call: `const WANT: u32 = price(100);` moves with a changed
+/// `const fn price`.
+pub(super) fn file_computes_constant(root: &ra_ap_syntax::SyntaxNode, name: &str) -> bool {
+    let computed = |value: Option<ast::Expr>| {
+        value.is_none_or(|value| {
+            value.syntax().descendants().any(|node| {
+                ast::CallExpr::can_cast(node.kind())
+                    || ast::MethodCallExpr::can_cast(node.kind())
+                    || ast::MacroCall::can_cast(node.kind())
+            })
+        })
+    };
+    root.descendants().any(|node| {
+        if let Some(item) = ast::Const::cast(node.clone()) {
+            return item.name().is_some_and(|known| known.text() == name) && computed(item.body());
+        }
+        ast::Static::cast(node).is_some_and(|item| {
+            item.name().is_some_and(|known| known.text() == name) && computed(item.body())
+        })
+    })
+}
+
 /// Whether a function, an alias, a rename or a binding in the file takes `name`,
 /// or a type takes a lowercase or standard one.
 pub(super) fn file_rebinds(root: &ra_ap_syntax::SyntaxNode, name: &str) -> bool {
@@ -2917,7 +2977,7 @@ pub(super) fn helper_forwards_its_argument(source: &str, name: &str, test: &str)
         .syntax()
         .ancestors()
         .filter_map(ast::AnyHasAttrs::cast)
-        .flat_map(|item| item.attrs().collect::<Vec<_>>())
+        .flat_map(|item| item.attrs())
         .all(|attr| {
             crate::analysis::facts::cfg_predicates::attribute_is_plain_test_gate(
                 &attr.syntax().text().to_string(),

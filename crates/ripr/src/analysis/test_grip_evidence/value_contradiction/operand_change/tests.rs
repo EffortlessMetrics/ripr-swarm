@@ -4,10 +4,10 @@
 //! that masks every method call, or credits every one, fails one of the lists.
 
 use super::{
-    Operand, OperandFiles, asserted_operand_hides_change, integer, method_value,
-    rebinds_a_read_name,
+    Operand, OperandFiles, asserted_operand_hides_change, asserted_operand_keeps_change, integer,
+    method_value, rebinds_a_read_name,
 };
-use crate::analysis::facts::FunctionSummary;
+use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
 use std::path::PathBuf;
 
 const LIBRARY: &str = "pub fn discount(price: u32) -> u32 {\n    if price >= 100 { price - 10 } else { price }\n}\npub fn inner(price: u32) -> u32 {\n    discount(price)\n}\npub fn checkout(price: u32) -> u32 {\n    inner(price * 2)\n}\npub fn local(price: u32) -> u32 {\n    let paid = price;\n    discount(paid)\n}\n";
@@ -15,6 +15,15 @@ const LIBRARY: &str = "pub fn discount(price: u32) -> u32 {\n    if price >= 100
 /// Whether the last assertion of `test_body` hides the change, read through
 /// `forwarders`. `konst` stands for a helper that ignores its argument.
 fn hides(forwarders: &[&str], test_body: &str) -> Result<bool, String> {
+    Ok(read(forwarders, test_body)?.0)
+}
+
+/// Whether the same assertion is shown to keep the versions apart.
+fn keeps(forwarders: &[&str], test_body: &str) -> Result<bool, String> {
+    Ok(read(forwarders, test_body)?.1)
+}
+
+fn read(forwarders: &[&str], test_body: &str) -> Result<(bool, bool), String> {
     let source = format!(
         "{LIBRARY}#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn t() {{\n        {test_body}\n    }}\n}}\n"
     );
@@ -35,16 +44,31 @@ fn hides(forwarders: &[&str], test_body: &str) -> Result<bool, String> {
         .collect::<Result<Vec<_>, _>>()?;
     let test = facts.tests.first().ok_or("the test is indexed")?;
     let assertion = test.assertions.last().ok_or("the assertion is indexed")?;
-    Ok(asserted_operand_hides_change(
-        function("discount")?,
-        &forwarders,
-        Some(("price > 100", "price >= 100")),
-        test,
-        &assertion.text,
-        OperandFiles {
-            helper_ignores_argument: &|name| name == "konst",
-            rebind_a_read_name: &|| rebinds_a_read_name(&source),
-        },
+    let owner = function("discount")?;
+    let rebinds = || rebinds_a_read_name(&source);
+    let ask = |reading: fn(
+        &FunctionSummary,
+        &[&FunctionSummary],
+        Option<(&str, &str)>,
+        &TestSummary,
+        &str,
+        OperandFiles<'_>,
+    ) -> bool| {
+        reading(
+            owner,
+            &forwarders,
+            Some(("price > 100", "price >= 100")),
+            test,
+            &assertion.text,
+            OperandFiles {
+                helper_ignores_argument: &|name| name == "konst",
+                rebind_a_read_name: &rebinds,
+            },
+        )
+    };
+    Ok((
+        ask(asserted_operand_hides_change),
+        ask(asserted_operand_keeps_change),
     ))
 }
 
@@ -73,7 +97,7 @@ fn an_expression_with_one_value_on_both_versions_hides_the_change() -> Result<()
         "(discount(input()), 7).1",
     ] {
         let body = format!("assert_eq!({operand}, expected());");
-        assert!(hides(&[], &body)?, "{body}");
+        assert_eq!(read(&[], &body)?, (true, false), "{body}");
     }
     Ok(())
 }
@@ -97,7 +121,7 @@ fn an_expression_that_keeps_the_versions_apart_hides_nothing() -> Result<(), Str
         "Some(discount(100)).unwrap()",
     ] {
         let body = format!("assert_eq!({operand}, expected());");
-        assert!(!hides(&[], &body)?, "{body}");
+        assert_eq!(read(&[], &body)?, (false, true), "{body}");
     }
     Ok(())
 }
@@ -192,10 +216,20 @@ fn what_is_not_read_hides_nothing() -> Result<(), String> {
         // The macro's tokens may hold a second call.
         "assert_eq!(format!(\"{}\", discount(100)).len().min(1), 1);",
     ] {
-        assert!(!hides(&[], body)?, "{body}");
+        assert_eq!(read(&[], body)?, (false, false), "{body}");
     }
     // A wrapper with a statement is not evaluated.
-    assert!(!hides(&["local"], "assert_eq!(local(100).min(1), 1);")?);
+    for fold in ["min(1), 1", "min(95), 90"] {
+        let body = format!("assert_eq!(local(100).{fold});");
+        assert_eq!(read(&["local"], &body)?, (false, false), "{body}");
+    }
+    // Neither is a file that gives a read name another meaning, nor a call
+    // whose value is only assumed to differ.
+    assert!(!keeps(
+        &[],
+        "type u8 = u16; assert_eq!(discount(100) as u8, 90);"
+    )?);
+    assert!(!keeps(&[], "assert_eq!((discount(input()), 7), (90, 7));")?);
     Ok(())
 }
 

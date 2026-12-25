@@ -1110,3 +1110,167 @@ fn a_wrapper_call_that_does_not_show_the_change_is_refused() -> Result<(), Strin
     ];
     assert_rows(&WRAPPED, false, rows)
 }
+
+/// A method or an operator folds the value, and the operand, evaluated on both
+/// versions, still differs (`f_`).
+#[test]
+fn a_folded_value_that_still_shows_the_change_is_credited() -> Result<(), String> {
+    let rows: &[Row] = &[
+        ("f_min", WRAPPER, SUPER, "assert_eq!(w(100).min(95), 90);"),
+        (
+            "f_clamp",
+            WRAPPER,
+            SUPER,
+            "assert_eq!(w(100).clamp(1, 95), 90);",
+        ),
+        ("f_max", WRAPPER, SUPER, "assert_eq!(w(100).max(95), 95);"),
+        ("f_pow", WRAPPER, SUPER, "assert_eq!(w(100).pow(1), 90);"),
+        ("f_div", WRAPPER, SUPER, "assert_eq!(w(100) / 100, 0);"),
+        ("f_rem", WRAPPER, SUPER, "assert_eq!(w(100) % 7, 6);"),
+        ("f_cast", WRAPPER, SUPER, "assert_eq!(w(100) as u8, 90);"),
+        (
+            "f_cmp",
+            WRAPPER,
+            SUPER,
+            "assert_eq!(std::cmp::min(w(100), 95), 90);",
+        ),
+        (
+            "f_some",
+            WRAPPER,
+            SUPER,
+            "assert_eq!(Some(w(100).min(95)), Some(90));",
+        ),
+        (
+            "f_expected_const",
+            WRAPPER,
+            SUPER,
+            "const E: u32 = 80 + 10;\n        assert_eq!(w(100).min(95), E);",
+        ),
+        (
+            "f_expected_lets",
+            WRAPPER,
+            SUPER,
+            "let e = 80;\n        let want = e + 10;\n        assert_eq!(w(100).min(95), want);",
+        ),
+        (
+            "f_expected_string",
+            WRAPPER,
+            SUPER,
+            "assert_eq!(w(100).min(95).to_string(), \"90\".to_string());",
+        ),
+        (
+            "f_two_hops",
+            "fn i(q: u32) -> u32 {\n    over(q)\n}\npub fn w(q: u32) -> u32 {\n    i(q)\n}\n",
+            SUPER,
+            "assert_eq!(w(100).min(95), 90);",
+        ),
+        (
+            "f_owner_let",
+            "",
+            SUPER,
+            "let got = over(100);\n        assert_eq!(got.min(95), 90);",
+        ),
+        ("f_owner_rem", "", SUPER, "assert_eq!(over(100) % 7, 6);"),
+        (
+            "f_owner_cast",
+            "",
+            SUPER,
+            "assert_eq!(over(100) as u8, 90);",
+        ),
+    ];
+    assert_rows(&WRAPPED, true, rows)
+}
+
+/// The fold hides the difference (`m_`), the expected value moves with the
+/// change by a route the operand text does not show (`e_`), the call is a
+/// rival's (`r_`), or the method is not the standard one (`t_`).
+#[test]
+fn a_folded_value_that_does_not_show_the_change_is_refused() -> Result<(), String> {
+    let rows: &[Row] = &[
+        ("m_min", WRAPPER, SUPER, "assert_eq!(w(100).min(1), 1);"),
+        (
+            "m_clamp",
+            WRAPPER,
+            SUPER,
+            "assert_eq!(w(100).clamp(1, 5), 5);",
+        ),
+        ("m_rem", WRAPPER, SUPER, "assert_eq!(w(100) % 10, 0);"),
+        (
+            "m_other_input",
+            WRAPPER,
+            SUPER,
+            "let _ = w(100);\n        assert_eq!(w(50).min(95), 50);",
+        ),
+        (
+            "m_both",
+            WRAPPER,
+            SUPER,
+            "assert_eq!(w(100).min(95), w(100).min(95));",
+        ),
+        (
+            "e_helper",
+            WRAPPER,
+            SUPER,
+            "fn h() -> u32 {\n            super::w(100)\n        }\n        assert_eq!(w(100).min(95), h().min(95));",
+        ),
+        (
+            "e_loop",
+            WRAPPER,
+            SUPER,
+            "let mut a = 0;\n        for x in [w(100)] {\n            a = x;\n        }\n        assert_eq!(w(100).min(95), a.min(95));",
+        ),
+        (
+            "e_closure",
+            WRAPPER,
+            SUPER,
+            "let mut a = 0;\n        let mut go = || a = w(100).min(95);\n        go();\n        assert_eq!(w(100).min(95), a);",
+        ),
+        (
+            "e_reference",
+            WRAPPER,
+            SUPER,
+            "let mut a = 0;\n        let r = &mut a;\n        *r = w(100).min(95);\n        assert_eq!(w(100).min(95), a);",
+        ),
+        (
+            "e_push",
+            WRAPPER,
+            SUPER,
+            "let mut v = vec![];\n        v.push(w(100).min(95));\n        assert_eq!(Some(w(100).min(95)), v.pop());",
+        ),
+        (
+            "r_closure",
+            WRAPPER,
+            SUPER,
+            "let _ = w(100);\n        let w = |q: u32| q - 10;\n        assert_eq!(w(100).min(95), 90);",
+        ),
+        (
+            "r_block_import",
+            "pub fn w(q: u32) -> u32 {\n    over(q)\n}\npub mod other {\n    pub fn z(q: u32) -> u32 {\n        q - 10\n    }\n}\n",
+            SUPER,
+            "let _ = w(100);\n        {\n            use crate::other::z as w;\n            assert_eq!(w(100).min(95), 90);\n        }",
+        ),
+        (
+            "t_method",
+            "pub fn w(q: u32) -> u32 {\n    over(q)\n}\npub trait Low {\n    fn low(self, o: u32) -> u32;\n}\nimpl Low for u32 {\n    fn low(self, _o: u32) -> u32 {\n        90\n    }\n}\n",
+            SUPER,
+            "assert_eq!(w(100).low(95), 90);",
+        ),
+    ];
+    assert_rows(&WRAPPED, false, rows)?;
+    // `const E: u32 = over(100);` moves with the change.
+    assert_rows(
+        &Change {
+            lib: "pub const fn over(q: u32) -> u32 {\n    if q >= 100 { q - 10 } else { q }\n}\n",
+            old: "q > 100",
+            new: "q >= 100",
+            family: "predicate",
+        },
+        false,
+        &[(
+            "e_const",
+            "",
+            SUPER,
+            "const E: u32 = over(100);\n        assert_eq!(over(100) + E, E + E);",
+        )],
+    )
+}
