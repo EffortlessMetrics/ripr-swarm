@@ -1399,6 +1399,28 @@ fn eol_only_outcome_output(findings: Vec<Finding>) -> Result<CheckOutput, String
     })
 }
 
+/// #20297: a limitation that names a file stands above a project-wide count.
+#[test]
+fn a_limitation_that_names_a_file_prints_first() -> Result<(), String> {
+    let mut output = eol_only_outcome_output(vec![sample_finding()])?;
+    let outcome = output.analysis_outcome.as_mut().ok_or("no outcome")?;
+    let wide = outcome
+        .limitations
+        .first()
+        .cloned()
+        .ok_or("no limitation")?;
+    let named = wide.clone().with_path("src/debouncer.ts")?;
+    outcome.limitations = vec![wide, named];
+    let rendered = render(&output);
+    let lines: Vec<bool> = rendered
+        .lines()
+        .filter(|line| line.starts_with("  Limitation: "))
+        .map(|line| line.contains("; file: src/debouncer.ts"))
+        .collect();
+    assert_eq!(lines, [true, false], "{rendered}");
+    Ok(())
+}
+
 #[test]
 fn eol_only_disclosure_renders_without_the_incomplete_scope_hedges() -> Result<(), String> {
     let rendered = render(&eol_only_outcome_output(vec![sample_finding()])?);
