@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a whole-object `==` no longer makes a changed constructor argument read `exposed` when the class leaves that field out of equality. With `pre: str = field(default="", compare=False)`, or a hand-written `__eq__` that reads only `patch`, editing `return Version(self.patch, token + ".1")` passes `assert Version(5).bump_pre("rc") == Version(5, "rc.1")` on both versions, and it now reads `weakly_exposed`. An assertion that reads `.pre` keeps `exposed`, and so does a class whose equality may see the field (#20314).

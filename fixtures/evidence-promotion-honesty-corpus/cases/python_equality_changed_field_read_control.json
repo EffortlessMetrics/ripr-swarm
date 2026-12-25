@@ -1,0 +1,20 @@
+{
+  "id": "python_equality_changed_field_read_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_equality_changed_field_read_control",
+  "vector": "changed_field_excluded_from_dataclass_equality_field_read_keeps_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

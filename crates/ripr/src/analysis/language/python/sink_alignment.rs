@@ -1089,6 +1089,9 @@ pub(super) fn oracle_is_pure_len_aggregate(oracle: &str, changed_literals: &str)
 /// for every sink-alignment read of that line (finding, rows, row misses).
 #[derive(Clone, Copy, Debug, Default)]
 pub(in crate::analysis::language::python) struct ChangedLineFacts {
+    /// The changed line returns an object whose changed fields its `==`
+    /// leaves out (#20314, [`super::equality_blind`]).
+    pub(in crate::analysis::language::python) equality_blind: bool,
     /// Every strong related call provably enters the guards around the line
     /// (#9833), so a guarded write is read as run.
     pub(in crate::analysis::language::python) guard_entered: bool,
@@ -1539,6 +1542,7 @@ pub(super) fn sink_alignment_and_rows(
     site: AlignmentSite<'_>,
 ) -> (SinkAlignment, Vec<PythonRowSinkAlignment>) {
     let ChangedLineFacts {
+        equality_blind,
         guard_entered,
         result_unread_effect,
         changed_local_unread,
@@ -2145,6 +2149,12 @@ pub(super) fn sink_alignment_and_rows(
                 edit_shape,
             )
             && !assertion_calls_stand_in(unit, owner)
+            && !(equality_blind
+                && super::equality_blind::compares_whole_objects(
+                    &unit.text,
+                    &coarse_owner_names(unit),
+                    line_text,
+                ))
     };
     // A mock assertion credits only through the effect branch, where it pins
     // the arguments of the very call the changed line makes.

@@ -378,6 +378,7 @@ mod constructor_raise;
 mod default_equal_keyword;
 mod discriminators;
 mod effect_alignment;
+mod equality_blind;
 #[cfg(test)]
 mod effect_order_tests;
 #[cfg(test)]
