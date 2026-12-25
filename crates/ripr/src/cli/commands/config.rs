@@ -1,9 +1,13 @@
 //! Repository configuration commands.
 
+use super::doctor::language_detection_partial_advisory;
 use crate::app::Mode;
 use crate::cli::help;
 use crate::cli::parse::reconcile_root;
 use crate::cli::suggest::{unknown_argument, unknown_value};
+use crate::config::language_detection::{
+    DEFAULT_LANGUAGE_DETECTION_MAX_ENTRIES, detect_languages_with_budget,
+};
 use crate::config::{
     LspDiagnosticProfile, RiprConfig, languages_enabled_is_explicit, load_for_root,
 };
@@ -29,7 +33,11 @@ pub(in crate::cli) fn config(args: &[String]) -> Result<(), String> {
                 help::print_config_help();
                 return Ok(());
             }
-            println!("{}", validate_config(&parse_validate_root(rest)?)?);
+            let (mut root, root_explicit) = parse_validate_root(rest)?;
+            // #20508: without a typed `--root`, validate the file `ripr
+            // check` and `config show` load, not a closer one they skip.
+            let _ = super::check::resolve_implicit_command_root(&mut root, root_explicit)?;
+            println!("{}", validate_config(&root)?);
             Ok(())
         }
         "show" => {
@@ -94,6 +102,13 @@ fn parse_show_options(args: &[String]) -> Result<ConfigShowOptions, String> {
 }
 
 fn show_config(options: &ConfigShowOptions) -> Result<String, String> {
+    show_config_with_budget(options, DEFAULT_LANGUAGE_DETECTION_MAX_ENTRIES)
+}
+
+fn show_config_with_budget(
+    options: &ConfigShowOptions,
+    max_detection_entries: usize,
+) -> Result<String, String> {
     let mut root = options.root.clone();
     let _ = super::check::resolve_implicit_command_root(&mut root, options.root_explicit)?;
     if !root.is_dir() {
@@ -102,8 +117,15 @@ fn show_config(options: &ConfigShowOptions) -> Result<String, String> {
             root.display()
         ));
     }
-    let config = load_for_root(&root)?;
-    let detected: Vec<&'static str> = crate::config::language_detection::detect_languages(&root)
+    let mut config = load_for_root(&root)?;
+    let detection = detect_languages_with_budget(&root, max_detection_entries);
+    // A partial walk cannot prove a language absent (#16387), so the
+    // detected list is never shown without saying the scan stopped early.
+    config
+        .load_warnings
+        .extend(language_detection_partial_advisory(&detection));
+    let detected: Vec<&'static str> = detection
+        .languages
         .into_iter()
         .map(|lang| lang.as_str())
         .collect();
@@ -340,7 +362,7 @@ fn render_config_show_json(
         })
 }
 
-fn parse_validate_root(args: &[String]) -> Result<PathBuf, String> {
+fn parse_validate_root(args: &[String]) -> Result<(PathBuf, bool), String> {
     let mut root: Option<PathBuf> = None;
     let mut rest = args;
     while let Some((flag, tail)) = rest.split_first() {
@@ -366,7 +388,8 @@ fn parse_validate_root(args: &[String]) -> Result<PathBuf, String> {
         root = Some(reconciled);
         rest = after_value;
     }
-    Ok(root.unwrap_or_else(|| PathBuf::from(".")))
+    let root_explicit = root.is_some();
+    Ok((root.unwrap_or_else(|| PathBuf::from(".")), root_explicit))
 }
 
 fn validate_config(root: &Path) -> Result<String, String> {

@@ -63,6 +63,8 @@ struct Helper {
     /// The returned expression is a call, member read or identifier, which
     /// binds as tightly as the call it replaces, so it needs no parentheses.
     returned_is_postfix: bool,
+    /// The byte span of the whole declaration.
+    declaration: std::ops::Range<usize>,
 }
 
 /// The source with each provable helper-call statement replaced, wrapped as an
@@ -71,6 +73,53 @@ pub(crate) fn inline_test_helpers(
     program: &[Statement<'_>],
     source: &str,
 ) -> Option<SuiteFactoryExpansion> {
+    let (rewritten, _) = inline_with_helpers(program, source)?;
+    Some(SuiteFactoryExpansion {
+        source: finish(source, rewritten),
+        call_lines: Vec::new(),
+        covered: Vec::new(),
+        reach_only_starts: Vec::new(),
+    })
+}
+
+/// #17978: the rewritten source of [`inline_test_helpers`] with the
+/// declaration of every helper blanked, when the rewrite left no call of any
+/// helper: each declaration is then dead text, and what the helpers ran is
+/// in the tests that called them. `None` when nothing was inlined, when a
+/// call of a helper remains (under a condition, in a hook, with a
+/// non-literal argument), or when a declaration's text is not found exactly
+/// once in the rewrite.
+pub(crate) fn inlined_source_without_helpers(
+    program: &[Statement<'_>],
+    source: &str,
+) -> Option<String> {
+    let (mut rewritten, helpers) = inline_with_helpers(program, source)?;
+    let code = byte_preserving_code_mask(&rewritten)?;
+    if code.len() != rewritten.len() {
+        return None;
+    }
+    for (name, helper) in &helpers {
+        if word_occurrences(&code, name).count() != 1 {
+            return None;
+        }
+        let declaration = source.get(helper.declaration.clone())?;
+        let mut found = rewritten.match_indices(declaration);
+        let (Some((start, _)), None) = (found.next(), found.next()) else {
+            return None;
+        };
+        let blank: String = declaration
+            .chars()
+            .map(|c| if c == '\n' { '\n' } else { ' ' })
+            .collect();
+        rewritten.replace_range(start..start + declaration.len(), &blank);
+    }
+    Some(rewritten)
+}
+
+fn inline_with_helpers(
+    program: &[Statement<'_>],
+    source: &str,
+) -> Option<(String, BTreeMap<String, Helper>)> {
     let code = byte_preserving_code_mask(source)?;
     if code.len() != source.len() || file_is_opaque(&code) || source.contains("\\u") {
         return None;
@@ -126,12 +175,7 @@ pub(crate) fn inline_test_helpers(
     for (start, end, replacement) in edits {
         rewritten.replace_range(start..end, &replacement);
     }
-    Some(SuiteFactoryExpansion {
-        source: finish(source, rewritten),
-        call_lines: Vec::new(),
-        covered: Vec::new(),
-        reach_only_starts: Vec::new(),
-    })
+    Some((rewritten, helpers))
 }
 
 /// Test-only seam: a source carrying the marker gets a rewrite that cannot
@@ -307,6 +351,7 @@ fn collect_helpers(
                 statements,
                 returned,
                 returned_is_postfix,
+                declaration: function.span.start as usize..function.span.end as usize,
             },
         );
     }

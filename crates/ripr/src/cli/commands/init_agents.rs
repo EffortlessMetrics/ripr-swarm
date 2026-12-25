@@ -40,12 +40,12 @@ Loop (max 3 rounds per gap):
            Otherwise follow the printed `ripr explain ...` with its selector and scope. Add `--format agent`
            only if no `--format` is present; for `--from` plus `--suppression-policy`, keep it as printed.
            Under `open=`, follow a printed `next=ripr context ...` as-is (JSON); skip it after `done=` or `stop=`. Optional: `ripr agent stub --at FILE:LINE --kind KIND [--write]`.
-3. WRITE   One focused test next to the related test, pinning what the changed code does now: assert_eq! on exact
-           values for every changed field, branch and boundary (below, equal, above). Not `.is_some()`, `.is_empty()`, `<=`, or only whole-struct equality.
-4. VERIFY  `cargo test <your_test_name>` must pass; run the full `cargo test` once too: another test failing
-           means STOP (the change may be unintended; do not pin it). Then run `ripr check --quiet --format agent`
-           once more with the same root, `--base` and `--worktree` on the saved source (new files
-           need `git add -N PATH`); check its exit status before reading it, and change no inputs before DONE.
+3. WRITE   One focused test next to the related test, pinning what the change is meant to do (from the task or the diff's purpose,
+           not copied from a run): assert_eq! on exact values for every changed field, branch and boundary (below, equal, above). Not `.is_some()`, `.is_empty()`, `<=`, or only whole-struct equality.
+4. VERIFY  `cargo test <your_test_name>` must pass; run the full `cargo test` once too. If the code returns a value the change
+           does not intend, or another test fails, STOP and report it (the change may be unintended; do not pin it).
+           Then run `ripr check --quiet --format agent` once more with the same root, `--base` and `--worktree` on the saved source
+           (new files need `git add -N PATH`); check its exit status before reading it, and change no inputs before DONE.
 5. DONE    Use that same report; require exit 0 and its last line `verify=complete|...` or
            `verify=complete_with_limits|...` (only analyzer limits remain; report its `limits=`).
            `verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND; if inputs change, repeat VERIFY before DONE.
@@ -81,6 +81,9 @@ pub(super) struct AgentLanguages {
     pub(super) python_not_enabled: bool,
     /// TypeScript/JavaScript detected but not enabled.
     pub(super) typescript_not_enabled: bool,
+    /// Language detection stopped at its entry budget, so an undetected
+    /// language cannot be treated as absent (#16387).
+    pub(super) detection_partial: bool,
 }
 
 impl AgentLanguages {
@@ -90,6 +93,7 @@ impl AgentLanguages {
         python: false,
         typescript: false,
         python_not_enabled: false,
+        detection_partial: false,
         typescript_not_enabled: false,
     };
 
@@ -97,8 +101,13 @@ impl AgentLanguages {
     /// languages `enabled` (the effective `[languages].enabled`) turns on.
     /// Nothing covered means Rust, the primary language.
     pub(super) fn detect(root: &Path, enabled: &[LanguageId]) -> Self {
-        let found = crate::config::language_detection::detect_languages(root);
-        Self::from_languages(&found, enabled)
+        let outcome = crate::config::language_detection::detect_languages_with_outcome(root);
+        let mut languages = Self::from_languages(&outcome.languages, enabled);
+        // A partial walk cannot prove a language absent (#16387): keep the
+        // block's language choice, but disclose the incomplete scan instead
+        // of silently writing instructions for the wrong language set.
+        languages.detection_partial = outcome.partial;
+        languages
     }
 
     fn from_languages(found: &[LanguageId], enabled: &[LanguageId]) -> Self {
@@ -114,6 +123,7 @@ impl AgentLanguages {
             python,
             typescript,
             python_not_enabled: python_found && !python,
+            detection_partial: false,
             typescript_not_enabled: typescript_found && !typescript,
         }
     }
@@ -171,7 +181,24 @@ impl AgentLanguages {
 
     /// The instruction text written between the markers.
     pub(super) fn block(self) -> String {
-        format!("{}{}", self.language_block(), self.not_enabled_note())
+        format!(
+            "{}{}{}",
+            self.language_block(),
+            self.not_enabled_note(),
+            self.detection_partial_note()
+        )
+    }
+
+    /// Disclosure when the detection walk stopped at its entry budget, so
+    /// the written language set may be incomplete (#16387).
+    fn detection_partial_note(self) -> String {
+        if !self.detection_partial {
+            return String::new();
+        }
+        "\nNote: language detection stopped at its entry budget on this root, so a language \
+         present only in unscanned directories may be missing above. Pin the set with \
+         `[languages] enabled` in ripr.toml, or run `ripr init --agents` from the subproject root.\n"
+            .to_string()
     }
 
     fn language_block(self) -> String {
@@ -206,11 +233,13 @@ Loop (max 3 rounds per gap):
 2. DETAIL  Skip when `missing=` is one code value (`missing=total == 100`): not `-`, a sentence, `…` or `(+N more)`.
            Otherwise follow the printed `ripr explain ...` command as printed, then the
            `ripr context ...` it names, if any (JSON).
-3. WRITE   One focused test next to the related test. Pin what the changed code does now
-           (an input whose behavior did not change keeps its value). Assert exact values: every
+3. WRITE   One focused test next to the related test. Pin what the change is meant to do: the new
+           value, worked out from the task or the diff's purpose, not copied from a run (an input
+           whose behavior did not change keeps its value). Assert exact values: every
            changed field, branch and boundary (below, equal, above). {advice}
-4. VERIFY  Run {verify}; it must pass. Run the whole suite once too: if
-           another test now fails, the change may be unintended: STOP, do not pin it.
+4. VERIFY  Run {verify}; it must pass. Run the whole suite once too. If the code
+           returns a value the change does not intend, or another test now fails,
+           the change may be unintended: STOP and report it, do not pin it.
            Then run `ripr check --quiet --format agent` once with the same root, `--base` and `--worktree` on the saved source (new files need `git add -N PATH`). The new test must
            be in the analyzed source, which the saved `--worktree` source is. Check that
            run's exit status before reading it; do not change inputs before DONE.
@@ -281,6 +310,7 @@ MCP is optional and read-only; the CLI above is cheaper. Setup: ripr init --mcp 
                 python: bits & 2 != 0,
                 typescript: bits & 4 != 0,
                 python_not_enabled: false,
+                detection_partial: false,
                 typescript_not_enabled: false,
             })
             .map(Self::cursor_frontmatter)

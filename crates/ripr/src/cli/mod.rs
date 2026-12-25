@@ -226,6 +226,7 @@ fn run_command(mut args: Vec<String>, interrupt_handling: bool) -> Result<(), Co
     } else {
         match (parse::parse_args(args)?, interrupt_handling) {
             (command::CliCommand::Check(args), true) => interrupt::check(&args)?,
+            (command::CliCommand::Doctor(args), true) => interrupt::doctor(&args)?,
             (command, _) => execute::execute(command)?,
         }
     }

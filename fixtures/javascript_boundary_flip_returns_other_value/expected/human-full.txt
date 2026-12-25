@@ -52,7 +52,7 @@ Evidence
   - propagation unknown: JavaScript preview adapter does not yet model propagation
   - observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)
   - discriminator weak: JavaScript preview adapter: strong oracle found but no strong assertion observes an owner call at the changed predicate boundary; missing proof: `value == lo`
-  - related test tests/clamp.test.js:4 clamps low uses strong exact value oracle: expect(...).toBe(...); unconfirmed: the preview adapter could not confirm that this assertion observes the changed behavior
+  - related test tests/clamp.test.js:4 clamps low uses strong exact value oracle: expect(...).toBe(...); misses: no input this test passes was seen reaching `value == lo`
 
 Weakness
   - Related tests reach `clamp` with a strong oracle, but no strong assertion observes a `clamp(...)` call at the changed predicate boundary `value == lo`; inputs on one side of the boundary do not discriminate the changed comparison

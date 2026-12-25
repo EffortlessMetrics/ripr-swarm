@@ -2471,6 +2471,28 @@ printf '%s' "$FAKE_DESCRIPTOR"
 }
 
 #[test]
+fn goldens_rebless_refuses_a_judged_fixture_missing_at_the_head() -> Result<(), String> {
+    // #17204: the bless patch is diffed against the merge ref but applied to
+    // the preflight head, so both jobs must name a judged fixture the head
+    // lacks instead of dying on a bare git apply error.
+    let root = crate::test_support::workspace_root()?;
+    let text = fs::read_to_string(root.join(".github/workflows/goldens-rebless.yml"))
+        .map_err(|error| error.to_string())?;
+    assert!(text.contains("name: Require judged fixtures to exist at the preflight head"));
+    assert!(text.contains("git ls-tree 'HEAD^2' -- \"fixtures/$f\""));
+    assert!(text.contains(
+        "judged fixture(s) missing at the preflight head:$missing; the bless patch is diffed against the merge ref and cannot apply to a head that lacks them; rebase the PR onto current main and re-dispatch"
+    ));
+    assert!(text.contains(
+        "bless patch does not apply to the preflight head: judged fixture(s) missing at the head:$missing"
+    ));
+    // The preserved validations stay: judged-only paths and mode refusals.
+    assert!(text.contains("patch touches unjudged fixture $fixture"));
+    assert!(text.contains("patch contains renames, copies, symlinks or mode changes"));
+    Ok(())
+}
+
+#[test]
 fn mcp_pair_receipt_uses_the_subject_build_compiler() -> Result<(), String> {
     let root = crate::test_support::workspace_root()?;
     let text = fs::read_to_string(root.join(".github/workflows/python-wheel-qualification.yml"))

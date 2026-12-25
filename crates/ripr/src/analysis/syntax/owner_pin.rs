@@ -9,6 +9,10 @@
 mod always_failing;
 mod fallible_check;
 mod literal_json;
+mod literal_range;
+pub(crate) use literal_range::{
+    LiteralRangeInputs, literal_range_inputs_at, names_bound_in_literal_range_loops,
+};
 mod scan_memo;
 use literal_json::{
     crate_namespace_rebound, json_namespace_rebound, literal_json_import_visible_among,
@@ -22,8 +26,8 @@ pub(crate) use slice_table::{
 
 use super::parse_clean_source_file;
 use super::ra::{
-    LineIndex, expect_test_receiver, is_expect_test_comparison, slice_macro_call_text, slice_text,
-    std_macro_root_is_unrebound,
+    LineIndex, assertion_root_binding_is_unrebound, drop_in_assertion_leaf, expect_test_receiver,
+    is_expect_test_comparison, slice_macro_call_text, slice_text, std_macro_root_is_unrebound,
 };
 pub(crate) use super::tolerance_macro::ToleranceCall;
 use super::tolerance_macro::tolerance_calls_in;
@@ -4963,7 +4967,7 @@ pub(crate) fn debug_assert_eq_calls(source: &str) -> Vec<(usize, String)> {
 }
 
 pub(crate) fn owner_pin_assertions(source: &str, trusted: &[&str]) -> OwnerPinAssertions {
-    owner_pin_assertions_with_matches(source, trusted, false, None)
+    owner_pin_assertions_with_matches(source, trusted, false, None, false)
 }
 
 /// [`owner_pin_assertions`] for a test file whose package enables
@@ -4982,7 +4986,7 @@ pub(crate) fn owner_pin_assertions_with_default_features(
     matches_context: bool,
     default_features: Option<&BTreeSet<String>>,
 ) -> OwnerPinAssertions {
-    owner_pin_assertions_with_matches(source, trusted, matches_context, default_features)
+    owner_pin_assertions_with_matches(source, trusted, matches_context, default_features, true)
 }
 
 fn matches_preserves_assertion_execution(attr: &ast::Attr, function: &ast::Fn) -> bool {
@@ -5025,17 +5029,40 @@ fn matches_preserves_assertion_execution(attr: &ast::Attr, function: &ast::Fn) -
             == BTreeSet::from(["assert", "matches"])
 }
 
+/// `whole_file` says `source` is a test file's text, with the tests its own
+/// macros write expanded in place: the only reading whose consumer proves a
+/// crate-qualified drop-in assertion against the file's bindings and the
+/// crate's manifests (#19683). A lone macro expansion, a property block or a
+/// doc example shows none of the file's imports, so a qualified drop-in stays
+/// refused there.
 fn owner_pin_assertions_with_matches(
     source: &str,
     trusted: &[&str],
     matches_context: bool,
     default_features: Option<&BTreeSet<String>>,
+    whole_file: bool,
 ) -> OwnerPinAssertions {
     let mut result = OwnerPinAssertions::default();
     let Some(parse) = parse_clean_source_file(source) else {
         return result;
     };
     result.parsed = true;
+    // A macro body is tokens, not calls: a drop-in path it writes is in no
+    // call list the consumer proves, and its expansion may land in a test
+    // body, so a file whose macro definitions name a drop-in crate admits
+    // no qualified drop-in at all.
+    let drop_ins = whole_file
+        && !parse.tree().syntax().descendants().any(|node| {
+            matches!(node.kind(), SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF)
+                && node.descendants_with_tokens().any(|token| {
+                    token.kind() == SyntaxKind::IDENT
+                        && token.as_token().is_some_and(|token| {
+                            let name = token.text();
+                            DROP_IN_ASSERTION_CRATES
+                                .contains(&name.strip_prefix("r#").unwrap_or(name))
+                        })
+                })
+        });
     let _extern_crate_scan = ExternCrateScan::enter();
     let _module_scan = scan_memo::ModuleScan::enter(
         super::native_host_items::is_native_host_test_build(default_features),
@@ -5154,7 +5181,10 @@ fn owner_pin_assertions_with_matches(
                 &empty_macros,
                 &json_uses,
                 LITERAL_NESTED_EXPANSIONS,
-                matches_context,
+                QualifiedPaths {
+                    matches: matches_context,
+                    drop_ins,
+                },
                 operand_try,
             ) {
                 if let AssertionContextRefusal::OpaqueMacro(ref path) = refusal {
@@ -5217,7 +5247,10 @@ fn owner_pin_assertions_with_matches(
                     &empty_macros,
                     &json_uses,
                     &[COMPARISON_NESTED_MACROS, LITERAL_NESTED_EXPANSIONS].concat(),
-                    false,
+                    QualifiedPaths {
+                        matches: false,
+                        drop_ins,
+                    },
                     operand_try,
                 )
                 .is_none()
@@ -5568,6 +5601,412 @@ pub(crate) fn eager_doctest_let_macros(source: &str) -> Vec<ast::MacroCall> {
         .collect()
 }
 
+/// #19988: iterator adaptors that build a new iterator without running
+/// their closure or fn item; the closure runs only once a consumer
+/// drives the iterator.
+const LAZY_ADAPTORS: &[&str] = &[
+    "cloned",
+    "copied",
+    "enumerate",
+    "filter",
+    "filter_map",
+    "flat_map",
+    "fuse",
+    "inspect",
+    "map",
+    "map_while",
+    "peekable",
+    "rev",
+    "scan",
+    "skip",
+    "skip_while",
+    "step_by",
+    "take",
+    "take_while",
+];
+
+/// #19988: whether the iterator the lazy `adaptor` builds is provably
+/// never driven before the test ends: the chain is discarded as a
+/// statement, bound to `_`, or bound to a name that is never driven (a
+/// later `drop(name)` drops it without iterating). Any other shape (a
+/// consuming terminal in the chain, a `for` iterable, a returned or
+/// passed-along iterator, a name mentioned again) keeps the exit live.
+fn adaptor_result_never_runs(adaptor: &ast::MethodCallExpr) -> bool {
+    let mut head: SyntaxNode = adaptor.syntax().clone();
+    loop {
+        let Some(parent) = head.parent() else {
+            return false;
+        };
+        if let Some(outer) = ast::MethodCallExpr::cast(parent.clone())
+            && outer
+                .receiver()
+                .is_some_and(|receiver| *receiver.syntax() == head)
+        {
+            let Some(name) = outer.name_ref() else {
+                return false;
+            };
+            if !LAZY_ADAPTORS.contains(&name.text()) {
+                return false;
+            }
+            head = parent;
+            continue;
+        }
+        if ast::ParenExpr::can_cast(parent.kind()) {
+            head = parent;
+            continue;
+        }
+        break;
+    }
+    let Some(parent) = head.parent() else {
+        return false;
+    };
+    if ast::ForExpr::can_cast(parent.kind()) {
+        return false;
+    }
+    if let Some(binding) = ast::LetStmt::cast(parent.clone()) {
+        if binding
+            .initializer()
+            .is_none_or(|initializer| *initializer.syntax() != head)
+        {
+            return false;
+        }
+        return match binding.pat() {
+            Some(ast::Pat::WildcardPat(_)) => true,
+            Some(ast::Pat::IdentPat(pattern)) => pattern
+                .name()
+                .is_some_and(|name| binding_name_never_driven(unraw(name.text()), &binding)),
+            _ => false,
+        };
+    }
+    ast::ExprStmt::can_cast(parent.kind())
+}
+
+/// Whether `name`, bound by `binding`, is never driven after it: no
+/// later identifier in the function spells it, except as the argument
+/// of a `drop` call, which drops the iterator without iterating it.
+fn binding_name_never_driven(name: &str, binding: &ast::LetStmt) -> bool {
+    let Some(function) = binding.syntax().ancestors().find_map(ast::Fn::cast) else {
+        return false;
+    };
+    let after = binding.syntax().text_range().end();
+    function
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| token.text_range().start() >= after)
+        .filter(|token| token.kind() == SyntaxKind::IDENT && unraw(token.text()) == name)
+        .all(|token| {
+            token.parent_ancestors().any(|node| {
+                ast::CallExpr::cast(node).is_some_and(|call| {
+                    let drops = call.expr().is_some_and(|callee| {
+                        let path: String = callee
+                            .syntax()
+                            .text()
+                            .to_string()
+                            .split_whitespace()
+                            .collect();
+                        (path == "drop" && !file_declares_method(call.syntax(), "drop"))
+                            || matches!(
+                                path.trim_start_matches("::"),
+                                "mem::drop" | "std::mem::drop" | "core::mem::drop"
+                            )
+                    });
+                    let sole_name = call.arg_list().is_some_and(|list| {
+                        let mut args = list.args();
+                        matches!(args.next(), Some(ast::Expr::PathExpr(argument))
+                                if argument.path().is_some_and(|path| {
+                                    path.segment().and_then(|segment| segment.name_ref())
+                                        .is_some_and(|leaf| unraw(leaf.text()) == name)
+                                }) && args.next().is_none())
+                    });
+                    drops && sole_name
+                })
+            })
+        })
+}
+
+/// #19988: whether the exiting call `call` sits in a closure that
+/// provably never runs: the closure is the argument of a lazy iterator
+/// adaptor whose iterator is never driven, or of a `map` / `and_then`
+/// on a `None` / `Err` receiver. Every other closure context (a plain
+/// binding, an eager `Some` / `Ok` combinator, a consuming call) keeps
+/// the exit live, as does a call in no closure at all.
+fn closure_held_exit_never_runs(call: &SyntaxNode) -> bool {
+    let Some(closure) = call.ancestors().find_map(ast::ClosureExpr::cast) else {
+        return false;
+    };
+    let Some(arguments) = closure.syntax().parent() else {
+        return false;
+    };
+    if !matches!(arguments.kind(), SyntaxKind::ARG_LIST) {
+        return false;
+    }
+    let Some(owner) = arguments.parent() else {
+        return false;
+    };
+    let Some(method) = ast::MethodCallExpr::cast(owner) else {
+        return false;
+    };
+    let Some(name) = method.name_ref() else {
+        return false;
+    };
+    adaptor_handed_exit_never_runs(&method, name.text())
+}
+
+/// The `Some` / `Ok` / `None` / `Err` constructor `receiver` is built
+/// from, when it is spelled as one: a bare `None` path or a `Some(..)` /
+/// `Ok(..)` / `Err(..)` call. Any other receiver names no constructor.
+fn receiver_constructor(receiver: &ast::Expr) -> Option<String> {
+    let path = match receiver {
+        ast::Expr::PathExpr(path) => path.path(),
+        ast::Expr::CallExpr(call) => match call.expr() {
+            Some(ast::Expr::PathExpr(path)) => path.path(),
+            _ => None,
+        },
+        _ => None,
+    };
+    path.and_then(|path| path.segment())
+        .and_then(|segment| segment.name_ref())
+        .map(|leaf| leaf.text().to_string())
+        .filter(|name| matches!(name.as_str(), "Some" | "Ok" | "None" | "Err"))
+}
+
+/// `Option` / `Result` combinators that never call their argument on a
+/// `None` / `Err` receiver. `or_else`, `unwrap_or_else`, `map_err` and their
+/// kin do call it there, so any other name keeps the exit live.
+const SKIPPED_ON_EMPTY: &[&str] = &["and_then", "filter", "inspect", "map"];
+
+/// Zero-argument calls that give an iterator over an array or a `vec!`.
+const SEQUENCE_STARTS: &[&str] = &["into_iter", "iter", "iter_mut"];
+
+/// Zero-argument calls that give an iterator over a string.
+const STRING_STARTS: &[&str] = &["bytes", "chars", "lines"];
+
+/// #19988: whether a closure or fn item handed to `method` provably
+/// never runs: an eager `Option` / `Result` combinator on a `None` /
+/// `Err` receiver never calls it (a `Some` / `Ok` receiver calls it at
+/// once), and a lazy iterator adaptor calls it only once the iterator
+/// it builds is driven. `map`, `filter` and `inspect` are also eager
+/// methods of `Option`, `Result`, arrays and user types, so the lazy
+/// reading needs a receiver that visibly is an iterator.
+fn adaptor_handed_exit_never_runs(method: &ast::MethodCallExpr, name: &str) -> bool {
+    let Some(receiver) = method.receiver() else {
+        return false;
+    };
+    if let Some(constructor) = receiver_constructor(&receiver) {
+        return SKIPPED_ON_EMPTY.contains(&name) && matches!(constructor.as_str(), "None" | "Err");
+    }
+    LAZY_ADAPTORS.contains(&name) && starts_iterator(&receiver) && adaptor_result_never_runs(method)
+}
+
+/// Whether `receiver` is a chain of lazy adaptors over a range, or over a
+/// [`SEQUENCE_STARTS`] / [`STRING_STARTS`] call on a value that is visibly
+/// the standard type that call belongs to. Any other type, in this file or
+/// another, may give those names a method that returns an `Option` or an
+/// array. On an iterator an adaptor name is the iterator's own method,
+/// whatever else the file declares.
+fn starts_iterator(receiver: &ast::Expr) -> bool {
+    match receiver {
+        ast::Expr::RangeExpr(_) => true,
+        ast::Expr::ParenExpr(inner) => inner.expr().is_some_and(|inner| starts_iterator(&inner)),
+        ast::Expr::MethodCallExpr(call) => {
+            let (Some(name), Some(source)) = (call.name_ref(), call.receiver()) else {
+                return false;
+            };
+            let name = name.text();
+            let starts = |names: &[&str], kind: StandardValue| {
+                names.contains(&name)
+                    && standard_value(&source) == Some(kind)
+                    && !file_declares_method(call.syntax(), name)
+                    && call
+                        .arg_list()
+                        .is_some_and(|arguments| arguments.args().next().is_none())
+            };
+            starts(SEQUENCE_STARTS, StandardValue::Sequence)
+                || starts(STRING_STARTS, StandardValue::Text)
+                || (LAZY_ADAPTORS.contains(&name) && starts_iterator(&source))
+        }
+        _ => false,
+    }
+}
+
+/// A value whose spelling settles that its type is a standard one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StandardValue {
+    /// An array or a `vec!`.
+    Sequence,
+    /// A string literal.
+    Text,
+}
+
+/// The standard type `value` visibly has: an array, a `vec![..]`, a string
+/// literal, a reference to one, or a name bound once in the function, by a
+/// `let` to one of those.
+fn standard_value(value: &ast::Expr) -> Option<StandardValue> {
+    match value {
+        ast::Expr::PathExpr(path) => {
+            let path = path.path()?;
+            if path.qualifier().is_some() {
+                return None;
+            }
+            let name = path.segment()?.name_ref()?;
+            let function = value.syntax().ancestors().find_map(ast::Fn::cast)?;
+            let mut bindings = function
+                .syntax()
+                .descendants()
+                .filter_map(ast::IdentPat::cast)
+                .filter(|pattern| {
+                    pattern
+                        .name()
+                        .is_some_and(|bound| unraw(bound.text()) == unraw(name.text()))
+                });
+            let (Some(binding), None) = (bindings.next(), bindings.next()) else {
+                return None;
+            };
+            let binding = ast::LetStmt::cast(binding.syntax().parent()?)?;
+            standard_literal(&binding.initializer()?)
+        }
+        _ => standard_literal(value),
+    }
+}
+
+/// [`standard_value`] of a value spelled in place.
+fn standard_literal(value: &ast::Expr) -> Option<StandardValue> {
+    match value {
+        ast::Expr::ParenExpr(inner) => standard_literal(&inner.expr()?),
+        ast::Expr::RefExpr(inner) => standard_literal(&inner.expr()?),
+        ast::Expr::ArrayExpr(_) => Some(StandardValue::Sequence),
+        ast::Expr::MacroExpr(call) => {
+            (call.macro_call()?.path()?.syntax().text() == "vec").then_some(StandardValue::Sequence)
+        }
+        ast::Expr::Literal(literal) => {
+            matches!(literal.kind(), ast::LiteralKind::String(_)).then_some(StandardValue::Text)
+        }
+        _ => None,
+    }
+}
+
+/// Whether the file holding `node` declares a function named `name`.
+fn file_declares_method(node: &SyntaxNode, name: &str) -> bool {
+    node.ancestors().last().is_some_and(|file| {
+        file.descendants()
+            .filter_map(ast::Fn::cast)
+            .filter_map(|function| function.name())
+            .any(|declared| unraw(declared.text()) == name)
+    })
+}
+
+/// #19988: whether `statement` holds an exiting-helper site that ends
+/// the run: a direct call, a call in a closure that may run, an exiting
+/// fn item handed to a driven iterator, or an eager `Option` hand-off.
+/// A statement whose every exiting site sits in a provably undriven
+/// lazy adaptor does not end the run. Helper calls spelled inside a
+/// macro token tree have no call node, so a statement with no readable
+/// site keeps the whole-statement token reading.
+fn statement_ends_run_via_helper(
+    statement: &SyntaxNode,
+    boundary: &SyntaxNode,
+    exiting: &BTreeSet<String>,
+    process: &StdProcessNames,
+) -> bool {
+    let mut found_site = false;
+    for call in statement.descendants().filter_map(ast::CallExpr::cast) {
+        let tokens: Vec<_> = call
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| !token.kind().is_trivia())
+            .collect();
+        if !calls_exiting_helper(&tokens, exiting) {
+            continue;
+        }
+        found_site = true;
+        if runs_whenever_entered(call.syntax(), boundary)
+            || !closure_held_exit_never_runs(call.syntax())
+        {
+            return true;
+        }
+    }
+    for method in statement
+        .descendants()
+        .filter_map(ast::MethodCallExpr::cast)
+    {
+        if process.hands_exit_to_option(&method, exiting) {
+            return true;
+        }
+        let unit_method = method.receiver().and_then(|receiver| match receiver {
+            ast::Expr::PathExpr(path) => path
+                .path()
+                .filter(|path| path.qualifier().is_none())
+                .and_then(|path| path.segment())
+                .and_then(|segment| segment.name_ref())
+                .map(|leaf| leaf.text().to_string()),
+            _ => None,
+        });
+        if let (Some(receiver), Some(name)) = (unit_method, method.name_ref())
+            && receiver.starts_with(|first: char| first.is_ascii_uppercase())
+            && exiting.contains(&format!("{receiver}::{}", name.text()))
+        {
+            found_site = true;
+            if runs_whenever_entered(method.syntax(), boundary)
+                || !closure_held_exit_never_runs(method.syntax())
+            {
+                return true;
+            }
+            continue;
+        }
+        let mut arguments = method
+            .arg_list()
+            .map(|list| list.args().collect::<Vec<_>>())
+            .unwrap_or_default()
+            .into_iter();
+        let (Some(ast::Expr::PathExpr(item)), None) = (arguments.next(), arguments.next()) else {
+            continue;
+        };
+        let path: String = item
+            .syntax()
+            .text()
+            .to_string()
+            .split_whitespace()
+            .collect();
+        let path = path.strip_prefix("::").unwrap_or(&path);
+        let names_exit = exiting.contains(path) || process.diverges(path);
+        if !names_exit {
+            continue;
+        }
+        found_site = true;
+        let never_runs = method
+            .name_ref()
+            .is_some_and(|name| adaptor_handed_exit_never_runs(&method, name.text()));
+        if !never_runs {
+            return true;
+        }
+    }
+    if found_site {
+        // A helper call spelled in a macro's token tree has no call node. It
+        // is live unless the macro itself sits in the undriven closure.
+        return statement
+            .descendants()
+            .filter_map(ast::MacroCall::cast)
+            .any(|mac| {
+                let tokens: Vec<_> = mac
+                    .syntax()
+                    .descendants_with_tokens()
+                    .filter_map(|element| element.into_token())
+                    .filter(|token| !token.kind().is_trivia())
+                    .collect();
+                calls_exiting_helper(&tokens, exiting)
+                    && !closure_held_exit_never_runs(mac.syntax())
+            });
+    }
+    let tokens: Vec<_> = statement
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .collect();
+    calls_exiting_helper(&tokens, exiting)
+}
+
 /// Where a root statement of `function` never completes: a `loop` (or
 /// `while true`) that no `break` leaves, or a standard-library
 /// `process::exit` / `abort` call, spelled in full, through an imported
@@ -5586,18 +6025,31 @@ fn root_divergence_start(function: &ast::Fn, process: &StdProcessNames) -> Optio
     // (`finish(..)`, `(finish)(..)`, `m::finish::<T>(..)`): a local variable
     // or a value named like the helper does not call it.
     let exiting = exiting_helpers_of(process.exiting_functions(), function.syntax());
+    let bound_method_statement = (!exiting.is_empty())
+        .then(|| {
+            statements
+                .syntax()
+                .children()
+                .filter(|statement| {
+                    statement
+                        .descendants()
+                        .filter_map(ast::MethodCallExpr::cast)
+                        .any(|call| {
+                            method_call_on_exiting_type(&call, function, &exiting)
+                                && runs_whenever_entered(call.syntax(), statements.syntax())
+                        })
+                })
+                .map(|statement| statement.text_range().start())
+                .min()
+        })
+        .flatten();
     let exiting_statement = (!exiting.is_empty())
         .then(|| {
             statements
                 .syntax()
                 .children()
                 .filter(|statement| {
-                    let tokens: Vec<_> = statement
-                        .descendants_with_tokens()
-                        .filter_map(|element| element.into_token())
-                        .filter(|token| !token.kind().is_trivia())
-                        .collect();
-                    calls_exiting_helper(&tokens, &exiting)
+                    statement_ends_run_via_helper(statement, statements.syntax(), &exiting, process)
                         || statement
                             .descendants()
                             .filter_map(ast::CallExpr::cast)
@@ -5605,16 +6057,15 @@ fn root_divergence_start(function: &ast::Fn, process: &StdProcessNames) -> Optio
                                 hands_exit_through_pointer(&call, function, &exiting)
                                     && runs_whenever_entered(call.syntax(), statements.syntax())
                             })
-                        || statement
-                            .descendants()
-                            .filter_map(ast::MethodCallExpr::cast)
-                            .any(|call| process.hands_exit_to_option(&call, &exiting))
                 })
                 .map(|statement| statement.text_range().start())
                 .min()
         })
         .flatten();
-    [diverging, exiting_statement].into_iter().flatten().min()
+    [diverging, exiting_statement, bound_method_statement]
+        .into_iter()
+        .flatten()
+        .min()
 }
 
 /// The start of the first root statement of `function` that never completes
@@ -6990,6 +7441,137 @@ fn calls_exiting_unit_method(
     })
 }
 
+/// #19988: whether `call` is a method call whose receiver's type is read
+/// from the test itself: a unit struct spelled by name (`S.finish()`), or a
+/// value the test binds before the call (`let s = S; s.finish();`,
+/// `let s: S = S;`, `let t = s;`, `let s = &S;`), where the inherent method
+/// of that type exits on every path. A binding the reader cannot resolve to
+/// one type name, a later binding of another type, and a receiver that is
+/// neither a type name nor a bound name are not read, so a quiet method of
+/// another type keeps its credit.
+fn method_call_on_exiting_type(
+    call: &ast::MethodCallExpr,
+    function: &ast::Fn,
+    exiting: &BTreeSet<String>,
+) -> bool {
+    let Some(method) = call.name_ref().map(|name| name.text().to_string()) else {
+        return false;
+    };
+    let Some(receiver_type) = receiver_type_name(call, function) else {
+        return false;
+    };
+    exiting.contains(&format!("{receiver_type}::{method}"))
+}
+
+/// The one type name a method call's receiver is read as, when the test
+/// spells or binds it plainly enough for the token-level reading to trust.
+fn peeled(mut expression: ast::Expr) -> Option<ast::Expr> {
+    loop {
+        match expression {
+            ast::Expr::ParenExpr(paren) => expression = paren.expr()?,
+            ast::Expr::RefExpr(reference) => expression = reference.expr()?,
+            other => return Some(other),
+        }
+    }
+}
+
+fn receiver_type_name(call: &ast::MethodCallExpr, function: &ast::Fn) -> Option<String> {
+    let receiver = peeled(call.receiver()?)?;
+    let ast::Expr::PathExpr(path) = &receiver else {
+        return None;
+    };
+    let path = path.path()?;
+    if path.qualifier().is_some() {
+        return None;
+    }
+    let name = path.segment()?.name_ref()?.text().to_string();
+    if name.starts_with(|first: char| first.is_ascii_uppercase()) {
+        return Some(name);
+    }
+    bound_receiver_types(function, call).and_then(|types| types.get(&name).cloned().flatten())
+}
+
+/// The receiver types the root `let` statements that end before `call`
+/// establish, in statement order so a later binding of the same name replaces
+/// the earlier one. A binding resolves only from a type annotation spelled as one name,
+/// a value spelled as a type name or a record of one, a borrow of one, or
+/// another bound name; anything else binds the name to no read type.
+fn bound_receiver_types(
+    function: &ast::Fn,
+    call: &ast::MethodCallExpr,
+) -> Option<BTreeMap<String, Option<String>>> {
+    let statements = function.body()?.stmt_list()?;
+    let call_start = call.syntax().text_range().start();
+    let mut types: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for statement in statements.statements() {
+        // The statement that holds the call binds its name only after the call
+        // runs (`let s = s.finish();`), so it does not bind the receiver.
+        if statement.syntax().text_range().end() > call_start {
+            break;
+        }
+        let ast::Stmt::LetStmt(binding) = statement else {
+            continue;
+        };
+        let Some(ast::Pat::IdentPat(pat)) = binding.pat() else {
+            // A destructuring or refutable pattern can still shadow an
+            // earlier typed name, so every name it binds reads as untyped.
+            for ident in binding
+                .pat()
+                .into_iter()
+                .flat_map(|pattern| pattern.syntax().descendants())
+                .filter_map(ast::IdentPat::cast)
+            {
+                if let Some(bound) = ident.name() {
+                    types.insert(bound.text().to_string(), None);
+                }
+            }
+            continue;
+        };
+        let Some(name) = pat.name().map(|bound| bound.text().to_string()) else {
+            continue;
+        };
+        let annotated = binding.ty().and_then(|ty| match ty {
+            ast::Type::PathType(path_type) => {
+                let path = path_type.path()?;
+                (path.qualifier().is_none()).then_some(()).and_then(|()| {
+                    path.segment()?
+                        .name_ref()
+                        .map(|name| name.text().to_string())
+                })
+            }
+            _ => None,
+        });
+        let resolved = annotated.or_else(|| {
+            let value = peeled(binding.initializer()?)?;
+            match &value {
+                ast::Expr::PathExpr(path) => {
+                    let path = path.path()?;
+                    if path.qualifier().is_some() {
+                        return None;
+                    }
+                    let target = path.segment()?.name_ref()?.text().to_string();
+                    if target.starts_with(|first: char| first.is_ascii_uppercase()) {
+                        Some(target)
+                    } else {
+                        types.get(&target).cloned().flatten()
+                    }
+                }
+                ast::Expr::RecordExpr(record) => {
+                    let path = record.path()?;
+                    (path.qualifier().is_none()).then_some(()).and_then(|()| {
+                        path.segment()?
+                            .name_ref()
+                            .map(|name| name.text().to_string())
+                    })
+                }
+                _ => None,
+            }
+        });
+        types.insert(name, resolved);
+    }
+    Some(types)
+}
+
 thread_local! {
     /// The exiting functions of the last parse tree scanned on this thread.
     static EXITING_MEMO: std::cell::RefCell<Option<(SyntaxNode, ExitingFunctions)>> =
@@ -7534,6 +8116,7 @@ fn local_helper_assertions(
         };
         if !bound.contains(&name)
             && evaluated.is_some_and(|node| eager_path(node, test, false, first_return).is_ok())
+            && !literal_range::call_passes_varying_argument(&call, test)
         {
             if !propagated {
                 unpropagated.insert(name.clone());
@@ -8079,45 +8662,48 @@ pub(crate) fn unestablished_cfg_gates_of_fn(
     name: &str,
     line: usize,
 ) -> Option<BTreeSet<String>> {
-    // Classification asks this of the test's and the owner's file for every
-    // gated refusal, each time re-parsing the whole file (#13754). The answer
-    // is a pure function of the text, the name and the line, so a run scope
-    // computes each query once.
-    super::run_memo::memoize_with(
-        super::run_memo::Product::CfgGatesOfFn,
-        line,
-        name,
-        source,
-        || unestablished_cfg_gates_of_fn_uncached(source, name, line),
-    )
+    // Classification asks this for every refused test of a file and for the
+    // owner, so one parse answers for every function of the text: a file with
+    // a thousand related tests is not parsed a thousand times (#19968).
+    super::run_memo::memoize(super::run_memo::Product::CfgGatesOfFn, 0, source, || {
+        std::rc::Rc::new(cfg_gates_by_fn(source))
+    })
+    .get(name)?
+    .get(&line)?
+    .clone()
 }
 
-fn unestablished_cfg_gates_of_fn_uncached(
-    source: &str,
-    name: &str,
-    line: usize,
-) -> Option<BTreeSet<String>> {
+/// [`unestablished_cfg_gates_of_fn`] of every function in `source`, by name
+/// and `fn` line. Two functions of one name on one line read `None`: neither
+/// is found uniquely. A text that does not parse cleanly holds no function.
+fn cfg_gates_by_fn(source: &str) -> BTreeMap<String, BTreeMap<usize, Option<BTreeSet<String>>>> {
     #[cfg(test)]
     CFG_GATES_OF_FN_PARSES.with(|count| count.set(count.get() + 1));
-    let parse = parse_clean_source_file(source)?;
+    let mut by_fn: BTreeMap<String, BTreeMap<usize, Option<BTreeSet<String>>>> = BTreeMap::new();
+    let Some(parse) = parse_clean_source_file(source) else {
+        return by_fn;
+    };
     let lines = LineIndex::new(source);
-    let mut found = parse
+    for function in parse
         .tree()
         .syntax()
         .descendants()
         .filter_map(ast::Fn::cast)
-        .filter(|function| {
-            function
-                .name()
-                .is_some_and(|fn_name| fn_name.text() == name)
-                && function
-                    .fn_token()
-                    .is_some_and(|token| lines.line(token.text_range().start()) == line)
-        });
-    let function = found.next()?;
-    if found.next().is_some() {
-        return None;
+    {
+        let (Some(name), Some(token)) = (function.name(), function.fn_token()) else {
+            continue;
+        };
+        by_fn
+            .entry(name.text().to_string())
+            .or_default()
+            .entry(lines.line(token.text_range().start()))
+            .and_modify(|gates| *gates = None)
+            .or_insert_with(|| unestablished_cfg_gates_around(&function));
     }
+    by_fn
+}
+
+fn unestablished_cfg_gates_around(function: &ast::Fn) -> Option<BTreeSet<String>> {
     let mut gates = BTreeSet::new();
     for node in function.syntax().ancestors() {
         for attr in node.children().filter_map(ast::Attr::cast) {
@@ -9630,9 +10216,25 @@ fn has_escape(
         empty,
         json_uses,
         &[],
-        qualified_matches,
+        QualifiedPaths {
+            matches: qualified_matches,
+            drop_ins: false,
+        },
         OperandTry::MayLeave,
     )
+}
+
+/// Which qualified macro paths an escape scan reads as admitted.
+#[derive(Clone, Copy)]
+struct QualifiedPaths {
+    /// `std::matches!` / `core::matches!` inside a trusted macro's operands.
+    matches: bool,
+    /// A crate-qualified drop-in assertion (`pretty_assertions::assert_eq!`,
+    /// #19683) whose root the file leaves unrebound. Only the assertion
+    /// context scan sets this: its consumer proves every such call in the
+    /// file against the crate's manifests before any credit, as it does for
+    /// `std::assert_eq!`.
+    drop_ins: bool,
 }
 
 /// How a `?` in a trusted macro's operands may leave the scanned body.
@@ -9674,9 +10276,10 @@ fn has_escape_among(
     empty: &BTreeMap<String, ast::MacroRules>,
     json_uses: &[ast::Use],
     plain_nested: &[&str],
-    qualified_matches: bool,
+    qualified: QualifiedPaths,
     operand_try: OperandTry,
 ) -> Option<AssertionContextRefusal> {
+    let qualified_matches = qualified.matches;
     body.descendants().find_map(|node| {
         if let Some(call) = ast::MacroCall::cast(node.clone()) {
             // Discarded arguments are not executed. Cross-file/import/shadow
@@ -9690,7 +10293,8 @@ fn has_escape_among(
                 .unwrap_or_default();
             let json_visible = literal_json_import_visible_among(json_uses, call.syntax());
             if (!is_trusted_macro(&path, trusted)
-                && !is_standard_qualified_macro(&path, &call, trusted))
+                && !is_standard_qualified_macro(&path, &call, trusted)
+                && !(qualified.drop_ins && is_qualified_drop_in_macro(&path, &call, trusted)))
                 || path == "json"
                     && (!json_visible
                         || !call
@@ -10093,6 +10697,11 @@ fn names_candidate_assertion(path: &str) -> bool {
     let unrooted = path.strip_prefix("::").unwrap_or(&path);
     match unrooted.split_once("::") {
         Some(("std" | "core", leaf)) => STANDARD_ASSERTIONS.contains(&leaf),
+        // #19683: the drop-in crate's own `assert_eq!`/`assert_ne!`; the
+        // classify side checks its manifest for every such call in the file.
+        Some((root, leaf)) if DROP_IN_ASSERTION_CRATES.contains(&root) => {
+            matches!(leaf, "assert_eq" | "assert_ne")
+        }
         Some(_) => false,
         None => {
             STANDARD_ASSERTIONS.contains(&unrooted)
@@ -10113,6 +10722,27 @@ fn is_standard_qualified_macro(path: &str, call: &ast::MacroCall, trusted: &[&st
         .next()
         .is_some_and(|leaf| STANDARD_ASSERTIONS.contains(&leaf) && trusted.contains(&leaf))
         && std_macro_root_is_unrebound(&path, call.syntax())
+}
+
+/// `pretty_assertions::assert_eq!` (or `assert_ne!`) under a root nothing in
+/// the file can rebind and with no glob import in the file (#19683). Only
+/// the file is read here: the assertion-context consumer checks that the
+/// crate name resolves to the registry package for every such call in the
+/// file, the same manifest authority a `use pretty_assertions::assert_eq;`
+/// import passes.
+fn is_qualified_drop_in_macro(path: &str, call: &ast::MacroCall, trusted: &[&str]) -> bool {
+    let path: String = path.split_whitespace().collect();
+    qualified_drop_in_root(&path).is_some()
+        && drop_in_assertion_leaf(&path).is_some_and(|leaf| trusted.contains(&leaf))
+        && assertion_root_binding_is_unrebound(&path, call.syntax())
+}
+
+/// The root of a path-qualified assertion whose crate exports a drop-in for
+/// the standard macro and needs a manifest check ([`DROP_IN_ASSERTION_CRATES`]:
+/// `pretty_assertions`). `std`/`core` roots have their own proof.
+pub(crate) fn qualified_drop_in_root(path: &str) -> Option<&str> {
+    let (root, _) = path.strip_prefix("::").unwrap_or(path).split_once("::")?;
+    DROP_IN_ASSERTION_CRATES.contains(&root).then_some(root)
 }
 
 /// `Ok` when the invocation runs on every execution of the test body;
@@ -10236,13 +10866,16 @@ fn eager_path(
         } else if let Some(table) = ast::ForExpr::cast(parent.clone()) {
             // A `for` over a non-empty array runs its body at least once,
             // like `loop` above (RIPR-SPEC-0197 rule 8), unless a row exits
-            // the process first ([`rows_reach_the_loop`]). Any other iterable
-            // may be empty and stays refused. This admits execution only: an
-            // expected value read from rows that are not constant is refused
-            // through [`opaque_row_names`] (#14116).
+            // the process first ([`rows_reach_the_loop`]). So does a `for`
+            // over a non-empty range of integer literals (#17829). Any other
+            // iterable may be empty and stays refused. This admits execution
+            // only: an expected value read from rows that are not constant,
+            // or from a range, is refused through [`opaque_row_names`]
+            // (#14116).
             if table.loop_body().is_none_or(|body| body.syntax() != &node)
                 || table.label().is_some()
-                || row_array(&table, function, rows_reach_the_loop).is_none()
+                || (row_array(&table, function, rows_reach_the_loop).is_none()
+                    && !literal_range::iterates_non_empty_literal_range(&table))
             {
                 return Err(conditional_construct(&parent, &node));
             }
@@ -11103,6 +11736,54 @@ pub(crate) fn constant_table_column_around(
     column.cells.into_iter().collect()
 }
 
+/// [`constant_table_column`] for a reading that only asks which values each
+/// row gives the call, not how often it runs (#20229): the loop body may
+/// also hold `for _ in [<literals>] { .. }` loops around the call. Such a
+/// loop binds nothing and runs its body once or more for every row, so the
+/// call still sees every row's cell and no other value.
+pub(crate) fn repeated_table_column(fn_text: &str, name: &str) -> Option<Vec<String>> {
+    table_column_with(fn_text, name, None, constant_rows, true)?
+        .cells
+        .into_iter()
+        .collect()
+}
+
+/// The header of each unlabeled `for _ in [<literals>]` loop inside `body`,
+/// from its `for` to the end of the array: a loop that binds no name and
+/// whose non-empty array of plain literals runs the body at least once.
+/// What the loop's own body holds is not covered.
+fn repeat_loop_headers(body: &ast::Expr) -> Vec<ra_ap_syntax::TextRange> {
+    body.syntax()
+        .descendants()
+        .filter_map(ast::ForExpr::cast)
+        .filter_map(|repeat| {
+            if repeat.label().is_some() || !matches!(repeat.pat()?, ast::Pat::WildcardPat(_)) {
+                return None;
+            }
+            let ast::Expr::ArrayExpr(array) = repeat.iterable()? else {
+                return None;
+            };
+            let mut cells = array.exprs().peekable();
+            cells.peek()?;
+            // `[#[cfg(any())] 0]` is empty once compiled.
+            let attributed = array
+                .syntax()
+                .descendants()
+                .any(|node| ast::Attr::can_cast(node.kind()));
+            if attributed
+                || array.semicolon_token().is_some()
+                || !cells.all(|cell| matches!(cell, ast::Expr::Literal(_)))
+            {
+                return None;
+            }
+            Some(ra_ap_syntax::TextRange::new(
+                repeat.for_token()?.text_range().start(),
+                array.syntax().text_range().end(),
+            ))
+        })
+        .collect()
+}
+
 /// Cells supplied to an input, including opaque rows alongside readable
 /// ones. An opaque tuple supplies no readable cell at the requested position.
 pub(crate) fn table_input_column_around<'a>(
@@ -11332,6 +12013,18 @@ fn table_column(
     module_source: Option<&str>,
     rows_hold: impl Fn(&ast::ArrayExpr) -> bool,
 ) -> Option<TableColumn> {
+    table_column_with(fn_text, name, module_source, rows_hold, false)
+}
+
+/// [`table_column`], with `repeats` admitting inner loops that run their
+/// body at least once for every row ([`repeat_loop_headers`]).
+fn table_column_with(
+    fn_text: &str,
+    name: &str,
+    module_source: Option<&str>,
+    rows_hold: impl Fn(&ast::ArrayExpr) -> bool,
+    repeats: bool,
+) -> Option<TableColumn> {
     // Most tests hold no `for` at all; skip the parse for them.
     // A closure bound with `let` and called with literal rows holds a `|`.
     if !(fn_text.contains("for") || fn_text.contains('|')) || !fn_text.contains(name) {
@@ -11407,11 +12100,21 @@ fn table_column(
         _ => None,
     };
     let guard_range = guard.as_ref().map(|found| found.range);
+    let repeat_headers = if repeats {
+        repeat_loop_headers(&body)
+    } else {
+        Vec::new()
+    };
     if body
         .syntax()
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
         .filter(|token| !guard_range.is_some_and(|range| range.contains_range(token.text_range())))
+        .filter(|token| {
+            !repeat_headers
+                .iter()
+                .any(|range| range.contains_range(token.text_range()))
+        })
         .any(|token| {
             matches!(
                 token.text(),
@@ -11845,7 +12548,8 @@ pub(crate) fn opaque_row_names(fn_text: &str) -> Vec<String> {
         .descendants()
         .filter_map(ast::ForExpr::cast)
     {
-        if row_array(&table, &function, rows_reach_the_loop).is_none()
+        if (row_array(&table, &function, rows_reach_the_loop).is_none()
+            && !literal_range::iterates_non_empty_literal_range(&table))
             || row_array(&table, &function, constant_rows).is_some()
         {
             continue;

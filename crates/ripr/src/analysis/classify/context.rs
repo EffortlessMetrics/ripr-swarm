@@ -60,6 +60,11 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// RIPR-SPEC-0096: what evaluating a changed `let` returned unmodified
     /// showed; `None` when any part was unreadable.
     pub binding_return_flow: Option<super::BindingReturnFlow>,
+    /// Workspace root for optional admitted SCIP reference authority (#8116).
+    pub workspace_root: Option<&'a std::path::Path>,
+    /// When present, semantic reference edges may resolve ambiguous cross-package
+    /// bare calls to the changed owner (#8116).
+    pub scip_bindings: Option<&'a crate::analysis::scip::ScipReferenceBindings>,
     /// #14852: the owner's whole-body constant tail replaced a different
     /// whole-body constant tail on the base side; `None` when any part of
     /// that reading failed.
@@ -142,6 +147,11 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// new owner, so a removed arm or early return may have built the pinned
     /// error at the test's input too.
     pub owner_removes_unpaired: bool,
+    /// #20124 review: the owner file's source and every line the diff
+    /// removes from it hold only attributes that rewrite no function body
+    /// ([`super::attributes_inert`]), so a float literal the owner returns
+    /// is the value a call returns in both versions.
+    pub owner_file_attributes_inert: bool,
 }
 
 impl<'a> ProbeContext<'a> {
@@ -175,6 +185,8 @@ impl<'a> ProbeContext<'a> {
             const_readers: Vec::new(),
             const_flow: None,
             binding_return_flow: None,
+            workspace_root: None,
+            scip_bindings: None,
             constant_tail_change: None,
             deleted_guard_agreement: None,
             owner_may_be_swapped: false,
@@ -194,7 +206,18 @@ impl<'a> ProbeContext<'a> {
             byte_peek_change: None,
             bare_name_tail_unpaired: false,
             owner_removes_unpaired: false,
+            owner_file_attributes_inert: false,
         }
+    }
+
+    pub(in crate::analysis) fn with_scip_authority(
+        mut self,
+        workspace_root: &'a std::path::Path,
+        scip_bindings: Option<&'a crate::analysis::scip::ScipReferenceBindings>,
+    ) -> Self {
+        self.workspace_root = Some(workspace_root);
+        self.scip_bindings = scip_bindings;
+        self
     }
 
     /// The probe the activation stage reads the changed boundary from:
@@ -310,7 +333,34 @@ impl<'a> ProbeContext<'a> {
         // #7985: a macro in the test file that may define an item of the
         // name rebinds it just as a foreign import does.
         memo.imports_foreign_callee_name(file, source, callee, &names)
-            || memo.macro_may_define_callee_name(file, source, callee)
+            || memo.macro_may_define_callee_name(
+                file,
+                source,
+                callee,
+                self.generated_owner_invocation(file, source, callee),
+            )
+    }
+
+    /// The start of the owner-macro invocation in `file` that generates the
+    /// owner named `callee` (RIPR-SPEC-0197, #9478), so the #7985 gate does
+    /// not read the owner's own definition site as a rival definer. Only a
+    /// one-line owner in the same file can be generated; anything else, or
+    /// an invocation that is not the bounded owner-macro shape, reads `None`
+    /// and every macro still counts.
+    fn generated_owner_invocation(
+        &self,
+        file: &std::path::Path,
+        source: &str,
+        callee: &str,
+    ) -> Option<u32> {
+        let owner = self.owner_fn?;
+        if owner.name != callee || owner.file != file || owner.start_line != owner.end_line {
+            return None;
+        }
+        let memo = self
+            .file_use_statements
+            .unwrap_or(&self.index.call_identity_memos.file_use_statements);
+        memo.generated_owner_invocation(file, source, callee, owner.start_line)
     }
 
     fn own_crate_names(

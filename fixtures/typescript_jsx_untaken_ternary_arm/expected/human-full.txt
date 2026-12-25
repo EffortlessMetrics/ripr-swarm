@@ -69,7 +69,7 @@ TypeScript preview card (advisory)
   related test: app/src/btn.test.tsx:5 renders the idle label
   oracle: exact_value (strong)
   suggested assertion shape: No related test call enters `loading`: observed `Btn` renders: `<Btn />`. Add a test input that exercises the changed behavior.
-  verify: npx --no-install vitest run src/btn.test.tsx
+  verify: (cd -- app && npx --no-install vitest run src/btn.test.tsx)
   repair packet ready: false
   why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
   repair route: add probe-specific discriminator extraction for this expression before repair packet projection

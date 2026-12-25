@@ -36,6 +36,7 @@ import { repairUnavailableMessage } from './repairUnavailableMessage';
 import {
   REPAIR_COCKPIT_DETAILS_HEADER,
   missingRepairQueueLeadLine,
+  noSnapshotWorkspaceStatusLine,
   repairCockpitLeadsStatus,
   topLimitationHeadline,
   topLimitationNextStep,
@@ -590,6 +591,13 @@ export class RiprClientController {
   private crashStabilityTimer: ReturnType<typeof setTimeout> | undefined;
   private stoppingClient = false;
   private receivedTypedAnalysisStatus = false;
+  /**
+   * Enabled languages from the last `refresh completed` server log of this
+   * session. The typed `ripr/analysisStatus` owns the visible status but
+   * carries no enabled-language list, so Show Status and Diagnose Setup read
+   * the list from here when the status itself has none.
+   */
+  private reportedEnabledLanguages: string[] | undefined;
   private typedAnalysisStatusState: RiprAnalysisStatusPayload['state'] | undefined;
   private readonly dirtyRiprDocuments = new Set<string>();
   private firstUsefulAction: FirstUsefulActionStatus | undefined;
@@ -1576,6 +1584,7 @@ export class RiprClientController {
       }
       this.server = undefined;
       this.receivedTypedAnalysisStatus = false;
+      this.reportedEnabledLanguages = undefined;
       this.workspaceRoot = undefined;
       this.workspaceRootState = workspaceRootStateNoWorkspace();
       this.setupStatus = setupStatusWithoutWorkspace();
@@ -2121,63 +2130,70 @@ export class RiprClientController {
     await this.copyFirstPrText(firstPrRegenerationGuidance(packet), 'regeneration guidance');
   }
 
-  async openRelatedTest(target?: RiprRelatedTestTarget): Promise<void> {
+  /**
+   * Opens the related test and reports whether it is now showing. A refusal
+   * shows its own message and returns `false`, so a caller never claims the
+   * test was opened when it was not (#18817).
+   */
+  async openRelatedTest(target?: RiprRelatedTestTarget): Promise<boolean> {
     if (!target) {
       this.runtime.showInformationMessage(DIAGNOSTIC_SCOPED_COMMAND_GUIDANCE);
-      return;
+      return false;
     }
     const uri = uriFromTarget(target);
     if (!uri) {
       this.runtime.showInformationMessage('No ripr related test location is available for this diagnostic.');
-      return;
+      return false;
     }
     if (uri.scheme !== 'file') {
       this.runtime.showInformationMessage('ripr related test navigation requires a file URI.');
-      return;
+      return false;
     }
     const rootBlocker = this.sessionRootBlocker();
     if (rootBlocker) {
       this.runtime.showInformationMessage(rootBlocker);
-      return;
+      return false;
     }
     const workspaceFolder = this.workspaceFolderForUri(uri);
     if (!workspaceFolder) {
       this.runtime.showInformationMessage('ripr related test must be inside the current workspace.');
-      return;
+      return false;
     }
     if (this.workspaceRoot && !sameWorkspaceRoot(workspaceFolder.uri.fsPath, this.workspaceRoot)) {
       this.runtime.showInformationMessage('ripr related test belongs to a different workspace root than the active ripr session.');
-      return;
+      return false;
     }
     const language = riprRelatedTestLanguage(uri.fsPath);
     if (!language) {
       this.runtime.showInformationMessage('ripr related test must be a Rust, TypeScript/JavaScript, or Python file.');
-      return;
+      return false;
     }
     if (this.status.kind === 'stale') {
       this.runtime.showInformationMessage('ripr related test navigation requires current saved-workspace analysis; save or refresh first.');
-      return;
+      return false;
     }
     if (this.status.enabledLanguages && !this.status.enabledLanguages.includes(language)) {
       this.runtime.showInformationMessage(`ripr related test language is disabled by current analysis status: ${language}.`);
-      return;
+      return false;
     }
     try {
       const generation = this.startGeneration;
       const document = await (this.runtime.openTextDocument?.(uri) ?? vscode.workspace.openTextDocument(uri));
       if (generation !== this.startGeneration || this.sessionRootBlocker()) {
         this.runtime.showInformationMessage('ripr related test navigation requires a running server with the current workspace root.');
-        return;
+        return false;
       }
       const editor = await vscode.window.showTextDocument(document);
       const line = lineFromTarget(target) ?? 1;
       const position = new vscode.Position(Math.max(0, line - 1), 0);
       editor.selection = new vscode.Selection(position, position);
       editor.revealRange(new vscode.Range(position, position), vscode.TextEditorRevealType.InCenter);
+      return true;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       this.output.appendLine(`ripr open related test failed: ${message}`);
       this.warnWithOutput('ripr could not open the related test.');
+      return false;
     }
   }
 
@@ -2320,6 +2336,14 @@ export class RiprClientController {
     const message = serverLogMessage(params);
     if (!message) {
       return;
+    }
+    if (message.startsWith('ripr analysis refresh completed')) {
+      // Read before the typed-status suppression below: the list is a fact
+      // about the completed refresh whichever notification paints the status.
+      const reported = enabledLanguagesFromRefreshCompletedMessage(message);
+      if (reported) {
+        this.reportedEnabledLanguages = reported;
+      }
     }
     if (this.shouldSuppressRefreshLifecycleLog(message)) {
       return;
@@ -2603,7 +2627,10 @@ export class RiprClientController {
           const s = wsStatus as Record<string, unknown>;
           const runStatus = typeof s['run_status'] === 'string' ? s['run_status'] : undefined;
           if (runStatus === 'no_snapshot') {
-            liveLines.push('ripr workspace status: No analysis snapshot yet — save a Rust file to trigger analysis.');
+            const inProgress = this.status.kind === 'analysisRunning'
+              || this.status.kind === 'analysisQueued'
+              || this.status.kind === 'starting';
+            liveLines.push(noSnapshotWorkspaceStatusLine(inProgress, REFRESH_DIAGNOSTICS_COMMAND_TITLE));
           } else if (runStatus) {
             liveLines.push(`ripr workspace status: ${runStatus}`);
           }
@@ -3182,7 +3209,8 @@ export class RiprClientController {
       activeDocumentRelativePath: activeDocumentRelativePath(this.workspaceRoot),
       server: this.server,
       documentLanguages: RIPR_DOCUMENT_SELECTORS.map((selector) => selector.language),
-      setupStatus: this.setupStatus
+      setupStatus: this.setupStatus,
+      reportedEnabledLanguages: this.reportedEnabledLanguages
     };
   }
 
@@ -3282,6 +3310,9 @@ export interface RiprStatusContext {
   server?: ResolvedServer;
   documentLanguages: string[];
   setupStatus: RiprSetupStatus;
+  /** Enabled languages the server last reported for this session, used when
+   * the visible status carries none (typed analysis status). */
+  reportedEnabledLanguages?: readonly string[];
 }
 
 type RiprSetupFileState = 'found' | 'missing' | 'unreadable' | 'noWorkspace';
@@ -3439,8 +3470,9 @@ function statusContextLines(status: RiprStatusState, context: RiprStatusContext)
   }
   lines.push(`Server started: ${serverStartedSummary(status.kind)}`);
   lines.push(setupFileLine('Config', context.setupStatus.config));
-  if (status.enabledLanguages) {
-    lines.push(`Enabled languages: ${status.enabledLanguages.length > 0 ? status.enabledLanguages.join(', ') : 'none'}`);
+  const enabledLanguages = status.enabledLanguages ?? context.reportedEnabledLanguages;
+  if (enabledLanguages) {
+    lines.push(`Enabled languages: ${enabledLanguages.length > 0 ? enabledLanguages.join(', ') : 'none'}`);
   } else {
     lines.push('Enabled languages: not reported yet; read from ripr.toml by the server refresh.');
   }
@@ -4723,6 +4755,17 @@ function statusFromRefreshCompletedMessage(message: string): RiprStatusState {
 function numberField(message: string, field: string): number | undefined {
   const match = message.match(new RegExp(`${field}=(\\d+)`));
   return match ? Number.parseInt(match[1], 10) : undefined;
+}
+
+/**
+ * The enabled-language list a `refresh completed` log line reports, or
+ * undefined when the line does not say (an older server).
+ */
+export function enabledLanguagesFromRefreshCompletedMessage(message: string): string[] | undefined {
+  if (numberField(message, 'enabled_languages') === 0) {
+    return [];
+  }
+  return stringListField(message, 'enabled_language_names');
 }
 
 function stringListField(message: string, field: string): string[] | undefined {

@@ -779,8 +779,10 @@ close that gap, both reach-only and both fail-closed:
 - **Module-qualified hop.** A hop whose caller spells the call
   `<qualifier>::<callee>(..)` binds when the callee is the one function of its
   name, a module-level `fn` with a body, caller and callee both items of the
-  root package's library (composing under `src/lib.rs`, no `#[path]` remap,
-  every module segment declared once), the caller mentions the name exactly
+  same package's library (composing under that package's `src/lib.rs` — the
+  root package's or a workspace member's, #20001 — no `#[path]` remap,
+  every module segment declared exactly once in that package; a same-named
+  module in another member neither satisfies nor ambiguates the path), the caller mentions the name exactly
   once, and the qualifier (`crate::`, `self::`, `super::` or a child module of
   the caller's module; no import, crate alias, type alias, generic parameter,
   local declaration or item expansion can rebind a bare first segment) resolves to the callee's module path. Anything else keeps the
@@ -819,7 +821,7 @@ close that gap, both reach-only and both fail-closed:
 
 The receiver name must resolve through the shared call-identity authority to
 one nongeneric declared struct, enum or union in the method impl's own module. The
-root-package library declaration path and the test's import must be established;
+own-package library declaration path and the test's import must be established;
 foreign unrenamed imports, sibling namesakes, aliases, generic self types and
 unreadable or generated bindings decline. Qualified type references and
 constructor calls in the test decline even beside a genuine unused import.
@@ -1014,11 +1016,34 @@ type still counts and the route declines.
 
 The view is per package: a workspace member's test sources are rewritten on
 the same terms, with the authority files read from the member's directory up
-to the analysis root. The inherent method entry it serves does not reach a
-member, because the module-qualified hop binds only between items of the root
-package's library; a member's test that reaches a helper through
-`Type::method` and `module::helper(..)` stays unrelated with or without the
-view (#19992).
+to the analysis root. The inherent method entry it serves reaches a member
+on the same terms as the root package, because the module-qualified hop
+binds between items of the caller's own package library; a member's test
+that reaches a helper through `Type::method` and `module::helper(..)`
+relates as `helper_owner_call` with or without the view (#19992, #20001).
+A module path that names a same-named module of a different member stays
+unrelated: the hop, the module-path readers and the entry-type binding all
+read the caller's own package and its own library root and `[lib]` name.
+The same package reading applies to a bare wrapper chain, so a member's
+finding reads as the same crate's would as a root package. That includes
+`exposed` when the wrapper forwards the result and the test pins it exactly
+(`assert_eq!(tally::heavy(5), 15)` through `heavy(count) = weight(count)`);
+a broad assertion (`tally::heavy(5) > 0`) stays `weakly_exposed` in both.
+A free-function entry relates its tests to an owner in the entry's own
+package, whether the test spells the crate path (`ledger::heavy(5)`) or
+imports the entry (`use ledger::heavy; heavy(5)`). When the chain crosses into
+another package (`ledger::heavy` calling `tally::weight`), the only result read
+across that step is a comparison's boundary input, and only a changed comparison
+relates that way. The entry may spell the crate (`tally::weight(count)`,
+RIPR-SPEC-0407) or import the owner and call it bare (`weight(count)`). An edit
+beside the comparison (`!flag && a > 1` to `flag && a > 1`, `&&` to `||`, an added
+`&& flag`) leaves every comparison as it was and does not count as changing one.
+Negating a comparison does. A condition that did not change at all keeps its
+predicate reading, so swapped arms on its line are still read. Any other
+change, a condition that compares nothing (`if open`) included, keeps
+`rust_integration_public_api_path_unresolved` rather than reporting the test's
+exact assertion as missing. This holds for an entry in the root package and in
+a member (#20001, #20139).
 Local item bindings, field/path suffixes, inline/parenthesized receivers, non-ASCII identifiers, nested,
 closure, destructuring and later shadow bindings remain unestablished. The receiver route permits only unrebound bare standard assertion and `vec!`
 macros; pattern macros and stringified tokens establish no reach. Qualified-hop
@@ -1320,12 +1345,12 @@ Reach on that rewritten finding is `unknown` and the stop reason is
 `crates/ripr/tests/concat_literal_return.rs` covers direct and forwarded
 literal returns and opaque or shadowed macro refusals.
 
-`analysis/classify/helper_transfer.rs` `tests`;
-`analysis/classifier.rs` (`given_helper_chain_refused_for_non_unique_entry_when_tests_call_it_then_static_unknown`,
+`crates/ripr/src/analysis/classify/helper_transfer/tests.rs`;
+`crates/ripr/src/analysis/classifier/tests.rs` (`given_helper_chain_refused_for_non_unique_entry_when_tests_call_it_then_static_unknown`,
 `given_helper_chain_refused_for_non_unique_callee_when_tests_call_a_unique_wrapper_then_no_static_path`,
 `given_helper_chain_refused_for_non_unique_entry_when_tests_only_call_a_receiver_then_no_static_path`,
 `assert_uniqueness_unknown_identity_stage`);
-`output/human/explain.rs` (`helper_identity_unresolved_explain_uses_domain_describe`);
+`crates/ripr/src/output/human/explain/tests.rs` (`helper_identity_unresolved_explain_uses_domain_describe`);
 `analysis/classify/related_tests.rs` (the `HelperOwnerCall` relation
 branch); `analysis/classify/activation.rs` (transferred rows and the
 call operand); fixtures `helper_chain_{one_hop,multi_hop,controls}`;
@@ -1350,7 +1375,7 @@ trait-entry and cfg-variant controls);
 `crates/ripr/tests/crate_qualified_entry_reach.rs` (own-crate qualified
 entry call, `[lib] name` and hyphen spellings, and each refusal above).
 `crates/ripr/tests/helper_wrapper_reach.rs` (qualified effect refusal and lower
-forwarder preservation), `helper_transfer.rs::tests::method_entry_checks_only_the_prefix_the_test_enters`;
+forwarder preservation), `crates/ripr/src/analysis/classify/helper_transfer/tests.rs::method_entry_checks_only_the_prefix_the_test_enters`;
 fixture `rust_qualified_helper_effect_reach` and its honesty-corpus rows;
 `crates/ripr/tests/pub_api_method_entry_reach.rs` (#8999 public inherent
 method entry through a module-qualified hop: typed-receiver positives, and the
@@ -1372,7 +1397,7 @@ integration-test helper: the imported baseline, the qualified,
 public-wrapper and unrelated-import positives, the below-`exposed` bound, and
 the other-crate, wrong-path, rebound-name, second-mention, opaque-macro and
 `[lib] name` refusals);
-`analysis/classify/helper_transfer/qualified_hop.rs` `tests` (the qualifier
+`crates/ripr/src/analysis/classify/helper_transfer/qualified_hop/tests.rs` (the qualifier
 resolution and each decline);
 `crates/ripr/tests/module_qualified_hop_forwarding.rs` (#5330 qualified tail
 forwarding: the bare baseline, the `eval::`, `crate::eval::` and
@@ -1385,7 +1410,7 @@ example 5) and `spec-b-0159-path-qualified-imported-module` (reject shape).
 `crates/ripr/tests/computed_edge_argument_fold.rs` (computed chain-edge argument:
 single- and two-hop positives, and the unfoldable-expression, rebound,
 narrow/generic type, non-literal input, two-call and macro refusals) and
-`argument_fold.rs` `tests` (`folded_hop_argument`); corpus case
+`crates/ripr/src/analysis/classify/argument_fold/tests.rs` (`folded_hop_argument`); corpus case
 `tokens-add-fee-integration-api`.
 `crates/ripr/tests/helper_wrapper_reach.rs`
 (`free_owner_sharing_its_name_with_an_associated_fn_is_not_entered_by_a_type_qualified_call`,

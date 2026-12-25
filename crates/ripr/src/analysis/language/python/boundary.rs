@@ -43,6 +43,7 @@
 //! either direction; the verdict stays with the existing oracle rules and the
 //! finding carries a named `boundary_activation: unresolved` limitation.
 
+pub(super) mod predicate_edit;
 pub(super) mod splat_length;
 
 use super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion};
@@ -67,6 +68,8 @@ use crate::{
 use std::collections::BTreeMap;
 
 mod guarded_rebinding;
+mod later_rebinding;
+mod length_boundary;
 
 /// One strong related call to the owner with the literal value each bound
 /// parameter takes (an explicit argument or a literal default).
@@ -358,6 +361,18 @@ fn boundary_evidence_from_test_calls(
     focus: &PythonAssertionFocus,
 ) -> Option<PythonBoundaryEvidence> {
     let condition = predicate_condition(line_text);
+    if let Some(source) = owner_source
+        && let Some(read) = length_boundary::evidence(
+            line_text,
+            old_line_text,
+            owner,
+            source,
+            related_candidates,
+            focus,
+        )
+    {
+        return Some(read);
+    }
     let relational = relational_operators(&condition);
     let equality_gate = relational.is_empty();
     let (operators, old_equality_operands, negated) = if equality_gate {
@@ -527,6 +542,11 @@ fn boundary_evidence_from_test_calls(
             .as_ref()
             .filter(|_| negated)
             .map(|(old_left, old_right)| [(old_left, old_right), (old_right, old_left)]);
+        // `n == 1` -> `n <= 1` differs below the literal, not at it. A row
+        // that already splits the two versions there leaves nothing to name
+        // at equality, so the skipped rebinding must not place the operand.
+        let split_off_boundary =
+            !equality_gate && predicate_edit::splits_off_boundary(line_text, old_line_text, &rows);
         for (operand, other) in [(left, right), (right, left)]
             .into_iter()
             .chain(old_pairs.into_iter().flatten())
@@ -542,7 +562,9 @@ fn boundary_evidence_from_test_calls(
                 && name_rebound_in_owner(source, owner, operand)
                 && walk.is_none()
                 && !numeric_coercion_rebinding(source, owner, operand, &rows, small_bound)
-                && !guarded_rebinding::never_runs(source, owner, operand, &rows)
+                && (split_off_boundary
+                    || (!guarded_rebinding::never_runs(source, owner, operand, &rows)
+                        && !later_rebinding::only_after_the_condition(source, owner, line_text)))
             {
                 // The owner rebinds the operand (a loop counter such as
                 // `start -= 1`), so the call argument does not stay the
@@ -817,6 +839,121 @@ fn boundary_evidence_from_test_calls(
                 .iter()
                 .any(|operand| call_bound(operand) && unresolved(operand, row))
         });
+    // A moved constant (`score >= 70` -> `score >= 71`) differs on the
+    // inputs between the two constants, not where the operands are equal
+    // (#18250). A unit-step walk passes every value up to the bound, so it
+    // keeps the equality rule. A discarded call places an input the test does
+    // not observe (#18243).
+    let observed_rows: Vec<&CallRow> = rows
+        .iter()
+        .filter(|row| !discarded_call::result_is_discarded(row, related_candidates))
+        .collect();
+    let moved = (!equality_gate && walk.is_none())
+        .then(|| {
+            let old_condition = predicate_condition(old_line_text?);
+            let old_operators = relational_operators(&old_condition);
+            let [(old_start, old_len)] = old_operators.as_slice() else {
+                return None;
+            };
+            let [(start, len)] = operators.as_slice() else {
+                return None;
+            };
+            let (old_left, old_right) =
+                simple_comparison_operands(&old_condition, *old_start, *old_len)?;
+            moved_bound::MovedBound::read(
+                condition.get(*start..start + len)?,
+                (&left, &right),
+                old_condition.get(*old_start..old_start + old_len)?,
+                (&old_left, &old_right),
+            )
+        })
+        .flatten()
+        // `amount >= 100` -> `amount > 99` gives every integer the same
+        // result, so no integer input separates the two versions and the
+        // equality rule keeps reading whether the tests pin the boundary the
+        // new line draws. A call between the bounds (`99.5`) still does.
+        .filter(|moved| {
+            !moved.same_on_integers()
+                || observed_rows.iter().any(|row| {
+                    candidates(&moved.variable, row)
+                        .iter()
+                        .any(|value| moved.splits(value) == Some(true))
+                })
+        });
+    if let Some(moved) = moved {
+        let (old_comparison, new_comparison) = (moved.comparison(false), moved.comparison(true));
+        let mut values = Vec::new();
+        let mut unread = gaps;
+        let mut observed = false;
+        for row in &observed_rows {
+            let found = candidates(&moved.variable, row);
+            unread |= found.is_empty();
+            for value in &found {
+                match moved.splits(value) {
+                    Some(true) => {
+                        observed = true;
+                        record_observed(row);
+                        observed_values.push(ValueFact {
+                            file: Some(row.file.clone()),
+                            line: row.line,
+                            text: format!(
+                                "{} | {}",
+                                row.text,
+                                operand_provenance(&moved.variable, value, &constants)
+                            ),
+                            value: format!("{} == {value}", moved.variable),
+                            context: ValueContext::FunctionArgument,
+                        });
+                    }
+                    Some(false) => {}
+                    None => unread = true,
+                }
+            }
+            values.extend(found);
+        }
+        crate::analysis::classify::sort_value_facts(&mut observed_values);
+        let unplaced_operand = !observed && values.is_empty();
+        let reason = if observed {
+            format!(
+                "A strong related test call places {} where `{old_comparison}` and `{new_comparison}` give different results",
+                moved.variable
+            )
+        } else if let Some(channel) = &setup_side {
+            format!(
+                "{channel}, so static evidence cannot determine whether a call there reaches the changed boundary of `{condition}`"
+            )
+        } else if values.is_empty() {
+            format!(
+                "static evidence cannot bind `{}` to a test input, so the boundary cannot become a repair target",
+                moved.variable
+            )
+        } else if unread {
+            format!(
+                "Some strong related calls have unresolved inputs, so static evidence cannot determine whether they reach the changed boundary of `{condition}`"
+            )
+        } else {
+            format!(
+                "No strong related test call places {variable} where `{old_comparison}` and `{new_comparison}` give different results, as {variable} equal to {bound} does; observed {variable} values: {observed}",
+                variable = moved.variable,
+                bound = moved.separating_bound(),
+                observed = list_or_unresolved(values),
+            )
+        };
+        return Some(PythonBoundaryEvidence {
+            observed_calls,
+            activation: if observed {
+                BoundaryActivation::Observed
+            } else if unplaced_operand {
+                BoundaryActivation::UnplacedOperand
+            } else {
+                BoundaryActivation::Missing
+            },
+            discriminator: (observed || !(unread || unplaced_operand))
+                .then(|| format!("{} == {}", moved.variable, moved.separating_bound())),
+            observed_values,
+            reason,
+        });
+    }
     let mut same_result = false;
     for row in &rows {
         // A call whose result no strong assertion reads places an input the
@@ -1605,7 +1742,7 @@ fn list_or_unresolved(mut values: Vec<String>) -> String {
 /// The boolean condition of a changed predicate line: the control prefix
 /// (`if`/`elif`/`while`) and trailing `:` stripped, or the condition between
 /// ` if ` and ` else ` of a conditional expression.
-fn predicate_condition(line_text: &str) -> String {
+pub(super) fn predicate_condition(line_text: &str) -> String {
     if let Some(condition) = python_return_comparison(line_text) {
         return condition.to_string();
     }
@@ -1912,7 +2049,7 @@ fn literal_slice(operand: &str) -> Option<(&str, Option<i64>, Option<i64>)> {
 
 /// The name a gate operand reads from the call: the sliced name, or the
 /// operand itself.
-fn operand_name(operand: &str) -> &str {
+pub(super) fn operand_name(operand: &str) -> &str {
     literal_slice(operand).map_or(operand, |(name, _, _)| name)
 }
 
@@ -2194,6 +2331,7 @@ type CaseArguments = Vec<(String, String)>;
 /// the element literals of list-like arguments, the key literals of dict
 /// arguments, and whether an explicit argument was a bare name the reader
 /// could not bind (#15287).
+/// Last, the item count of each list or tuple display (#20255).
 type BoundArguments = (
     BTreeMap<String, Binding>,
     CaseArguments,
@@ -2201,16 +2339,19 @@ type BoundArguments = (
     BTreeMap<String, Vec<String>>,
     bool,
     LoopArguments,
+    BTreeMap<String, usize>,
 );
 
 /// Owner parameters whose argument is a test `for`-loop name over a closed
 /// literal sequence, with the values it takes (#18201).
 type LoopArguments = Vec<(String, Vec<String>)>;
 
-/// The element literals and dict key literals one call binds, by parameter.
+/// The element literals, dict key literals and display item counts one call
+/// binds, by parameter.
 type ArgumentDisplays<'a> = (
     &'a BTreeMap<String, Vec<String>>,
     &'a BTreeMap<String, Vec<String>>,
+    &'a BTreeMap<String, usize>,
 );
 
 /// A literal binding for one owner parameter in one test call.
@@ -2245,6 +2386,9 @@ pub(super) struct CallRow {
     /// display (`d` in `score({"k": 2})`), for the `dict.get` fallback rule
     /// (#16203).
     pub(super) dict_keys: BTreeMap<String, Vec<String>>,
+    /// The item count of each owner parameter bound to a list or tuple
+    /// display, whatever its items are (`length_boundary.rs`, #20255).
+    pub(super) lengths: BTreeMap<String, usize>,
 }
 
 /// Owner calls from related tests whose strongest assertion is strong: the
@@ -2480,6 +2624,7 @@ fn candidate_call_rows(
                     dict_keys,
                     mut unread_name,
                     loop_arguments,
+                    lengths,
                 )) = bind_call_arguments(
                     owner,
                     constants,
@@ -2519,16 +2664,33 @@ fn candidate_call_rows(
                                 })
                             })
                         });
+                        // A list the test also names elsewhere (`v.pop()`) may
+                        // not keep the row's item count (#20255).
+                        let measured: Vec<(String, String)> = case_arguments
+                            .iter()
+                            .filter(|(_, argname)| {
+                                length_boundary::named_once(&candidate.test.body_text, argname)
+                            })
+                            .cloned()
+                            .collect();
                         rows.extend(parametrize.cases.iter().enumerate().map(|(index, case)| {
-                            parametrize_case_row(
+                            let mut row = parametrize_case_row(
                                 &candidate.test.file,
                                 line,
                                 &text,
                                 &bindings,
-                                (&elements, &dict_keys),
+                                (&elements, &dict_keys, &lengths),
                                 &case_arguments,
                                 (index, case),
-                            )
+                            );
+                            for (parameter, argname) in &measured {
+                                row.lengths.extend(
+                                    case.get(argname)
+                                        .and_then(|value| length_boundary::display_length(value))
+                                        .map(|length| (parameter.clone(), length)),
+                                );
+                            }
+                            row
                         }));
                     }
                     _ => rows.extend(binding_sets.into_iter().map(|bindings| CallRow {
@@ -2539,6 +2701,7 @@ fn candidate_call_rows(
                         bindings,
                         elements: elements.clone(),
                         dict_keys: dict_keys.clone(),
+                        lengths: lengths.clone(),
                     })),
                 }
             }
@@ -2711,6 +2874,7 @@ fn bind_call_arguments(
     let mut bindings = BTreeMap::new();
     let mut elements = BTreeMap::new();
     let mut dict_keys = BTreeMap::new();
+    let mut lengths = BTreeMap::new();
     let mut case_arguments = Vec::new();
     let mut unread_name = false;
     let mut loop_arguments = Vec::new();
@@ -2755,6 +2919,9 @@ fn bind_call_arguments(
         bound_names.push(name.clone());
         if let Some(keys) = super::call_variant::literal_dict_keys(value) {
             dict_keys.insert(name.clone(), keys);
+        }
+        if let Some(length) = length_boundary::display_length(value) {
+            lengths.insert(name.clone(), length);
         }
         if let Some(literals) = literal_elements(value) {
             elements.insert(name, literals);
@@ -2801,6 +2968,16 @@ fn bind_call_arguments(
             .and_then(|start| super::test_local_literal::test_loop_values(test, value, start))
         {
             loop_arguments.push((name, values));
+        } else if let Some(value) = call_start
+            .and_then(|start| super::computed_argument::computed_integer(test, value, start))
+        {
+            bindings.insert(
+                name,
+                Binding {
+                    value,
+                    from_default: false,
+                },
+            );
         } else if is_bare_name(value) {
             unread_name = true;
         }
@@ -2826,6 +3003,7 @@ fn bind_call_arguments(
         dict_keys,
         unread_name,
         loop_arguments,
+        lengths,
     ))
 }
 
@@ -2881,7 +3059,7 @@ fn parametrize_case_row(
     line: usize,
     text: &str,
     bindings: &BTreeMap<String, Binding>,
-    (elements, dict_keys): ArgumentDisplays<'_>,
+    (elements, dict_keys, lengths): ArgumentDisplays<'_>,
     case_arguments: &[(String, String)],
     (index, case): (usize, &BTreeMap<String, String>),
 ) -> CallRow {
@@ -2925,6 +3103,7 @@ fn parametrize_case_row(
         bindings,
         elements,
         dict_keys,
+        lengths: lengths.clone(),
     }
 }
 
@@ -3386,6 +3565,7 @@ fn test_body_after_header(text: &str) -> Option<&str> {
 
 mod constructor_rows;
 mod derived_numeric_local;
+mod moved_bound;
 mod setup_side;
 
 pub(in crate::analysis::language::python) use constructor_rows::construction_runs_owner;
@@ -3400,6 +3580,27 @@ mod literals_equal_tests;
 
 #[cfg(test)]
 mod call_line_text_tests;
+
+/// The seed line without a trailing `#` comment. A `#` inside a quoted
+/// string (the `float("-inf")` seed) is not a comment.
+fn without_trailing_comment(line: &str) -> String {
+    let mut quote = None;
+    let mut escaped = false;
+    for (index, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match (quote, ch) {
+            (Some(active), '\\') if active != '\'' => escaped = true,
+            (Some(active), ch) if ch == active => quote = None,
+            (None, '\'' | '"') => quote = Some(ch),
+            (None, '#') => return line[..index].trim_end().to_string(),
+            _ => {}
+        }
+    }
+    line.to_string()
+}
 
 /// A deliberately narrow unresolved case: an adjacent comparison change in
 /// the first statement of a loop, observed by one direct literal-sequence or literal-tuple value
@@ -3555,12 +3756,15 @@ pub(super) fn unresolved_loop_list_boundary(
             if line == owner.start_line + 3 =>
         {
             let indent = indentation(definition);
+            // A trailing comment on the seed line does not change the seed.
+            let seed = without_trailing_comment(initial);
+            let seed = seed.trim();
             let seeded = if none_guarded {
                 // `best = None` takes the first element through the guard,
                 // then compares the rest exactly as the `xs[0]` forms do.
-                initial.trim() == format!("{right} = None")
+                seed == format!("{right} = None")
                     && loop_line.trim() == format!("for {left} in {}:", parameter.name)
-            } else if initial.trim().starts_with(&format!("{right} = float(")) {
+            } else if seed.starts_with(&format!("{right} = float(")) {
                 // `best = float("-inf")` (`"inf"` for a minimum) takes the first
                 // finite element under either operator, then compares the rest
                 // exactly as the `xs[0]` forms do.
@@ -3573,11 +3777,9 @@ pub(super) fn unresolved_loop_list_boundary(
                     format!("{right} = float(\"{infinity}\")"),
                     format!("{right} = float('{infinity}')"),
                 ]
-                .contains(&initial.trim().to_string())
+                .contains(&seed.to_string())
                     && loop_line.trim() == format!("for {left} in {}:", parameter.name)
-            } else if initial.trim().starts_with(&format!("{right} = "))
-                && initial.trim().ends_with("math.inf")
-            {
+            } else if seed.starts_with(&format!("{right} = ")) && seed.ends_with("math.inf") {
                 // `best = -math.inf` (`math.inf` for a minimum) is the same
                 // infinity once nothing in the module can rebind `math`.
                 let infinity = if new_op.starts_with('>') {
@@ -3585,11 +3787,23 @@ pub(super) fn unresolved_loop_list_boundary(
                 } else {
                     "math.inf"
                 };
-                initial.trim() == format!("{right} = {infinity}")
+                seed == format!("{right} = {infinity}")
                     && loop_line.trim() == format!("for {left} in {}:", parameter.name)
                     && super::math_infinity::stdlib_math_unrebound(source)
+            } else if seed == format!("{right} = -inf") || seed == format!("{right} = inf") {
+                // `from math import inf` with `best = -inf` (`inf` for a
+                // minimum) is the same infinity once the import is the one
+                // plain stdlib binding and nothing rebinds `inf`.
+                let infinity = if new_op.starts_with('>') {
+                    "-inf"
+                } else {
+                    "inf"
+                };
+                seed == format!("{right} = {infinity}")
+                    && loop_line.trim() == format!("for {left} in {}:", parameter.name)
+                    && super::math_infinity::imported_math_inf_unrebound(source)
             } else {
-                initial.trim() == format!("{right} = {}[0]", parameter.name)
+                seed == format!("{right} = {}[0]", parameter.name)
                     // `for x in xs:` also visits `xs[0]` first; comparing it
                     // with itself keeps `best` or rebinds it to the same object.
                     && [

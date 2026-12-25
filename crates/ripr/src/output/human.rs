@@ -611,7 +611,7 @@ pub(crate) fn render_full_with_config_and_navigation(
             &output.root,
             JsonPointerWording::CheckFlag,
             shared_sections,
-            output.source_value_files(finding),
+            shown_value_files(&output.value_origins, finding).as_deref(),
             sections::FindingBlockStyle {
                 plain_repair_card_wording: false,
                 full_record_command: None,
@@ -1610,6 +1610,23 @@ fn render_all_no_path_disclosure(out: &mut String, output: &CheckOutput) {
     } else {
         "add co-located tests that observe the changed behavior"
     };
+    // #17336: a finding whose next step says tests cannot close its analyzer
+    // limitation must not be told here to add tests; the route comes from the
+    // shared next-step owner, never a second judgment in this renderer.
+    let analyzer_limited_count = output
+        .findings
+        .iter()
+        .filter(|finding| crate::output::next_step::tests_cannot_close_limitation(finding))
+        .count();
+    let tail = if analyzer_limited_count == output.findings.len() && analyzer_limited_count > 0 {
+        "tests through the public API cannot close ripr's tracing limitation, so add a test only if an independent check (for example running the real tests) confirms none does".to_string()
+    } else if analyzer_limited_count > 0 {
+        format!(
+            "if none does, {repair}; where a finding's next step says tests through the public API cannot close its limitation, add a test only for an independently confirmed gap"
+        )
+    } else {
+        format!("if none does, {repair}")
+    };
     // #8389: the lead sentence follows the classes, not the reach rollup. A
     // `no_static_path` finding is the only class that asserts absence of a
     // path; the three unknown classes mean ripr could not classify the change,
@@ -1638,7 +1655,7 @@ fn render_all_no_path_disclosure(out: &mut String, output: &CheckOutput) {
         format!("Note: {lead} {scope_summary} ripr found no Rust tests in the analyzed workspace.")
     } else {
         format!(
-            "Note: {lead} {scope_summary} This is not a coverage assessment. A test may already exercise these changes through macros, helper-call chains, or integration tests that ripr's static model does not yet trace; if none does, {repair}."
+            "Note: {lead} {scope_summary} This is not a coverage assessment. A test may already exercise these changes through macros, helper-call chains, or integration tests that ripr's static model does not yet trace; {tail}."
         )
     };
     // #6340: name the tests ripr cannot link to a Rust change. Human output
@@ -1718,7 +1735,7 @@ pub(super) fn wrap_human_prose(
 /// Three wordings per the producer-owned completion state:
 ///
 /// - enabled and completed — the preview adapter ran; the empty/partial result
-///   is advisory and may be incomplete, not Rust-grade clean.
+///   is advisory and may be incomplete, not an all-clear.
 /// - enabled but failed — the files were routed but not analyzed to adapter
 ///   completion; the typed `language_runs` status is disclosed.
 /// - not enabled — the files were detected but not analyzed because the
@@ -1739,9 +1756,9 @@ fn render_preview_language_advisories(out: &mut String, output: &CheckOutput, co
         if advisory.analyzed(&output.language_runs) {
             // The empty-result caveat only applies when there is no finding.
             let caveat = if output.findings.is_empty() {
-                "An empty result here is NOT a clean Rust-grade result."
+                "An empty result here is not an all-clear."
             } else {
-                "Treat its findings as advisory, not Rust-grade."
+                "Treat its findings as advisory."
             };
             out.push_str(&format!(
                 "\nNote: {} {} analyzed under preview support — preview evidence is advisory and may be incomplete. {caveat}\n",
@@ -1752,18 +1769,23 @@ fn render_preview_language_advisories(out: &mut String, output: &CheckOutput, co
             // edit cannot enable it (config load rejects it), so name the
             // real prerequisites instead of the TOML block.
             out.push_str(&format!(
-                "\nNote: this diff contains {} {}. The {} adapter is not compiled into this ripr binary, so these files were not analyzed — this is NOT a clean Rust-grade result. {recovery}.\n",
+                "\nNote: this diff contains {} {}. The {} adapter is not compiled into this ripr binary, so these files were not analyzed — this is not an all-clear. {recovery}.\n",
                 advisory.file_count, file_label, language,
             ));
         } else if !advisory.enabled {
             out.push_str(&format!(
-                "\nNote: this diff contains {} {}. The {} adapter is preview and not enabled, so these files were not analyzed — this is NOT a clean Rust-grade result. Enable it in ripr.toml [languages] to analyze them.\n",
+                "\nNote: this diff contains {} {}. The {} adapter is preview and not enabled, so these files were not analyzed — this is not an all-clear. Enable it in ripr.toml [languages] to analyze them.\n",
                 advisory.file_count, file_label, language,
             ));
             if snippet_count == 1 {
                 out.push_str(&enable_snippet_block(output, config));
             }
-            if let Some(hint) = nested_python_root_hint(advisory, &output.root) {
+            if let Some(hint) = crate::output::nested_python_preview::disclosure_from_advisory(
+                advisory,
+                &output.root,
+            )
+            .and_then(|disclosure| disclosure.human_hint())
+            {
                 out.push_str(&hint);
             }
             if advisory.language == "typescript" && advisory.javascript_file_count > 0 {
@@ -1781,12 +1803,12 @@ fn render_preview_language_advisories(out: &mut String, output: &CheckOutput, co
                 "were"
             };
             out.push_str(&format!(
-                "\nNote: the {language} preview adapter did not complete successfully ({}), so {} {} {verb} not analyzed — this is NOT a clean Rust-grade result.\n",
+                "\nNote: the {language} preview adapter did not complete successfully ({}), so {} {} {verb} not analyzed — this is not an all-clear.\n",
                 run.status.as_str(), advisory.file_count, file_label,
             ));
         } else {
             out.push_str(&format!(
-                "\nNote: the {language} preview adapter was enabled but no {file_label} were routed, so nothing was analyzed — this is NOT a clean Rust-grade result.\n"
+                "\nNote: the {language} preview adapter was enabled but no {file_label} were routed, so nothing was analyzed — this is not an all-clear.\n"
             ));
         }
     }
@@ -1888,65 +1910,6 @@ fn enable_snippet_block(output: &CheckOutput, config: &RiprConfig) -> String {
             "\nTo enable, set the `enabled` field of `languages` in {target}:\n\n{enabled_line}\n"
         ),
     }
-}
-
-/// The `--root` hint for a not-enabled Python advisory at a monorepo root
-/// (#13618), from the typed `nested_packages` the pipeline computed. Picks the
-/// package that contains a changed sample path; otherwise lists the packages
-/// without choosing. The suggested path is the analysis root joined with the
-/// package, so it is correct from any working directory.
-///
-/// A `--root <package>` run reads only that package's tests, so the hint says
-/// so (#17537). When the changed files span several packages, no single
-/// `--root` covers them; the hint names each one and points back at enabling
-/// Python at this root instead of picking the first.
-fn nested_python_root_hint(
-    advisory: &crate::analysis::PreviewLanguageAdvisory,
-    root: &Path,
-) -> Option<String> {
-    if advisory.nested_packages.is_empty() {
-        return None;
-    }
-    let containing: Vec<&String> = advisory
-        .nested_packages
-        .iter()
-        .filter(|package| {
-            advisory
-                .sample_paths
-                .iter()
-                .any(|path| path.starts_with(&format!("{package}/")))
-        })
-        .collect();
-    let quoted = |packages: &mut dyn Iterator<Item = &String>| {
-        packages
-            .map(|package| format!("`{package}`"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    let names = quoted(&mut advisory.nested_packages.iter());
-    Some(match containing.as_slice() {
-        [] => format!(
-            "\nPython packages found below this root: {names}. Pick the one with your changes and pass it as `ripr check --root <package>`.\n"
-        ),
-        [package] => {
-            // Bind the root to an absolute path with the shared helper so the
-            // command is cwd-independent, and shell-quote it so a hostile
-            // directory name cannot execute when pasted.
-            let target = crate::agent::loop_commands::bound_root_path(&root.join(package));
-            let target = crate::agent::loop_commands::shell_arg(
-                &crate::agent::loop_commands::root_path_display(&target),
-            );
-            format!(
-                "\nPython packages found below this root: {names}. Or analyze the package with the changed files directly: `ripr check --root {target}`; tests in the other packages are then not read.\n"
-            )
-        }
-        several => {
-            let changed = quoted(&mut several.iter().copied());
-            format!(
-                "\nPython packages found below this root: {names}. Your changes are in {changed}; a `--root <package>` run reads one package and none of the others' tests, so enable Python at this root to analyze them together.\n"
-            )
-        }
-    })
 }
 
 /// Copy-paste `[languages] enabled` line for a not-enabled preview advisory.
@@ -2102,7 +2065,7 @@ pub(crate) fn render_finding_with_context_command_and_files(
     config: &RiprConfig,
     commands: ExplainCommands<'_>,
     root: &Path,
-    files: Option<&[Option<std::path::PathBuf>]>,
+    files: Option<&[Option<&Path>]>,
 ) -> String {
     let context_command = commands.context;
     // #7476: explain reuses check's evidence window, but rejects the
@@ -2223,6 +2186,7 @@ mod evidence_lines;
 /// The glossary rewrite of internal reason phrases, for app-built refusals
 /// that quote a classifier reason in default human text.
 pub(crate) use evidence_lines::plain_internal_wording;
+pub(crate) use evidence_lines::shown_value_files;
 mod explain;
 #[cfg(test)]
 mod hidden_locations_tests;

@@ -110,7 +110,7 @@ Task map:
   Wire up your agent    ripr init --agents claude|codex|cursor|all
 
 Setup:
-  ripr doctor [--root PATH] [--json] [--timings] [--profile analysis|source-build]
+  ripr doctor [--root PATH] [--json] [--timings] [--quiet] [--profile analysis|source-build]
   ripr capabilities [--language NAME] [--json | --markdown]
   ripr completions <bash|zsh|fish|powershell>
   ripr init [--root PATH] [--ci github|gitlab] [--mcp] [--agents TARGET]... [--dry-run] [--force]

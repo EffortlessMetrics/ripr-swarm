@@ -188,7 +188,7 @@ fn plain_class_import<'a>(
 
 /// How many times `name` is spelled as a whole identifier in `text`, strings
 /// and comments included.
-fn identifier_count(text: &str, name: &str) -> usize {
+pub(super) fn identifier_count(text: &str, name: &str) -> usize {
     text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
         .filter(|word| *word == name)
         .count()

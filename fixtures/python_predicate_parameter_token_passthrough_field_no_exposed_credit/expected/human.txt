@@ -40,7 +40,8 @@ Start here:
   Suggested test file: tests/test_err.py
   Suggested test: test_fields
   Test node: tests/test_err.py::test_fields
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_predicate_parameter_token_passthrough_field_no_exposed_credit/input && python -m pytest tests/test_err.py::test_fields) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_predicate_parameter_token_passthrough_field_no_exposed_credit/input && python -m pytest tests/test_err.py::test_fields)
+  Verify confidence: high
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
     - reach yes: 1 related Python test(s) found for owner `__init__`
     - infection yes: Changed Python predicate can alter branch selection: `if pos >= len(doc) and doc:`

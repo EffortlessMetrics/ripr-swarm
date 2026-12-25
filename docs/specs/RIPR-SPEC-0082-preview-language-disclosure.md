@@ -147,7 +147,10 @@ then not read; when the changed files lie in several packages, the note names
 each of them and points at enabling Python at the root instead of one
 `--root` (#17537). A Rust or
 TypeScript/JavaScript root with a nested Python package is not a Python
-monorepo. JSON, agent, pilot and LSP output do not yet carry the list (#13761).
+monorepo. JSON `preview_languages[]`, `ripr check --format agent`, `ripr pilot`
+language routes and the LSP not-enabled notice carry the same `nested_packages`
+list, changed-package selection and optional `suggested_check_root` as the
+human note (#13761).
 
 ### Limitations of a language the diff does not touch
 
@@ -218,8 +221,8 @@ outcome, advisory exit status and gate ineligibility are unchanged.
 
 1. **Adapter ENABLED + completed + preview files in scope** (`enabled == true`,
    no matching non-success `language_runs` entry) — the adapter ran to
-   completion; an empty result is advisory and may be incomplete, not a
-   Rust-grade clean result.
+   completion; an empty result is advisory and may be incomplete, not an
+   all-clear.
 2. **Adapter ENABLED + non-success + preview files in scope** (`enabled ==
    true`, matching non-success `language_runs` entry) — the adapter was
    configured and available but did not complete; the files are explicitly
@@ -245,13 +248,13 @@ When any advisory is present, a `Note:` line is appended after the findings
 Enabled case:
 
 ```
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. An empty result here is NOT a clean Rust-grade result.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. An empty result here is not an all-clear.
 ```
 
 Not-enabled (default) case:
 
 ```
-Note: this diff contains 1 TypeScript file. The TypeScript adapter is preview and not enabled, so these files were not analyzed — this is NOT a clean Rust-grade result. Enable it in ripr.toml [languages] to analyze them.
+Note: this diff contains 1 TypeScript file. The TypeScript adapter is preview and not enabled, so these files were not analyzed — this is not an all-clear. Enable it in ripr.toml [languages] to analyze them.
 ```
 
 The note names the language by its display name (`TypeScript`,
@@ -390,6 +393,10 @@ line as printed, runs `ripr config validate`, and reruns the check),
 
 - `crates/ripr/tests/python_nested_packages_root_hint.rs::the_single_package_root_hint_says_sibling_package_tests_are_not_read`
 - `crates/ripr/tests/python_nested_packages_root_hint.rs::changes_in_two_packages_name_both_and_offer_no_single_root`
+- `crates/ripr/tests/preview_language_diff_reads_no_rust.rs::json_agent_and_pilot_agree_on_single_nested_package_root`
+- `crates/ripr/tests/preview_language_diff_reads_no_rust.rs::multi_package_changes_omit_suggested_root_in_json_and_agent`
+- `crates/ripr/src/output/nested_python_preview/tests.rs`
+- `crates/ripr/src/lsp/state/tests.rs::unavailable_adapter_nested_python_disclosure_uses_session_root`
 - `crates/ripr/src/output/human/tests.rs::render_emits_preview_disclosure_when_typescript_files_in_scope`
 - `crates/ripr/src/output/human/tests.rs::render_emits_preview_disclosure_when_python_files_in_scope`
 - `crates/ripr/src/output/human/tests.rs::typescript_advisory_names_javascript_and_mixed_files`

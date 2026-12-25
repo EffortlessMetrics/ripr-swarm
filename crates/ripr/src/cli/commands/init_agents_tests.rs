@@ -62,6 +62,51 @@ fn block_fits_the_budget_and_names_the_stop_rules() {
     );
 }
 
+/// #20247: the block asks for the value the change is meant to produce and
+/// says to stop when the code returns something else. "What the changed code
+/// does now" had an agent copy a wrong boundary into a passing test, and the
+/// only guard was another test failing, which is unlikely on the lines ripr
+/// reports: no test appears to check them.
+#[test]
+fn block_asks_for_the_intended_value_and_stops_on_a_mismatch() {
+    for needle in [
+        "pinning what the change is meant to do",
+        "not copied from a run",
+        "does not intend, or another test fails, STOP and report it",
+        "STOP and report it",
+        "do not pin it",
+    ] {
+        assert!(AGENT_BLOCK.contains(needle), "block lost {needle:?}");
+    }
+    assert!(
+        !AGENT_BLOCK.contains("does now"),
+        "the block asks for whatever the changed code returns again"
+    );
+    for languages in [
+        AgentLanguages {
+            rust: false,
+            python: true,
+            ..AgentLanguages::RUST
+        },
+        AgentLanguages {
+            rust: false,
+            typescript: true,
+            ..AgentLanguages::RUST
+        },
+    ] {
+        let block = languages.block();
+        for needle in [
+            "Pin what the change is meant to do",
+            "not copied from a run",
+            "returns a value the change does not intend",
+            "STOP and report it, do not pin it",
+        ] {
+            assert!(block.contains(needle), "preview block lost {needle:?}");
+        }
+        assert!(!block.contains("does now"), "{block}");
+    }
+}
+
 #[test]
 fn block_uses_one_complete_post_edit_report() {
     let find = AGENT_BLOCK.split("1. FIND").nth(1).unwrap_or("");
@@ -191,6 +236,7 @@ const PYTHON: AgentLanguages = AgentLanguages {
     python: true,
     typescript: false,
     python_not_enabled: false,
+    detection_partial: false,
     typescript_not_enabled: false,
 };
 const TYPESCRIPT: AgentLanguages = AgentLanguages {
@@ -198,6 +244,7 @@ const TYPESCRIPT: AgentLanguages = AgentLanguages {
     python: false,
     typescript: true,
     python_not_enabled: false,
+    detection_partial: false,
     typescript_not_enabled: false,
 };
 const ALL_ENABLED: [LanguageId; 3] = [LanguageId::Rust, LanguageId::Python, LanguageId::TypeScript];
@@ -451,6 +498,7 @@ fn detected_but_not_enabled_languages_are_not_promised() {
         rust_only,
         AgentLanguages {
             python_not_enabled: true,
+            detection_partial: false,
             typescript_not_enabled: true,
             ..AgentLanguages::RUST
         }
@@ -483,6 +531,7 @@ fn detected_but_not_enabled_languages_are_not_promised() {
     assert_eq!(
         python_only,
         AgentLanguages {
+            detection_partial: false,
             typescript_not_enabled: true,
             ..PYTHON
         }

@@ -97,15 +97,15 @@ fn a_called_reader_reads_unknown_never_a_credit() -> Result<(), String> {
 }
 
 #[test]
-fn an_uncalled_reader_or_an_unexported_aliased_value_keeps_no_static_path() -> Result<(), String> {
+fn an_uncalled_reader_keeps_no_static_path() -> Result<(), String> {
     let other = "import { it, expect } from 'vitest';\nimport { other } from '../src/other';\n\nit('x', () => {\n  expect(other()).toBe(1);\n});\n";
     let finding = small_finding("exported-uncalled", &source(DEFAULT_READER), other)?;
     assert_eq!(finding.class, ExposureClass::NoStaticPath);
     assert!(finding.related_tests.is_empty());
-    // Not exported: the B2 rule decides, and an alias through a default
-    // parameter is no read-only use, as before.
+    // Not exported: an alias through a default parameter is no read-only
+    // use, so the reader is a closure entry here too (#18675).
     let unexported = source(DEFAULT_READER).replacen("export const SMALL", "const SMALL", 1);
-    assert!(small_entries(&unexported).is_empty());
+    assert_eq!(small_entries(&unexported), [("title".to_string(), true)]);
     Ok(())
 }
 

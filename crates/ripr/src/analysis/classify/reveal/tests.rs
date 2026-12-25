@@ -489,6 +489,7 @@ fn keyed_field_read_refuses_should_panic_tests() {
         assertion_pins_other_function: &|_, _| false,
         assertion_reads_other_receiver_method: &|_, _| false,
         closed_constant_call: &|_, _, _| false,
+        arm_float_change: None,
         owner_parameters: &[],
         owner_value_helper_ignores_argument: &|_, _| false,
         asserted_operand_collapses_change: &|_, _| false,
@@ -2257,6 +2258,7 @@ fn discriminate_with_owner_pin(
             assertion_pins_other_function: &|_, _| false,
             assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
+            arm_float_change: None,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
@@ -2371,6 +2373,7 @@ fn a_payload_change_needs_the_whole_value_owner_pin() -> Result<(), String> {
                 assertion_pins_other_function: &|_, _| false,
                 assertion_reads_other_receiver_method: &|_, _| false,
                 closed_constant_call: &|_, _, _| false,
+                arm_float_change: None,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
                 asserted_operand_collapses_change: &|_, _| false,
@@ -2568,6 +2571,7 @@ fn effect_target_rooted_at_an_owner_local_needs_more_than_the_local_name() -> Re
                 assertion_pins_other_function: &|_, _| false,
                 assertion_reads_other_receiver_method: &|_, _| false,
                 closed_constant_call: &|_, _, _| false,
+                arm_float_change: None,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
                 asserted_operand_collapses_change: &|_, _| false,
@@ -2696,6 +2700,7 @@ fn a_clone_field_owner_pin_is_credited_only_through_reveals_gates() -> Result<()
                 assertion_pins_other_function: &|_, _| false,
                 assertion_reads_other_receiver_method: &|_, _| false,
                 closed_constant_call: &|_, _, _| false,
+                arm_float_change: None,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
                 asserted_operand_collapses_change: &|_, _| false,
@@ -3142,6 +3147,7 @@ fn examined_misses_never_push_a_second_oracle_row_out_of_the_window() {
             assertion_pins_other_function: &|_, _| false,
             assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
+            arm_float_change: None,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
@@ -3252,6 +3258,7 @@ fn a_matched_test_ranks_ahead_of_an_examined_miss_and_keeps_its_window_slot() {
             assertion_pins_other_function: &|_, _| false,
             assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
+            arm_float_change: None,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
@@ -3583,6 +3590,8 @@ fn match_arm_literal_confirmation_respects_owner_ambiguity_and_guards() {
             arm_pattern_pinned: false,
             arm_lent_selected: false,
             arm_result_remapped: false,
+            arm_float_change: None,
+            arm_float_blind: false,
             owner_scoped_tokens: &empty,
             operand_literal_tokens: &empty,
             owner_shadowed: false,
@@ -3907,16 +3916,13 @@ fn sibling_variant_assertion_does_not_confirm_field_construction_error_construct
     let (observe, discriminate, related) =
         reveal_evidence(&probe, &[(&test, RelationReason::DirectOwnerCall)]);
 
-    assert_eq!(observe.state, StageState::Yes);
+    // #18691: the shared `CalcError` qualifier observes nothing either, as
+    // it already did not for a name the token extractor drops (`E`).
+    assert_eq!(observe.state, StageState::No);
     assert_eq!(
         discriminate.state,
-        StageState::Weak,
+        StageState::No,
         "the sibling Negative pin must not confirm the TooLarge field construction"
-    );
-    assert!(
-        discriminate.summary.contains("observation_unverified"),
-        "sibling-variant oracle must leave field construction observation unverified: got `{}`",
-        discriminate.summary
     );
     assert_eq!(related.len(), 1);
 }
@@ -3962,13 +3968,12 @@ fn sibling_variant_oracle_leaves_return_value_discrimination_unconfirmed() {
     let (observe, discriminate, related) =
         reveal_evidence(&probe, &[(&test, RelationReason::DirectOwnerCall)]);
 
-    assert_eq!(observe.state, StageState::Yes);
-    assert_eq!(discriminate.state, StageState::Weak);
-    assert!(
-        discriminate
-            .summary
-            .contains("Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"),
-        "sibling oracle must not credit strong discrimination; got: {}",
+    // #18691: the shared enum name is no observation of the changed return.
+    assert_eq!(observe.state, StageState::No);
+    assert_eq!(
+        discriminate.state,
+        StageState::No,
+        "sibling oracle must not credit discrimination; got: {}",
         discriminate.summary
     );
     assert_eq!(related.len(), 1);
@@ -4687,6 +4692,7 @@ fn reveal_with_assigned_field_read(
             assertion_pins_other_function: &|_, _| false,
             assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
+            arm_float_change: None,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
@@ -5196,6 +5202,7 @@ fn foreign_same_name_import_defeats_owner_confirmation() {
             assertion_pins_other_function: &|_, _| false,
             assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
+            arm_float_change: None,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
@@ -5285,6 +5292,7 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             assertion_pins_other_function: &|_, _| false,
             assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
+            arm_float_change: None,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
@@ -5343,6 +5351,7 @@ fn no_import_or_own_crate_import_keeps_owner_confirmation() {
             assertion_pins_other_function: &|_, _| false,
             assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
+            arm_float_change: None,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
@@ -5422,6 +5431,7 @@ fn aliased_foreign_import_does_not_defeat_owner_confirmation() {
             assertion_pins_other_function: &|_, _| false,
             assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
+            arm_float_change: None,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
@@ -5503,6 +5513,7 @@ fn nested_module_foreign_import_defeats_owner_confirmation() {
             assertion_pins_other_function: &|_, _| false,
             assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
+            arm_float_change: None,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
@@ -5764,6 +5775,7 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             assertion_pins_other_function: &|_, _| false,
             assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
+            arm_float_change: None,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
@@ -5827,6 +5839,7 @@ fn cross_package_same_name_defeat_blocks_owner_confirmation() {
             assertion_pins_other_function: &|_, _| false,
             assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
+            arm_float_change: None,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
@@ -6323,6 +6336,7 @@ fn refused_implicit_kind_preserves_independent_token_confirmation() {
                     assertion_pins_other_function: &|_, _| false,
                     assertion_reads_other_receiver_method: &|_, _| false,
                     closed_constant_call: &|_, _, _| false,
+                    arm_float_change: None,
                     owner_parameters: &[],
                     owner_value_helper_ignores_argument: &|_, _| false,
                     asserted_operand_collapses_change: &|_, _| false,
@@ -6421,6 +6435,7 @@ fn sibling_effect_kind_cannot_confirm_beside_owner_caller() {
                 assertion_pins_other_function: &|_, _| false,
                 assertion_reads_other_receiver_method: &|_, _| false,
                 closed_constant_call: &|_, _, _| false,
+                arm_float_change: None,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
                 asserted_operand_collapses_change: &|_, _| false,
@@ -6526,6 +6541,7 @@ fn a_refused_effect_carrier_withholds_only_the_whole_object_observer() {
                 assertion_pins_other_function: &|_, _| false,
                 assertion_reads_other_receiver_method: &|_, _| false,
                 closed_constant_call: &|_, _, _| false,
+                arm_float_change: None,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
                 asserted_operand_collapses_change: &|_, _| false,
@@ -6875,6 +6891,7 @@ fn match_arm_proximity_test_cannot_confirm_beside_reaching_test() {
             assertion_pins_other_function: &|_, _| false,
             assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
+            arm_float_change: None,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
@@ -6999,6 +7016,7 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
                 assertion_pins_other_function: &|_, _| false,
                 assertion_reads_other_receiver_method: &|_, _| false,
                 closed_constant_call: &|_, _, _| false,
+                arm_float_change: None,
                 owner_parameters: &[],
                 owner_value_helper_ignores_argument: &|_, _| false,
                 asserted_operand_collapses_change: &|_, _| false,
@@ -7066,6 +7084,7 @@ fn error_variant_proximity_test_cannot_confirm_beside_reaching_test() {
             assertion_pins_other_function: &|_, _| false,
             assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
+            arm_float_change: None,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
@@ -7890,6 +7909,7 @@ fn error_path_parser_context_cannot_replace_emitted_probe_variant() {
             assertion_pins_other_function: &|_, _| false,
             assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
+            arm_float_change: None,
             owner_parameters: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
@@ -8456,6 +8476,7 @@ fn tax_reveal_with_operand(
             assertion_pins_other_function: &|_, _| false,
             assertion_reads_other_receiver_method: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
+            arm_float_change: None,
             owner_parameters,
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
@@ -9369,6 +9390,68 @@ fn compared_side_wrapping_an_owner_helper_is_owner_dependent() -> Result<(), Str
         ("", "c.items.len()", "1", false),
         ("", "c.items.len()", "vec![21].len()", false),
         ("", "make_bag(20).items.len()", "c.items.len()", true),
+        // #19657: restored credit when the compared side does not follow the
+        // owner-running crate helper.
+        (
+            "    use crate::other::make_bag;\n",
+            "c.items",
+            "make_bag(20).items",
+            false,
+        ),
+        (
+            "    fn make_bag(x: u32) -> Bag { raw_bag(x) }\n",
+            "c.items",
+            "make_bag(20).items",
+            false,
+        ),
+        (
+            "    let make_bag = |x: u32| raw_bag(x);\n",
+            "c.items",
+            "make_bag(20).items",
+            false,
+        ),
+        ("", "c.items", "cond_bag(20).items", false),
+        (
+            "    let mut d = Bag::new();\n    d.add(20);\n    d.items[0] = 20 + 1;\n",
+            "c.items",
+            "d.items",
+            false,
+        ),
+        // #19097 / #19582 refusals must stay.
+        (
+            "    fn make_bag(x: u32) -> Bag { let mut b = Bag::new(); b.add(x); b }\n",
+            "c.items",
+            "make_bag(20).items",
+            true,
+        ),
+        ("", "c.items", "other::make_bag(20).items", true),
+        ("", "c.items", "cond_bag(200).items", true),
+        // #19657 review: shadow/import credit only for sole top-level bindings
+        // in scope before the compared call.
+        (
+            "    { use crate::other::make_bag; let _ = make_bag(1); }\n",
+            "c.items",
+            "make_bag(20).items",
+            true,
+        ),
+        (
+            "    use crate::mk2 as make_bag;\n",
+            "c.items",
+            "make_bag(20).items",
+            true,
+        ),
+        (
+            "    { let make_bag = |x: u32| raw_bag(x); let _ = make_bag(1); }\n",
+            "c.items",
+            "make_bag(20).items",
+            true,
+        ),
+        (
+            "    let mk = |x: u32| raw_bag(x);\n    let mk = |x: u32| make_bag(x);\n",
+            "c.items",
+            "mk(20).items",
+            true,
+        ),
     ] {
         for (first, second) in [(left, other), (other, left)] {
             let assertion = format!("assert_eq!({first}, {second});");
@@ -9413,6 +9496,42 @@ fn compared_side_wrapping_an_owner_helper_is_owner_dependent() -> Result<(), Str
             );
         }
     }
+    let bodies = |name: &str| {
+        TWIN_LIB
+            .iter()
+            .filter(|(known, _)| *known == name)
+            .map(|(_, body)| (*body).to_owned())
+            .collect()
+    };
+    let assertion = "assert_eq!(c.items, make_bag(20).items);";
+    let body = format!(
+        "fn t() {{\nlet mut c = Bag::new();\nc.add(20);\n{assertion}\n    let make_bag = |x: u32| raw_bag(x);\n}}"
+    );
+    let test = TestSummary {
+        start_line: 1,
+        ..test_with_body_assertions(
+            "t",
+            &body,
+            vec![OracleFact {
+                line: 4,
+                ..oracle(assertion, OracleKind::ExactValue, OracleStrength::Strong)
+            }],
+        )
+    };
+    let reads = assertion_field_collection_reads(assertion, "items", true, true);
+    let owner = OwnerCall::from_symbol("src/lib.rs::impl Bag::add").ok_or("owner symbol parses")?;
+    assert!(
+        field_collection_compared_side_owner_dependent(
+            "items",
+            &reads,
+            owner,
+            &test,
+            &test.assertions[0],
+            &|_, _, _| false,
+            &bodies,
+        ),
+        "closure declared after the compared call must not shadow the crate helper"
+    );
     Ok(())
 }
 
@@ -9872,6 +9991,7 @@ fn twin_independent(lines: &str, binding: &str, lib: &[(&str, &str)], fed: &[&st
         fed.iter().map(|name| (*name, None)).collect();
     TwinIndependence {
         test: &test,
+        assertion_text: "assert_eq!(c.items, d.items);",
         owner: "add",
         path: "items",
         read_line: body.lines().count() - 1,
@@ -9887,6 +10007,19 @@ const TWIN_LIB: &[(&str, &str)] = &[
     (
         "make_bag",
         "fn make_bag(x: u32) -> Bag { let mut b = Bag::new(); b.add(x); b }",
+    ),
+    (
+        "other::make_bag",
+        "fn make_bag(x: u32) -> Bag { Bag { items: vec![x] } }",
+    ),
+    (
+        "raw_bag",
+        "fn raw_bag(x: u32) -> Bag { Bag { items: vec![x] } }",
+    ),
+    ("mk2", "fn mk2(x: u32) -> Bag { make_bag(x) }"),
+    (
+        "cond_bag",
+        "fn cond_bag(x: i32) -> Bag { if x > 100 { let mut b = Bag::new(); b.add(x); b } else { raw_bag(x as u32) } }",
     ),
     (
         "with",

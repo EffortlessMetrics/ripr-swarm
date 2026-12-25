@@ -1273,6 +1273,69 @@ fn is_identifier_part(byte: u8) -> bool {
     is_identifier_start(byte) || byte.is_ascii_digit()
 }
 
+/// #17978: the callback body of an inline literal `test.each` / `it.each`
+/// registration, once per row with the row's literals in place of the
+/// callback's parameters. `registration` is the whole registration text,
+/// `root.each(<array of literal arrays>)(<string title>, <callback>)` and
+/// nothing else. The same fail-closed rules as [`table_row_assertions`]
+/// apply (see the module documentation); `None` for every other text,
+/// including a registration with a timeout or any third argument.
+pub(crate) fn each_row_bodies(registration: &str) -> Option<Vec<String>> {
+    if !row_text_is_inert(registration) {
+        return None;
+    }
+    for source_type in [SourceType::ts(), SourceType::tsx()] {
+        let allocator = Allocator::default();
+        let ret = Parser::new(&allocator, registration, source_type).parse();
+        if !ret.errors.is_empty() {
+            continue;
+        }
+        let [Statement::ExpressionStatement(statement)] = ret.program.body.as_slice() else {
+            return None;
+        };
+        let Expression::CallExpression(call) = &statement.expression else {
+            return None;
+        };
+        let Expression::CallExpression(each_call) = &call.callee else {
+            return None;
+        };
+        let Expression::StaticMemberExpression(member) = &each_call.callee else {
+            return None;
+        };
+        if member.property.name != "each" || !matches!(member.object, Expression::Identifier(_)) {
+            return None;
+        }
+        let [oxc_ast::ast::Argument::StringLiteral(_), callback] = call.arguments.as_slice() else {
+            return None;
+        };
+        if matches!(callback, oxc_ast::ast::Argument::FunctionExpression(function) if function.generator)
+        {
+            return None;
+        }
+        let source = SourceText::new(registration);
+        let rows = literal_table_rows(each_call, &source)?;
+        let (params, _, body_span) = plain_callback_parameters(callback)?;
+        if rows.iter().any(|row| row.len() != params.len())
+            || callback_writes_row(callback, |name| params.iter().any(|p| p == name))
+        {
+            return None;
+        }
+        let body = registration.get(body_span)?;
+        if !body.is_ascii()
+            || params
+                .iter()
+                .any(|param| local_identifier_declared_in_test_body(body, param))
+        {
+            return None;
+        }
+        return rows
+            .iter()
+            .map(|row| substitute_row(body, &params, row))
+            .collect();
+    }
+    None
+}
+
 /// Re-parse one row's callback in place so assertion lines stay the
 /// original lines: every byte before the callback becomes a space (newlines
 /// kept) with `(` just before it, then the callback text and `);`.

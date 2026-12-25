@@ -758,10 +758,20 @@ mod tests {
 }
 ";
 
+/// [`MACRO_OWNER`] with an assertion that does not pin the generated
+/// function's return.
+fn weak_macro_owner() -> Result<String, String> {
+    let lib = MACRO_OWNER.replace("assert_eq!(add_five(1), 6);", "assert!(add_five(1) > 0);");
+    if lib == MACRO_OWNER {
+        return Err("premise: the weak control changes the assertion".to_string());
+    }
+    Ok(lib)
+}
+
 #[test]
 fn an_owner_generated_by_an_item_macro_is_a_limit_not_a_gap() -> Result<(), String> {
     withheld(
-        MACRO_OWNER,
+        &weak_macro_owner()?,
         "def_add!(add_five, 5);",
         "def_add!(add_five, 2 + 3);",
         "item macro",
@@ -796,12 +806,213 @@ fn generated_owner_advice(lib: &str, before: &str, after: &str) -> Result<String
         .ok_or_else(|| "premise: a withheld finding carries advice".to_string())
 }
 
-/// #9478: an invocation whose same-file definition fits the bounded
-/// expansion names the generated function in its advice, and stays withheld.
+/// #9478 (RIPR-SPEC-0197 generated owners): a one-line edit of an
+/// invocation whose same-file definition fits the bounded expansion is read
+/// as the edit of the generated function's tail, and the exact assertion on
+/// its return credits it through the owner-return pin.
+#[test]
+fn an_expandable_owner_macro_edit_pinned_exactly_is_credited() -> Result<(), String> {
+    let findings = edited(
+        MACRO_OWNER,
+        "def_add!(add_five, 5);",
+        "def_add!(add_five, 2 + 3);",
+    )?;
+    if findings.is_empty()
+        || findings
+            .iter()
+            .any(|finding| finding.class != ExposureClass::Exposed)
+    {
+        return Err(format!(
+            "expected the invocation edit credited, got {:?}",
+            summary(&findings)
+        ));
+    }
+    Ok(())
+}
+
+/// #19550: a qualified `super::` call of the generated owner credits the edit.
+#[test]
+fn a_generated_owner_called_through_super_is_credited() -> Result<(), String> {
+    let lib = "macro_rules! def_add {
+    ($name:ident, $n:expr) => {
+        pub fn $name(x: u32) -> u32 {
+            x + $n
+        }
+    };
+}
+
+def_add!(add_five, 5);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn five_is_added() {
+        assert_eq!(super::add_five(1), 6);
+    }
+}
+";
+    credited(
+        lib,
+        "def_add!(add_five, 5);",
+        "def_add!(add_five, 2 + 3);",
+        "super:: call",
+    )
+}
+
+/// #19550: when the macro template spells the owner's name, the transcriber
+/// is not a rival definition.
+#[test]
+fn a_generated_owner_whose_template_spells_the_name_is_credited() -> Result<(), String> {
+    let lib = "macro_rules! def_add {
+    ($n:expr) => {
+        pub fn add_five(x: u32) -> u32 {
+            x + $n
+        }
+    };
+}
+
+def_add!(5);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn five_is_added() {
+        assert_eq!(add_five(1), 6);
+    }
+}
+";
+    credited(lib, "def_add!(5);", "def_add!(2 + 3);", "name in template")
+}
+
+/// #19550: bare calls from an `r#` module match the owner's nesting.
+#[test]
+fn a_generated_owner_inside_an_r_module_is_credited() -> Result<(), String> {
+    let lib = "mod r#type {
+    macro_rules! def_add {
+        ($name:ident, $n:expr) => {
+            pub fn $name(x: u32) -> u32 {
+                x + $n
+            }
+        };
+    }
+
+    def_add!(add_five, 5);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::r#type::*;
+
+    #[test]
+    fn five_is_added() {
+        assert_eq!(add_five(1), 6);
+    }
+}
+";
+    credited(
+        lib,
+        "    def_add!(add_five, 5);",
+        "    def_add!(add_five, 2 + 3);",
+        "r# module",
+    )
+}
+
+/// #19550: a rival macro that may bind the owner name still withholds credit.
+#[test]
+fn a_generated_owner_beside_a_rival_macro_stays_withheld() -> Result<(), String> {
+    let lib = MACRO_OWNER.replace(
+        "def_add!(add_five, 5);",
+        "macro_rules! twin { ($n:expr) => { pub fn add_five(x: u32) -> u32 { x } } }\n\
+         twin!(1);\n\
+         def_add!(add_five, 5);",
+    );
+    not_credited(
+        &lib,
+        "def_add!(add_five, 5);",
+        "def_add!(add_five, 2 + 3);",
+        "rival macro",
+    )
+}
+
+/// #19550: skipping the owner's own template and `r#` prefix never lends an
+/// assertion on another generated or same-named function to the changed one.
+/// Each row's test passes with and without the edit.
+#[test]
+fn an_assertion_on_another_function_of_the_generated_name_stays_withheld() -> Result<(), String> {
+    let template = "macro_rules! def_add {
+    ($n:expr) => {
+        pub fn add_five(x: u32) -> u32 {
+            x + $n
+        }
+    };
+}
+";
+    let named = "macro_rules! def_add {
+    ($name:ident, $n:expr) => {
+        pub fn $name(x: u32) -> u32 {
+            x + $n
+        }
+    };
+}
+";
+    let row = |setup: &str, local: &str| {
+        format!(
+            "{setup}
+#[cfg(test)]
+mod tests {{
+    {local}
+
+    #[test]
+    fn five_is_added() {{
+        assert_eq!(add_five(1), 6);
+    }}
+}}
+"
+        )
+    };
+    let rows = [
+        (
+            "the template invoked again in the test module",
+            row(&format!("{template}\ndef_add!(7);\n"), "def_add!(5);"),
+            "def_add!(7);",
+            "def_add!(9);",
+        ),
+        (
+            "the template invoked again in a module the test imports",
+            row(
+                &format!("{template}\ndef_add!(7);\npub mod other {{\n    def_add!(5);\n}}\n"),
+                "use super::other::*;",
+            ),
+            "def_add!(7);",
+            "def_add!(9);",
+        ),
+        (
+            "a hand-written namesake in another raw module",
+            row(
+                &format!(
+                    "pub mod r#type {{\n{named}\ndef_add!(add_five, 7);\n}}\npub mod r#match {{\n    pub fn add_five(x: u32) -> u32 {{ x + 5 }}\n}}\n"
+                ),
+                "use super::r#match::*;",
+            ),
+            "def_add!(add_five, 7);",
+            "def_add!(add_five, 9);",
+        ),
+    ];
+    for (label, lib, line, new_line) in &rows {
+        not_credited(lib, line, new_line, label)?;
+    }
+    Ok(())
+}
+
+/// #9478: without an assertion that pins the generated function's return,
+/// the expanded owner stays withheld and its advice says ripr read it.
 #[test]
 fn an_expandable_item_macro_owner_stays_withheld_and_says_it_was_read() -> Result<(), String> {
     let advice = generated_owner_advice(
-        MACRO_OWNER,
+        &weak_macro_owner()?,
         "def_add!(add_five, 5);",
         "def_add!(add_five, 2 + 3);",
     )?;
@@ -840,6 +1051,49 @@ fn an_item_macro_outside_the_bounded_expansion_keeps_the_unexpanded_advice() -> 
                 "{label}: expected the unexpanded advice, got {advice}"
             ));
         }
+    }
+    Ok(())
+}
+
+/// #9478: shapes where the generated-owner reading must not credit the
+/// invocation edit: the assertion does not pin the generated function's
+/// return, or the asserted call reaches another function.
+#[test]
+fn generated_owner_edits_without_a_discriminating_pin_are_not_credited() -> Result<(), String> {
+    let assertion = "assert_eq!(add_five(1), 6);";
+    let tests_open = "mod tests {\n    use super::*;\n";
+    let invocation = "def_add!(add_five, 5);";
+    let cases = [
+        (
+            "masked by a zero product",
+            MACRO_OWNER.replace(assertion, "assert_eq!(add_five(1) * 0, 0);"),
+        ),
+        (
+            "a test-module fn shadows the owner",
+            MACRO_OWNER.replace(
+                tests_open,
+                "mod tests {\n    use super::*;\n\n    fn add_five(x: u32) -> u32 {\n        x + 5\n    }\n",
+            ),
+        ),
+        (
+            "a test-module invocation generates a twin",
+            MACRO_OWNER.replace(
+                tests_open,
+                "mod tests {\n    use super::*;\n\n    def_add!(add_five, 5);\n",
+            ),
+        ),
+        (
+            "the test pins another generated owner",
+            MACRO_OWNER
+                .replace(invocation, "def_add!(add_five, 5);\ndef_add!(add_six, 6);")
+                .replace(assertion, "let _ = add_five(1);\n        assert_eq!(add_six(1), 7);"),
+        ),
+    ];
+    for (label, lib) in cases {
+        if lib == MACRO_OWNER {
+            return Err(format!("premise: the {label} control changes the source"));
+        }
+        not_credited(&lib, invocation, "def_add!(add_five, 2 + 3);", label)?;
     }
     Ok(())
 }

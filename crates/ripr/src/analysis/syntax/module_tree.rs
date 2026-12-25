@@ -107,6 +107,12 @@ pub(crate) enum RustModuleTreeEdge {
     /// Top-level `#[path = "..."] mod name;`, relative to the declaring
     /// file's directory.
     Path(PathBuf),
+    /// Item-level `#[path = "..."] mod name;` inside one or more inline
+    /// modules. rustc resolves the literal below the directory those
+    /// modules own: the declaring file's module directory, then each inline
+    /// module name (#19984). Unlike `BlockPath`, the loaded file's tests
+    /// are ordinary module tests libtest runs.
+    InlinePath { inline: Vec<String>, path: PathBuf },
     /// `#[path = "..."] mod name;` outside the item tree (function body,
     /// `const` block, …). The file compiles but libtest never runs tests in
     /// the loaded module. `inline` names the inline modules that enclose the
@@ -182,6 +188,41 @@ pub(crate) fn rust_module_tree_scan(text: &str) -> RustModuleTreeScan {
     let scan = scan_module_tree(text);
     scan_memo_insert(text, &scan);
     scan
+}
+
+/// The module-tree edges of `text`, for a caller that reads only the edges
+/// and not whether the scan is complete.
+///
+/// Every edge comes from a `mod` item or an `include!` call written in the
+/// file, so a text that spells neither the word `mod` nor `include` has no
+/// edge and is answered without a parse (about half the files of a large
+/// workspace, #13738). Any other text is scanned as
+/// [`rust_module_tree_scan`] scans it.
+pub(crate) fn rust_module_tree_edges(text: &str) -> Vec<RustModuleTreeEdge> {
+    if !may_spell_module_tree_edge(text) {
+        return Vec::new();
+    }
+    rust_module_tree_scan(text).edges
+}
+
+/// Whether `text` spells `include` anywhere, or `mod` with no ASCII
+/// identifier byte on either side. The `mod` keyword and an `include!`
+/// callee are tokens the lexer cannot produce from any other spelling, so
+/// this over-approximates the files [`scan_module_tree`] finds an edge in:
+/// a comment, a string or a longer path segment that spells the word only
+/// costs the parse it had before. A non-ASCII neighbour counts as a
+/// boundary, which again only costs a parse.
+fn may_spell_module_tree_edge(text: &str) -> bool {
+    if text.contains("include") {
+        return true;
+    }
+    let bytes = text.as_bytes();
+    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    text.match_indices("mod").any(|(at, _)| {
+        let before = at.checked_sub(1).and_then(|index| bytes.get(index));
+        let after = bytes.get(at + 3);
+        !before.is_some_and(|byte| is_ident(*byte)) && !after.is_some_and(|byte| is_ident(*byte))
+    })
 }
 
 fn scan_memo_lookup(text: &str) -> Option<RustModuleTreeScan> {
@@ -283,9 +324,21 @@ fn scan_module_tree(text: &str) -> RustModuleTreeScan {
                 scan.edges
                     .push(RustModuleTreeEdge::Path(PathBuf::from(path)));
             }
-            ModulePathTarget::Literal(_) => {
-                scan.complete = false;
-                scan.items_complete = false;
+            ModulePathTarget::Literal(path) => {
+                // An item-level `#[path]` inside inline modules names a
+                // file below the directory those modules own (#19984). A
+                // backslash separates components only on Windows, so which
+                // file it names depends on the build host: the scan can no
+                // longer prove a file unreached then, as above.
+                if path.contains('\\') {
+                    scan.complete = false;
+                    scan.items_complete = false;
+                } else {
+                    scan.edges.push(RustModuleTreeEdge::InlinePath {
+                        inline,
+                        path: PathBuf::from(path),
+                    });
+                }
             }
             ModulePathTarget::Unknown => {
                 scan.complete = false;

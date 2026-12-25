@@ -12,7 +12,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: preview-language evidence is advisory; the repair packet is complete: in `tests/profile.test.ts`, add a focused assertion for the missing check `adult == age >= 18`, shaped like `expect(buildProfile("bo", 18)).toBe(expected)`; run `npx --no-install ava tests/profile.test.ts`, then rerun `ripr check`
+  Safe next action: preview-language evidence is advisory; the repair packet is complete: in `tests/profile.test.ts`, add a focused assertion for the missing check `adult == age >= 18`, shaped like `t.is(buildProfile("bo", 18), expected)`; run `npx --no-install ava tests/profile.test.ts`, then rerun `ripr check`
   File: src/profile.ts:4
   Language: typescript
   Language status: preview

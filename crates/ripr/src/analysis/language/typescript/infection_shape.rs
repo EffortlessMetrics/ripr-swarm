@@ -21,7 +21,7 @@ pub(crate) struct UnmodeledInfection {
     pub(crate) shape: &'static str,
     /// Why infection is not established for this shape.
     pub(crate) reason: &'static str,
-    /// The edit is behavior-neutral by construction (a comment, `+ 0`), so
+    /// The edit is behavior-neutral by construction (a comment), so
     /// even an `exposed` ladder verdict is not an infection claim.
     pub(crate) behavior_neutral: bool,
 }
@@ -73,7 +73,7 @@ pub(crate) fn ts_unmodeled_infection(
             behavior_neutral: true,
         });
     }
-    if is_arithmetic_noop(&old_code, &new_code) {
+    if edits_identity_operand(&old_code, &new_code) {
         return Some(UnmodeledInfection {
             shape: "arithmetic_noop",
             reason: "the edit adds or drops an identity operand (`+ 0`, `- 0`, `* 1`, `/ 1`), which the adapter does not fold; whether any input changes the value is not established (a string `+ 0` or a BigInt operand still changes behavior)",
@@ -405,7 +405,17 @@ fn read_numeric_literal(chars: &[char], start: usize) -> Option<(String, String,
     (value.is_finite() && value >= 0.0).then_some((raw, value.to_string(), i))
 }
 
-fn is_arithmetic_noop(old: &str, new: &str) -> bool {
+/// A dropped trailing `+ 0` or `- 0`. RIPR-SPEC-0248 leaves a literal term
+/// outside the dropped-term rule, so its credit stands.
+pub(super) fn drops_zero_term(old: &str, new: &str) -> bool {
+    [" + 0", " - 0"]
+        .iter()
+        .any(|suffix| old.strip_suffix(suffix) == Some(new))
+}
+
+/// A candidate identity operand. Coercion, precedence, and signed zero
+/// mean the spelling alone cannot establish that the result is unchanged.
+pub(super) fn edits_identity_operand(old: &str, new: &str) -> bool {
     const IDENTITY: [&str; 4] = [" + 0", " - 0", " * 1", " / 1"];
     IDENTITY.iter().any(|suffix| {
         (new.strip_suffix(suffix) == Some(old) || old.strip_suffix(suffix) == Some(new))

@@ -62,6 +62,10 @@ fn evidence_summary(missing: usize) -> TestEvidenceSummary {
             oracle_kind: OracleKind::ExactValue.as_str().into(),
             oracle_strength: "strong".into(),
             relation_reason: "direct_owner_call".into(),
+            relation_confidence: String::new(),
+            assertion_shape: String::new(),
+            exact_assertion_text: None,
+            test_target_identity: None,
             has_test_target: true,
         }],
         &(0..missing)
@@ -82,7 +86,7 @@ fn authoritative_production_with_status(
         bindings: bindings(),
         disposition: ProductionRiprAnalysisDisposition::Authoritative {
             native_status,
-            evidence: evidence_summary(missing),
+            evidence: Box::new(evidence_summary(missing)),
             analyzed_subject_count: 1,
             truncated: false,
         },

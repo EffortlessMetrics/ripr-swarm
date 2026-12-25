@@ -280,7 +280,7 @@ pub(crate) fn ts_changed_return_observer_index(
 /// changed line, so no earlier statement can throw, rebind a parameter or
 /// change what the return reads. A `{` in the signature (a default `{}` or an
 /// object type) leaves code after the first brace and refuses.
-fn changed_return_is_first_statement(
+pub(super) fn changed_return_is_first_statement(
     line: usize,
     owner: &TypeScriptOwner,
     workspace_root: Option<&Path>,
@@ -516,6 +516,7 @@ pub(super) fn inline_array_return_witnessed(
                 defaults: &defaults,
                 options: &[],
                 arguments: &arguments,
+                test_file: &test.file,
             };
             arguments.len() == owner.params.len()
                 && arguments.iter().all(|arg| is_scalar_literal(arg.trim()))

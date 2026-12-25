@@ -304,12 +304,7 @@ fn boolean_return_twin_keeps_unobserved_wrapper_results_unconfirmed() -> Result<
             "    let _ = is_bulk(qty);\n    if qty >= 10 { 5 } else { 0 }",
             BOUNDARY_TESTS,
         ),
-        // #10284: a wrapper-local binding shadows the helper, and a macro
-        // statement may return before the forwarded call.
-        (
-            "    let is_bulk = |_q: u32| true;\n    if is_bulk(qty) { 5 } else { 0 }",
-            BOUNDARY_TESTS,
-        ),
+        // #10284: macro may return before the forwarded call.
         (
             "    early!(qty);\n    if is_bulk(qty) { 5 } else { 0 }",
             BOUNDARY_TESTS,
@@ -332,6 +327,29 @@ fn boolean_return_twin_keeps_unobserved_wrapper_results_unconfirmed() -> Result<
         );
         assert_ne!(finding["ripr"]["discriminate"]["state"], "yes", "{finding}");
     }
+    // #19913 / #10284: a wrapper-local `let` shadows the helper name, so helper-chain
+    // credit to `is_bulk` is withdrawn; same-file proximity remains for the entry call.
+    let shadowed_let_wrapper =
+        "    let is_bulk = |_q: u32| true;\n    if is_bulk(qty) { 5 } else { 0 }";
+    let finding = family_finding(
+        &bulk_source(shadowed_let_wrapper, BOUNDARY_TESTS),
+        BULK_DIFF,
+        "return_value",
+    )?;
+    assert_eq!(
+        relation_of(&finding, "ten_items_earn_the_bulk_discount"),
+        Some("same_test_file"),
+        "{finding}"
+    );
+    assert_ne!(finding["classification"], "exposed", "{finding}");
+    assert_ne!(finding["ripr"]["discriminate"]["state"], "yes", "{finding}");
+    assert_eq!(finding["ripr"]["reach"]["state"], "weak", "{finding}");
+    assert!(
+        finding["stop_reasons"]
+            .as_array()
+            .is_some_and(|reasons| reasons.iter().any(|r| r == "transitive_reach_unresolved")),
+        "{finding}"
+    );
     Ok(())
 }
 

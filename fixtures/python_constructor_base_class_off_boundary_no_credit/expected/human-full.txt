@@ -55,7 +55,8 @@ Repair placement
   suggested file: tests/test_config.py
   suggested test: test_kept
   pytest node: tests/test_config.py::test_kept
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_constructor_base_class_off_boundary_no_credit/input && python -m pytest tests/test_config.py::test_kept) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_constructor_base_class_off_boundary_no_credit/input && python -m pytest tests/test_config.py::test_kept)
+  verify confidence: high
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_constructor_base_class_off_boundary_no_credit/input --diff <cwd>/fixtures/python_constructor_base_class_off_boundary_no_credit/diff.patch --mode fast probe:src_config.py:python_preview:b80471fc

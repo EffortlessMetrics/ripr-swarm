@@ -11,6 +11,10 @@
 //! element. And an owner that shares its name with a property it reads
 //! (`price(item)` returning `item.price`) is still read: a property key and
 //! a member read off the owner's own parameter are not uses of the owner.
+//!
+//! The call reader also takes the literals the extractor already resolved:
+//! each row of an inline literal `it.each` table, and the arguments of a
+//! same-file assertion helper the extractor inlined (#9636).
 
 #![cfg(feature = "lang-typescript")]
 
@@ -70,6 +74,14 @@ fn class(before: &str, after: &str, body: &str) -> Result<String, String> {
 
 /// [`class`] for an owner exported as `owner`.
 fn class_of(owner: &str, before: &str, after: &str, body: &str) -> Result<String, String> {
+    let test = format!(
+        "import {{ it, expect }} from \"vitest\";\nimport {{ {owner} }} from \"../src/m\";\n\nit(\"t\", () => {{\n{body}\n}});\n"
+    );
+    class_with_test(before, after, &test)
+}
+
+/// The class of the one changed line with `test` as the whole test file.
+fn class_with_test(before: &str, after: &str, test: &str) -> Result<String, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let parent = std::env::temp_dir();
     fs::create_dir_all(&parent).map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
@@ -89,13 +101,7 @@ fn class_of(owner: &str, before: &str, after: &str, body: &str) -> Result<String
         r#"{"name":"probe","type":"module","devDependencies":{"vitest":"^3.2.4"}}"#,
     )?;
     write_file(root, "src/m.ts", after)?;
-    write_file(
-        root,
-        "test/m.test.ts",
-        &format!(
-            "import {{ it, expect }} from \"vitest\";\nimport {{ {owner} }} from \"../src/m\";\n\nit(\"t\", () => {{\n{body}\n}});\n"
-        ),
-    )?;
+    write_file(root, "test/m.test.ts", test)?;
     write_file(root, "change.diff", &diff)?;
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
         .current_dir(root)
@@ -137,6 +143,7 @@ fn class_of(owner: &str, before: &str, after: &str, body: &str) -> Result<String
 const TEXT_EMPTY: &str = "export function f(s: string): number {\n  if (s.length === 0) {\n    return 0;\n  }\n  return s.length;\n}\n";
 const TEXT_LONG: &str = "export function f(s: string): number {\n  if (s.length > 2) {\n    return 9;\n  }\n  return s.length;\n}\n";
 const LIST_EMPTY: &str = "export function f(xs: number[]): number {\n  if (xs.length === 0) {\n    return -1;\n  }\n  return xs[0];\n}\n";
+const LIST_SHORT: &str = "export function f(xs: unknown[]): number {\n  if (xs.length < 3) {\n    return -1;\n  }\n  return xs.length;\n}\n";
 const NULL_GUARD: &str = "export function f(u: { name: string } | null): string {\n  if (u === null) {\n    return \"anon\";\n  }\n  return u.name;\n}\n";
 const FALSY_GUARD: &str = "export function f(u?: { name: string }): string {\n  if (!u) {\n    return \"anon\";\n  }\n  return u.name;\n}\n";
 const LOOSE_GUARD: &str = "export function f(u: { name: string } | null): string {\n  if (u == undefined) {\n    return \"anon\";\n  }\n  return u.name;\n}\n";
@@ -163,6 +170,7 @@ fn a_literal_argument_that_leaves_the_guard_unmet_is_not_credited() -> Result<()
         falsy_guard,
         loose_guard,
     ] = cases();
+    let list_short = (LIST_SHORT, LIST_SHORT.replace("return -1;", "return -2;"));
     for (name, (before, after), body) in [
         (
             "text length, non-empty text",
@@ -178,6 +186,12 @@ fn a_literal_argument_that_leaves_the_guard_unmet_is_not_credited() -> Result<()
             "array length, non-empty array",
             &list_empty,
             "  expect(f([4, 5])).toBe(4);",
+        ),
+        // #18637: three elements, one of them holding a comma of its own.
+        (
+            "array length, a generic element among three",
+            &list_short,
+            "  expect(f([new Map<string, number>(), 1, 2])).toBe(3);",
         ),
         (
             "strict null comparison, object argument",
@@ -218,6 +232,7 @@ fn a_call_that_enters_the_guard_keeps_credit() -> Result<(), String> {
     let popped = (popped, popped.replace("return -1;", "return -2;"));
     let rebound = "export function f(u: { name: string } | null): string {\n  u = null;\n  if (u === null) {\n    return \"anon\";\n  }\n  return \"x\";\n}\n";
     let rebound = (rebound, rebound.replace("anon", "nobody"));
+    let list_short = (LIST_SHORT, LIST_SHORT.replace("return -1;", "return -2;"));
     let callback = "export function f(cb: (() => number) | null): number {\n  if (cb) {\n    return cb() + 1;\n  }\n  return 0;\n}\n";
     let callback = (callback, callback.replace("+ 1", "+ 2"));
     for (name, (before, after), body) in [
@@ -260,6 +275,17 @@ fn a_call_that_enters_the_guard_keeps_credit() -> Result<(), String> {
             "an array the body shrinks before the guard",
             &popped,
             "  expect(f([4])).toBe(-1);",
+        ),
+        // #18637: two elements, though a comma count gives three.
+        (
+            "an array with a generic element enters the guard",
+            &list_short,
+            "  expect(f([new Map<string, number>(), 1])).toBe(-1);",
+        ),
+        (
+            "an array with a regex element enters the guard",
+            &list_short,
+            "  expect(f([/,/, 1])).toBe(-1);",
         ),
         (
             "null enters the guard",
@@ -383,6 +409,55 @@ fn a_for_of_body_some_call_may_run_keeps_credit() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn an_empty_array_held_in_a_const_never_runs_a_for_of_body() -> Result<(), String> {
+    // #20152 case 2.
+    let (before, after) = loop_edit(LOOP);
+    let verdict = class(
+        before,
+        &after,
+        "  const empty: number[] = [];\n  expect(f(empty)).toBe(0);",
+    )?;
+    assert_eq!(verdict, "reachable_unrevealed");
+    for (name, body) in [
+        (
+            "a filled array held in a const runs the body",
+            "  const xs: number[] = [1];\n  expect(f(xs)).toBe(3);",
+        ),
+        (
+            "a const mentioned again could have been mutated",
+            "  const e: number[] = [];\n  e.push(1);\n  expect(f(e)).toBe(0);",
+        ),
+        (
+            "a let binding is not read",
+            "  let e: number[] = [];\n  expect(f(e)).toBe(0);",
+        ),
+        (
+            "a non-literal initializer is not read",
+            "  const e: number[] = load();\n  expect(f(e)).toBe(0);",
+        ),
+    ] {
+        assert_eq!(class(before, &after, body)?, "exposed", "{name}");
+    }
+    Ok(())
+}
+
+const BRACELESS_IF_LOOP: &str = "export function f(xs: number[]): number {\n  let t = 0;\n  if (xs) for (const x of xs) {\n    t += x * 2;\n  }\n  return t;\n}\n";
+
+#[test]
+fn a_loop_under_a_braceless_if_needs_both_conditions() -> Result<(), String> {
+    // #20152 case 3.
+    let (before, after) = loop_edit(BRACELESS_IF_LOOP);
+    let verdict = class(before, &after, "  expect(f([])).toBe(0);")?;
+    assert_eq!(verdict, "reachable_unrevealed");
+    assert_eq!(
+        class(before, &after, "  expect(f([1])).toBe(3);")?,
+        "exposed",
+        "a filled array enters the if and runs the body"
+    );
+    Ok(())
+}
+
 const PRICE: &str = "export function price(item: { price: number } | null): number {\n  if (item === null) {\n    return 0;\n  }\n  return item.price;\n}\n";
 
 fn price_edit(before: &str) -> (&str, String) {
@@ -448,6 +523,141 @@ fn another_use_of_a_property_named_owner_keeps_credit() -> Result<(), String> {
             "exposed",
             "{name}"
         );
+    }
+    Ok(())
+}
+
+const TIER: &str = "export function f(p: number, vip: boolean): string {\n  if (vip) {\n    return \"vip\";\n  }\n  return \"base\" + p;\n}\n";
+
+fn tier_class(test_body: &str) -> Result<String, String> {
+    let after = TIER.replace("\"vip\"", "\"VIP\"");
+    let test = format!(
+        "import {{ it, expect, beforeEach }} from \"vitest\";\nimport {{ f }} from \"../src/m\";\n\n{test_body}\n"
+    );
+    class_with_test(TIER, &after, &test)
+}
+
+fn each(rows: &str, body: &str) -> String {
+    format!("it.each([\n{rows}\n])(\"%i\", (p, vip, want) => {{\n{body}\n}});")
+}
+
+const ROW_BODY: &str = "  expect(f(p, vip)).toBe(want);";
+
+#[test]
+fn table_rows_that_all_leave_the_guard_unmet_are_not_credited() -> Result<(), String> {
+    let class = tier_class(&each(
+        "  [5, false, \"base5\"],\n  [6, false, \"base6\"],",
+        ROW_BODY,
+    ))?;
+    assert_ne!(class, "exposed", "no row passes vip");
+    assert_eq!(class, "reachable_unrevealed");
+    Ok(())
+}
+
+#[test]
+fn a_table_some_row_or_call_may_enter_keeps_credit() -> Result<(), String> {
+    let quiet = "  [5, false, \"base5\"],\n  [6, false, \"base6\"],";
+    for (name, test) in [
+        (
+            "one row passes vip",
+            each("  [5, false, \"base5\"],\n  [6, true, \"vip\"],", ROW_BODY),
+        ),
+        (
+            "the callback also calls the owner directly",
+            each(
+                quiet,
+                "  expect(f(p, vip)).toBe(want);\n  expect(f(1, true)).toBe(\"vip\");",
+            ),
+        ),
+        (
+            "the callback rewrites a row parameter",
+            each(
+                "  [5, false, \"vip\"],\n  [6, false, \"vip\"],",
+                "  vip = true;\n  expect(f(p, vip)).toBe(want);",
+            ),
+        ),
+        (
+            "the argument is computed from the row",
+            each(
+                "  [5, false, \"vip\"],\n  [6, false, \"vip\"],",
+                "  expect(f(p, !vip)).toBe(want);",
+            ),
+        ),
+        (
+            "the table is a variable",
+            format!(
+                "const rows: [number, boolean, string][] = [[5, true, \"vip\"]];\nit.each(rows)(\"%i\", (p, vip, want) => {{\n{ROW_BODY}\n}});"
+            ),
+        ),
+        (
+            "a hook calls the owner",
+            format!(
+                "beforeEach(() => {{\n  f(1, true);\n}});\n{}",
+                each(quiet, ROW_BODY)
+            ),
+        ),
+        (
+            "a registration with a third argument is not read",
+            each(quiet, ROW_BODY).replace("\n});", "\n}, 500);"),
+        ),
+    ] {
+        assert_eq!(tier_class(&test)?, "exposed", "{name}");
+    }
+    Ok(())
+}
+
+const HELPER: &str =
+    "function check(p: number, vip: boolean, want: string) {\n  expect(f(p, vip)).toBe(want);\n}\n";
+
+#[test]
+fn an_inlined_helper_call_that_leaves_the_guard_unmet_is_not_credited() -> Result<(), String> {
+    let class = tier_class(&format!(
+        "{HELPER}it(\"t\", () => {{\n  check(5, false, \"base5\");\n}});"
+    ))?;
+    assert_ne!(class, "exposed", "the helper call does not pass vip");
+    assert_eq!(class, "reachable_unrevealed");
+    Ok(())
+}
+
+#[test]
+fn a_helper_some_call_may_enter_through_keeps_credit() -> Result<(), String> {
+    for (name, test) in [
+        (
+            "the helper call passes vip",
+            format!("{HELPER}it(\"t\", () => {{\n  check(5, true, \"vip\");\n}});"),
+        ),
+        (
+            "a second helper call passes vip",
+            format!(
+                "{HELPER}it(\"t\", () => {{\n  check(5, false, \"base5\");\n  check(6, true, \"vip\");\n}});"
+            ),
+        ),
+        (
+            "another test calls the helper with vip",
+            format!(
+                "{HELPER}it(\"t\", () => {{\n  check(5, false, \"base5\");\n}});\nit(\"u\", () => {{\n  check(7, true, \"vip\");\n}});"
+            ),
+        ),
+        (
+            "another test calls the helper with an argument the reader cannot evaluate",
+            format!(
+                "{HELPER}it(\"t\", () => {{\n  check(5, false, \"base5\");\n}});\nit(\"u\", () => {{\n  const v = true;\n  check(7, v, \"vip\");\n}});"
+            ),
+        ),
+        (
+            "a hook calls the helper",
+            format!(
+                "{HELPER}beforeEach(() => {{\n  check(1, true, \"vip\");\n}});\nit(\"t\", () => {{\n  check(5, false, \"base5\");\n}});"
+            ),
+        ),
+        (
+            "a value helper enters the guard",
+            format!(
+                "function vipTier() {{\n  return f(1, true);\n}}\n{HELPER}it(\"t\", () => {{\n  check(5, false, \"base5\");\n  expect(vipTier()).toBe(\"vip\");\n}});"
+            ),
+        ),
+    ] {
+        assert_eq!(tier_class(&test)?, "exposed", "{name}");
     }
     Ok(())
 }

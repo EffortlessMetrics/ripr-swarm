@@ -183,11 +183,15 @@ pub(crate) fn ts_workspace_file_limit() -> usize {
 /// the candidate-source cap or the total-entry backstop tripped (making
 /// `files` a partial set), and how many symlink/junction entries were seen
 /// but deliberately not followed (#4104-D: the count feeds a disclosure so
-/// link-hidden tests are not silently invisible).
+/// link-hidden tests are not silently invisible). `unlisted_entries` counts
+/// directories the walk could not list and entries it could not read or
+/// type (#18940): the walk passes over them, so a claim that no source
+/// holds something must stay off when any exist.
 pub(crate) struct WorkspaceScan {
     pub(crate) files: Vec<PathBuf>,
     pub(crate) truncated: bool,
     pub(crate) skipped_links: usize,
+    pub(crate) unlisted_entries: usize,
 }
 
 /// The workspace scan with the `[languages.typescript] handwritten_files`
@@ -202,6 +206,68 @@ pub(crate) fn collect_workspace_typescript_files_with_handwritten(
     let max_entries = ts_workspace_file_limit_from_env(std::env::var(TS_MAX_WORKSPACE_FILES_ENV))
         .unwrap_or(DEFAULT_TS_MAX_WORKSPACE_FILES);
     visit_workspace_with_handwritten(root, max_entries, handwritten, excluded_file_patterns)
+}
+
+/// `true` when `path` is a component file whose `<script>` block can call a
+/// TypeScript function (`.vue`, `.svelte`, `.astro`); the workspace scan never
+/// reads these.
+fn is_component_source_path(path: &str) -> bool {
+    let lowered = path.to_ascii_lowercase();
+    [".vue", ".svelte", ".astro"]
+        .iter()
+        .any(|extension| lowered.ends_with(extension))
+}
+
+/// `true` when the workspace holds a component file (see
+/// [`is_component_source_path`]) the TS/JS scan cannot read, or when this
+/// bounded walk cannot tell: a directory it cannot list, or more entries than
+/// the same total-entry backstop the source walk uses. It prunes the same
+/// directory names, never follows links, and reads no file.
+pub(crate) fn workspace_may_hold_component_sources(root: &Path) -> bool {
+    let max_entries = ts_workspace_file_limit_from_env(std::env::var(TS_MAX_WORKSPACE_FILES_ENV))
+        .unwrap_or(DEFAULT_TS_MAX_WORKSPACE_FILES);
+    let max_total_entries = ts_workspace_entry_backstop(max_entries);
+    let mut total_entries = 0usize;
+    let mut stack: Vec<PathBuf> = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return true;
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return true;
+            };
+            total_entries += 1;
+            if total_entries > max_total_entries {
+                return true;
+            }
+            let path = entry.path();
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default();
+            if is_typescript_dir_pruned_from_discovery(name) {
+                continue;
+            }
+            let Ok(file_type) = entry.file_type() else {
+                return true;
+            };
+            if file_type.is_symlink() {
+                // A linked directory is not followed; a linked component
+                // file still counts.
+                if is_component_source_path(name) {
+                    return true;
+                }
+                continue;
+            }
+            if file_type.is_dir() {
+                stack.push(path);
+            } else if is_component_source_path(name) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Whether `path` is a TS/JS source the walker admits: a routed extension,
@@ -256,6 +322,7 @@ pub(crate) fn visit_workspace_with_changed_paths(
     let mut total_entries = 0usize;
     let mut truncated = false;
     let mut skipped_links = 0usize;
+    let mut unlisted_entries = 0usize;
     let mut alias_links: Vec<PathBuf> = Vec::new();
     let mut preferred = std::collections::BinaryHeap::from([(true, root.to_path_buf())]);
     let mut ordinary = Vec::new();
@@ -276,6 +343,7 @@ pub(crate) fn visit_workspace_with_changed_paths(
                 .strip_prefix(root)
                 .is_ok_and(|p| changed_parents.contains(p));
         let Ok(entries) = std::fs::read_dir(&dir) else {
+            unlisted_entries += 1;
             continue;
         };
         // Files within a directory retain their sorted-name order.
@@ -284,7 +352,13 @@ pub(crate) fn visit_workspace_with_changed_paths(
         // cannot exhaust memory before the backstop reports truncation.
         let remaining = max_total_entries.saturating_sub(total_entries);
         let mut dir_entries: Vec<_> = entries
-            .flatten()
+            .filter_map(|entry| match entry {
+                Ok(entry) => Some(entry),
+                Err(_) => {
+                    unlisted_entries += 1;
+                    None
+                }
+            })
             .take(remaining.saturating_add(1))
             .collect();
         dir_entries.sort_by_key(|entry| entry.file_name());
@@ -312,7 +386,10 @@ pub(crate) fn visit_workspace_with_changed_paths(
             }
             let file_type = match entry.file_type() {
                 Ok(file_type) => file_type,
-                Err(_) => continue,
+                Err(_) => {
+                    unlisted_entries += 1;
+                    continue;
+                }
             };
             if file_type.is_symlink() {
                 // Symlinks and NTFS junctions are NOT followed (fail-closed:
@@ -413,6 +490,7 @@ pub(crate) fn visit_workspace_with_changed_paths(
         files: out,
         truncated,
         skipped_links,
+        unlisted_entries,
     }
 }
 

@@ -9,6 +9,7 @@
 //! Mixed reach, index, and diff-pipeline helpers stay in `rust/mod.rs` until
 //! later RA slices.
 
+use crate::analysis::diff::ChangedFile;
 use crate::analysis::facts::RustIndex;
 use crate::analysis::probes::{
     BindingValueResolution, ChangedBindingPredicateUse, ChangedBindingReturnFlow, ReturnFlowKind,
@@ -281,6 +282,114 @@ pub(super) fn apply_rust_field_match_selector_limit(
     ]);
     finding.recommended_next_step = Some(format!(
         "Inspect `{selector}` at the existing owner call and whether a related assertion observes that call's returned value; add or strengthen a test only if that inspection identifies a missing observation."
+    ));
+}
+
+/// #15320: a changed `match` arm whose input is computed inside the owner
+/// (from a parameter, `self` or a local) and whose value reaches the owner's
+/// returned result cannot be matched statically against a test's input. When a
+/// related test already pins the owner exactly, another assertion would not
+/// change the static result: name the arm-selection limit so no check surface
+/// sends a repair loop after it. The gate lives in
+/// `classify::computed_arm_input`; an arm whose value goes anywhere else keeps
+/// its ordinary gap. The class and every proof leg stay as they are; the
+/// repair-packet validator withholds the canonical gap for a typed limitation.
+pub(super) fn apply_rust_computed_arm_input_limit(
+    finding: &mut Finding,
+    probe: &Probe,
+    index: &RustIndex,
+    changed: Option<&ChangedFile>,
+) {
+    use crate::domain::{SourceCurrentness, StageState};
+    if finding.class != ExposureClass::WeaklyExposed
+        || finding.static_limit_kind.is_some()
+        || finding.source_currentness != SourceCurrentness::CandidateCurrent
+        || finding.ripr.reach.state != StageState::Yes
+        || finding.ripr.reveal.discriminate.state != StageState::Weak
+        // A supported sibling input already establishes a real missing arm.
+        || crate::domain::input_boundary_fact(
+            &finding.activation.missing_discriminators,
+            &probe.family,
+        )
+        .is_some()
+        || finding.exact_owner_pin().is_none()
+    {
+        return;
+    }
+    let mut owners = index
+        .functions()
+        .iter()
+        .filter(|owner| probe.owner.as_ref() == Some(&owner.id));
+    let Some(owner) = owners.next() else {
+        return;
+    };
+    if owners.next().is_some() {
+        return;
+    }
+    // The pin every surface cites must compare the owner call's own result: a
+    // strong assertion on state (`assert_eq!(limiter.budget, 10)`) beside a
+    // direct call, or on a value derived from the call (`owner(..).len()`),
+    // is not an exact assertion on what the arm returns.
+    if !finding
+        .exact_owner_pin()
+        .and_then(|pin| pin.oracle.as_deref())
+        .is_some_and(|oracle| {
+            crate::analysis::classify::oracle_pins_owner_result(oracle, &owner.name)
+        })
+    {
+        return;
+    }
+    // The arm's pattern must still take the inputs the exact pin discriminates:
+    // a narrowed or widened pattern, or an ambiguous removed arm, is an
+    // ordinary gap. The removed arm lines come from the diff, `probe.before`
+    // is the paired old arm.
+    let owner_end = owner.start_line + owner.body.lines().count();
+    let removed_arm_lines = changed.map(|changed| {
+        changed
+            .removed_lines
+            .iter()
+            .filter(|line| {
+                (owner.start_line..=owner_end).contains(&line.new_side_line)
+                    && line.text.contains("=>")
+            })
+            .count()
+    });
+    if !crate::analysis::classify::arm_pattern_unchanged(probe, removed_arm_lines) {
+        return;
+    }
+    let Some(computed) = crate::analysis::classify::computed_arm_input(probe, owner) else {
+        return;
+    };
+    // A diff line at or before the `match` head (the scrutinee itself, or a
+    // binding that feeds it) changes what selects every arm, so this is not
+    // the "only the arm changed" case the limit names: an ordinary gap.
+    // Without the diff the arm-pattern gate above has already returned.
+    if changed.is_some_and(|changed| {
+        changed
+            .added_lines
+            .iter()
+            .chain(&changed.removed_lines)
+            .any(|line| (owner.start_line..=computed.head_end_line).contains(&line.new_side_line))
+    }) {
+        return;
+    }
+    let scrutinee = computed.scrutinee;
+    let scrutinee = scrutinee.split_whitespace().collect::<Vec<_>>().join(" ");
+    let scrutinee = if scrutinee.chars().count() > 60 {
+        format!("{}...", scrutinee.chars().take(57).collect::<String>())
+    } else {
+        scrutinee
+    };
+    finding.static_limit_kind = Some(StaticLimitKind::RustComputedArmInput);
+    finding.evidence.extend([
+        format!("limitation_last_established_edge: a related test calls `{}` directly with an exact assertion on its result", owner.name),
+        format!("limitation_first_unresolved_edge: which arm the test inputs select, because the match input `{scrutinee}` is computed inside the owner"),
+        "limitation_analyzer_route: analysis/rust-computed-arm-input".to_string(),
+        "limitation_non_claim: named analyzer limitation only; no coverage, test adequacy, gap absence, or arm-selection proof".to_string(),
+    ]);
+    finding.recommended_next_step = Some(format!(
+        "`{}` already has an exact assertion, but the changed arm's input (`{scrutinee}`) is computed inside the function, so ripr cannot tell statically which arm a test selects. Make sure one exact assertion uses inputs that take this arm (add one if none does) and check that it fails on the base revision; further tests will not change this static result.",
+        owner.name
     ));
 }
 

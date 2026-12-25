@@ -181,15 +181,11 @@ fn direct_argument(
             return None;
         }
         let raw = source.get(arg.span().start as usize..arg.span().end as usize)?;
-        let value = boundary_input::integer_literal(raw.strip_prefix('-').unwrap_or(raw))?;
+        let value = boundary_input::integer_literal(raw)?;
         if !boundary_input::is_safe_number_integer(value) {
             return None;
         }
-        Some((
-            if raw.starts_with('-') { -value } else { value },
-            expected.value,
-            line,
-        ))
+        Some((value, expected.value, line))
     })
     .ok()?
 }

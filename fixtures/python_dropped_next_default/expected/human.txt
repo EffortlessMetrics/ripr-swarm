@@ -30,7 +30,8 @@ Start here:
   Suggested test file: tests/test_triple.py
   Suggested test: test_pairs3
   Test node: tests/test_triple.py::test_pairs3
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_dropped_next_default/input && python -m pytest tests/test_triple.py::test_pairs3) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_dropped_next_default/input && python -m pytest tests/test_triple.py::test_pairs3)
+  Verify confidence: high
   Next step — Python preview: strengthen the existing related test with an output/log/call-effect
     assertion for the missing check `call `pairs3` with an empty `iterable`, so `t3` is exhausted
     here`

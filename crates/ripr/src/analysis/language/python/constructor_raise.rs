@@ -80,9 +80,15 @@ pub(super) fn constructor_raise_credit<'a>(
             // argument: `Config(retries=int("x"))` can raise the expected
             // error before the constructor runs. Literal arguments stay
             // eligible; an unreadable body withholds (#18220 review).
+            // Another item on the `with` line
+            // (`with pytest.raises(E), open(check_retries(-1)):`) runs before
+            // the body and can raise the expected error itself, so only a
+            // header that lists the exception assertion alone credits; an
+            // unknown item count withholds (#20167).
             if selected.oracle_kind != OracleKind::ExactErrorVariant
                 || selected.oracle_strength != OracleStrength::Strong
                 || selected.helper_origin.is_helper()
+                || selected.exception_with_items != Some(1)
                 || super::message_pin::argument_raise::body_passes_a_call_result(selected)
                     != Some(false)
             {

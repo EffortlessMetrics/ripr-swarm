@@ -311,6 +311,7 @@ fn machine_view(file: &Path, machine: &PythonGeneratedMachine) -> PythonTest {
         activation_controls: Vec::new(),
         fixtures: Vec::new(),
         setup_receivers: Vec::new(),
+        module_classes: Default::default(),
         fixture_defs: Vec::new(),
         value_helpers: Vec::new(),
         replacing_helpers: Vec::new(),

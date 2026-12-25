@@ -12,7 +12,7 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: preview-language evidence is advisory; the repair packet is complete: in `tests/clamp.test.js`, add a focused assertion for the missing check `return value == Math.trunc(value)`, shaped like `expect(clamp(5, 0, 10)).toBe(expected)`; run `node --test tests/clamp.test.js`, then rerun `ripr check`
+  Safe next action: preview-language evidence is advisory; the repair packet is complete: in `tests/clamp.test.js`, add a focused assertion for the missing check `return value == Math.trunc(value)`, shaped like `assert.strictEqual(clamp(5, 0, 10), expected)`; run `node --test tests/clamp.test.js`, then rerun `ripr check`
   File: src/clamp.js:4
   Language: javascript
   Language status: preview

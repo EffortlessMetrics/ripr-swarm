@@ -87,7 +87,21 @@ related test row pins the exact label per arm.
   `bool` and primitive-integer parameters that the owner never rebinds
   are read. When the only rows on the boundary value are withdrawn, the
   boundary reads unresolved; a guard the arguments do not decide (a
-  method call, a receiver field, `?`) keeps the row.
+  method call, a receiver field, `?`) keeps the row. An owner whose body
+  names itself (#19487) is held to a stricter rule: the row is withdrawn
+  only when the same reading also shows the call skipping every
+  expression outside a closed subset that runs no user code (literals,
+  parameters and locals, a local being a pattern-bound name that no item
+  or `use` in the file also names, operators over integer and bool
+  literals and parameters, references, casts, tuples, arrays, ranges,
+  plain blocks, control flow, and path calls to same-file functions that
+  stay in the subset and never reach the owner), and every parameter is
+  a `bool`, a primitive integer, or a reference to one of those, to
+  `str` or to a slice of them (a method keeps every row). A self-call
+  the call provably skips, such as the comparison's own `else`, does not
+  keep the row; anything outside the subset in the guard, the exit, a
+  statement before it, or code after a branch that falls through does.
+  An owner that never names itself reads as before.
   Corpus cases `eq-divert-*` pin it; evaluating simple
   earlier conditions on the row to recover those credits is future work.
 

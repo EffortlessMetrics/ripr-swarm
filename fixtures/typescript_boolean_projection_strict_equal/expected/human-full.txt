@@ -39,7 +39,7 @@ Preview actionability
   category: complete_repair_packet
   repair packet ready: true
   why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
-  repair action: add a focused assertion for the missing check `return value == info.value + 1` in the related test, shaped like `expect(read({ a: 1 }, "a")).toBe(expected)`
+  repair action: add a focused assertion for the missing check `return value == info.value + 1` in the related test, shaped like `assert.strictEqual(read({ a: 1 }, "a"), expected)`
   raw evidence: src/read.ts:3 (typescript_preview_probe) source=probe:src_read.ts:typescript_preview:46c1b090 owner=read
 
 Static exposure
@@ -72,7 +72,7 @@ TypeScript preview card (advisory)
   verify: node --test tests/read.test.ts
   repair packet ready: true
   why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
-  repair action: add a focused assertion for the missing check `return value == info.value + 1` in the related test, shaped like `expect(read({ a: 1 }, "a")).toBe(expected)`
+  repair action: add a focused assertion for the missing check `return value == info.value + 1` in the related test, shaped like `assert.strictEqual(read({ a: 1 }, "a"), expected)`
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
     - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
@@ -82,7 +82,7 @@ TypeScript repair packet (advisory)
   canonical gap: gap:typescript:typescript_preview:46c1b090
   source: read at src/read.ts:3
   related test: tests/read.test.ts::read returns a positive value
-  oracle: expect(read({ a: 1 }, "a")).toBe(expected)
+  oracle: assert.strictEqual(read({ a: 1 }, "a"), expected)
   edit surface: tests/read.test.ts
   verify: node --test tests/read.test.ts
   receipt: ripr receipt write --gap gap:typescript:typescript_preview:46c1b090 --verify-command 'node --test tests/read.test.ts' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3A46c1b090.json'

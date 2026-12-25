@@ -381,6 +381,141 @@ fn importing_a_writer_name_is_not_a_dynamic_write() {
     }
 }
 
+/// #18112: a module-bound `patch` (parameter, def, attribute, dict key) is
+/// not `unittest.mock.patch`; only a `patch` that can be mock's still writes.
+#[test]
+fn module_bound_patch_is_not_a_dynamic_write_but_mock_patch_is() {
+    for source in [
+        "class Version:\n    def __init__(self, major, minor, patch=0):\n        self._patch = patch\n\n    @property\n    def patch(self):\n        return self._patch\n\n    def to_dict(self):\n        return {\"patch\": self.patch}\n",
+        "def bump(version, patch):\n    return version.patch + patch\n",
+        // An f-string reading the attribute names no writer.
+        "class Ver:\n    def __str__(self):\n        return f\"{self.patch}-{self.pre}\"\n",
+        // Accepted gap (#18112): a mock module passed in as a parameter is not
+        // followed, so a target the call does not spell is not seen (#18337).
+        "def f(mock_lib, target):\n    mock_lib.patch(target, 5)\n",
+    ] {
+        assert!(!super::writes_namespace_dynamically(source), "{source}");
+    }
+    for source in [
+        "from unittest.mock import patch\n\n@patch('pkg.X', 5)\ndef f(m):\n    pass\n",
+        "import mock\n\ndef f():\n    mock.patch('pkg.X', 5)\n",
+        "from unittest import mock\n\ndef f():\n    mock.patch.object(pkg, 'X', 5)\n",
+        "import unittest.mock\n\ndef f():\n    unittest.mock.patch('pkg.X', 5)\n",
+        "from unittest import mock as m\n\ndef f():\n    m.patch('pkg.X', 5)\n",
+        "from unittest.mock import *\n\ndef f():\n    patch('pkg.X', 5)\n",
+        "def test_x(mocker):\n    mocker.patch('pkg.X', 5)\n",
+        "def test_x(class_mocker):\n    class_mocker.patch('pkg.X', 5)\n",
+        "def test_x(session_mocker):\n    session_mocker.patch('pkg.X', 5)\n",
+        "def test_x(module_mocker):\n    module_mocker.patch('pkg.X', 5)\n",
+        "def test_x(package_mocker):\n    package_mocker.patch('pkg.X', 5)\n",
+        "import importlib\n\ndef f():\n    importlib.import_module('unittest.mock').patch('pkg.X', 5)\n",
+        "from helpers import patch as p\n",
+        // #18337: an import after a suite colon binds `patch` too; `helpers`
+        // may re-export `unittest.mock.patch`, and no `mock` token is present.
+        "if True: from helpers import patch\n\npatch('pkg.X', 5)\n",
+        "try: from helpers import patch\nexcept ImportError: pass\n\npatch('pkg.X', 5)\n",
+        "if True: import helpers; from helpers import patch\n\npatch('pkg.X', 5)\n",
+        "class C: from helpers import patch\n\nC.patch('pkg.X', 5)\n",
+        // A source module that patches its own class at import.
+        "from unittest.mock import patch\n\nclass Ver:\n    def f(self):\n        return 1\n\npatch.object(Ver, \"f\", lambda self: 2).start()\n",
+        "from unittest import mock\n\nclass Ver:\n    def f(self):\n        return 1\n\nmock.patch.object(Ver, \"f\", lambda self: 2).start()\n",
+        "from unittest.mock import patch\n\ndef s(v):\n    return f\"{patch.object(v, 'f', 1)}\"\n",
+    ] {
+        assert!(super::writes_namespace_dynamically(source), "{source}");
+    }
+}
+
+/// #18337: `import helpers` binds no name `patch`, but `helpers.patch` is
+/// mock's when `helpers` re-exports it, and no `mock` token is present.
+#[test]
+fn patch_read_off_an_imported_name_is_a_dynamic_write() {
+    const CALL: &str = "(\"demo.LIMIT\", 5).start()\n";
+    for before_call in [
+        "import helpers\n\ndef arm():\n    helpers.patch",
+        "import helpers as h\n\ndef arm():\n    h.patch",
+        "import helpers\n\ndef arm():\n    getattr(helpers, \"patch\")",
+        // The other ways to reach the same attribute.
+        "import helpers\n\ndef arm():\n    helpers.tools.patch",
+        "import helpers.tools\n\ndef arm():\n    helpers.tools.patch",
+        "from pkg import helpers, other as h\n\ndef arm():\n    h.patch",
+        "if True: import helpers\n\nhelpers.patch",
+        "import helpers\nh = helpers\n\ndef arm():\n    h.patch",
+        "import helpers\nh: object = helpers\n\ndef arm():\n    h.patch",
+        "import helpers\nstart = helpers.patch\nstart",
+        "import helpers\n(helpers).patch",
+        "import helpers\n(h := helpers).patch",
+        "import helpers\n\ndef arm(h=helpers):\n    h.patch",
+        "import helpers\n\ndef get():\n    return helpers\n\nget().patch",
+        "import helpers\n\nclass Box:\n    lib = helpers\n\nBox.lib.patch",
+        "import helpers\n\nclass Box:\n    def __init__(self):\n        self.lib = helpers\n\n    def arm(self):\n        self.lib.patch",
+        "import helpers\nfor h in (helpers,):\n    h.patch",
+        "import helpers\nwith helpers.tools() as tool:\n    tool.patch",
+        "import helpers\nh = helpers\ngetattr(h, \"patch\")",
+        "import helpers\nNAME = \"patch\"\ngetattr(helpers, NAME)",
+        "import helpers\nfrom operator import attrgetter\nattrgetter(\"patch\")(helpers)",
+        "from pydoc import locate\nlocate(\"helpers.patch\")",
+    ] {
+        let source = format!("{before_call}{CALL}");
+        assert!(super::writes_namespace_dynamically(&source), "{source}");
+    }
+    for source in [
+        "import helpers\n\n@helpers.patch(\"demo.LIMIT\", 5)\ndef arm():\n    pass\n",
+        "import helpers\nhelpers.patch.object(demo, \"LIMIT\", 5).start()\n",
+        "import helpers\nf\"{helpers.patch('demo.LIMIT', 5).start()}\"\n",
+        "import helpers\n\ndef get():\n    return helpers.patch\n",
+    ] {
+        assert!(super::writes_namespace_dynamically(source), "{source}");
+    }
+}
+
+/// #18337: a module can reach the call as a value, with nothing here naming
+/// where it came from. The call's own shape says it is mock's.
+#[test]
+fn patch_called_the_way_mock_is_called_is_a_dynamic_write_off_any_receiver() {
+    for source in [
+        "import helpers\n\ndef go(m):\n    m.patch(\"demo.LIMIT\", 5).start()\n\ndef arm():\n    go(helpers)\n",
+        // The test passes `helpers` in, or sets the attribute.
+        "def arm(m):\n    m.patch(\"demo.LIMIT\", 5).start()\n",
+        "class Tools:\n    tool = None\n\ndef arm():\n    Tools.tool.patch(\"demo.LIMIT\", 5).start()\n",
+        "import helpers\n\ndef arm():\n    (lambda m: m.patch(\"demo.LIMIT\", 5).start())(helpers)\n",
+        "import helpers\n\ndef arm():\n    list(map(lambda m: m.patch(\"demo.LIMIT\", 5).start(), [helpers]))\n",
+        "def go(*m):\n    m[0].patch(\"demo.LIMIT\", 5).start()\n",
+        "import helpers\n\ndef arm():\n    match helpers:\n        case tool:\n            tool.patch(\"demo.LIMIT\", 5).start()\n",
+        // Other spellings of the target, and the other patchers.
+        "def arm(m):\n    m.patch(\n        \"demo.\"\n        \"LIMIT\",\n        5,\n    ).start()\n",
+        "def arm(m):\n    m.patch(target=\"demo.LIMIT\", new=5).start()\n",
+        "def arm(m, demo):\n    m.patch.object(demo, \"LIMIT\", 5).start()\n",
+        "def arm(m, demo):\n    m.patch.dict(demo.__dict__, LIMIT=5).start()\n",
+        "def arm(m, demo):\n    m.patch.multiple(demo, LIMIT=5).start()\n",
+    ] {
+        assert!(super::writes_namespace_dynamically(source), "{source}");
+    }
+    for source in [
+        "class Client:\n    def patch(self, url):\n        return url\n\ndef arm():\n    return Client().patch(\"http://x\")\n",
+        "def send(client):\n    client.patch(\"/x\")\n    client.patch(\"items/1.5\")\n    client.patch(\"name\")\n    client.patch()\n",
+        "def level(version):\n    return version.patch.real\n",
+    ] {
+        assert!(!super::writes_namespace_dynamically(source), "{source}");
+    }
+}
+
+/// #18112: an import elsewhere in the module does not make the module's own
+/// `patch` a writer.
+#[test]
+fn a_module_own_patch_beside_imports_is_not_a_dynamic_write() {
+    for source in [
+        // python-semver's `version.py`, shortened.
+        "import re\nfrom functools import wraps\nfrom typing import Dict, SupportsInt\n\nclass Version:\n    NAMES = tuple([\"major\", \"patch\"])\n    _REGEX = re.compile(r\"(?P<patch>[0-9]+)\")\n\n    def __init__(self, major: SupportsInt, patch: SupportsInt = 0):\n        parts = {\"major\": int(major), \"patch\": int(patch)}\n        self._patch = parts[\"patch\"]\n\n    @property\n    def patch(self) -> int:\n        return self._patch\n\n    @patch.setter\n    def patch(self, value):\n        raise AttributeError(\"attribute 'patch' is readonly\")\n\n    def next_version(self, part):\n        version = self\n        if part == \"patch\" or version.patch == 0:\n            return version\n        return getattr(version, \"bump_\" + part)()\n\n    def __str__(self):\n        return f\"{self.patch}\"\n",
+        // A test module's fake client.
+        "import pytest\nfrom src.subject import parse\n\nclass FakeClient:\n    def patch(self, path):\n        self.path = path\n\ndef test_parse():\n    client = FakeClient()\n    client.patch(\"/x\")\n    assert parse(\"1\") == 2\n",
+        // Comparing or adding the attribute of an imported class's value
+        // neither calls nor stores it.
+        "from semver import Version\n\ndef test_patch():\n    version = Version.parse(\"1.2.3\")\n    assert version.patch == 3\n    assert 4 == version.patch + 1\n",
+    ] {
+        assert!(!super::writes_namespace_dynamically(source), "{source}");
+    }
+}
+
 /// #17645: a `**` unpacking of an object's attributes copies them into a new
 /// mapping; it writes no name, so the module stays enumerable.
 #[test]
@@ -407,6 +542,33 @@ fn unpacking_an_attribute_mapping_is_not_a_dynamic_write() {
         "x = {**sys.modules[__name__].__dict__}\n",
     ] {
         assert!(super::writes_namespace_dynamically(source), "{source}");
+    }
+}
+
+#[test]
+fn namespace_writer_scan_keeps_spaced_access_and_lexer_error_fallbacks() {
+    // The import alone writes nothing, so each writer decides its own row; it
+    // is there because a bare `patch` may count only where mock can bind it.
+    assert!(!super::writes_namespace_dynamically("import mock\n"));
+    for writer in super::DYNAMIC_NAMESPACE_WRITERS {
+        let source = format!("import mock\n{writer}\n");
+        assert!(super::writes_namespace_dynamically(&source), "{writer}");
+    }
+    for (source, expected) in [
+        ("def test_x():\n    assert 5 == 5\n", false),
+        ("sys . modules", true),
+        ("from mock import patch", false),
+        ("'unfinished setattr", true),
+        ("'unfinished", false),
+        ("f'{globals()}'", true),
+        ("# π\nsys . modules", true),
+        ("sys \\\n . modules", true),
+    ] {
+        assert_eq!(
+            super::writes_namespace_dynamically(source),
+            expected,
+            "{source}"
+        );
     }
 }
 
@@ -446,6 +608,24 @@ fn dynamic_namespace_writers_unresolve_test_constants() -> Result<(), String> {
         assert!(discriminators(&finding).is_empty(), "{writer}");
     }
     Ok(())
+}
+
+/// Review on #18337: a mock source named only inside an f-string or a
+/// dotted string still makes `patch` mock's, so the constant is refused.
+#[test]
+fn a_patch_source_named_in_a_string_unresolves_the_constant() {
+    for source in [
+        "DISCOUNT_THRESHOLD = 10_000\nf\"{__import__('unittest.mock').mock.patch(__name__ + '.DISCOUNT_THRESHOLD', 5).start()}\"\n",
+        "from pydoc import locate\nDISCOUNT_THRESHOLD = 10_000\nlocate('importlib.import_module')('review_helpers').patch(\n    __name__ + '.DISCOUNT_THRESHOLD', 5\n).start()\n",
+        "from pydoc import locate\nDISCOUNT_THRESHOLD = 10_000\nlocate('importlib')('review_helpers').patch(__name__ + '.DISCOUNT_THRESHOLD', 5).start()\n",
+    ] {
+        assert!(super::writes_namespace_dynamically(source), "{source}");
+        assert!(visible_constants(source).is_empty(), "{source}");
+    }
+    // The read-only f-string control keeps the constant.
+    let source = "DISCOUNT_THRESHOLD = 10_000\nclass Ver:\n    def __str__(self):\n        return f\"{self.patch}\"\n";
+    assert!(!super::writes_namespace_dynamically(source), "{source}");
+    assert_eq!(visible_constants(source), threshold(), "{source}");
 }
 
 #[test]

@@ -69,7 +69,9 @@ pub(super) const CONFIG_HELP: &str = r#"Validate the repository's ripr.toml with
 Usage: ripr config validate [--root PATH]
 
 Options:
-  --root PATH  Starting root for ancestor config discovery. Defaults to `.`.
+  --root PATH  Workspace root. Defaults to the current directory, then walks up
+               to the enclosing workspace or package, or the git top level,
+               as `ripr check` does; `--root .` pins this directory.
 
 The command uses the same ancestor-aware loader as analysis and fails with the
 path-qualified parser or policy error. Unknown keys and wrong-typed values
@@ -241,7 +243,7 @@ Common options:
   --committed       Compare committed history only (base...HEAD).
   --format FORMAT   human (default); human-full lists every finding with
                     drill-in commands; json (or --json) for scripts and CI;
-                    json-compact keeps the same JSON with less whitespace;
+                    json-terse has the same findings, much shorter, for agents;
                     agent gives compact triage; github/sarif for annotations.
   --mode MODE       instant, draft (default), fast (same as draft), deep, or
                     ready: how much is indexed (never changes a class).
@@ -352,10 +354,10 @@ Options:
                            every finding with drill-in commands -> human-full;
                            machine consumer (jq, CI scripts) -> json (--json);
                            same document with less whitespace for a machine
-                           or coding agent -> json-compact;
-                           same findings with repeated evidence prose coded
-                           against a document-head legend -> json-terse;
-                           compact report for a coding agent -> agent;
+                           -> json-compact;
+                           same findings, shorter and without the ripr
+                           repair command, for a coding agent -> json-terse;
+                           shortest report for a coding agent -> agent;
                            one sorted path:line:col gap line per actionable
                            finding, nothing for exposed -> missed-txt;
                            file annotations in Actions logs -> github; code
@@ -419,18 +421,22 @@ Options:
                            Apply a suppressions TOML (same schema as
                            .ripr/suppressions.toml) to the findings-based
                            formats (human, human-full, json, json-compact,
-                           github, missed-txt) and to sarif and
+                           github, missed-txt, agent) and to sarif and
                            sarif-compact. exposure_gap entries select
                            findings by finding_id, by path + function, or by
                            a path glob (with optional static_class
                            narrowing). Suppressed findings stay visible in
                            JSON with suppressed: true and in SARIF with a
                            suppressions entry; per-class summary counts cover
-                           unsuppressed findings only. Relative PATH
-                           resolves against --root; a missing or malformed
-                           policy fails the run. Every other format (agent,
-                           json-terse, badge and repo formats) refuses the
-                           flag as a usage error. Without the flag, sarif,
+                           unsuppressed findings only. `--format agent`
+                           keeps unsuppressed findings in the bounded body
+                           and records the explicit policy on `policy=`,
+                           `suppressed=` and `policy_warning=` lines.
+                           Relative PATH resolves against --root; a missing
+                           or malformed policy fails the run. Every other
+                           format (json-terse, badge and repo formats)
+                           refuses the flag as a usage error. Without the
+                           flag, sarif,
                            sarif-compact, badge-json, badge-shields and the
                            badge-plus formats read [suppressions] path from
                            ripr.toml (default .ripr/suppressions.toml); the
@@ -893,7 +899,7 @@ To keep it, add that line to your shell startup file (for example ~/.bashrc,
 "#;
 pub(super) const DOCTOR_HELP: &str = r#"Diagnose the local ripr setup (workspace, config, toolchains, paths).
 
-Usage: ripr doctor [--root PATH] [--json] [--timings]
+Usage: ripr doctor [--root PATH] [--json] [--timings] [--quiet]
                    [--profile analysis|source-build]
 
 Options:
@@ -907,6 +913,8 @@ Options:
                 that changed nothing: timing fields are omitted. The human
                 screen always prints its run-time summary; --timings only
                 affects --json.
+  --quiet       Suppress stderr progress lines (same as RIPR_QUIET=1). Does not
+                change stdout or exit status.
   --profile NAME  Select the doctor profile: analysis (default; checks the
                   installed binary) or source-build (prerequisites for
                   building RIPR from source).

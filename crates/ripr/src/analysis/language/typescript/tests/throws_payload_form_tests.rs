@@ -298,5 +298,22 @@ fn the_broad_error_next_step_names_the_runner_form() -> Result<(), String> {
         );
     }
     assert!(broad_error_recommendation(ThrowsAdviceForm::Ava, "d").contains("`t.throws`"));
+    let mismatch = super::super::oracle::throws_advice::payload_callback_mismatch_recommendation(
+        "parse",
+        ThrowsAdviceForm::NodeAssert,
+        "throws TypeError matching 'invalid media-type'",
+    );
+    assert!(
+        mismatch.contains("callback does not call the edited function `parse`"),
+        "{mismatch}"
+    );
+    assert!(
+        mismatch.contains("assert the thrown error of a call of `parse`"),
+        "{mismatch}"
+    );
+    assert!(
+        !mismatch.contains("pass the exact expected error as the second argument"),
+        "{mismatch}"
+    );
     Ok(())
 }

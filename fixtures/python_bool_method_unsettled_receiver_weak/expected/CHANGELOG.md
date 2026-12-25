@@ -146,3 +146,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — python_bool_method_unsettled_receiver_weak (12)
+
+Reason:
+RIPR-SPEC-0122: the Python verify confidence is printed on its own line, outside the Bash command (#17363)
+
+Command:
+`cargo xtask goldens bless python_bool_method_unsettled_receiver_weak --reason "..."`
+
+Updated:
+- `expected/human-full.txt`

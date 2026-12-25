@@ -254,8 +254,9 @@ pub(crate) struct GapRecord {
     /// Nearest TypeScript `package.json` directory relative to the workspace root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) typescript_package_root: Option<String>,
-    /// Root-relative directory a nested Python project's verify command runs
-    /// from (#15302); absent when it runs from the selected root.
+    /// Root-relative directory a nested Python project's (#15302) or nested
+    /// TypeScript/JavaScript package's (#18019) verify command runs from;
+    /// absent when it runs from the selected root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) verify_cwd: Option<String>,
     /// An independent Windows pytest route. Its fixed argv is checked
@@ -2332,7 +2333,9 @@ fn gap_record_from_typescript_repair_finding(finding: &Value, index: usize) -> O
         typescript_package_root: crate::output::markdown::typescript_package_root_from_gap_record(
             finding,
         ),
-        verify_cwd: None,
+        verify_cwd: string_at(packet, &["verify_cwd"])
+            .filter(|cwd| !cwd.trim().is_empty())
+            .map(ToString::to_string),
         project_verify: None,
     })
 }

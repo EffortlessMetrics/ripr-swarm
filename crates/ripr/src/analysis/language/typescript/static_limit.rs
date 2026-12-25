@@ -911,6 +911,7 @@ pub(crate) fn named_limitations_for_oracle_candidates(
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
     probe_family: &ProbeFamily,
+    argument_witnesses: &[bool],
 ) -> Vec<TypeScriptNamedLimitation> {
     // Only consider oracle-eligible candidates (direct call, imported call, etc.)
     // Heuristic-only (name/proximity) links are not oracle-eligible and cannot
@@ -925,7 +926,11 @@ pub(crate) fn named_limitations_for_oracle_candidates(
 
     let mut saw_conditional_registration = false;
 
-    for candidate in candidates.iter().filter(|c| c.relation.uses_oracle()) {
+    for (index, candidate) in candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.relation.uses_oracle())
+    {
         // #10438: a registration under an unevaluated `if` reaches the owner
         // but earns no credit; its emptied assertion list is not a helper-
         // gated or unresolved oracle, so name the real cause instead.
@@ -1050,6 +1055,7 @@ pub(crate) fn named_limitations_for_oracle_candidates(
             // condition scopes the dynamic-assertion limitation only; the
             // table-case limitation below keeps its original rule.
             if assertion.has_dynamic_matcher_arg
+                && argument_witnesses.get(index) != Some(&true)
                 && assertion.expected_object_const.is_none()
                 && !saw_dynamic_assertion
             {
@@ -1440,7 +1446,7 @@ impl MockedChangedCallee {
 pub(crate) fn changed_line_callee_mocked_by_every_file(
     line_text: &str,
     owner: &TypeScriptOwner,
-    test_files: &[&TypeScriptTest],
+    test_files: &[TypeScriptRelatedCandidate<'_>],
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> Option<MockedChangedCallee> {
@@ -1457,17 +1463,23 @@ pub(crate) fn changed_line_callee_mocked_by_every_file(
     // callees, each file still runs the others for real.
     callees.iter().find_map(|import| {
         let mut first: Option<MockedChangedCallee> = None;
-        for test in test_files {
-            let mock = test.mocks_in_file.iter().find(|mock| {
-                mock_names_import_module(
-                    mock.specifier(),
-                    &test.file,
-                    import,
-                    &owner.file,
-                    alias_map,
-                    workspace_root,
-                )
-            })?;
+        for candidate in test_files {
+            let test = candidate.test;
+            let (_, mock) = test
+                .mocks_in_file
+                .iter()
+                .enumerate()
+                .find(|(index, mock)| {
+                    mock_names_import_module(
+                        mock.specifier(),
+                        &test.file,
+                        import,
+                        &owner.file,
+                        alias_map,
+                        workspace_root,
+                        *index < candidate.local_mock_count,
+                    )
+                })?;
             if first.is_none() {
                 first = Some(MockedChangedCallee {
                     symbol: if import.namespace {
@@ -1488,9 +1500,11 @@ pub(crate) fn changed_line_callee_mocked_by_every_file(
 /// `true` when the mock specifier `mock` (written in `test_file`) may name
 /// the module `import` (written in `owner_file`) loads. Fail-closed: an
 /// unreadable specifier matches; an unresolved non-relative specifier
-/// matches a resolved import whose last path segment it ends with, or an
-/// unresolved import with the same text; a root-relative specifier matches
-/// any whole-segment suffix (the runner's root is not modelled).
+/// in a test file (`file_local`) matches a resolved import whose last path
+/// segment it ends with, while one inherited from runner setup needs a
+/// resolved path or the same import text; an unresolved import matches the
+/// same text; a root-relative specifier matches any whole-segment suffix (the
+/// runner's root is not modelled).
 pub(crate) fn mock_names_import_module(
     mock: &str,
     test_file: &Path,
@@ -1498,6 +1512,7 @@ pub(crate) fn mock_names_import_module(
     owner_file: &Path,
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
+    file_local: bool,
 ) -> bool {
     if mock == UNRESOLVED_MOCK_SPECIFIER {
         return true;
@@ -1518,7 +1533,9 @@ pub(crate) fn mock_names_import_module(
                 || imported
                     .strip_suffix("/index")
                     .is_some_and(|module| root_relative_mock_names_module(mock, module))
-                || (!mock.starts_with('/') && unresolved_specifier_tail_matches(mock, &imported))
+                // A setup-file package affects every test. With no alias resolution,
+                // a matching basename alone cannot identify it as a relative module.
+                || (file_local && !mock.starts_with('/') && unresolved_specifier_tail_matches(mock, &imported))
         }
         (None, None) => specifier_text(mock) == specifier_text(&import.source),
         // A relative mock path names a workspace file; an unresolved

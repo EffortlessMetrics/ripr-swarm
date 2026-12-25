@@ -29,7 +29,8 @@ Start here:
   Suggested test file: tests/test_lib.py
   Suggested test: test_code
   Test node: tests/test_lib.py::test_code
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_membership_constant_absent_weakly_exposed/input && python -m pytest tests/test_lib.py::test_code) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_membership_constant_absent_weakly_exposed/input && python -m pytest tests/test_lib.py::test_code)
+  Verify confidence: high
   Next step — Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `name in COLORS`
   Evidence: reach yes · infection weak · propagation yes · observation yes · assertion weak
     - reach yes: 1 related Python test(s) found for owner `code`

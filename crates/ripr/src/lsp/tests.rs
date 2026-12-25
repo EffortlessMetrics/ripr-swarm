@@ -11159,6 +11159,33 @@ fn unconfirmed_reach_finding_diagnostic_is_information_like_ci() {
     }
 }
 
+/// #18971: an `infection_unknown` finding whose reach is not `yes` is shown at
+/// Information in the editor, like its GitHub `notice` and SARIF `note`. Reach
+/// `yes` (from `sample_finding`) is the control that keeps Warning.
+#[test]
+fn infection_unknown_without_reach_diagnostic_is_information_like_ci() {
+    use crate::domain::{Confidence, StageEvidence, StageState};
+    let root = Path::new("/workspace");
+    let mut control = sample_finding();
+    control.class = ExposureClass::InfectionUnknown;
+    assert_eq!(control.ripr.reach.state, StageState::Yes);
+    assert_eq!(
+        diagnostic_for_finding(root, &control).severity,
+        Some(DiagnosticSeverity::WARNING),
+        "established reach keeps Warning"
+    );
+    for state in [StageState::Weak, StageState::Unknown, StageState::No] {
+        let mut finding = control.clone();
+        finding.ripr.reach =
+            StageEvidence::new(state.clone(), Confidence::Medium, "reach not established");
+        assert_eq!(
+            diagnostic_for_finding(root, &finding).severity,
+            Some(DiagnosticSeverity::INFORMATION),
+            "{state:?}"
+        );
+    }
+}
+
 #[test]
 fn diagnostic_refresh_plan_clears_stale_previous_uris() -> Result<(), String> {
     let stale_uri = test_uri("file:///workspace/src/stale.rs")?;
@@ -16261,6 +16288,7 @@ fn not_analyzed_marker_names_typescript_and_javascript_labels() -> Result<(), St
             language,
             path,
             &super::config::LspAnalysisConfig::default(),
+            None,
         );
         let name = language.as_str();
         if !marker
@@ -27373,6 +27401,10 @@ fn python_disabled_adapter_coverage(
                 .iter()
                 .map(|path| (*path).to_string())
                 .collect(),
+            changed_paths: sample_paths
+                .iter()
+                .map(|path| (*path).to_string())
+                .collect(),
             javascript_file_count: 0,
             enabled: false,
             nested_packages: Vec::new(),
@@ -27925,6 +27957,7 @@ async fn workspace_status_uncompiled_perl_recovery_does_not_claim_enablement() -
                 language: "perl".to_string(),
                 file_count: 1,
                 sample_paths: vec!["pricing.pl".to_string()],
+                changed_paths: Vec::new(),
                 javascript_file_count: 0,
                 enabled: false,
                 nested_packages: Vec::new(),

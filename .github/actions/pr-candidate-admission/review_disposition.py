@@ -83,8 +83,13 @@ TAIL_LITERALS = (
 )
 # Any line that speaks about disposition or readiness state. After the first line,
 # such a line is only allowed when it is itself an exact positive line.
+# #14755: the prefixed refusal family (``SOURCE_REVIEW_NOT_READY``,
+# ``REVIEW_WITHDRAWN``, ...) is a state token too. Without it a line opening with
+# one matched no alternative at its start, so the body read as neutral and a
+# description carrier admitted the head over that refusal.
 STATE_TOKEN = re.compile(
-    r"(?:SOURCE_)?REVIEW_(?:READY|INCOMPLETE|BLOCKED)|REPAIR_REQUIRED"
+    r"(?:SOURCE_)?REVIEW_(?:READY|INCOMPLETE|BLOCKED|NOT_READY|WITHDRAWN|SUPERSEDED"
+    r"|CHANGES_REQUESTED)|REPAIR_REQUIRED"
     r"|NOT_READY|WITHDRAWN|SUPERSEDED|CHANGES_REQUESTED",
     re.IGNORECASE,
 )
@@ -115,7 +120,8 @@ STATE_LINE_PREFIX = r"^(?:[ \t>*\-+_#~`]|\d{1,9}[.)]|\[[ \txX]?\])*"
 # arrow or an equals sign. A positive value (``- **Status:** REVIEW_READY``) is not
 # matched here, so it stays narration rather than voiding the body (#14653).
 NEGATIVE_STATE_TOKEN = (
-    r"(?:SOURCE_)?REVIEW_(?:INCOMPLETE|BLOCKED)|REPAIR_REQUIRED"
+    r"(?:SOURCE_)?REVIEW_(?:INCOMPLETE|BLOCKED|NOT_READY|WITHDRAWN|SUPERSEDED"
+    r"|CHANGES_REQUESTED)|REPAIR_REQUIRED"
     r"|NOT_READY|WITHDRAWN|SUPERSEDED|CHANGES_REQUESTED"
 )
 LABELLED_STATE_FIELD = (
@@ -205,6 +211,14 @@ NEGATION = re.compile(
     r"|\bblockers?[ \t]+(?:found|remains?|remaining|open|still|exists?)\b"
     r"|\btests?[ \t]+(?:fail|fails|failed|failing)\b|\bci[ \t]+(?:is[ \t]+)?red\b"
     r"|\b(?:build|ci)[ \t]+(?:is[ \t]+)?(?:still[ \t]+|remains?[ \t]+|continues?[ \t]+to[ \t]+be[ \t]+)?(?:red|broken|failing|fails?)(?![-\w])"
+    # #17158: a standalone bare defect line ("The lane fails.", "The suite
+    # is broken.") states a live defect for every subject the "still" clause
+    # below anchors to, not only build/ci/tests. The hyphen guard keeps
+    # idioms such as "CI fail-closed" admitting.
+    r"|\b(?:build|tests?|suite|ci|checks?|jobs?|lanes?|runs?|pipeline|workflow|gate|steps?|shards?|matrix|probe|fixture|golden|mutant|assertion)[ \t]+(?:(?:is|are)[ \t]+)?(?:still[ \t]+|remains?[ \t]+|continues?[ \t]+to[ \t]+be[ \t]+)?(?:red|broken|failing|fails?|failed|incomplete)(?![-\w])"
+    # #17158/#16211: the same subjects in a bare not-yet-positive form.
+    r"|\b(?:build|tests?|suite|ci|checks?|jobs?|lanes?|runs?|pipeline|workflow|gate|steps?|shards?|matrix|probe|fixture|golden|mutant|assertion)[ \t]+(?:is|are)[ \t]+not[ \t]+(?:yet[ \t]+)?(?:green|passing|ready)\b"
+    r"|\b(?:build|tests?|suite|ci|checks?|jobs?|lanes?|runs?|pipeline|workflow|gate|steps?|shards?|matrix|probe|fixture|golden|mutant|assertion)[ \t]+(?:has|have)[ \t]+not[ \t]+(?:yet[ \t]+)?passed\b"
     # #15980 review: the widened negated-blocker filler set makes the phrase
     # strippable, so the remainder scan must cover the "still"/"remains"/
     # "continues to" forms that report a live defect. Without these, "No new
@@ -213,7 +227,7 @@ NEGATION = re.compile(
     # subjects, so narration such as "a wrongly gated control still fails" or
     # "a redirect still fails" admits. The other still-forms stay
     # subject-agnostic.
-    r"|\b(?:build|test|tests|suite|ci|check|checks|job|jobs|lane|lanes|run|runs|pipeline|workflow|gate|step|steps|shard|shards|matrix|probe|fixture|golden|mutant|assertion)\b[^.;\n]*\bstill[ \t]+fail(?:s|ed|ing)?(?![-\w])\b"
+    r"|\b(?:build|tests?|suite|ci|checks?|jobs?|lanes?|runs?|pipeline|workflow|gate|steps?|shards?|matrix|probe|fixture|golden|mutant|assertion)\b[^.;\n]*\bstill[ \t]+fail(?:s|ed|ing)?(?![-\w])\b"
     r"|\bstill[ \t]+(?:wrong|misattributed|disagree(?:s|d|ing)?|red|broken|incomplete|unreadable|reported)\b"
     r"|\bremains?[ \t]+(?:fail(?:s|ed|ing)?|wrong|misattributed|disagree(?:s|d|ing)?|red|broken|incomplete|unreadable|reported)\b"
     r"|\bcontinues?[ \t]+to(?:[ \t]+be)?[ \t]+(?:fail(?:s|ed|ing)?|wrong|misattributed|disagree(?:s|d|ing)?|red|broken|incomplete|unreadable|reported)\b"
@@ -284,7 +298,11 @@ BENIGN_REMAINDER = re.compile(
 # "no code change needed. The build is red." still refuses.
 NEGATED_CHANGE = re.compile(
     r"\b(?:no|without)\b[ \t]+"
-    r"(?:(?:a|an|any|further|code|source|production)[ \t]+){0,2}"
+    r"(?:(?:a|an|any|further|code|source|production"
+    # #16193: subject words seen in real resolved-work statements, such as
+    # "so no cache version change is needed." The set stays closed.
+    r"|cache|version|test|docs?|config|fixtures?|workflow|schema|api|public"
+    r"|breaking|behaviou?r|logic)[ \t]+){0,2}"
     r"(?:repairs?|changes?|fix(?:es)?)\b[ \t]+"
     r"(?:(?:is|are)[ \t]+)?(?:still[ \t]+)?(?:required|needed)\b",
     re.IGNORECASE,
@@ -1948,6 +1966,20 @@ def self_test() -> None:
         ("REVIEW_READY\nCode change needed.", False),
         ("REVIEW_READY\nA change is needed.", False),
         ("REVIEW_READY\nChanges required.", False),
+        # #16193: a subject word from the widened closed set is still filler.
+        (
+            "REVIEW_READY\nThe key is the same, so no cache version change is needed.",
+            True,
+        ),
+        ("REVIEW_READY\nNo test changes needed.", True),
+        ("REVIEW_READY\nNo schema change is required.", True),
+        ("REVIEW_READY\nCache version change is needed.", False),
+        ("REVIEW_READY\nNo cache version change needed. The build is red.", False),
+        ("REVIEW_READY\nNo findings and schema change needed.", False),
+        (
+            "SOURCE_REVIEW_READY\nNo cache version change is needed. REPAIR_REQUIRED.",
+            False,
+        ),
         ("REVIEW_READY\nRepairs required.", False),
         ("REVIEW_READY\nNo code change needed, but repairs required.", False),
         # #14355: the real #14117 line 6 is mid-line, followed by other sentences.
@@ -2509,6 +2541,18 @@ def self_test() -> None:
             "SOURCE_REVIEW_READY\nIt still fails when no string value carries the missing root",
             True,
         ),
+        # #17158: a standalone bare defect line refuses for every subject in
+        # the "still" list, not only tests, build and ci.
+        ("SOURCE_REVIEW_READY\nThe lane fails.", False),
+        ("SOURCE_REVIEW_READY\nThe check fails.", False),
+        ("SOURCE_REVIEW_READY\nThe job failed.", False),
+        ("SOURCE_REVIEW_READY\nThe suite is broken.", False),
+        ("SOURCE_REVIEW_READY\nThe pipeline is red.", False),
+        ("SOURCE_REVIEW_READY\nThe gate is incomplete.", False),
+        ("SOURCE_REVIEW_READY\nTests are failing.", False),
+        ("SOURCE_REVIEW_READY\nThe lane is not yet green.", False),
+        ("SOURCE_REVIEW_READY\nThe check has not passed.", False),
+        ("REVIEW_READY\nThe run fails.", False),
         # #15980: standalone defect lines, the subject-anchored form now covers
         # probe/fixture/golden/mutant/assertion.
         ("SOURCE_REVIEW_READY\nThe probe still fails.", False),

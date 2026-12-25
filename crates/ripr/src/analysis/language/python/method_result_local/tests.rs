@@ -1299,3 +1299,288 @@ fn attributes_and_string_keys_are_separate_selectors() -> Result<(), String> {
     ));
     Ok(())
 }
+
+/// #18735: list-literal return edits select changed indices only.
+#[test]
+fn list_literal_return_edits_select_changed_indices() -> Result<(), String> {
+    const SOURCE: &str = "class View:\n    def pairs(self):\n        return [10, 7]\n";
+    let owners = extract_owners(Path::new("src/view.py"), SOURCE);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.pairs")
+        .ok_or("expected the pairs owner")?;
+    let line = SOURCE.lines().nth(2).ok_or("expected the return line")?;
+    assert_eq!(
+        changed_result_selectors(Some(SOURCE), owner, 3, line, Some("        return [20, 7]")),
+        Some(vec!["#0".to_string()])
+    );
+    assert_eq!(
+        changed_result_selectors(Some(SOURCE), owner, 3, line, Some("        return [10, 8]")),
+        Some(vec!["#1".to_string()])
+    );
+    // Without the old line (repo mode) every element may be the changed one.
+    assert_eq!(
+        changed_result_selectors(Some(SOURCE), owner, 3, line, None),
+        Some(vec!["#0".to_string(), "#1".to_string()])
+    );
+    assert!(oracle_reads_result_local(
+        "assert response[0] == 10",
+        "response",
+        Some(&["#0".to_string()])
+    ));
+    assert!(!oracle_reads_result_local(
+        "assert response[1] == 7",
+        "response",
+        Some(&["#0".to_string()])
+    ));
+    Ok(())
+}
+
+/// #18735 fail-closed controls for list-index selectors.
+#[test]
+fn list_literal_index_selectors_fail_closed() -> Result<(), String> {
+    const SOURCE: &str = "class View:\n    def pairs(self):\n        return [10, 7]\n";
+    let owners = extract_owners(Path::new("src/view.py"), SOURCE);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.pairs")
+        .ok_or("expected the pairs owner")?;
+    let line = SOURCE.lines().nth(2).ok_or("expected the return line")?;
+    assert_eq!(
+        changed_result_selectors(
+            Some(SOURCE),
+            owner,
+            3,
+            line,
+            Some("        return [10, 7, 8]")
+        ),
+        None
+    );
+    assert_eq!(
+        changed_result_selectors(
+            Some(SOURCE),
+            owner,
+            3,
+            line,
+            Some("        return [*items, 7]")
+        ),
+        None
+    );
+    assert!(line_selectors("    return [{\"k\": 1}]").is_empty());
+    assert!(!oracle_reads_result_local(
+        "assert response[9] == 1",
+        "response",
+        Some(&["#0".to_string()])
+    ));
+    assert_eq!(
+        super::top_level_list_literal_elements("return [10, 7] + [1]"),
+        None
+    );
+    assert_eq!(
+        changed_result_selectors(
+            Some(SOURCE),
+            owner,
+            3,
+            "        return [20, 7,]",
+            Some("        return [10, 7,]")
+        ),
+        Some(vec!["#0".to_string()])
+    );
+    Ok(())
+}
+
+/// #18735: `setattr` attribute names survive nested commas in the first argument.
+#[test]
+fn setattr_selector_uses_depth_zero_comma_scan() {
+    assert_eq!(
+        line_selectors("    setattr(get_obj(x, y), \"attr\", v)"),
+        vec![".attr"]
+    );
+    assert_eq!(
+        line_selectors("    setattr(obj, \"a, b\", v)"),
+        vec![".a, b"]
+    );
+    assert!(line_selectors("    setattr(obj, \"a\"), \"b\", v)").is_empty());
+    assert!(line_selectors("    setattr(obj, \"a\", v, extra)").is_empty());
+    assert_eq!(line_selectors("    setattr(obj, \"a\", v)"), vec![".a"]);
+    assert_eq!(line_selectors("    setattr(obj, \"a\", v,)"), vec![".a"]);
+}
+
+/// The selectors of `out = [20, 7]` to `out = [10, 7]` (line 3) with `after`
+/// as the rest of the method body.
+fn list_local_selectors(after: &str) -> Result<Option<Vec<String>>, String> {
+    let source = format!("class View:\n    def pairs(self, xs):\n        out = [10, 7]\n{after}");
+    let owners = extract_owners(Path::new("src/view.py"), &source);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.pairs")
+        .ok_or("expected the pairs owner")?;
+    Ok(changed_result_selectors(
+        Some(&source),
+        owner,
+        3,
+        "        out = [10, 7]",
+        Some("        out = [20, 7]"),
+    ))
+}
+
+/// #18735 review: an index names the changed element only while the list is
+/// returned as written. Each refused body passes `r[0] == ...` on both
+/// versions under pytest.
+#[test]
+fn list_literal_local_is_indexed_only_when_returned_as_written() -> Result<(), String> {
+    let lambda_source = "class View:\n    def pairs(self, xs):\n        f = lambda: out.reverse()\n        out = [10, 7]\n        f()\n        return out\n";
+    let owners = extract_owners(Path::new("src/view.py"), lambda_source);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.pairs")
+        .ok_or("expected the pairs owner")?;
+    assert!(
+        changed_result_selectors(
+            Some(lambda_source),
+            owner,
+            4,
+            "        out = [10, 7]",
+            Some("        out = [20, 7]"),
+        )
+        .is_none_or(|keys| !keys.iter().any(|known| known == "#0"))
+    );
+    for after in [
+        "        return out\n",
+        "\n        # unchanged below\n        total = len(xs)\n        return out\n",
+        "        out[1] = 1\n        return out\n",
+    ] {
+        assert_eq!(
+            list_local_selectors(after)?,
+            Some(vec!["#0".to_string()]),
+            "{after}"
+        );
+    }
+    assert_eq!(
+        list_local_selectors("        out[0] = 1\n        return out\n")?,
+        Some(Vec::new())
+    );
+    for after in [
+        "        out.reverse()\n        return out\n",
+        "        out.sort()\n        return out\n",
+        "        return sorted(out)\n",
+        "        out.insert(0, 1)\n        return out\n",
+        "        out.pop(0)\n        return out\n",
+        "        del out[0]\n        return out\n",
+        "        return out[1:]\n",
+        "        return out[::-1]\n",
+        "        return [1] + out\n",
+        "        return [1, out]\n",
+        "        return [out[1], out[0]]\n",
+        "        out = [1, 2]\n        return out\n",
+        "        if xs:\n            out = [1, 2]\n        return out\n",
+        "        if xs:\n            return [1, 2]\n        return out\n",
+        "        if xs: return [1, 2]\n        return out\n",
+        "        f = lambda: out.reverse()\n        f()\n        return out\n",
+        "        out[1] = out[0]\n        return out\n",
+        "        out[-2] = 1\n        return out\n",
+        "        other = out\n        other.reverse()\n        return out\n",
+        "        out += xs\n        return out\n",
+        "        self.pairs = out\n",
+        "        if not xs:\n            return out\n        out.reverse()\n        return out\n",
+        "        if not xs: return out\n        return [1, 2]\n",
+        "        if xs == 0:\n            return out\n        return list(reversed(out))\n",
+        "        def g(): return out\n        g().reverse()\n        return out\n",
+        "        try:\n            return out\n        finally:\n            out.reverse()\n",
+        "        if xs: out[0] = 5\n        return out\n",
+        "        if xs:\n            out[0] = 5\n        return out\n",
+        "        note = f\"{out.reverse()}\"\n        return out\n",
+        "        note = f\"{out.__setitem__(0, 1)}\"\n        return out\n",
+        "        def cb(): f\"{out.reverse()}\"\n        cb()\n        return out\n",
+        "        cb = lambda: f\"{out.reverse()}\"\n        cb()\n        return out\n",
+        "        note = f\"{len(out)}\"\n        return out\n",
+    ] {
+        let selectors = list_local_selectors(after)?;
+        assert!(
+            selectors.is_none_or(|selectors| !selectors.iter().any(|known| known == "#0")),
+            "{after}"
+        );
+    }
+    Ok(())
+}
+
+/// #18735 review: a comprehension is one expression, not a one-element list.
+#[test]
+fn list_comprehension_and_overridden_return_name_no_index() -> Result<(), String> {
+    assert_eq!(
+        super::top_level_list_literal_elements("return [x * x for x in xs]"),
+        None
+    );
+    assert_eq!(
+        super::top_level_list_literal_elements("return [sum(x for x in xs), \"a for b\"]"),
+        Some(vec![
+            "sum(x for x in xs)".to_string(),
+            "\"a for b\"".to_string()
+        ])
+    );
+    const SOURCE: &str = "class View:\n    def pairs(self):\n        try:\n            return [10, 7]\n        finally:\n            return [1, 7]\n";
+    let owners = extract_owners(Path::new("src/view.py"), SOURCE);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.pairs")
+        .ok_or("expected the pairs owner")?;
+    assert_eq!(
+        changed_result_selectors(
+            Some(SOURCE),
+            owner,
+            4,
+            "            return [10, 7]",
+            Some("            return [20, 7]")
+        ),
+        None
+    );
+    const ELSE_FINALLY: &str = "class View:\n    def pairs(self, xs):\n        try:\n            pass\n        except ValueError:\n            pass\n        else:\n            return [10, 7]\n        finally:\n            return [1, 7]\n";
+    let owners = extract_owners(Path::new("src/view.py"), ELSE_FINALLY);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.pairs")
+        .ok_or("expected the pairs owner")?;
+    assert_eq!(
+        changed_result_selectors(
+            Some(ELSE_FINALLY),
+            owner,
+            8,
+            "            return [10, 7]",
+            Some("            return [20, 7]")
+        ),
+        None
+    );
+    Ok(())
+}
+
+/// #18735: large owners with plain assignments do not re-scan every later
+/// line. Counted in line scans, so a slow machine cannot turn it red.
+#[test]
+fn thousand_assignment_owner_selector_scan_is_bounded() -> Result<(), String> {
+    let mut source = String::from("class View:\n    def build(self):\n        seed = 1\n");
+    for index in 1..1000 {
+        source.push_str(&format!("        v{index} = v{}\n", index - 1));
+    }
+    source.push_str("        out[\"k\"] = v999\n        return out\n");
+    let owners = extract_owners(Path::new("src/view.py"), &source);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.qualified_name == "View.build")
+        .ok_or("expected the build owner")?;
+    let before = super::LINE_SCANS.with(std::cell::Cell::get);
+    let _ = changed_result_selectors(
+        Some(&source),
+        owner,
+        3,
+        "        seed = 2",
+        Some("        seed = 1"),
+    );
+    let scans = super::LINE_SCANS.with(std::cell::Cell::get) - before;
+    let lines = source.lines().count();
+    assert!(scans > 0, "the scan must be counted");
+    assert!(
+        scans <= 4 * lines,
+        "{scans} line scans for {lines} owner lines"
+    );
+    Ok(())
+}

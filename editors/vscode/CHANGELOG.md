@@ -70,12 +70,23 @@ shows through its diagnostics and commands, are in the
 
 ### Fixed
 
+- `ripr: Show Status` and `ripr: Diagnose Setup` list the enabled languages
+  the server reported. With a current server they always said "Enabled
+  languages: not reported yet", even after an analysis had finished
+  ([#20306](https://github.com/EffortlessMetrics/ripr-swarm/issues/20306)).
+
 - Start or Continue Repair and Copy Repair Packet at Cursor say why the line
   has no repair instead of only "no repair gap". If a finding is there, they
   point at its hover and Quick Fix. If the actionable profile hides the line's
   findings, they name `ripr.diagnosticProfile`. If the file has unsaved
   changes, they ask for a save
   ([#19689](https://github.com/EffortlessMetrics/ripr-swarm/issues/19689)).
+
+- `ripr: Show Status` no longer says "save a Rust file to trigger analysis"
+  while the first analysis is already running. It says the analysis is
+  running, and when nothing is running it names opening or saving a Rust or
+  enabled preview-language file, or `ripr: Refresh Full Analysis`
+  ([#18817](https://github.com/EffortlessMetrics/ripr-swarm/issues/18817)).
 
 - After a save, the `ripr: spots deferred` tooltip and Show Status say how
   many findings the actionable profile hides, and name the
@@ -101,6 +112,9 @@ shows through its diagnostics and commands, are in the
   Install Command and the `cargo install ripr` route. Installing ripr on PATH
   is what fixes it, and the message offered only settings, diagnostics and
   retry ([#17414](https://github.com/EffortlessMetrics/ripr-swarm/issues/17414)).
+- `ripr: Start Current Repair` says why it opened a related test when the spot
+  has no repair to start, and names that test
+  ([#18817](https://github.com/EffortlessMetrics/ripr-swarm/issues/18817)).
 
 - Status bar: every state now has its own words. Three first-action states
   all read `ripr: first action` and differed only by icon and background;

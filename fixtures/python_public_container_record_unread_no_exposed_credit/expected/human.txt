@@ -29,7 +29,8 @@ Start here:
   Suggested test file: tests/test_lib.py
   Suggested test: test_tick
   Test node: tests/test_lib.py::test_tick
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_public_container_record_unread_no_exposed_credit/input && python -m pytest tests/test_lib.py::test_tick) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_public_container_record_unread_no_exposed_credit/input && python -m pytest tests/test_lib.py::test_tick)
+  Verify confidence: high
   Next step — Python preview: strengthen the existing related test with an output/log/call-effect assertion for the missing check `the values `tick` records in `self.seen``
   Evidence: reach yes · infection yes · propagation weak · observation yes · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions

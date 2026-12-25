@@ -552,6 +552,43 @@ fn published_doctor_schema_rejects_documents_the_schema_forbids() -> Result<(), 
 /// #6986: a recovery state emits `canonical_next_action` through the real
 /// command, the document still conforms to the published schema, and the
 /// runnable-command root omits the member.
+/// #16387 review: a capped cache or Perl count walk adds `cache.size_partial`
+/// / `perl_preview.counts_partial`, present only when true. The published
+/// schema must admit both markers on a real emitted document and refuse a
+/// `false` (the producer omits a complete walk's marker) or a misplaced one.
+#[test]
+fn published_doctor_schema_admits_the_partial_walk_markers() -> Result<(), String> {
+    let schema = published_schema()?;
+    let root = fixture_root("partial-markers")?;
+    let base = doctor_json(&root);
+    let _ = std::fs::remove_dir_all(&root);
+    let base = base?;
+    if base["perl_preview"].as_object().is_none() {
+        return Err(format!(
+            "the fixture root must exercise `perl_preview`: {base}"
+        ));
+    }
+
+    let mut partial = base.clone();
+    partial["cache"]["size_partial"] = Value::Bool(true);
+    partial["perl_preview"]["counts_partial"] = Value::Bool(true);
+    check(&partial, &schema, &schema, "doctor")
+        .map_err(|error| format!("a capped-walk document was rejected: {error}"))?;
+
+    let mut false_cache = base.clone();
+    false_cache["cache"]["size_partial"] = Value::Bool(false);
+    assert_rejected("cache.size_partial false", &false_cache, &schema)?;
+
+    let mut false_perl = base.clone();
+    false_perl["perl_preview"]["counts_partial"] = Value::Bool(false);
+    assert_rejected("perl_preview.counts_partial false", &false_perl, &schema)?;
+
+    let mut misplaced = base.clone();
+    misplaced["cache"]["counts_partial"] = Value::Bool(true);
+    assert_rejected("counts_partial on cache", &misplaced, &schema)?;
+    Ok(())
+}
+
 #[test]
 fn doctor_json_names_the_canonical_recovery_only_when_setup_needs_one() -> Result<(), String> {
     let schema = published_schema()?;

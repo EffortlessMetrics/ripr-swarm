@@ -28,7 +28,8 @@ Start here:
   Suggested test file: tests/test_pack.py
   Suggested test: test_pack_returns_buffered_output
   Test node: tests/test_pack.py::test_pack_returns_buffered_output
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_substring_sink_alignment/input && python -m pytest tests/test_pack.py::test_pack_returns_buffered_output) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_substring_sink_alignment/input && python -m pytest tests/test_pack.py::test_pack_returns_buffered_output)
+  Verify confidence: high
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach yes: 1 related Python test(s) found for owner `pack`

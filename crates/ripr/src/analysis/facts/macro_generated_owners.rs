@@ -58,6 +58,43 @@ pub(in crate::analysis) fn macro_generated_owner_before(
     )
 }
 
+/// A one-line edit of an owner-macro invocation read as an edit of the
+/// generated function's tail (RIPR-SPEC-0197 generated owners, #9478).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::analysis) struct GeneratedOwnerChange {
+    /// The generated function after the edit, pinned to the invocation line.
+    pub owner: MacroGeneratedOwner,
+    /// The function's tail expression before and after the edit. Every other
+    /// part of the one-line expansion is identical on both sides.
+    pub before_tail: String,
+    pub tail: String,
+}
+
+/// The generated-owner reading of the edit `before` -> current text of the
+/// invocation on `line`. The caller must establish that the diff changes no
+/// other line of the file.
+pub(in crate::analysis) fn generated_owner_change(
+    path: &Path,
+    source: &str,
+    line: usize,
+    before: &str,
+) -> Option<GeneratedOwnerChange> {
+    let after = macro_generated_owner(path, source, line)?;
+    let old = macro_generated_owner_before(path, source, line, before)?;
+    if old.macro_name != after.macro_name || old.function.name != after.function.name {
+        return None;
+    }
+    let (before_tail, tail) = crate::analysis::syntax::changed_owner_tail(
+        old.function.body.as_str(),
+        after.function.body.as_str(),
+    )?;
+    Some(GeneratedOwnerChange {
+        owner: after,
+        before_tail,
+        tail,
+    })
+}
+
 fn pinned(path: &Path, expansion: ExpandedOwnerMacro) -> Option<MacroGeneratedOwner> {
     let facts = summarize_file_with_parser(path, &expansion.text).ok()?;
     if facts.used_lexical_fallback || !facts.tests.is_empty() {

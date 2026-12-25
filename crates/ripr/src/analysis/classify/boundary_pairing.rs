@@ -430,18 +430,23 @@ fn test_pairs_boundary_input_with_oracle(
         let boundary_call = boundary_owner_call_at_assertion(assertion, test, owner);
         let site_line = boundary_call.line;
         let operands = pairing_assertion_subject_text(assertion, &owner.name, test);
-        let bound_names = boundary_bound_locals(
-            probe,
-            owner,
-            test,
-            activation,
-            scope,
-            &calls_resolve,
-            (
-                assertion.line,
-                super::owner_value_sink::initial_boolean_read_column(test, assertion, &owner.name),
-            ),
-        );
+        // An assertion whose text stands twice on its line pairs with no
+        // local.
+        let bound_names = assertion_column(test, assertion).map_or_else(Vec::new, |place| {
+            boundary_bound_locals(
+                probe,
+                owner,
+                test,
+                activation,
+                scope,
+                &calls_resolve,
+                ScanEnd {
+                    line: assertion.line,
+                    column: place.map(|(column, _)| column),
+                    rest_end: place.map(|(_, end)| end),
+                },
+            )
+        });
         if !assertion_admitted(test, assertion)
             || !(assertion_is_discriminating(assertion) || owner_pinned(test, assertion))
             || assert_eq_compares_two_owner_calls(&operands, owner)
@@ -1650,6 +1655,85 @@ pub(super) fn line_owner_call_count(
         .sum()
 }
 
+/// Where the pairing scan stops.
+#[derive(Clone, Copy)]
+struct ScanEnd {
+    /// The line of the observation, the last one read.
+    line: usize,
+    /// The column of the observation on that line, when known. Blocks are
+    /// followed up to it only.
+    column: Option<usize>,
+    /// Where on that line the observation's own text ends, when its writes
+    /// are read too, at the depth of the observation: an assertion's
+    /// operands can write the local (`assert_eq!({ got = false; got },
+    /// false)`). Text after it runs after the observation and is not read. A
+    /// helper call stops at the call.
+    rest_end: Option<usize>,
+}
+
+/// #20144: the column at which the assertion starts on its line, so code
+/// sharing the line is read on the right side of the observation: a block
+/// closed before the assertion is closed, one closed after it is not.
+///
+/// `Some(Some((column, end)))` when the place is settled: the first line of
+/// the assertion's text stands there as code, once on the line, or, for an
+/// assertion that continues on later lines, at the end of the line. `end`
+/// is where that text ends on the line.
+/// `Some(None)` when the text is not found on the line that way (a
+/// synthesized oracle, say): the scan then does not follow braces after the
+/// line's first code character. `None` when the text stands on the line more
+/// than once: which occurrence is this assertion is not known, and it pairs
+/// with no local.
+fn assertion_column(test: &TestSummary, assertion: &OracleFact) -> Option<Option<(usize, usize)>> {
+    let offset = assertion.line.checked_sub(test.start_line)?;
+    let Some(line) = test.body.lines().nth(offset) else {
+        return Some(None);
+    };
+    let text = assertion.text.trim();
+    let Some(first) = text
+        .lines()
+        .next()
+        .map(str::trim)
+        .filter(|first| !first.is_empty())
+    else {
+        return Some(None);
+    };
+    let masked = crate::analysis::extract::mask_comments_and_strings(&test.body);
+    let masked_line = masked.lines().nth(offset).unwrap_or(line);
+    let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    // Occurrences that are code: not inside a comment or string, and not the
+    // tail of a longer name (`debug_assert_eq!(`).
+    let places: Vec<usize> = line
+        .match_indices(first)
+        .map(|(at, _)| at)
+        .filter(|at| {
+            let code =
+                masked_line.get(*at..).and_then(|rest| rest.chars().next()) == first.chars().next();
+            let joined = line
+                .get(..*at)
+                .and_then(|before| before.chars().next_back())
+                .is_some_and(ident);
+            code && !joined
+        })
+        .collect();
+    if text.contains('\n') {
+        // The assertion continues below, so its first line ends this one.
+        let ending: Vec<usize> = places
+            .into_iter()
+            .filter(|at| {
+                line.get(at + first.len()..)
+                    .is_some_and(|rest| rest.trim().is_empty())
+            })
+            .collect();
+        return Some(ending.first().map(|at| (*at, line.len())));
+    }
+    match places.as_slice() {
+        [] => Some(None),
+        [at] => Some(Some((*at, at + first.len()))),
+        _ => None,
+    }
+}
+
 fn assertion_observes_bound_name(operands: &str, bound_names: &[String]) -> bool {
     // A binding named only in a comment or string is not observed.
     let masked = crate::analysis::extract::mask_comments_and_strings(operands);
@@ -1663,7 +1747,7 @@ fn boundary_bound_locals(
     activation: &ActivationEvidence,
     scope: super::argument_fold::FoldScope<'_>,
     calls_resolve: &dyn Fn(&str, usize) -> bool,
-    before: (usize, Option<usize>),
+    before: ScanEnd,
 ) -> Vec<String> {
     // Last binding of a name wins so `let got = gate(10); let got = gate(100)`
     // does not keep the shadowed boundary result. A post-let mutation
@@ -1683,22 +1767,28 @@ fn boundary_bound_locals(
     // (#7042 item 3).
     let masked = crate::analysis::extract::mask_comments_and_strings(&test.body);
     let masked_lines: Vec<&str> = masked.lines().collect();
-    let mut last: Vec<(String, u32, bool, bool)> = Vec::new();
+    let mutable = mutable_let_names(&masked);
+    let mut last: Vec<(String, u32, bool)> = Vec::new();
     let mut depth = 0u32;
     let mut pending = String::new();
     for (offset, original_line) in test.body.lines().enumerate() {
         let line_number = test.start_line + offset;
-        if line_number > before.0 {
+        if line_number > before.line {
             break;
         }
         let masked_line = masked_lines.get(offset).copied().unwrap_or(original_line);
         // A helper may share its line with an earlier reassignment or a
         // later shadow. Stop at the actual call, keeping only its prefix.
-        let (original_line, masked_line) = match before {
-            (line, Some(column)) if line_number == line => {
-                (&original_line[..column], &masked_line[..column])
-            }
-            _ => (original_line, masked_line),
+        let (original_line, masked_line, rest) = match before.column {
+            Some(column) if line_number == before.line => (
+                original_line.get(..column).unwrap_or(original_line),
+                masked_line.get(..column).unwrap_or(masked_line),
+                before
+                    .rest_end
+                    .and_then(|end| masked_line.get(column..end.min(masked_line.len())))
+                    .unwrap_or(""),
+            ),
+            _ => (original_line, masked_line, ""),
         };
         let bound = let_binding_name(masked_line).and_then(|_| let_binding_name(original_line));
         if let Some(name) = bound.as_deref() {
@@ -1724,48 +1814,70 @@ fn boundary_bound_locals(
                 });
             if let Some(existing) = last
                 .iter_mut()
-                .find(|(tracked, bind_depth, _, _)| tracked == name && *bind_depth == depth)
+                .find(|(tracked, bind_depth, _)| tracked == name && *bind_depth == depth)
             {
                 existing.2 = is_boundary;
-                existing.3 = true;
             } else {
-                last.push((name.to_string(), depth, is_boundary, true));
+                last.push((name.to_string(), depth, is_boundary));
             }
         }
-        pending.push_str(masked_line);
-        pending.push('\n');
-        if masked_line.contains(';') {
-            let mut statements: Vec<&str> = pending.split(';').collect();
-            let incomplete = statements.pop().unwrap_or("");
-            for statement in statements {
-                void_mutated_bound_names(statement, depth, &mut last);
-            }
-            pending = incomplete.to_string();
-        }
-        let depth_before = depth;
+        // #20144: walk the line by character. A `;` ends a statement at the
+        // depth it sits at, and a `}` ends its block there and then, so a
+        // local of an inner block is gone before code that shares the
+        // closing line (`} else {`, `} got = true;`) is read. The line of
+        // the observation is cut at the observation's column when that is
+        // known. When it is not, braces after the first code character are
+        // not followed: `assert_eq!(got, true); }` observes inside the block.
+        let observing_line = line_number == before.line && before.column.is_none();
+        let mut seen_code = false;
         for ch in masked_line.chars() {
+            let follow = !(observing_line && seen_code);
             match ch {
-                '{' => depth = depth.saturating_add(1),
-                '}' => depth = depth.saturating_sub(1),
+                '{' if follow => depth = depth.saturating_add(1),
+                '}' if follow => {
+                    // A block's tail expression ends at its brace: a last
+                    // write without a `;` (`got = 0 }`) lands inside it.
+                    void_mutated_bound_names(&pending, depth, &mut last, &mutable);
+                    pending.clear();
+                    depth = depth.saturating_sub(1);
+                    last.retain(|(_, bind_depth, _)| *bind_depth <= depth);
+                }
+                ';' => {
+                    void_mutated_bound_names(&pending, depth, &mut last, &mutable);
+                    pending.clear();
+                    seen_code = true;
+                    continue;
+                }
+                '{' | '}' => {}
+                other if !other.is_whitespace() => seen_code = true,
                 _ => {}
             }
+            pending.push(ch);
         }
-        if depth < depth_before {
-            last.retain(|(_, bind_depth, _, _)| *bind_depth <= depth);
+        // The observation's own text on its line: its writes are read at
+        // the observation's depth, and its braces are not followed.
+        let mut segments = rest.split(';').peekable();
+        while let Some(segment) = segments.next() {
+            pending.push_str(segment);
+            if segments.peek().is_some() {
+                void_mutated_bound_names(&pending, depth, &mut last, &mutable);
+                pending.clear();
+            }
         }
+        pending.push('\n');
     }
     if !pending.trim().is_empty() {
-        void_mutated_bound_names(&pending, depth, &mut last);
+        void_mutated_bound_names(&pending, depth, &mut last, &mutable);
     }
     visible_boundary_bindings(&last, depth)
 }
 
-/// Names of live boundary bindings visible at `depth` after the scan.
-fn visible_boundary_bindings(last: &[(String, u32, bool, bool)], depth: u32) -> Vec<String> {
+/// Names of boundary bindings visible at `depth` after the scan.
+fn visible_boundary_bindings(last: &[(String, u32, bool)], depth: u32) -> Vec<String> {
     let mut deepest: std::collections::BTreeMap<String, (u32, bool)> =
         std::collections::BTreeMap::new();
-    for (name, bind_depth, is_boundary, alive) in last {
-        if !*alive || *bind_depth > depth {
+    for (name, bind_depth, is_boundary) in last {
+        if *bind_depth > depth {
             continue;
         }
         let replace = deepest
@@ -1782,42 +1894,174 @@ fn visible_boundary_bindings(last: &[(String, u32, bool, bool)], depth: u32) -> 
         .collect()
 }
 
-/// Void live bindings that this `;` statement reassigns or mutably borrows.
-/// The defining `let name = ...` line is an assignment of the boundary
-/// result, not a later mutation, so it is skipped for that name.
-fn void_mutated_bound_names(statement: &str, depth: u32, last: &mut [(String, u32, bool, bool)]) {
+/// Take the boundary mark off bindings that this `;` statement reassigns,
+/// mutably borrows or overwrites. The defining `let name = ...` line is an
+/// assignment of the boundary result, not a later mutation, so it is skipped
+/// for that name. The written binding stays in scope (#20144): it still
+/// hides an outer binding of the same name, so an assertion on an
+/// overwritten inner local does not pair with the outer boundary call.
+fn void_mutated_bound_names(
+    statement: &str,
+    depth: u32,
+    last: &mut [(String, u32, bool)],
+    mutable: &std::collections::BTreeSet<String>,
+) {
     let defining = statement.lines().find_map(let_binding_name);
-    let mut mutated = Vec::new();
-    for (tracked, _, _, alive) in last.iter() {
-        if !*alive {
-            continue;
-        }
-        if defining.as_deref() == Some(tracked.as_str()) {
+    let mut mutated: Vec<String> = Vec::new();
+    for (tracked, _, _) in last.iter() {
+        if defining.as_deref() == Some(tracked.as_str())
+            || mutated.iter().any(|seen| seen == tracked)
+        {
             continue;
         }
         if segment_mutates_bound_name(statement, tracked)
-            && !mutated.iter().any(|seen| seen == tracked)
+            || place_pattern_assigns_bound_name(statement, tracked)
+            || (mutable.contains(tracked) && statement_replaces_through_method(statement, tracked))
         {
             mutated.push(tracked.clone());
         }
     }
     for name in mutated {
+        // The binding the write lands on: the deepest one in scope.
         let Some(target_depth) = last
             .iter()
-            .filter(|(tracked, bind_depth, _, alive)| {
-                tracked == &name && *bind_depth <= depth && *alive
-            })
-            .map(|(_, bind_depth, _, _)| *bind_depth)
+            .filter(|(tracked, bind_depth, _)| tracked == &name && *bind_depth <= depth)
+            .map(|(_, bind_depth, _)| *bind_depth)
             .max()
         else {
             continue;
         };
-        for (tracked, bind_depth, _, alive) in last.iter_mut() {
+        for (tracked, bind_depth, is_boundary) in last.iter_mut() {
             if tracked == &name && *bind_depth == target_depth {
-                *alive = false;
+                *is_boundary = false;
             }
         }
     }
+}
+
+/// The names some `let mut name` of the masked body declares.
+fn mutable_let_names(masked: &str) -> std::collections::BTreeSet<String> {
+    let mut names = std::collections::BTreeSet::new();
+    let mut rest = masked;
+    while let Some(at) = find_ident_at(rest, "let") {
+        rest = &rest[at + 3..];
+        let after = rest.trim_start();
+        let Some(after_mut) = after.strip_prefix("mut") else {
+            continue;
+        };
+        if !after_mut.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let name: String = after_mut
+            .trim_start()
+            .chars()
+            .take_while(|ch| ch.is_alphanumeric() || *ch == '_' || *ch == '#')
+            .collect();
+        if !name.is_empty() {
+            names.insert(name.trim_start_matches("r#").to_string());
+        }
+    }
+    names
+}
+
+/// The part of a masked `;` segment that is the last statement it holds:
+/// what follows the last brace, so a block opener or an earlier block does
+/// not count as part of the statement.
+fn last_statement(segment: &str) -> &str {
+    segment
+        .rfind(['{', '}'])
+        .map_or(segment, |at| &segment[at + 1..])
+        .trim()
+}
+
+/// #20121: whether the masked `;` segment is a statement that starts with
+/// `name.clone_from(..)` whose argument does not mention `name`
+/// (`got.clone_from(&true)`). On a `let mut` local the call leaves a value
+/// that no longer depends on what the owner returned;
+/// `got.clone_from(&got.clone())` keeps it. Every other method call is read
+/// past, whatever it does: most keep the value or derive from it
+/// (`got.sort()`, `got.pop()`, `got.validate()`), and without receiver
+/// resolution a wider reading costs discriminating tests their pairing.
+fn statement_replaces_through_method(segment: &str, name: &str) -> bool {
+    let statement = last_statement(segment);
+    let Some(rest) = statement.strip_prefix(name) else {
+        return false;
+    };
+    let Some(rest) = rest.trim_start().strip_prefix('.') else {
+        return false;
+    };
+    let Some(rest) = rest.trim_start().strip_prefix("clone_from") else {
+        return false;
+    };
+    let argument = rest.trim_start();
+    argument.starts_with('(') && !contains_ident(argument, name)
+}
+
+/// #20121: whether the masked `;` segment is a destructuring assignment that
+/// writes `name`: its left side is a tuple or slice pattern, parenthesised or
+/// bracketed, whose elements are plain names or `_`, possibly nested, and
+/// `name` is one of them (`(got, _) = (true, 0)`, `[got, _] = pair`). A
+/// `let` is a binding, not an assignment. A left side with a call, an index,
+/// a field, a deref or a struct pattern is not read here: `table[got] = 1`
+/// and `(rows[got], n) = ..` only read the name. A right side that mentions
+/// `name` is not read either.
+fn place_pattern_assigns_bound_name(segment: &str, name: &str) -> bool {
+    let statement = last_statement(segment);
+    if find_ident_at(statement, "let") == Some(0) {
+        return false;
+    }
+    let bytes = statement.as_bytes();
+    let Some(equals) = (0..bytes.len()).find(|&at| {
+        bytes.get(at) == Some(&b'=')
+            && bytes
+                .get(at + 1)
+                .is_none_or(|next| !matches!(next, b'=' | b'>'))
+            && at
+                .checked_sub(1)
+                .and_then(|before| bytes.get(before))
+                .is_none_or(|before| {
+                    !matches!(
+                        before,
+                        b'=' | b'!'
+                            | b'<'
+                            | b'>'
+                            | b'+'
+                            | b'-'
+                            | b'*'
+                            | b'/'
+                            | b'%'
+                            | b'&'
+                            | b'|'
+                            | b'^'
+                    )
+                })
+    }) else {
+        return false;
+    };
+    let left = statement.get(..equals).unwrap_or("").trim();
+    if !(left.starts_with('(') || left.starts_with('[')) {
+        return false;
+    }
+    // Names, `_`, commas and the grouping brackets only, and no name sits
+    // directly before an opening bracket (a call or an index).
+    let mut previous_is_name = false;
+    for ch in left.chars() {
+        let is_name = ch.is_alphanumeric() || ch == '_';
+        if !(is_name || ch.is_whitespace() || matches!(ch, ',' | '(' | ')' | '[' | ']')) {
+            return false;
+        }
+        if matches!(ch, '(' | '[') && previous_is_name {
+            return false;
+        }
+        if !ch.is_whitespace() {
+            previous_is_name = is_name;
+        }
+    }
+    // A right side that mentions the name (`(got, n) = (got.clone(), 1)`,
+    // a swap) may keep the owner's value; it is read past, as the
+    // `clone_from` argument is.
+    let right = statement.get(equals + 1..).unwrap_or("");
+    contains_ident(left, name) && !contains_ident(right, name)
 }
 
 fn let_binding_name(line: &str) -> Option<String> {
@@ -2185,7 +2429,11 @@ pub(in crate::analysis) fn helper_argument_is_boundary_call(
                             argument_list_activates_boundary(probe, owner, test, args, scope)
                         }))
             },
-            (line, Some(column)),
+            ScanEnd {
+                line,
+                column: Some(column),
+                rest_end: None,
+            },
         )
         .iter()
         .any(|name| name == expression);

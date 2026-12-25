@@ -29,7 +29,7 @@ struct Case {
     matches: [ExposureClass; 2],
     equality: [ExposureClass; 2],
 }
-use ExposureClass::{Exposed, ReachableUnrevealed, StaticUnknown, WeaklyExposed};
+use ExposureClass::{Exposed, ReachableUnrevealed, StaticUnknown};
 const CASES: &[Case] = &[
     Case {
         name: "ordinary",
@@ -82,18 +82,20 @@ const CASES: &[Case] = &[
     },
     // These native tests genuinely distinguish Bad from Other. Preserve the
     // current conservative result rather than rejecting expected-panic tests.
+    // The assertion shares only the enum's name with the changed `Fault::Bad`,
+    // which is no observation (#18691), so it reads as its equality twin does.
     Case {
         name: "inverse_panic",
         attributes: "#[should_panic]",
         body: r#"assert!(matches!(parse("bad"), Err(Fault::Other)), "oracle mismatch");"#,
-        matches: [ReachableUnrevealed, WeaklyExposed],
+        matches: [ReachableUnrevealed, ReachableUnrevealed],
         equality: [ReachableUnrevealed, ReachableUnrevealed],
     },
     Case {
         name: "narrow_panic",
         attributes: r#"#[should_panic(expected = "oracle mismatch")]"#,
         body: r#"assert!(matches!(parse("bad"), Err(Fault::Other)), "oracle mismatch");"#,
-        matches: [ReachableUnrevealed, WeaklyExposed],
+        matches: [ReachableUnrevealed, ReachableUnrevealed],
         equality: [ReachableUnrevealed, ReachableUnrevealed],
     },
     Case {
@@ -367,7 +369,7 @@ fn expected_panic_literal_substrings_preserve_inverse_undercredit() -> Result<()
         name: "literal_substring",
         attributes: r##"#[should_panic(expected = r#"oracle mismatch"#)]"##,
         body: r#"assert!(matches!(parse("bad"), Err(Fault::Other)), "prefix oracle\x20mismatch suffix");"#,
-        matches: [ReachableUnrevealed, WeaklyExposed],
+        matches: [ReachableUnrevealed, ReachableUnrevealed],
         equality: [ReachableUnrevealed, ReachableUnrevealed],
     };
     assert_eq!(check(&case, false)?, case.matches);

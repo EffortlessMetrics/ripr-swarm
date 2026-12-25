@@ -6,7 +6,7 @@
 //! arguments decide that guard, so the boundary reads unresolved instead of
 //! observed. A call whose arguments do not take the earlier return, or whose
 //! guard is not decided by its literal arguments, keeps its reading: every
-//! control here is a test that fails on the edited code when run.
+//! control here is a test that fails on one side of the edit when run.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -166,6 +166,35 @@ const DISCOUNT_MUT: &str = "pub fn discount(qty: u32, mut price: u32) -> u32 {\n
 const DISCOUNT_NO_RETURN: &str = "pub fn discount(qty: u32, price: u32) -> u32 {\n    let mut extra = 0;\n    if price == 0 {\n        extra = 3;\n    }\n    if qty > 10 {\n        price / 2 + extra + 1\n    } else {\n        price + extra\n    }\n}\n";
 const FEE_RECURSIVE: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        if a > 18 {\n            2\n        } else {\n            1\n        }\n    } else {\n        fee(a, depth - 1)\n    }\n}\n";
 const FEE_RECURSIVE_RETURN: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    if depth > 0 {\n        return fee(a, depth - 1);\n    }\n    if a > 18 {\n        2\n    } else {\n        1\n    }\n}\n";
+const FEE_RECURSIVE_ELSE: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return 0;\n    }\n    if a > 18 {\n        2\n    } else {\n        fee(a, depth - 1)\n    }\n}\n";
+const FEE_RECURSIVE_EXIT: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return fee(a, 1);\n    }\n    if a > 18 {\n        2\n    } else {\n        1\n    }\n}\n";
+const FEE_RECURSIVE_BEFORE: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    let first = if depth == 0 { 0 } else { fee(a, 0) };\n    if depth == 0 {\n        return first;\n    }\n    if a > 18 {\n        2\n    } else {\n        1\n    }\n}\n";
+const FEE_MUTUAL: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return helper(a);\n    }\n    if a > 18 {\n        2\n    } else {\n        fee(a, depth - 1)\n    }\n}\nfn helper(a: u32) -> u32 {\n    fee(a, 1)\n}\n";
+const FEE_MUTUAL_HOPS: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return outer(a);\n    }\n    if a > 18 {\n        2\n    } else {\n        fee(a, depth - 1)\n    }\n}\nfn outer(a: u32) -> u32 {\n    inner(a)\n}\nfn inner(a: u32) -> u32 {\n    fee(a, 1)\n}\n";
+const FEE_MUTUAL_METHOD: &str = "pub struct Pricing;\nimpl Pricing {\n    pub fn helper(a: u32) -> u32 {\n        fee(a, 1)\n    }\n}\npub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return Pricing::helper(a);\n    }\n    if a > 18 {\n        2\n    } else {\n        fee(a, depth - 1)\n    }\n}\n";
+const FEE_HELPER_APART: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return helper(a);\n    }\n    if a > 18 {\n        2\n    } else {\n        fee(a, depth - 1)\n    }\n}\nfn helper(a: u32) -> u32 {\n    a + 1\n}\n";
+const FEE_RECURSIVE_ARM: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    match depth {\n        0 => fee(a, 1),\n        _ => {\n            if a > 18 {\n                2\n            } else {\n                1\n            }\n        }\n    }\n}\n";
+const FEE_REENTER_BEFORE_EXIT: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    let warm = if depth == 0 { fee(a, 1) } else { 0 };\n    if depth == 0 {\n        return warm;\n    }\n    if a > 18 {\n        2\n    } else {\n        1\n    }\n}\n";
+const FEE_REENTER_OUTER_LEVEL: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    let warm = if depth == 0 { fee(a, 1) } else { 0 };\n    {\n        if depth == 0 {\n            return warm;\n        }\n        if a > 18 {\n            2\n        } else {\n            1\n        }\n    }\n}\n";
+const FEE_REENTER_AFTER_FALLTHROUGH: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    let base = if depth == 0 {\n        0\n    } else if a > 18 {\n        2\n    } else {\n        1\n    };\n    if depth == 0 {\n        return base + fee(a, 1);\n    }\n    base\n}\n";
+const FEE_REENTER_AFTER_ARM: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    let base = match depth {\n        0 => 0,\n        _ => {\n            if a > 18 {\n                2\n            } else {\n                1\n            }\n        }\n    };\n    if depth == 0 {\n        return base + fee(a, 1);\n    }\n    base\n}\n";
+const FEE_REENTER_WHILE: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    while depth == 0 {\n        return fee(a, 1);\n    }\n    if a > 18 {\n        2\n    } else {\n        1\n    }\n}\n";
+const FEE_REENTER_MACRO: &str = "macro_rules! again {\n    ($a:expr) => {\n        fee($a, 1)\n    };\n}\npub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return again!(a);\n    }\n    if a > 18 {\n        2\n    } else {\n        fee(a, depth + 1)\n    }\n}\n";
+const FEE_REENTER_OTHER_MODULE: &str = "mod other {\n    pub fn helper(a: u32) -> u32 {\n        crate::fee(a, 1)\n    }\n}\npub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return other::helper(a);\n    }\n    if a > 18 {\n        2\n    } else {\n        fee(a, depth + 1)\n    }\n}\n";
+const FEE_HELPER_LOCAL_NAME: &str = "pub fn fee(a: u32, waived: bool) -> u32 {\n    if waived {\n        return base(a);\n    }\n    if a > 18 {\n        2\n    } else {\n        1\n    }\n}\nfn base(v: u32) -> u32 {\n    let fee = v + 7;\n    fee\n}\n";
+const FEE_METHOD_NAME_COLLISION: &str = "pub struct Tally {\n    pub n: u32,\n}\nimpl Tally {\n    pub fn get(&self) -> u32 {\n        fee(self.n, 1)\n    }\n}\npub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        let v = [a];\n        return *v.get(0).unwrap_or(&0);\n    }\n    if a > 18 {\n        2\n    } else {\n        1\n    }\n}\n\n";
+const FEE_METHOD_OTHER_MODULE: &str = "mod other {\n    pub struct B;\n    impl B {\n        pub fn run(&self, a: u32) -> u32 {\n            crate::fee(a, 1)\n        }\n    }\n}\npub struct L;\nimpl L {\n    pub fn run(&self, a: u32) -> u32 {\n        a\n    }\n}\npub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return other::B.run(a);\n    }\n    if a > 18 {\n        2\n    } else if depth > 5 {\n        fee(a, 0)\n    } else {\n        1\n    }\n}\n\n";
+const FEE_REENTER_OPERATOR: &str = "pub struct W {\n    pub v: u32,\n}\nimpl std::ops::Add for W {\n    type Output = u32;\n    fn add(self, other: W) -> u32 {\n        fee(self.v, 1) + other.v\n    }\n}\npub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return W { v: a } + W { v: 0 };\n    }\n    if a > 18 {\n        2\n    } else if depth > 5 {\n        fee(a, 0)\n    } else {\n        1\n    }\n}\n\n";
+const FEE_REENTER_INDEX: &str = "pub struct T;\nimpl std::ops::Index<u32> for T {\n    type Output = u32;\n    fn index(&self, a: u32) -> &u32 {\n        if fee(a, 1) == 2 { &2 } else { &1 }\n    }\n}\npub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return T[a];\n    }\n    if a > 18 {\n        2\n    } else if depth > 5 {\n        fee(a, 0)\n    } else {\n        1\n    }\n}\n\n";
+const FEE_CALLBACK_NOT_TAKEN: &str = "pub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return helper(a);\n    }\n    if a > 18 {\n        2\n    } else {\n        1\n    }\n}\nfn helper(a: u32) -> u32 {\n    if a > 100 {\n        fee(a, 1)\n    } else {\n        0\n    }\n}\n\n";
+const FEE_REENTER_ALIASED_OPERATOR: &str = "use std::ops::Add as Plus;\npub struct W { pub v: u32 }\nimpl Plus for W {\n    type Output = u32;\n    fn add(self, other: W) -> u32 { fee(self.v, 1) + other.v }\n}\npub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return W { v: a } + W { v: 0 };\n    }\n    if a > 18 {\n        2\n    } else if depth > 5 {\n        fee(a, 0)\n    } else {\n        1\n    }\n}\n";
+const FEE_REENTER_STATIC: &str = "use std::sync::LazyLock;\nstatic CACHE: LazyLock<u32> = LazyLock::new(|| fee(18, 1));\npub fn fee(a: u32, depth: u32) -> u32 {\n    if depth == 0 {\n        return *CACHE;\n    }\n    if a > 18 {\n        2\n    } else if depth > 5 {\n        fee(a, 0)\n    } else {\n        1\n    }\n}\n";
+const FEE_REENTER_QUESTION_MARK: &str = "mod other {\n    pub struct E {\n        pub v: u32,\n    }\n    impl From<E> for u32 {\n        fn from(e: E) -> u32 {\n            crate::fee(e.v, 1).unwrap_or(0)\n        }\n    }\n}\nconst R: Result<u32, other::E> = Err(other::E { v: 18 });\nconst DONE: Result<u32, u32> = Ok(0);\npub fn fee(a: u32, depth: u32) -> Result<u32, u32> {\n    if depth == 0 {\n        let _v = R?;\n        return DONE;\n    }\n    if a > 18 {\n        Ok(2)\n    } else if depth > 5 {\n        fee(a, 0)\n    } else {\n        Ok(1)\n    }\n}\n";
+const FEE_REENTER_SHADOWING_PARAMETER: &str = "fn log(_v: u32) -> u32 {\n    0\n}\npub fn fee(a: u32, depth: u32, log: &dyn Fn(u32) -> u32) -> u32 {\n    let _w = log(a);\n    if depth == 0 {\n        return 0;\n    }\n    if a > 18 {\n        2\n    } else if depth > 5 {\n        fee(a, 0, log)\n    } else {\n        1\n    }\n}\n";
+const STEPS_WITH_DISPLAY: &str = "pub struct Report(pub u32);\nimpl std::fmt::Display for Report {\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n        write!(f, \"{}\", self.0)\n    }\n}\npub fn steps(a: u64, limit: u32) -> u32 {\n    if limit == 0 {\n        return 0;\n    }\n    if a > 18 {\n        0\n    } else if a % 2 == 0 {\n        1 + steps(a / 2, limit - 1)\n    } else {\n        1 + steps(3 * a + 1, limit - 1)\n    }\n}\n";
+const FEE_REENTER_UNIT_DROP: &str = "mod other {\n    use std::sync::atomic::{AtomicU32, Ordering};\n    pub static SEEN: AtomicU32 = AtomicU32::new(0);\n    pub struct G;\n    impl Drop for G {\n        fn drop(&mut self) {\n            if SEEN.load(Ordering::SeqCst) == 0 {\n                SEEN.store(100, Ordering::SeqCst);\n                let v = crate::fee(18, 1);\n                SEEN.store(v, Ordering::SeqCst);\n            }\n        }\n    }\n}\nuse other::G;\npub fn fee(a: u32, depth: u32) -> u32 {\n    let G = G;\n    if depth == 0 {\n        return 0;\n    }\n    if a > 18 {\n        2\n    } else if depth > 5 {\n        fee(a, 0)\n    } else {\n        1\n    }\n}\n";
+const FEE_REENTER_DEREF_COERCION: &str = "mod other {\n    use std::sync::atomic::{AtomicU32, Ordering};\n    pub static SEEN: AtomicU32 = AtomicU32::new(0);\n    static Z: u32 = 0;\n    pub struct W;\n    impl std::ops::Deref for W {\n        type Target = u32;\n        fn deref(&self) -> &u32 {\n            if SEEN.load(Ordering::SeqCst) == 0 {\n                SEEN.store(100, Ordering::SeqCst);\n                let v = crate::fee(18, 1, &W);\n                SEEN.store(v, Ordering::SeqCst);\n            }\n            &Z\n        }\n    }\n}\npub fn fee(a: u32, depth: u32, w: &other::W) -> u32 {\n    let _x: &u32 = w;\n    if depth == 0 {\n        return 0;\n    }\n    if a > 18 {\n        2\n    } else if depth > 5 {\n        fee(a, 0, w)\n    } else {\n        1\n    }\n}\n";
+const FEE_REENTER_SAME_FILE_UNIT_DROP: &str = "use std::sync::atomic::{AtomicU32, Ordering};\npub static SEEN: AtomicU32 = AtomicU32::new(0);\npub struct G;\nimpl Drop for G {\n    fn drop(&mut self) {\n        if SEEN.load(Ordering::SeqCst) == 0 {\n            SEEN.store(100, Ordering::SeqCst);\n            let v = crate::fee(18, 1);\n            SEEN.store(v, Ordering::SeqCst);\n        }\n    }\n}\npub fn fee(a: u32, depth: u32) -> u32 {\n    let G = G;\n    if depth == 0 {\n        return 0;\n    }\n    if a > 18 {\n        2\n    } else if depth > 5 {\n        fee(a, 0)\n    } else {\n        1\n    }\n}\n\n";
 const SHOP: &str = "pub struct Shop {\n    pub open: bool,\n}\nimpl Shop {\n    pub fn discount(&self, qty: u32) -> u32 {\n        if !self.open {\n            return 0;\n        }\n        if qty > 10 {\n            5\n        } else {\n            0\n        }\n    }\n}\n";
 
 #[test]
@@ -219,6 +248,154 @@ fn a_call_that_reaches_the_comparison_keeps_its_boundary_row() -> Result<(), Str
     // with depth 0, which reaches the comparison (RIPR-SPEC-0159#7 shape).
     assert_exposed(FEE_RECURSIVE, AGE, &["assert_eq!(fee(18, 1), 1);"])?;
     assert_exposed(FEE_RECURSIVE_RETURN, AGE, &["assert_eq!(fee(18, 1), 1);"])
+}
+
+#[test]
+fn a_recursive_owner_withdraws_the_row_unless_its_exit_path_re_enters() -> Result<(), String> {
+    // #19487: the recursion sits in the comparison's own `else`; the exit
+    // `return 0` never names the owner, so `fee(18, 0)` never compares.
+    assert_withdrawn(FEE_RECURSIVE_ELSE, AGE, &["assert_eq!(fee(18, 0), 0);"])?;
+    // The same owner, a call that does reach the comparison: kept.
+    assert_exposed(FEE_RECURSIVE_ELSE, AGE, &["assert_eq!(fee(18, 1), 0);"])?;
+    // The exit branch the call takes calls the owner again (with depth 1,
+    // which compares): the row is kept.
+    assert_exposed(FEE_RECURSIVE_EXIT, AGE, &["assert_eq!(fee(18, 0), 1);"])?;
+    // A statement before the exit names the owner: it can re-enter first.
+    assert_exposed(FEE_RECURSIVE_BEFORE, AGE, &["assert_eq!(fee(18, 1), 1);"])
+}
+
+#[test]
+fn an_exit_that_re_enters_the_owner_through_a_same_file_function_keeps_the_row()
+-> Result<(), String> {
+    // #19487: the exit `return helper(a)` reaches `fee(a, 1)`, which compares.
+    assert_exposed(FEE_MUTUAL, AGE, &["assert_eq!(fee(18, 0), 2);"])?;
+    // Through two same-file functions.
+    assert_exposed(FEE_MUTUAL_HOPS, AGE, &["assert_eq!(fee(18, 0), 2);"])?;
+    // Through an associated function.
+    assert_exposed(FEE_MUTUAL_METHOD, AGE, &["assert_eq!(fee(18, 0), 2);"])?;
+    // A match arm the call takes that names the owner.
+    assert_exposed(FEE_RECURSIVE_ARM, AGE, &["assert_eq!(fee(18, 0), 1);"])?;
+    // The helper never reaches the owner: the exit stays an exit.
+    assert_withdrawn(FEE_HELPER_APART, AGE, &["assert_eq!(fee(18, 0), 19);"])
+}
+
+#[test]
+fn any_place_the_call_can_reach_that_re_enters_keeps_the_row() -> Result<(), String> {
+    // #19487 review: a statement before the exit re-enters, at the exit's
+    // own level and at an outer one.
+    assert_exposed(
+        FEE_REENTER_BEFORE_EXIT,
+        AGE,
+        &["assert_eq!(fee(18, 0), 2);"],
+    )?;
+    assert_exposed(
+        FEE_REENTER_OUTER_LEVEL,
+        AGE,
+        &["assert_eq!(fee(18, 0), 2);"],
+    )?;
+    // The taken branch or arm falls through, and later code re-enters.
+    assert_exposed(
+        FEE_REENTER_AFTER_FALLTHROUGH,
+        AGE,
+        &["assert_eq!(fee(18, 0), 2);"],
+    )?;
+    assert_exposed(FEE_REENTER_AFTER_ARM, AGE, &["assert_eq!(fee(18, 0), 2);"])?;
+    // A loop entered at once whose body re-enters.
+    assert_exposed(FEE_REENTER_WHILE, AGE, &["assert_eq!(fee(18, 0), 2);"])?;
+    // A macro or another module this file does not resolve.
+    assert_exposed(FEE_REENTER_MACRO, AGE, &["assert_eq!(fee(18, 0), 2);"])?;
+    assert_exposed(
+        FEE_REENTER_OTHER_MODULE,
+        AGE,
+        &["assert_eq!(fee(18, 0), 2);"],
+    )?;
+    // A method call never resolves: a same-file `run` does not stand for
+    // another module's `B::run`, which calls the owner back.
+    assert_exposed(
+        FEE_METHOD_OTHER_MODULE,
+        AGE,
+        &["assert_eq!(fee(18, 0), 2);"],
+    )?;
+    // An operator or index this file implements can call the owner back.
+    assert_exposed(FEE_REENTER_OPERATOR, AGE, &["assert_eq!(fee(18, 0), 2);"])?;
+    assert_exposed(FEE_REENTER_INDEX, AGE, &["assert_eq!(fee(18, 0), 2);"])?;
+    // An operator trait imported under another name.
+    assert_exposed(
+        FEE_REENTER_ALIASED_OPERATOR,
+        AGE,
+        &["assert_eq!(fee(18, 0), 2);"],
+    )?;
+    // A static whose initializer calls the owner.
+    assert_exposed(FEE_REENTER_STATIC, AGE, &["assert_eq!(fee(18, 0), 2);"])?;
+    // A `?` whose `From` lives in another module.
+    assert_exposed(
+        FEE_REENTER_QUESTION_MARK,
+        AGE,
+        &["assert_eq!(fee(18, 0), Err(2));"],
+    )?;
+    // A closure parameter that shadows a harmless same-file `fn log`.
+    assert_exposed(
+        FEE_REENTER_SHADOWING_PARAMETER,
+        AGE,
+        &[
+            "let seen = std::cell::Cell::new(0);",
+            "assert_eq!(fee(18, 0, &|x| { seen.set(fee(x, 1, &|_| 0)); 0 }), 0);",
+            "assert_eq!(seen.get(), 2);",
+        ],
+    )?;
+    // `let G = G;` builds a unit struct whose `Drop` calls the owner back.
+    assert_exposed(
+        FEE_REENTER_UNIT_DROP,
+        AGE,
+        &[
+            "assert_eq!(fee(18, 0), 0);",
+            "assert_eq!(other::SEEN.load(std::sync::atomic::Ordering::SeqCst), 2);",
+        ],
+    )?;
+    // The same with the unit struct declared in this file and no `use`.
+    assert_exposed(
+        FEE_REENTER_SAME_FILE_UNIT_DROP,
+        AGE,
+        &[
+            "assert_eq!(fee(18, 0), 0);",
+            "assert_eq!(SEEN.load(std::sync::atomic::Ordering::SeqCst), 2);",
+        ],
+    )?;
+    // A reference parameter coerced through a `Deref` that calls the owner.
+    assert_exposed(
+        FEE_REENTER_DEREF_COERCION,
+        AGE,
+        &[
+            "assert_eq!(fee(18, 0, &other::W), 0);",
+            "assert_eq!(other::SEEN.load(std::sync::atomic::Ordering::SeqCst), 2);",
+        ],
+    )
+}
+
+#[test]
+fn a_recursive_owner_in_a_file_with_other_trait_impls_still_withdraws() -> Result<(), String> {
+    // A `Display` impl elsewhere in the file cannot run inside `steps`,
+    // whose exit and everything before it are integer-only.
+    assert_withdrawn(STEPS_WITH_DISPLAY, AGE, &["assert_eq!(steps(18, 0), 0);"])
+}
+
+#[test]
+fn an_owner_that_never_names_itself_reads_as_before() -> Result<(), String> {
+    // #19487 review: `let fee` in a helper is not a call back, so the owner
+    // is not re-entrant and `fee(18, true)` still leaves first.
+    assert_withdrawn(
+        FEE_HELPER_LOCAL_NAME,
+        AGE,
+        &["assert_eq!(fee(18, true), 25);"],
+    )?;
+    // An owner that never names itself reads as before: a same-named method
+    // elsewhere, or a helper that could call back, does not keep the row.
+    assert_withdrawn(
+        FEE_METHOD_NAME_COLLISION,
+        AGE,
+        &["assert_eq!(fee(18, 0), 18);"],
+    )?;
+    assert_withdrawn(FEE_CALLBACK_NOT_TAKEN, AGE, &["assert_eq!(fee(18, 0), 0);"])
 }
 
 #[test]

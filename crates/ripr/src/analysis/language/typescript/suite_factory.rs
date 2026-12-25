@@ -108,7 +108,9 @@ pub(crate) fn expand_suite_factories(
     source: &str,
 ) -> Option<SuiteFactoryExpansion> {
     // An escaped spelling of a name is invisible to the mention count below.
-    if source.contains("\\u") {
+    // Inside a string, template or regex literal an escape spells no name
+    // (#10439: pathe's glob suite holds `"\u{5}"` in a test's data).
+    if escape_outside_literals(program, source) {
         return None;
     }
     let lines = SourceText::new(source);
@@ -155,6 +157,7 @@ pub(crate) fn expand_suite_factories(
     }
     let remaining = MAX_EXPANSIONS.saturating_sub(call_lines.len());
     if remaining != 0 {
+        let mut helper_uses = std::collections::BTreeMap::<(u32, u32), usize>::new();
         for expansion in callback_wrapper::expansions(program, source).take(remaining) {
             expanded.push('\n');
             let start = expanded.matches('\n').count() + 1;
@@ -170,6 +173,13 @@ pub(crate) fn expand_suite_factories(
                     .into_iter()
                     .map(|span| span.start as usize..span.end as usize),
             );
+            if let Some((span, uses)) = expansion.shared_helper {
+                let read = helper_uses.entry((span.start, span.end)).or_default();
+                *read += 1;
+                if *read == uses {
+                    covered.push(span.start as usize..span.end as usize);
+                }
+            }
         }
     }
     (!call_lines.is_empty()).then_some(SuiteFactoryExpansion {
@@ -178,6 +188,49 @@ pub(crate) fn expand_suite_factories(
         covered,
         reach_only_starts,
     })
+}
+
+/// Spans of the literals whose text spells no identifier.
+#[derive(Default)]
+struct LiteralSpans(Vec<(usize, usize)>);
+
+impl<'a> oxc_ast_visit::Visit<'a> for LiteralSpans {
+    fn visit_string_literal(&mut self, literal: &oxc_ast::ast::StringLiteral<'a>) {
+        self.0
+            .push((literal.span.start as usize, literal.span.end as usize));
+    }
+    fn visit_template_element(&mut self, element: &oxc_ast::ast::TemplateElement<'a>) {
+        self.0
+            .push((element.span.start as usize, element.span.end as usize));
+    }
+    fn visit_reg_exp_literal(&mut self, literal: &oxc_ast::ast::RegExpLiteral<'a>) {
+        self.0
+            .push((literal.span.start as usize, literal.span.end as usize));
+    }
+}
+
+/// `\u` anywhere but inside a string, template or regex literal: in an
+/// identifier (or a comment, which is not told apart and refuses as well).
+fn escape_outside_literals(program: &[Statement<'_>], source: &str) -> bool {
+    if !source.contains("\\u") {
+        return false;
+    }
+    let mut literals = LiteralSpans::default();
+    for stmt in program {
+        oxc_ast_visit::Visit::visit_statement(&mut literals, stmt);
+    }
+    literals.0.sort_unstable();
+    let mut at = 0;
+    for (start, end) in literals.0 {
+        if start < at {
+            continue;
+        }
+        if source.get(at..start).is_none_or(|gap| gap.contains("\\u")) {
+            return true;
+        }
+        at = end;
+    }
+    source.get(at..).is_none_or(|rest| rest.contains("\\u"))
 }
 
 /// A function whose parameters are plain names and whose body is only call

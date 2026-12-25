@@ -28,7 +28,8 @@ Start here:
   Suggested test file: tests/test_config.py
   Suggested test: test_invalid
   Test node: tests/test_config.py::test_invalid
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_constructor_raise_sibling_assertion_no_credit/input && python -m pytest tests/test_config.py::test_invalid) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_constructor_raise_sibling_assertion_no_credit/input && python -m pytest tests/test_config.py::test_invalid)
+  Verify confidence: high
   Next step — Python preview: strengthen the existing related test with an exception assertion for the missing check `raises ValueError matching "retries must not be negative"`
   Evidence: reach yes · infection yes · propagation yes · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions

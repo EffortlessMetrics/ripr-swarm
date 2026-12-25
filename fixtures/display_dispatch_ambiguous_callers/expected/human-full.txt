@@ -55,7 +55,7 @@ Drill in:
   ripr explain --root <cwd>/fixtures/display_dispatch_ambiguous_callers/input --diff <cwd>/fixtures/display_dispatch_ambiguous_callers/diff.patch --mode fast probe:src_lib.rs:call_deletion:3c1f4033
   ripr context --root <cwd>/fixtures/display_dispatch_ambiguous_callers/input --diff <cwd>/fixtures/display_dispatch_ambiguous_callers/diff.patch --mode fast --at probe:src_lib.rs:call_deletion:3c1f4033
 
-WARNING ./src/lib.rs:4
+NOTE ./src/lib.rs:4
   id: probe:src_lib.rs:return_value:14e206da
 
 Changed
@@ -70,7 +70,7 @@ Change type
   gap id (for scripts): gap:rust:src/lib.rs:transform:return_value:return_value:s.to_lowercase
 
 Static exposure
-  infection_unknown (warning, confidence 0.43)
+  infection_unknown (note, confidence 0.43)
 
 Evidence
   - reach weak: No test is seen calling fmt, which calls transform; a trait method can run through formatting, operators or generic code

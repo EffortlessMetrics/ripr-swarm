@@ -500,7 +500,7 @@ impl ComparisonEdit {
                 .trim_start()
                 .strip_prefix(['<', '>'])?;
             let bound = bound.strip_prefix('=').unwrap_or(bound).trim();
-            let value = boundary_input::integer_literal(bound.strip_prefix('-').unwrap_or(bound))?;
+            let value = boundary_input::integer_literal(bound)?;
             if !boundary_input::is_safe_number_integer(value) {
                 return None;
             }

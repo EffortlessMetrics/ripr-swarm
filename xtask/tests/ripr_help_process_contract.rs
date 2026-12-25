@@ -512,8 +512,6 @@ fn guide_routes_preserve_cargo_arguments_and_validate_each_consumer() -> Result<
             "ripr",
             "--locked",
             "--offline",
-            "--jobs",
-            "1",
             "--message-format=json",
         ]
         .into_iter()

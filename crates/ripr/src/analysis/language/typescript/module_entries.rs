@@ -114,6 +114,14 @@ pub(crate) struct TypeScriptModuleEntry {
     /// named function is the whole export.
     #[serde(default)]
     pub(crate) commonjs_whole: bool,
+    /// `Some(property)` when the entry is an arrow/function value stored as
+    /// `property` of the exported `const` object literal `name` (#18333):
+    /// `export const util = { dbl: (n) => twice(n) }` gives `twice` the entry
+    /// `util` with property `dbl`. A test reaches it only by calling
+    /// `util.dbl(...)` on a named import of `util` whose object its file
+    /// never writes or lets escape; `name` itself is no callable entry.
+    #[serde(default)]
+    pub(crate) object_property: Option<String>,
     /// `Some` when the entry is a constructor, plain method or getter of an
     /// exported class whose code reaches the owner (#17560). `name` is the
     /// member name (`constructor` for a constructor); a test reaches it
@@ -124,10 +132,14 @@ pub(crate) struct TypeScriptModuleEntry {
 
 impl TypeScriptModuleEntry {
     /// The entry as finding text names it: `Class.member` for a member of an
-    /// exported class, the exported name otherwise.
+    /// exported class, `object.property` for an object property entry
+    /// (#18333), the exported name otherwise.
     pub(crate) fn display_name(&self) -> String {
-        match self.exported_class.as_ref() {
-            Some(member) => format!("{}.{}", member.class_name, self.name),
+        if let Some(member) = self.exported_class.as_ref() {
+            return format!("{}.{}", member.class_name, self.name);
+        }
+        match self.object_property.as_deref() {
+            Some(property) => format!("{}.{property}", self.name),
             None => self.name.clone(),
         }
     }
@@ -276,17 +288,36 @@ struct CallText<'s> {
 #[derive(Default)]
 struct ModuleValues<'s> {
     names: BTreeSet<&'s str>,
-    /// A computed numeric const is immutable even when passed to other code.
-    /// Its unshadowed references support only closure reach (#11137).
-    arithmetic: BTreeSet<&'s str>,
     /// Parsed offset of each binding identifier.
     decl_starts: BTreeMap<&'s str, usize>,
     /// Values an immediately invoked function builds (#15928).
     built: BTreeMap<&'s str, BuiltValue<'s>>,
     /// Top-level class declarations whose methods may be nodes (#15928).
     classes: Vec<ModuleClass<'s>>,
+    /// Exported `const` object literals whose function-valued properties may
+    /// be entries (#18333).
+    objects: Vec<ObjectExport<'s>>,
     /// Exported class declarations whose members may be entries (#17560).
     exported_classes: Vec<ExportedClass<'s>>,
+}
+
+/// `export const NAME = { key: (..) => .., other() { .. } }` (#18333): an
+/// exported `const` object literal made only of plain, uniquely keyed
+/// `key: value` and method entries, with its function-valued properties.
+struct ObjectExport<'s> {
+    name: &'s str,
+    /// Parsed offset of the binding identifier.
+    decl_start: usize,
+    /// The whole initializer, for the `this` refusal.
+    span: oxc_span::Span,
+    properties: Vec<(&'s str, PropertyFunction<'s>)>,
+}
+
+/// The function stored as one property of an [`ObjectExport`].
+#[derive(Clone, Copy)]
+enum PropertyFunction<'s> {
+    Arrow(&'s ArrowFunctionExpression<'s>),
+    Function(&'s Function<'s>),
 }
 
 /// `const X = (function () { ... })()`: the function that builds the value.
@@ -346,10 +377,10 @@ pub(crate) fn module_entries_and_outbound<'a>(
     );
     let ModuleValues {
         names: mut values,
-        mut arithmetic,
         decl_starts,
         built,
         classes,
+        mut objects,
         exported_classes,
     } = module_values;
     // A value is followable only while nothing in the file writes it; a name
@@ -370,21 +401,28 @@ pub(crate) fn module_entries_and_outbound<'a>(
                 .filter(|token| !token.is_empty())
         })
         .collect();
-    // An exported `const` value another module may import and mutate is no
-    // followable node, but a function that references it (in its body or a
-    // default parameter) may observe it: such a value is a closure target
-    // only, so its readers' entries read unknown and never more. A mutation
-    // through the value or an alias leaves that reading unknown too, so no
-    // mutation scan is needed: `extract_owners` (owners.rs) reads every entry
-    // of an owner outside `value_names` as a closure entry. A bare rebinding
-    // of the name anywhere in the module (`reassigned`) removes the edge, so
-    // the reading falls back to `no_static_path`. A call-built value is a
-    // node of its own (#18431).
-    let exported_read_values: BTreeSet<&str> = values
+    // A value a function references outside the read-only allowlist below may
+    // still be observed by that function (in its body or a default
+    // parameter): an exported value another module may import and mutate
+    // (#18431), or a module-private one the function aliases
+    // (`a ?? DEFAULT`, `const r = X`), casts, computes with or passes along
+    // (#11137, #18675). Such a value is a closure target only, so its
+    // readers' entries read unknown and never more. A mutation through the
+    // value or an alias leaves that reading unknown too, so no mutation scan
+    // is needed: `extract_owners` (owners.rs) reads every entry of an owner
+    // outside `value_names` as a closure entry, and a followable value
+    // reached only along a closure edge gets a closure entry from
+    // `reachable_through_closures`. A bare rebinding of the name anywhere in
+    // the module (`reassigned`) removes the edge, so the reading falls back
+    // to `no_static_path`. A call-built value is a node of its own. An export
+    // list or `export default y` records the local name in the export map
+    // without marking its declaration as exported; such a name stays with
+    // the read-only rule.
+    let mut referenced_values: BTreeSet<&str> = values
         .iter()
         .copied()
         .filter(|name| {
-            exported_values.contains(name)
+            (exported_values.contains(name) || !exports.contains_key(*name))
                 && !nodes.contains_key(name)
                 && !built.contains_key(name)
                 && mentioned.contains(name)
@@ -393,23 +431,36 @@ pub(crate) fn module_entries_and_outbound<'a>(
     values.retain(|name| {
         !nodes.contains_key(name) && !exported_values.contains(name) && mentioned.contains(name)
     });
-    // As for other value bindings, exported names and ambiguous code stay
-    // outside the graph. The stricter read-only scan below still determines
-    // whether a value deserves a call edge.
-    // An export list or `export default y` records the local name in the
-    // export map without marking its declaration as exported.
-    arithmetic.retain(|name| values.contains(name) && !exports.contains_key(*name));
     // The whole-module mask is built only when a value or class needs it.
     let mut method_nodes_of_classes = Vec::new();
-    if !values.is_empty() || !classes.is_empty() {
+    if !values.is_empty() || !classes.is_empty() || !objects.is_empty() {
         let masked_source = byte_preserving_mask(source, &ts_mask_literals_and_comments(source));
         // Dynamic code (`eval`, `Function(...)`) or an identifier spelled with
         // a unicode escape can write any value or class under a spelling the
         // text scan cannot see, so the module follows none of them.
         if runs_dynamic_or_escaped_code(&masked_source) {
             values.clear();
-            arithmetic.clear();
+            objects.clear();
+            referenced_values.retain(|name| exported_values.contains(name));
         }
+        // The object checks read parsed offsets in the mask.
+        if masked_source.len() != source.len() {
+            objects.clear();
+        }
+        // An exported object's properties are entries only while nothing in
+        // the module can replace one (#18333): every mention of the name past
+        // its declaration is a read (no `util.dbl = ...`, no
+        // `Object.assign(util, ...)`, no alias or argument), and no property
+        // code reaches the object through `this`.
+        objects.retain(|object| {
+            never_mutated_in_module(
+                source,
+                &masked_source,
+                object.name,
+                Some(object.decl_start),
+                None,
+            ) && !mentions_this(&masked_source, object.span)
+        });
         values.retain(|name| {
             never_mutated_in_module(
                 source,
@@ -475,6 +526,34 @@ pub(crate) fn module_entries_and_outbound<'a>(
     // other value: a reference to it (`keys.sort(compare)`) is no call edge,
     // and no closure edge targets it.
     let built_names: BTreeSet<&str> = built.keys().copied().collect();
+    // One node per function-valued property of a qualifying exported object
+    // (#18333), keyed `object#property`: no identifier, class method key
+    // (`Class.method`) or bare call can spell it, so only the entry walk
+    // below starts from it.
+    let property_nodes: Vec<(String, &str, &str, ModuleNode<'_>)> = objects
+        .iter()
+        .flat_map(|object| {
+            object.properties.iter().filter_map(|(property, function)| {
+                let mut node = BTreeMap::new();
+                let built = match function {
+                    PropertyFunction::Arrow(arrow) => {
+                        collect_arrow_as(arrow, object.name, source, &mut node);
+                        true
+                    }
+                    PropertyFunction::Function(func) => {
+                        collect_function_as(func, object.name, source, &mut node)
+                    }
+                };
+                let node = node.remove(object.name).filter(|_| built)?;
+                Some((
+                    format!("{}#{property}", object.name),
+                    object.name,
+                    *property,
+                    node,
+                ))
+            })
+        })
+        .collect();
     let mut callees: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     let mut import_callees: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for (name, node) in &nodes {
@@ -619,9 +698,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
                 .copied()
                 .filter(|target| {
                     target != name
-                        && (nodes.contains_key(target)
-                            || arithmetic.contains(target)
-                            || exported_read_values.contains(target))
+                        && (nodes.contains_key(target) || referenced_values.contains(target))
                         && !reassigned.contains(target)
                         && !calls.is_some_and(|calls| calls.contains(target))
                 })
@@ -629,6 +706,17 @@ pub(crate) fn module_entries_and_outbound<'a>(
             (*name, targets)
         })
         .collect();
+    // A property node calls what its function bare-calls, like any function
+    // node; the walk from it never leaves the module and takes no closure
+    // edge (#18333).
+    for (key, _, _, node) in &property_nodes {
+        let edges: BTreeSet<&str> =
+            node_callees(node, &nodes, &names, &values, &reassigned, &built_names)
+                .into_iter()
+                .filter(|callee| nodes.contains_key(callee) || values.contains(callee))
+                .collect();
+        callees.insert(key.as_str(), edges);
+    }
     let mut entries: BTreeMap<String, Vec<TypeScriptModuleEntry>> = BTreeMap::new();
     // (import local) -> exports of this module that reach a call of it.
     let mut outbound: BTreeMap<&str, BTreeMap<String, TypeScriptModuleEntry>> = BTreeMap::new();
@@ -686,6 +774,24 @@ pub(crate) fn module_entries_and_outbound<'a>(
                 closure: true,
                 ..entry.clone()
             }));
+        }
+    }
+    // Owners a function-valued property of an exported object reaches by
+    // bare calls (#18333): the entry is the object with that property.
+    for (key, object, property, _) in &property_nodes {
+        for (reached, hops) in reachable_within_hops(key.as_str(), &callees) {
+            if reached == key.as_str() {
+                continue;
+            }
+            let entry = TypeScriptModuleEntry {
+                hops: u8::try_from(hops).unwrap_or(u8::MAX),
+                object_property: Some((*property).to_string()),
+                ..export_entry(object)
+            };
+            let owner_entries = entries.entry(reached.to_string()).or_default();
+            if !owner_entries.contains(&entry) {
+                owner_entries.push(entry);
+            }
         }
     }
     // Owners a plain call chain reaches only past `MODULE_ENTRY_MAX_HOPS`
@@ -784,6 +890,11 @@ fn collect_statement<'a>(
                 Some(Declaration::VariableDeclaration(decl)) => {
                     for name in collect_variables(decl, source, nodes, values) {
                         record_export(exports, name, name);
+                    }
+                    if decl.kind == oxc_ast::ast::VariableDeclarationKind::Const {
+                        values
+                            .objects
+                            .extend(decl.declarations.iter().filter_map(exported_object));
                     }
                     // An exported value may be imported and mutated by another
                     // module, which this file cannot see: never followed.
@@ -964,6 +1075,7 @@ pub(super) fn export_entry(exported: &str) -> TypeScriptModuleEntry {
         cross_module: None,
         closure: false,
         commonjs_whole: false,
+        object_property: None,
         exported_class: None,
     }
 }
@@ -1098,15 +1210,6 @@ fn collect_variables<'a>(
         let add_value = |values: &mut ModuleValues<'a>| {
             values.names.insert(name);
             values.decl_starts.insert(name, start);
-            // Unlike addition, these operators cannot concatenate strings.
-            // The result, if evaluation completes, is a number or bigint.
-            if is_const
-                && let Expression::BinaryExpression(binary) = unwrap_type_wrappers(init)
-                && binary.operator.is_arithmetic()
-                && binary.operator != oxc_ast::ast::BinaryOperator::Addition
-            {
-                values.arithmetic.insert(name);
-            }
         };
         match unwrap_type_wrappers(init) {
             Expression::ArrowFunctionExpression(arrow) => {
@@ -1148,6 +1251,66 @@ fn collect_variables<'a>(
         }
     }
     names
+}
+
+/// An exported `const` object literal whose function-valued properties may be
+/// entries (#18333). Fail-closed: a spread, computed key, getter, setter,
+/// `__proto__` key or repeated key can replace or hide a property, so any of
+/// them disqualifies the whole object. A generator property runs none of its
+/// body when called and is no entry; a non-function property is no entry.
+fn exported_object<'a>(declarator: &'a VariableDeclarator<'a>) -> Option<ObjectExport<'a>> {
+    use oxc_ast::ast::PropertyKind;
+    let BindingPattern::BindingIdentifier(identifier) = &declarator.id else {
+        return None;
+    };
+    let init = declarator.init.as_ref()?;
+    let Expression::ObjectExpression(object) = unwrap_type_wrappers(init) else {
+        return None;
+    };
+    let mut keys: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut properties = Vec::new();
+    for property in &object.properties {
+        let ObjectPropertyKind::ObjectProperty(property) = property else {
+            return None;
+        };
+        if property.kind != PropertyKind::Init || property.computed {
+            return None;
+        }
+        let key = match &property.key {
+            PropertyKey::StaticIdentifier(key) => key.name.as_str(),
+            PropertyKey::StringLiteral(key) => key.value.as_str(),
+            _ => return None,
+        };
+        if key == "__proto__" || !keys.insert(key) {
+            return None;
+        }
+        match unwrap_type_wrappers(&property.value) {
+            Expression::ArrowFunctionExpression(arrow) => {
+                properties.push((key, PropertyFunction::Arrow(arrow)));
+            }
+            Expression::FunctionExpression(func) if !func.generator => {
+                properties.push((key, PropertyFunction::Function(func)));
+            }
+            _ => {}
+        }
+    }
+    (!properties.is_empty()).then(|| ObjectExport {
+        name: identifier.name.as_str(),
+        decl_start: identifier.span.start as usize,
+        span: init.span(),
+        properties,
+    })
+}
+
+/// `true` when the masked text of `span` mentions `this`: a method of the
+/// object can then rebind a sibling property (`this.dbl = stub`).
+fn mentions_this(masked: &str, span: oxc_span::Span) -> bool {
+    masked
+        .get(span.start as usize..span.end as usize)
+        .is_none_or(|text| {
+            text.split(|ch: char| !is_javascript_identifier_char(ch))
+                .any(|token| token == "this")
+        })
 }
 
 /// Identifier references and bindings of one declaration's code (#13592).

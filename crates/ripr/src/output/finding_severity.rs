@@ -2,7 +2,7 @@
 //! configured severity into a reader-facing level: the human report, GitHub
 //! annotations, SARIF results (#17756) and LSP finding diagnostics.
 //!
-//! A configured `warning` reads as "you have a test gap". Two kinds of
+//! A configured `warning` reads as "you have a test gap". These kinds of
 //! finding cannot support that claim, so they are shown at `note` instead:
 //!
 //! - base-side evidence (`base_deleted`, `moved_or_renamed`), which is never a
@@ -10,6 +10,10 @@
 //! - a reached-class finding (`weakly_exposed`, `reachable_unrevealed`) whose
 //!   reach the evidence does not establish: a possible gap, not a confirmed
 //!   one (#15336);
+//! - an `infection_unknown` finding whose reach is not established. The class
+//!   means "reachability exists, but input evidence is opaque"
+//!   (`docs/STATIC_EXPOSURE_MODEL.md`), so without reach its premise does not
+//!   hold, and its next step already says tests cannot close it (#18971);
 //! - a TypeScript `weakly_exposed` finding whose related tests already hold a
 //!   strong oracle the analyzer cannot tie to the changed line
 //!   (`domain::is_untied_strong_oracle`): on the Stryker corpus these are
@@ -42,9 +46,18 @@ pub(crate) fn reach_claim_is_unsupported(class: &ExposureClass, ripr: &RiprEvide
     ) && (ripr.reach.state != StageState::Yes || is_callee_only_reach(&ripr.reach))
 }
 
+/// An `infection_unknown` finding whose reach stage is not `yes`: the class
+/// premise (a test reaches the change) is not established (#18971). Kept out
+/// of `reach_claim_is_unsupported`, whose other callers (the per-finding hint
+/// and the human Summary) word reached classes specifically.
+fn infection_unknown_without_reach(class: &ExposureClass, ripr: &RiprEvidence) -> bool {
+    matches!(class, ExposureClass::InfectionUnknown) && ripr.reach.state != StageState::Yes
+}
+
 /// The configured severity for the finding's file and class, with a
 /// configured `warning` lowered to `note` for base-side evidence, an
-/// unsupported reach claim and a strong-but-untied TypeScript weak finding.
+/// unsupported reach claim, an `infection_unknown` finding without reach and a
+/// strong-but-untied TypeScript weak finding.
 /// Never raises a severity.
 pub(crate) fn effective_finding_severity(finding: &Finding, config: &RiprConfig) -> ConfigSeverity {
     lower_unsupported_warning(
@@ -65,6 +78,7 @@ pub(crate) fn lower_unsupported_warning(
     if configured == ConfigSeverity::Warning
         && (finding.source_currentness.is_base_side()
             || reach_claim_is_unsupported(&finding.class, &finding.ripr)
+            || infection_unknown_without_reach(&finding.class, &finding.ripr)
             || crate::domain::is_untied_strong_oracle(finding))
     {
         ConfigSeverity::Note

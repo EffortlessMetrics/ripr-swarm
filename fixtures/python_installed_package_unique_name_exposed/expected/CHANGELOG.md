@@ -34,3 +34,15 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — python_installed_package_unique_name_exposed (4)
+
+Reason:
+RIPR-SPEC-0028: #18250 a moved bound credits the call between the bounds by its bound value, without repeating the literal
+
+Command:
+`cargo xtask goldens bless python_installed_package_unique_name_exposed --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

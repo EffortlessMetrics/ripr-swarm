@@ -49,7 +49,7 @@
       "flow_sinks": [
         {"kind":"return_value","text":"return Math.trunc(value);","line":4}
       ],
-      "evidence": ["owner: clamp", "missing_discriminator: return value == Math.trunc(value)", "typescript_oracle_observed: clamp(5, 0, 10)", "typescript_oracle_expected: 5", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: tests/clamp.test.js:6", "gap_state: actionable", "actionability_category: complete_repair_packet", "why_actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)", "repair_action: add a focused assertion for the missing check `return value == Math.trunc(value)` in the related test, shaped like `expect(clamp(5, 0, 10)).toBe(expected)`", "raw_evidence_ref: file=src/clamp.js;line=4;kind=typescript_preview_probe;source_id=probe:src_clamp.js:typescript_preview:9bf8297c;owner=clamp", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: node_test", "typescript_test_runner: node_test", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: node --test tests/clamp.test.js"],
+      "evidence": ["owner: clamp", "missing_discriminator: return value == Math.trunc(value)", "typescript_oracle_observed: clamp(5, 0, 10)", "typescript_oracle_expected: 5", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: tests/clamp.test.js:6", "gap_state: actionable", "actionability_category: complete_repair_packet", "why_actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)", "repair_action: add a focused assertion for the missing check `return value == Math.trunc(value)` in the related test, shaped like `assert.strictEqual(clamp(5, 0, 10), expected)`", "raw_evidence_ref: file=src/clamp.js;line=4;kind=typescript_preview_probe;source_id=probe:src_clamp.js:typescript_preview:9bf8297c;owner=clamp", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: node_test", "typescript_test_runner: node_test", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: node --test tests/clamp.test.js"],
       "missing": ["The change to `clamp` only wraps `value` in `Math.trunc`, and the related tests only pass inputs whose pre-rounding value is whole, so the rounding mode is not discriminated. Add a case whose input makes the pre-rounding value fractional."],
       "assertion_texts": {
       },
@@ -110,7 +110,7 @@
           "name": "passes through"
         },
         "repair_packet_ready": true,
-        "repair_route": "add a focused assertion for the missing check `return value == Math.trunc(value)` in the related test, shaped like `expect(clamp(5, 0, 10)).toBe(expected)`",
+        "repair_route": "add a focused assertion for the missing check `return value == Math.trunc(value)` in the related test, shaped like `assert.strictEqual(clamp(5, 0, 10), expected)`",
         "source": "check_typescript_preview",
         "static_limits": [],
         "suggested_assertion_shape": "Exact-value evidence is present; verify it targets the changed discriminator.",
@@ -123,7 +123,7 @@
         "allowed_edit_surface": [
           "tests/clamp.test.js"
         ],
-        "assertion_shape": "expect(clamp(5, 0, 10)).toBe(expected)",
+        "assertion_shape": "assert.strictEqual(clamp(5, 0, 10), expected)",
         "authority_boundary": "preview_advisory_only",
         "canonical_gap_id": "gap:typescript:typescript_preview:9bf8297c",
         "file": "src/clamp.js",
@@ -170,7 +170,7 @@
           }
         ],
         "repair_packet_ready": true,
-        "repair_route": "add a focused assertion for the missing check `return value == Math.trunc(value)` in the related test, shaped like `expect(clamp(5, 0, 10)).toBe(expected)`",
+        "repair_route": "add a focused assertion for the missing check `return value == Math.trunc(value)` in the related test, shaped like `assert.strictEqual(clamp(5, 0, 10), expected)`",
         "unlock_condition": null,
         "why_not_actionable": "complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)"
       },

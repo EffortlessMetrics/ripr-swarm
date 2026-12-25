@@ -761,7 +761,28 @@ equals, by value, a number the changed or removed expression spells
 (`100.5`, `100.5f64`, `100.50`, `"100.5ms"`; `105.0` for a changed
 `105 as f64`; the widened value for a changed `100.1f32 as f64`). So `100.0`
 changed to `100.5` is not confirmed by a pin of `100.25` (#20083). A
-spelling with no readable value is matched as text. Field names,
+spelling with no readable value is matched as text. When the changed float
+literal is every version's returned value, a pin of any other float is
+blind: the changed line is the diff's one replaced line in the owner (no
+other line added or removed there, so no earlier exit was removed), the
+owner is declared `-> f64` or `-> f32`, and the literal is either its only
+exit (the whole tail, with no other return and no `?`) or the result of an
+arm of the `match` that is the owner's whole body (the same pattern and
+guard in both versions, and only literals, paths and negated literals in
+the match, so no call or operator can reach the owner again through
+another arm). The owner file, and every line the diff removes from it,
+holds only attributes that rewrite no function body (`inline`, `must_use`,
+lint levels, docs, `derive`, `cfg`, `test` and the other built-in
+attributes listed in `attributes_inert`), since an attribute macro on the
+owner, its `impl` block or an enclosing inline module may rewrite the
+result. Then an `assert_eq!` of the bare
+owner call against a float literal equal, at the owner's width, to neither
+the old nor the new literal fails on both versions, or passes on both when
+the call takes another arm. For the arm, the call must be spelled bare
+(`rate(0)`, not `dbl::rate(0)` or `x.rate(0)`), the test must not shadow or
+import another function of the owner's name, and `assert_eq!` must not be
+rebound. Neither the owner-return pin nor the arm selection
+confirms it (#20124). Field names,
 called functions, methods and constants in the changed expression confirm
 as before. The constructed field's own name confirms even when it is also a
 parameter (`storage` in the shorthand `HirLet { storage }`), and an
@@ -890,6 +911,8 @@ caller-walk tests in `classifier/evidence.rs` (including the six-hop bound),
 `numeric_literal_token_confirms_only_in_an_assertion_calling_the_owner`,
 `a_pin_that_shares_only_a_digit_run_with_a_float_literal_is_not_exposed` with
 its controls and the `rust_float_pin_digit_run_not_credited` fixture,
+`a_pin_of_a_float_neither_version_returns_is_not_exposed` with its controls
+and the `rust_float_neither_version_pin_not_credited` fixture,
 `self_computed_expected_value_is_weak_and_unconfirmed`, the
 `owner_parameter_token_coincidence`, `self_computed_expected_value` and
 `self_computed_expected_helper` fixtures registered in the honesty corpus, and the

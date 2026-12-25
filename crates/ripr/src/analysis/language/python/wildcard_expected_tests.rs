@@ -100,6 +100,120 @@ fn any_reached_through_an_import_alias_is_a_weak_relational_check() {
     }
 }
 
+/// An assignment alias of the wildcard binds the same wildcard (#17967).
+#[test]
+fn any_reached_through_an_assignment_alias_is_a_weak_relational_check() {
+    for (header, body) in [
+        (
+            "from unittest import mock\nanything = mock.ANY\n",
+            "        assert f(2) == anything\n",
+        ),
+        (
+            "from unittest.mock import ANY\nanything = ANY\n",
+            "        assert f(2) == {\"size\": anything}\n",
+        ),
+        (
+            "from unittest import mock\nanything = [mock.ANY]\n",
+            "        assert f(2) == anything\n",
+        ),
+        (
+            "from unittest import mock\nanything = mock.ANY\nother = anything\n",
+            "        assert f(2) == other\n",
+        ),
+        // A display that is only compared still holds the wildcard.
+        (
+            "from unittest import mock\nanything = {\"k\": mock.ANY}\n",
+            "        assert {\"k\": f(2)} == anything\n",
+        ),
+    ] {
+        assert_eq!(strengths_with(header, body), vec![WEAK], "{header}{body}");
+    }
+}
+
+/// An assignment alias counts only while it is a single module-level binding
+/// of a wildcard-only expression.
+#[test]
+fn an_assignment_alias_that_may_not_be_the_wildcard_stays_exact() {
+    for (header, body) in [
+        // A literal right-hand side pins a value.
+        (
+            "from unittest import mock\nanything = 6\n",
+            "        assert f(2) == anything\n",
+        ),
+        // Rebound after the alias.
+        (
+            "from unittest import mock\nanything = mock.ANY\nanything = 6\n",
+            "        assert f(2) == anything\n",
+        ),
+        // Bound again inside a function body.
+        (
+            "from unittest import mock\nanything = mock.ANY\n\n\ndef helper():\n    anything = 6\n    return anything\n",
+            "        assert f(2) == anything\n",
+        ),
+        // An alias of a rebound alias.
+        (
+            "from unittest import mock\nanything = mock.ANY\nanything = 8\nother = anything\n",
+            "        assert f(2) == other\n",
+        ),
+        // A chain whose middle name is rebound.
+        (
+            "from unittest import mock\nanything = mock.ANY\nother = anything\nother = 8\nlast = other\n",
+            "        assert f(2) == last\n",
+        ),
+        // `mock` or `ANY` rebound before the alias reads it.
+        (
+            "from unittest import mock\n\n\nclass Fake:\n    ANY = 8\n\n\nmock = Fake\nanything = mock.ANY\n",
+            "        assert f(2) == anything\n",
+        ),
+        (
+            "from unittest.mock import ANY\nANY = 8\nanything = ANY\n",
+            "        assert f(2) == anything\n",
+        ),
+        // The import runs after the alias read another `mock`.
+        (
+            "class mock:\n    ANY = 8\n\n\nanything = mock.ANY\nfrom unittest import mock\n",
+            "        assert f(2) == anything\n",
+        ),
+        // `mock.ANY` replaced.
+        (
+            "from unittest import mock\nmock.ANY = 8\nanything = mock.ANY\n",
+            "        assert f(2) == anything\n",
+        ),
+        // A display changed in place, directly, through a second name or by a call.
+        (
+            "from unittest import mock\nanything = [mock.ANY]\nanything[0] = 8\n",
+            "        assert [f(2)] == anything\n",
+        ),
+        (
+            "from unittest import mock\nanything = {\"k\": mock.ANY}\nanything[\"k\"] = 8\n",
+            "        assert {\"k\": f(2)} == anything\n",
+        ),
+        (
+            "from unittest import mock\nanything = {\"k\": mock.ANY}\nanything.update(k=8)\n",
+            "        assert {\"k\": f(2)} == anything\n",
+        ),
+        (
+            "from unittest import mock\nanything = [mock.ANY]\nother = anything\nother[0] = 8\n",
+            "        assert [f(2)] == anything\n",
+        ),
+        (
+            "from unittest import mock\nanything = ([mock.ANY],)\nanything[0][0] = 8\n",
+            "        assert ([f(2)],) == anything\n",
+        ),
+        (
+            "from unittest import mock\nfrom m import fill\nanything = [mock.ANY]\nfill(anything)\n",
+            "        assert [f(2)] == anything\n",
+        ),
+        // A non-wildcard attribute of the mock module.
+        (
+            "from unittest import mock\nanything = mock.MagicMock\n",
+            "        assert f(2) == anything\n",
+        ),
+    ] {
+        assert_eq!(strengths_with(header, body), vec![EXACT], "{header}{body}");
+    }
+}
+
 /// A name `ANY` that is not the mock wildcard is an ordinary value, and the
 /// test pins it (#18267 review rows 1 to 5).
 #[test]
@@ -184,6 +298,70 @@ fn a_wildcard_name_that_may_be_rebound_stays_exact() {
         (
             "try:\n    from unittest.mock import ANY\nexcept ImportError:\n    ANY = 6\n",
             "        assert f(2) == ANY\n",
+        ),
+    ] {
+        assert_eq!(strengths_with(header, body), vec![EXACT], "{header}{body}");
+    }
+}
+
+/// A hand-written matcher whose `__eq__` accepts everything, or only
+/// checks the compared value's type, pins no exact value (#17967).
+#[test]
+fn a_permissive_hand_written_matcher_is_a_weak_relational_check() {
+    for (header, body) in [
+        (
+            "class Anything:\n    def __eq__(self, other):\n        return True\n",
+            "        assert f(2) == Anything()\n",
+        ),
+        (
+            "class IsInt:\n    def __eq__(self, other):\n        return isinstance(other, int)\nIS_INT = IsInt()\n",
+            "        assert f(2) == IS_INT\n",
+        ),
+        (
+            "class IsInt:\n    def __eq__(self, other):\n        return isinstance(other, int)\n",
+            "        assert f(2) == IsInt()\n",
+        ),
+        (
+            "class Anything:\n    def __eq__(self, other):\n        return True\n",
+            "        self.assertEqual(f(2), Anything())\n",
+        ),
+        (
+            "class Anything:\n    def __eq__(self, other):\n        return True\n",
+            "        assert f(2) == [Anything()]\n",
+        ),
+    ] {
+        assert_eq!(strengths_with(header, body), vec![WEAK], "{header}{body}");
+    }
+}
+
+/// A matcher class that compares a value, has no `__eq__`, is rebound, or
+/// whose instance name may be rebound keeps the exact reading.
+#[test]
+fn a_value_comparing_or_unstable_matcher_stays_exact() {
+    for (header, body) in [
+        (
+            "class Six:\n    def __eq__(self, other):\n        return other == 6\n",
+            "        assert f(2) == Six()\n",
+        ),
+        (
+            "class Plain:\n    pass\n",
+            "        assert f(2) == Plain()\n",
+        ),
+        (
+            "class Anything:\n    def __eq__(self, other):\n        return isinstance(self, int)\n",
+            "        assert f(2) == Anything()\n",
+        ),
+        (
+            "class Anything:\n    def __eq__(self, other):\n        if other:\n            return True\n        return False\n",
+            "        assert f(2) == Anything()\n",
+        ),
+        (
+            "class IsInt:\n    def __eq__(self, other):\n        return isinstance(other, int)\nIS_INT = IsInt()\nIS_INT = 6\n",
+            "        assert f(2) == IS_INT\n",
+        ),
+        (
+            "class Anything:\n    def __eq__(self, other):\n        return True\nclass Anything:\n    def __eq__(self, other):\n        return True\n",
+            "        assert f(2) == Anything()\n",
         ),
     ] {
         assert_eq!(strengths_with(header, body), vec![EXACT], "{header}{body}");

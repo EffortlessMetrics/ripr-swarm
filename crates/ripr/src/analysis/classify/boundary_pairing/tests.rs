@@ -3369,3 +3369,102 @@ fn exact(text: &str) -> OracleFact {
         ok_value_observed: None,
     }
 }
+
+/// #20121: a destructuring assignment that names the local replaces the bound
+/// value, as a plain assignment does.
+#[test]
+fn destructuring_assignment_voids_the_bound_name() {
+    for write in [
+        "(got, _) = (true, 0)",
+        "(_, got) = (0, true)",
+        "[got, _] = pair",
+        "((got), other) = both",
+        "(a, (b, got)) = nested",
+        "if ready { (got, _) = (true, 0)",
+    ] {
+        assert!(
+            place_pattern_assigns_bound_name(write, "got"),
+            "{write} must void got"
+        );
+    }
+    for innocent in [
+        "let (a, b) = (got, 1)",
+        "let (got, b) = (true, 1)",
+        "x = got",
+        "(x, y) = (got, 1)",
+        "table[got] = 1",
+        "table[got] += 1",
+        "(table[got], x) = (1, 2)",
+        "(got, n) = (got.clone(), 1)",
+        "(got, other) = (other, got)",
+        "[got] = [got]",
+        "(t[got]) = 1",
+        "(f(got), x) = (1, 2)",
+        "(other.got, _) = (true, 0)",
+        "(*got, _) = (true, 0)",
+        "(got, total) += 1",
+        "assert_eq!(got, true)",
+        "assert!((got, 1) == (true, 1))",
+        "assert!((got, 1) != (true, 1))",
+        "assert!((got, 1) <= (true, 1))",
+        "match (got, 1) { (true, _) => 1, _ => 2 }",
+        "(gotten, _) = (true, 0)",
+        "S { f: got } = value",
+        "",
+    ] {
+        assert!(
+            !place_pattern_assigns_bound_name(innocent, "got"),
+            "{innocent} must not void got"
+        );
+    }
+}
+
+/// #20121: a statement that calls `clone_from` on a `let mut` local with an
+/// argument that does not mention it voids it; every other method call is
+/// read past.
+#[test]
+fn a_replacing_method_call_voids_a_mutable_local() {
+    for write in [
+        "got.clone_from(&true)",
+        "got . clone_from(&true)",
+        "got.clone_from(&other)",
+        "if ready { got.clone_from(&true)",
+        "} got.clone_from(&true)",
+    ] {
+        assert!(
+            statement_replaces_through_method(write, "got"),
+            "{write} must void got"
+        );
+    }
+    for innocent in [
+        "got.sort()",
+        "got.pop()",
+        "got.truncate(2)",
+        "got.validate()",
+        "got.to_string()",
+        "got.iter().for_each(|x| println!(\"{x}\"))",
+        "got.clear()",
+        "got.clone_from(&got.clone())",
+        "got.clone_from",
+        "got.clone_from_slice(&[1])",
+        "got.clone().clone_from(&true)",
+        "assert!(got.is_empty())",
+        "let n = got.len()",
+        "other.clone_from(&got)",
+        "gotten.clear()",
+        "got",
+        "",
+    ] {
+        assert!(
+            !statement_replaces_through_method(innocent, "got"),
+            "{innocent} must not void got"
+        );
+    }
+    let names = mutable_let_names(
+        "let mut got = over(10);\nlet plain = 1;\nlet  mut  other: bool = true;\nlet mutable = 2;",
+    );
+    assert_eq!(
+        names.into_iter().collect::<Vec<_>>(),
+        ["got".to_string(), "other".to_string()]
+    );
+}

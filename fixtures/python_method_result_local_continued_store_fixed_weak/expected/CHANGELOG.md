@@ -33,3 +33,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_method_result_local_continued_store_fixed_weak (4)
+
+Reason:
+RIPR-SPEC-0122: the Python verify confidence is printed on its own line, outside the Bash command (#17363)
+
+Command:
+`cargo xtask goldens bless python_method_result_local_continued_store_fixed_weak --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

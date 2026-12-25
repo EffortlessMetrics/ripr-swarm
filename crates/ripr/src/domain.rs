@@ -128,6 +128,7 @@ pub(crate) use ripr_contract::domain::RIPR_INTERVENTION_STUDY_SCHEMA_VERSION;
 pub(crate) use ripr_contract::domain::ReferenceState;
 pub(crate) use ripr_contract::domain::RefusalRemedy;
 pub use ripr_contract::domain::RelatedTest;
+pub(crate) use ripr_contract::domain::RelatedTestEvidenceFacts;
 pub use ripr_contract::domain::RelatedTestMiss;
 pub use ripr_contract::domain::RelatedTestMissSupport;
 pub use ripr_contract::domain::RelatedTestRole;
@@ -161,6 +162,7 @@ pub use ripr_contract::domain::TestCandidateRow;
 pub use ripr_contract::domain::TestCandidateSet;
 pub use ripr_contract::domain::TestEvidenceEntry;
 pub use ripr_contract::domain::TestEvidenceSummary;
+pub(crate) use ripr_contract::domain::TestEvidenceSummaryAnchor;
 pub(crate) use ripr_contract::domain::UNREFERENCED_IN_WORKSPACE;
 pub use ripr_contract::domain::ValueContext;
 pub use ripr_contract::domain::ValueFact;
@@ -191,7 +193,6 @@ pub(crate) use ripr_contract::domain::input_boundary_fact;
 pub(crate) use ripr_contract::domain::intervention_study_codes;
 pub(crate) use ripr_contract::domain::is_pytest_verify_command;
 pub(crate) use ripr_contract::domain::is_unselected_input_reason;
-pub(crate) use ripr_contract::domain::normalize_transport_path;
 #[cfg(feature = "lang-perl")]
 pub(crate) use ripr_contract::domain::perl_fact_packet_guidance;
 pub(crate) use ripr_contract::domain::pytest_verify_interpreter;
@@ -374,6 +375,9 @@ pub(crate) fn python_static_limit_guidance(
 
 /// Advice shared by the TypeScript classifier and its preview card.
 pub(crate) const TERNARY_COMPARISON_NEXT_STEP: &str = "Check whether the two comparisons take different branches for a reachable input. Follow both paths for that input. If the result or side effects differ, assert that difference. If both paths have the same observable behavior, the edit may be behavior-preserving.";
+/// The same sharing for a return replaced by a literal every related exact
+/// assertion already expects (#18936).
+pub(crate) const RETURNED_LITERAL_NEXT_STEP: &str = "Add a case where the replaced expression gives a result other than the new literal, and expect that result; every related exact assertion already expects the literal.";
 pub(crate) const TYPESCRIPT_DEFAULT_CONTEXT_PREFIX: &str = "typescript_default_context: ";
 
 /// Evidence-line prefix the TypeScript preview classifier writes on a

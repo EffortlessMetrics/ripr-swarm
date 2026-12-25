@@ -6,6 +6,7 @@ fn binding(line: usize, name: &str) -> LetBindingFact {
     LetBindingFact {
         line,
         name: name.to_string(),
+        shadow_after_offset: 0,
     }
 }
 
@@ -34,20 +35,32 @@ fn fact_fn_defeat_requires_exact_name_and_nonempty_callee() {
 }
 
 #[test]
-fn fact_let_shadow_is_first_matching_line_and_positional() {
+fn fact_let_shadow_is_first_matching_offset_and_positional() {
+    fn offset_binding(line: usize, name: &str, shadow_after_offset: u32) -> LetBindingFact {
+        LetBindingFact {
+            line,
+            name: name.to_string(),
+            shadow_after_offset,
+        }
+    }
     let bindings = vec![
-        binding(0, "result"),
-        binding(1, "try_parse_summary"),
-        binding(1, "aux"),
-        binding(4, "try_parse_summary"),
+        offset_binding(0, "result", 10),
+        offset_binding(1, "try_parse_summary", 20),
+        offset_binding(1, "aux", 25),
+        offset_binding(4, "try_parse_summary", 40),
     ];
     assert_eq!(
         fact_body_let_shadow_line(&bindings, "try_parse_summary"),
-        Some(1),
-        "the FIRST matching binding line wins"
+        Some(20),
+        "the earliest matching shadow offset wins"
     );
-    assert_eq!(fact_body_let_shadow_line(&bindings, "result"), Some(0));
-    assert_eq!(fact_body_let_shadow_line(&bindings, "aux"), Some(1));
+    assert_eq!(fact_body_let_shadow_line(&bindings, "result"), Some(10));
+    assert_eq!(fact_body_let_shadow_line(&bindings, "aux"), Some(25));
+    assert_eq!(
+        fact_body_let_shadow_line(&[offset_binding(0, "absent", 0)], "absent"),
+        None,
+        "legacy zero-offset facts expose no shadow-after offset"
+    );
     assert_eq!(
         fact_body_let_shadow_line(&bindings, "expect_response"),
         None,
@@ -386,4 +399,25 @@ fn lexical_fallback_two_match_shape_does_not_shadow_owner_for_direct_credit() {
         test_body_shadows_owner(&shadowed, "kb"),
         "negative control: a real match-arm binding must still shadow the whole body"
     );
+}
+
+#[test]
+fn a_let_that_ends_on_the_call_line_defeats_a_call_known_only_by_line() {
+    let body = "fn probe() {\n    let score = |a| a; score(1);\n    score(2);\n}";
+    let after = body.find("; score").map_or(0, |at| at + 1);
+    let bindings = [LetBindingFact {
+        line: 1,
+        name: "score".to_string(),
+        shadow_after_offset: u32::try_from(after).unwrap_or(0),
+    }];
+    let parsed = ShadowAuthority::ParserBodyFacts {
+        nested_fn_names: &[],
+        let_bindings: &bindings,
+    };
+    for authority in [parsed, ShadowAuthority::LexicalMaskedBody] {
+        assert!(!authority.body_may_shadow_callee_on_line(body, "score", 0));
+        assert!(authority.body_may_shadow_callee_on_line(body, "score", 1));
+        assert!(authority.body_may_shadow_callee_on_line(body, "score", 2));
+        assert!(!authority.body_may_shadow_callee_on_line(body, "other", 1));
+    }
 }
