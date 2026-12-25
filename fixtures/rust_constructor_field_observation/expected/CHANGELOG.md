@@ -570,3 +570,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_constructor_field_observation (46)
+
+Reason:
+RIPR-SPEC-0005: a field read on the result of a forwarding caller confirms the changed field again (#17712)
+
+Command:
+`cargo xtask goldens bless rust_constructor_field_observation --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
