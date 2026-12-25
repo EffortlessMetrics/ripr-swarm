@@ -1,5 +1,17 @@
 # Golden Output Changes
 
+## Pending — javascript_prototype_method_exposed
+
+Reason:
+RIPR-SPEC-0243 #17346. Describe observed `assert.*` checks without inferring a test runner.
+
+Command:
+`ripr check --root fixtures/javascript_prototype_method_exposed/input --diff fixtures/javascript_prototype_method_exposed/diff.patch --mode fast` with the affected output formats.
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
+
 ## Pending — javascript_prototype_method_exposed (1)
 
 Reason:

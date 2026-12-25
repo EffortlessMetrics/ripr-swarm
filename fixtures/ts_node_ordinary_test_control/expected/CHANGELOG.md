@@ -1,5 +1,17 @@
 # Golden Output Changes
 
+## Pending — ts_node_ordinary_test_control
+
+Reason:
+RIPR-SPEC-0243 #17346. Describe observed `assert.*` checks without inferring a test runner.
+
+Command:
+`ripr check --root fixtures/ts_node_ordinary_test_control/input --diff fixtures/ts_node_ordinary_test_control/diff.patch --mode fast` with the affected output formats.
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
+
 ## Pending — ts_node_ordinary_test_control (1)
 
 Reason:
