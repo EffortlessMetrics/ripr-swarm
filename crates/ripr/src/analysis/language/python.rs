@@ -3383,6 +3383,8 @@ mod imported_call_operator_tests;
 mod may_reach_tests;
 #[cfg(test)]
 mod module_value_tests;
+#[cfg(test)]
+mod project_case_bases_tests;
 
 #[cfg(test)]
 pub(crate) use module_value_tests::{

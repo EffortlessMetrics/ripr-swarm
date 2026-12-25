@@ -255,6 +255,22 @@ Test discovery:
   and run through another, and a placement names one file for both. When it
   is the first runnable related test, the placement is withheld rather than
   passed to a later relation
+- the `test`-prefixed methods of a top-level class whose unittest case base
+  another module defines (#21496): `class StatsTest(WgerTestCase)` with
+  `from tests.base import WgerTestCase`. The base is followed through project
+  classes, re-exports, star imports and classes nested in a class
+  (`ViewTestCases.ListViewTestCase`) until it reaches a unittest case class.
+  A base outside the project counts when it has one of the unittest case names
+  above, or when its full path is on a short list of library cases, such as
+  `rest_framework.test.APITestCase`. The module path is read from the test's
+  own directory and each directory above it, and must name exactly one file
+  that ripr read. A class must be its module's only binding of the name.
+  When any of this fails, the class is not collected, as before. The tests
+  take the `test_activation_unresolved` limit and earn no credit when a
+  project class on the way replaces a `TestCase` member such as `assertEqual`
+  or `run`, has a class keyword, or has a setup hook that mentions a skip, a
+  patch or `setattr`. The `test*` methods that the imported base itself
+  defines are not added to the class
 - parametrized tests via `@pytest.mark.parametrize` (recognised
   syntactically)
 - pytest fixture and parameter names captured from test function signatures

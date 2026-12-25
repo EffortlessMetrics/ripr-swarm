@@ -1,0 +1,10 @@
+# Registers the tests for classes that extend a unittest case base from
+# another module (#21496) under the Python preview static-facts spec.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/project_case_bases_tests.rs::a_class_that_reaches_a_project_test_case_through_an_import_is_collected",
+  "crates/ripr/src/analysis/language/python/project_case_bases_tests.rs::a_base_is_found_from_a_folder_above_the_test",
+  "crates/ripr/src/analysis/language/python/project_case_bases_tests.rs::a_base_not_shown_to_be_a_unittest_case_keeps_the_class_uncollected",
+  "crates/ripr/src/analysis/language/python/project_case_bases_tests.rs::a_project_base_that_may_change_the_run_earns_no_credit",
+]
