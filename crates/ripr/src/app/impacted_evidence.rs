@@ -52,6 +52,10 @@ fn execute_impacted_evidence_with(
     options: &ImpactedEvidenceOptions,
     load_pr_evidence: impl FnOnce(&Path, &str) -> Result<PrEvidenceInput, String>,
 ) -> Result<(), String> {
+    // Before the stale-output cleanup, which removes files at these paths.
+    if !options.check {
+        crate::atomic_file::ensure_output_tree_contained(repo, Path::new(IMPACTED_JSON))?;
+    }
     // Taken before the evidence is read, so a refusal removes only outputs
     // that already existed when this run started (#5307).
     let previous = stamp_outputs(repo);

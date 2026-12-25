@@ -66,6 +66,10 @@ pub(crate) fn execute_pr_summary(options: SummaryOptions) -> Result<(), String> 
             options.root.display()
         ));
     }
+    // Both output directories, before either is written.
+    for output in [PR_SUMMARY_MD, PR_EVIDENCE_SUMMARY_JSON] {
+        crate::atomic_file::ensure_output_tree_contained(&repo, Path::new(output))?;
+    }
     // A baseline the caller named that cannot be used must not silently drop
     // the delta (honest-baseline rule): refuse before anything is written.
     if let Some(baseline) = options.baseline.as_deref() {
