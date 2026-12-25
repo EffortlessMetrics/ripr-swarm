@@ -118,6 +118,47 @@ fn given_a_file_that_spells_a_dynamic_writer_when_a_helper_changes_then_its_call
     Ok(())
 }
 
+/// `h` and its forwarder `f`, with the boundary edit `>` to `>=` in `h`.
+fn forwarded_boundary_class(footer: &str) -> Result<ExposureClass, String> {
+    let source = format!(
+        "def h(x):\n    if x >= 10:\n        return 'big'\n    return 'small'\n\n\ndef f(x):\n    return h(x)\n{footer}"
+    );
+    let tests = "from src.version import f, h\n\n\ndef test_h():\n    assert h(3) == 'small'\n\n\ndef test_f():\n    assert f(10) == 'big'\n";
+    let owners = extract_owners(Path::new("src/version.py"), &source);
+    let tests = extract_tests(Path::new("tests/test_version.py"), tests);
+    classify_change_with_source(
+        Path::new("src/version.py"),
+        2,
+        "    if x >= 10:",
+        Some("    if x > 10:"),
+        &owners,
+        &tests,
+        Some(&source),
+    )
+    .map(|finding| finding.class)
+    .ok_or_else(|| "expected a finding for the changed helper line".to_string())
+}
+
+/// A forwarder passes its test's input on only while both names are known to
+/// stay bound (#21238): `from other import *` may replace `h`.
+#[test]
+fn given_a_forwarder_in_a_file_whose_bindings_are_not_known_then_its_input_gives_no_credit()
+-> Result<(), String> {
+    assert_eq!(forwarded_boundary_class("")?, ExposureClass::Exposed);
+    for footer in [
+        "from other import *\n",
+        "import sys\nsetattr(sys.modules[__name__], 'h', lambda x: 'big')\n",
+        "globals()['f'] = lambda x: 'big'\n",
+    ] {
+        assert_ne!(
+            forwarded_boundary_class(footer)?,
+            ExposureClass::Exposed,
+            "{footer}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn given_a_file_that_spells_a_dynamic_writer_when_the_helper_is_rebound_then_no_relation_exists()
 -> Result<(), String> {
