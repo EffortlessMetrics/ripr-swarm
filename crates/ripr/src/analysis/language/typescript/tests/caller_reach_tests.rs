@@ -213,3 +213,167 @@ fn the_test_named_after_the_module_is_preferred() -> Result<(), String> {
         "`test/persistAsync.test.ts` uses `persist`",
     )
 }
+
+const HOOK: &str =
+    "export function useWidth(n: number) {\n  return n + 1;\n}\nexport const other = 1;\n";
+const PROBE: &str = "function Probe() { const width = useWidth(1); return <p>{width}</p>; }";
+const RENDERED: &str = "render(<Probe />)";
+
+/// A test file that declares `declarations` and runs `body`.
+fn renders(imports: &str, declarations: &str, body: &str) -> String {
+    format!(
+        "import {{ expect, it, vi }} from \"vitest\";\nimport {{ render }} from \"@testing-library/react\";\n{imports}\n{declarations}\nit(\"shows it\", () => {{\n  const view = {body};\n  expect(view.container.textContent).toBe(\"2\");\n}});\n"
+    )
+}
+
+#[test]
+fn a_component_of_the_test_file_leads_to_the_hook() -> Result<(), String> {
+    let hook = "import { useWidth } from \"../src/hook\";";
+    let nested = format!("{PROBE}\nconst App = () => <main><Probe /></main>;");
+    let vue = "const Probe = defineComponent({\n  setup() {\n    const width = useWidth(1);\n    return () => width;\n  },\n});";
+    for (label, declarations, body, says) in [
+        ("probe-function", PROBE, RENDERED, "Probe"),
+        ("probe-nested", nested.as_str(), "render(<App />)", "App"),
+        ("probe-vue", vue, "mount(Probe)", "Probe"),
+    ] {
+        reached(
+            label,
+            "src/hook.ts",
+            &[
+                ("src/hook.ts", HOOK),
+                ("test/hook.test.tsx", &renders(hook, declarations, body)),
+            ],
+            &format!("`test/hook.test.tsx` uses `{says}`, whose code leads to it"),
+        )?;
+    }
+    let mocked = format!("vi.mock(\"../src/hook\");\n{PROBE}");
+    let own = "(() => { const Probe = () => <p>2</p>; return render(<Probe />); })()";
+    for (label, imports, declarations, body) in [
+        ("probe-unused", hook, PROBE, "render(<p>2</p>)"),
+        ("probe-own", hook, PROBE, own),
+        ("probe-mocked", hook, mocked.as_str(), RENDERED),
+        (
+            "probe-parameter",
+            hook,
+            "function Probe({ useWidth }: any) { return <p>{useWidth(1)}</p>; }",
+            RENDERED,
+        ),
+        (
+            "probe-other-export",
+            "import { other } from \"../src/hook\";",
+            "function Probe() { return <p>{other}</p>; }",
+            RENDERED,
+        ),
+    ] {
+        let finding = finding(
+            label,
+            "src/hook.ts",
+            &[
+                ("src/hook.ts", HOOK),
+                ("test/hook.test.tsx", &renders(imports, declarations, body)),
+            ],
+        )?;
+        assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_class_component_leads_to_what_its_methods_render() -> Result<(), String> {
+    let leaf = "import { useWidth } from \"./hook\";\nconst Leaf = () => <p>{useWidth(1)}</p>;\nexport default Leaf;\n";
+    let class = |superclass: &str, body: &str, rest: &str| {
+        format!(
+            "import React, {{ memo }} from \"react\";\nimport Leaf from \"./Leaf\";\nclass App extends {superclass} {{ {body} }}\n{rest}\n"
+        )
+    };
+    let renders_leaf = "render() { return <Leaf />; }";
+    let check = |label: &str, app: &str, import: &str, body: &str| {
+        finding(
+            label,
+            "src/hook.ts",
+            &[
+                ("src/hook.ts", HOOK),
+                ("src/Leaf.tsx", leaf),
+                ("src/App.tsx", app),
+                ("test/App.test.tsx", &renders(import, "", body)),
+            ],
+        )
+    };
+    let default = "import App from \"../src/App\";";
+    let whole = "import { Whole } from \"../src/App\";";
+    for (label, app, import, body) in [
+        (
+            "class-default",
+            class("React.Component", renders_leaf, "export default App;"),
+            default,
+            "render(<App />)",
+        ),
+        (
+            "class-generic",
+            class(
+                "Component<Props, State>",
+                renders_leaf,
+                "export default App;",
+            ),
+            default,
+            "render(<App />)",
+        ),
+        (
+            "class-own-base",
+            class("Shell", renders_leaf, "export default App;"),
+            default,
+            "render(<App />)",
+        ),
+        (
+            "class-memo",
+            class(
+                "React.PureComponent",
+                "mounted() { return <Leaf />; }",
+                "export const Whole = memo(App);",
+            ),
+            whole,
+            "render(<Whole />)",
+        ),
+        (
+            "class-wrapped",
+            class(
+                "React.Component",
+                renders_leaf,
+                "export const Whole = () => <main><App /></main>;",
+            ),
+            whole,
+            "render(<Whole />)",
+        ),
+    ] {
+        let finding = check(label, &app, import, body)?;
+        assert_eq!(finding.class, ExposureClass::StaticUnknown, "{label}");
+    }
+    let shadowed = "render() { const Leaf = () => <p>2</p>; return <Leaf />; }";
+    for (label, app) in [
+        (
+            "class-other-export",
+            class(
+                "React.Component",
+                "render() { return <p>2</p>; }",
+                "export const Other = () => <Leaf />;\nexport default App;",
+            ),
+        ),
+        (
+            "class-shadowed",
+            class("React.Component", shadowed, "export default App;"),
+        ),
+        // No framework calls a method of a plain class.
+        (
+            "class-plain",
+            class(
+                "Shell",
+                "draw() { return <Leaf />; }",
+                "export default App;",
+            ),
+        ),
+    ] {
+        let finding = check(label, &app, default, "render(<App />)")?;
+        assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+    }
+    Ok(())
+}

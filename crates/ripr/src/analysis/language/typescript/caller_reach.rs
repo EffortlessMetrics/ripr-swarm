@@ -204,12 +204,12 @@ impl<'a> CallerReachIndex<'a> {
                 match next {
                     // A test that names the owner itself is the related-test
                     // graph's to read.
-                    User::Test(test_file) if !place.owner => {
+                    User::Test(_, None) if place.owner => {}
+                    User::Test(test_file, through) => {
                         if !self.replaces(&test_file, &place, &seen) {
-                            tests.push(test_file);
+                            tests.push((test_file, through));
                         }
                     }
-                    User::Test(_) => {}
                     User::Place(next) => {
                         if !seen.contains_key(&next) {
                             if seen.len() > MAX_PLACES {
@@ -224,17 +224,18 @@ impl<'a> CallerReachIndex<'a> {
             // The suite of the owner's own module says the most.
             let named = tests
                 .iter()
-                .position(|file| file_stem(file).split('.').next() == Some(stem.as_str()))
+                .position(|(file, _)| file_stem(file).split('.').next() == Some(stem.as_str()))
                 // `persistAsync.test.ts`
                 .or_else(|| {
                     tests
                         .iter()
-                        .position(|file| file_stem(file).starts_with(&stem))
+                        .position(|(file, _)| file_stem(file).starts_with(&stem))
                 });
             if !tests.is_empty() {
+                let (test_file, through) = tests.swap_remove(named.unwrap_or(0));
                 return Some(CallerReach {
-                    caller: shown(&place),
-                    test_file: tests.swap_remove(named.unwrap_or(0)),
+                    caller: through.unwrap_or_else(|| shown(&place)),
+                    test_file,
                 });
             }
         }
@@ -363,8 +364,10 @@ impl<'a> CallerReachIndex<'a> {
                 let found = declarations_using(&module, &path, locals, member.as_deref());
                 let loose = module.loose.has(locals, member.as_deref());
                 if is_test_file(file) && self.asserting.contains_key(&normalized_path(file)) {
-                    if loose || !found.is_empty() {
-                        users.push(User::Test((*file).clone()));
+                    if loose {
+                        users.push(User::Test((*file).clone(), None));
+                    } else if let Some(through) = used_by_a_test(&module, &path, found) {
+                        users.push(User::Test((*file).clone(), Some(through)));
                     }
                     continue;
                 }
@@ -398,8 +401,36 @@ fn file_stem(file: &Path) -> String {
 }
 
 enum User {
-    Test(PathBuf),
+    /// A test file, and its own declaration that stands between its tests and
+    /// the place: `function Probe() { useLabel("a") }`.
+    Test(PathBuf, Option<String>),
     Place(Place),
+}
+
+/// The first of `found`, declarations of a test file, that its tests use, or
+/// one that leads to such a declaration.
+fn used_by_a_test(module: &ModuleNames, path: &str, found: Vec<User>) -> Option<String> {
+    let mut open = VecDeque::from(found);
+    let mut seen: BTreeSet<(String, Option<String>)> = BTreeSet::new();
+    while let Some(next) = open.pop_front() {
+        let User::Place(place) = next else {
+            continue;
+        };
+        if !seen.insert((place.name.clone(), place.member.clone())) {
+            continue;
+        }
+        let names = std::slice::from_ref(&place.name);
+        if module.loose.has(names, place.member.as_deref()) {
+            return Some(shown(&place));
+        }
+        open.extend(declarations_using(
+            module,
+            path,
+            names,
+            place.member.as_deref(),
+        ));
+    }
+    None
 }
 
 /// `name`, or `name.member`, for the message.
@@ -771,6 +802,22 @@ fn declared_class(name: String, class: &Class<'_>) -> Declared {
         }
         None => None,
     };
+    // React calls the methods of `class App extends React.Component`, so a use
+    // of the component uses all of them.
+    let component = class.super_class.as_ref().is_some_and(|parent| {
+        let parent = parent.get_inner_expression();
+        let called = match parent {
+            Expression::Identifier(name) => Some(name.name.as_str()),
+            parent => parent
+                .as_member_expression()
+                .and_then(MemberExpression::static_property_name),
+        };
+        called.is_some_and(|name| name.ends_with("Component"))
+            || class.body.body.iter().any(|element| {
+                matches!(element, ClassElement::MethodDefinition(method)
+                    if method.key.static_name().as_deref() == Some("render"))
+            })
+    });
     for element in &class.body.body {
         let key = match element {
             ClassElement::MethodDefinition(method) if !method.kind.is_constructor() => {
@@ -789,6 +836,9 @@ fn declared_class(name: String, class: &Class<'_>) -> Declared {
             _ => None,
         };
         let uses = uses_of(|uses| uses.visit_class_element(element));
+        if component {
+            rest.add(uses.clone());
+        }
         match key {
             Some(key) => members.entry(key.to_string()).or_default().add(uses),
             None => rest.add(uses),

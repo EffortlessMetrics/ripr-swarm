@@ -672,7 +672,12 @@ the finding reads `static_unknown` with reach, observation and discrimination
 unknown, and names the test file and the declaration it uses. A file named
 after the changed module is preferred. A use in a type is no use, and neither
 is a name that a parameter or local of the same declaration hides. A method of
-a class counts when the test file names both the class and the method. A test
+a class counts when the test file names both the class and the method. React
+calls the methods of a component class itself, so a use of a class that
+extends `Component` or `PureComponent`, or that has a parent and a `render`
+method, is a use of all its members. A declaration of the test file itself,
+such as `function Probe() { useLabel("a") }`, counts when the file's tests use
+it, also for the changed function's own name; the finding then names it. A test
 file does not count when it mocks a module on the way or spies on a name on
 the way, and a module that writes `module.exports` twice exports nothing here.
 The walk ignores conditions and argument values, so it says only that the code
