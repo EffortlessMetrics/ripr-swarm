@@ -576,11 +576,28 @@ impl PointerReturnChange {
         call: &str,
         expected: &str,
     ) -> bool {
+        if matches!(
+            expected_integer_literal_fits_its_spelling(
+                expected,
+                owner_comparison_integer_suffix(self.current.as_ref()),
+            ),
+            Some(false)
+        ) {
+            return false;
+        }
+        let Some(expected_value) = fold_expression(expected, &BTreeMap::new()) else {
+            return false;
+        };
+        if self
+            .fold_changed_at_call(call, None)
+            .is_some_and(|changed| expected_value == changed)
+        {
+            return false;
+        }
         let Some((changed, unchanged)) = self.versions_at_call(call, None) else {
             return false;
         };
-        fold_expression(expected, &BTreeMap::new())
-            .is_some_and(|expected| expected != changed && expected != unchanged)
+        expected_value != changed && expected_value != unchanged
     }
 
     /// Both versions folded at the literal arguments of `call`: `Some(true)`
@@ -591,10 +608,11 @@ impl PointerReturnChange {
             .map(|(changed, unchanged)| changed == unchanged)
     }
 
-    /// The changed and the baseline owner folded at the literal arguments
-    /// of `call`.
-    fn versions_at_call(&self, call: &str, test_body: Option<&str>) -> Option<(i128, i128)> {
-        let baseline = self.folded_baseline()?;
+    fn call_fold_arguments(
+        &self,
+        call: &str,
+        test_body: Option<&str>,
+    ) -> Option<(Vec<String>, String, String)> {
         let read_call = byte_literal::read_byte_literals(call);
         let call = read_call.as_deref().unwrap_or(call);
         let open = call.find('(')?;
@@ -604,15 +622,32 @@ impl PointerReturnChange {
             Some(body) => let_bound_argument::with_let_bound_literals(body, arguments),
             None => arguments,
         };
-        // #19069: an argument that is itself a call to this owner, spelled
-        // with the outer call's own path, folds first through the same
-        // version (`weight(weight(0))`).
         let callee = call.get(..open)?.trim();
-        let owner_name = callee.rsplit("::").next().unwrap_or(callee).trim();
-        let outer_path = callee.strip_suffix(owner_name)?;
+        let owner_name = callee
+            .rsplit("::")
+            .next()
+            .unwrap_or(callee)
+            .trim()
+            .to_string();
+        let outer_path = callee.strip_suffix(owner_name.as_str())?.to_string();
+        Some((arguments, owner_name, outer_path))
+    }
+
+    /// The changed owner folded at the literal arguments of `call`, without
+    /// reading the baseline body (#19861 work-budget review).
+    fn fold_changed_at_call(&self, call: &str, test_body: Option<&str>) -> Option<i128> {
+        let (arguments, owner_name, outer_path) = self.call_fold_arguments(call, test_body)?;
+        fold_call_arguments(&self.current, arguments, &owner_name, &outer_path)
+    }
+
+    /// The changed and the baseline owner folded at the literal arguments
+    /// of `call`.
+    fn versions_at_call(&self, call: &str, test_body: Option<&str>) -> Option<(i128, i128)> {
+        let baseline = self.folded_baseline()?;
+        let (arguments, owner_name, outer_path) = self.call_fold_arguments(call, test_body)?;
         let changed =
-            fold_call_arguments(&self.current, arguments.clone(), owner_name, outer_path)?;
-        let unchanged = fold_call_arguments(baseline, arguments, owner_name, outer_path)?;
+            fold_call_arguments(&self.current, arguments.clone(), &owner_name, &outer_path)?;
+        let unchanged = fold_call_arguments(baseline, arguments, &owner_name, &outer_path)?;
         Some((changed, unchanged))
     }
 }
@@ -5357,6 +5392,117 @@ fn bool_value(value: Value) -> Option<bool> {
         Value::Bool(value) => Some(value),
         Value::Int(_) => None,
     }
+}
+
+const INTEGER_TYPE_SUFFIXES: &[&str] = &[
+    "u128", "i128", "u64", "i64", "u32", "i32", "u16", "i16", "u8", "i8", "usize", "isize",
+];
+
+/// Whether `expected` is a plain integer literal that fits the width its suffix
+/// names, or the comparison's declared integer return when unsuffixed (`i32`
+/// only when neither is known). With `overflowing_literals` allowed the
+/// compiler may wrap a larger spelling, so an out-of-range literal must not
+/// drive the neither-version withhold (#19785 review).
+fn expected_integer_literal_fits_its_spelling(
+    expected: &str,
+    unsuffixed_comparison_suffix: Option<&str>,
+) -> Option<bool> {
+    let text = compact_integer_literal_spelling(expected);
+    let suffix = INTEGER_TYPE_SUFFIXES
+        .iter()
+        .find(|suffix| text.ends_with(*suffix))
+        .copied();
+    let body = suffix
+        .and_then(|suffix| text.strip_suffix(suffix))
+        .map(|digits| digits.trim_end_matches('_'))
+        .unwrap_or(text.as_str());
+    let negative = body.strip_prefix('-').is_some();
+    if negative && suffix.is_some_and(|suffix| suffix.starts_with('u')) {
+        return Some(false);
+    }
+    if !body
+        .trim_start_matches('-')
+        .starts_with(|ch: char| ch.is_ascii_digit())
+    {
+        return None;
+    }
+    let value = integer_literal_magnitude(body)?;
+    let range_suffix = suffix.or(unsuffixed_comparison_suffix);
+    let (low, high) = integer_type_range(range_suffix);
+    Some(low <= value && value <= high)
+}
+
+/// Comments, whitespace and parentheses around an expected integer operand are
+/// stripped before suffix and magnitude checks (#19861 review).
+fn compact_integer_literal_spelling(expected: &str) -> String {
+    let masked = crate::analysis::extract::mask_comments_and_strings(expected);
+    masked
+        .chars()
+        .filter(|ch| !ch.is_whitespace() && !matches!(ch, '(' | ')'))
+        .collect()
+}
+
+/// The owner's declared primitive integer return type, when the fold knows its
+/// width, used to infer unsuffixed expected literals at `assert_eq!`.
+fn owner_comparison_integer_suffix(owner_text: &str) -> Option<&'static str> {
+    let parse = parse_clean_source_file(owner_text)?;
+    let function = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    let declared = function.ret_type()?.ty()?.syntax().text().to_string();
+    let compact = declared.replace(' ', "");
+    let declared = compact.strip_prefix("->").unwrap_or(compact.as_str());
+    match declared {
+        "u8" => Some("u8"),
+        "u16" => Some("u16"),
+        "u32" => Some("u32"),
+        "u64" => Some("u64"),
+        "i8" => Some("i8"),
+        "i16" => Some("i16"),
+        "i32" => Some("i32"),
+        "i64" => Some("i64"),
+        _ => None,
+    }
+}
+
+fn integer_type_range(suffix: Option<&str>) -> (i128, i128) {
+    match suffix {
+        Some("u8") => (0, i128::from(u8::MAX)),
+        Some("i8") => (i128::from(i8::MIN), i128::from(i8::MAX)),
+        Some("u16") => (0, i128::from(u16::MAX)),
+        Some("i16") => (i128::from(i16::MIN), i128::from(i16::MAX)),
+        Some("u32") => (0, i128::from(u32::MAX)),
+        Some("usize") => (0, i128::from(u64::MAX)),
+        Some("i32") => (i128::from(i32::MIN), i128::from(i32::MAX)),
+        Some("isize") => (i128::from(i64::MIN), i128::from(i64::MAX)),
+        Some("u64") => (0, i128::from(u64::MAX)),
+        Some("i64") => (i128::from(i64::MIN), i128::from(i64::MAX)),
+        Some("u128") => (0, i128::MAX),
+        Some("i128") => (i128::MIN, i128::MAX),
+        None => (i128::from(i32::MIN), i128::from(i32::MAX)),
+        _ => (i128::MIN, i128::MAX),
+    }
+}
+
+fn integer_literal_magnitude(literal: &str) -> Option<i128> {
+    let digits = literal.replace('_', "");
+    let (negative, body) = match digits.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, digits.as_str()),
+    };
+    let lowered = body.to_ascii_lowercase();
+    let magnitude = if let Some(hex) = lowered.strip_prefix("0x") {
+        i128::from_str_radix(hex, 16).ok()?
+    } else if let Some(bin) = lowered.strip_prefix("0b") {
+        i128::from_str_radix(bin, 2).ok()?
+    } else if let Some(oct) = lowered.strip_prefix("0o") {
+        i128::from_str_radix(oct, 8).ok()?
+    } else {
+        lowered.parse::<i128>().ok()?
+    };
+    Some(if negative { -magnitude } else { magnitude })
 }
 
 /// Fold a standalone expression (an assertion operand) with no bound names.
