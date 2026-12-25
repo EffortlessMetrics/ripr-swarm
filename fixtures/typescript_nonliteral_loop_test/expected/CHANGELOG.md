@@ -259,3 +259,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — typescript_nonliteral_loop_test (23)
+
+Reason:
+RIPR-SPEC-0122: the no-repair-start line of a static_unknown TypeScript/JavaScript finding asks for the hand check its Next step names, not a new assertion (#19440)
+
+Command:
+`cargo xtask goldens bless typescript_nonliteral_loop_test --reason "..."`
+
+Updated:
+- `expected/human.txt`

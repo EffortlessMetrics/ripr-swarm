@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::guidance::{repair_intent, repair_prompt, repair_text};
 use super::markdown::{push_analysis_scope_summary, push_markdown_items};
 use super::publish_plan::reason_for;
@@ -168,6 +169,7 @@ use crate::repair_guidance::{
     ObserverKind,
 };
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -229,6 +231,7 @@ fn classified(line: usize) -> ClassifiedSeam {
             }],
             new_test_target: None,
             statically_contradicted_related_tests: 0,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
     }
 }
@@ -313,6 +316,7 @@ fn cross_language_classified_with_external_observer() -> ClassifiedSeam {
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
     }
 }
@@ -359,6 +363,7 @@ fn markdown_object_classified_with_external_observer() -> ClassifiedSeam {
             missing_discriminators: Vec::new(),
             statically_contradicted_related_tests: 0,
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
     }
 }
@@ -2278,6 +2283,7 @@ fn review_comments_gap_ledger_renders_only_eligible_repair_cards() -> Result<(),
         &Mode::Draft,
         "target/ripr/reports/gap-decision-ledger.json",
         &records,
+        None,
     );
     assert!(markdown.contains("seam:pricing:threshold-boundary"));
     assert!(markdown.contains("analysis scope: `gap_ledger_artifact`"));
@@ -2329,6 +2335,7 @@ fn review_comments_gap_ledger_without_seam_identity_renders_gap_keyed_card() -> 
         &Mode::Draft,
         "target/ripr/reports/gap-decision-ledger.json",
         &records,
+        None,
     );
     assert!(markdown.contains("- `gap:missing-seam` @ "), "{markdown}");
     Ok(())
@@ -3896,6 +3903,138 @@ fn working_set_card_projects_first_related_test_oracle_when_no_strong() -> Resul
     }
     assert!(saw_card, "expected at least one working-set card");
     Ok(())
+}
+
+/// #17926: the gap-ledger route carries the source ledger's outcome, so a
+/// summary can tell a finished PR ledger from an unfinished analysis; a
+/// malformed outcome is dropped rather than copied.
+#[test]
+fn review_comments_gap_ledger_carries_the_ledger_outcome() -> Result<(), String> {
+    let records = crate::output::gap_decision_ledger::parse_gap_records_json(
+        gap_record_review_comments_fixture(),
+    )?;
+    let render = |outcome: Option<&Value>| -> Result<Value, String> {
+        let rendered = render_gap_record_review_comments_json_with_outcome(
+            Path::new("."),
+            "main",
+            "HEAD",
+            &Mode::Draft,
+            "target/ripr/pr/gap-decision-ledger.json",
+            &records,
+            outcome,
+        )?;
+        serde_json::from_str(&rendered).map_err(|err| format!("parse JSON: {err}"))
+    };
+    let complete = json!({"analysis_outcome": {"analysis_complete": true, "outcome": {"kind": "complete_with_findings"}}});
+    let projection = gap_ledger_analysis_outcome(&complete).ok_or("complete outcome dropped")?;
+    let value = render(Some(&projection))?;
+    assert_eq!(value["analysis_outcome"], complete["analysis_outcome"]);
+    assert_eq!(value["status"], "advisory");
+
+    let partial =
+        json!({"analysis_outcome": {"analysis_complete": false, "outcome": {"kind": "partial"}}});
+    let projection = gap_ledger_analysis_outcome(&partial).ok_or("partial outcome dropped")?;
+    assert_eq!(render(Some(&projection))?["status"], "incomplete");
+
+    for malformed in [
+        json!({}),
+        json!({"analysis_outcome": {"analysis_complete": "yes", "outcome": {}}}),
+        json!({"analysis_outcome": {"analysis_complete": true}}),
+    ] {
+        assert_eq!(gap_ledger_analysis_outcome(&malformed), None, "{malformed}");
+    }
+    let without = render(None)?;
+    assert!(without.get("analysis_outcome").is_none());
+    assert_eq!(
+        without,
+        serde_json::from_str::<Value>(&render_gap_record_review_comments_json(
+            Path::new("."),
+            "main",
+            "HEAD",
+            &Mode::Draft,
+            "target/ripr/pr/gap-decision-ledger.json",
+            &records,
+        )?)
+        .map_err(|err| err.to_string())?
+    );
+    Ok(())
+}
+
+#[test]
+fn review_card_withholds_a_lone_different_arm_pin_as_the_example_to_follow() -> Result<(), String> {
+    let mut seam = classified(88);
+    let template = (*seam.evidence.related_tests[0]).clone();
+    let mut pin = template.clone();
+    pin.test_name = "pins_the_err_arm".to_string();
+    pin.oracle_kind = OracleKind::ExactErrorVariant;
+    pin.oracle_strength = OracleStrength::None;
+    pin.evidence_summary =
+        "exact error-variant assertion on a different arm than this seam's returned value"
+            .to_string();
+    seam.evidence.related_tests = vec![std::sync::Arc::new(pin)];
+    let working_set =
+        AgentBriefResolvedWorkingSet::base("main", vec![AgentBriefLine::new("src/pricing.rs", 88)]);
+    let value = render_value(&working_set, &[seam])?;
+    for card in all_cards(&value) {
+        if card.get("seam").is_none() {
+            continue;
+        }
+        assert_eq!(
+            card.get("oracle_kind").and_then(Value::as_str),
+            Some("unknown")
+        );
+        assert_eq!(
+            card.get("oracle_strength").and_then(Value::as_str),
+            Some("none")
+        );
+        assert!(
+            card.pointer("/suggested_test/near_test")
+                .is_none_or(Value::is_null)
+        );
+        return Ok(());
+    }
+    Err("expected a working-set card".to_string())
+}
+
+#[test]
+fn review_card_prefers_a_weak_value_test_over_a_different_arm_pin() -> Result<(), String> {
+    let mut seam = classified(88);
+    let template = (*seam.evidence.related_tests[0]).clone();
+    let mut pin = template.clone();
+    pin.test_name = "pins_the_err_arm".to_string();
+    pin.oracle_kind = OracleKind::ExactErrorVariant;
+    pin.oracle_strength = OracleStrength::None;
+    pin.evidence_summary =
+        "exact error-variant assertion on a different arm than this seam's returned value"
+            .to_string();
+    let mut weak = template;
+    weak.test_name = "reads_the_value_loosely".to_string();
+    weak.oracle_kind = OracleKind::RelationalCheck;
+    weak.oracle_strength = OracleStrength::Weak;
+    seam.evidence.related_tests = vec![std::sync::Arc::new(pin), std::sync::Arc::new(weak.clone())];
+    let working_set =
+        AgentBriefResolvedWorkingSet::base("main", vec![AgentBriefLine::new("src/pricing.rs", 88)]);
+    let value = render_value(&working_set, &[seam])?;
+    for card in all_cards(&value) {
+        if card.get("seam").is_none() {
+            continue;
+        }
+        assert_eq!(
+            card.get("oracle_kind").and_then(Value::as_str),
+            Some("relational_check")
+        );
+        assert_eq!(
+            card.get("oracle_strength").and_then(Value::as_str),
+            Some("weak")
+        );
+        assert!(
+            card.pointer("/suggested_test/near_test")
+                .is_none_or(Value::is_null),
+            "near_test names only a strong exemplar: {card:?}"
+        );
+        return Ok(());
+    }
+    Err("expected a working-set card".to_string())
 }
 
 /// #17806: the cap can hide a changed-line seam only when the last seam it

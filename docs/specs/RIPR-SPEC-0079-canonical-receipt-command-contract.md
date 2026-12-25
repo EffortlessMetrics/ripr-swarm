@@ -74,6 +74,12 @@ This spec writes that contract.
 
 ## Behavior
 
+`receipt write` and `receipt check` resolve the workspace root the way `ripr
+check` does when `--root` is omitted (#17768): the HEAD binding, the default
+receipts directory and a relative `--out` use that root, and `receipt check
+--gap` reads the same default location. `--path` and `--ledger` are read as
+typed.
+
 ### Canonical receipt command
 
 The canonical receipt command is:
@@ -110,6 +116,13 @@ When `--gap` is provided without `--path`, `ripr receipt check`
 resolves the path from the canonical location
 `target/ripr/receipts/<canonical_gap_id>.json` using the same default
 path portability rule as `receipt write`.
+
+A structurally valid receipt whose `verify_status` is `not_run` records no
+verification yet, so the check message adds the next step: run its
+`verify_command`, then rewrite the receipt with `ripr receipt write`, using the
+same `--gap`, `--verify-command` and `--out`, and `--status passed` (or
+`failed`). The
+step names no shell command, so the recorded verify command is never re-quoted.
 
 ### Default path portability
 
@@ -364,10 +377,15 @@ non-zero on any error, printing a human-readable message to stderr.
 8. A long punctuation-containing `canonical_gap_id` writes to the bounded default path and is found again by `ripr receipt check --gap <canonical_gap_id>`.
 9. Every `receipt_command` a Rust-route gap ledger (`ripr reports gap-ledger --repo-exposure`) prints is the canonical `ripr receipt write --gap <canonical_gap_id> --verify-command <the packet's verify command> --status not_run`, with no `--out` and no shell syntax. Replaying it as argv writes a receipt that `ripr receipt check --ledger <that ledger> --gap <canonical_gap_id>` accepts as `receipt_ok`. When the row carries typed command routes, its typed receipt route is the same `ripr receipt write` argv with id `ripr:receipt:write` and the default receipt path as its expected write, replacing the legacy `ripr agent receipt` typed route; a typed route that would fail command-spec validation (for example an over-long display) is left out and the row keeps the string route. A row with no verify command carries no `receipt_command`.
 10. The canonical checker recognizes a workflow receipt only by the producer's shape: every `verification.commands_run` element is a string, `complete` and `incomplete` outcome statuses pair with an `analysis_outcome` object, and `missing` and `invalid` pair with `null` and an error string. A document that breaks that shape keeps the generic refusal and does not get the `ripr agent review-summary` route. Because `review-summary` reads only `target/ripr/reports/agent-receipt.json`, a workflow receipt checked from any other path names that file as the place to copy it and gets no runnable `review-summary` route.
+11. The Python and TypeScript preview ledger commands write to the canonical location. First-pr uses the same canonical filename when synthesizing a command under `--receipts-dir`. A supplied receipt command or explicit file path keeps its destination.
 
 ## Test Mapping
 
-Unit tests (app layer) — `crates/ripr/src/app/receipt.rs`:
+Root anchoring — `crates/ripr/tests/cli_smoke/root_anchored_outputs.rs`:
+
+- `receipt_write_and_check_share_the_resolved_root`
+
+Unit tests (app layer) — `crates/ripr/src/app/receipt/tests.rs`:
 
 - `receipt_write_valid_args_writes_json`
 - `receipt_write_without_packet_id_records_null`
@@ -422,8 +440,8 @@ Emitter-alignment tests (PR 2):
 - `crates/ripr/src/output/tests.rs::agent_seam_packet_receipt_command_is_canonical`
 - `crates/ripr/src/output/tests.rs::first_pr_packet_receipt_command_is_canonical`
 - `crates/ripr/src/lsp/tests.rs::backend_repair_packet_receipt_command_is_canonical`
-- `crates/ripr/src/cli/commands.rs::tests::typescript_preview_receipt_command_parses_as_receipt_write`
-- `crates/ripr/src/cli/commands.rs::tests::typescript_preview_receipt_command_is_not_ripr_outcome`
+- `crates/ripr/src/cli/commands/tests.rs::typescript_preview_receipt_command_parses_as_receipt_write`
+- `crates/ripr/src/cli/commands/tests.rs::typescript_preview_receipt_command_is_not_ripr_outcome`
 
 ## Implementation Mapping
 

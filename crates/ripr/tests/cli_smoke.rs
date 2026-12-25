@@ -14,6 +14,8 @@ mod advisory_write_safety;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/agent_brief_scoped_inventory.rs"]
 mod agent_brief_scoped_inventory;
+#[path = "common/latency_phase_status.rs"]
+mod latency_phase_status_harness;
 
 #[path = "cli_smoke/agent_journey_budget.rs"]
 mod agent_journey_budget;
@@ -112,6 +114,8 @@ mod findings_byte_budget;
 #[cfg(unix)]
 #[path = "cli_smoke/first_pr_write_failure.rs"]
 mod first_pr_write_failure;
+#[path = "cli_smoke/gap_ledger_schema_version.rs"]
+mod gap_ledger_schema_version;
 #[cfg(feature = "lang-rust")]
 #[path = "cli_smoke/human_full_shared.rs"]
 mod human_full_shared;
@@ -176,6 +180,9 @@ mod parse_failure_path_outcome;
 ))]
 #[path = "cli_smoke/partial_preview_disclosure.rs"]
 mod partial_preview_disclosure;
+#[cfg(feature = "lang-rust")]
+#[path = "cli_smoke/root_anchored_outputs.rs"]
+mod root_anchored_outputs;
 #[path = "cli_smoke/root_default_outputs.rs"]
 mod root_default_outputs;
 
@@ -319,6 +326,11 @@ mod verify_execute_root;
 #[cfg(unix)]
 #[path = "cli_smoke/workflow_directory.rs"]
 mod workflow_directory;
+
+// #18958: kept in its own group so its hunk stays clear of the sorted
+// groups above, which other PRs insert into.
+#[path = "cli_smoke/root_anchored_ledger_outputs.rs"]
+mod root_anchored_ledger_outputs;
 
 // All plain fixture-setup git invocations below route through the shared
 // hardened helper (deadline + one idempotent retry + commit reconcile,
@@ -1666,10 +1678,10 @@ fn receipt_fixture_normalization_preserves_missing_outcome_guidance()
     Ok(())
 }
 
-fn normalize_unchanged_repo_exposure_producer_fixture(
+fn normalize_unchanged_repo_exposure_producer_fixture_committed(
     mut value: serde_json::Value,
     fixture_root: &Path,
-) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+) -> Result<String, Box<dyn std::error::Error>> {
     let canonical_root = printed_path(&fixture_root.canonicalize()?);
     let produced_root = json_pointer_str(&value, "/artifact/repository/root")?;
     assert_ne!(
@@ -1714,9 +1726,23 @@ fn normalize_unchanged_repo_exposure_producer_fixture(
             );
         }
     }
+    commit_unchanged_repo_exposure_producer_fixture(value)
+}
+
+fn normalize_unchanged_repo_exposure_producer_fixture(
+    value: serde_json::Value,
+    fixture_root: &Path,
+) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+    let raw = normalize_unchanged_repo_exposure_producer_fixture_committed(value, fixture_root)?;
+    serde_json::from_str(&raw).map_err(Into::into)
+}
+
+fn commit_unchanged_repo_exposure_producer_fixture(
+    value: serde_json::Value,
+) -> Result<String, Box<dyn std::error::Error>> {
     let mut raw = serde_json::to_string_pretty(&value)?;
     raw.push('\n');
-    serde_json::from_str(&recommit_repo_exposure_json(raw)).map_err(Into::into)
+    Ok(recommit_repo_exposure_json(raw))
 }
 
 fn assert_repo_exposure_rejects_mutation(
@@ -3168,6 +3194,62 @@ fn config_validate_discovers_parent_config_from_nested_directory() -> Result<(),
 }
 
 #[test]
+fn config_show_widens_implicit_root_from_subdirectory_and_fails_on_invalid_config()
+-> Result<(), Box<dyn std::error::Error>> {
+    let bin = env!("CARGO_BIN_EXE_ripr");
+    let root = unique_temp_workspace("config-show-implicit-root");
+    let _cleanup = DeclaredHunkScratch(root.clone());
+    let nested = root.join("crates/member/src");
+    std::fs::create_dir_all(&nested)?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"crates/member\"]\nresolver = \"2\"\n",
+    )?;
+    std::fs::write(
+        root.join("crates/member/Cargo.toml"),
+        "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    std::fs::write(
+        root.join("ripr.toml"),
+        "[languages]\nenabled = [\"rust\"]\n\n[analysis]\nmode = \"fast\"\n",
+    )?;
+
+    let output = run_command(bin, Some(&nested), &["config", "show", "--json"])?;
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let doc: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    assert_eq!(doc["schema_version"], "0.1");
+    assert_eq!(doc["kind"], "config_show");
+    assert_eq!(doc["source"]["kind"], "file");
+    assert_eq!(doc["languages"]["enabled"], serde_json::json!(["rust"]));
+    assert_eq!(doc["languages"]["provenance"], "explicit");
+    assert_eq!(doc["analysis"]["mode"], "fast");
+    let canonical_root = printed_path(&root.canonicalize()?);
+    let reported_root = doc["root"].as_str().unwrap_or_default();
+    let reported_canonical = printed_path(&Path::new(reported_root).canonicalize()?);
+    assert_eq!(
+        reported_canonical, canonical_root,
+        "implicit config show from subdirectory must widen to workspace root: {doc}"
+    );
+
+    // Invalid config must exit 2.
+    std::fs::write(root.join("ripr.toml"), "[analysis\n")?;
+    let invalid = run_command(bin, Some(&nested), &["config", "show", "--json"])?;
+    assert_eq!(
+        invalid.status.code(),
+        Some(2),
+        "invalid config must exit 2: stdout={} stderr={}",
+        String::from_utf8_lossy(&invalid.stdout),
+        String::from_utf8_lossy(&invalid.stderr)
+    );
+    Ok(())
+}
+
+#[test]
 fn selector_location_misses_explain_syntax_and_preserve_retry_scope()
 -> Result<(), Box<dyn std::error::Error>> {
     let (root, diff) = agent_brief_sample_workspace("selector-location-recovery")?;
@@ -4272,30 +4354,30 @@ fn check_suppression_policy_rejects_unsupported_formats() -> Result<(), String> 
     // #15377: the refusal is a usage error, so the machine formats write no
     // `run_status=analysis_failed` record an agent would read as an analyzer
     // failure; stdout stays empty and stderr names the requested format.
-    for format in ["agent", "json-terse"] {
-        let output = run_ripr(&[
-            "check",
-            "--root",
-            &root,
-            "--diff",
-            &diff,
-            "--format",
-            format,
-            "--suppression-policy",
-            &policy_arg,
-        ]);
-        assert_eq!(output.status.code(), Some(2), "{format}");
-        assert!(
-            output.stdout.is_empty(),
-            "{format}: stdout {:?}",
-            String::from_utf8_lossy(&output.stdout)
-        );
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            stderr.contains(&format!("--format {format} does not apply it")),
-            "{format}: stderr {stderr}"
-        );
-    }
+    // `agent` admits explicit policy (#13185); only non-findings formats refuse.
+    let format = "json-terse";
+    let output = run_ripr(&[
+        "check",
+        "--root",
+        &root,
+        "--diff",
+        &diff,
+        "--format",
+        format,
+        "--suppression-policy",
+        &policy_arg,
+    ]);
+    assert_eq!(output.status.code(), Some(2), "{format}");
+    assert!(
+        output.stdout.is_empty(),
+        "{format}: stdout {:?}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&format!("--format {format} does not apply it")),
+        "{format}: stderr {stderr}"
+    );
     Ok(())
 }
 
@@ -4375,6 +4457,174 @@ fn write_exception_ledger(
     );
     std::fs::write(&path, ledger).map_err(|err| format!("write {}: {err}", path.display()))?;
     Ok(path)
+}
+
+#[test]
+fn gate_evaluate_rejected_canonical_delta_prints_recovery() -> Result<(), Box<dyn std::error::Error>>
+{
+    let root = tempfile::tempdir()?;
+    let dir = root.path().join("target/ripr/pr");
+    std::fs::create_dir_all(&dir)?;
+    let delta = dir.join("canonical-delta.json");
+    let guidance = root.path().join("guidance.json");
+    std::fs::write(&guidance, SMOKE_PR_GUIDANCE_JSON)?;
+    let evaluate = || {
+        run_command(
+            env!("CARGO_BIN_EXE_ripr"),
+            Some(root.path()),
+            &[
+                "gate",
+                "evaluate",
+                "--root",
+                ".",
+                "--pr-guidance",
+                "guidance.json",
+            ],
+        )
+    };
+
+    for input in ["{", r#"{"schema_version":"9"}"#] {
+        std::fs::write(&delta, input)?;
+        let output = evaluate()?;
+        let stderr = String::from_utf8(output.stderr)?;
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert!(
+            stderr.contains("`ripr pr-evidence --canonical-delta`"),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("remove `target/ripr/pr/canonical-delta.json`"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("ripr check"), "{stderr}");
+        let report: serde_json::Value = serde_json::from_slice(&std::fs::read(
+            root.path().join("target/ripr/reports/gate-decision.json"),
+        )?)?;
+        assert_eq!(report["status"], "config_error");
+        assert_eq!(report["decisions"], serde_json::json!([]));
+    }
+    std::fs::remove_file(delta)?;
+    assert_success(&evaluate()?);
+    Ok(())
+}
+
+#[test]
+fn emitted_delta_repair_writes_committed_comparison_in_user_repo()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    init_producer_fixture_repo(root)?;
+    run_git(root, &["update-ref", "refs/remotes/origin/main", "HEAD"])?;
+    let file = root.join("src/lib.rs");
+    std::fs::write(&file, std::fs::read_to_string(&file)?.replace(">=", ">"))?;
+    run_git(root, &["add", "src/lib.rs"])?;
+    advance_fixture_head(root, "change boundary")?;
+
+    let dir = root.join("target/ripr/pr");
+    std::fs::create_dir_all(&dir)?;
+    let delta = dir.join("canonical-delta.json");
+    std::fs::write(&delta, "{broken")?;
+    let cli = |args: &[&str]| run_command(env!("CARGO_BIN_EXE_ripr"), Some(root), args);
+    let pilot = cli(&["pilot", "--out", "target/pilot"])?;
+    assert_success(&pilot);
+    let message = String::from_utf8(pilot.stderr)?;
+    let command = message
+        .split_once("Run `")
+        .and_then(|(_, rest)| rest.split_once('`'))
+        .ok_or_else(|| format!("missing repair command: {message}"))?
+        .0;
+    let args: Vec<_> = command
+        .strip_prefix("ripr ")
+        .ok_or(command)?
+        .split_whitespace()
+        .collect();
+    assert_success(&cli(&["pr-evidence"])?);
+    assert_eq!(std::fs::read_to_string(&delta)?, "{broken");
+    let redirected = run_command_with_env(
+        env!("CARGO_BIN_EXE_ripr"),
+        root,
+        &args,
+        &[("GIT_DIR", "unrelated.git")],
+    )?;
+    assert!(!redirected.status.success());
+    assert!(String::from_utf8(redirected.stderr)?.contains("unset GIT_DIR"));
+    assert_eq!(std::fs::read_to_string(&delta)?, "{broken");
+    let refused = cli(&[
+        "pr-evidence",
+        "--canonical-delta",
+        "--head",
+        "missing-16509",
+    ])?;
+    assert!(!refused.status.success());
+    assert!(String::from_utf8(refused.stderr)?.contains("missing-16509"));
+    assert_eq!(std::fs::read_to_string(&delta)?, "{broken");
+
+    assert_success(&cli(&args)?);
+    let artifact: serde_json::Value = serde_json::from_slice(&std::fs::read(&delta)?)?;
+    assert_eq!(artifact["schema_version"], "0.1");
+    assert_eq!(
+        artifact["base"]["revision"],
+        git_stdout(root, &["rev-parse", "HEAD^"])?
+    );
+    assert_eq!(
+        artifact["head"]["revision"],
+        git_stdout(root, &["rev-parse", "HEAD"])?
+    );
+    // #18061: consumers apply the file only to the commits it records, so
+    // the repair command must record them or its output is ignored.
+    assert_eq!(
+        artifact["base"]["commit"],
+        git_stdout(root, &["rev-parse", "HEAD^"])?
+    );
+    assert_eq!(
+        artifact["head"]["commit"],
+        git_stdout(root, &["rev-parse", "HEAD"])?
+    );
+    assert_eq!(artifact["base"]["available"], true);
+    assert_eq!(artifact["head"]["available"], true);
+    assert!(
+        !artifact["deltas"]
+            .as_array()
+            .ok_or("missing deltas")?
+            .is_empty()
+    );
+    let repaired = cli(&["pilot", "--out", "target/pilot"])?;
+    assert_success(&repaired);
+    let repaired_stderr = String::from_utf8(repaired.stderr)?;
+    assert!(!repaired_stderr.contains("artifact omitted from projection"));
+    assert!(
+        !repaired_stderr.contains("canonical-delta.json ignored"),
+        "{repaired_stderr}"
+    );
+    // The consumer applied the repaired file, not merely stayed quiet: the
+    // seam packets carry the comparison only when they received it.
+    let packets: serde_json::Value = serde_json::from_slice(&std::fs::read(
+        root.join("target/pilot/agent-seam-packets.json"),
+    )?)?;
+    assert_eq!(packets["causal_comparison"]["available"], true, "{packets}");
+    assert_eq!(
+        packets["causal_comparison"]["coverage"]["head_items"],
+        artifact["coverage"]["head_items"]
+    );
+    // Running from a nested workspace must compare its complete subtree just
+    // like selecting it explicitly from the repository root.
+    assert_success(&cli(&[
+        "pr-evidence",
+        "--canonical-delta",
+        "--root",
+        "src",
+    ])?);
+    let member = root.join("src");
+    let member_delta = member.join("target/ripr/pr/canonical-delta.json");
+    let expected = std::fs::read(&member_delta)?;
+    std::fs::remove_file(&member_delta)?;
+    assert_success(&run_command(
+        env!("CARGO_BIN_EXE_ripr"),
+        Some(&member),
+        &args,
+    )?);
+    assert_eq!(std::fs::read(&member_delta)?, expected);
+    Ok(())
 }
 
 #[test]
@@ -7593,6 +7843,8 @@ fn first_pr_cli_writes_start_here_packet() -> Result<(), Box<dyn std::error::Err
         "HEAD",
         "--gap-ledger",
         "fixtures/first_successful_pr/boundary-gap/inputs/reports/gap-decision-ledger.json",
+        "--receipts-dir",
+        "team's receipts",
         "--out-dir",
         &reports_arg,
     ])?;
@@ -7665,10 +7917,9 @@ fn first_pr_cli_writes_start_here_packet() -> Result<(), Box<dyn std::error::Err
     );
     let markdown = std::fs::read_to_string(&md_path)?;
     let verify = "cargo xtask fixtures boundary_gap";
-    let receipt_path =
-        "target/ripr/receipts/gap-pr-pricing-threshold-boundary.targeted-test-outcome.json";
+    let receipt_path = "team's receipts/gap%3Arust%3Apricing%3Adiscount%3Athreshold-boundary.json";
     let receipt = format!(
-        "ripr receipt write --gap gap:rust:pricing:discount:threshold-boundary --verify-command '{verify}' --status not_run --out {receipt_path}"
+        "ripr receipt write --gap gap:rust:pricing:discount:threshold-boundary --verify-command '{verify}' --status not_run --out 'team'\\''s receipts/gap%3Arust%3Apricing%3Adiscount%3Athreshold-boundary.json'"
     );
     let cwd = json_pointer_str(&report, "/selected/command_context/cwd")?;
     assert_eq!(
@@ -16559,7 +16810,7 @@ fn doctor_json_reports_no_config_defaults_for_an_unloadable_config() -> Result<(
 
 #[test]
 #[cfg(feature = "lang-typescript")]
-fn doctor_json_process_fails_for_enabled_missing_node_runtime() -> Result<(), String> {
+fn doctor_json_process_keeps_enabled_missing_node_runtime_advisory() -> Result<(), String> {
     let workspace = make_temp_workspace(None)?;
     std::fs::write(
         workspace.join("ripr.toml"),
@@ -16591,7 +16842,14 @@ fn doctor_json_process_fails_for_enabled_missing_node_runtime() -> Result<(), St
             .map_err(|error| format!("make node runtime shim executable: {error}"))?;
     }
 
-    let search_path = std::env::join_paths([shim_dir])
+    // Keep git reachable so only node is missing: the shim directory comes
+    // first, so `node` resolves to the failing shim even if git's directory
+    // also holds a real node.
+    let git_name = if cfg!(windows) { "git.exe" } else { "git" };
+    let git_dir = std::env::var_os("PATH")
+        .and_then(|path| std::env::split_paths(&path).find(|dir| dir.join(git_name).is_file()))
+        .ok_or_else(|| "git is not on the test PATH".to_string())?;
+    let search_path = std::env::join_paths([shim_dir, git_dir])
         .map_err(|error| format!("build isolated runtime PATH: {error}"))?;
     let search_path = search_path.to_string_lossy().into_owned();
     let root = workspace.display().to_string();
@@ -16603,14 +16861,17 @@ fn doctor_json_process_fails_for_enabled_missing_node_runtime() -> Result<(), St
     )
     .map_err(|error| format!("run doctor process: {error}"))?;
 
-    if output.status.success() {
+    // `ripr check` parses TypeScript in-process and never runs node, so a
+    // missing node is advisory: doctor still passes (#17341, RIPR-SPEC-0007).
+    if !output.status.success() {
         return Err(format!(
-            "enabled TypeScript without a working node runtime must fail doctor; stdout: {}",
-            String::from_utf8_lossy(&output.stdout)
+            "enabled TypeScript without a working node runtime must not fail doctor; stdout: {}; stderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
         ));
     }
     let report: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .map_err(|error| format!("doctor failure JSON did not parse: {error}"))?;
+        .map_err(|error| format!("doctor JSON did not parse: {error}"))?;
     let node_probe = report["runtime_probes"]
         .as_array()
         .and_then(|probes| {
@@ -16618,10 +16879,10 @@ fn doctor_json_process_fails_for_enabled_missing_node_runtime() -> Result<(), St
                 .iter()
                 .find(|probe| probe["language"] == "typescript" && probe["tool"] == "node")
         })
-        .ok_or_else(|| format!("doctor JSON omitted the required node probe: {report}"))?;
-    if node_probe["required"] != true || node_probe["status"] != "fail" {
+        .ok_or_else(|| format!("doctor JSON omitted the node probe: {report}"))?;
+    if node_probe["required"] != false || node_probe["status"] != "fail" {
         return Err(format!(
-            "required node probe did not fail closed: {node_probe}"
+            "the missing node probe must report fail and stay advisory: {node_probe}"
         ));
     }
 
@@ -22536,6 +22797,7 @@ fn rerun_gap_before_receipt_names_selector_ledger_change() -> Result<(), String>
         .map_err(|err| format!("create ledger fingerprint workspace: {err}"))?;
     let ledger = workspace.join("gap-ledger.json");
     let ledger_json = serde_json::json!({
+        "schema_version": "0.1",
         "kind": "gap_decision_ledger",
         "root": workspace_root().join(root_arg),
         "records": [{
@@ -22747,6 +23009,7 @@ fn rerun_gap_recomputes_fixture_anchor_from_explicit_canonical_ledger() -> Resul
         .map_err(|err| format!("create ledger dir {}: {err}", ledger_dir.display()))?;
     let ledger = ledger_dir.join("gap-ledger.json");
     let ledger_json = serde_json::json!({
+        "schema_version": "0.1",
         "kind": "gap_decision_ledger",
         "root": workspace_root().join(root_arg),
         "records": [{
@@ -23035,6 +23298,7 @@ fn rerun_gap_groups_multiple_current_seams() -> Result<(), String> {
     std::fs::write(
         &ledger,
         serde_json::to_vec_pretty(&serde_json::json!({
+            "schema_version": "0.1",
             "kind": "gap_decision_ledger",
             "root": root_arg.clone(),
             "records": records.clone(),
@@ -23987,7 +24251,7 @@ fn check_python_finding_without_repair_card_names_the_terminal_manual_step() -> 
     )?;
     assert_eq!(
         line,
-        "  Safe next action: this Python preview finding has no repair card (static evidence cannot bind `DISCOUNT_THRESHOLD` to a test input, so the boundary equality cannot become a repair target), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`"
+        "  Safe next action: this Python preview finding has no repair card (static evidence cannot bind `DISCOUNT_THRESHOLD` to a test input, so the boundary equality cannot become a repair target), so `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; inspect the related test inputs and run the focused test, then rerun `ripr check`"
     );
     Ok(())
 }
@@ -24710,7 +24974,10 @@ fn pilot_ranks_the_current_change_past_the_inventory_seam_limit() -> Result<(), 
     // own and count as analyzed.
     assert!(md.contains("- Seam limit reached: analyzed "), "{md}");
     assert!(!md.contains("ranked 1 of "), "{md}");
-    assert!(md.contains("analyzed 4 of 6 seams"), "{md}");
+    // The changed line `byte >= b'0' && byte < b'9'` holds three seams: one
+    // per comparison and one for the whole condition, which shares the first
+    // comparison's origin (#16996). With the kept seam that is 5 of 7.
+    assert!(md.contains("analyzed 5 of 7 seams"), "{md}");
     // `ripr check` never classifies the added seams, so the snapshot is not
     // its population and carries no comparable identity.
     let snapshot: serde_json::Value = serde_json::from_str(
@@ -25592,8 +25859,8 @@ fn artifact_input_commands_do_not_advertise_defaults_they_refuse_to_use() -> Res
     let cases: [(&[&str], &str, &str); 2] = [
         (
             &["first-action"],
-            "  ripr first-action [--root .] (--pr-guidance",
-            "ripr first-action [--root .] [--pr-guidance",
+            "  ripr first-action [--root PATH] (--pr-guidance",
+            "ripr first-action [--root PATH] [--pr-guidance",
         ),
         (
             &["pr-review", "front-panel"],
@@ -30248,16 +30515,14 @@ fn check_untracked_files_keep_committed_default_and_working_tree_reads_name_them
         ));
     }
     let untracked_only_human = human(&["check", "--root", &root_str]);
-    if !untracked_only_human
-        .contains("Untracked files (src/new.rs) are not in either diff yet; stage them first")
+    if untracked_only_human.matches("git add -N").count() != 1
+        || untracked_only_human.contains("uncommitted source and test changes were not analyzed")
     {
         return Err(format!(
-            "the untracked-only default must print the #5258 note; got:\n{untracked_only_human}"
+            "untracked-only input needs one staging repair and no claim of tracked edits:\n{untracked_only_human}"
         ));
     }
-    // #11159: the committed-history header names the count and the repair
-    // beside `head:`, not only in the end-of-report note.
-    let header_line = "untracked: 1 file not analyzed (src/new.rs); run `git add -N <paths>` then `ripr check --worktree`, or pass `--diff PATH`";
+    let header_line = "untracked: 1 file not analyzed (src/new.rs)";
     let header_head = untracked_only_human
         .lines()
         .position(|line| line.starts_with("head: HEAD "));
@@ -30311,8 +30576,8 @@ fn check_untracked_files_keep_committed_default_and_working_tree_reads_name_them
     let empty_worktree = human(&["check", "--root", &root_str]);
     for expected in [
         "Note: deleted files, submodule pointer changes and files ripr does not analyze are not counted, so this empty result does NOT mean no behavior changed.",
-        "Safe next action: the working tree has no changed tracked files against `main`",
-        "Untracked files (src/new.rs) are not in the working-tree diff",
+        "Safe next action: run `git add -N <paths>` for the new files, then re-run `ripr check`",
+        "untracked: 1 file not analyzed (src/new.rs)",
     ] {
         if !empty_worktree.contains(expected) {
             return Err(format!(
@@ -30329,13 +30594,8 @@ fn check_untracked_files_keep_committed_default_and_working_tree_reads_name_them
             "the empty working-tree read must not describe `main...HEAD` or advise `--worktree`; got:\n{empty_worktree}"
         ));
     }
-    if empty_worktree
-        .lines()
-        .any(|line| line.starts_with("untracked:"))
-    {
-        return Err(format!(
-            "a working-tree read must not print the committed-history untracked header line; got:\n{empty_worktree}"
-        ));
+    if empty_worktree.matches("git add -N").count() != 1 {
+        return Err(format!("expected one staging repair:\n{empty_worktree}"));
     }
 
     // (b) A tracked edit beside the untracked file flips the default to the
@@ -30363,9 +30623,9 @@ fn check_untracked_files_keep_committed_default_and_working_tree_reads_name_them
         ));
     }
     let mixed_human = human(&["check", "--root", &root_str]);
-    if !mixed_human.contains(
-        "Untracked files (src/new.rs) are not in the working-tree diff, which covers tracked files only",
-    ) || !mixed_human.contains("`git add -N <path>`")
+    if !mixed_human
+        .contains("untracked: 1 file not analyzed (src/new.rs); run `git add -N <paths>`")
+        || mixed_human.matches("git add -N").count() != 1
     {
         return Err(format!(
             "a working-tree default run must name the untracked file and the intent-to-add repair; got:\n{mixed_human}"
@@ -30388,6 +30648,53 @@ fn check_untracked_files_keep_committed_default_and_working_tree_reads_name_them
     {
         return Err(format!(
             "the GitHub stream must carry the untracked-files warning; got:\n{mixed_github}"
+        ));
+    }
+
+    // A tracked module declaration without changed behavior used to lead
+    // with a base guess while its untracked implementation was named last.
+    std::fs::write(root.join("src/lib.rs"), format!("pub mod new;\n{base_lib}"))
+        .map_err(|err| format!("write module declaration: {err}"))?;
+    let declaration = human(&["check", "--root", &root_str]);
+    let first_note = declaration.lines().find(|line| {
+        line.starts_with("untracked:") || line.starts_with("Hint:") || line.starts_with("Note:")
+    });
+    if !first_note.is_some_and(|line| line.contains("src/new.rs") && line.contains("git add -N"))
+        || declaration.contains("already includes the production change")
+    {
+        return Err(format!(
+            "expected the known untracked file before base advice:\n{declaration}"
+        ));
+    }
+
+    // The force-add remedy and the way to include tracked edits both survive
+    // deduplication on a committed read of a mixed dirty tree.
+    std::fs::write(root.join(".git/info/exclude"), "src/ignored.rs\n")
+        .map_err(|err| format!("exclude ignored file: {err}"))?;
+    std::fs::write(root.join("src/ignored.rs"), "pub fn ignored() {}\n")
+        .map_err(|err| format!("write ignored file: {err}"))?;
+    // #19403: an ignored file gets the force-add note only when a module
+    // declares it, so the crate root declares it here.
+    std::fs::write(
+        root.join("src/lib.rs"),
+        format!("pub mod new;\npub mod ignored;\n{base_lib}"),
+    )
+    .map_err(|err| format!("declare ignored module: {err}"))?;
+    let committed = human(&["check", "--root", &root_str, "--committed"]);
+    if committed.matches("git add -N").count() != 1
+        || !committed.contains("any staged or unstaged tracked edits")
+        || !committed.contains("src/ignored.rs")
+        || !committed.contains("git add -f -N")
+    {
+        return Err(format!(
+            "mixed committed input needs both distinct recoveries:\n{committed}"
+        ));
+    }
+    run_git(&root, &["add", "-N", "src/new.rs"])?;
+    let staged = human(&["check", "--root", &root_str, "--worktree"]);
+    if staged.contains("untracked:") || !staged.contains("src/new.rs") {
+        return Err(format!(
+            "intent-to-add must bring the new source into scope:\n{staged}"
         ));
     }
 
@@ -31345,9 +31652,12 @@ fn check_clean_base_branch_with_untracked_source_leads_with_staging_repair() -> 
         .lines()
         .find(|line| line.contains("Safe next action:"))
         .ok_or_else(|| format!("missing Safe next action line; got:\n{stdout}"))?;
-    if !safe_line.contains("src/extra.rs") || !safe_line.contains("git add -N") {
+    if !stdout.contains("untracked: 1 file not analyzed (src/extra.rs)")
+        || !safe_line.contains("git add -N")
+        || stdout.matches("git add -N").count() != 1
+    {
         return Err(format!(
-            "Start-here must name the untracked file and the staging repair; got: {safe_line}"
+            "the header must name the file and Start here must give its staging repair once; got: {stdout}"
         ));
     }
     if safe_line.contains("edit a tracked source file") {
@@ -36031,7 +36341,12 @@ fn pr_summary_help_exits_cleanly() {
 #[test]
 fn pr_summary_rendered_help_describes_selected_root() -> Result<(), String> {
     let output = run_ripr(&["pr-summary", "--help"]);
-    let help = String::from_utf8_lossy(&output.stdout);
+    // Option descriptions wrap at 80 columns (#17342), so read the help
+    // with whitespace runs collapsed.
+    let help = String::from_utf8_lossy(&output.stdout)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     if !output.status.success()
         || !help.contains("--root <path>")
         || !help.contains("default: current directory")
@@ -38464,6 +38779,25 @@ fn assert_input_limit_refusal(output: &Output, subject: &str) {
     );
 }
 
+/// A named device (`/dev/zero`) is refused before any read as not a regular
+/// file (#19227); a source that still streams hits the shared input limit.
+/// Either way the command ends with exit 2 instead of reading forever.
+fn assert_bounded_input_refusal(output: &Output, subject: &str) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(2),
+        "{subject} must fail as a usage/input error (exit 2):\n{stderr}"
+    );
+    assert!(
+        stderr.contains(NOT_REGULAR_FILE_REFUSAL)
+            || stderr.contains("268435456 byte input limit (256 MiB)"),
+        "{subject} must name the non-regular-file refusal or the input limit:\n{stderr}"
+    );
+}
+
+const NOT_REGULAR_FILE_REFUSAL: &str = "is not a regular file (FIFO, device or socket)";
+
 /// #4480: `ripr check --diff /dev/zero` read forever. The real CLI `check`
 /// path must refuse it at the shared input cap with exit 2.
 #[cfg(unix)]
@@ -38528,7 +38862,7 @@ fn outcome_artifacts_from_endless_device_are_refused_at_input_limit() -> Result<
         Stdio::null(),
         ENDLESS_INPUT_BUDGET,
     )?;
-    assert_input_limit_refusal(&output, "outcome --before /dev/zero");
+    assert_bounded_input_refusal(&output, "outcome --before /dev/zero");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         stderr.contains("read /dev/zero failed"),
@@ -38832,7 +39166,7 @@ fn artifact_flags_from_endless_device_are_refused_at_input_limit() -> Result<(),
         for args in cases {
             let output =
                 run_ripr_with_deadline_in(Some(&cwd), args, Stdio::null(), ENDLESS_INPUT_BUDGET)?;
-            assert_input_limit_refusal(&output, &args.join(" "));
+            assert_bounded_input_refusal(&output, &args.join(" "));
         }
         Ok(())
     })();
@@ -38929,7 +39263,7 @@ fn first_pr_artifact_flags_from_endless_device_reach_the_input_limit()
             Stdio::null(),
             ENDLESS_INPUT_BUDGET,
         )?;
-        assert_input_limit_refusal(&check_output, "first-pr --check-output /dev/zero");
+        assert_bounded_input_refusal(&check_output, "first-pr --check-output /dev/zero");
         let ledger = run_ripr_with_deadline_in(
             Some(&root),
             &[
@@ -38953,7 +39287,8 @@ fn first_pr_artifact_flags_from_endless_device_reach_the_input_limit()
         );
         assert!(
             stdout.contains("State: malformed artifact")
-                && stdout.contains("268435456 byte input limit (256 MiB)"),
+                && (stdout.contains("268435456 byte input limit (256 MiB)")
+                    || stdout.contains(NOT_REGULAR_FILE_REFUSAL)),
             "the packet must name the limit, not the wrong-root recovery:\n{stdout}"
         );
         Ok(())
@@ -39001,7 +39336,7 @@ fn receipt_check_ledger_from_endless_device_is_refused_at_input_limit() -> Resul
         ENDLESS_INPUT_BUDGET,
     );
     let _ = std::fs::remove_dir_all(&cwd);
-    assert_input_limit_refusal(&output?, "receipt check --ledger /dev/zero");
+    assert_bounded_input_refusal(&output?, "receipt check --ledger /dev/zero");
     Ok(())
 }
 
@@ -39505,24 +39840,17 @@ fn review_guidance_windows_preserve_output_and_bound_retained_payloads()
         }
         let trace = String::from_utf8(output.stderr)?;
         let mut windows = 0;
-        for line in trace
-            .lines()
-            .filter(|line| line.contains("phase=review_evidence_window"))
-        {
+        let width_limit = width.parse::<usize>()?;
+        for line in trace.lines() {
+            let Some((window_len, retained)) =
+                latency_phase_status_harness::try_parse_review_evidence_window_evaluated_from_line(
+                    line,
+                )?
+            else {
+                continue;
+            };
             windows += 1;
-            let counts = line
-                .split("_window_")
-                .nth(1)
-                .ok_or("missing window trace")?;
-            let (actual, rest) = counts
-                .split_once("_retained_")
-                .ok_or("missing retained trace")?;
-            assert!(actual.parse::<usize>()? <= width.parse::<usize>()?);
-            let retained = rest
-                .split_whitespace()
-                .next()
-                .ok_or("missing retained count")?
-                .parse::<usize>()?;
+            assert!(window_len <= width_limit);
             assert!(retained <= 10);
         }
         assert!(windows > 1, "fixture must span windows: {trace}");
@@ -39571,6 +39899,24 @@ fn review_guidance_windows_preserve_output_and_bound_retained_payloads()
                 .join("run-receipt.json"),
         )?)?;
         assert_eq!(receipt["status"], "complete");
+        let timings = receipt["phase_timings"]
+            .as_array()
+            .ok_or("missing phase timings in the run receipt")?;
+        assert!(
+            !timings.is_empty(),
+            "standalone receipt logs completed phases"
+        );
+        for phase in timings {
+            assert!(phase["elapsed_ms"].is_u64(), "invalid phase duration");
+            for step in phase["steps"].as_array().ok_or("missing phase steps")? {
+                assert!(step["elapsed_ms"].is_u64(), "invalid step duration");
+            }
+        }
+        let guidance: serde_json::Value = serde_json::from_slice(&std::fs::read(&out)?)?;
+        assert!(
+            guidance["run_receipt"].get("phase_timings").is_none(),
+            "guidance JSON must not embed run-dependent timings"
+        );
     }
     // Invalid configuration cannot reuse a preceding complete run as authority.
     let out = root.join("target/window/comments.json");
@@ -41078,5 +41424,93 @@ fn check_feature_branch_clone_with_remote_base_keeps_base_candidate_advice() -> 
             "a feature-branch clone must keep the probed --base advice; got:\n{stdout}"
         ));
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "manual: regen first-useful-action unchanged-after-attempt portable snapshots"]
+fn regen_unchanged_after_attempt_portable_snapshots() -> Result<(), Box<dyn std::error::Error>> {
+    let isolated = isolated_fixture_workspace(
+        "regen-unchanged-after-attempt",
+        "fixtures/boundary_gap/input",
+    )?;
+    let produced = run_command(
+        env!("CARGO_BIN_EXE_ripr"),
+        Some(isolated.path()),
+        &[
+            "check",
+            "--root",
+            "fixtures/boundary_gap/input",
+            "--format",
+            "repo-exposure-json",
+        ],
+    )?;
+    assert_success(&produced);
+    let produced: serde_json::Value = serde_json::from_slice(&produced.stdout)?;
+    let fixture_root = isolated.path().join("fixtures/boundary_gap/input");
+    let raw =
+        normalize_unchanged_repo_exposure_producer_fixture_committed(produced, &fixture_root)?;
+    let base = workspace_root()
+        .join("fixtures/boundary_gap/expected/first-useful-action/unchanged-after-attempt");
+    let before = base.join("before.repo-exposure.json");
+    let after = base.join("after.repo-exposure.json");
+    std::fs::write(&before, &raw)?;
+    std::fs::write(&after, &raw)?;
+    let verify_path = base.join("agent-verify.json");
+    let verify = run_ripr_in_workspace(&[
+        "agent",
+        "verify",
+        "--root",
+        ".",
+        "--before",
+        before
+            .strip_prefix(workspace_root())?
+            .to_str()
+            .ok_or("utf-8 before")?,
+        "--after",
+        after
+            .strip_prefix(workspace_root())?
+            .to_str()
+            .ok_or("utf-8 after")?,
+        "--json",
+    ])?;
+    assert_success(&verify);
+    let verify_rel = verify_path
+        .strip_prefix(workspace_root())?
+        .to_str()
+        .ok_or("utf-8 verify")?
+        .to_string();
+    std::fs::write(&verify_path, &verify.stdout)?;
+    let receipt_path = base.join("agent-receipt.json");
+    let old_receipt: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&receipt_path)?)?;
+    let receipt = run_ripr_in_workspace(&[
+        "agent",
+        "receipt",
+        "--root",
+        ".",
+        "--verify-json",
+        &verify_rel,
+        "--seam-id",
+        "67fc764ba37d77bd",
+        "--json",
+        "--out",
+        receipt_path
+            .strip_prefix(workspace_root())?
+            .to_str()
+            .ok_or("utf-8 receipt out")?,
+    ])?;
+    assert_success(&receipt);
+    let mut new_receipt: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&receipt_path)?)?;
+    for key in ["generated_at", "ripr_version"] {
+        if let Some(value) = old_receipt.pointer(&format!("/provenance/{key}")) {
+            new_receipt["provenance"][key] = value.clone();
+        }
+    }
+    if let Some(value) = old_receipt.get("analysis_outcome_error") {
+        new_receipt["analysis_outcome_error"] = value.clone();
+    }
+    std::fs::write(receipt_path, serde_json::to_string_pretty(&new_receipt)?)?;
     Ok(())
 }

@@ -1,0 +1,11 @@
+diff --git a/app/svc.py b/app/svc.py
+index 1111111..2222222 100644
+--- a/app/svc.py
++++ b/app/svc.py
+@@ -1,5 +1,5 @@
+ def respond(flag):
+-    code = 20
++    code = 21
+     first = code
+     code = 7
+     return {"stable": code, "first": first}

@@ -119,7 +119,8 @@ fn an_unpatched_method_is_exposed() -> Result<(), String> {
 fn a_patch_in_a_loaded_module_withholds_the_relation() -> Result<(), String> {
     let helper = "import '../src/plugin';\nexport const ready = true;\n";
     let nested_require = "export function install() {\n  const { Cart } = require('./cart');\n  Cart.prototype.first = () => 'a';\n}\n";
-    let cases: [Case; 6] = [
+    let write_before_require = "function patch() {\n  Cart.prototype.first = () => 'a';\n}\nexport function install() {\n  var { Cart } = require('./cart');\n  patch();\n}\n";
+    let cases: [Case; 7] = [
         (
             "side-effect import",
             test_file("import '../src/plugin';", ""),
@@ -144,6 +145,11 @@ fn a_patch_in_a_loaded_module_withholds_the_relation() -> Result<(), String> {
             "class bound by a require inside the patching function",
             test_file("import '../src/plugin';", ""),
             vec![("src/plugin.ts", nested_require)],
+        ),
+        (
+            "write placed before the require that binds the class (#19415)",
+            test_file("import '../src/plugin';", ""),
+            vec![("src/plugin.ts", write_before_require)],
         ),
         (
             "re-exported by an index",
@@ -234,6 +240,25 @@ fn a_patch_that_cannot_reach_the_call_keeps_the_relation() -> Result<(), String>
 /// `--worktree` the same file is part of the analyzed tree and withholds.
 #[test]
 fn an_untracked_module_does_not_change_a_committed_history_result() -> Result<(), String> {
+    // The committed test loads a module that no commit holds.
+    untracked_writer_is_read_by_the_worktree_only("import '../src/extra';", "src/extra.ts")
+}
+
+/// The test loads `../src/plugin.js`. The committed `src/plugin.ts` answers
+/// that specifier in the committed snapshot; an untracked `src/plugin.js`
+/// beside it is the exact path and shadows it on disk only.
+#[test]
+fn an_untracked_candidate_does_not_shadow_a_committed_one() -> Result<(), String> {
+    untracked_writer_is_read_by_the_worktree_only("import '../src/plugin.js';", "src/plugin.js")
+}
+
+/// Commits a test with `load` and a `src/plugin.ts` that writes another
+/// member, then leaves a writer of `first` untracked at `untracked`.
+/// `--committed` must keep the relation and `--worktree` must withhold it.
+fn untracked_writer_is_read_by_the_worktree_only(
+    load: &str,
+    untracked: &str,
+) -> Result<(), String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-loaded-prototype-untracked-{}-{}",
@@ -249,12 +274,7 @@ fn an_untracked_module_does_not_change_a_committed_history_result() -> Result<()
     fixture_git_ok(root, &["config", "commit.gpgsign", "false"])?;
     write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
     write_file(root, "src/cart.ts", &OWNER.replace("list[1]", "list[0]"))?;
-    // The committed test loads a module that no commit holds.
-    write_file(
-        root,
-        "tests/cart.test.ts",
-        &test_file("import '../src/extra';", ""),
-    )?;
+    write_file(root, "tests/cart.test.ts", &test_file(load, ""))?;
     // A committed writer of another member, which the test does not load,
     // keeps the pass past its no-writer early return.
     write_file(
@@ -268,7 +288,7 @@ fn an_untracked_module_does_not_change_a_committed_history_result() -> Result<()
     fixture_git_ok(root, &["commit", "-q", "-a", "-m", "change"])?;
     write_file(
         root,
-        "src/extra.ts",
+        untracked,
         "import { Cart } from './cart';\nCart.prototype.first = () => 'a';\n",
     )?;
 

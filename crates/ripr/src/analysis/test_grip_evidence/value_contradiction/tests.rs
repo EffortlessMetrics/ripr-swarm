@@ -959,7 +959,7 @@ fn invisible_reason(
         .ok_or("owner function is indexed")?;
     let tests = facts.tests.iter().collect::<Vec<_>>();
     Ok(change_is_invisible_to_every_assertion(
-        owner, before, after, &tests,
+        owner, before, after, &tests, None, true, None,
     ))
 }
 
@@ -1445,6 +1445,71 @@ fn a_change_inside_a_cast_operand_no_asserted_input_separates_is_invisible() -> 
     Ok(())
 }
 
+/// #19705: a byte literal is the `u8` integer it spells, as a call argument
+/// and as an owner operand.
+#[test]
+fn a_byte_literal_input_or_operand_is_read_as_its_integer() -> Result<(), String> {
+    let (before, after) = ("(b - 48) as u64", "((b - 48) % 9) as u64");
+    let owner = "pub fn owner(b: u8) -> u64 {\n    ((b - 48) % 9) as u64\n}";
+    // `b'3'` is 51 and `b'7'` is 55: 3 and 7 on both versions.
+    let agreeing =
+        "#[test]\nfn t() {\n    assert_eq!(owner(b'3'), 3);\n    assert_eq!(owner(b'7'), 7);\n}";
+    // `b'9'` is 57: 9 before and 0 after.
+    let separating =
+        "#[test]\nfn t() {\n    assert_eq!(owner(b'3'), 3);\n    assert_eq!(owner(b'9'), 0);\n}";
+    assert!(invisible(owner, before, after, agreeing)?);
+    assert!(!invisible(owner, before, after, separating)?);
+    // The same owner written with `b'0'`.
+    let (before, after) = ("(b - b'0') as u64", "((b - b'0') % 9) as u64");
+    let owner = "pub fn owner(b: u8) -> u64 {\n    ((b - b'0') % 9) as u64\n}";
+    assert!(invisible(owner, before, after, agreeing)?);
+    assert!(!invisible(owner, before, after, separating)?);
+    let plain = "#[test]\nfn t() {\n    assert_eq!(owner(51), 3);\n}";
+    assert!(invisible(owner, before, after, plain)?);
+    // A `char` argument is not a byte and stays unread.
+    let as_char = "#[test]\nfn t() {\n    assert_eq!(owner('3' as u8), 3);\n}";
+    assert!(!invisible(owner, before, after, as_char)?);
+    Ok(())
+}
+
+/// #19705: the owner pin's both-versions comparison reads the same literals,
+/// so a separating byte input is told from one at which the versions agree.
+#[test]
+fn a_byte_literal_owner_folds_on_both_versions_for_the_owner_pin() -> Result<(), String> {
+    let source = "pub fn owner(b: u8) -> u64 {\n    ((b - b'0') % 9) as u64\n}\n";
+    let adapter = RaRustSyntaxAdapter;
+    let facts = adapter
+        .summarize_file(std::path::Path::new("src/lib.rs"), source)
+        .map_err(|error| format!("source summarizes: {error}"))?;
+    let function = facts
+        .functions
+        .iter()
+        .find(|function| function.name == "owner")
+        .ok_or("owner function is indexed")?;
+    let change = PointerReturnChange::new(
+        function,
+        Some("(b - b'0') as u64"),
+        "((b - b'0') % 9) as u64",
+        true,
+    )
+    .ok_or("the change is recorded")?;
+    assert!(change.folds_both_versions());
+    assert_eq!(
+        change.versions_agree_at_call("owner(b'3')", None),
+        Some(true)
+    );
+    assert_eq!(change.versions_agree_at_call("owner(51)", None), Some(true));
+    assert_eq!(
+        change.versions_agree_at_call("owner(b'9')", None),
+        Some(false)
+    );
+    assert_eq!(
+        change.versions_agree_at_call("owner(57)", None),
+        Some(false)
+    );
+    Ok(())
+}
+
 /// #14840: the both-versions fold reads a cast and a record parameter's
 /// fields, so an asserted input at which the versions agree withholds
 /// credit, and an input at which they differ keeps it.
@@ -1486,7 +1551,9 @@ fn visibility(owner: &str, baseline: &str, test: &str) -> Result<RangeChangeVisi
         .find(|function| function.name == "owner")
         .ok_or("owner function is indexed")?;
     let tests = facts.tests.iter().collect::<Vec<_>>();
-    Ok(owner_change_visibility(owner, baseline, &tests, false))
+    Ok(owner_change_visibility(
+        owner, baseline, &tests, false, None,
+    ))
 }
 
 /// #14840: a record argument is read only to withhold credit. A call at
@@ -1623,5 +1690,631 @@ fn a_call_wrapper_peel_refuses_casts_mixed_parameters_and_different_callees() ->
     // A different callee on each side is not one shared wrapper.
     let swapped = "pub fn level(n: usize) -> Option<usize> {\n    Some(n)\n}\n\npub fn other(n: usize) -> Option<usize> {\n    Some(n + 1)\n}\n\npub fn owner(n: usize) -> Option<usize> {\n    other(n)\n}";
     assert!(!invisible(swapped, "level(n)", "other(n)", test)?);
+    Ok(())
+}
+
+/// #17022: arithmetic inside a comparison runs in its operands' own type,
+/// which can be narrower than the return width. `a + 250` at `a: u8 = 10`
+/// overflows `u8` (a debug panic, a release wrap to 4), so the fold must
+/// not answer from the exact 260 that fits the `i32` return.
+#[test]
+fn comparison_arithmetic_is_held_to_its_operands_width() {
+    let int = |body: &str, arguments: &[i128]| {
+        fold_function_value(body, arguments).map(|value| match value {
+            Value::Int(value) => value,
+            Value::Bool(_) => i128::MIN,
+        })
+    };
+    let refused: [(&str, &[i128]); 11] = [
+        // Below the operand type's low bound: `u8` underflow.
+        (
+            "fn owner(a: u8) -> i32 { if a - 10 > 5 { 1 } else { 0 } }",
+            &[3],
+        ),
+        // A signed narrow parameter.
+        (
+            "fn owner(a: i8) -> i32 { if a * 2 > 5 { 1 } else { 0 } }",
+            &[100],
+        ),
+        // No return width: the parameter alone bounds the operands.
+        (
+            "fn owner(a: u8) -> Count { if a + 250 > 5 { 1 } else { 0 } }",
+            &[10],
+        ),
+        // A sibling of `&&` and a comparison nested in an operand.
+        (
+            "fn owner(a: u8) -> i32 { if a > 1 && a + 250 > 5 { 1 } else { 0 } }",
+            &[10],
+        ),
+        (
+            "fn owner(a: u8) -> i32 { if (a + 250 > 5) == true { 1 } else { 0 } }",
+            &[10],
+        ),
+        (
+            "fn owner(a: u8) -> i32 { if a + 250 > 5 { 1 } else { 0 } }",
+            &[10],
+        ),
+        (
+            "fn owner(a: u8) -> i32 { if 5 < a * 30 { 1 } else { 0 } }",
+            &[10],
+        ),
+        // Parenthesized and nested operands are the comparison's too.
+        (
+            "fn owner(a: u8) -> i32 { if (a + 250) > 5 { 1 } else { 0 } }",
+            &[10],
+        ),
+        (
+            "fn owner(a: u8) -> i32 { if (a + 250) - 255 > 5 { 1 } else { 0 } }",
+            &[10],
+        ),
+        // Two parameter widths: the narrower one bounds the operands.
+        (
+            "fn owner(a: u8, b: u32) -> u32 { if a + 250 > 5 { b } else { 0 } }",
+            &[10, 3],
+        ),
+        // A parameter of unknown width leaves the operand's type unknown.
+        (
+            "fn owner(a: Byte) -> i32 { if a + 1 > 5 { 1 } else { 0 } }",
+            &[10],
+        ),
+    ];
+    for (body, arguments) in refused {
+        assert_eq!(int(body, arguments), None, "{body} at {arguments:?}");
+    }
+    let folded: [(&str, &[i128], i128); 8] = [
+        // Mixed widths with every operand's arithmetic inside the narrowest
+        // one, across `&&` siblings.
+        (
+            "fn owner(a: u8, b: i32) -> i32 { if b * 10 > 5 && a > 1 { 1 } else { 0 } }",
+            &[10, 10],
+            1,
+        ),
+        (
+            "fn owner(a: u8) -> i32 { if a + 1 > 5 && a - 1 < 100 { 1 } else { 0 } }",
+            &[10],
+            1,
+        ),
+        // In range of the operands' own width, the fold still reads.
+        (
+            "fn owner(a: u8) -> i32 { if a + 250 > 5 { 1 } else { 0 } }",
+            &[5],
+            1,
+        ),
+        (
+            "fn owner(a: u8, b: u32) -> u32 { if a + 1 > 5 { b } else { 0 } }",
+            &[10, 3],
+            3,
+        ),
+        // One shared integer type: the result width already bounds them.
+        (
+            "fn owner(a: i64) -> i64 { if a * 1_000_000_000 > 5 { 1 } else { 0 } }",
+            &[10],
+            1,
+        ),
+        (
+            "fn owner(a: u8) -> u8 { if a + 200 > 5 { 1 } else { 0 } }",
+            &[10],
+            1,
+        ),
+        // Arithmetic outside any comparison is held to the result width.
+        (
+            "fn owner(a: u8) -> i32 { if a > 5 { 300 + 1 } else { 0 } }",
+            &[10],
+            301,
+        ),
+        // A comparison without arithmetic has nothing to overflow.
+        (
+            "fn owner(a: Byte) -> i32 { if a > 5 { 1 } else { 0 } }",
+            &[10],
+            1,
+        ),
+    ];
+    for (body, arguments, expected) in folded {
+        assert_eq!(
+            int(body, arguments),
+            Some(expected),
+            "{body} at {arguments:?}"
+        );
+    }
+    // Conservative: a cast to a wider type before the comparison computes in
+    // that type, but the operand width is still bounded by the `u8`
+    // parameter, so the fold stays unevaluated rather than guessing.
+    assert_eq!(
+        int(
+            "fn owner(a: u8) -> u32 { if a as u32 + 250 > 5 { 1 } else { 0 } }",
+            &[10]
+        ),
+        None
+    );
+    // The shared-type fold of the same comparison overflows its own width.
+    assert_eq!(
+        int(
+            "fn owner(a: u8) -> u8 { if a + 250 > 5 { 1 } else { 0 } }",
+            &[10]
+        ),
+        None
+    );
+}
+
+#[test]
+fn comparison_operand_width_intersects_the_declared_widths() {
+    let u8_range = Some((0, 255));
+    let i32_range = Some((i128::from(i32::MIN), i128::from(i32::MAX)));
+    assert_eq!(
+        comparison_operand_width(i32_range, None, &[u8_range], false),
+        OperandWidth::Within {
+            low: 0,
+            high: 255,
+            certain: Some((0, 255))
+        }
+    );
+    assert_eq!(
+        comparison_operand_width(i32_range, i32_range, &[i32_range], false),
+        OperandWidth::Result
+    );
+    assert_eq!(
+        comparison_operand_width(None, None, &[Some((0, u32::MAX.into()))], false),
+        OperandWidth::Within {
+            low: 0,
+            high: i32::MAX.into(),
+            certain: Some((0, u32::MAX.into()))
+        }
+    );
+    // Two parameter widths: the hull is the wider; a cast leaves no hull.
+    assert_eq!(
+        comparison_operand_width(
+            i32_range,
+            None,
+            &[u8_range, Some((0, u32::MAX.into()))],
+            false
+        ),
+        OperandWidth::Within {
+            low: 0,
+            high: 255,
+            certain: Some((0, u32::MAX.into()))
+        }
+    );
+    assert_eq!(
+        comparison_operand_width(i32_range, None, &[u8_range], true),
+        OperandWidth::Within {
+            low: 0,
+            high: 255,
+            certain: None
+        }
+    );
+    assert_eq!(
+        comparison_operand_width(i32_range, None, &[u8_range, None], false),
+        OperandWidth::Unknown
+    );
+}
+
+/// #17022: a refusal because a comparison operand overflowed its declared
+/// width is observed as an overflow (the owner really overflows there);
+/// a refusal for a shape the fold cannot read, an unknown operand width, or
+/// a successful fold is not.
+#[test]
+fn operand_overflow_is_observed_apart_from_other_refusals() {
+    let observe = |body: &str, argument: i128| {
+        observe_operand_overflow(|| fold_function_value(body, &[argument]))
+    };
+    let (value, overflowed) = observe("fn f(n: u32) -> bool { n & (n - 1) == 0 }", 0);
+    assert_eq!((value, overflowed), (None, true));
+    let (value, overflowed) = observe("fn f(n: u32) -> bool { n & (n - 1) == 0 }", 4);
+    assert_eq!((value, overflowed), (Some(Value::Bool(true)), false));
+    let (value, overflowed) = observe("fn f(n: Count) -> bool { n - 1 > 0 }", 0);
+    assert_eq!((value, overflowed), (None, false));
+    let (value, overflowed) = observe("fn f(n: u32) -> bool { other(n) > 0 }", 0);
+    assert_eq!((value, overflowed), (None, false));
+    // Refused only by the conservative bound, not an overflow of the
+    // operand's own type: `b` is `u32`, so `b + 300` fits; and a `u32`
+    // product past `i32::MAX` but inside `u32`.
+    let (value, overflowed) = observe_operand_overflow(|| {
+        fold_function_value(
+            "fn f(a: u8, b: u32) -> u32 { if b + 300 > 5 { 1 } else { 0 } }",
+            &[0, 0],
+        )
+    });
+    assert_eq!((value, overflowed), (None, false));
+    let (value, overflowed) = observe("fn f(n: u32) -> bool { n * 40000 > 5 }", 65_536);
+    assert_eq!((value, overflowed), (None, false));
+    // Past every parameter's width: a real overflow.
+    let (value, overflowed) = observe("fn f(n: u32) -> bool { n * 70000 > 5 }", 65_536);
+    assert_eq!((value, overflowed), (None, true));
+    // A cast leaves the operand's type open.
+    let (value, overflowed) = observe("fn f(n: u8) -> bool { n as i32 - 300 > 5 }", 0);
+    assert!(!overflowed, "{value:?}");
+    // A short-circuited operand is not evaluated, so it cannot overflow.
+    let (value, overflowed) = observe("fn f(n: u32) -> bool { n > 1 && n - 1 > 0 }", 0);
+    assert_eq!((value, overflowed), (Some(Value::Bool(false)), false));
+    // The observation does not leak into the next fold.
+    let (_, overflowed) = observe("fn f(n: u32) -> bool { n & (n - 1) == 0 }", 0);
+    assert!(overflowed);
+    let (_, overflowed) = observe("fn f(n: u32) -> bool { other(n) > 0 }", 0);
+    assert!(!overflowed);
+}
+
+// #17347: a module integer const the owner names is read as its literal, so
+// `(BASE_MS * 2u64.pow(attempt)).min(5_000)` against `BASE_MS * 2u64.pow(attempt)`
+// folds at every asserted input.
+fn invisible_with_constants(
+    prelude: &str,
+    owner: &str,
+    before: &str,
+    after: &str,
+    test: &str,
+) -> Result<Option<InvisibilityReason>, String> {
+    // The changed owner line is the line of the source that holds `after`,
+    // so a multi-line prelude does not hide a refusal behind the
+    // declaration-adjacency guard.
+    let source = format!("{prelude}\n{owner}\n");
+    let changed = source
+        .find(after)
+        .map(|offset| source[..offset].matches('\n').count() + 1)
+        .ok_or("the owner holds the changed text")?;
+    invisible_with_constants_changing(prelude, owner, before, after, test, &[changed])
+}
+
+fn invisible_with_constants_changing(
+    prelude: &str,
+    owner: &str,
+    before: &str,
+    after: &str,
+    test: &str,
+    changed_new_lines: &[usize],
+) -> Result<Option<InvisibilityReason>, String> {
+    let adapter = RaRustSyntaxAdapter;
+    let source = format!("{prelude}\n{owner}\n\n{test}\n");
+    let facts = adapter
+        .summarize_file(std::path::Path::new("src/lib.rs"), &source)
+        .map_err(|error| format!("source summarizes: {error}"))?;
+    let function = facts
+        .functions
+        .iter()
+        .find(|function| function.name == "owner")
+        .ok_or("owner function is indexed")?;
+    let tests = facts.tests.iter().collect::<Vec<_>>();
+    Ok(change_is_invisible_with_module_constants(
+        function,
+        (before, after),
+        &tests,
+        || Some(source.as_str()),
+        changed_new_lines,
+        true,
+        None,
+    ))
+}
+
+const BASE_CONST: &str = "const BASE_MS: u64 = 100;";
+const CLAMPED_BACKOFF: &str =
+    "pub fn owner(attempt: u32) -> u64 {\n    (BASE_MS * 2u64.pow(attempt)).min(5_000)\n}";
+const CLAMP_BEFORE: &str = "BASE_MS * 2u64.pow(attempt)";
+const CLAMP_AFTER: &str = "(BASE_MS * 2u64.pow(attempt)).min(5_000)";
+
+#[test]
+fn a_module_const_clamp_no_asserted_input_reaches_reads_invisible() -> Result<(), String> {
+    let test =
+        "#[test]\nfn t() {\n    assert_eq!(owner(0), 100);\n    assert_eq!(owner(2), 400);\n}";
+    assert_eq!(
+        invisible_with_constants(BASE_CONST, CLAMPED_BACKOFF, CLAMP_BEFORE, CLAMP_AFTER, test)?,
+        Some(InvisibilityReason::SameValueAtEveryAssertedInput)
+    );
+    // Without the const read, the bare name leaves the fold unevaluable.
+    let adapter = RaRustSyntaxAdapter;
+    let source = format!("{BASE_CONST}\n{CLAMPED_BACKOFF}\n\n{test}\n");
+    let facts = adapter
+        .summarize_file(std::path::Path::new("src/lib.rs"), &source)
+        .map_err(|error| format!("source summarizes: {error}"))?;
+    let function = facts
+        .functions
+        .iter()
+        .find(|function| function.name == "owner")
+        .ok_or("owner function is indexed")?;
+    let tests = facts.tests.iter().collect::<Vec<_>>();
+    assert_eq!(
+        change_is_invisible_to_every_assertion(
+            function,
+            CLAMP_BEFORE,
+            CLAMP_AFTER,
+            &tests,
+            None,
+            true,
+            None
+        ),
+        None
+    );
+    Ok(())
+}
+
+#[test]
+fn a_module_const_clamp_an_asserted_input_reaches_keeps_the_credit() -> Result<(), String> {
+    // `owner(6)` is 6400 before and 5000 after.
+    let test =
+        "#[test]\nfn t() {\n    assert_eq!(owner(0), 100);\n    assert_eq!(owner(6), 5_000);\n}";
+    assert_eq!(
+        invisible_with_constants(BASE_CONST, CLAMPED_BACKOFF, CLAMP_BEFORE, CLAMP_AFTER, test)?,
+        None
+    );
+    Ok(())
+}
+
+/// #19662: the owner pin's both-versions comparison for [`CLAMPED_BACKOFF`],
+/// plain and with its module const read, for a diff touching
+/// `changed_new_lines`.
+fn clamp_comparisons(
+    changed_new_lines: &[usize],
+) -> Result<(Option<PointerReturnChange>, Option<PointerReturnChange>), String> {
+    let adapter = RaRustSyntaxAdapter;
+    let source = format!(
+        "{BASE_CONST}
+{CLAMPED_BACKOFF}
+"
+    );
+    let path = std::path::PathBuf::from("src/lib.rs");
+    let facts = adapter
+        .summarize_file(path.as_path(), &source)
+        .map_err(|error| format!("source summarizes: {error}"))?;
+    let mut index = RustIndex::default();
+    index.extend_functions(facts.functions.iter().cloned());
+    index.insert_file_only(path, facts);
+    let function = index
+        .functions()
+        .iter()
+        .find(|function| function.name == "owner")
+        .ok_or("owner function is indexed")?;
+    Ok((
+        PointerReturnChange::new(function, Some(CLAMP_BEFORE), CLAMP_AFTER, true),
+        PointerReturnChange::with_module_constants(
+            function,
+            Some(CLAMP_BEFORE),
+            CLAMP_AFTER,
+            &index,
+            || Some(source.as_str()),
+            changed_new_lines,
+        ),
+    ))
+}
+
+#[test]
+fn a_module_const_clamp_folds_on_both_versions_once_the_const_is_read() -> Result<(), String> {
+    // The changed owner line is line 3; the const is declared on line 1.
+    let (plain, read) = clamp_comparisons(&[3])?;
+    // The owner text alone names `BASE_MS`, which the fold cannot evaluate.
+    assert!(!plain.ok_or("the change is recorded")?.folds_both_versions());
+    let read = read.ok_or("the module const is read")?;
+    assert!(read.folds_both_versions());
+    // 100 on both versions at 0 and 400 at 2; 6400 against 5000 at 6.
+    assert_eq!(read.versions_agree_at_call("owner(0)", None), Some(true));
+    assert_eq!(read.versions_agree_at_call("owner(2)", None), Some(true));
+    assert_eq!(read.versions_agree_at_call("owner(6)", None), Some(false));
+    Ok(())
+}
+
+#[test]
+fn a_const_reading_comparison_credits_only_a_call_it_evaluates_as_separating() -> Result<(), String>
+{
+    let (_, read) = clamp_comparisons(&[3])?;
+    let read = read.ok_or("the module const is read")?;
+    assert!(read.reads_module_constants());
+    // 6400 against 5000: evaluated on both versions and different.
+    assert!(!read.refuses_call("owner(6)"));
+    // Both versions return 100: the same refusal a plain comparison makes.
+    assert!(read.refuses_call("owner(0)"));
+    // An argument the fold does not read, and a value that overflows on
+    // both versions: nothing shows the call separates them, and the const
+    // reading is all that admits this pin, so it is refused. Neither is a
+    // proof of agreement.
+    for call in ["owner(n)", "owner(70)"] {
+        assert!(read.refuses_call(call), "{call}");
+        assert_eq!(read.versions_agree_at_call(call, None), None, "{call}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_expected_integer_neither_version_returns_is_recognized() -> Result<(), String> {
+    let (_, read) = clamp_comparisons(&[3])?;
+    let read = read.ok_or("the module const is read")?;
+    // 6400 before the change and 5000 after it at attempt 6.
+    assert!(read.expected_matches_neither_version("owner(6)", "999"));
+    assert!(!read.expected_matches_neither_version("owner(6)", "5_000"));
+    assert!(!read.expected_matches_neither_version("owner(6)", "6_400"));
+    // An expected operand or a call the fold does not read says nothing.
+    assert!(!read.expected_matches_neither_version("owner(6)", "CAP"));
+    assert!(!read.expected_matches_neither_version("owner(n)", "999"));
+    Ok(())
+}
+
+#[test]
+fn a_plain_comparison_keeps_a_call_it_cannot_evaluate() -> Result<(), String> {
+    // The literal spelling keeps its reading: only an established agreement is
+    // refused, an unread argument is not.
+    let source =
+        "pub fn owner(attempt: u32) -> u64 {\n    (100 * 2u64.pow(attempt)).min(5_000)\n}\n";
+    let facts = RaRustSyntaxAdapter
+        .summarize_file(std::path::Path::new("src/lib.rs"), source)
+        .map_err(|error| format!("source summarizes: {error}"))?;
+    let owner = facts
+        .functions
+        .iter()
+        .find(|function| function.name == "owner")
+        .ok_or("owner function is indexed")?;
+    let plain = PointerReturnChange::new(
+        owner,
+        Some("100 * 2u64.pow(attempt)"),
+        "(100 * 2u64.pow(attempt)).min(5_000)",
+        true,
+    )
+    .ok_or("the change is recorded")?;
+    assert!(!plain.reads_module_constants());
+    assert!(plain.refuses_call("owner(0)"));
+    assert!(!plain.refuses_call("owner(6)"));
+    assert!(!plain.refuses_call("owner(n)"));
+    Ok(())
+}
+
+#[test]
+fn a_module_const_the_diff_also_changes_gives_no_both_versions_comparison() -> Result<(), String> {
+    // A diff that touches the declaration may hold another literal on the
+    // base side, so the comparison is refused and the collapse gate stands.
+    let (_, read) = clamp_comparisons(&[1, 3])?;
+    assert!(read.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_module_const_clamp_at_an_overflowing_input_stays_unread() -> Result<(), String> {
+    // `2u64.pow(70)` overflows on both versions: the fold has no value there.
+    let test = "#[test]\nfn t() {\n    assert_eq!(owner(70), 5_000);\n}";
+    assert_eq!(
+        invisible_with_constants(BASE_CONST, CLAMPED_BACKOFF, CLAMP_BEFORE, CLAMP_AFTER, test)?,
+        None
+    );
+    Ok(())
+}
+
+#[test]
+fn a_module_const_after_a_multi_line_prelude_reads_invisible() -> Result<(), String> {
+    // Positive control for the multi-line refusals below: the changed owner
+    // line is far from the declaration, so only their own refusal applies.
+    let test = "#[test]\nfn t() {\n    assert_eq!(owner(0), 100);\n}";
+    let prelude = "const OTHER: u64 = 1;\n\nconst BASE_MS: u64 = 100;";
+    assert_eq!(
+        invisible_with_constants(prelude, CLAMPED_BACKOFF, CLAMP_BEFORE, CLAMP_AFTER, test)?,
+        Some(InvisibilityReason::SameValueAtEveryAssertedInput)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_module_const_narrower_than_the_owner_return_stays_unread() -> Result<(), String> {
+    // `BASE.saturating_add(10)` saturates at 255 as a `u8`, so `owner(0)` is
+    // 1 before and 2 after; read at the owner's `u32` width it would be 260
+    // and both versions would return 0 there.
+    let owner = "pub fn owner(n: u32) -> u32 {\n    if BASE.saturating_add(10) == 255 || n == 1 { 2 } else { 0 }\n}";
+    let before = "if BASE.saturating_add(10) == 255 || n == 1 { 1 } else { 0 }";
+    let after = "if BASE.saturating_add(10) == 255 || n == 1 { 2 } else { 0 }";
+    let test = "#[test]\nfn t() {\n    assert_eq!(owner(0), 2);\n}";
+    assert_eq!(
+        invisible_with_constants("const BASE: u8 = 250;", owner, before, after, test)?,
+        None
+    );
+    // Control: the same const at the owner's own width is read, so the width
+    // check is what refuses the `u8` case. At `u32`, 260 != 255 and both
+    // versions return 0 at `owner(0)`.
+    let test = "#[test]\nfn t() {\n    assert_eq!(owner(0), 0);\n}";
+    assert_eq!(
+        invisible_with_constants("const BASE: u32 = 250;", owner, before, after, test)?,
+        Some(InvisibilityReason::SameValueAtEveryAssertedInput)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_module_const_that_is_not_one_plain_integer_literal_stays_unread() -> Result<(), String> {
+    let test = "#[test]\nfn t() {\n    assert_eq!(owner(0), 100);\n}";
+    for prelude in [
+        "const BASE_MS: u64 = 50 * 2;",
+        "const BASE_MS: f64 = 100.0;",
+        "#[cfg(unix)]\nconst BASE_MS: u64 = 100;",
+        "const BASE_MS: u64 = 100;\nmod inner {\n    pub const BASE_MS: u64 = 7;\n}",
+        "const BASE_MS: u64 = 100;\nconst BASE_MS: u64 = 7;",
+        "const BASE_MS: u64 = 0x64;",
+        "const BASE_MS: u64 = 100u32;",
+    ] {
+        assert_eq!(
+            invisible_with_constants(prelude, CLAMPED_BACKOFF, CLAMP_BEFORE, CLAMP_AFTER, test)?,
+            None,
+            "{prelude}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_module_const_the_owner_rebinds_or_writes_as_a_field_stays_unread() -> Result<(), String> {
+    let test = "#[test]\nfn t() {\n    assert_eq!(owner(0), 100);\n}";
+    let rebound = "pub fn owner(attempt: u32) -> u64 {\n    let BASE_MS = 7u64;\n    (BASE_MS * 2u64.pow(attempt)).min(5_000)\n}";
+    assert_eq!(
+        invisible_with_constants(BASE_CONST, rebound, CLAMP_BEFORE, CLAMP_AFTER, test)?,
+        None
+    );
+    let field =
+        "pub fn owner(attempt: u32) -> u64 {\n    (cfg.BASE_MS * 2u64.pow(attempt)).min(5_000)\n}";
+    assert_eq!(
+        invisible_with_constants(
+            BASE_CONST,
+            field,
+            "cfg.BASE_MS * 2u64.pow(attempt)",
+            "(cfg.BASE_MS * 2u64.pow(attempt)).min(5_000)",
+            test
+        )?,
+        None
+    );
+    // A method of the same name is another owner's body, not the file's fn.
+    let nested = "mod inner {\n    pub fn owner(attempt: u32) -> u64 {\n        (BASE_MS * 2u64.pow(attempt)).min(5_000)\n    }\n}";
+    assert_eq!(
+        invisible_with_constants(BASE_CONST, nested, CLAMP_BEFORE, CLAMP_AFTER, test)?,
+        None
+    );
+    Ok(())
+}
+
+#[test]
+fn a_module_const_the_diff_retunes_stays_unread() -> Result<(), String> {
+    // Review of #18354: base `const BASE_MS: u64 = 100;` with the clamp, head
+    // `200` without it. The head literal is not the base value, so reading
+    // `200` on both sides would call a visible change invisible.
+    let test =
+        "#[test]\nfn t() {\n    assert_eq!(owner(0), 100);\n    assert_eq!(owner(2), 400);\n}";
+    let retuned = "const BASE_MS: u64 = 200;";
+    let unclamped = "pub fn owner(attempt: u32) -> u64 {\n    BASE_MS * 2u64.pow(attempt)\n}";
+    assert_eq!(
+        invisible_with_constants_changing(
+            retuned,
+            unclamped,
+            CLAMP_AFTER,
+            CLAMP_BEFORE,
+            test,
+            &[1, 3]
+        )?,
+        None
+    );
+    // A removed line just after the const's declaration also refuses.
+    assert_eq!(
+        invisible_with_constants_changing(
+            BASE_CONST,
+            CLAMPED_BACKOFF,
+            CLAMP_BEFORE,
+            CLAMP_AFTER,
+            test,
+            &[2, 3]
+        )?,
+        None
+    );
+    // The same diff without the const line still reads invisible.
+    assert_eq!(
+        invisible_with_constants_changing(
+            BASE_CONST,
+            CLAMPED_BACKOFF,
+            CLAMP_BEFORE,
+            CLAMP_AFTER,
+            test,
+            &[3]
+        )?,
+        Some(InvisibilityReason::SameValueAtEveryAssertedInput)
+    );
+    Ok(())
+}
+
+#[test]
+fn a_const_generic_parameter_of_the_const_name_stays_unread() -> Result<(), String> {
+    // Review of #18354: the body's bare `BASE_MS` names the generic, not the
+    // module const.
+    let test = "#[test]\nfn t() {\n    assert_eq!(owner::<100>(0), 100);\n}";
+    let generic = "pub fn owner<const BASE_MS: u64>(attempt: u32) -> u64 {\n    (BASE_MS * 2u64.pow(attempt)).min(5_000)\n}";
+    assert_eq!(
+        invisible_with_constants(BASE_CONST, generic, CLAMP_BEFORE, CLAMP_AFTER, test)?,
+        None
+    );
     Ok(())
 }

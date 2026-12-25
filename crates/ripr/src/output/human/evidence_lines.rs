@@ -95,9 +95,16 @@ const PLAIN_PHRASES: &[(&str, &str)] = &[
 /// digest and the Hidden list print a `missing` entry.
 const STRONG_DISCRIMINATOR_ENTRY: &str = "No strong discriminator was detected";
 const STRONG_ASSERTION_ENTRY: &str = "No strong assertion was detected";
+/// The error-path family's entry, plain-worded the same way.
+const ERROR_VARIANT_DISCRIMINATOR_ENTRY: &str = "No exact error variant discriminator was detected";
+const ERROR_VARIANT_ASSERTION_ENTRY: &str = "No assertion of the exact error variant was detected";
 
 pub(crate) fn plain_default_missing(text: &str) -> String {
     text.replace(STRONG_DISCRIMINATOR_ENTRY, STRONG_ASSERTION_ENTRY)
+        .replace(
+            ERROR_VARIANT_DISCRIMINATOR_ENTRY,
+            ERROR_VARIANT_ASSERTION_ENTRY,
+        )
 }
 
 /// The next-step phrases `exact_oracle_gap_next_step` uses when a related test
@@ -540,11 +547,20 @@ fn evidence_path<T>(
     let related_tests_total = finding.related_tests_total();
     let related_tests_shown = finding.related_tests.len().min(MAX_RELATED_TESTS_SHOWN);
     if related_tests_total > related_tests_shown {
-        let json_pointer = if finding.related_tests.len() > related_tests_shown {
+        let kept = finding.related_tests.len();
+        let json_pointer = if kept > related_tests_shown {
             match wording {
                 JsonPointerWording::CheckFlag => "; more in --format json",
+                // #18348: `explain` lists every kept row under "Why this
+                // verdict" below, so point there rather than at check JSON.
+                // When ripr kept fewer rows than it matched, only the kept
+                // ones are listed there, so say so. No count: these are
+                // assertion rows, and Why this verdict groups them by test.
+                JsonPointerWording::ExplainNamesCheck if kept == related_tests_total => {
+                    "; the rest are under Why this verdict"
+                }
                 JsonPointerWording::ExplainNamesCheck => {
-                    "; more via ripr check, using its JSON format"
+                    "; the rest ripr kept are under Why this verdict"
                 }
             }
         } else {

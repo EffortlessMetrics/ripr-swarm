@@ -218,7 +218,8 @@ edit keeps the value's type:
   another of them, or one comparison operator among `<`, `<=`, `>`, `>=`,
   `==`, `!=`, `===`, `!==` swapped for another of them. `+` does not
   qualify: it also concatenates strings. A number or a quoted literal
-  alone between `[` and `]` does not qualify either: it selects another
+  alone between `[` and `]` or as the sole numeric argument to `.at(..)`
+  (including `?.at(..)`) does not qualify either: it selects another
   element or property, whose type the line does not show; or
 - the change replaces lines one for one, the old and new changed lines
   are each one whole `key: value,` property, `return value;` statement or
@@ -380,6 +381,30 @@ Anything else stays `smoke_only` / weak: a non-literal argument, a wrapper
 (`Boolean(f(1))`, `f(1) && x`, `f(1).valueOf()`), an unannotated or
 wider return type, or a method owner. The pin is per call; whether the
 call sits at the changed boundary stays with the row activation witness.
+
+**Rule 6. A repeated call can expose private callback state (#18990).**
+A synchronous factory takes one callback and returns a nullary arrow.
+The arrow calls the callback and stores the result only while a private
+flag is false, then returns that result. Changing the assignment after
+the call from `true` to `false` makes two calls to one wrapper invoke the
+callback twice instead of once. The reverse edit inverts these counts.
+The boolean must be the full value assigned to the flag. A continued
+expression such as `false || true` can leave the count unchanged.
+
+Treat that write as a side effect. A direct Vitest test with a fresh
+`vi.fn` observes it through a literal `toHaveBeenCalledTimes` matching
+the count before the edit, after two unconditional calls to the same
+wrapper. An intermediate count of one is optional. A mock may be empty,
+return a literal or empty object, or use a local function whose only
+statement returns a nullary arrow reading its argument. Read that helper
+from the analyzed source snapshot. A relative import must identify the
+factory or helper file exactly. With both `once.js` and `once.ts`,
+`./once` cannot establish which factory the test used.
+Unresolved factories, resets, other spies, another wrapper and counts
+only before the second call supply no strong count evidence. A comparison
+of the returned references is a separate identity check. If a count
+check is missing, ask how often the callback ran. Keep the private flag
+out of that advice.
 
 ### Decisions
 
@@ -759,7 +784,7 @@ gap.
   pins example 12; `spy_file_checks_read_the_committed_test_file` pins that
   the spy file checks read HEAD's test file, not the working tree's, under
   committed-history analysis; and
-  `crates/ripr/src/analysis/language/typescript/mock_payload_guard/spy.rs`
+  `crates/ripr/src/analysis/language/typescript/mock_payload_guard/spy/tests.rs`
   `module_object_call_needs_an_owner_at_the_module_top_level` pins the
   top-level owner condition, which the owner extractor cannot reach today.
 - `fixtures/typescript-verdict-corpus` pins example 12:

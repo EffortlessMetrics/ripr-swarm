@@ -1340,6 +1340,11 @@ const NODE_BUILTINS: &[&str] = &[
     "zlib",
 ];
 
+/// Whether `source` names a test runner module (vitest, mocha, playwright, …).
+pub(crate) fn is_runner_module_source(source: &str) -> bool {
+    matches!(classify_source(source, &[]), ImportClass::Runner)
+}
+
 fn classify_source(source: &str, test_dir: &[String]) -> ImportClass {
     if source.starts_with('.') || source.starts_with('/') {
         return if is_test_support_path(&resolve_relative(test_dir, source)) {

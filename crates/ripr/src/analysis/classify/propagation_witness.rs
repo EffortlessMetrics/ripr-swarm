@@ -17,8 +17,9 @@ pub(in crate::analysis) use collection_argument::{
 mod collection_out_parameter;
 pub(in crate::analysis) use collection_out_parameter::{
     VectorPushComparison, assertion_pins_pushed_collection_count,
-    pushed_payload_lacks_separating_input, sole_pushed_buffer_at,
-    test_count_pins_pushed_collection, test_counts_pushed_collection_argument,
+    pushed_payload_agrees_at_every_call, pushed_payload_lacks_separating_input,
+    sole_pushed_buffer_at, test_count_pins_pushed_collection,
+    test_counts_pushed_collection_argument,
 };
 
 const SCHEMA_VERSION: u16 = 1;
@@ -219,6 +220,8 @@ pub(in crate::analysis) fn current_path_witness_with_operators(
                     // identity above would read as a qualified path.
                     || (accumulates_into_returned_local(probe, sink)
                         && !opaque_path_text(&probe.expression))
+                    || (range_bound_reaches_returned_local(probe, sink)
+                        && !opaque_path_text(&probe.expression))
                     // #7063: the payload-carrying source and its
                     // variant-named sink share no path identity.
                     || constructs_its_error_on_its_line(probe, sink, declared_error_variant, offset_core_is_integer)))
@@ -230,6 +233,7 @@ pub(in crate::analysis) fn current_path_witness_with_operators(
     let edge_status = if is_question_mark_sink(sink)
         || returns_itself_on_its_line(probe, sink)
         || accumulates_into_returned_local(probe, sink)
+        || range_bound_reaches_returned_local(probe, sink)
         || constructs_its_error_on_its_line(
             probe,
             sink,
@@ -442,47 +446,11 @@ pub(in crate::analysis) fn constant_tail_change_witness(
 pub(in crate::analysis) fn early_return_literal_witness(
     probe: &Probe,
     owner: &crate::analysis::facts::FunctionSummary,
+    index: &crate::analysis::rust_index::RustIndex,
     sinks: &[FlowSinkFact],
 ) -> Option<PropagationWitnessV1> {
-    if probe.family != ProbeFamily::ReturnValue || probe.owner.as_ref() != Some(&owner.id) {
-        return None;
-    }
-    if !probe.expression.trim_start().starts_with("return ") {
-        return None;
-    }
-    let changed_line = probe.location.line.checked_sub(owner.start_line)?;
+    let (payload, limitation) = early_return_exit(probe, owner, index)?;
     let identity = normalize_semantic_text(&probe.expression);
-    // `direct_return_identity` strips the syntactic `return ` wrapper: the
-    // flow producer names this sink by the payload (`100` for `return 100;`).
-    let payload = direct_return_identity(&probe.expression)?;
-    let limitation = match super::owner_pin::scalar_early_return_exit(
-        &owner.body,
-        &probe.expression,
-        changed_line,
-    ) {
-        Some(literal) if super::boundary_pairing::same_scalar_literal(&payload, &literal) => {
-            "early_return_scalar_literal_owner_exit"
-        }
-        Some(_) => return None,
-        // #15274: beside a parameter or computed exit the literal is not the
-        // owner's only source of its value, but the changed guard `return
-        // <lit>;` still leaves the owner directly when the closed subset
-        // reads the owner as only `if COND { return RET; }` guards and a
-        // tail in both versions (no closure, loop or nested exit). Which
-        // exit a test's call takes is the closed pin's per-call question.
-        None if super::boundary_pairing::is_whole_decimal_literal(&payload)
-            && super::owner_pin::closed_guard_return_reads(
-                &owner.body,
-                &owner.name,
-                changed_line,
-                &probe.expression,
-                probe.before.as_deref(),
-            ) =>
-        {
-            "closed_guard_return_owner_exit"
-        }
-        None => return None,
-    };
     let sink = sinks.iter().find(|sink| {
         sink.owner.as_ref() == Some(&owner.id)
             && sink.kind == FlowSinkKind::ReturnValue
@@ -730,6 +698,135 @@ pub(in crate::analysis) fn changes_constant_owner_tail(
     probe.family == ProbeFamily::ReturnValue
         && probe.owner.as_ref() == Some(&owner.id)
         && constant_owner_tail_line(owner, &normalize_semantic_text(&probe.expression)).is_some()
+}
+
+/// #15198: whether `probe` changes a sibling whole-body direct-return tail
+/// ([`format_tail_witness`], [`concat_tail_witness`], [`result_map_witness`],
+/// [`early_return_literal_witness`], or a fixed-value whole-body tail such as
+/// `Ok(2)` or `u32::MAX` that [`current_path_witness_with_operators`] may
+/// complete). The classifier asks the shared `owner_may_be_swapped` decision
+/// for these probes the same way it does for a constant tail (#15104). A tail
+/// that computes its value is [`changes_computed_whole_body_tail`]'s.
+pub(in crate::analysis) fn changes_sibling_direct_return_tail_probe(
+    probe: &Probe,
+    owner: &crate::analysis::facts::FunctionSummary,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> bool {
+    if probe.family != ProbeFamily::ReturnValue || probe.owner.as_ref() != Some(&owner.id) {
+        return false;
+    }
+    let identity = normalize_semantic_text(&probe.expression);
+    if format_owner_tail_line(owner, &identity).is_some() {
+        return true;
+    }
+    if concat_literal_tail(owner, index)
+        .is_some_and(|(_, expression, _)| normalize_semantic_text(&expression) == identity)
+    {
+        return true;
+    }
+    if super::owner_pin::result_map::admitted_rewrite(probe, owner, index).is_some() {
+        return true;
+    }
+    early_return_exit(probe, owner, index).is_some()
+        || (whole_body_tail_line(owner, &identity).is_some() && fixed_value_tail(owner))
+}
+
+/// #15198: whether `probe` changes a whole-body tail that computes its value
+/// (`x + 7`, `x.map(double)`). A `cfg` gate alone says less about it than
+/// about a fixed value: other rules already read a gated owner of this shape,
+/// and with a stronger reason. The classifier withholds it only when the
+/// owner's file really holds a same-path twin a test may run instead.
+pub(in crate::analysis) fn changes_computed_whole_body_tail(
+    probe: &Probe,
+    owner: &crate::analysis::facts::FunctionSummary,
+) -> bool {
+    probe.family == ProbeFamily::ReturnValue
+        && probe.owner.as_ref() == Some(&owner.id)
+        && whole_body_tail_line(owner, &normalize_semantic_text(&probe.expression)).is_some()
+        && !fixed_value_tail(owner)
+}
+
+/// Whether the owner's tail reads no parameter or local and runs nothing:
+/// literals, qualified or upper-case paths, and `Ok`/`Err`/`Some` around them.
+fn fixed_value_tail(owner: &crate::analysis::facts::FunctionSummary) -> bool {
+    use ra_ap_syntax::{AstNode, ast};
+    let tail = crate::analysis::syntax::parse_clean_source_file(&owner.body)
+        .and_then(|parse| parse.tree().syntax().children().find_map(ast::Fn::cast))
+        .and_then(|function| function.body()?.stmt_list()?.tail_expr());
+    let Some(tail) = tail else {
+        return false;
+    };
+    tail.syntax()
+        .descendants()
+        .filter_map(ast::Expr::cast)
+        .all(|expression| match expression {
+            ast::Expr::Literal(_)
+            | ast::Expr::ArrayExpr(_)
+            | ast::Expr::TupleExpr(_)
+            | ast::Expr::ParenExpr(_)
+            | ast::Expr::PrefixExpr(_)
+            | ast::Expr::RefExpr(_)
+            | ast::Expr::BinExpr(_) => true,
+            ast::Expr::PathExpr(path) => {
+                let text = path.syntax().text().to_string();
+                text.contains("::") || text.starts_with(|first: char| first.is_ascii_uppercase())
+            }
+            ast::Expr::CallExpr(call) => call.expr().is_some_and(|callee| {
+                ["Ok", "Err", "Some"].contains(&callee.syntax().text().to_string().as_str())
+            }),
+            _ => false,
+        })
+}
+
+/// The payload and limitation name of the changed early `return` that
+/// [`early_return_literal_witness`] completes, or `None` when it reads none.
+/// [`changes_sibling_direct_return_tail_probe`] asks the same question, so
+/// the `cfg` gate covers exactly what the witness completes.
+fn early_return_exit(
+    probe: &Probe,
+    owner: &crate::analysis::facts::FunctionSummary,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Option<(String, &'static str)> {
+    if probe.family != ProbeFamily::ReturnValue || probe.owner.as_ref() != Some(&owner.id) {
+        return None;
+    }
+    if !probe.expression.trim_start().starts_with("return ") {
+        return None;
+    }
+    let changed_line = probe.location.line.checked_sub(owner.start_line)?;
+    // `direct_return_identity` strips the syntactic `return ` wrapper: the
+    // flow producer names this sink by the payload (`100` for `return 100;`).
+    let payload = direct_return_identity(&probe.expression)?;
+    let limitation = match super::owner_pin::scalar_early_return_exit(
+        &owner.body,
+        &probe.expression,
+        changed_line,
+    ) {
+        Some(literal) if super::boundary_pairing::same_scalar_literal(&payload, &literal) => {
+            "early_return_scalar_literal_owner_exit"
+        }
+        Some(_) => return None,
+        // #15274: beside a parameter or computed exit the literal is not the
+        // owner's only source of its value, but the changed guard `return
+        // <lit>;` still leaves the owner directly when the closed subset
+        // reads the owner as only `if COND { return RET; }` guards and a
+        // tail in both versions (no closure, loop or nested exit). Which
+        // exit a test's call takes is the closed pin's per-call question.
+        None if (super::boundary_pairing::is_whole_decimal_literal(&payload)
+            || super::owner_pin::closed_guard_literal_payload(&payload))
+            && super::owner_pin::closed_guard_return_reads_for_owner(
+                owner,
+                index,
+                changed_line,
+                &probe.expression,
+                probe.before.as_deref(),
+            ) =>
+        {
+            "closed_guard_return_owner_exit"
+        }
+        None => return None,
+    };
+    Some((payload, limitation))
 }
 
 /// The line of the owner's body when that body is exactly one constant
@@ -1111,6 +1208,28 @@ fn returns_itself_on_its_line(probe: &Probe, sink: &FlowSinkFact) -> bool {
 /// statement's own line. Only `loop_accumulator_at` makes flow emit that
 /// sink for an update statement, so equal names bind the update to the
 /// return. Whether a test observes the sum is reveal's question.
+/// RIPR-SPEC-0370: the changed `for` header range reaches the returned
+/// accumulator named as the flow sink on the same line.
+fn range_bound_reaches_returned_local(probe: &Probe, sink: &FlowSinkFact) -> bool {
+    if probe.family != ProbeFamily::ReturnValue
+        || sink.kind != FlowSinkKind::ReturnValue
+        || sink.line != probe.location.line
+    {
+        return false;
+    }
+    if !crate::analysis::syntax::loop_accumulator::is_loop_header_range_probe_expression(
+        &probe.expression,
+    ) {
+        return false;
+    }
+    // SPEC-0370 flow names the accumulator local, not the range text or a call.
+    let sink_text = normalize_semantic_text(&sink.text);
+    !sink_text.is_empty()
+        && sink_text
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
 fn accumulates_into_returned_local(probe: &Probe, sink: &FlowSinkFact) -> bool {
     if probe.family != ProbeFamily::ReturnValue
         || sink.kind != FlowSinkKind::ReturnValue
@@ -2168,7 +2287,7 @@ pub(in crate::analysis) fn field_collection_insert_key(expression: &str) -> Opti
 
 /// Whether `subject` ends in a count of a collection (`.len()`,
 /// `.is_empty()`) rather than a read of its elements.
-fn reads_only_count(subject: &str) -> bool {
+pub(in crate::analysis) fn reads_only_count(subject: &str) -> bool {
     let compact: String = subject.chars().filter(|ch| !ch.is_whitespace()).collect();
     compact.ends_with(".len()") || compact.ends_with(".is_empty()")
 }
@@ -2187,7 +2306,10 @@ fn names_ident(text: &str, ident: &str) -> bool {
     })
 }
 
-fn subject_field_collection_read(subject: &str, path: &str) -> Option<FieldCollectionRead> {
+pub(in crate::analysis) fn subject_field_collection_read(
+    subject: &str,
+    path: &str,
+) -> Option<FieldCollectionRead> {
     let mut bare = subject.trim();
     bare = bare.strip_prefix('&').map_or(bare, str::trim);
     bare = bare.strip_prefix("mut ").map_or(bare, str::trim);
@@ -3017,7 +3139,7 @@ fn binding_is_hand_built(masked_body: &str, binding: &str) -> bool {
     declared
 }
 
-fn whole_collection_read(side: &str, path: &str) -> Option<FieldCollectionRead> {
+pub(super) fn whole_collection_read(side: &str, path: &str) -> Option<FieldCollectionRead> {
     let mut bare = side.trim();
     bare = bare.strip_prefix('&').map_or(bare, str::trim);
     bare = bare.strip_prefix("mut ").map_or(bare, str::trim);
@@ -3064,6 +3186,9 @@ fn balanced_inner(after_open: &str) -> Option<&str> {
 
 fn first_call_argument(payload: &str) -> Option<String> {
     let mut depth = 0usize;
+    // #19097: open turbofish generic lists (`Ok::<_, ()>(..)`); their commas
+    // do not end the argument.
+    let mut angle = 0usize;
     let mut quote = None;
     let mut escaped = false;
     for (index, character) in payload.char_indices() {
@@ -3076,7 +3201,11 @@ fn first_call_argument(payload: &str) -> Option<String> {
         match character {
             '(' | '[' | '{' => depth = depth.saturating_add(1),
             ')' | ']' | '}' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => return payload.get(..index).map(|text| text.trim().to_string()),
+            '<' if angle > 0 || payload[..index].trim_end().ends_with("::") => angle += 1,
+            '>' if angle > 0 && !payload[..index].ends_with('-') => angle -= 1,
+            ',' if depth == 0 && angle == 0 => {
+                return payload.get(..index).map(|text| text.trim().to_string());
+            }
             _ => {}
         }
     }

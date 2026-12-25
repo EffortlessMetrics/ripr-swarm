@@ -156,6 +156,11 @@ impl WholeArmEdit {
         if witnesses.is_some_and(|witnesses| !witnesses.is_empty()) {
             return None;
         }
+        // The owner can run again inside a test call with an input no test
+        // spells (#19548): no witness read here is a missing one.
+        if owner.term_facts.runs_beyond_test_calls() {
+            return None;
+        }
         // Any one discriminating member witnesses the loss of the whole arm.
         // A neighboring case's literal is never an input requested for it.
         let missing = case

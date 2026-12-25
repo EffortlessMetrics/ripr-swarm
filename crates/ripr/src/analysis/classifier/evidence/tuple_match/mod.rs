@@ -13,6 +13,8 @@ mod derived;
 mod derived_admission;
 mod direct;
 
+pub(in crate::analysis) use direct::assertion_namespace_verified;
+
 pub(super) fn discrimination(
     context: &ProbeContext<'_>,
     observe: &StageEvidence,

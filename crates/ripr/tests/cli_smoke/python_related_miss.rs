@@ -254,7 +254,10 @@ fn python_parameterization_and_uncertain_admission_are_not_assertions() -> Resul
 fn python_boundary_fact_stays_with_the_row_that_missed_it() -> Result {
     let dir = tempfile::tempdir()?;
     let source = "def can_reserve(qty, on_hand):\n    if qty >= on_hand:\n        return True\n    return False\n";
-    let tests = "from src.subject import can_reserve\ndef test_off_boundary():\n    assert can_reserve(5, 3) == True\n\ndef test_weak_on_boundary():\n    assert can_reserve(4, 4)\n";
+    // The weak sibling stays off the boundary: a truthiness call on it
+    // (`can_reserve(4, 4)`) may already catch the edit, so the boundary fact
+    // is withheld instead (#17344).
+    let tests = "from src.subject import can_reserve\ndef test_off_boundary():\n    assert can_reserve(5, 3) == True\n\ndef test_weak_off_boundary():\n    assert can_reserve(4, 3)\n";
     let run_case = |tests: &str, class| {
         check(
             dir.path(),
@@ -272,7 +275,7 @@ fn python_boundary_fact_stays_with_the_row_that_missed_it() -> Result {
     assert_eq!(off["name"], "test_off_boundary");
     assert_eq!(off["miss"], "missing_input");
     assert_eq!(off["why"], "no test input reaches `qty == on_hand`");
-    assert_eq!(on["name"], "test_weak_on_boundary");
+    assert_eq!(on["name"], "test_weak_off_boundary");
     assert_eq!(on["miss"], "weak_assertion");
     assert_eq!(
         on["why"],

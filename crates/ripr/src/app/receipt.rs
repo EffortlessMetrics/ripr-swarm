@@ -122,6 +122,10 @@ pub(crate) struct ReceiptCheckOptions {
     /// Emit the machine-readable JSON verdict envelope instead of the human
     /// sentence.  Opt-in only; the prose output remains the default.
     pub(crate) json: bool,
+    /// Resolved repository root (#17768). The default receipt location
+    /// (`--gap` without `--path`) is read under it; `None` reads under the
+    /// current directory. `--path` and `--ledger` stay as typed.
+    pub(crate) root: Option<PathBuf>,
 }
 
 /// Write a receipt JSON according to RIPR-SPEC-0079 and return the rendered
@@ -129,8 +133,11 @@ pub(crate) struct ReceiptCheckOptions {
 pub(crate) fn write_receipt(opts: &ReceiptWriteOptions) -> Result<String, String> {
     validate_write_options(opts)?;
 
-    let repository_root = std::env::current_dir()
-        .map_err(|err| format!("resolve receipt repository root failed: {err}; run ripr from an existing directory inside the repository"))?;
+    let repository_root = match opts.root.as_deref() {
+        Some(root) => root.to_path_buf(),
+        None => std::env::current_dir()
+            .map_err(|err| format!("resolve receipt repository root failed: {err}; run ripr from an existing directory inside the repository"))?,
+    };
     let actual_head =
         crate::agent::artifact::current_git_head(&repository_root).map_err(|err| {
             // Git resolved HEAD, but to an id receipts cannot bind (for
@@ -278,22 +285,40 @@ impl ReceiptCheckReport {
 pub(crate) fn check_receipt_report(
     opts: &ReceiptCheckOptions,
 ) -> Result<ReceiptCheckReport, ReceiptCheckError> {
-    let path = resolve_check_path(opts)?;
+    let base = opts.root.as_deref().unwrap_or(Path::new(""));
+    let resolved = resolve_check_path_from(opts, base)?;
+    // Only the canonical default location is root-relative; `--path` is a
+    // path the caller typed and is read as typed.
+    let path = if opts.path.is_none() {
+        crate::output::path::anchor_under_root(base, &resolved)
+    } else {
+        resolved
+    };
     // The path as ripr opens it. `display_path` is a stable identity encoding
     // that escapes `%` again, and a default receipt file name already contains
     // `%XX`; it printed a name no file has (#15899).
     let displayed = crate::output::path::human_path_text(&path.to_string_lossy(), cfg!(windows));
 
-    let content = crate::bounded_input::read_artifact_text(&path).map_err(|err| {
+    let content = crate::bounded_input::read_regular_artifact_text(&path).map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
             let pass_path = if opts.path.is_none() {
                 "or pass the receipt file with `--path` if it is stored under another name"
             } else {
                 "or pass the correct path"
             };
+            // #17768: name the root the default location was read under, so
+            // the next step writes where this check looked.
+            let root_flag = if base.as_os_str().is_empty() || base == Path::new(".") {
+                String::new()
+            } else {
+                format!(
+                    " --root {}",
+                    crate::agent::loop_commands::shell_arg(&crate::output::path::human_path(base))
+                )
+            };
             format!(
                 "receipt at {displayed} not found or unreadable. Write one first with \
-                 `ripr receipt write` (see `ripr receipt write --help` for the required flags), \
+                 `ripr receipt write{root_flag}` (see `ripr receipt write --help` for the required flags), \
                  {pass_path}"
             )
         } else {
@@ -351,12 +376,17 @@ pub(crate) fn check_receipt_report(
     let (cross_ref, ledger_fingerprint, rewrite_passes) =
         cross_reference_receipt(&canonical_gap_id, opts.ledger.as_deref())?;
 
-    let message = format!(
+    let mut message = format!(
         "receipt at {} is structurally valid; cross_reference: {} ({})",
         path.display(),
         cross_ref.as_str(),
         cross_ref.meaning()
     );
+    // A ledger-printed receipt command records `--status not_run`; the
+    // receipt says nothing passed until it is rewritten after verifying.
+    if value["verify_status"].as_str() == Some("not_run") {
+        message.push_str(not_run_rewrite_hint());
+    }
     Ok(ReceiptCheckReport {
         message,
         cross_ref,
@@ -365,6 +395,15 @@ pub(crate) fn check_receipt_report(
         ledger_fingerprint,
         rewrite_passes,
     })
+}
+
+/// The step that turns a `not_run` receipt into a verification record: run
+/// its verify command, then rewrite it with the observed status. It names no
+/// shell command, so a recorded verify command is never re-quoted here.
+fn not_run_rewrite_hint() -> &'static str {
+    "; verify_status is not_run, so it records no verification yet: run its verify_command, \
+     then rewrite it with `ripr receipt write` using the same --gap, --verify-command and --out, and \
+     `--status passed` (or `--status failed`)"
 }
 
 /// Cross-reference a receipt's `canonical_gap_id` against the live gap set in
@@ -387,7 +426,7 @@ fn cross_reference_receipt(
         return Ok((ReceiptCrossRefResult::NotAvailable, None, false));
     };
 
-    let contents = crate::bounded_input::read_artifact_text(path).map_err(|err| {
+    let contents = crate::bounded_input::read_regular_artifact_text(path).map_err(|err| {
         let displayed = crate::output::path::display_path(path);
         if err.kind() == std::io::ErrorKind::NotFound {
             format!(
@@ -479,7 +518,12 @@ const MAX_RECEIPT_FILENAME_STEM_LEN: usize =
 const RECEIPT_FILENAME_HASH_HEX_LEN: usize = 64;
 
 pub(crate) fn receipt_default_path(canonical_gap_id: &str) -> PathBuf {
-    PathBuf::from(RECEIPT_DEFAULT_DIRECTORY).join(format!(
+    receipt_path_in(Path::new(RECEIPT_DEFAULT_DIRECTORY), canonical_gap_id)
+}
+
+/// The same bounded filename under a caller-selected receipt directory.
+pub(crate) fn receipt_path_in(directory: &Path, canonical_gap_id: &str) -> PathBuf {
+    directory.join(format!(
         "{}.json",
         bounded_receipt_file_stem(canonical_gap_id)
     ))
@@ -821,6 +865,7 @@ fn legacy_receipt_is_confined(base: &Path, legacy: &Path) -> bool {
     }
 }
 
+#[cfg(test)]
 fn resolve_check_path(opts: &ReceiptCheckOptions) -> Result<PathBuf, String> {
     resolve_check_path_from(opts, Path::new(""))
 }

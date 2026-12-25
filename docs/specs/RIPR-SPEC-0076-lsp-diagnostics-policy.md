@@ -96,7 +96,8 @@ lack a complete repair packet by definition.
 
 A configured `warning` on base-side evidence, or on a `weakly_exposed` or
 `reachable_unrevealed` finding whose reach is not established (reach not
-`yes`, or callee-only), is INFORMATION. This is the effective severity the
+`yes`, or callee-only), or on an `infection_unknown` finding whose reach is not
+`yes` (#18971), is INFORMATION. This is the effective severity the
 human report, GitHub annotations and SARIF use (`output::finding_severity`,
 RIPR-SPEC-0008), so the editor does not show a Warning for a finding CI
 reports as a `notice` (#17756). Established reach keeps the configured level.
@@ -152,7 +153,9 @@ and withheld disclosure; actionability is unchanged.
 Withheld preview-language findings (#11296) are disclosed passively: one Hint
 marker per file with the count, plus (#13442) one Hint row per distinct changed
 line (`preview <language>: <class> for <subject>, not an actionable gap`) under
-the same governed code and the same 50 cap. Rows never use Warning, carry no
+the same governed code and the same 50 cap. Since #19689 the row names each
+class in plain words (for example `weak static evidence`) and the subject by
+its function name only; `data.class` and `data.classes` keep the class tokens. Rows never use Warning, carry no
 finding id, repair, witness or `preview_actionability` data, and are not
 published in the `full` profile; the Rust-only actionable profile is unchanged.
 
@@ -198,7 +201,7 @@ and status surfaces, and it cannot authorize full-run gap diagnostics.
 
 - Spec registered in `docs/specs/README.md` and `policy/doc-artifacts.toml`.
 - 7 reject-list tests in
-  `crates/ripr/src/lsp/diagnostics.rs::diagnostic_policy_tests`.
+  `crates/ripr/src/lsp/diagnostics/diagnostic_policy_tests.rs`.
 
 ## Acceptance Examples
 

@@ -340,23 +340,40 @@ names, and a touched module-emitting macro does not refuse a crate-root owner
 owners than the exact chain would, except for these name-coincidence limits:
 a module of the same name in another directory satisfies the declaration
 check for a file reached only through a renamed `include!`, or only through a
-`mod` inside a macro call the reading cannot expand (`cfg_if::cfg_if!`); and
-a package scope is read from the path layout (a non-exported macro reaches
-every target of its package, no other). Not read: a module or
-re-export emitted by a procedural macro; a private `use` gated only through
-its enclosing module; a gated `use` a macro's tokens emit (a
-`cfg_if::cfg_if!` block, a `macro_rules!` emitting a gated `pub use`, an
-import a macro emits in the test module); and a
-gated alias of a module that only re-exports the owner (`#[cfg(not(test))]
-use api as imp;`), since only the owner's own chain is matched (#15037);
-a gated glob of such a re-export facade module (#15037); an `include!` whose
-path a forwarding macro passes through its arguments (a macro-emitted item);
-and an `include!` through a renamed macro (`use core::include as inc;`),
-whose owner file is still gated when no `mod` declares it. These limits can
-credit on either tail path: the unary-tail reading's own refusals catch some
-(a `cfg_if!` block beside a stand-in) but not, for example, a
-`macro_rules!`-emitted gated `pub use` beside a stand-in that is not a
-function.
+`mod` inside a macro call the reading cannot expand; and a package scope is
+read from the path layout (a non-exported macro reaches every target of its
+package, no other).
+
+Gates outside an attribute on the item itself are read too (#15037). In a
+`cfg_if!` call, matched by its last path segment, each branch gates the `use`
+and out-of-line `mod` items in it, as the branch's attribute on the item
+would. In a `macro_rules!` or `macro` definition, a gated `use` in a
+transcriber gates the names it spells. The definition is read, not its
+invocations, so a macro nothing invokes gates those names too. A gated alias of
+an inline module also gates what that module re-exports with `pub use`, named
+or through a glob. When a mode indexes only part of a package, its other files
+are read for these gates alone, from the same committed or worktree content as
+the indexed ones. They can only add gates. A run records the bytes it read, so a
+later change to one makes the findings stale, but such a file is not an analyzed
+source: the editor never takes it for a file the snapshot covers. Past 64 such
+files with a possible gate, or when one cannot be read, no owner is credited.
+
+Not read: a module or re-export emitted by a procedural macro; a private `use`
+gated only through its enclosing module; a gated `use` whose name reaches a
+macro as an argument; a plain `use` emitted by a macro call that itself carries
+the `cfg`; a gated alias of a module in another file that only re-exports the
+owner; an `include!` whose path a forwarding macro passes through its arguments
+(a macro-emitted item); and an `include!` through a renamed macro (`use
+core::include as inc;`), whose owner file is still gated when no `mod` declares
+it. These limits can credit on either tail path.
+
+When a test calls a changed trait default through a `const` or `static`,
+a single-name block, literal array index, or numbered tuple field can select
+the overriding receiver (#17315). The reader binds the name to a visible declaration and uses the selected
+value's concrete nominal type declared beside that constant. The other
+field of a heterogeneous tuple can keep the default. A local binding, an
+imported alias, an erased type, or a user-defined indexing operation
+supplies no such proof.
 
 ## Required Evidence
 
@@ -731,6 +748,39 @@ an earlier field value. An otherwise related test with an unsupported or
 invalidated direct field assignment must stop as
 `field_assignment_value_unresolved` instead of receiving a repair
 recommendation that the analyzer cannot credit.
+
+Parameter-field assignment against a named constant (#6671):
+
+```rust
+pub const CURRENT: u32 = 7;
+pub fn is_stale(manifest: &Manifest) -> bool {
+    CURRENT > manifest.version
+}
+
+// related test
+let mut manifest = Manifest::default();
+manifest.version = 7;
+is_stale(&manifest);
+```
+
+When the changed comparison reads a parameter field against a same-file
+boundary, RIPR credits a direct field assignment in a related test only
+under these conditions:
+
+- **Admission:** the assignment is on the same local object expression
+  passed in the parameter slot of a resolved owner call, so
+  `is_stale(&manifest)` may read `manifest.version` assigned on that
+  `manifest`.
+- **Invalidation:** the owner writes to that field, or shadows or
+  reassigns the base parameter, on or before the predicate line; the
+  caller's field value no longer reaches the comparison.
+- **Identity:** a right-hand side that names the boundary constant counts
+  only when the constant is declared once in the owner file and the test
+  file does not declare a same-named constant; a spelled literal is
+  judged on its own value, without naming the constant.
+- **Operand order:** reversed comparisons (`CURRENT > manifest.version`
+  and `manifest.version < CURRENT`) orient the owner-bound field as the
+  tested input and credit the same assignments.
 
 Boundary-literal infection example:
 
