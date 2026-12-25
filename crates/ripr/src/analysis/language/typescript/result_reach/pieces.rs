@@ -344,7 +344,7 @@ impl<'a> Reader<'_, 'a> {
                 chain => {
                     let member = chain.as_member_expression()?;
                     if matches!(
-                        member.static_property_name().as_deref(),
+                        member.static_property_name(),
                         Some("constructor" | "prototype" | "__proto__")
                     ) {
                         return None;
@@ -404,10 +404,7 @@ impl<'a> Reader<'_, 'a> {
                 Some(_) => return None,
             };
             if how.keys {
-                match key {
-                    Some(key) => self.text(key, CUT),
-                    None => return None,
-                }
+                self.text((*key)?, CUT);
             }
             self.value(value, &scope, how)?;
         }
@@ -767,7 +764,7 @@ impl<'a> Reader<'_, 'a> {
             Expression::ChainExpression(chain) => {
                 let member = chain.expression.as_member_expression()?;
                 let name = member.static_property_name()?;
-                self.member_function(member.object(), &name, scope, found)
+                self.member_function(member.object(), name, scope, found)
             }
             _ => None,
         }
