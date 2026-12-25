@@ -242,13 +242,86 @@ fn repair_after_retry_budget_lines_name_the_spent_budget_and_new_attempt_route()
     Ok(())
 }
 
+/// #15266 item 2: an after phase run before any edit still counts toward the
+/// budget, but its narration must not speak of edits that are not in place.
+#[test]
+fn no_movement_lines_without_an_edit_do_not_blame_edits_or_the_discriminator() -> Result<(), String>
+{
+    let attempt = sample_attempt()?;
+    let policy = sample_policy(false)?;
+    let root = Path::new("some-checkout");
+    let lines_at = |prior: u32, edit: RefusedEdit| {
+        repair_after_no_movement_lines(root, None, &attempt, &policy, prior, edit)
+    };
+
+    for prior in [1, REPAIR_ATTEMPT_AFTER_REFUSAL_BUDGET - 1] {
+        let lines = lines_at(prior, RefusedEdit::NoneMade);
+        if lines.iter().any(|line| {
+            line.contains("discriminator may be wrong")
+                || line.contains("earlier edits")
+                || line.contains("failed edits")
+        }) {
+            return Err(format!(
+                "no edit is in place, so none can be blamed: {lines:?}"
+            ));
+        }
+        // An edit refused earlier in this attempt may have been reverted. The
+        // check reads the present state only, so the text must not claim that
+        // nothing was ever edited.
+        if lines.iter().any(|line| {
+            line.contains("nothing was edited") || line.contains("nothing has been edited")
+        }) {
+            return Err(format!("the text claims an edit history: {lines:?}"));
+        }
+        // The same refusal after a judged edit keeps its wording.
+        let judged = lines_at(prior, RefusedEdit::Judged);
+        if !judged
+            .iter()
+            .any(|line| line.contains("earlier edits") || line.contains("failed edits"))
+        {
+            return Err(format!("a judged edit keeps its wording: {judged:?}"));
+        }
+        assert_eq!(lines.len(), judged.len(), "{lines:?}");
+    }
+
+    let repeated = lines_at(1, RefusedEdit::NoneMade);
+    require_contains(
+        &repeated[1],
+        &[
+            "after-phase refusal 2 of the 5-refusal retry budget",
+            "the repository is as the before phase left it",
+            "Make the edit first",
+        ],
+    )?;
+    let spent = lines_at(
+        REPAIR_ATTEMPT_AFTER_REFUSAL_BUDGET - 1,
+        RefusedEdit::NoneMade,
+    );
+    require_contains(
+        &spent[1],
+        &[
+            "the repository is as the before phase left it",
+            "--seam-id",
+            "--phase before",
+            "make the test edit before running its after phase",
+        ],
+    )?;
+    // The first refusal is the same either way: no budget talk yet.
+    assert_eq!(
+        lines_at(0, RefusedEdit::NoneMade),
+        lines_at(0, RefusedEdit::Judged)
+    );
+    Ok(())
+}
+
 #[test]
 fn repair_after_no_movement_lines_advise_retry_until_the_budget_is_spent() -> Result<(), String> {
     let attempt = sample_attempt()?;
     let policy = sample_policy(false)?;
     let root = Path::new("some-checkout");
 
-    let first = repair_after_no_movement_lines(root, None, &attempt, &policy, 0);
+    let first =
+        repair_after_no_movement_lines(root, None, &attempt, &policy, 0, RefusedEdit::Judged);
     assert_eq!(first.len(), 3, "{first:?}");
     require_contains(&first[0], &["remains `awaiting_edit`"])?;
     require_contains(
@@ -266,7 +339,8 @@ fn repair_after_no_movement_lines_advise_retry_until_the_budget_is_spent() -> Re
         ));
     }
 
-    let repeated = repair_after_no_movement_lines(root, None, &attempt, &policy, 1);
+    let repeated =
+        repair_after_no_movement_lines(root, None, &attempt, &policy, 1, RefusedEdit::Judged);
     assert_eq!(repeated.len(), 4, "{repeated:?}");
     require_contains(
         &repeated[1],
@@ -276,7 +350,14 @@ fn repair_after_no_movement_lines_advise_retry_until_the_budget_is_spent() -> Re
         ],
     )?;
 
-    let inline = repair_after_no_movement_lines(root, None, &attempt, &sample_policy(true)?, 0);
+    let inline = repair_after_no_movement_lines(
+        root,
+        None,
+        &attempt,
+        &sample_policy(true)?,
+        0,
+        RefusedEdit::Judged,
+    );
     require_contains(
         &inline[1],
         &[
@@ -291,6 +372,7 @@ fn repair_after_no_movement_lines_advise_retry_until_the_budget_is_spent() -> Re
         &attempt,
         &policy,
         REPAIR_ATTEMPT_AFTER_REFUSAL_BUDGET - 1,
+        RefusedEdit::Judged,
     );
     assert_eq!(spent.len(), 3, "{spent:?}");
     require_contains(
@@ -307,7 +389,14 @@ fn repair_after_no_movement_lines_advise_retry_until_the_budget_is_spent() -> Re
         ));
     }
     // A saturated counter still reads as spent instead of overflowing.
-    let saturated = repair_after_no_movement_lines(root, None, &attempt, &policy, u32::MAX);
+    let saturated = repair_after_no_movement_lines(
+        root,
+        None,
+        &attempt,
+        &policy,
+        u32::MAX,
+        RefusedEdit::Judged,
+    );
     require_contains(&saturated[0], &["spent the 5-refusal retry budget"])?;
     Ok(())
 }
