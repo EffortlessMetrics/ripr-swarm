@@ -1234,9 +1234,10 @@ fn a_constructor_in_another_file_the_diff_changes_is_not_read() -> Result<(), St
         "@@ -6 +6 @@",
         "@@ -1 +1 @@\n-mod halve;\n+mod build;\n@@ -6 +6 @@",
     );
-    // No line that declares a module is removed.
+    // The other file stays, without the constructor.
+    let emptied = "diff --git a/src/spare.rs b/src/spare.rs\n--- a/src/spare.rs\n+++ b/src/spare.rs\n@@ -1,6 +1,3 @@\n-use super::*;\n-impl Size {\n-    pub const fn of(v: u64) -> Self {\n-        Size(v / 2)\n-    }\n-}\n+pub fn spare() -> u64 {\n+    2\n+}\n";
     let wired = operator.replace("@@ -6 +6 @@", "@@ -0,0 +1 @@\n+mod build;\n@@ -5 +6 @@");
-    for diff in [format!("{replaced}{swapped}"), format!("{replaced}{wired}")] {
+    for diff in [format!("{replaced}{swapped}"), format!("{emptied}{wired}")] {
         let finding = predicate_finding_in(&files, &diff)?;
         assert_ne!(finding["classification"], "exposed", "{finding}");
     }

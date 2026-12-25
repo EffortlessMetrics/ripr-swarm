@@ -541,8 +541,10 @@ constants. The two syntax trees must agree on:
 - the file's own attributes.
 
 A tuple struct's constructor may be in another file. When the diff changes that
-file at all, or removes a line that declares a function of that name anywhere, a
-test that calls the constructor has no known old answer.
+file at all, a test that calls the constructor has no known old answer, since
+another file may have supplied it. The same holds when the diff removes a line
+that declares a function of that name, removes or rewrites a `mod name;` line or a
+`#[path]`, or adds a `#[path]`, a `cfg` other than `#[cfg(test)]`, or a `/*`.
 
 Otherwise the old answer is unknown. Comments, blank lines, a trailing comma,
 visibility, `const fn`, the order of the items, attributes such as `derive` and

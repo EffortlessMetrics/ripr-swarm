@@ -33,6 +33,10 @@ pub(in crate::analysis) struct ChangedRustFiles {
     /// The functions a removed line declares. An untouched file may stand in for
     /// the one the old code had such a function in.
     removed_functions: Names,
+    /// A file may have left the build: a `mod name;` line or a `#[path]` went or
+    /// changed, or a new gate, path or comment may sit on one. The text of a
+    /// deleted file is not part of the diff read here.
+    module_unmounted: bool,
 }
 
 impl ChangedRustFiles {
@@ -45,7 +49,26 @@ impl ChangedRustFiles {
                 .skip_while(|word| word.is_empty() || *word == "r");
             words.next().map(str::to_string)
         };
+        let unmounts = |text: &str| {
+            let text = text.split("//").next().unwrap_or_default().trim();
+            text.starts_with("#[path")
+                || text.ends_with(';')
+                    && text
+                        .rsplit_once(' ')
+                        .is_some_and(|(head, _)| head.split([' ', ']']).next_back() == Some("mod"))
+        };
+        let gates = |text: &str| {
+            let text = text.trim();
+            text.starts_with("#[path")
+                || text.starts_with("#[cfg") && text != "#[cfg(test)]"
+                || text.starts_with("#![cfg")
+                || text.starts_with("/*") && !text.starts_with("/**")
+        };
         Self {
+            module_unmounted: files.iter().any(|file| {
+                file.removed_lines.iter().any(|line| unmounts(&line.text))
+                    || file.added_lines.iter().any(|line| gates(&line.text))
+            }),
             paths: files.iter().map(|file| file.path.clone()).collect(),
             removed_functions: files
                 .iter()
@@ -56,7 +79,9 @@ impl ChangedRustFiles {
     }
 
     fn may_change(&self, function: &FunctionSummary) -> bool {
-        self.paths.contains(&function.file) || self.removed_functions.contains(&function.name)
+        self.module_unmounted
+            || self.paths.contains(&function.file)
+            || self.removed_functions.contains(&function.name)
     }
 }
 
