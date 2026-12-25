@@ -19,13 +19,13 @@ Analyze the committed change in `diff.patch`.
 
 ## Then
 
-The finding is `weakly_exposed` through the `helper_owner_call` relation
+The finding is `static_unknown` through the `helper_owner_call` relation
 from `distance`, as it is without `_explode`: unpacking `**ops.__dict__`
 copies an object's attributes and binds no module name, so it does not make
 the module's bindings unreadable.
 
 ```expected-classes
-probe:src_geo___init__.py:python_preview:efc58d90 -> weakly_exposed
+probe:src_geo___init__.py:python_preview:efc58d90 -> static_unknown
 ```
 
 ## Must Not

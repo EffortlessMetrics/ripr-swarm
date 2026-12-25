@@ -19,11 +19,11 @@ Analyze the committed change in `diff.patch`.
 
 The `<` operator runs `__lt__`, a same-class dunder entry of the calling
 method `compare`, so the test relates to `_cmp` through the weak
-`helper_owner_call` relation and the finding is `weakly_exposed`, with no
+`helper_owner_call` relation and the finding is `static_unknown`, with no
 oracle credit.
 
 ```expected-classes
-probe:src_semverx___init__.py:python_preview:e8af6aeb -> weakly_exposed
+probe:src_semverx___init__.py:python_preview:e8af6aeb -> static_unknown
 ```
 
 ## Must Not

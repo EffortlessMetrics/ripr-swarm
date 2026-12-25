@@ -40,7 +40,7 @@ The expected static class per finding (machine-checked against
 `expected/check.json` by `check-fixture-contracts`, #12928):
 
 ```expected-classes
-probe:src_mini.py:python_preview:cf49ffec -> weakly_exposed
+probe:src_mini.py:python_preview:cf49ffec -> static_unknown
 ```
 
 ## Must Not

@@ -4,8 +4,8 @@
 //! `_decode_entities`, which `slugify` calls. A test that calls `slugify`
 //! reaches the changed guard by an established call chain, but ripr grades no
 //! assertion through that chain, so every row keeps an ungraded oracle. The
-//! finding must state that unsupported shape rather than call the link
-//! heuristic, and must keep the heuristic wording where no call chain exists.
+//! finding must name the caller and say ripr cannot tell (#21313) rather than
+//! call the link heuristic, and must claim no chain where none exists.
 #![cfg(feature = "lang-python")]
 
 use std::fs;
@@ -187,9 +187,8 @@ fn helper_chain_only_reach_states_the_unsupported_shape() -> Result<(), String> 
     let found = finding(&root)?;
     let joined = found.missing.join("\n");
     assert!(
-        joined.contains("No related Python test calls `_ref` directly")
-            && joined.contains("only through helper calls (for example `test_invalid_entities_do_not_cancel_neighbors`)")
-            && joined.contains("does not grade assertions through that chain (unsupported shape)"),
+        joined.contains("No test calls `_ref` directly, but `tests/")
+            && joined.contains("ripr cannot tell whether that test would notice this change"),
         "the helper-chain limitation must be stated: {:?}",
         found.missing
     );
@@ -232,8 +231,8 @@ fn a_chain_test_beside_a_name_proximity_link_keeps_the_heuristic_text() -> Resul
         found.missing
     );
     assert!(
-        !joined.contains("only through helper calls"),
-        "the helper-chain text applies only when every related test is a chain row: {:?}",
+        !joined.contains("No test calls `_ref` directly"),
+        "the test's own helper is no caller of the project: {:?}",
         found.missing
     );
     assert!(
@@ -261,7 +260,7 @@ fn a_direct_call_does_not_get_the_helper_chain_limitation() -> Result<(), String
     let found = finding(&root)?;
     let joined = found.missing.join("\n");
     assert!(
-        !joined.contains("only through helper calls") && !joined.contains("Only heuristic"),
+        !joined.contains("No test calls `_ref` directly") && !joined.contains("Only heuristic"),
         "a test that calls the owner directly reaches it without a helper chain: {:?}",
         found.missing
     );
@@ -282,7 +281,7 @@ fn a_test_with_no_call_chain_claims_no_helper_reach() -> Result<(), String> {
     let found = finding(&root)?;
     let joined = found.missing.join("\n");
     assert!(
-        !joined.contains("only through helper calls"),
+        !joined.contains("No test calls `_ref` directly"),
         "no call chain exists, so none may be claimed: {:?}",
         found.missing
     );

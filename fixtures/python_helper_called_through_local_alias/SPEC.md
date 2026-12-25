@@ -13,7 +13,7 @@ The `"n"` branch of `parse_escape` changes its returned position from `pos + 1` 
 
 ## Then
 
-One `weakly_exposed` finding. The caller walk follows the call through the local alias as it follows a bare call, so `test_loads_newline` is related through `helper_owner_call` (#19035).
+One `static_unknown` finding. The caller walk follows the call through the local alias as it follows a bare call, so `test_loads_newline` is related through `helper_owner_call` (#19035).
 
 ## Must Not
 

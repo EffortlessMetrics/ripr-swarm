@@ -230,7 +230,7 @@ class Factory:
     // The `cls.` edge relates the test that calls `Factory.create` through
     // the same-class caller relation (#18332), so the limitation does not
     // attach.
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
     assert!(
         finding
             .evidence
@@ -387,7 +387,7 @@ fn depth_eight_relates_and_depth_nine_stays_silent() -> Result<(), String> {
     // Eight `cls.` hops relate the test through `Box.m0` (#18332, bound #18366).
     assert_eq!(
         depth_eight.class,
-        ExposureClass::WeaklyExposed,
+        ExposureClass::StaticUnknown,
         "{depth_eight:?}"
     );
     assert!(
@@ -1153,10 +1153,13 @@ fn escaping_positions_name_the_limitation() -> Result<(), String> {
 #[test]
 fn an_alias_the_holder_calls_relates_the_test() -> Result<(), String> {
     let finding = holder_finding("def holder(v):\n    fn = target\n    return fn(v)\n")?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
     assert_eq!(finding.related_tests.len(), 1);
     assert_eq!(finding.related_tests[0].name, "test_holder");
-    assert_eq!(finding.static_limit_kind, None);
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved)
+    );
     Ok(())
 }
 
@@ -1496,7 +1499,7 @@ class Version:
     // `helper_owner_call` row, so the limitation no longer attaches; the row
     // carries no oracle credit (fixture
     // `python_staticmethod_type_self_alias_names_limitation`).
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
     assert!(
         finding
             .evidence

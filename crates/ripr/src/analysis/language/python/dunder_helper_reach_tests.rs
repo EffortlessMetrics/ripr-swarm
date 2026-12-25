@@ -111,14 +111,14 @@ fn given_subscript_assignment_when_static_helper_changes_then_reached_not_expose
 }
 
 #[test]
-fn given_explicit_dunder_call_when_static_helper_changes_then_weakly_exposed_without_oracle()
+fn given_explicit_dunder_call_when_static_helper_changes_then_reached_without_a_gap_without_oracle()
 -> Result<(), String> {
     let tests = "from cachetools import Cache\n\n\ndef test_setitem():\n    cache = Cache(maxsize=2)\n    cache.__setitem__(1, 1)\n    assert cache is not None\n";
 
     let finding = finding_at(CACHE_PY, tests, "return 1")?;
 
     assert_reached_without_credit(&finding);
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
     assert_eq!(finding.related_tests.len(), 1, "{finding:?}");
     assert!(
         finding
@@ -362,8 +362,90 @@ fn given_cross_module_factory_when_dunder_reaches_helper_then_weak_link_exists()
         &test[0].assertions[0].gate_text,
         &test[0],
         dunder,
-        std::slice::from_ref(&factory.name),
+        Some(std::slice::from_ref(&factory.name)),
     ));
+    Ok(())
+}
+
+/// Links from `fquotmod` to a one-test module that imports `Duration`.
+fn table_link_count(test_body: &str) -> Result<usize, String> {
+    factory_helper_link_count(
+        &[],
+        &format!("import pytest\nfrom isodate.duration import Duration\n\n{test_body}"),
+    )
+}
+
+#[test]
+fn given_parametrize_table_builds_the_class_when_dunder_reaches_helper_then_weak_link_exists()
+-> Result<(), String> {
+    let cases = [
+        (
+            "inline rows",
+            "@pytest.mark.parametrize(\"a, b\", [(1, 2), (Duration(1), Duration(2))])\ndef test_add(a, b):\n    assert a + b == 3\n",
+        ),
+        (
+            "module list",
+            "CASES = [(Duration(1), Duration(2))]\n\n@pytest.mark.parametrize(\"a, b\", CASES)\ndef test_add(a, b):\n    assert a + b == 3\n",
+        ),
+        (
+            "annotated module list",
+            "CASES: list[tuple[Duration, Duration]] = [(Duration(1), Duration(2))]\n\n@pytest.mark.parametrize(\"a, b\", CASES)\ndef test_add(a: Duration, b: Duration):\n    assert a + b == 3\n",
+        ),
+        (
+            "pytest.param row",
+            "@pytest.mark.parametrize(\"a, b\", [pytest.param(Duration(1), Duration(2), id=\"x\")])\ndef test_add(a, b):\n    assert a + b == 3\n",
+        ),
+        (
+            "stacked marks",
+            "@pytest.mark.parametrize(\"a\", [Duration(1)])\n@pytest.mark.parametrize(\"b\", [Duration(2)])\ndef test_add(a, b):\n    assert a + b == 3\n",
+        ),
+    ];
+    for (label, test) in cases {
+        assert_eq!(table_link_count(test)?, 1, "{label} must reach the helper");
+    }
+    Ok(())
+}
+
+#[test]
+fn given_table_object_never_reaches_the_operator_when_dunder_calls_helper_then_no_link_exists()
+-> Result<(), String> {
+    let cases = [
+        (
+            "another class",
+            "@pytest.mark.parametrize(\"a, b\", [(date(1), date(2))])\ndef test_add(a, b):\n    assert a + b == 3\n",
+        ),
+        (
+            "rebound in the body",
+            "@pytest.mark.parametrize(\"a, b\", [(Duration(1), Duration(2))])\ndef test_add(a, b):\n    a = 1\n    b = 2\n    assert a + b == 3\n",
+        ),
+        (
+            "routed to fixtures",
+            "@pytest.mark.parametrize(\"a, b\", [(Duration(1), Duration(2))], indirect=True)\ndef test_add(a, b):\n    assert a + b == 3\n",
+        ),
+        (
+            "skipped row",
+            "@pytest.mark.parametrize(\"a, b\", [(1, 2), pytest.param(Duration(1), Duration(2), marks=pytest.mark.skip)])\ndef test_add(a, b):\n    assert a + b == 3\n",
+        ),
+        (
+            "another argname",
+            "@pytest.mark.parametrize(\"a, b, want\", [(1, 2, Duration(3))])\ndef test_add(a, b, want):\n    assert a + b == want\n",
+        ),
+        (
+            "another operator",
+            "@pytest.mark.parametrize(\"a, b\", [(Duration(1), Duration(2))])\ndef test_add(a, b):\n    assert a * b == 3\n",
+        ),
+        (
+            "class name rebound by the test module",
+            "Duration = int\n\n@pytest.mark.parametrize(\"a, b\", [(Duration(1), Duration(2))])\ndef test_add(a, b):\n    assert a + b == 3\n",
+        ),
+    ];
+    for (label, test) in cases {
+        assert_eq!(
+            table_link_count(test)?,
+            0,
+            "{label} must not reach the helper"
+        );
+    }
     Ok(())
 }
 
@@ -535,7 +617,8 @@ def parse_duration(value):
 ";
 
 #[test]
-fn given_operator_reaches_module_helper_from_dunder_then_weakly_reached() -> Result<(), String> {
+fn given_operator_reaches_module_helper_from_dunder_then_reached_without_a_gap()
+-> Result<(), String> {
     // isodate's shape: test_add imports Duration, constructs through the
     // module's parser, then invokes __add__ with `duration1 + duration2`.
     let tests = "from isodate import Duration\n\n@pytest.mark.parametrize(\"dur1, dur2, resadd\", [(\"P1D\", \"P2D\", \"P3D\")])\ndef test_add(dur1, dur2, resadd):\n    duration1 = parse_duration(dur1)\n    duration2 = parse_duration(dur2)\n    result_add = parse_duration(resadd)\n    assert duration1 + duration2 == result_add\n";
@@ -548,7 +631,7 @@ fn given_operator_reaches_module_helper_from_dunder_then_weakly_reached() -> Res
         "a, b = val - low, high - low",
     )?;
 
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
     assert_reached_without_credit(&finding);
     assert!(
         finding
@@ -669,7 +752,7 @@ fn given_helper_called_only_from_init_when_class_constructed_then_related_throug
     let finding = finding_at(INIT_HELPER_PY, tests, "if m < 0:")?;
 
     assert_reached_without_credit(&finding);
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
     assert!(
         finding
             .evidence
@@ -799,8 +882,8 @@ class Version:
 ";
 
 #[test]
-fn given_operator_reaches_module_helper_through_a_method_then_weakly_reached() -> Result<(), String>
-{
+fn given_operator_reaches_module_helper_through_a_method_then_reached_without_a_gap()
+-> Result<(), String> {
     let tests =
         "from semver import Version\n\n\ndef test_lt():\n    assert Version(1) < Version(2)\n";
     let finding = finding_at_path(
@@ -810,7 +893,7 @@ fn given_operator_reaches_module_helper_through_a_method_then_weakly_reached() -
         tests,
         "return (a < b) - (a > b)",
     )?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
     assert_reached_without_credit(&finding);
     assert!(
         finding
@@ -1033,17 +1116,21 @@ fn given_plain_unreached_caller_only_when_module_helper_changes_then_no_static_p
 }
 
 #[test]
-fn given_explicit_class_construction_when_module_helper_changes_then_weakly_exposed()
+fn given_explicit_class_construction_when_module_helper_changes_then_reached_without_a_gap()
 -> Result<(), String> {
     let tests =
         "from src.dur import Duration\n\n\ndef test_add():\n    assert Duration(1) + 2000 == 32\n";
     let finding = issue_19921_finding(ISSUE_19921_PY, tests, "return 31")?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
     assert!(
         !finding.related_tests.is_empty(),
         "explicit class construction must keep a related test: {finding:?}"
     );
-    assert!(finding.static_limit_kind.is_none(), "{finding:?}");
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved),
+        "{finding:?}"
+    );
     Ok(())
 }
 
@@ -1071,8 +1158,12 @@ class Duration:
     let tests =
         "from src.dur import Duration\n\n\ndef test_add():\n    assert Duration(1) + 2000 == 31\n";
     let finding = issue_19921_finding(source, tests, "return 31")?;
-    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
     assert!(!finding.related_tests.is_empty(), "{finding:?}");
-    assert!(finding.static_limit_kind.is_none(), "{finding:?}");
+    assert_eq!(
+        finding.static_limit_kind,
+        Some(StaticLimitKind::PythonTransitiveReachUnresolved),
+        "{finding:?}"
+    );
     Ok(())
 }

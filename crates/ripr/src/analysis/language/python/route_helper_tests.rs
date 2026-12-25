@@ -574,7 +574,7 @@ fn given_an_ambiguous_route_in_the_helpers_own_module_then_no_route_relation() -
     let calls_handler = "from routepkg.rules import age\n\n\ndef test_age_route():\n    assert age() == {\"adult\": True}\n";
     let direct = finding_for(TWO_ROUTES, calls_handler)?;
     assert!(relates(&direct, "helper_owner_call"), "{direct:?}");
-    assert_eq!(direct.class, ExposureClass::WeaklyExposed, "{direct:?}");
+    assert_eq!(direct.class, ExposureClass::StaticUnknown, "{direct:?}");
     Ok(())
 }
 
