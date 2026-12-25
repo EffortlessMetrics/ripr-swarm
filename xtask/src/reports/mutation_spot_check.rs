@@ -19,6 +19,10 @@
 //!   function-body mutants), `unknown_genre` (absent from `mutants.json`),
 //!   `unsupported_seam_kind`, `unscoreable_outcome`, or `unknown_join_method`.
 //!
+//! A `missed` mutant in code the run did not compile, because a cargo feature
+//! that was off gates it, has the outcome `feature_disabled` and is an
+//! `unscoreable_outcome` (see [`feature_gate`]).
+//!
 //! Scored verdict families: `strongly_gripped` claims a discriminator exists
 //! (a caught mutant agrees, a missed one is an overclaim); `ungripped` and
 //! `reachable_unrevealed` claim none does (a missed mutant agrees, a caught one
@@ -40,6 +44,7 @@
 
 mod cargo_mutants_diff;
 mod cosmic_ray;
+mod feature_gate;
 mod mutmut;
 pub(crate) mod pilot;
 mod python_calibration;
@@ -694,6 +699,9 @@ struct RepoRun {
     mutant_set_sha256: String,
     metrics: Value,
     records: Vec<Record>,
+    /// Missed mutants whose code a disabled cargo feature kept out of the
+    /// build (#20627); `None` where the harness does not read gates.
+    feature_disabled: Option<Value>,
     /// Judged pilot recommendations, or why pilot produced none. A pilot
     /// failure does not discard the repo's validated mutation outcomes.
     pilot: Result<Vec<Value>, String>,
@@ -769,9 +777,11 @@ fn spot_check_repo(
             )
         })
     };
-    let outcomes = read_mutants_out("outcomes.json")?;
+    let mut outcomes = read_mutants_out("outcomes.json")?;
     let mutant_records = read_mutants_out("mutants.json")?;
     let diffs_checked = require_mutants_match_checkout(name, checkout, &revision, &mutant_records)?;
+    let feature_disabled = feature_gate::disabled_mutants(checkout, &mutant_records, &outcomes);
+    feature_gate::mark_outcomes(&mut outcomes, &feature_disabled);
     let pilot_top = pilot::pilot_top_seams(binary, scratch, name, checkout);
 
     let calibration = run_text(
@@ -797,13 +807,14 @@ fn spot_check_repo(
         .get("cargo_mutants_version")
         .and_then(Value::as_str)
         .map(str::to_string);
-    let records = classify_complete_records(
+    let mut records = classify_complete_records(
         &calibration,
         &exposure_json,
         &mutant_genres(&mutant_records),
         &mutant_records,
     )
     .map_err(|err| format!("`{name}`: {err}"))?;
+    feature_gate::mark_records(&mut records, &feature_disabled);
 
     let diff_mode = if options.rust_diff_mode {
         let read_source = |path: &str| {
@@ -856,6 +867,7 @@ fn spot_check_repo(
         cargo_mutants_version,
         metrics: calibration.get("metrics").cloned().unwrap_or(Value::Null),
         records,
+        feature_disabled: Some(feature_gate::summary(&feature_disabled)),
         synthetic: None,
         pilot: pilot_top.map(|top| {
             pilot::judge_recommendations(
@@ -1955,6 +1967,9 @@ fn repo_entry(repo: &RepoRun) -> Value {
         "outcomes_by_disposition_and_genre": disposition_genre_table(&repo.records),
         "outcomes_by_grip_class_and_genre": grip_genre_table(&repo.records),
     });
+    if let (Some(disabled), Some(fields)) = (&repo.feature_disabled, entry.as_object_mut()) {
+        fields.insert("feature_disabled_mutants".to_string(), disabled.clone());
+    }
     if let (Some(extra), Some(fields)) = (
         repo.synthetic.as_ref().and_then(Value::as_object),
         entry.as_object_mut(),
@@ -2902,6 +2917,26 @@ fn spot_check_markdown(report: &Value) -> String {
                 "| {} | `{reason}` | {} |\n",
                 name(repo),
                 count.as_u64().unwrap_or(0)
+            ));
+        }
+    }
+    for repo in repos() {
+        let count = repo
+            .pointer("/feature_disabled_mutants/count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if count > 0 {
+            let gates = repo
+                .pointer("/feature_disabled_mutants/by_cfg")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .map(|(gate, count)| format!("`{gate}` ({count})"))
+                .collect::<Vec<_>>();
+            out.push_str(&format!(
+                "\n{}: {count} missed mutants are in code the run did not compile, so they are not scored: {}.\n",
+                name(repo),
+                gates.join(", ")
             ));
         }
     }
@@ -4758,6 +4793,7 @@ exit 2
             mutant_set_sha256: "0".repeat(64),
             metrics: Value::Null,
             records,
+            feature_disabled: None,
             pilot: Ok(Vec::new()),
             synthetic: None,
         }
