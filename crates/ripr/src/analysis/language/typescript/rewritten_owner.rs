@@ -246,9 +246,10 @@ fn says_little(expected: &str, repeats: bool) -> bool {
     matches!(plain.as_str(), "true" | "false" | "null" | "undefined")
         || (repeats
             && (matches!(plain.as_str(), "[]" | "{}" | "\"\"" | "''" | "``")
-                || plain
-                    .parse::<f64>()
-                    .is_ok_and(|value| value == 0.0 || value == 1.0)))
+                || matches!(
+                    plain.as_str(),
+                    "0" | "-0" | "+0" | "0.0" | "1" | "+1" | "1.0"
+                )))
 }
 
 /// `None` when line `offset` of the owner runs only behind a condition: it is
