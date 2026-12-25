@@ -10466,7 +10466,7 @@ fn generic_call_args(after: &str) -> bool {
 }
 
 /// Blanks comment and string/template-literal contents, keeping byte length.
-fn mask_comments_and_strings(body: &str) -> String {
+pub(super) fn mask_comments_and_strings(body: &str) -> String {
     let bytes = body.as_bytes();
     let mut out = bytes.to_vec();
     let mut i = 0;

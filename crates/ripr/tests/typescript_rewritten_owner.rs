@@ -194,6 +194,58 @@ fn a_concrete_gap_stays_a_gap() -> Result<(), String> {
     }
 }
 
+/// The review's cases: no test runs the new branch, so its lines are gaps.
+#[test]
+fn a_new_branch_no_test_enters_stays_a_gap() -> Result<(), String> {
+    let old = "export function runs(x: number): string {
+  let r = 'few';
+  return r;
+}
+";
+    let mut misses = Vec::new();
+    for (body, at) in [
+        (
+            "const big = x > 100;\n  if (big) {\n    r = 'huge';\n  }",
+            &["const big", "if (big)"][..],
+        ),
+        (
+            "const big = x > 100;\n  if (big) return 'huge';",
+            &["const big", "if (big)"],
+        ),
+        (
+            "const size = x;\n  if (size > 100) {\n    r = 'huge';\n  }",
+            &["if (size"],
+        ),
+        (
+            "const big = check(x);\n  if (big) {\n    log(big);\n    throw new Error('big');\n  }",
+            &["if (big)"],
+        ),
+        (
+            "const big = check(x);\n  if (big)\n  {\n    throw new Error('big');\n  }",
+            &["if (big)"],
+        ),
+        (
+            "switch (Number(x)) {\n    case 7:\n      r = 'seven';\n      break;\n  }",
+            &["case 7"],
+        ),
+    ] {
+        let new = format!(
+            "export function runs(x: number): string {{\n  let r = 'few';\n  {body}\n  return r;\n}}\n"
+        );
+        for at in at {
+            let class = class_of(old, &new, "expect(runs(1)).toBe('few');", at)?;
+            if class != "weakly_exposed" {
+                misses.push(format!("`{at}` in `{body}`: {class}"));
+            }
+        }
+    }
+    if misses.is_empty() {
+        Ok(())
+    } else {
+        Err(misses.join("\n"))
+    }
+}
+
 #[test]
 fn a_new_case_label_is_unknown_only_when_a_test_names_it() -> Result<(), String> {
     let old = "export function runs(kind: string): number {

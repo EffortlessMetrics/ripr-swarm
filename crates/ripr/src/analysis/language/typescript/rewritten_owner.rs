@@ -13,10 +13,11 @@
 //!
 //! These keep the gap, because the finding knows something concrete:
 //! - a boundary on a parameter (`if (total > 100)`), where the missing input
-//!   can be written down;
+//!   can be written down. The comparison may be the value of a local
+//!   (`const big = total > 100;`), and the `if` may test that local;
 //! - an `if` whose arm throws: a test that compares a result never entered it;
-//! - a `case "<text>"` whose text no related test names, in any spelling
-//!   (`v.isoTime()` names `iso_time`);
+//! - a `case` whose label no related test names, in any spelling
+//!   (`v.isoTime()` names `"iso_time"`);
 //! - a test that checks anything but the owner's own result.
 
 use super::*;
@@ -41,7 +42,13 @@ pub(super) fn whole_result_check(
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
 ) -> Option<WholeResultCheck> {
-    if !boundary_is_out_of_reach(owner, boundary) || guards_a_throw(owner, line) {
+    let source = owner.source_text.as_deref()?;
+    let masked = super::classifier::mask_comments_and_strings(source);
+    let offset = line.checked_sub(owner.start_line)?;
+    if !boundary_is_out_of_reach(owner, boundary)
+        || reads_a_parameter_boundary(owner, &masked, offset)
+        || guards_a_throw(&masked, offset)
+    {
         return None;
     }
     let eligible = || {
@@ -49,7 +56,7 @@ pub(super) fn whole_result_check(
             .iter()
             .filter(|candidate| candidate.relation.uses_oracle())
     };
-    if let Some(label) = case_label_text(line_text)
+    if let Some(label) = case_label(line_text)
         && !eligible().any(|candidate| names_text(&candidate.test.body_text, label))
     {
         return None;
@@ -94,30 +101,156 @@ fn boundary_is_out_of_reach(owner: &TypeScriptOwner, boundary: &TsPredicateBound
             .any(|root| declares_local(owner, root))
 }
 
-/// Whether `line` opens an `if` arm that starts with a `throw`.
-fn guards_a_throw(owner: &TypeScriptOwner, line: usize) -> bool {
-    let Some((source, offset)) = owner
-        .source_text
-        .as_deref()
-        .zip(line.checked_sub(owner.start_line))
-    else {
+/// Whether line `offset` of the owner compares a parameter, or tests a local
+/// that holds such a comparison.
+fn reads_a_parameter_boundary(owner: &TypeScriptOwner, masked: &str, offset: usize) -> bool {
+    let Some(text) = masked.lines().nth(offset) else {
         return false;
     };
-    let mut lines = source
-        .lines()
-        .skip(offset)
-        .map(str::trim)
-        .filter(|text| !text.is_empty());
-    let Some(header) = lines.next() else {
+    let tests_a_holder = || {
+        let Some(condition) = if_condition(text) else {
+            return false;
+        };
+        condition
+            .split(|ch| !is_word(ch))
+            .filter(|word| !word.is_empty())
+            .filter_map(|word| initializer(masked, word))
+            .any(|value| compares_a_parameter(owner, masked, value))
+    };
+    compares_a_parameter(owner, masked, text) || tests_a_holder()
+}
+
+/// Whether `text` holds a comparison with an operand on a parameter
+/// (`total > 100`, `10 <= items.length`).
+fn compares_a_parameter(owner: &TypeScriptOwner, masked: &str, text: &str) -> bool {
+    text.char_indices()
+        .filter(|(at, ch)| {
+            matches!(ch, '<' | '>' | '=' | '!')
+                && !text
+                    .get(..*at)
+                    .is_some_and(|before| before.ends_with(['<', '>', '=', '!']))
+        })
+        .any(|(at, _)| {
+            let rest = text.get(at..).unwrap_or_default();
+            let after = rest.trim_start_matches(['<', '>', '=', '!']);
+            let operator = rest.get(..rest.len() - after.len()).unwrap_or_default();
+            if !matches!(
+                operator,
+                "<" | ">" | "<=" | ">=" | "==" | "!=" | "===" | "!=="
+            ) {
+                return false;
+            }
+            let before = text.get(..at).unwrap_or_default().trim_end();
+            let start = before
+                .rfind(|ch: char| !is_word(ch) && !matches!(ch, '.' | '?' | '[' | ']'))
+                .map_or(0, |found| {
+                    found + before[found..].chars().next().map_or(1, char::len_utf8)
+                });
+            [before.get(start..).unwrap_or_default(), after.trim_start()]
+                .iter()
+                .filter_map(|operand| root_identifier(operand))
+                .any(|root| holds_a_parameter(owner, masked, root))
+        })
+}
+
+/// Whether `name` is a parameter, or a local that is a plain copy of one or of
+/// its member (`const size = items.length;`, `const { size } = options;`).
+fn holds_a_parameter(owner: &TypeScriptOwner, masked: &str, name: &str) -> bool {
+    let is_parameter = |name: &str| owner.params.iter().any(|param| param == name);
+    is_parameter(name)
+        || initializer(masked, name).is_some_and(|value| {
+            let value = value.trim();
+            value
+                .chars()
+                .all(|ch| is_word(ch) || matches!(ch, '.' | '?'))
+                && root_identifier(value).is_some_and(is_parameter)
+        })
+}
+
+/// The value the owner declares `name` with, up to the end of its line.
+fn initializer<'a>(masked: &'a str, name: &str) -> Option<&'a str> {
+    masked.lines().find_map(|line| {
+        let line = line.trim_start();
+        let declared = ["const ", "let ", "var "]
+            .iter()
+            .find_map(|keyword| line.strip_prefix(keyword))?;
+        let equals = declared.find(" = ")?;
+        let (target, value) = (declared.get(..equals)?, declared.get(equals + 3..)?);
+        let target = if target.starts_with(['{', '[']) {
+            target
+        } else {
+            target.split(':').next()?
+        };
+        target
+            .split(|ch| !is_word(ch))
+            .any(|word| word == name)
+            .then(|| value.trim_end().trim_end_matches(';'))
+    })
+}
+
+/// The condition of an `if (..)` that starts on this line, as far as the line
+/// holds it.
+fn if_condition(text: &str) -> Option<&str> {
+    let text = text.trim_start().trim_start_matches('}').trim_start();
+    let text = text.strip_prefix("else").unwrap_or(text).trim_start();
+    text.strip_prefix("if")?.trim_start().strip_prefix('(')
+}
+
+/// Whether line `offset` of the owner opens an `if` whose arm has a `throw`
+/// among its own statements.
+fn guards_a_throw(masked: &str, offset: usize) -> bool {
+    let from: usize = masked
+        .split_inclusive('\n')
+        .take(offset)
+        .map(str::len)
+        .sum();
+    let Some(condition) = masked.get(from..).and_then(if_condition) else {
         return false;
     };
-    let is_if = ["if ", "if(", "} else if", "else if"]
-        .iter()
-        .any(|start| header.starts_with(start));
-    is_if
-        && (header.contains("throw ")
-            || (header.ends_with(['{', ')'])
-                && lines.next().is_some_and(|arm| arm.starts_with("throw "))))
+    let mut depth = 1usize;
+    let Some(arm) = condition.char_indices().find_map(|(at, ch)| {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        (depth == 0).then(|| condition.get(at + 1..))?
+    }) else {
+        return false;
+    };
+    let arm = arm.trim_start();
+    let Some(block) = arm.strip_prefix('{') else {
+        return starts_with_throw(arm);
+    };
+    // The start of every statement at the block's own level.
+    let mut depth = 0usize;
+    let mut fresh = true;
+    for (at, ch) in block.char_indices() {
+        if depth == 0 && fresh && !ch.is_whitespace() {
+            if starts_with_throw(block.get(at..).unwrap_or_default()) {
+                return true;
+            }
+            fresh = false;
+        }
+        match ch {
+            '{' | '(' | '[' => depth += 1,
+            '}' | ')' | ']' => match depth.checked_sub(1) {
+                Some(outer) => {
+                    depth = outer;
+                    fresh = fresh || (outer == 0 && ch == '}');
+                }
+                None => return false,
+            },
+            ';' | '\n' if depth == 0 => fresh = true,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn starts_with_throw(text: &str) -> bool {
+    text.strip_prefix("throw")
+        .is_some_and(|rest| !rest.starts_with(is_word))
 }
 
 /// `entry` of `entry.index`, or `None` for a literal.
@@ -144,13 +277,20 @@ fn declares_local(owner: &TypeScriptOwner, name: &str) -> bool {
     })
 }
 
-/// The text of a `case "<text>":` label.
-fn case_label_text(line: &str) -> Option<&str> {
+/// The label of a `case <label>:` line: the text of a string, else the last
+/// name or number (`7`, `Hearts` of `Suit.Hearts`).
+fn case_label(line: &str) -> Option<&str> {
     let label = line.trim().strip_prefix("case ")?.trim_start();
-    let quote = label.chars().next().filter(|ch| matches!(ch, '"' | '\''))?;
-    let text = label.get(1..)?;
-    text.get(..text.find(quote)?)
-        .filter(|text| !text.is_empty())
+    if let Some(quote) = label.chars().next().filter(|ch| matches!(ch, '"' | '\'')) {
+        let text = label.get(1..)?;
+        return text
+            .get(..text.find(quote)?)
+            .filter(|text| !text.is_empty());
+    }
+    label
+        .get(..label.find(':')?)?
+        .split(|ch| !is_word(ch))
+        .rfind(|word| !word.is_empty())
 }
 
 /// Whether a word or a string of `body` reads as `label` once case, `_` and
@@ -163,7 +303,8 @@ fn names_text(body: &str, label: &str) -> bool {
             .collect()
     };
     let wanted = plain(label);
-    body.contains(label)
+    let is_number = label.starts_with(|ch: char| ch.is_ascii_digit());
+    (!is_number && body.contains(label))
         || (!wanted.is_empty()
             && body
                 .split(|ch| !(is_word(ch) || ch == '-'))

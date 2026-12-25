@@ -4938,9 +4938,10 @@ keys); do not take the next number.
   `toStrictEqual`, `node:assert` strict equality) on the whole result of an
   owner call makes the line `infection_unknown` instead of `weakly_exposed`.
   The finding names that test and credits nothing. The line stays
-  `weakly_exposed` when it compares a parameter, when it is an `if` whose arm
-  throws, when it is a `case "<text>"` whose text no related test names in any
-  spelling, when the assertion reads anything but the whole result, and when
+  `weakly_exposed` when it compares a parameter or a plain copy of one, when
+  it is an `if` on a local that holds such a comparison, when it is an `if`
+  whose arm has a `throw` among its statements, when it is a `case` whose
+  label no related test names in any spelling, when the assertion reads anything but the whole result, and when
   it is the owner's only changed line. Pinned by
   `crates/ripr/tests/typescript_rewritten_owner.rs`.
 
