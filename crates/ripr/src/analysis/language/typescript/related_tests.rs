@@ -585,6 +585,8 @@ impl ReExportIndex {
                 && entry.exported_class.is_none()
                 && !entry.instance_factory
                 && entry.cross_module.is_none()
+                // An object property entry (#18333) is no importable callable.
+                && entry.object_property.is_none()
                 && (!module_value || entry.closure)
         }) {
             frontier.push_back(Frame {
@@ -676,6 +678,7 @@ impl ReExportIndex {
                         }),
                         closure: frame.closure,
                         commonjs_whole: false,
+                        object_property: None,
                         exported_class: exported.exported_class.clone(),
                     };
                     best.insert(key, entry.clone());
@@ -860,6 +863,7 @@ impl ReExportIndex {
                         }),
                         closure: false,
                         commonjs_whole: false,
+                        object_property: None,
                         exported_class: None,
                     });
                 }
@@ -4294,6 +4298,18 @@ fn reaching_module_entry_positions(
     }
     eligible
         .filter_map(|(position, entry, stand_in)| {
+            // A function-valued property of an exported object (#18333) is
+            // reached by `local.property(...)`, never by calling the object.
+            if let Some(property) = entry.object_property.as_deref() {
+                return object_property_entry_called(
+                    test,
+                    stand_in,
+                    property,
+                    alias_map,
+                    workspace_root,
+                )
+                .then_some(position);
+            }
             // A test that fabricates the exported class or the member
             // (`vi.spyOn(mod, "Queue").mockImplementation(...)`) runs the
             // fabrication, not the member's code (#17560).
@@ -4375,6 +4391,46 @@ fn reaching_module_entry_positions(
                 .then_some(position)
         })
         .collect()
+}
+
+/// Whether `test` calls `property` of the exported object `stand_in` names
+/// (an object property entry, #18333). The test file must bind the owner's
+/// module exactly once, by a named import of the object, with no dynamic load
+/// or barrel binding of it beside; must not mock the module; and must use the
+/// import's local, across the whole file, only for static member calls and
+/// reads (`stable_member_calls`), so no assignment, `Object.assign`, spy,
+/// alias or argument can replace the property first. The test itself must
+/// call `local.property(` with no local or enclosing binding of the name: a
+/// call of another property, or of a shadowing object, runs other code.
+fn object_property_entry_called(
+    test: &TypeScriptTest,
+    stand_in: &TypeScriptOwner,
+    property: &str,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    let view = test.reach_view();
+    let test = view.as_ref().unwrap_or(test);
+    if test_mocks_owner_module(test, stand_in, alias_map, workspace_root) {
+        return false;
+    }
+    let mut bindings = test.imports_in_file.iter().filter(|import| {
+        import_source_matches_owner(import, &test.file, stand_in, alias_map, workspace_root)
+    });
+    let (Some(import), None) = (bindings.next(), bindings.next()) else {
+        return false;
+    };
+    !import.namespace
+        && import.imported.as_deref() == Some(stand_in.name.as_str())
+        && !file_loads_owner_module(test, stand_in, alias_map, workspace_root)
+        && !barrel_reaches_owner_module(import, test, stand_in)
+        && test
+            .default_member_only_locals_in_file
+            .iter()
+            .any(|(local, member)| *local == import.local && member == property)
+        && !enclosing_scope_shadows(test, &import.local)
+        && !local_identifier_declared_in_test_body(&test.body_text, &import.local)
+        && contains_member_call_name(&test.body_text, &import.local, property)
 }
 
 /// The owner as a test of `entry` sees it: same module, the entry's exported
