@@ -201,13 +201,17 @@ fn is_open(finding: &Finding) -> bool {
         && super::triage::uncredited_boundary_test(&finding.evidence).is_none()
 }
 
-/// Whether the digest above already prints the case as its Missing check.
-fn names_its_case(finding: &Finding) -> bool {
-    finding
-        .activation
-        .missing_discriminators
-        .iter()
-        .any(|missing| missing.value.contains(" == "))
+/// Drops the rows the digest above already prints as a Missing check. A lone
+/// comparison is matched by any named boundary, because the producer may spell
+/// it differently; of several sides only the one it spells the same way.
+fn drop_named(rows: &mut Vec<Row>, finding: &Finding) {
+    let lone = rows.len() == 1;
+    let missing = &finding.activation.missing_discriminators;
+    rows.retain(|row| {
+        !missing.iter().any(|missing| {
+            missing.value.contains(row.case.as_str()) || (lone && missing.value.contains(" == "))
+        })
+    });
 }
 
 /// How to tell a sufficient test without ripr: the two spellings of one
@@ -257,10 +261,11 @@ fn rows(root: &Path, finding: &Finding, rank: u8) -> Vec<Row> {
 /// The block for the finding on top and the hidden ones, or nothing when no
 /// such comparison is left.
 fn block(root: &Path, selected: Option<&Finding>, omitted: &[&Finding]) -> Option<String> {
-    let mut listed: Vec<Row> = selected
-        .filter(|finding| !names_its_case(finding))
-        .map(|finding| rows(root, finding, 0))
-        .unwrap_or_default();
+    let mut listed = Vec::new();
+    if let Some(finding) = selected {
+        listed = rows(root, finding, 0);
+        drop_named(&mut listed, finding);
+    }
     for finding in omitted {
         let rank = match finding.class {
             ExposureClass::NoStaticPath

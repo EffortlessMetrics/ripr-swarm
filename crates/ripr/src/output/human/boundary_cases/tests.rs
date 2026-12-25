@@ -1,6 +1,6 @@
 use super::super::agent_tests::finding;
-use super::{block, comparisons, names_its_case};
-use crate::domain::{ExposureClass, Finding};
+use super::{block, comparisons};
+use crate::domain::{DiscriminatorShape, ExposureClass, Finding, MissingDiscriminatorFact};
 use std::path::Path;
 
 fn case(line: &str) -> Option<String> {
@@ -93,9 +93,22 @@ fn the_block_lists_the_top_and_the_hidden_cases_once() -> Result<(), String> {
         "{alone}"
     );
     let mut named = open(7, "a > 0");
-    named.activation = finding("named", ExposureClass::WeaklyExposed, 7).activation;
-    assert!(names_its_case(&named));
+    let missing = |value: &str| MissingDiscriminatorFact {
+        value: value.to_string(),
+        reason: "the boundary is never an input".to_string(),
+        flow_sink: None,
+        shape: DiscriminatorShape::Boundary,
+        drafted_boundary: None,
+    };
+    named.activation.missing_discriminators = vec![missing("limit == 0")];
     assert!(block(root, Some(&named), &[]).is_none());
+    named.probe.expression = "a > 0 || b > 1".to_string();
+    named.activation.missing_discriminators = vec![missing("b == 1")];
+    let text = block(root, Some(&named), &[]).ok_or("no block")?;
+    assert!(
+        text.contains("`a == 0`") && !text.contains("`b == 1`"),
+        "{text}"
+    );
     Ok(())
 }
 
